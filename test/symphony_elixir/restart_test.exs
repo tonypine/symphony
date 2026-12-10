@@ -161,7 +161,7 @@ defmodule SymphonyElixir.RestartTest do
 
       assert {:error, {:restart, message}} = Restart.perform(issue(pr_url: @pr_url), opts())
 
-      assert message == "GitHub refused to close the pull request. Symphony was not allowed to do it."
+      assert message == "GitHub refused to close the pull request. Symphony's GitHub token lacks the permission."
       refute_received {:remove_workspaces, _identifier}
     end
 
@@ -171,7 +171,7 @@ defmodule SymphonyElixir.RestartTest do
 
       assert {:error, {:restart, message}} = Restart.perform(issue(pr_url: @pr_url), opts())
 
-      assert message == "Symphony could not remove the workspace of MT-RESTART. Something else was using it."
+      assert message == "Symphony could not remove the workspace of MT-RESTART. Another Symphony task held its lock."
     end
 
     test "a workspace that raises is reported as a failed step, not a crash" do

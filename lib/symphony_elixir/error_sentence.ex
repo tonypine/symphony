@@ -56,17 +56,18 @@ defmodule SymphonyElixir.ErrorSentence do
     eaddrinuse: "The port is already in use.",
     econnrefused: "The connection was refused.",
     enoent: "A file or command Symphony needed is missing.",
-    eacces: "Symphony was not allowed to use a file it needed.",
+    eacces: "The file system denied Symphony access to a file it needed.",
     enospc: "The disk is full.",
-    noproc: "A part of Symphony the step needed was not running.",
+    noproc: "A Symphony process it called was not running.",
     closed: "The connection closed before an answer came.",
-    forbidden: "Symphony was not allowed to do it.",
+    forbidden: "Symphony's GitHub token lacks the permission.",
     unauthorized: "Symphony's sign-in was refused.",
     not_found: "What it needed was not found.",
     head_moved: "The branch moved on meanwhile.",
-    busy: "Something else was using it.",
+    busy: "Another Symphony task held its lock.",
     conflict: "It conflicts with a change made meanwhile.",
-    unavailable: "It is unavailable right now.",
+    unavailable: "The Symphony service it called was not running.",
+    protected_paths_unread: "Symphony could not read which paths are protected.",
     gh_down: "GitHub could not be reached.",
     git_failed: "A git command failed.",
     disk_full: "The disk is full.",
@@ -187,6 +188,17 @@ defmodule SymphonyElixir.ErrorSentence do
   defp sentence({:instructions_behind, _behind}, _context), do: "The run's instructions need a newer Symphony build, so it waits for that build."
   defp sentence({:linear_unavailable, _reason}, _context), do: "Linear could not be reached."
   defp sentence({:state_not_found, state}, _context) when is_binary(state), do: "Linear has no state named “#{state}”."
+
+  # A call to a Symphony process that was not running names the process.
+  defp sentence({:noproc, {_module, _function, [server | _args]}}, _context) when is_atom(server) and not is_nil(server),
+    do: "#{process_name(server)} was not running."
+
+  defp sentence({:protected_paths_changed, files}, _context) when is_list(files),
+    do: "The change touches protected paths, which need your approval: #{files |> Enum.take(3) |> Enum.join(", ")}."
+
+  defp sentence({:not_allowed, why}, _context) when is_binary(why), do: "Symphony refused it: #{String.trim_trailing(why, ".")}."
+  defp sentence({:http_status, 403, _body}, _context), do: "The service refused it: Symphony lacks the permission (HTTP status 403)."
+  defp sentence({:http_status, 503, _body}, _context), do: "The service it called was unavailable (HTTP status 503)."
   defp sentence({:setup_block, {:verification_failed, cause}}, _context), do: dev_server(cause)
   defp sentence({:setup_block, _cause}, _context), do: dev_server(nil)
   defp sentence({:tool_failure_circuit_breaker, _payload}, _context), do: "The agent repeated a failing tool call until Symphony stopped it."
@@ -235,6 +247,20 @@ defmodule SymphonyElixir.ErrorSentence do
     |> Enum.find_value(otherwise, fn inner ->
       if is_atom(inner) or is_tuple(inner), do: inner |> unwrap() |> sentence(context) |> known()
     end)
+  end
+
+  @process_names %{
+    SymphonyElixir.RunStore => "Symphony's store",
+    SymphonyElixir.Orchestrator => "Symphony's orchestrator",
+    SymphonyElixir.TaskSupervisor => "Symphony's task supervisor",
+    SymphonyElixir.WorkspaceCleanup => "Symphony's workspace cleanup"
+  }
+
+  defp process_name(server) do
+    case Map.fetch(@process_names, server) do
+      {:ok, name} -> name
+      :error -> "Symphony's " <> (server |> Atom.to_string() |> String.split(".") |> List.last() |> Macro.underscore() |> String.replace("_", " "))
+    end
   end
 
   defp known(@unknown_reason_sentence), do: nil

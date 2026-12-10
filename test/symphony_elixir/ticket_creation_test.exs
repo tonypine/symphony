@@ -689,7 +689,7 @@ defmodule SymphonyElixir.TicketCreationTest do
 
       # A prefix lookup that fails with a bare reason (settings that can't be read) is a plain error.
       unavailable = fn _repo, _opts -> {:error, :unavailable} end
-      assert TicketCreation.file(filing(repo_key), prefix: unavailable) == {:error, {:store, "Symphony can't number a ticket of #{repo_key}. It is unavailable right now."}}
+      assert TicketCreation.file(filing(repo_key), prefix: unavailable) == {:error, {:store, "Symphony can't number a ticket of #{repo_key}. The Symphony service it called was not running."}}
       assert counts(repo_key) == {0, 0, 0}
 
       bad = {%{from: "TP-1"}, [idempotency: 42]}

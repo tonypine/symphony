@@ -1070,7 +1070,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       %{comment_registry: registry} = context = parent!()
       unnumbered = [creation: [linear: :later, prefix: fn _repo, _opts -> {:error, :unavailable} end]] ++ Keyword.take(@no_linear, [:linear_client])
 
-      assert {:error, {:subissue_not_created, "Symphony can't number a ticket of repo-a. It is unavailable right now."}} =
+      assert {:error, {:subissue_not_created, "Symphony can't number a ticket of repo-a. The Symphony service it called was not running."}} =
                Linear.create_subissue(context, %{"title" => "Export", "description" => "body"}, unnumbered)
 
       assert Linear.CommentRegistry.created_subissues(registry) == %{}

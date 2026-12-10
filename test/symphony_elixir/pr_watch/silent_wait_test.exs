@@ -49,7 +49,7 @@ defmodule SymphonyElixir.PrWatch.SilentWaitTest do
   end
 
   test "an upkeep GitHub refused on the head makes a waiting ticket quiet, whatever it waits on, until a read has none" do
-    update = %{rule: "U1", kind: :update_branch, head_sha: "head-1", error: "Symphony was not allowed to do it.", at: @now}
+    update = %{rule: "U1", kind: :update_branch, head_sha: "head-1", error: "Symphony's GitHub token lacks the permission.", at: @now}
     rerun = %{update | rule: "U2", kind: :rerun_failed, error: "{:rerun_failed, \"77\", :gone}"}
 
     cases = [{update, wait(:symphony, rule: "R28")}, {update, wait(:person, rule: "R18")}, {rerun, wait(:ci, rule: "R19")}]
@@ -66,7 +66,7 @@ defmodule SymphonyElixir.PrWatch.SilentWaitTest do
     end
 
     assert SilentWait.check(watch(wait(:symphony), head_sha: "head-1", upkeep_failure: update), ctx()).reason ==
-             "U1 `update_branch` failed on the head, and only the next read retries it. Symphony was not allowed to do it."
+             "U1 `update_branch` failed on the head, and only the next read retries it. Symphony's GitHub token lacks the permission."
 
     # A failure on another head, none on the read, a run or a hold, or a flow action applied on the
     # tick: no silence from it.

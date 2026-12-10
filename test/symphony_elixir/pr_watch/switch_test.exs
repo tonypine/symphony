@@ -1495,12 +1495,15 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert %{rule: "R28", kind: :wait, owner: :symphony} = decision(issue_id)
       assert upkept(issue_id) == []
 
-      assert %{rule: "U1", kind: :update_branch, head_sha: "head-1-1", error: "Symphony could not keep the branch up to date. Symphony was not allowed to do it.", at: %DateTime{}} =
+      assert %{rule: "U1", kind: :update_branch, head_sha: "head-1-1", error: "Symphony could not keep the branch up to date. Symphony's GitHub token lacks the permission.", at: %DateTime{}} =
                watch(issue_id).upkeep_failure
 
       assert log =~ "rule=U1 action=update_branch head_sha=head-1-1 outcome=error"
 
-      assert %{ticks: 1, reason: "U1 `update_branch` failed on the head, and only the next read retries it. Symphony could not keep the branch up to date. Symphony was not allowed to do it."} =
+      assert %{
+               ticks: 1,
+               reason: "U1 `update_branch` failed on the head, and only the next read retries it. Symphony could not keep the branch up to date. Symphony's GitHub token lacks the permission."
+             } =
                watch(issue_id).silent
 
       # Retried on every read; one poll interval later the ticket is listed, its line naming the failure.

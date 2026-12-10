@@ -274,7 +274,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
                DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(Keyword.put(opts, :orchestrator, orchestrator)))
 
       assert message ==
-               "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony was not allowed to do it.; " <>
+               "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony's GitHub token lacks the permission.; " <>
                  "its run was ended, so it stays stopped until you restart or unblock it"
 
       assert_received {:stop_running, "pr"}
@@ -321,7 +321,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:restart, message}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
 
-      assert message == "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony was not allowed to do it."
+      assert message == "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony's GitHub token lacks the permission."
       refute_received {:memory_tracker_state_update, _id, _state}
       refute_received {:memory_tracker_comment, _id, _body}
       refute_received {:remove_workspaces, _identifier}
@@ -335,7 +335,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:restart, message}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
 
-      assert message == "MOT-40 was not restarted: Symphony could not remove the workspace of MOT-40. Something else was using it."
+      assert message == "MOT-40 was not restarted: Symphony could not remove the workspace of MOT-40. Another Symphony task held its lock."
       refute_received {:memory_tracker_state_update, _id, _state}
     end
 

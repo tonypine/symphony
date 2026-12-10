@@ -170,7 +170,7 @@ defmodule SymphonyElixir.ErrorSentenceTest do
     end
 
     test "a tag with no sentence reads as the known error it wraps, and a wrapping tag prefers it" do
-      assert ErrorSentence.describe({:error, :busy}) == "Something else was using it."
+      assert ErrorSentence.describe({:error, :busy}) == "Another Symphony task held its lock."
       assert ErrorSentence.describe({:store_failed, "id", {:error, :disk_full}}) == "The disk is full."
       assert ErrorSentence.describe({:store_failed, "id", :nope}) == ErrorSentence.unknown_reason_sentence()
 
@@ -192,6 +192,26 @@ defmodule SymphonyElixir.ErrorSentenceTest do
 
       assert log =~ ~s(Symphony could not start the run. reason={:weird, %{id: "01M9"}})
       assert String.length(ErrorSentence.describe_failure(String.duplicate("word ", 40), :enospc)) <= ErrorSentence.max_length()
+    end
+
+    test "a lock, a service, a permission and a process each name what they are" do
+      assert ErrorSentence.describe(:busy) == "Another Symphony task held its lock."
+      assert ErrorSentence.describe(:unavailable) == "The Symphony service it called was not running."
+      assert ErrorSentence.describe(:forbidden) == "Symphony's GitHub token lacks the permission."
+      assert ErrorSentence.describe(:eacces) == "The file system denied Symphony access to a file it needed."
+      assert ErrorSentence.describe(:noproc) == "A Symphony process it called was not running."
+      assert ErrorSentence.describe({:noproc, {GenServer, :call, [SymphonyElixir.RunStore, :get, 5_000]}}) == "Symphony's store was not running."
+      ci_poller_down = {:task_exit, {:noproc, {GenServer, :call, [SymphonyElixir.Dispatch.CiPoller, :x]}}}
+      assert ErrorSentence.describe(ci_poller_down) == "Symphony's ci poller was not running."
+      assert ErrorSentence.describe({:noproc, {GenServer, :call, [:symphony_pubsub, :x]}}) == "Symphony's symphony pubsub was not running."
+      assert ErrorSentence.describe({:http_status, 403, %{}}) == "The service refused it: Symphony lacks the permission (HTTP status 403)."
+      assert ErrorSentence.describe({:http_status, 503, ""}) == "The service it called was unavailable (HTTP status 503)."
+      assert ErrorSentence.describe(:protected_paths_unread) == "Symphony could not read which paths are protected."
+
+      assert ErrorSentence.describe({:protected_paths_changed, ["WORKFLOW.md", ".github/ci.yml"]}) ==
+               "The change touches protected paths, which need your approval: WORKFLOW.md, .github/ci.yml."
+
+      assert ErrorSentence.describe({:not_allowed, "the ledger is closed."}) == "Symphony refused it: the ledger is closed."
     end
 
     test "a value a person gave is quoted" do

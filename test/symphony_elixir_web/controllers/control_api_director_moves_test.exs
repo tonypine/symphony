@@ -355,7 +355,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
                [github: __MODULE__.RefusingCloseGitHub, workspace: __MODULE__.FakeWorkspace] ++ moves
              )
            ) ==
-             {502, "restart_incomplete", "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony was not allowed to do it."}
+             {502, "restart_incomplete", "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony's GitHub token lacks the permission."}
   end
 
   defmodule OpenGitHub do
