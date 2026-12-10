@@ -133,10 +133,10 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
     %{"output" => Jason.encode!(%{"error" => error}), "success" => false}
   end
 
-  # A pull request passes the dependency gate on the branch the run pushed, and its handoff is bound
-  # to the head the gate read there.
+  # A pull request passes the dependency gate on the branch the run pushed, in the clone its push
+  # landed in (`RepoClone`, as `GitEndpoint`), and its handoff is bound to the head the gate read there.
   defp gate(@pull_request_tool, session, repository, spec, opts) do
-    with {:ok, head} <- PullRequestGate.check(session[:issue], repository && repository.path, get_in(spec, [:repo, :branch]), opts) do
+    with {:ok, head} <- PullRequestGate.check(session[:issue], repository && clone(spec.ticket.repo_key), get_in(spec, [:repo, :branch]), opts) do
       {:ok, Keyword.update!(session, :command_security, &Map.put(&1, :head, head))}
     end
   end
