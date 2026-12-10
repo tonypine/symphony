@@ -289,8 +289,10 @@ PLIST
   [ "$(shasum -a 256 /etc/ssl/cert.pem)" = "$(cat "$work/cert.pem.sha256")" ] || fail "/etc/ssl/cert.pem changed"
   log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop grants"
 
-  # The run is stopped before its push: the walk's later steps are the Linux job's.
-  control POST stop -d "{\"identifier\":\"$ticket\"}" >/dev/null 2>&1 || true
+  # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run
+  # ends and the agent removes the sandbox, which teardown then finds gone.
+  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
+  stage "the sandbox is removed" "! dscl . -list /Users | grep -q '^symphony-run-'"
 }
 
 [ $# -ge 1 ] || usage
