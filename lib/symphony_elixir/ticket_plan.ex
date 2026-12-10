@@ -67,10 +67,12 @@ defmodule SymphonyElixir.TicketPlan do
     end
   end
 
-  # Each check with its type: a plan written before checks had types reads with the one its
+  # Each check with its type (a plan with no checks, such as a split, reads as stored): a plan
+  # written before checks had types reads with the one its
   # `kind` and `proof` derive to, and without the checks that derive to none
   # (`SymphonyElixir.CheckType.typed/1`).
   defp typed(%{checks: checks} = plan), do: %{plan | checks: for(check <- checks, typed = CheckType.typed(check), do: typed)}
+  defp typed(plan), do: plan
 
   # The versions as stored, with every check a version ever held: an id is never given twice.
   defp stored_versions(history), do: for(%Event{type: "plan.written", payload: payload} <- history, do: payload)
