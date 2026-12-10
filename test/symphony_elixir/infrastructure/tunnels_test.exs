@@ -138,7 +138,7 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     assert_receive {:stopped, "t1", "cloudflared didn't start."}
   end
 
-  test "a connector waiting to start again starts at once when run again, its wait starting over", %{dir: dir, bin: bin} do
+  test "a connector waiting to start again starts at once on a network change, its wait starting over", %{dir: dir, bin: bin} do
     File.write!(Path.join(dir, "exit"), "")
     tunnels = start()
     :ok = Tunnels.run(tunnels, "t1", "tok", bin)
@@ -148,10 +148,15 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     assert_receive {:stopped, "t1", _sentence}, 2_000
     assert_receive {:timer, 2_000, {:start, "t1"}}
 
-    # The network came back: run again, it starts now, not when its 2 s wait ends.
-    File.rm!(Path.join(dir, "exit"))
+    # Asked to run again, it keeps waiting: one failing for its own reason isn't started sooner.
     File.rm!(Path.join(dir, "pid"))
     :ok = Tunnels.run(tunnels, "t1", "tok", bin)
+    Process.sleep(100)
+    refute File.exists?(Path.join(dir, "pid"))
+
+    # The network changed: it starts now, not when its 2 s wait ends.
+    File.rm!(Path.join(dir, "exit"))
+    :ok = Tunnels.network_changed(tunnels)
     assert wait_for(Path.join(dir, "pid"))
     first = dir |> Path.join("pid") |> File.read!() |> String.trim()
     # The wait it cut short ends later and finds it running.
@@ -163,6 +168,9 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     System.cmd("kill", ["-9", first])
     assert_receive {:timer, 1_000, {:start, "t1"}}, 2_000
     :ok = Tunnels.stop(tunnels, "t1")
+
+    # No connectors' process (it restarts): nothing waits, nothing to do.
+    assert Tunnels.network_changed(Module.concat(__MODULE__, "None")) == :ok
   end
 
   test "a connector given another token is started again with it", %{dir: dir, bin: bin} do

@@ -48,13 +48,25 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
   @doc """
   Runs the connector of `tunnel_id` with `token` and the `cloudflared` at `path`, unless it runs
-  with that token and path. One that runs with another token or another `cloudflared` (an older
-  version) is started again with these, and one waiting to start again after a stop starts now,
-  its wait starting over (the network it lacked may be back: `Address.network_back/1`).
+  with that token and path, or waits to start again with them (its backoff goes on: a connector
+  failing for its own reason isn't started sooner by being asked again). One with another token
+  or another `cloudflared` (an older version) is started again with these.
   """
   @spec run(GenServer.server(), String.t(), String.t(), Path.t()) :: :ok
   def run(server, tunnel_id, token, path) when is_binary(tunnel_id) and is_binary(token) and is_binary(path) do
     GenServer.call(server, {:run, tunnel_id, token, path})
+  end
+
+  @doc """
+  This machine's network changed (`Address.network_back/1`): each connector waiting to start again
+  starts now, its wait starting over, since the network it lacked may be back. While this process
+  restarts there is none waiting: nothing to do.
+  """
+  @spec network_changed(GenServer.server()) :: :ok
+  def network_changed(server) do
+    GenServer.call(server, :network_changed)
+  catch
+    :exit, _not_running -> :ok
   end
 
   @doc "Stops the connector of `tunnel_id`; one that doesn't run is stopped."
@@ -91,7 +103,7 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
   @impl true
   def handle_call({:run, tunnel_id, token, path}, _from, state) do
     case Map.fetch(state.tunnels, tunnel_id) do
-      {:ok, %{path: ^path, token: ^token, port: port}} when is_port(port) ->
+      {:ok, %{path: ^path, token: ^token}} ->
         {:reply, :ok, state}
 
       {:ok, other} ->
@@ -114,6 +126,18 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
         drop_pid(state.pid_dir, tunnel_id)
         {:reply, :ok, %{state | tunnels: tunnels}}
     end
+  end
+
+  def handle_call(:network_changed, _from, state) do
+    waiting = for {id, %{port: nil} = tunnel} <- state.tunnels, do: {id, tunnel}
+
+    state =
+      Enum.reduce(waiting, state, fn {id, tunnel}, state ->
+        cancel(tunnel)
+        start(state, id, %{tunnel | failures: 0, timer: nil})
+      end)
+
+    {:reply, :ok, state}
   end
 
   def handle_call(:running, _from, state), do: {:reply, state.tunnels |> Map.keys() |> Enum.sort(), state}

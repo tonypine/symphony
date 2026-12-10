@@ -33,22 +33,23 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatchTest do
     assert NetworkWatch.command() in [{"route", ["-n", "monitor"]}, {"ip", ["monitor", "address", "route"]}]
   end
 
-  test "on a Mac only an address, an interface or the default route is a change, never a lookup that missed" do
+  test "on a Mac only an address of its own interfaces or the default route is a change, never a lookup that missed" do
     assert changes(:mac, recorded("route_monitor.txt")) == [
-             "RTM_NEWADDR: address being added to iface: len 64, metric 0, flags:<UP>",
+             " 255.255.255.0 en0:a4.83.e7.0.0.1 192.168.50.20 192.168.50.255",
              " default 192.168.50.1 default",
-             "RTM_IFINFO: iface status change: len 112, if# 4, flags:<BROADCAST,SIMPLEX,MULTICAST>",
              " default 192.168.50.1 default"
            ]
   end
 
-  test "on Linux only a global address or the default route coming or going is a change, once" do
+  test "on Linux only a global address or the default route coming or going is a change, once; any going is" do
     assert changes(:linux, recorded("ip_monitor.txt")) == [
              "2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global dynamic eth0",
              "default via 10.0.0.1 dev eth0 proto dhcp src 10.0.0.5 metric 100",
              "2: eth0    inet6 2001:db8::5/64 scope global dynamic mngtmpaddr",
              "Deleted default via 10.0.0.1 dev eth0 proto dhcp src 10.0.0.5 metric 100",
-             "Deleted 2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global dynamic eth0"
+             "Deleted 2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global dynamic eth0",
+             "Deleted default via 192.168.1.1 dev wlan0 proto dhcp metric 600",
+             "Deleted 3: wlan0    inet 192.168.1.9/24 brd 192.168.1.255 scope global dynamic wlan0"
            ]
   end
 

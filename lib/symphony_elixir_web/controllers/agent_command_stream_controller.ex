@@ -49,6 +49,11 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
         _none -> conn.host
       end
 
+    # Tailscale sets the header on every request Funnel proxies and on no other, and drops one a
+    # client sent: `addTailscaleIdentityHeaders` in ipn/ipnlocal/serve.go (1.106.4, commit
+    # 88274021a), lines 1170-1185: delHeaderVariants(…, "Tailscale-Funnel-Request", …), then
+    # `if c.Funnel != nil { r.Out.Header.Set("Tailscale-Funnel-Request", "?1") }`; the serve proxy
+    # calls it for each request (line 1021).
     tailnet? = host |> String.split(":") |> hd() |> String.ends_with?(".ts.net") and Conn.get_req_header(conn, "tailscale-funnel-request") == []
     if tailnet?, do: "tailnet:" <> host, else: host
   end

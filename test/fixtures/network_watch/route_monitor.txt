@@ -1,5 +1,7 @@
 # `route -n monitor` on a Mac. The RTM_MISS blocks are as recorded (2026-12-10; the peer addresses replaced by
-# documentation ones): 94 in 20 s, and nothing else, on a quiet Mac. The others follow route(8)'s print format.
+# documentation ones): 94 in 20 s, and nothing else, on a quiet Mac. The others follow route(8)'s print format:
+# en0's address and the default route count; AirDrop's (awdl0), a VPN's (utun4), the VMs' bridge (bridge100), a
+# link-local address and RTM_IFINFO (an interface by number only) don't.
 got message of size 120 on Thu Dec 10 18:07:40 2026
 RTM_MISS: Lookup failed on this address: len 120, pid: 0, seq 0, errno 0, flags:<DONE>
 locks:  inits: 
@@ -46,6 +48,26 @@ RTM_MISS: Lookup failed on this address: len 120, pid: 0, seq 0, errno 0, flags:
 locks:  inits: 
 sockaddrs: <DST>
  2001:db8::10
+
+got message of size 64 on Thu Dec 10 18:08:40 2026
+RTM_NEWADDR: address being added to iface: len 64, metric 0, flags:<UP>
+sockaddrs: <NETMASK,IFP,IFA>
+ ffff:ffff:ffff:ffff:: awdl0:6e.7e.67.1.2.3 fe80::6c7e:67ff:fe01:203%awdl0
+
+got message of size 64 on Thu Dec 10 18:08:41 2026
+RTM_NEWADDR: address being added to iface: len 64, metric 0, flags:<UP>
+sockaddrs: <NETMASK,IFP,IFA>
+ 255.255.255.255 utun4: 100.101.102.103
+
+got message of size 64 on Thu Dec 10 18:08:42 2026
+RTM_DELADDR: address being removed from iface: len 64, metric 0, flags:<UP>
+sockaddrs: <NETMASK,IFP,IFA,BRD>
+ 255.255.255.0 bridge100:5e.e9.1.2.3.4 192.168.64.1 192.168.64.255
+
+got message of size 64 on Thu Dec 10 18:08:43 2026
+RTM_NEWADDR: address being added to iface: len 64, metric 0, flags:<UP>
+sockaddrs: <NETMASK,IFP,IFA>
+ ffff:ffff:ffff:ffff:: en0:a4.83.e7.0.0.1 fe80::1c2b:3d4e:5f60:7182%en0
 
 got message of size 112 on Thu Dec 10 18:09:10 2026
 RTM_IFINFO: iface status change: len 112, if# 4, flags:<BROADCAST,SIMPLEX,MULTICAST>

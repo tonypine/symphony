@@ -8,14 +8,19 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
   (so a Mac running Symphony without the app has it too). Only what changes where this machine is
   on the network counts (`change?/3`):
 
-  - on a Mac, an address added to or removed from an interface (`RTM_NEWADDR`, `RTM_DELADDR`), an
-    interface going up or down (`RTM_IFINFO`), and the default route added, removed or changed
-    (`RTM_ADD`, `RTM_DELETE`, `RTM_CHANGE` whose destination is `default`). The routing socket's
-    other messages (`RTM_MISS`, several a second on a busy Mac; `RTM_GET`, `RTM_RESOLVE`, the host
-    routes cloned per peer) are not changes;
+  - on a Mac, an address added to or removed from an interface (`RTM_NEWADDR`, `RTM_DELADDR`), and
+    the default route added, removed or changed (`RTM_ADD`, `RTM_DELETE`, `RTM_CHANGE` whose
+    destination is `default`). Not an address of a peer or virtual interface (`awdl`, `llw`, `utun`,
+    `ipsec`, `bridge`, `anpi`, `ap`, `gif`, `stf`, `lo`: AirDrop, Continuity, VPNs, the VMs'
+    bridge) nor a link-local one (`fe80::`). Not `RTM_IFINFO`: it names the interface by number
+    only, so a peer one can't be told apart, and a real interface going up or down also adds or
+    removes its addresses and default route. The routing socket's other messages (`RTM_MISS`,
+    several a second on a busy Mac; `RTM_GET`, `RTM_RESOLVE`, the host routes cloned per peer) are
+    not changes;
   - on Linux, a global address added or deleted (not a link-local or host-scope one, nor the same
     address told again when its lifetime is renewed) and a default route added or deleted (not the
-    same route told again).
+    same route told again). A deletion always counts, of an address or route seen since the watch
+    started or of one there before it.
 
   Changes within `settle_ms` (2 seconds) of the last are one. When the command ends, it is started
   again after `settle_ms`, knowing nothing (it may have missed changes meanwhile); when this process stops, the command is killed (it reads no input, so
@@ -33,11 +38,15 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
   @linux {"ip", ["monitor", "address", "route"]}
   @mac {"route", ["-n", "monitor"]}
   @settle_ms 2_000
-  @mac_address_messages ~w(RTM_NEWADDR RTM_DELADDR RTM_IFINFO RTM_IFINFO2)
+  @mac_address_messages ~w(RTM_NEWADDR RTM_DELADDR)
+  @mac_peer_interfaces ~w(awdl llw utun ipsec bridge anpi ap gif stf lo)
   @mac_route_messages ~w(RTM_ADD RTM_DELETE RTM_CHANGE)
 
-  @typedoc "What `change?/3` keeps between lines: the message a Mac line belongs to, the Linux addresses and default routes seen."
-  @type seen :: %{route: nil | :message | :addresses, known: %{optional(String.t()) => true}}
+  @typedoc """
+  What `change?/3` keeps between lines: the kind of Mac message a line belongs to and whether its
+  addresses line comes next; the Linux addresses and default routes seen.
+  """
+  @type seen :: %{route: nil | {:route | :address, :message | :addresses}, known: %{optional(String.t()) => true}}
 
   @doc """
   Starts the watch. `opts`: `:name`, `:command` (`{program, args}`, the OS's monitor by default:
@@ -63,11 +72,12 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
   @spec change?(:mac | :linux, String.t(), seen()) :: {boolean(), seen()}
   def change?(:mac, line, seen) do
     case {seen.route, mac_message(line)} do
-      {_route, type} when type in @mac_address_messages -> {true, %{seen | route: nil}}
-      {_route, type} when type in @mac_route_messages -> {false, %{seen | route: :message}}
+      {_route, type} when type in @mac_address_messages -> {false, %{seen | route: {:address, :message}}}
+      {_route, type} when type in @mac_route_messages -> {false, %{seen | route: {:route, :message}}}
       {_route, type} when is_binary(type) -> {false, %{seen | route: nil}}
-      {:message, nil} -> {false, %{seen | route: if(String.starts_with?(line, "sockaddrs:"), do: :addresses, else: :message)}}
-      {:addresses, nil} -> {default_destination?(line), %{seen | route: nil}}
+      {{kind, :message}, nil} -> {false, %{seen | route: {kind, next_line(line)}}}
+      {{:route, :addresses}, nil} -> {default_destination?(line), %{seen | route: nil}}
+      {{:address, :addresses}, nil} -> {own_address?(line), %{seen | route: nil}}
       {nil, nil} -> {false, seen}
     end
   end
@@ -77,7 +87,7 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
 
     case linux_key(rest) do
       nil -> {false, seen}
-      key when deleted -> {Map.has_key?(seen.known, key), %{seen | known: Map.delete(seen.known, key)}}
+      key when deleted -> {true, %{seen | known: Map.delete(seen.known, key)}}
       key -> {not Map.has_key?(seen.known, key), %{seen | known: Map.put(seen.known, key, true)}}
     end
   end
@@ -88,6 +98,20 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
       nil -> nil
     end
   end
+
+  # " 255.255.255.0 en0:a4.83.e7.0.0.1 192.168.50.20 192.168.50.255": the interface is the link
+  # address's name ("en0:…"); a link-local address or a peer interface's is not this Mac's place on
+  # the network.
+  defp own_address?(line) do
+    tokens = String.split(line)
+    interface = Enum.find_value(tokens, &(Regex.run(~r/^([a-z]+)\d+:[0-9a-f.]*$/, &1, capture: :all_but_first) || nil))
+    peer? = match?([_prefix], interface) and hd(interface) in @mac_peer_interfaces
+    not peer? and not Enum.any?(tokens, &String.starts_with?(&1, "fe80:"))
+  end
+
+  # A message's addresses come on the line after its "sockaddrs:" one.
+  defp next_line("sockaddrs:" <> _names), do: :addresses
+  defp next_line(_line), do: :message
 
   defp default_destination?(line), do: (line |> String.split() |> List.first()) in ["default", "0.0.0.0", "::"]
 

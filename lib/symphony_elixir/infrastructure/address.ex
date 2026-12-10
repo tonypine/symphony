@@ -1594,6 +1594,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
   """
   @spec network_back(deps()) :: :ok | :again
   def network_back(deps) do
+    # A connector that stopped while the network was gone starts now, not at the end of its backoff.
+    :ok = Tunnels.network_changed(deps.tunnels)
+
     up =
       for %{state: state} = record <- records(), state in ["active", "retiring"] do
         if record.reason == nil and deps.reachable.(record.hostname) == :ok,

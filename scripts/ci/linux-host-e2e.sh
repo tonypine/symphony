@@ -173,14 +173,19 @@ teardown() {
   if [ -f "$work/cloudflare.pid" ]; then sudo kill "$(cat "$work/cloudflare.pid")" 2>/dev/null || true; fi
   sudo pkill -f 'cloudflared tunnel' 2>/dev/null || true
   sudo sed -i '/e2e\.test/d' /etc/hosts 2>/dev/null || true
+  # Symphony's network monitor stops with it: seen while Symphony runs (so the check can see it; the
+  # monitor runs as /usr/sbin/ip), gone once it stopped.
+  engine_ran=no monitors_before=0
+  if [ -f "$work/engine.pid" ] && kill -0 "$(cat "$work/engine.pid")" 2>/dev/null; then
+    engine_ran=yes monitors_before="$(pgrep -f 'ip monitor address route' | wc -l)"
+  fi
   for pid_file in "$work"/*.pid; do
     [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
   done
   if [ -f "$work/engine.pid" ]; then
     for _ in $(seq 150); do kill -0 "$(cat "$work/engine.pid")" 2>/dev/null || break; sleep 0.2; done
   fi
-  # Symphony's network monitor stops with it.
-  monitors="$(pgrep -a -f '^ip monitor address route' || true)"
+  monitors="$(pgrep -a -f 'ip monitor address route' || true)"
   sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
   left="$(sudo docker ps -a --filter label=symphony.ticket --format '{{.Names}}'; \
           sudo docker network ls --filter name=symphony-sbx --format '{{.Name}}'; \
@@ -188,6 +193,9 @@ teardown() {
   sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent
   if [ -n "$left" ]; then
     log "sandbox leftovers after the run:"; echo "$left" >&2; exit 1
+  fi
+  if [ "$engine_ran" = yes ] && [ "$monitors_before" != 1 ]; then
+    log "$monitors_before network monitors ran with Symphony, not its one"; exit 1
   fi
   if [ -n "$monitors" ]; then
     log "network monitors left after Symphony stopped:"; echo "$monitors" >&2; exit 1
@@ -393,7 +401,7 @@ switch_address() {
   start_engine
   address_stage "after the restart the cut-short switch reads failed, one.e2e.test is back, its connector dialled again" \
     '.[0].pending.hostname == "two.e2e.test" and .[0].pending.state == "failed" and (.[0].pending.reason | test("Restarted mid-switch")) and .[0].active.hostname == "one.e2e.test" and .[0].active.reason == null and .[0].active.checks.tunnel == true and .[1].dials > 0'
-  monitors="$(pgrep -f '^ip monitor address route' | wc -l)"
+  monitors="$(pgrep -f 'ip monitor address route' | wc -l)"
   [ "$monitors" = 1 ] || { log "$monitors network monitors run after the restart, not the new Symphony's one"; exit 1; }
   new_connector="$(pgrep -f 'cloudflared tunnel' | sort | tr '\n' ' ')"
   [ "$(echo $new_connector | wc -w)" = 1 ] || { log "cloudflared processes after the restart: $new_connector"; exit 1; }
