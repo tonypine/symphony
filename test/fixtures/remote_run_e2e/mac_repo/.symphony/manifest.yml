@@ -37,7 +37,7 @@ toolchain:
       source: "App/project.yml"
   tests:
     - name: mix tests
-      test_files: ["test/*_test.exs"]
+      test_files: ["test/*_check.exs"]
       run: mix test
       related: mix test
       tool: exunit
