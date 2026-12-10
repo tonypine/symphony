@@ -149,14 +149,14 @@ defmodule SymphonyElixir.Runner.Answers do
     end
   end
 
+  defp rank(_answer), do: :unordered
+
   defp count(n) do
     case Integer.parse(n) do
       {count, ""} -> count
       _odd -> 0
     end
   end
-
-  defp rank(_answer), do: :unordered
 
   defp question_id(%{"question_id" => id}), do: id
   defp question_id(_answer), do: nil
