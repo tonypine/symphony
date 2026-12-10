@@ -40,6 +40,21 @@ final class RunBlockTests: XCTestCase {
         XCTAssertFalse(refusal.stopsTheRun, "a refused push stops nothing: the run goes on")
     }
 
+    func testAFinishedRunsBadgeSaysItsOutcome() throws {
+        XCTAssertEqual(try run("long.json", reference: "2026-12-09T21:50:00Z").word, "Handed off")
+        XCTAssertEqual(TicketEventsPayload.exitState("ended normally").1, "done")
+        XCTAssertEqual(TicketEventsPayload.exitState("handoff").0, .done)
+        XCTAssertEqual(TicketEventsPayload.exitState("failed (exit 1)").0, .failed)
+    }
+
+    func testTheChecksAStepProvedSitAtTheStepRowsPitch() throws {
+        let run = try run("long.json", reference: "2026-12-09T21:50:00Z")
+        let code = try XCTUnwrap(run.steps.first)
+        let entries = RunConversation.entries([], facts: code.facts)
+        XCTAssertGreaterThan(entries.count, 1)
+        XCTAssertEqual(RunConversationView.spacing(entries[0], entries[1]), StepListMetrics.rowSpacing)
+    }
+
     func testTheRunsTimeIsSaidOnceInItsHeader() throws {
         let run = try run("long.json", reference: "2026-12-09T21:50:00Z")
         XCTAssertEqual(run.meta, "Claude Opus 5.5 · 2.3M tokens")
