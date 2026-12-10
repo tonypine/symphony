@@ -1,0 +1,96 @@
+name: linux-host-e2e
+
+# A remote run end to end on Linux, headless: the runner machine is the host. The PR's engine
+# release runs without the Mac app, the PR's Linux host agent enrols against it, and a ticket of a
+# fixture repository (test/fixtures/remote_run_e2e/repo) goes from filed to Done through the real
+# sandbox, runner, runtimes and git endpoint. Only the model (scripts/ci/host-e2e/scripted_model.py)
+# and GitHub (a bare repo as origin, test/support/stubs/github.py behind the fake gh) are stand-ins.
+# Each stage is asserted from the control API; scripts/ci/linux-host-e2e.sh says how.
+#
+# Manual until seams B (the model's address), C (Symphony over HTTPS) and D (Claude connected),
+# named in the script's header, land in the engine: the run fails at its first stage before then.
+# Once they do, switch on the triggers below (and release.yml's `remote-run-e2e` gate):
+#
+# on:
+#   pull_request:
+#     paths:
+#       - "lib/symphony_elixir/remote_runs/**"
+#       - "lib/symphony_elixir/runner/**"
+#       - "lib/symphony_elixir/runner.ex"
+#       - "lib/symphony_elixir/dispatch/**"
+#       - "host_agent/**"
+#       - ".symphony/manifest.yml"
+#       - "test/fixtures/remote_run_e2e/**"
+#       - "test/support/stubs/github.py"
+#       - "scripts/ci/linux-host-e2e.sh"
+#       - "scripts/ci/host-e2e/**"
+#       - ".github/workflows/linux-host-e2e.yml"
+#   workflow_call:
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # The run image is private: the host pulls it with this job's token.
+  packages: read
+
+concurrency:
+  group: linux-host-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: linux host e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      MIX_ENV: prod
+      E2E_WORK: ${{ github.workspace }}/../e2e
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up mise tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+          cache: true
+
+      # The job's own prod cache (no other workflow keeps one), restored by prefix and saved per
+      # commit: a run compiles only what changed since the last one.
+      - name: Cache deps and build
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            deps
+            _build/prod/lib
+          key: ${{ runner.os }}-mix-prod-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-mix-prod-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
+            ${{ runner.os }}-mix-prod-
+
+      - name: Install dependencies
+        run: mix deps.get
+
+      - name: Pull the run image of this tree
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "ghcr.io/tonypine/symphony-run:$(git rev-parse HEAD:images/run)"
+
+      - name: Run a ticket to Done on this host
+        run: scripts/ci/linux-host-e2e.sh "$E2E_WORK"
+
+      - name: Teardown, failing on sandbox leftovers
+        if: always()
+        run: scripts/ci/linux-host-e2e.sh --teardown "$E2E_WORK"
+
+      - name: Upload the run's logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-host-e2e-logs
+          path: ${{ env.E2E_WORK }}/logs
+          retention-days: 7
