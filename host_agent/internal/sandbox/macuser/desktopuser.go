@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
 )
 
 // The desktop user (DesktopUser) is the host's to keep, as the runtime fills' account is: the agent
@@ -29,6 +31,17 @@ import (
 // it); the user's login keychain, which the old password locked, is removed then, so the next login
 // asks no one for it. The auto-login takes effect at the next boot: until the desktop user is at the
 // desktop, desktop jobs are refused and the host does not offer the desktop (Capabilities).
+//
+// A password is set, and a login keychain removed, only for a user the agent made: sysadminctl's
+// account gets the dscl attribute Comment = madeByAgent as it is made (one made before the
+// attribute is known by the full name the agent gave it, "Symphony desktop", and gets the
+// attribute then). An account of that name the agent did not make (a person's) is used as it is:
+// its password, keychains, password file and the auto-login are never touched, and it is at the
+// desktop only when a person logs it in.
+//
+// UseExistingDesktopUser names a user already logged in at the desktop (the agent's -desktop-user
+// option, a CI VM's runner user): the agent uses it as it is, checks that it is there and whether
+// it is in _developer, and makes nothing, sets nothing and moves no auto-login.
 
 // desktopUserName is the desktop user's name: DesktopUser, or desktopUser where a test sets it.
 func (d *Driver) desktopUserName() string {
@@ -38,8 +51,35 @@ func (d *Driver) desktopUserName() string {
 	return DesktopUser
 }
 
+// madeByAgent is the dscl Comment of a desktop user the agent made: what says the account is the
+// agent's to give a new password.
+const madeByAgent = "made by symphony-agent"
+
+// legacyFullName is the full name the agent gave every desktop user it made before madeByAgent.
+const legacyFullName = "Symphony desktop"
+
+// UseExistingDesktopUser has desktop jobs and UI sessions run as name, a user a person (or a CI
+// VM's setup) logged in at the desktop, used as it is (the comment above).
+func (d *Driver) UseExistingDesktopUser(name string) {
+	d.desktopMu.Lock()
+	defer d.desktopMu.Unlock()
+	d.desktopUser = name
+	d.existingDesktopUser = true
+	d.DesktopProcesses = desktop.UserProcesses(name)
+}
+
+// DesktopUserName is the user desktop jobs run as: DesktopUser, or the one UseExistingDesktopUser
+// named.
+func (d *Driver) DesktopUserName() string { return d.desktopUserName() }
+
 // DesktopState is what EnsureDesktopUser found and did.
 type DesktopState struct {
+	// Existing: the user is one the agent was told to use as it is (UseExistingDesktopUser).
+	Existing bool
+	// NotOurs: the user is not one the agent made, so it was left as it is (the comment above).
+	NotOurs bool
+	// NotDeveloper: an existing user is not in _developer, which xcodebuild test needs.
+	NotDeveloper bool
 	// Made: the user was not there and was made now.
 	Made bool
 	// AutoLoginSet: the auto-login was set to the desktop user now; it logs in at the next boot.
@@ -66,6 +106,9 @@ func (d *Driver) EnsureDesktopUser(ctx context.Context) (DesktopState, error) {
 	if err != nil {
 		return state, err
 	}
+	if d.existingDesktopUser {
+		return d.checkExistingDesktopUser(ctx, user, found)
+	}
 	home := filepath.Join(d.HomeRoot, name)
 	if !found {
 		// Not -admin, and no -password: the password is set below, through dscl's standard input.
@@ -87,6 +130,16 @@ func (d *Driver) EnsureDesktopUser(ctx context.Context) (DesktopState, error) {
 		if _, err := d.run(ctx, d.Tools.Createhomedir, "-c", "-u", name); err != nil {
 			return state, err
 		}
+		if err := d.markMadeByAgent(ctx, name); err != nil {
+			return state, err
+		}
+	} else if ours, err := d.madeByAgentUser(ctx, name); err != nil {
+		return state, err
+	} else if !ours {
+		state.NotOurs = true
+		console, atDesktop, err := d.consoleUser(ctx)
+		state.AtDesktop = err == nil && atDesktop && console.uid == user.uid
+		return state, nil
 	}
 	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-create", "/Users/"+name, "IsHidden", "1"); err != nil {
 		return state, err
@@ -105,6 +158,45 @@ func (d *Driver) EnsureDesktopUser(ctx context.Context) (DesktopState, error) {
 	console, atDesktop, err := d.consoleUser(ctx)
 	state.AtDesktop = err == nil && atDesktop && console.uid == user.uid
 	return state, nil
+}
+
+// checkExistingDesktopUser is EnsureDesktopUser for a user named with UseExistingDesktopUser: it is
+// there, whether it is in _developer, whether it is at the desktop; nothing is changed.
+func (d *Driver) checkExistingDesktopUser(ctx context.Context, user account, found bool) (DesktopState, error) {
+	state := DesktopState{Existing: true}
+	name := d.desktopUserName()
+	if !found {
+		return state, fmt.Errorf("the desktop user %s named to the agent is not a user of this Mac", name)
+	}
+	if _, err := d.run(ctx, d.Tools.Dseditgroup, "-o", "checkmember", "-m", name, "_developer"); err != nil {
+		state.NotDeveloper = true
+	}
+	console, atDesktop, err := d.consoleUser(ctx)
+	state.AtDesktop = err == nil && atDesktop && console.uid == user.uid
+	return state, nil
+}
+
+// madeByAgentUser says whether the agent made the user name (the comment above): its Comment is
+// madeByAgent, or it is DesktopUser with the full name the agent gave it before that, which then
+// gets the Comment.
+func (d *Driver) madeByAgentUser(ctx context.Context, name string) (bool, error) {
+	comment, _ := d.run(ctx, d.Tools.Dscl, ".", "-read", "/Users/"+name, "Comment")
+	if strings.Contains(string(comment), madeByAgent) {
+		return true, nil
+	}
+	if name != DesktopUser {
+		return false, nil
+	}
+	realName, _ := d.run(ctx, d.Tools.Dscl, ".", "-read", "/Users/"+name, "RealName")
+	if !strings.Contains(string(realName), legacyFullName) {
+		return false, nil
+	}
+	return true, d.markMadeByAgent(ctx, name)
+}
+
+func (d *Driver) markMadeByAgent(ctx context.Context, name string) error {
+	_, err := d.run(ctx, d.Tools.Dscl, ".", "-create", "/Users/"+name, "Comment", madeByAgent)
+	return err
 }
 
 // autoLoginIsDesktopUser says whether loginwindow logs the desktop user (name) in at boot, with a

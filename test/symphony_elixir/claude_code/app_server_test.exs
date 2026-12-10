@@ -2809,6 +2809,39 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       end
     end
 
+    test "a run on Anthropic reaches the configured endpoint, with its own sign-in; another provider keeps its own" do
+      providers = %{anthropic: %{base_url: "http://127.0.0.1:8099/"}}
+
+      with_provider_env_fake_claude("ACME-ENDPOINT", [execution_providers: providers], fn workspace ->
+        for profile <- [nil, %{kind: :implementation, model: "claude-opus-4-5", effort: nil, provider: "anthropic"}] do
+          {:ok, session} = AppServer.start_session(workspace, run_profile: profile)
+          assert {:ok, _result} = AppServer.run_turn(session, "work", %{identifier: "ACME-ENDPOINT"}, [])
+          AppServer.stop_session(session)
+
+          trace = provider_env_trace(workspace)
+          assert "BASE_URL=http://127.0.0.1:8099" in trace
+          assert "AUTH_TOKEN=<unset>" in trace
+        end
+
+        with_openrouter_key("sk-or-v1-endpoint", fn ->
+          with_models_api(fn ->
+            profile = %{kind: :landing, model: "anthropic/claude-haiku-4.5", effort: nil, provider: "openrouter"}
+            {:ok, session} = AppServer.start_session(workspace, run_profile: profile)
+            assert {:ok, _result} = AppServer.run_turn(session, "land it", %{identifier: "ACME-ENDPOINT"}, [])
+            AppServer.stop_session(session)
+            assert "BASE_URL=https://openrouter.ai/api" in provider_env_trace(workspace)
+          end)
+        end)
+      end)
+
+      with_provider_env_fake_claude("ACME-NO-ENDPOINT", fn workspace ->
+        {:ok, session} = AppServer.start_session(workspace, run_profile: nil)
+        assert {:ok, _result} = AppServer.run_turn(session, "work", %{identifier: "ACME-NO-ENDPOINT"}, [])
+        AppServer.stop_session(session)
+        assert "BASE_URL=<unset>" in provider_env_trace(workspace)
+      end)
+    end
+
     test "launches an OpenRouter profile against OpenRouter with the key only in the subprocess env" do
       key = "sk-or-v1-REDACTED_#{System.unique_integer([:positive])}"
 

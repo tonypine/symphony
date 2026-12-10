@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.Paths do
   @moduledoc """
-  Resolves filesystem paths used for Symphony runtime state.
+  Resolves filesystem paths used for Symphony runtime state: under ~/Library on macOS, in the XDG
+  base directories elsewhere (`default_state_root/0`, `default_logs_root/0`).
   """
 
   @app :symphony_elixir
@@ -128,16 +129,39 @@ defmodule SymphonyElixir.Paths do
 
   defp normalize_root(_value), do: nil
 
+  # On macOS, the app's folders under ~/Library. Elsewhere (a Linux server, CI), the XDG base
+  # directories: state in the data home (`$XDG_DATA_HOME`, else ~/.local/share), logs in the state
+  # home (`$XDG_STATE_HOME`, else ~/.local/state), so neither sits inside the other.
   defp default_state_root do
-    [System.user_home!(), "Library", "Application Support", "symphony"]
-    |> Path.join()
+    case platform() do
+      :darwin -> Path.join([System.user_home!(), "Library", "Application Support", "symphony"])
+      _other -> Path.join(xdg_home("XDG_DATA_HOME", [".local", "share"]), "symphony")
+    end
     |> maybe_append_release_subdir()
   end
 
   defp default_logs_root do
-    [System.user_home!(), "Library", "Logs", "symphony"]
-    |> Path.join()
+    case platform() do
+      :darwin -> Path.join([System.user_home!(), "Library", "Logs", "symphony"])
+      _other -> Path.join(xdg_home("XDG_STATE_HOME", [".local", "state"]), "symphony")
+    end
     |> maybe_append_release_subdir()
+  end
+
+  # An XDG variable is used only when it names an absolute path, as the specification says.
+  defp xdg_home(variable, fallback) do
+    case System.get_env(variable) do
+      "/" <> _rest = path -> path
+      _unset_or_relative -> Path.join([System.user_home!() | fallback])
+    end
+  end
+
+  # `:paths_platform` (`:darwin` or `:linux`) lets tests pick the platform's defaults.
+  defp platform do
+    case Application.get_env(@app, :paths_platform) do
+      platform when platform in [:darwin, :linux] -> platform
+      _unset -> elem(:os.type(), 1)
+    end
   end
 
   defp maybe_append_release_subdir(base) do

@@ -597,6 +597,39 @@ defmodule SymphonyElixir.UsageLimitTest do
       assert Providers.reserves(Config.settings!()) == %{"anthropic" => 0.9, "opencode-go" => 0.8}
     end
 
+    test "Anthropic's endpoint is claude's own by default and takes an http(s) address" do
+      write_workflow_file!(Workflow.workflow_file_path())
+      assert Schema.Execution.base_url(Config.settings!().execution, "anthropic") == nil
+      assert Providers.base_urls(Config.settings!()) == %{}
+
+      providers = %{anthropic: %{base_url: " https://llm-gateway.example.com/ ", reserve: 0.9}}
+      write_workflow_file!(Workflow.workflow_file_path(), execution_providers: providers)
+      assert Schema.Execution.base_url(Config.settings!().execution, "anthropic") == "https://llm-gateway.example.com"
+      assert Schema.Execution.reserve(Config.settings!().execution, "anthropic") == 0.9
+      assert Providers.base_urls(Config.settings!()) == %{"anthropic" => "https://llm-gateway.example.com"}
+
+      for blank <- [nil, ""] do
+        write_workflow_file!(Workflow.workflow_file_path(), execution_providers: %{anthropic: %{base_url: blank}})
+        assert Schema.Execution.base_url(Config.settings!().execution, "anthropic") == nil
+      end
+
+      assert "execution.providers.anthropic.base_url" in SystemSchema.operator_key_paths()
+      refute "execution.providers.opencode-go.base_url" in SystemSchema.operator_key_paths()
+    end
+
+    test "an endpoint that is not an http(s) address, or on another provider, is refused naming the key" do
+      for {providers, words} <- [
+            {%{anthropic: %{base_url: "ftp://example.com"}}, "`execution.providers.anthropic.base_url` must be an http:// or https:// address"},
+            {%{anthropic: %{base_url: "not a url"}}, "`execution.providers.anthropic.base_url` must be an http:// or https:// address"},
+            {%{anthropic: %{base_url: 8080}}, "`execution.providers.anthropic.base_url` must be an http:// or https:// address"},
+            {%{"opencode-go": %{base_url: "https://example.com"}}, "unknown symphony.yml key `execution.providers.opencode-go.base_url`"}
+          ] do
+        write_workflow_file!(Workflow.workflow_file_path(), execution_providers: providers)
+        assert {:error, {:invalid_workflow_config, message}} = Config.validate_repo_workflows()
+        assert message =~ words
+      end
+    end
+
     test "a reserve is refused for a provider whose usage Symphony can't read, naming the key" do
       for {providers, words} <- [
             {%{openai: %{reserve: 0.9}}, "`execution.providers.openai.reserve` is not accepted: Symphony can't read OpenAI's usage"},

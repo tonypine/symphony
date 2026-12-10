@@ -160,7 +160,10 @@ type Driver struct {
 	// (desktopuser.go).
 	LoginWindowPreferences string
 	KcpasswordFile         string
-	Log                    *log.Logger
+	// CABundle is the system's roots and Symphony's own CA as one file every sandbox reads, when
+	// Symphony serves hosts with its own CA (caBundleEnv); empty for the system's bundle.
+	CABundle string
+	Log      *log.Logger
 
 	mu       sync.Mutex
 	desktops map[string]*http.Server
@@ -170,6 +173,8 @@ type Driver struct {
 	// desktopUser names the desktop user EnsureDesktopUser keeps in place of DesktopUser: a proof's
 	// scratch account.
 	desktopUser string
+	// existingDesktopUser: desktopUser is a user to use as it is (UseExistingDesktopUser).
+	existingDesktopUser bool
 
 	adaptersMu      sync.Mutex
 	androidMu       sync.Mutex
@@ -316,7 +321,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		// The home names the desktop user in an access entry, which chmod refuses for a user that
 		// is not there.
 		if _, err := d.EnsureDesktopUser(ctx); err != nil {
-			return box, fmt.Errorf("the desktop user %s: %w", DesktopUser, err)
+			return box, fmt.Errorf("the desktop user %s: %w", d.desktopUserName(), err)
 		}
 		if err := d.shareHome(ctx, home, user); err != nil {
 			return box, err
@@ -469,7 +474,7 @@ func (d *Driver) ownedDir(ctx context.Context, dir string, user account) (made b
 // giving it the home itself: it reaches nothing in the home but while one of the sandbox's desktop
 // jobs runs (openHome).
 func (d *Driver) shareHome(ctx context.Context, home string, user account) error {
-	for _, entry := range []string{"user:" + user.name + " allow " + homeRights, desktopInherited} {
+	for _, entry := range []string{"user:" + user.name + " allow " + homeRights, d.desktopInherited()} {
 		if _, err := d.run(ctx, d.Tools.Chmod, "+a", entry, home); err != nil {
 			return err
 		}
@@ -481,10 +486,13 @@ func (d *Driver) shareHome(ctx context.Context, home string, user account) error
 // is made in the home (only_inherit), and gives nothing on the home itself, so without the home's
 // search right nothing in it is reached. desktopOpen is that right, the home's only, which the
 // desktop user holds while one of the sandbox's desktop jobs runs, under the desktop lock.
-var (
-	desktopInherited = "user:" + DesktopUser + " allow " + homeRights + ",only_inherit"
-	desktopOpen      = "user:" + DesktopUser + " allow " + folderRights
-)
+func (d *Driver) desktopInherited() string {
+	return "user:" + d.desktopUserName() + " allow " + homeRights + ",only_inherit"
+}
+
+func (d *Driver) desktopOpen() string {
+	return "user:" + d.desktopUserName() + " allow " + folderRights
+}
 
 // openHome gives the desktop user the sandbox's home for one desktop job, once the job holds the
 // desktop lock and the desktop user is still the one at the desktop, and answers how to take it
@@ -495,16 +503,16 @@ func (d *Driver) openHome(ticket, home string) func() (func(), error) {
 		defer cancel()
 		if console, found, err := d.consoleUser(ctx); err != nil {
 			return nil, err
-		} else if !found || console.name != DesktopUser {
-			return nil, fmt.Errorf("%s left the desktop before the job ran", DesktopUser)
+		} else if !found || console.name != d.desktopUserName() {
+			return nil, fmt.Errorf("%s left the desktop before the job ran", d.desktopUserName())
 		}
-		if _, err := d.run(ctx, d.Tools.Chmod, "+a", desktopOpen, home); err != nil {
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
 			return nil, err
 		}
 		return func() {
 			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			defer cancel()
-			if _, err := d.run(ctx, d.Tools.Chmod, "-a", desktopOpen, home); err != nil {
+			if _, err := d.run(ctx, d.Tools.Chmod, "-a", d.desktopOpen(), home); err != nil {
 				d.Log.Printf("sandbox %s: the desktop user keeps the home after its desktop job: %v", userName(ticket), err)
 			}
 		}, nil
@@ -526,8 +534,8 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 		}
 		home := filepath.Join(d.HomeRoot, entry.Name())
 		// An entry the home does not have is not an error: chmod says so, and nothing is left open.
-		_, _ = d.run(ctx, d.Tools.Chmod, "-a", desktopOpen, home)
-		_, _ = d.run(ctx, d.Tools.Chmod, "-a", "user:"+DesktopUser+" allow "+homeRights, home)
+		_, _ = d.run(ctx, d.Tools.Chmod, "-a", d.desktopOpen(), home)
+		_, _ = d.run(ctx, d.Tools.Chmod, "-a", "user:"+d.desktopUserName()+" allow "+homeRights, home)
 	}
 }
 
@@ -666,10 +674,17 @@ func (d *Driver) proxyPort(ticket string) int {
 // variable: Mix and Hex (HEX_CACERTS_PATH), OpenSSL's tools and the runner itself, an OTP release,
 // for its calls to Symphony (SSL_CERT_FILE). Node, Python's
 // certifi and the system's curl carry or find their roots without securityd, so they need none.
+//
+// When Symphony serves hosts with its own CA, CABundle is the system's roots and that CA as one file
+// (trust.Trust.WriteBundle, under /private/etc too), named in its place, and to Node as well
+// (NODE_EXTRA_CA_CERTS): the runner's calls to Symphony trust it.
 const caBundle = "/etc/ssl/cert.pem"
 
-func caBundleEnv() []string {
-	return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
+func (d *Driver) caBundleEnv() []string {
+	if d.CABundle == "" {
+		return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
+	}
+	return []string{"HEX_CACERTS_PATH=" + d.CABundle, "SSL_CERT_FILE=" + d.CABundle, "NODE_EXTRA_CA_CERTS=" + d.CABundle}
 }
 
 // proxyEnv sends what goes out of the machine to the sandbox's proxy, and what goes to the loopback
@@ -956,8 +971,8 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		if !found {
 			return desktop.Job{}, errors.New("no one is logged in at the desktop")
 		}
-		if console.name != DesktopUser {
-			return desktop.Job{}, fmt.Errorf("the desktop belongs to %q, not %s: desktop jobs run only as %s", console.name, DesktopUser, DesktopUser)
+		if name := d.desktopUserName(); console.name != name {
+			return desktop.Job{}, fmt.Errorf("the desktop belongs to %q, not %s: desktop jobs run only as %s", console.name, name, name)
 		}
 		user, found, err := d.lookup(ctx, userName(ticket))
 		if err != nil {
@@ -994,7 +1009,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 				"HOME=" + jobHome, "USER=" + account.name, "LOGNAME=" + account.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
 				"CFFIXED_USER_HOME=" + jobHome, "TMPDIR=" + filepath.Join(state, desktopTemporary),
 			}, proxyEnv(port)...)
-			return append(env, caBundleEnv()...)
+			return append(env, d.caBundleEnv()...)
 		}
 		build := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
 		build = append(build, user.uid, user.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
@@ -1107,7 +1122,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		// The version is Symphony's pin: Claude Code's own updater stays off.
 		"DISABLE_AUTOUPDATER=1",
 	}, proxyEnv(d.proxyPort(ticket))...)
-	env = append(env, caBundleEnv()...)
+	env = append(env, d.caBundleEnv()...)
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])
 	}

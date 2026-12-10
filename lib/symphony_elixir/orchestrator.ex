@@ -12146,7 +12146,8 @@ defmodule SymphonyElixir.Orchestrator do
       usage_windows: state.usage_windows,
       working: for({_issue_id, %{run_profile: %{provider: provider}}} <- state.running, do: provider),
       tokens_today: state.provider_tokens_today,
-      reserves: Providers.reserves(Config.settings!())
+      reserves: Providers.reserves(Config.settings!()),
+      base_urls: Providers.base_urls(Config.settings!())
     })
   end
 

@@ -94,7 +94,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: false}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.commit_identity == RunSpec.commit_identity(clone)
-      assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
+      assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low", base_url: nil}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
       assert spec.claude_code_version == version
@@ -125,6 +125,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2", egress: ["only.example.com"]) == {:ok, "run-2"}
       assert RunStore.get_run_spec("run-2").egress == ["only.example.com"]
+    end
+
+    test "the model's endpoint, when the run's agent has one of its own, is in the run's egress" do
+      host!("linux", 4, 0)
+      model = %{harness: "claude", base_url: "https://model.example:8443"}
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", egress: ["only.example.com"], agent: model) == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").egress == ["only.example.com", "model.example:8443"]
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2", egress: [], agent: %{base_url: "https://model.example"}) == {:ok, "run-2"}
+      assert RunStore.get_run_spec("run-2").egress == ["model.example:443"]
+
+      not_an_address = %{base_url: "not an address"}
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-3", egress: ["a.example"], agent: not_an_address) == {:ok, "run-3"}
+      assert RunStore.get_run_spec("run-3").egress == ["a.example"]
     end
 
     test "a repository that sets no allowed domains, blocks the network or cannot be read sends none" do

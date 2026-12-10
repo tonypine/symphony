@@ -120,6 +120,9 @@ defmodule SymphonyElixir.Application do
              SymphonyElixir.RunStore,
              # After the run store, before the orchestrator: it starts with the seeded runs and pauses.
              qa_seed_child_spec(),
+             # After the run store and the secret store, before the orchestrator: a headless
+             # Symphony's Claude token (`SYMPHONY_CLAUDE_TOKEN`), stored before the first dispatch.
+             SymphonyElixir.Infrastructure.ClaudeTokenFromEnv,
              # After the run store, where it keeps its records, and before the orchestrator, which
              # asks it for builds.
              # Before the orchestrator, whose dispatch gate asks it for a missing runner; its build's
@@ -140,6 +143,8 @@ defmodule SymphonyElixir.Application do
              report_scheduler_child_spec(),
              SymphonyElixir.Setup,
              SymphonyElixir.HttpServer,
+             # After the HTTP server: it serves the paths hosts use through its endpoint, over HTTPS.
+             SymphonyElixir.Infrastructure.HostsListener,
              # After the HTTP server: Tailscale Serve publishes the paths hosts use to its port.
              SymphonyElixir.Infrastructure.AgentUrl,
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.

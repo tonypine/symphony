@@ -44,6 +44,7 @@ defmodule SymphonyElixir.Infrastructure do
     Host,
     HostManifest,
     HostReport,
+    HostsListener,
     HostVm,
     Pairing,
     Provider,
@@ -203,14 +204,20 @@ defmodule SymphonyElixir.Infrastructure do
           token: String.t(),
           secret_id: String.t(),
           expires_at: String.t(),
-          user_data: String.t()
+          user_data: String.t(),
+          agent_url: String.t(),
+          ca_pem: String.t() | nil
         }
 
   @typedoc """
   What cloud-init carries besides the token: the agent channel's address and, when a network account
   exists, the single-use key the machine joins the tailnet with.
   """
-  @type enrolment :: %{agent_url: String.t(), tailnet_auth_key: String.t() | nil}
+  @type enrolment :: %{
+          :agent_url => String.t(),
+          :tailnet_auth_key => String.t() | nil,
+          optional(:ca_pem) => String.t() | nil
+        }
 
   @typedoc "An environment with its current revision (nil before its first save) and its host."
   @type environment_view :: %{environment: record(), revision: record() | nil, host: record() | nil}
@@ -479,7 +486,10 @@ defmodule SymphonyElixir.Infrastructure do
 
   The user-data names the agent channel's address: `opts`' `agent_url` (a home-network address, say),
   else the tailnet's (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`); with neither, the mint is
-  refused (`:no_agent_url`). When a network account exists, its driver mints the key the machine
+  refused (`:no_agent_url`). When the address is Symphony's own HTTPS listener's
+  (`SymphonyElixir.Infrastructure.HostsListener`), the answer carries its authority's certificate
+  (`ca_pem`, nil for any other address), which the user-data writes beside the address. The answer
+  names the address too (`agent_url`), for an installer that writes the agent's files itself. When a network account exists, its driver mints the key the machine
   joins the tailnet with, valid as long as the token; a refused key refuses the mint.
   """
   @spec mint_enrolment_token(String.t(), keyword()) :: {:ok, enrolment_token()} | error()
@@ -497,14 +507,16 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, tailnet_auth_key} <- tailnet_auth_key(),
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       token = secret_id <> "." <> value
-      enrolment = %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key}
+      ca_pem = HostsListener.ca_pem_for(agent_url)
+      enrolment = %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key, ca_pem: ca_pem}
 
       user_data =
         if Keyword.get(opts, :platform) == "macos",
           do: macos_enrolment_script(token, enrolment),
           else: enrolment_user_data(token, enrolment)
 
-      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}}
+      minted = %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}
+      {:ok, Map.merge(minted, %{agent_url: agent_url, ca_pem: ca_pem})}
     end
   end
 
@@ -651,8 +663,9 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   The cloud-init user-data a machine (Ubuntu 24.04) boots with to enrol under an enrolment token
-  (Owned's Add a machine…). It installs Docker with Compose, writes the token (root only) and the
-  agent channel's address where the host agent reads them, joins the tailnet when it carries a key
+  (Owned's Add a machine…). It installs Docker with Compose, writes the token (root only), the
+  agent channel's address and, when the enrolment carries one (`ca_pem`), Symphony's own authority
+  (`/etc/symphony-agent/ca.pem`, which the download and the agent trust) where the host agent reads them, joins the tailnet when it carries a key
   (the key file is removed once used), downloads the agent from the channel
   (`<agent_url>/binary/<arch>`) and starts it as the `symphony-agent` service. The token and the
   tailnet key are the only secrets it carries, both single use.
@@ -660,6 +673,7 @@ defmodule SymphonyElixir.Infrastructure do
   @spec enrolment_user_data(String.t(), enrolment()) :: String.t()
   def enrolment_user_data(token, %{agent_url: agent_url} = enrolment) when is_binary(token) and is_binary(agent_url) do
     tailnet_auth_key = Map.get(enrolment, :tailnet_auth_key)
+    ca_pem = Map.get(enrolment, :ca_pem)
 
     files = [
       {"/etc/symphony-agent/enrolment-token", "0600", token},
@@ -667,12 +681,13 @@ defmodule SymphonyElixir.Infrastructure do
       {"/etc/systemd/system/symphony-agent.service", "0644", @agent_unit}
     ]
 
+    files = if ca_pem, do: files ++ [{"/etc/symphony-agent/ca.pem", "0644", ca_pem}], else: files
     files = if tailnet_auth_key, do: files ++ [{"/etc/symphony-agent/tailnet-auth-key", "0600", tailnet_auth_key}], else: files
 
     commands =
       if(tailnet_auth_key, do: @tailnet_commands, else: []) ++
         [
-          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5 -o /usr/local/bin/symphony-agent \"$(cat /etc/symphony-agent/url)/binary/$(dpkg --print-architecture)\"",
+          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5#{curl_ca(ca_pem)} -o /usr/local/bin/symphony-agent \"$(cat /etc/symphony-agent/url)/binary/$(dpkg --print-architecture)\"",
           "chmod 0755 /usr/local/bin/symphony-agent",
           "systemctl enable --now docker",
           "systemctl daemon-reload",
@@ -698,8 +713,8 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   The script a Mac's host VM (a macOS guest of tart, which has no cloud-init) is provisioned with,
   run as root in the guest by the Mac's machine agent (`tart exec`, on its standard input, so the
-  token is on no command line). It writes the token (root only) and the agent channel's address where
-  the host agent reads them, gives the guest's file system a disk the machine grew, installs mise
+  token is on no command line). It writes the token (root only), the agent channel's address and
+  Symphony's own authority when the enrolment carries one (`ca.pem`) where the host agent reads them, gives the guest's file system a disk the machine grew, installs mise
   at `/opt/homebrew/bin/mise` when the guest has none (the runners and the runtime cache run it),
   joins the tailnet when it carries a key (the key file is removed once used), downloads the agent
   from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent`, has it
@@ -713,6 +728,12 @@ defmodule SymphonyElixir.Infrastructure do
   @spec macos_enrolment_script(String.t(), enrolment()) :: String.t()
   def macos_enrolment_script(token, %{agent_url: agent_url} = enrolment) when is_binary(token) and is_binary(agent_url) do
     tailnet_auth_key = Map.get(enrolment, :tailnet_auth_key)
+    ca_pem = Map.get(enrolment, :ca_pem)
+
+    authority =
+      if ca_pem,
+        do: ["cat > /etc/symphony-agent/ca.pem <<'PEM'", String.trim_trailing(ca_pem), "PEM"],
+        else: []
 
     tailnet =
       if tailnet_auth_key,
@@ -736,17 +757,20 @@ defmodule SymphonyElixir.Infrastructure do
         "umask 022",
         "mkdir -p /etc/symphony-agent /opt/symphony",
         "printf '%s' #{shell_quote(agent_url)} > /etc/symphony-agent/url",
-        "(umask 077 && printf '%s' #{shell_quote(token)} > /etc/symphony-agent/enrolment-token)",
-        "# The disk the machine grew, given to the guest's file system.",
-        "diskutil apfs resizeContainer disk0s2 0 >/dev/null 2>&1 || true",
-        "# Homebrew refuses root: it runs as the user who owns it.",
-        "brew_owner=$(stat -f %Su /opt/homebrew)",
-        "brew() { sudo -u \"$brew_owner\" -H env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 /opt/homebrew/bin/brew \"$@\"; }",
-        "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise"
+        "(umask 077 && printf '%s' #{shell_quote(token)} > /etc/symphony-agent/enrolment-token)"
       ] ++
+        authority ++
+        [
+          "# The disk the machine grew, given to the guest's file system.",
+          "diskutil apfs resizeContainer disk0s2 0 >/dev/null 2>&1 || true",
+          "# Homebrew refuses root: it runs as the user who owns it.",
+          "brew_owner=$(stat -f %Su /opt/homebrew)",
+          "brew() { sudo -u \"$brew_owner\" -H env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 /opt/homebrew/bin/brew \"$@\"; }",
+          "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise"
+        ] ++
         tailnet ++
         [
-          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5 -o /opt/symphony/symphony-agent.new \"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\"",
+          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5#{curl_ca(ca_pem)} -o /opt/symphony/symphony-agent.new \"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\"",
           "chmod 0755 /opt/symphony/symphony-agent.new",
           "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent",
           "# The desktop user desktop jobs run as, logged in by macOS from the next boot.",
@@ -759,6 +783,10 @@ defmodule SymphonyElixir.Infrastructure do
       "\n"
     ) <> "\n"
   end
+
+  # The download of the agent trusts Symphony's own authority when the enrolment carries one.
+  defp curl_ca(nil), do: ""
+  defp curl_ca(_ca_pem), do: " --cacert /etc/symphony-agent/ca.pem"
 
   # A text in single quotes for sh: a quote inside closes, escapes and reopens.
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
@@ -774,7 +802,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:credential_refused, reason}) when is_binary(reason), do: reason
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
-  def refusal_message(:no_agent_url), do: "Symphony has no address a machine can reach it at: start Tailscale on this Mac."
+  def refusal_message(:no_agent_url), do: "Symphony has no address a machine can reach it at: start Tailscale on this Mac, or set SYMPHONY_AGENT_URL."
   def refusal_message({:invalid_settings, reasons}) when is_list(reasons), do: Enum.join(reasons, " ")
   def refusal_message(:settings_being_applied), do: "The host VM is applying its settings; change them once it has."
   def refusal_message(:no_machine_facts), do: "The machine has not said what it has yet."

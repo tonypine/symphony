@@ -208,6 +208,9 @@ public struct StateSnapshot: Equatable {
         public var reserve: Double?
         /// A window reached the reserve, so new runs on it wait until the window resets.
         public var atReserve: Bool
+        /// The endpoint claude reaches it at (`execution.providers.<provider>.base_url`, Anthropic's only); nil for its
+        /// own, and before Symphony listed it.
+        public var baseURL: String?
 
         public init(
             id: String,
@@ -224,7 +227,8 @@ public struct StateSnapshot: Equatable {
             working: Int = 0,
             tokensToday: Int = 0,
             reserve: Double? = nil,
-            atReserve: Bool = false
+            atReserve: Bool = false,
+            baseURL: String? = nil
         ) {
             self.id = id
             self.name = name ?? id
@@ -241,6 +245,7 @@ public struct StateSnapshot: Equatable {
             self.tokensToday = tokensToday
             self.reserve = reserve
             self.atReserve = atReserve
+            self.baseURL = baseURL
         }
     }
 
@@ -1062,7 +1067,8 @@ public enum SymphonyState {
                 working: provider.working ?? 0,
                 tokensToday: provider.tokensToday ?? 0,
                 reserve: provider.reserve,
-                atReserve: provider.atReserve ?? false
+                atReserve: provider.atReserve ?? false,
+                baseURL: provider.baseUrl
             )
         }
         return .state(snapshot)
@@ -1219,6 +1225,7 @@ public enum SymphonyState {
             let tokensToday: Int?
             let reserve: Double?
             let atReserve: Bool?
+            let baseUrl: String?
         }
 
         struct Waiting: Decodable {

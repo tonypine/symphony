@@ -44,7 +44,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
         {:ok, driver} = QaStepDriver.start_link(driver_options(context, pass.job))
         steps_options = steps_options(context, pass, driver, tmp_dir)
 
-        result = Steps.run(__MODULE__.HostAgent, pass.job, context.workspace, Mcp.harness_settings(), pass.steps, steps_options)
+        result = Steps.run(__MODULE__.HostAgent, pass.job, context.workspace, Mcp.harness_settings(context.spec), pass.steps, steps_options)
         send(context.walker, {Walk, :stepped_qa, SteppedQa.result(result)})
         ended(result)
 

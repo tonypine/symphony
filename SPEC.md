@@ -3027,7 +3027,10 @@ not require recognizing or validating extension fields unless that extension is 
     `ANTHROPIC_DEFAULT_OPUS_MODEL` set to `<model>`. A `claude` run whose provider is
     `opencode-go` starts with the same env shape on
     `ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic` and `ANTHROPIC_AUTH_TOKEN`
-    from `OPENCODE_API_KEY`.
+    from `OPENCODE_API_KEY`. A `claude` run on `anthropic` starts with `ANTHROPIC_BASE_URL` set to
+    `execution.providers.anthropic.base_url` when one is set, and no other change: it signs in as
+    it always does. A run on a host carries it in its spec's `agent.base_url`, and the runner starts
+    Claude Code with it the same way.
   - If the provider's key variable is unset or blank, the run fails before the agent starts with
     an error naming the run kind and the variable. The key MUST NOT be written to config, logs,
     the audit log, the run store, or transcripts.
@@ -5201,7 +5204,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, which Connect Claude stores: Symphony runs Claude Code's own
   `claude setup-token` in a pseudo-terminal it owns, in the mode that opens no browser, hands the
   sign-in address to the person and types back the code they paste, and keeps the long-lived token
-  it prints, with an expiry a year after it is put. While there is no token, a run that would go to
+  it prints, with an expiry a year after it is put. A Symphony started without the Mac app takes
+  the token at start from `SYMPHONY_CLAUDE_TOKEN`, stored the same way (a token equal to the stored
+  one is left as it is), and removes the variable from its own environment. While there is no token, a run that would go to
   a host is held, not sent ("Claude not connected"); once it is past its expiry, held as "Claude
   connection expired". Neither hold is an error or counts toward the dispatch loop guard; a
   connection runs a dispatch cycle at once. Disconnect deletes the token. The value is never
@@ -5314,7 +5319,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 #### 10.0.1 The Run API
 
 A runner reaches Symphony only through the Run API, `/run-api/<run_id>/*`, at the address its
-spec names (`api_url`), with the run's bearer token (`Authorization: Bearer`). The token is minted
+spec names (`api_url`), always `https://`: Tailscale Serve's, a configured public name, or Symphony's
+own HTTPS listener for hosts, whose certificate authority the host received at enrolment and gives
+the runner as its CA bundle. With the run's bearer token (`Authorization: Bearer`). The token is minted
 when the run is dispatched, given to the sandbox's environment only, stored by Symphony as its
 SHA-256 digest alone, and revoked when the run ends; a token that does not open the run is `401`.
 The sandbox runs untrusted code, so nothing the runner sends names what it acts on: every call acts
