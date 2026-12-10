@@ -17,6 +17,9 @@ defmodule SymphonyElixir.WorkspaceSync do
     * the workspace's: its commits are pushed to the PR's branch first;
     * the recorded one: the workspace is reset to it, then it is pushed.
 
+  A workspace a run on a host left on no branch (its push detaches it) is put back on its pull
+  request's branch first.
+
   A reset never loses work: a workspace with uncommitted or untracked files is never reset, and
   neither is one whose heads diverge (each has commits the other lacks). Both are blocked, naming
   the work. The choice is recorded on the ticket's ledger as one `workspace.synced` event with the
@@ -98,6 +101,7 @@ defmodule SymphonyElixir.WorkspaceSync do
 
     with :ok <- local(opts),
          {:ok, head} <- local_head(workspace),
+         :ok <- reattach(issue, workspace, opts, git),
          :ok <- on_expected_branch(workspace, opts),
          {:ok, number} <- pr_number(issue, opts),
          {:ok, pr_head} <- fetch_pr_head(workspace, number, git) do
@@ -164,6 +168,22 @@ defmodule SymphonyElixir.WorkspaceSync do
       nil -> {:error, :head_unreadable}
       head -> {:ok, head}
     end
+  end
+
+  # A run on a host pushes the ticket's branch into the clone this workspace is a worktree of, and
+  # detaches the workspace to move it (`SymphonyElixir.RemoteRuns.RepoClone.detach_workspaces/2`).
+  # A workspace on no branch cannot push (a landing run's fix, a push of its own commits), so it is
+  # put back on its pull request's branch at the head it holds, its files untouched; the sync then
+  # moves it to the newest head as on any workspace. A branch git will not switch to (checked out
+  # elsewhere) leaves it detached.
+  defp reattach(issue, workspace, opts, git) do
+    with nil <- WorkspaceHead.branch(workspace, nil),
+         %{branch: branch} when is_binary(branch) and branch != "" <- TicketPullRequest.get(repo_key(issue, opts), issue.id),
+         {output, status} when status != 0 <- git.(["switch", "--quiet", "-C", branch], workspace) do
+      Logger.warning("#{issue.identifier}'s workspace stays on no branch: #{branch} could not be checked out: #{String.trim(output)}")
+    end
+
+    :ok
   end
 
   defp on_expected_branch(workspace, opts) do

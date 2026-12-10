@@ -123,6 +123,26 @@ defmodule SymphonyElixir.WorkspaceSyncTest do
     end
   end
 
+  describe "sync/3: a workspace a host run's push left on no branch" do
+    test "is put back on its pull request's branch, then on the PR head", %{root: root, workspace: workspace, base: base} do
+      :ok = TicketPullRequest.put(@repo_key, @issue_id, %{pr_url: @pr_url, branch: "auto/TP-1"})
+      pr_head = commit!(workspace, "pushed from the host")
+      publish!(workspace, pr_head)
+      git!(workspace, ["switch", "-q", "--detach", base])
+
+      assert {:ok, %{head: ^pr_head, winner: :pull_request, action: :reset}} = sync(workspace)
+      assert git!(workspace, ["branch", "--show-current"]) == "auto/TP-1"
+      assert head!(workspace) == pr_head
+
+      # A branch another worktree holds leaves the workspace detached; the sync still runs.
+      git!(workspace, ["switch", "-q", "--detach", base])
+      git!(workspace, ["worktree", "add", "-q", Path.join(root, "other"), "auto/TP-1"])
+
+      assert {:ok, %{head: ^pr_head}} = sync(workspace)
+      assert git!(workspace, ["branch", "--show-current"]) == ""
+    end
+  end
+
   describe "sync/3: a workspace with local work is never reset" do
     test "uncommitted or untracked files block the run, naming them", %{workspace: workspace, base: base} do
       pr_head = commit!(workspace, "upkeep merge")
