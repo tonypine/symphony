@@ -91,7 +91,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == spec
       assert {:ok, ^spec} = RunSpec.stored("run-1")
       assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
-      assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
+      assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: false}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.commit_identity == RunSpec.commit_identity(clone)
       assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
@@ -1045,6 +1045,117 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
                   - {name: Api, kind: backend, roles: [api], path: api, source: package.json, app: {foreground: true}}
                 """}
 
+  describe "the tree a run works on" do
+    test "a ticket branch behind the base gets the base merged in: the base's manifest steers it, never the ticket's edit, and the merged tree keys the caches",
+         %{root: root, clone: clone} do
+      host!("linux", 2, 0)
+      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{"pnpm-lock.yaml" => "pnpm lock\n"}) end)
+      base_commit = push_file!(root, "later.txt", "the base moved on\n")
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.") == {:ok, "run-1"}
+
+      spec = RunStore.get_run_spec("run-1")
+      {:ok, base_manifest} = RepoManifest.read(clone, base_commit)
+      assert %{base_commit: ^base_commit, merge_base: true} = spec.repo
+      assert spec.manifest == base_manifest.raw
+      assert spec.caches == [%{path: "pnpm-lock.yaml", sha256: sha256("pnpm lock\n")}, %{path: "yarn.lock", sha256: sha256("lock\n")}]
+      assert spec.prompt == "Fix it."
+    end
+
+    test "a ticket branch up to date with the base runs the base's manifest, whatever the branch made of it, with nothing to merge",
+         %{root: root, clone: clone, base_commit: base_commit} do
+      host!("linux", 2, 0)
+      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
+      {:ok, base_manifest} = RepoManifest.read(clone, base_commit)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert %{repo: %{merge_base: false}, manifest: manifest} = RunStore.get_run_spec("run-1")
+      assert manifest == base_manifest.raw
+
+      # A branch at the base commit itself, and one that shares no history with the base.
+      git!(clone, ["branch", "auto/SY-2", base_commit])
+      assert Dispatcher.dispatch(%{@ticket | identifier: "SY-2"}, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert %{repo: %{merge_base: false}, manifest: ^manifest} = RunStore.get_run_spec("run-2")
+
+      orphan = git_output!(clone, ["commit-tree", @empty_tree, "-m", "unrelated"])
+      git!(clone, ["branch", "auto/SY-3", orphan])
+      assert Dispatcher.dispatch(%{@ticket | identifier: "SY-3"}, :implementation, run_id: "run-3") == {:ok, "run-3"}
+      assert %{manifest: ^manifest} = RunStore.get_run_spec("run-3")
+    end
+
+    test "a ticket branch whose merge with the base conflicts runs as it is, on the base's manifest as of the commit it holds, and its agent is told to merge",
+         %{root: root, clone: clone, base_commit: old_base} do
+      host!("linux", 2, 0)
+      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
+      base_commit = push_manifest_change!(root, "# the base moved on\n")
+      {:ok, old_base_manifest} = RepoManifest.read(clone, old_base)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.\n") == {:ok, "run-1"}
+      spec = RunStore.get_run_spec("run-1")
+      assert %{merge_base: false} = spec.repo
+      assert spec.manifest == old_base_manifest.raw
+      assert "Fix it.\n\n## The branch is behind main\n\n" <> note = spec.prompt
+      assert note =~ "`git merge #{base_commit}`"
+
+      # A run with no prompt of its own carries the note alone.
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert "## The branch is behind main" <> _rest = RunStore.get_run_spec("run-2").prompt
+    end
+
+    test "a branch held at a base commit with no manifest the loader takes runs the base commit's", %{root: root, clone: clone} do
+      host!("linux", 2, 0)
+      seed = Path.join(root, "seed")
+      File.write!(Path.join(seed, ".symphony/manifest.yml"), "version: 6\nproducts: nope\n")
+      git!(seed, ["commit", "-q", "-am", "refused manifest"])
+      git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> File.write!(Path.join(seed, "README.md"), "branch\n") end)
+      git!(seed, ["checkout", "-q", "main"])
+      File.cp!(Path.join(@manifests, "cal_com.yml"), Path.join(seed, ".symphony/manifest.yml"))
+      File.write!(Path.join(seed, "README.md"), "base\n")
+      git!(seed, ["commit", "-q", "-am", "fixed manifest, conflicting readme"])
+      git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+      base_commit = git_output!(seed, ["rev-parse", "HEAD"])
+
+      dispatch = fn -> assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"} end
+      log = ExUnit.CaptureLog.capture_log(dispatch)
+      {:ok, base_manifest} = RepoManifest.read(clone, base_commit)
+      assert RunStore.get_run_spec("run-1").manifest == base_manifest.raw
+      assert log =~ "so the base commit's stands in"
+    end
+
+    @tag manifest: "symphony"
+    test "the host is picked among the places the base's manifest gives as of the commit the run's tree holds",
+         %{root: root, clone: clone} do
+      host_id = host!("linux", 2, 0)
+      # The base moves to Linux; a branch cut before it, which conflicts with it, still runs on the macOS places.
+      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> File.write!(Path.join(seed, ".symphony/manifest.yml"), "# mine\n", [:append]) end)
+      _base_commit = push_cal_com_manifest!(root)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_host}
+      # The gate reads no branch: the base's own manifest places it.
+      assert Dispatcher.hold(@ticket) == nil
+      assert Dispatcher.dispatch(%{@ticket | identifier: "SY-9"}, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert %{host_id: ^host_id} = RunStore.get_run_spec("run-2")
+    end
+
+    test "a pull request's head and a QA run's head merge nothing and run the base's manifest as of the commit they hold",
+         %{root: root, clone: clone, base_commit: old_base} do
+      host!("linux", 2, 0)
+      head = ticket_branch!(root, clone, "fix-it", fn seed -> put_manifest!(seed, "formbricks", %{}) end)
+      git!(Path.join(root, "seed"), ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "#{head}:refs/heads/fix-it"])
+      _base_commit = push_file!(root, "later.txt", "later\n")
+      {:ok, old_base_manifest} = RepoManifest.read(clone, old_base)
+      subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: head}}
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "pr-1", subject: subject, branch: "fix-it") == {:ok, "pr-1"}
+      assert %{repo: %{merge_base: false}, manifest: manifest} = RunStore.get_run_spec("pr-1")
+      assert manifest == old_base_manifest.raw
+
+      assert Dispatcher.dispatch(@ticket, :qa, run_id: "run-qa", qa: %{head: head}, branch: "qa/SY-1") == {:ok, "run-qa"}
+      assert %{repo: %{merge_base: false}, manifest: ^manifest} = RunStore.get_run_spec("run-qa")
+    end
+  end
+
   describe "a QA run" do
     @tag manifest: "formbricks"
     test "goes to a host when a product has an app environment: its spec carries the adapters, the pass and its steps, and the clone keeps its head",
@@ -1282,6 +1393,54 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), branch])
     git!(seed, ["checkout", "-q", "main"])
     rev_parse!(seed, branch)
+  end
+
+  # A ticket's branch as an earlier run left it in Symphony's clone: one commit off origin's main as
+  # it stands now, made by `change` in the seed. Its head commit.
+  defp ticket_branch!(root, clone, branch, change) do
+    seed = Path.join(root, "seed")
+    git!(seed, ["checkout", "-q", "-B", "work-#{System.unique_integer([:positive])}", "main"])
+    change.(seed)
+    git!(seed, ["add", "-A"])
+    git!(seed, ["commit", "-q", "-m", branch])
+    head = rev_parse!(seed, "HEAD")
+    git!(seed, ["push", "-q", clone, "HEAD:refs/heads/#{branch}"])
+    git!(seed, ["checkout", "-q", "main"])
+    head
+  end
+
+  # The fixture manifest `name` as the seed's manifest, with `files` beside it.
+  defp put_manifest!(seed, name, files) do
+    File.cp!(Path.join(@manifests, name <> ".yml"), Path.join(seed, ".symphony/manifest.yml"))
+    for {path, contents} <- files, do: File.write!(Path.join(seed, path), contents)
+  end
+
+  # The cal_com manifest committed on origin's main over the one there: the new base commit.
+  defp push_cal_com_manifest!(root) do
+    seed = Path.join(root, "seed")
+    File.cp!(Path.join(@manifests, "cal_com.yml"), Path.join(seed, ".symphony/manifest.yml"))
+    git!(seed, ["commit", "-q", "-am", "linux"])
+    git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+    git_output!(seed, ["rev-parse", "HEAD"])
+  end
+
+  # A commit on origin's main that writes `path`: the new base commit.
+  defp push_file!(root, path, contents) do
+    seed = Path.join(root, "seed")
+    File.write!(Path.join(seed, path), contents)
+    git!(seed, ["add", path])
+    git!(seed, ["commit", "-q", "-m", path])
+    git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+    git_output!(seed, ["rev-parse", "HEAD"])
+  end
+
+  # A commit on origin's main that adds `comment` to its manifest: the new base commit.
+  defp push_manifest_change!(root, comment) do
+    seed = Path.join(root, "seed")
+    File.write!(Path.join(seed, ".symphony/manifest.yml"), comment, [:append])
+    git!(seed, ["commit", "-q", "-am", "base"])
+    git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+    git_output!(seed, ["rev-parse", "HEAD"])
   end
 
   defp rev_parse!(dir, ref) do

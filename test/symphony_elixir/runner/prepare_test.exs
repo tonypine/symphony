@@ -148,6 +148,47 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == pushed
   end
 
+  test "a branch behind the base is merged with the base commit when the spec says so, and left as it was when the merge conflicts",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "change.txt"), "change\n")
+    commit!(seed, "change")
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    branch_head = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    git!(seed, ["checkout", "-q", "main"])
+    File.write!(Path.join(seed, "base.txt"), "base moved\n")
+    commit!(seed, "base moved")
+    git!(seed, ["push", "-q", origin, "main"])
+    base_commit = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    identity = %{"name" => "Pat Example", "email" => "pat@example.com"}
+    repo = Map.merge(spec["repo"], %{"base_commit" => base_commit, "base_branch" => "main", "merge_base" => true})
+    spec = %{spec | "repo" => repo} |> Map.put("commit_identity", identity)
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["log", "-1", "--format=%P %s"]) |> String.trim() == "#{branch_head} #{base_commit} Merge main into tp-1-change"
+    assert File.read!(Path.join(workspace, "base.txt")) == "base moved\n"
+
+    # Up to date already: no second merge.
+    merged = workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == merged
+
+    # A base that conflicts with the branch: the merge is aborted and the branch stays as it was.
+    conflicting = Path.join(Path.dirname(workspace), "conflicting")
+    File.write!(Path.join(seed, "change.txt"), "the base's own\n")
+    commit!(seed, "conflict")
+    git!(seed, ["push", "-q", origin, "main"])
+    conflict_base = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    spec = put_in(spec, ["repo", "base_commit"], conflict_base)
+
+    assert Prepare.run(spec, Keyword.put(options, :workspace, conflicting)) == :ok
+    assert conflicting |> git!(["rev-parse", "HEAD"]) |> String.trim() == branch_head
+    assert conflicting |> git!(["status", "--porcelain"]) == ""
+  end
+
   test "a QA run's branch is set to the head its pass verifies, whatever the sandbox held", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
     git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
     File.write!(Path.join(seed, "change.txt"), "first\n")

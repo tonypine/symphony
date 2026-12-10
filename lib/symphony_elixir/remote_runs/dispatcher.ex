@@ -7,8 +7,15 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   `dispatch/3` reads the repository's manifest (`.symphony/manifest.yml`) at the base commit of
   Symphony's clone (`origin/<base branch>`; `SymphonyElixir.RemoteRuns.RepoClone`, the checkout
-  `workspace.source` or `workspace.repo` names), picks the host among the places the manifest gives a
-  run of its kind, in order (`SymphonyElixir.RepoManifest.placement/2`,
+  `workspace.source` or `workspace.repo` names), and settles the tree the run works on: the head of
+  the run's branch in the clone (the ticket's branch a run left there, a pull request's head, a QA
+  run's `qa.head`), else the base commit. A ticket's branch behind the base gets the base merged in
+  by the runner (`repo.merge_base`) when `git merge-tree` merges it cleanly; one whose merge
+  conflicts runs as it is, and its prompt tells the agent to merge. The manifest that steers the run
+  is never the ticket's own edit of it: it is the base's, as of the base commit the tree holds (the
+  base commit itself once merged), so a branch older than the base never runs the base's newer
+  commands on files it does not have. It picks the host among the places that manifest gives a run
+  of its kind, in order (`SymphonyElixir.RepoManifest.placement/2`,
   `SymphonyElixir.RemoteRuns.Placement.pick_in_order/3`: a QA run of an Android product goes where
   an emulator runs), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
   before it mints the run's token (the Run API reads the spec to know the run), records
@@ -154,11 +161,12 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     # The address first: a run held for it touches no clone.
     with {:ok, symphony_url} <- symphony_url(opts),
          :ok <- claude_token(opts),
-         {:ok, place} <- place(ticket, place_opts),
-         :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
-         :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]) do
+         {:ok, base} <- base(ticket, place_opts),
+         :ok <- fetch_pull_request_head(base.clone, Keyword.get(opts, :subject), opts[:branch]),
+         :ok <- keep_qa_head(base.clone, opts[:qa], opts[:branch]),
+         {:ok, place} <- host(ticket, run_tree(base, work_tree(base, ticket, kind, opts)), place_opts) do
       api_url = "#{symphony_url}/run-api/#{run_id}"
-      caches = Lockfiles.caches(place.clone, place.base_commit, place.manifest)
+      caches = Lockfiles.caches(place.clone, place.tree_commit, place.manifest)
       spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
       encoded = RunSpec.encode(spec)
 
@@ -429,23 +437,113 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
-  defp place(%{repo_key: repo_key} = ticket, opts) do
+  # The gate places a run by the base commit's manifest: it reads no branch.
+  defp place(ticket, opts) do
+    with {:ok, base} <- base(ticket, opts), do: host(ticket, run_tree(base, {:base, nil}), opts)
+  end
+
+  # The repository's clone, its base commit and the base commit's manifest, which holds every run of
+  # a repository without one or with one Symphony's loader refuses.
+  defp base(%{repo_key: repo_key}, opts) do
     base_branch = Config.base_branch(repo_key)
 
     with {:ok, clone} <- clone(repo_key, opts),
          {:ok, base_commit} <- given_base_commit(opts, clone, base_branch),
-         {:ok, manifest} <- manifest(clone, base_commit),
-         entries = RepoManifest.placement(manifest, Keyword.get(opts, :kind, :implementation)),
-         {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject), Keyword.get(opts, :reserve_for)),
+         {:ok, manifest} <- manifest(clone, base_commit) do
+      {:ok, %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest}}
+    end
+  end
+
+  # The host for a run on `place`'s tree, picked among the places its manifest gives the run's kind.
+  defp host(ticket, place, opts) do
+    entries = RepoManifest.placement(place.manifest, Keyword.get(opts, :kind, :implementation))
+
+    with {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject), Keyword.get(opts, :reserve_for)),
          capacity = Infrastructure.host_capacity(host_id),
          {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity, ticket),
          {:ok, claude_code} <- claude_code(runner.platform, capacity),
          image = Keyword.get_lazy(opts, :image, fn -> image(host_kind) end),
          :ok <- image_pull(image) do
-      place = %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest}
       {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
     end
   end
+
+  defp branch(ticket, opts), do: Keyword.get(opts, :branch, "auto/#{ticket.identifier}")
+
+  # The tree the run works on is the one the runner has after its checkout
+  # (`SymphonyElixir.Runner.Prepare`): a QA run's `qa.head`; else its branch as Symphony's clone
+  # holds it (the clone is the runner's origin; a pull request's head was fetched there just
+  # before), with the base commit merged in when a ticket's branch is behind it and git merges it
+  # cleanly (the tree `git merge-tree` writes, which the runner's merge makes again); else a new
+  # branch at the base commit. A branch whose merge conflicts is left as it is, and the agent is told
+  # to merge it. The tree's lockfiles key its caches.
+  #
+  # The manifest steers the run, so it is never the ticket's own: it is the base's, as of the base
+  # commit the tree holds (their merge base), so its commands name files the tree has; a tree that
+  # holds the base commit runs the base's. When that commit has no manifest Symphony's loader
+  # takes, the base commit's stands in.
+  defp run_tree(base, {:base, _head}), do: Map.merge(base, %{tree_commit: base.base_commit, behind_base: nil})
+  defp run_tree(base, {:merges, tree}), do: Map.merge(base, %{tree_commit: tree, behind_base: :merges})
+
+  defp run_tree(base, {behind_base, head}),
+    do: Map.merge(base, %{tree_commit: head, behind_base: behind_base, manifest: held_base_manifest(base, head)})
+
+  defp held_base_manifest(%{clone: clone, base_commit: base_commit} = base, head) do
+    case Workspace.safe_git(["-C", clone, "merge-base", head, base_commit]) do
+      {merge_base, 0} -> merge_base |> String.trim() |> base_manifest_at(base)
+      _unrelated -> base.manifest
+    end
+  end
+
+  defp base_manifest_at(base_commit, %{base_commit: base_commit} = base), do: base.manifest
+
+  defp base_manifest_at(commit, base) do
+    case RepoManifest.read(base.clone, commit) do
+      {:ok, manifest} ->
+        manifest
+
+      {:error, reason} ->
+        Logger.warning("The manifest at #{commit} in #{base.clone} could not be read, so the base commit's stands in: #{inspect(reason)}")
+        base.manifest
+    end
+  end
+
+  defp work_tree(base, _ticket, :qa, opts), do: head_tree(base, get_in(opts, [:qa, :head]))
+
+  defp work_tree(base, ticket, _kind, opts) do
+    case {branch_head(base.clone, branch(ticket, opts)), Keyword.get(opts, :subject, {:ticket, ticket.issue_id})} do
+      {nil, _subject} -> {:base, nil}
+      {head, {:ticket, _issue_id}} -> ticket_branch_tree(base, head)
+      {head, _pull_request} -> head_tree(base, head)
+    end
+  end
+
+  defp head_tree(base, head) when is_binary(head) and head != base.base_commit, do: {nil, head}
+  defp head_tree(_base, _head), do: {:base, nil}
+
+  defp ticket_branch_tree(%{clone: clone, base_commit: base_commit} = base, head) do
+    cond do
+      head == base_commit -> {:base, nil}
+      git_ok?(clone, ["merge-base", "--is-ancestor", base_commit, head]) -> {nil, head}
+      true -> merge_tree(base, head)
+    end
+  end
+
+  defp merge_tree(%{clone: clone, base_commit: base_commit}, head) do
+    case Workspace.safe_git(["-C", clone, "merge-tree", "--write-tree", "--no-messages", head, base_commit]) do
+      {output, 0} -> {:merges, output |> String.split("\n", trim: true) |> hd()}
+      _conflicts -> {:conflicts, head}
+    end
+  end
+
+  defp branch_head(clone, branch) do
+    case Workspace.safe_git(["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}^{commit}"]) do
+      {sha, 0} -> String.trim(sha)
+      _none -> nil
+    end
+  end
+
+  defp git_ok?(clone, args), do: match?({_output, 0}, Workspace.safe_git(["-C", clone | args]))
 
   # What `run.start` names of the runner: its tree, the platform the host reported, and that
   # platform's tarball's SHA-256, which the host checks the tarball it downloads against. A host
@@ -702,13 +800,14 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       git_url: opts[:git_url],
       api_url: opts[:api_url],
       base_commit: place.base_commit,
-      branch: Keyword.get(opts, :branch, "auto/#{ticket.identifier}"),
+      merge_base: place.behind_base == :merges,
+      branch: branch(ticket, opts),
       base_branch: place.base_branch,
       limits: Keyword.get(opts, :limits, @default_limits),
       image: place.image,
       runner_tree: place.runner.tree,
       claude_code_version: place.claude_code.version,
-      prompt: prompt(kind, opts[:prompt], place.manifest),
+      prompt: kind |> prompt(opts[:prompt], place.manifest) |> behind_base_note(place),
       plan: opts[:plan],
       agent: Keyword.get(opts, :agent, %{}),
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
@@ -739,6 +838,22 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp prompt(_kind, prompt, _manifest), do: prompt
+
+  # A ticket's branch behind the base that git could not merge it with is run as it is: its agent
+  # merges the base in and resolves the conflicts.
+  defp behind_base_note(prompt, %{behind_base: :conflicts, base_branch: base_branch, base_commit: base_commit}) do
+    note = """
+    ## The branch is behind #{base_branch}
+
+    This branch does not have #{base_branch}'s latest commit (#{base_commit}), and merging it conflicts, so the \
+    workspace holds the branch as it was. Merge it first (`git merge #{base_commit}`), resolve the conflicts, \
+    and commit the merge before the rest of the work.
+    """
+
+    [prompt, note] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.map_join("\n\n", &String.trim_trailing/1)
+  end
+
+  defp behind_base_note(prompt, _place), do: prompt
 
   # A QA run drives every product with an app environment through its UI adapter: the one its
   # manifest names (`ui.adapter`), else its platform's default.
