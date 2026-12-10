@@ -18,6 +18,12 @@ defmodule SymphonyElixir.StrayProcesses do
   Symphony and the processes it still runs are never flagged. The dashboard
   shows the flagged processes. Each one is logged when it is first flagged and
   again when it is gone. Nothing is signalled.
+
+  The Symphony temp folders are never listed: a check asks, for each process over
+  the threshold, whether the `symphony-*` path it runs in or names is a folder. A
+  check so costs the same however many temp folders exist. (A `symphony-*` entry
+  that is a symlink is watched by the path it has in the temp folder, not by the
+  one it points to.)
   """
 
   use GenServer
@@ -42,7 +48,7 @@ defmodule SymphonyElixir.StrayProcesses do
   Starts the server. Options: `:name`, `:table` (reads the process table),
   `:running_workspaces` (returns `{:ok, paths}` for the runs in flight),
   `:orchestrator` (where the default `:running_workspaces`
-  looks), `:claude_tmp_dir`, `:tmp_dirs` and `:own_pid`.
+  looks), `:claude_tmp_dir`, `:tmp_dirs`, `:dir?` (`find/2`'s) and `:own_pid`.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -63,28 +69,75 @@ defmodule SymphonyElixir.StrayProcesses do
   def check(server), do: GenServer.call(server, :check, @check_timeout_ms)
 
   @doc """
-  The processes in `entries` under one of the `:watched` folders that have used
-  more than `:threshold_seconds` of CPU time, leaving out `:own_pid` and the
-  processes it still runs.
+  The processes in `entries` under one of the `:watched` folders, or in a Symphony
+  temp folder (a `symphony-*` folder in one of `:tmp_dirs`, none by default), that
+  have used more than `:threshold_seconds` of CPU time, leaving out `:own_pid` and
+  the processes it still runs. `:dir?` says whether a path is a folder
+  (`File.dir?/1` by default).
   """
   @spec find([LeftoverProcesses.entry()], keyword()) :: [warning()]
   def find(entries, opts) do
     watched = Keyword.fetch!(opts, :watched)
     threshold_seconds = Keyword.fetch!(opts, :threshold_seconds)
     spared = LeftoverProcesses.symphony_pids(entries, Keyword.fetch!(opts, :own_pid))
+    temp_folders = opts |> Keyword.get(:tmp_dirs, []) |> temp_folder_prefixes()
+    dir? = Keyword.get(opts, :dir?, &File.dir?/1)
 
     entries
     |> Enum.flat_map(fn entry ->
       seconds = Table.cpu_seconds(Map.get(entry, :cpu_time))
 
       if is_integer(seconds) and seconds > threshold_seconds and not MapSet.member?(spared, entry.pid) and
-           LeftoverProcesses.under_roots?(entry, watched) do
+           (LeftoverProcesses.under_roots?(entry, watched) or in_temp_folder?(entry, temp_folders, dir?)) do
         [%{pid: entry.pid, start_time: entry.start_time, command: entry.command, cwd: entry.cwd, cpu_time: entry.cpu_time, cpu_seconds: seconds}]
       else
         []
       end
     end)
     |> Enum.sort_by(&{-&1.cpu_seconds, &1.pid})
+  end
+
+  # What a path in a Symphony temp folder starts with, for each temp folder as given and with
+  # symlinks resolved (as `LeftoverProcesses.root_paths/1` gives them), and the pattern that finds
+  # it on a command line: after the same characters `LeftoverProcesses.under_roots?/2` takes as the
+  # start of a path argument, up to the next `/`.
+  defp temp_folder_prefixes(tmp_dirs) do
+    tmp_dirs
+    |> Enum.flat_map(&LeftoverProcesses.root_paths/1)
+    |> Enum.uniq()
+    |> Enum.map(fn dir ->
+      prefix = Path.join(dir, "symphony-")
+      {prefix, Regex.compile!("(?<=^|[\\s=:'\"<>])" <> Regex.escape(prefix) <> "([^/]*)")}
+    end)
+  end
+
+  defp in_temp_folder?(%{cwd: cwd, command: command}, temp_folders, dir?) do
+    Enum.any?(temp_folders, fn {prefix, pattern} ->
+      Enum.any?(cwd_temp_folder(cwd, prefix) ++ command_temp_folders(command, prefix, pattern), dir?)
+    end)
+  end
+
+  # The one `symphony-*` path a working folder can be in: the temp folder's entry it is, or is under.
+  defp cwd_temp_folder(cwd, prefix) when is_binary(cwd) do
+    case cwd do
+      <<^prefix::binary-size(byte_size(prefix)), rest::binary>> -> [prefix <> hd(String.split(rest, "/", parts: 2))]
+      _elsewhere -> []
+    end
+  end
+
+  defp cwd_temp_folder(_cwd, _prefix), do: []
+
+  # Every `symphony-*` path the command line may name: a name ends where the path goes on (`/`),
+  # the line ends, or at a blank or a quote, and a folder's name may itself hold blanks.
+  defp command_temp_folders(command, prefix, pattern) do
+    for [name] <- Regex.scan(pattern, command, capture: :all_but_first),
+        stop <- name_ends(name),
+        do: prefix <> binary_part(name, 0, stop)
+  end
+
+  defp name_ends(name) do
+    breaks = for [{at, _length}] <- Regex.scan(~r/[\s'"]/, name, return: :index), do: at
+    breaks ++ [byte_size(name)]
   end
 
   @impl true
@@ -160,7 +213,9 @@ defmodule SymphonyElixir.StrayProcesses do
         with {:ok, entries} <- table.() do
           entries
           |> find(
-            watched: watched_roots(settings.workspace.root, claude_tmp_dir, Keyword.get_lazy(opts, :tmp_dirs, &default_tmp_dirs/0)),
+            watched: watched_roots(settings.workspace.root, claude_tmp_dir),
+            tmp_dirs: Keyword.get_lazy(opts, :tmp_dirs, &default_tmp_dirs/0),
+            dir?: Keyword.get(opts, :dir?, &File.dir?/1),
             threshold_seconds: minutes * 60,
             own_pid: Keyword.get_lazy(opts, :own_pid, &LeftoverProcesses.own_pid/0)
           )
@@ -191,11 +246,11 @@ defmodule SymphonyElixir.StrayProcesses do
     end
   end
 
-  defp watched_roots(workspace_root, claude_tmp_dir, tmp_dirs) do
-    temp_folders = Enum.flat_map(tmp_dirs, &Path.wildcard(Path.join(&1, "symphony-*")))
+  # The Symphony temp folders are not among them: `find/2` looks each one up (see the moduledoc).
+  defp watched_roots(workspace_root, claude_tmp_dir) do
     claude_folders = Path.wildcard(Path.join(claude_tmp_dir, "claude-*"))
 
-    [Path.expand(workspace_root) | Enum.filter(claude_folders ++ temp_folders, &File.dir?/1)]
+    [Path.expand(workspace_root) | Enum.filter(claude_folders, &File.dir?/1)]
     |> expand_roots()
   end
 

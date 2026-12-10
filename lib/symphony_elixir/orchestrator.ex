@@ -387,6 +387,9 @@ defmodule SymphonyElixir.Orchestrator do
     # The ledger's one-time history backfill runs in a task: startup never waits for it. The pause
     # backfill runs in the same task right after it: it reads the events the ledger's backfill writes.
     TicketEvents.Backfill.start(run: &SymphonyElixir.Pauses.Backfill.run_after_ledger/1)
+    # Once, in a task: the `workspace.removed` events an older Symphony repeated on every ended
+    # ticket at every start are deleted (`SymphonyElixir.TicketEvents.RepeatedRemovals`).
+    _ = TicketEvents.RepeatedRemovals.start()
     # Once per boot: a ticket an idle run parked before parks asked a question gets the question,
     # the releasable reason and the push a park gives today, in a task of its own.
     IdlePark.Backfill.start(configured_repo_keys(repo_key))
@@ -9490,11 +9493,15 @@ defmodule SymphonyElixir.Orchestrator do
          true <- owner == self() do
       monotonic_ms = System.monotonic_time(:millisecond)
       system_ms = System.system_time(:millisecond)
-      {snapshot, parts_ms} = build_snapshot(state, DateTime.utc_now(), monotonic_ms)
-      build_ms = System.monotonic_time(:millisecond) - monotonic_ms
-      :ets.insert(@snapshot_table, [{@snapshot_key, snapshot, monotonic_ms, system_ms}, {@snapshot_timing_key, build_ms, parts_ms}])
-      log_slow_snapshot_build(build_ms, parts_ms)
-      SituationRecorder.snapshot_published(snapshot)
+      # One read of the config for the whole build: its parts ask for the settings of each repository
+      # and ticket, and the build only reads.
+      Config.pinned(fn ->
+        {snapshot, parts_ms} = build_snapshot(state, DateTime.utc_now(), monotonic_ms)
+        build_ms = System.monotonic_time(:millisecond) - monotonic_ms
+        :ets.insert(@snapshot_table, [{@snapshot_key, snapshot, monotonic_ms, system_ms}, {@snapshot_timing_key, build_ms, parts_ms}])
+        log_slow_snapshot_build(build_ms, parts_ms)
+        SituationRecorder.snapshot_published(snapshot)
+      end)
     else
       _ -> :ok
     end

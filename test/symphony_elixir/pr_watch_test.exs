@@ -10,6 +10,7 @@ defmodule SymphonyElixir.PrWatchTest do
   defmodule FailingStore do
     def get_ticket_state(_issue_id), do: {:error, :store_down}
     def list_ticket_states(_repo_key), do: {:error, :store_down}
+    def list_watched_ticket_states(_repo_key), do: {:error, :store_down}
     def list_all_ticket_states, do: {:error, :store_down}
   end
 

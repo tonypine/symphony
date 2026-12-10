@@ -145,11 +145,19 @@ defmodule SymphonyElixir.WorkspaceRebuild do
   Records on the ticket's ledger that Symphony removed its workspace, as a `workspace.removed`
   event: `"terminal"` when the ticket ended, `"age_gc"` for the age GC's reclaim, and `"cleanup"` for
   the allow list's others (`SymphonyElixir.WorkspaceRemoval`). A ticket read without its id records
-  nothing.
+  nothing, and neither does a removal the ticket's record already ends with: the same reason, with
+  nothing written on the ticket since. Every start asks for the removal of every ended ticket's
+  workspace again, and a removal of what is already gone is no news.
   """
   @spec record_removal(String.t() | nil, String.t() | nil, atom() | String.t() | nil) :: :ok
   def record_removal(repo_key, issue_id, reason) when is_binary(issue_id) do
-    _ = TicketSignals.record_event(repo_key, issue_id, @removed, %{reason: removal_reason(reason)})
+    reason = removal_reason(reason)
+
+    case RunStore.last_ticket_event(issue_id) do
+      %{type: @removed, payload: %{reason: ^reason}} -> :ok
+      _other -> TicketSignals.record_event(repo_key, issue_id, @removed, %{reason: reason})
+    end
+
     :ok
   end
 
