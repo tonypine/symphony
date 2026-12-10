@@ -491,6 +491,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       refute MainWorkflows.fix_ticket?("symphony", "TP-1")
       refute MainWorkflows.fix_ticket?(nil, "TP-1520")
       assert MainWorkflows.red_workflows(repos: {:error, :no_config}) == []
+      # Without options, the configured repos and the default run store are read.
+      assert is_list(MainWorkflows.red_workflows())
 
       # A run with no commit or workflow is no run; a kept entry with no ticket is no fix ticket.
       assert MainWorkflows.failed(%{}, opts) == {:error, :invalid_build}
