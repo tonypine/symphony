@@ -1,0 +1,79 @@
+name: macos-host-e2e
+
+# The Mac host sandbox, end to end, on our own runners in the ci-macos tart VM: ci-macos itself is the
+# host (no nested VM). The PR's host agent is installed as a launchd daemon and enrolled against a
+# headless Symphony (bin/symphony, no Mac app) beside it; a ticket's coding run is dispatched to it,
+# the real runner and the real Claude Code run in the sandbox, and only the model is faked
+# (scripts/ci/host-e2e/scripted_model.py). It asserts what is Mac-specific only (the Linux job proves
+# dispatch, push, pull request and review), and the scripted run stops before the push.
+#
+# One at a time across the whole repository: ci-macos has two runners, and two host agents cannot
+# share a machine. The runner user needs sudo without a password: scripts/ci/macos-host-e2e-setup.sh,
+# run once inside the VM by a person.
+#
+# NOT YET A GATE: manual dispatch only, until the seams the job needs land (see
+# scripts/ci/macos-host-e2e.sh, "Seams this job waits on"). The triggers it gets then are below.
+on:
+  workflow_dispatch:
+  # pull_request:
+  #   paths:
+  #     - host_agent/internal/sandbox/**
+  #     - lib/symphony_elixir/runner/runtimes.ex
+  #     - lib/symphony_elixir/runner/prepare.ex
+  #     - lib/symphony_elixir/runner/tool_homes.ex
+  #     - .symphony/manifest.yml
+  #     - scripts/ci/macos-host-e2e*.sh
+  #     - scripts/ci/macos-host-leftovers*.sh
+  #     - scripts/ci/host-e2e/**
+  #     - .github/workflows/macos-host-e2e.yml
+  # release:
+  #   types: [published]
+
+concurrency:
+  group: macos-host-e2e
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mac-host:
+    name: mac-host
+    runs-on: [self-hosted, macOS, tahoe]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sudo without a password
+        run: |
+          sudo -n true 2>/dev/null || {
+            echo "::error::The runner user needs sudo without a password: a person runs scripts/ci/macos-host-e2e-setup.sh once inside ci-macos."
+            exit 1
+          }
+
+      - name: Nothing left by an earlier job
+        run: scripts/ci/macos-host-leftovers.sh
+
+      - name: The scripted model's tests
+        run: python3 -I scripts/ci/host-e2e/scripted_model_test.py
+
+      - name: Mac host, end to end
+        run: scripts/ci/macos-host-e2e.sh "$RUNNER_TEMP/macos-host-e2e"
+
+      - name: Teardown
+        if: always()
+        run: scripts/ci/macos-host-e2e.sh --teardown "$RUNNER_TEMP/macos-host-e2e"
+
+      - name: Nothing left behind
+        if: always()
+        run: scripts/ci/macos-host-leftovers.sh
+
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-host-e2e-logs
+          path: ${{ runner.temp }}/macos-host-e2e/logs
+          if-no-files-found: ignore
