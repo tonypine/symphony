@@ -1263,6 +1263,35 @@ defmodule SymphonyElixir.SituationTest do
              } = compute(record(), events, live(%{running: %{@id => %{run_kind: "rework", started_at: @at}}}))
     end
 
+    test "a step paused on a question you answered reads as waiting on the run to pick up your answer until the step starts again" do
+      running = live(%{running: %{@id => %{run_kind: "rework", started_at: @at}}})
+      code = %{step_id: "code", title: "Write the code", mode: "delegated"}
+      paused = event("step.completed", Map.merge(code, %{outcome: "paused", question_id: "q-1"}), %{run_id: "run-3"})
+      answered = event("question.answered", %{question_id: "q-1", answer: "Go on"}, %{at: @later})
+      delivered = event("question.answer_delivered", %{question_id: "q-1", run_id: "run-3"}, %{run_id: "run-3", at: @later})
+      events = [started(), event("step.started", code, %{run_id: "run-3"}), paused]
+
+      # Not answered yet: the open question reads first, so nothing here waits on the run.
+      assert %{word: "Working"} = compute(record(), events, running)
+
+      assert %{
+               kind: "working",
+               word: "Waiting on the run to pick up your answer",
+               cause: "Your answer is on its way to the run.",
+               next: "It goes on with the code step once it has your answer.",
+               since: @later,
+               step: %{id: "code"},
+               run: %{id: "run-3", label: "Rework #2"}
+             } = compute(record(), events ++ [answered], running)
+
+      assert %{word: "Waiting on the run to pick up your answer", cause: "Rework #2 got your answer at " <> _rest} =
+               compute(record(), events ++ [answered, delivered], running)
+
+      # The step runs again: working.
+      again = event("step.started", code, %{run_id: "run-3", at: @later})
+      assert %{word: "Working on the code step"} = compute(record(), events ++ [answered, delivered, again], running)
+    end
+
     test "with no step open it reads the run" do
       running = live(%{running: %{@id => %{run_kind: :qa, started_at: @at}}})
 

@@ -31,6 +31,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "question.answered" => "question",
     "question.withdrawn" => "question",
     "question.reopened" => "question",
+    "question.answer_delivered" => "question",
     "question.not_asked" => "question",
     "decision.requested" => "question",
     "decision.recorded" => "question",

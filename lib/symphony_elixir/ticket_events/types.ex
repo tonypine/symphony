@@ -200,7 +200,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   the reason and its `cause`: `ticket_moved`, `restarted`, `hold_cleared`, `superseded`, `superseded_by_move`, `settled`, or
   `run_ended` for a question that holds nothing), each naming the question by `question_id`, and `question.reopened` when the Director
   takes an answer back, after which the question is open again and its next answer is a new
-  `question.answered`. `question.not_asked` is the request a run was refused because it reached its
+  `question.answered`. `question.answer_delivered` is the answer reaching the runner of the run on a
+  host that asked (its host's agent acked it, `delivery_id` naming which answer when one was taken
+  back). `question.not_asked` is the request a run was refused because it reached its
   limit of requests (`cap`), with the `title` and `question` it would have asked: nothing is asked and
   nothing pauses.
 
@@ -837,6 +839,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [question_id: :string],
       optional: [title: :string, by: :map] ++ @signal,
       idempotency: :writer
+    },
+    "question.answer_delivered" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [question_id: :string, run_id: :string],
+      optional: [delivery_id: :string] ++ @signal,
+      idempotency: {:fields, [:delivery_id]}
     },
     "question.not_asked" => %{
       writers: [:machine],

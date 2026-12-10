@@ -30,7 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, CommandStream, HostVm}
-  alias SymphonyElixir.{Questions, RunStore}
+  alias SymphonyElixir.{Questions, RunStore, TicketEvents}
   alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
   @typedoc "An answer as a run receives it: the person's words, the option they picked, and the question it answers."
@@ -202,8 +202,19 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   defp refuse_run_starts(_host_id, _command, _why, _permanence), do: :ok
 
-  defp record_delivered(%{type: "answer", run_id: run_id, question_id: question_id} = command),
-    do: RunStore.put_answer_delivered(run_id, Map.get(command, :delivery_id) || question_id)
+  # An answer the host's agent acked reached the run's runner: the run's store and the ticket's
+  # history say so.
+  defp record_delivered(%{type: "answer", run_id: run_id, question_id: question_id} = command) do
+    delivery_id = Map.get(command, :delivery_id) || question_id
+    :ok = RunStore.put_answer_delivered(run_id, delivery_id)
+
+    with %{ticket: %{repo_key: repo_key, issue_id: issue_id}} <- RunStore.get_run_spec(run_id) do
+      payload = %{question_id: question_id, run_id: run_id, delivery_id: delivery_id}
+      read("the record of answer #{delivery_id} reaching run #{run_id}", fn -> TicketEvents.record(repo_key, issue_id, "question.answer_delivered", payload, run_id: run_id) end)
+    end
+
+    :ok
+  end
 
   defp record_delivered(%{type: "run.steer", run_id: run_id, steer_id: steer_id}) do
     case take_pending_steer(run_id, steer_id) do

@@ -471,6 +471,11 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert_receive {CommandStream, :command, %{id: again, type: "answer", question_id: ^question_id, delivery_id: ^delivery_id, answer: %{option: 1}}}
       assert {:ok, %{id: ^again}} = Control.acknowledge(host_id, again)
 
+      # Each delivery is on the ticket's history.
+      delivered = RunStore.list_ticket_events(@issue_id, types: ["question.answer_delivered"])
+      assert Enum.map(delivered, & &1.payload.delivery_id) == [question_id, delivery_id]
+      assert Enum.all?(delivered, &(&1.payload.run_id == "run-1" and &1.summary.title == "Your answer reached the run"))
+
       # Both deliveries acked: a connect sends neither again.
       restart_command_stream()
       assert {:ok, []} = Control.connect(host_id, nil)

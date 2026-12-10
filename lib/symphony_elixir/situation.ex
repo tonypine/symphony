@@ -726,15 +726,11 @@ defmodule SymphonyElixir.Situation do
 
   defp situation("working", %{running: running} = ctx) do
     started = open_run(ctx.events)
-    run_kind = run_kind(started, running)
-    label = run_label(started, run_kind)
-    step = current_step(started, ctx.events) || live_step(running)
 
-    word = working_word(running, step)
-    run = %{id: started && Map.get(started.payload, :run_id), kind: run_kind, number: started && Map.get(started.payload, :run_number), label: label}
-
-    base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
-    |> Map.merge(%{run: run, step: step && Map.take(step, [:id, :title])})
+    case answer_pickup(started, ctx.events) do
+      nil -> working(running, started, ctx)
+      pickup -> picking_up(running, started, pickup)
+    end
   end
 
   defp situation("done", ctx) do
@@ -1304,6 +1300,63 @@ defmodule SymphonyElixir.Situation do
   defp running_signature(nil), do: false
   defp running_signature(%{setting_up: true}), do: :setting_up
   defp running_signature(_running), do: true
+
+  # A run whose step paused on a question the Director answered since, and that has not started the
+  # step again: the answer is on its way to the run, or reached it (`question.answer_delivered`).
+  defp picking_up(running, started, %{step: step, answered: answered, delivered: delivered}) do
+    run_kind = run_kind(started, running)
+    label = run_label(started, run_kind)
+    run = %{id: Map.get(started.payload, :run_id), kind: run_kind, number: Map.get(started.payload, :run_number), label: label}
+
+    cause =
+      case delivered do
+        %Event{at: at} -> "#{label} got your answer at #{clock(at)} and has not started the #{step.id} step again yet."
+        nil -> "Your answer is on its way to the run."
+      end
+
+    base("working", "Waiting on the run to pick up your answer", cause, "It goes on with the #{step.id} step once it has your answer.", answered.at, %{step: step.id, run_id: run.id})
+    |> Map.merge(%{run: run, step: Map.take(step, [:id, :title])})
+  end
+
+  # The paused step of the open run whose question the Director answered after the pause, with the
+  # answer and its delivery to the run, while the run has not started the step again; else nil.
+  defp answer_pickup(nil, _events), do: nil
+
+  defp answer_pickup(%Event{payload: %{run_id: run_id}}, events) do
+    steps = Enum.filter(events, &(&1.run_id == run_id and &1.type in ["step.started", "step.completed"]))
+
+    with %Event{type: "step.completed", payload: %{outcome: "paused", question_id: question_id} = paused} = pause <- List.last(steps),
+         %Event{} = answered <- event_after(events, pause, "question.answered", question_id) do
+      %{
+        step: %{id: paused.step_id, title: Map.get(paused, :title)},
+        answered: answered,
+        delivered: event_after(events, answered, "question.answer_delivered", question_id)
+      }
+    else
+      _none -> nil
+    end
+  end
+
+  # The newest event of `type` naming `question_id` that comes after `event` in the ticket's history.
+  defp event_after(events, event, type, question_id) do
+    events
+    |> Enum.drop_while(&(&1 != event))
+    |> Enum.drop(1)
+    |> Enum.filter(&(&1.type == type and Map.get(&1.payload, :question_id) == question_id))
+    |> List.last()
+  end
+
+  defp working(running, started, ctx) do
+    run_kind = run_kind(started, running)
+    label = run_label(started, run_kind)
+    step = current_step(started, ctx.events) || live_step(running)
+
+    word = working_word(running, step)
+    run = %{id: started && Map.get(started.payload, :run_id), kind: run_kind, number: started && Map.get(started.payload, :run_number), label: label}
+
+    base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
+    |> Map.merge(%{run: run, step: step && Map.take(step, [:id, :title])})
+  end
 
   defp working_word(%{setting_up: true}, _step), do: "Setting up sandbox"
   defp working_word(_running, nil), do: "Working"
