@@ -299,7 +299,8 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       assert {:ok, %{jobs: [%{job_id: "202", log: "ok"}]}} = read({:job, "202"}, failed_only: false)
 
       bare = %{["api", "repos/acme/app/actions/jobs/202"] => json(job_payload("202", nil, %{"run_id" => nil}))}
-      assert {:ok, %{jobs: [%{job_id: "202", run_id: nil, conclusion: nil, failed_steps: []}]}} = read({:job, "202"}, [failed_only: false], bare)
+      assert {:ok, %{jobs: [job]}} = read({:job, "202"}, [failed_only: false], bare)
+      assert %{job_id: "202", run_id: nil, conclusion: nil, failed_steps: []} = job
     end
 
     test "refuses a job of another repository" do
