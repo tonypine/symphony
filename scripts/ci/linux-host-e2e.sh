@@ -226,13 +226,13 @@ YAML
 
   # 4. The host: this machine, enrolled against the local Symphony at its own HTTPS listener.
   enrolment="$(control POST infrastructure/hosts/enrolment_tokens -d '{"owner_id":"pac_owned"}')"
-  agent_url="$(echo "$enrolment" | jq -r .agent_url)"
+  agent_url="$(printf "%s" "$enrolment" | jq -r .agent_url)"
   case "$agent_url" in https://*) ;; *) log "the enrolment names no https address: $enrolment"; exit 1 ;; esac
   sudo mkdir -p /etc/symphony-agent
-  printf '%s' "$(echo "$enrolment" | jq -r .token)" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
+  printf '%s' "$(printf "%s" "$enrolment" | jq -r .token)" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
   sudo chmod 600 /etc/symphony-agent/enrolment-token
   printf '%s' "$agent_url" | sudo tee /etc/symphony-agent/url >/dev/null
-  echo "$enrolment" | jq -er .ca_pem | sudo tee /etc/symphony-agent/ca.pem >/dev/null
+  printf "%s" "$enrolment" | jq -er .ca_pem | sudo tee /etc/symphony-agent/ca.pem >/dev/null
   log "agent channel at $agent_url"
   curl -fsS --cacert /etc/symphony-agent/ca.pem -o "$work/symphony-agent" "$agent_url/binary/$(dpkg --print-architecture)"
   sudo install -m 0755 "$work/symphony-agent" /usr/local/bin/symphony-agent
