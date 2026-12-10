@@ -1,0 +1,57 @@
+# `route -n monitor` on a Mac. The RTM_MISS blocks are as recorded (2026-12-10; the peer addresses replaced by
+# documentation ones): 94 in 20 s, and nothing else, on a quiet Mac. The others follow route(8)'s print format.
+got message of size 120 on Thu Dec 10 18:07:40 2026
+RTM_MISS: Lookup failed on this address: len 120, pid: 0, seq 0, errno 0, flags:<DONE>
+locks:  inits: 
+sockaddrs: <DST>
+ 2001:db8::10
+
+got message of size 120 on Thu Dec 10 18:07:40 2026
+RTM_MISS: Lookup failed on this address: len 120, pid: 0, seq 0, errno 0, flags:<DONE>
+locks:  inits: 
+sockaddrs: <DST>
+ 2001:db8:0:3c8e::1
+
+got message of size 120 on Thu Dec 10 18:07:40 2026
+RTM_MISS: Lookup failed on this address: len 120, pid: 0, seq 0, errno 0, flags:<DONE>
+locks:  inits: 
+sockaddrs: <DST>
+ 192.0.2.7
+
+got message of size 64 on Thu Dec 10 18:08:02 2026
+RTM_NEWADDR: address being added to iface: len 64, metric 0, flags:<UP>
+sockaddrs: <NETMASK,IFP,IFA,BRD>
+ 255.255.255.0 en0:a4.83.e7.0.0.1 192.168.50.20 192.168.50.255
+
+got message of size 132 on Thu Dec 10 18:08:02 2026
+RTM_ADD: Add Route: len 132, pid: 312, seq 1, errno 0, flags:<UP,GATEWAY,STATIC>
+locks:  inits: 
+sockaddrs: <DST,GATEWAY,NETMASK>
+ default 192.168.50.1 default
+
+got message of size 136 on Thu Dec 10 18:08:03 2026
+RTM_ADD: Add Route: len 136, pid: 0, seq 0, errno 0, ifscope 4, flags:<UP,GATEWAY,HOST,DONE,WASCLONED,IFSCOPE,IFREF>
+locks:  inits: 
+sockaddrs: <DST,GATEWAY>
+ 192.168.50.7 192.168.50.1
+
+got message of size 136 on Thu Dec 10 18:08:03 2026
+RTM_RESOLVE: Route created by cloning: len 136, pid: 0, seq 0, errno 0, flags:<UP,HOST,DONE,LLINFO,WASCLONED>
+locks:  inits: 
+sockaddrs: <DST,GATEWAY>
+ 192.168.50.9 en0:1.2.3.4.5.6
+
+got message of size 120 on Thu Dec 10 18:07:40 2026
+RTM_MISS: Lookup failed on this address: len 120, pid: 0, seq 0, errno 0, flags:<DONE>
+locks:  inits: 
+sockaddrs: <DST>
+ 2001:db8::10
+
+got message of size 112 on Thu Dec 10 18:09:10 2026
+RTM_IFINFO: iface status change: len 112, if# 4, flags:<BROADCAST,SIMPLEX,MULTICAST>
+
+got message of size 132 on Thu Dec 10 18:09:10 2026
+RTM_DELETE: Delete Route: len 132, pid: 0, seq 0, errno 0, flags:<GATEWAY,DONE,STATIC>
+locks:  inits: 
+sockaddrs: <DST,GATEWAY,NETMASK>
+ default 192.168.50.1 default

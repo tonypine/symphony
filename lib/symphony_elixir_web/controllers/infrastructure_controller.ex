@@ -197,6 +197,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     with {:ok, token} <- field(params, "token"),
          attrs = params |> Map.take(~w(name ingress_mode agent_version kind)) |> Map.put("reached_at", AgentCommandStreamController.reached_at(conn)),
          {:ok, %{host: host, agent_credential: credential}} <- Infrastructure.enrol_host(token, attrs) do
+      :ok = Address.host_enrolled(host.id, attrs["reached_at"])
       {:ok, %{host: Payload.host(host), agent_credential: credential}}
     end
     |> answer(conn)

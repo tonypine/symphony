@@ -350,10 +350,13 @@ the Mac app reads the view again on each notice. Nothing polls.
   through the API (each live name, the public paths only, then `http_status:404`), a proxied CNAME to
   `<tunnel>.cfargotunnel.com` found and updated, never duplicated (a record of another type is refused with
   a sentence). The tunnel token is a secret (`provider_credential`, owned by the address) and reaches
-  `cloudflared tunnel run` in `TUNNEL_TOKEN` only; `Tunnels` supervises it, restarting with backoff, keeps
+  `cloudflared tunnel run` in `TUNNEL_TOKEN` only, with `--config` naming Symphony's own empty file
+  (`<state>/tunnels/cloudflared.yml`), so a `~/.cloudflared/config.yml` left from a setup by hand is
+  never read; a new token for the tunnel starts it again; `Tunnels` supervises it, restarting with backoff, keeps
   its last output lines, and tells `Address` when it stops, with its last error line, so the address says
   so at once. Each connector's process id is kept in `<state>/tunnels/<tunnel>.pid`; one left running by a
-  Symphony that stopped hard is stopped when `Tunnels` starts, before any connector runs again (a pid
+  Symphony that stopped hard is stopped when `Tunnels` starts, and one waiting out its restart backoff
+  is started at once when the address comes back (a network change), before any connector runs again (a pid
   whose process is no longer a `cloudflared tunnel` is left alone). `cloudflared` is Symphony's own: a pinned version per platform (`Cloudflared`: macOS and
   Linux, arm64 and amd64) downloaded from Cloudflare's GitHub releases, checked against its SHA-256, kept
   in `<state>/tools/cloudflared-<version>/`. A tunnel is deleted after its connections are cleared. Adding
@@ -378,8 +381,10 @@ the Mac app reads the view again on each notice. Nothing polls.
   `/agent` (`:host_agent` `url`, unless the operator set one, which keeps the hosts where the operator put
   them), and the enrolled hosts move: each host whose command stream came through another of Symphony's
   public names (name and port) is sent `agent.address` with the new `/agent`; a host on Symphony's own
-  listener on its network stays there. The name each host last connected at is kept on the host
-  (`reached_at`, first the name and port it enrolled at), so after a restart a host not heard from since
+  listener on its network stays there, and so does one on the tailnet: it reaches the same name and
+  port as the Funnel address, but through Serve, which `Tailscale-Funnel-Request` (set by Funnel only)
+  tells apart; it is kept as `tailnet:<name>`. The name each host last connected at is kept on the host
+  (`reached_at`, first the name and port it enrolled at, known to `Address` at once), so after a restart a host not heard from since
   is moved by it; a host Symphony keeps none of (enrolled before names were kept; but this Mac's own
   machine) is waited for and told nothing until it connects: at an old public name it is moved, anywhere
   else (the tailnet, the listener) it stays. The agent stores it as its `config/url`, acks, and reconnects there
@@ -408,14 +413,17 @@ the Mac app reads the view again on each notice. Nothing polls.
   addresses (which route by name) when it was already proxied, and is waited on for its TTL when it
   pointed elsewhere unproxied, the one case a cached answer would send a consumer to the old target. That
   wait (the TTL, at most 5 minutes) is a timer of `Address`, not a sleeping task: the live address is
-  looked after meanwhile (a connector that stops, a network change), and no other switch starts.
+  looked after meanwhile (a connector that stops, a network change), and no other switch starts. When
+  it ends, the new address is checked from outside again before anyone moves.
 - **A network change is a trigger:** when this machine's network changes, Symphony looks at every live
   address at once: one that reports no failure and answers from outside is left as it is, any other is
   brought back, a failed switch's leftovers are deleted (as the retry it replaces would have), and the
   retry's wait starts over. Changes within 2 s are one, and one look follows
   another no sooner than 30 s after it, so a busy network never becomes a stream of Cloudflare writes.
   `NetworkWatch` reads the OS's monitor (`route -n monitor` on a Mac, so a Mac running Symphony without
-  the app has it, `ip monitor address route` on Linux); on a Mac the app's `NWPathMonitor`
+  the app has it, `ip monitor address route` on Linux) and counts only an address or interface coming
+  or going and the default route changing: the Mac's routing socket also prints several `RTM_MISS` a
+  second, which would make the trigger a poll. The monitor is killed when Symphony stops; on a Mac the app's `NWPathMonitor`
   (`NetworkChangeNotifier`) also sends `POST /api/v1/control/infrastructure/network_changed`, the same
   change, taken as one. The doubling wait below is only for a failure no new event follows.
 - **At start, and until up:** a switch cut short is `failed`; the active and retiring addresses come up

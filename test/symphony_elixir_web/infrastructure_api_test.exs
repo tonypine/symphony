@@ -8,8 +8,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
+  alias SymphonyElixir.Infrastructure.{Address, Entity, Host, HostsListener, HostsTls, PublicAddress, Secret, Store}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
-  alias SymphonyElixir.Infrastructure.{Entity, HostsListener, HostsTls, PublicAddress, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -210,7 +210,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         |> control_on("/hosts/enrol", %{token: token, name: "lan-box", kind: "machine"})
         |> json_response(200)
 
-      assert %{reached_at: "192.168.1.20"} = Store.read(fn -> Store.get(SymphonyElixir.Infrastructure.Host, id) end)
+      assert %{reached_at: "192.168.1.20"} = Store.read(fn -> Store.get(Host, id) end)
+      # The address's owner knows it at once: a run there reports where the host reaches Symphony.
+      _state = :sys.get_state(Address)
+      assert Address.run_api_base(id, "https://agent.example") == "https://192.168.1.20"
     end
 
     test "the Director restarts or recreates a host VM through its machine; a host with none is refused" do

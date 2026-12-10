@@ -36,14 +36,21 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
 
   @doc """
   The name and port the host reached Symphony at, from its `Host` header (`name` on 443,
-  `name:port` on another), lowercased; the connection's host when the header has none.
+  `name:port` on another), lowercased; the connection's host when the header has none. A tailnet
+  name reached over the tailnet (Tailscale Serve), not through Funnel (whose requests carry
+  `Tailscale-Funnel-Request`), is `tailnet:<name>`: the same name and port as the Funnel address,
+  but not one of Symphony's public addresses, so a switch leaves the host there.
   """
   @spec reached_at(Conn.t()) :: String.t()
   def reached_at(conn) do
-    case Conn.get_req_header(conn, "host") do
-      [host | _rest] when host != "" -> host |> String.downcase() |> String.replace_suffix(":443", "")
-      _none -> conn.host
-    end
+    host =
+      case Conn.get_req_header(conn, "host") do
+        [host | _rest] when host != "" -> host |> String.downcase() |> String.replace_suffix(":443", "")
+        _none -> conn.host
+      end
+
+    tailnet? = host |> String.split(":") |> hd() |> String.ends_with?(".ts.net") and Conn.get_req_header(conn, "tailscale-funnel-request") == []
+    if tailnet?, do: "tailnet:" <> host, else: host
   end
 
   @spec index(Conn.t(), map()) :: Conn.t()

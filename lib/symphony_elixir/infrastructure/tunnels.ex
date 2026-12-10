@@ -1,9 +1,11 @@
 defmodule SymphonyElixir.Infrastructure.Tunnels do
   @moduledoc """
   The `cloudflared` connectors Symphony runs, one per Cloudflare tunnel its public address uses
-  (`SymphonyElixir.Infrastructure.Address`): `cloudflared tunnel --no-autoupdate run`, the tunnel's
-  token in the environment as `TUNNEL_TOKEN`, so it is on no command line (`ps`) and in no log. The
-  connector's ingress is the configuration Cloudflare keeps for the tunnel.
+  (`SymphonyElixir.Infrastructure.Address`): `cloudflared tunnel --config <dir>/cloudflared.yml
+  --no-autoupdate run`, the tunnel's token in the environment as `TUNNEL_TOKEN`, so it is on no
+  command line (`ps`) and in no log. The connector's ingress is the configuration Cloudflare keeps
+  for the tunnel; the config file is Symphony's own and empty, so a `~/.cloudflared/config.yml` or
+  `/etc/cloudflared/config.yml` left from a setup by hand is never read.
 
   A connector that stops is started again after 1 s, the wait doubling up to 5 minutes while it
   keeps stopping, and starting over once it ran a minute; each stop is told to `on_stop`
@@ -19,7 +21,8 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
   A restart of this process (it crashed) starts with no connector: the address's owner watches it
   and runs each connector again (`SymphonyElixir.Infrastructure.Address`).
 
-  Each running connector's process id is kept in `<state root>/tunnels/<tunnel id>.pid`. A
+  Each running connector's process id is kept in `<dir>/<tunnel id>.pid`, `<dir>` being
+  `<state root>/tunnels`. A
   connector left running when Symphony itself stopped hard (the BEAM killed, the machine's power)
   is stopped when this process starts, before any connector runs again: a pid file whose process
   is still a `cloudflared tunnel` is that orphan. Every pid file is then removed.
@@ -38,14 +41,16 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
   @doc """
   Starts the connectors' owner. `opts`: `:name`, `:on_stop`, `:timer` (`fn ms, message -> ref end`),
-  `:clock` (monotonic milliseconds) and `:pid_dir` (where the pid files are), for tests.
+  `:clock` (monotonic milliseconds) and `:dir` (where the config and pid files are), for tests.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
   @doc """
   Runs the connector of `tunnel_id` with `token` and the `cloudflared` at `path`, unless it runs
-  with that path; one that runs another `cloudflared` (an older version) is started again on this one.
+  with that token and path. One that runs with another token or another `cloudflared` (an older
+  version) is started again with these, and one waiting to start again after a stop starts now,
+  its wait starting over (the network it lacked may be back: `Address.network_back/1`).
   """
   @spec run(GenServer.server(), String.t(), String.t(), Path.t()) :: :ok
   def run(server, tunnel_id, token, path) when is_binary(tunnel_id) and is_binary(token) and is_binary(path) do
@@ -66,12 +71,16 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
   def init(opts) do
     Process.flag(:trap_exit, true)
     me = self()
-    pid_dir = Keyword.get_lazy(opts, :pid_dir, fn -> Path.join(Paths.state_root(), "tunnels") end)
-    stop_orphans(pid_dir)
+    dir = Keyword.get_lazy(opts, :dir, fn -> Path.join(Paths.state_root(), "tunnels") end)
+    stop_orphans(dir)
+    config = Path.join(dir, "cloudflared.yml")
+    :ok = File.mkdir_p(dir)
+    :ok = File.write(config, "{}\n")
 
     {:ok,
      %{
-       pid_dir: pid_dir,
+       pid_dir: dir,
+       config: config,
        on_stop: Keyword.get(opts, :on_stop, fn _tunnel_id, _sentence -> :ok end),
        timer: Keyword.get(opts, :timer, fn ms, message -> Process.send_after(me, message, ms) end),
        clock: Keyword.get(opts, :clock, fn -> System.monotonic_time(:millisecond) end),
@@ -82,7 +91,7 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
   @impl true
   def handle_call({:run, tunnel_id, token, path}, _from, state) do
     case Map.fetch(state.tunnels, tunnel_id) do
-      {:ok, %{path: ^path}} ->
+      {:ok, %{path: ^path, token: ^token, port: port}} when is_port(port) ->
         {:reply, :ok, state}
 
       {:ok, other} ->
@@ -117,10 +126,11 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
     end
   end
 
+  # A start whose wait was cut short (`run/4` started it already) finds it running: nothing to do.
   def handle_info({:start, tunnel_id}, state) do
     case Map.fetch(state.tunnels, tunnel_id) do
-      {:ok, tunnel} -> {:noreply, start(state, tunnel_id, %{tunnel | timer: nil})}
-      :error -> {:noreply, state}
+      {:ok, %{port: nil} = tunnel} -> {:noreply, start(state, tunnel_id, %{tunnel | timer: nil})}
+      _running_or_stopped -> {:noreply, state}
     end
   end
 
@@ -142,7 +152,11 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
   @impl true
   def terminate(_reason, state) do
-    Enum.each(state.tunnels, fn {id, tunnel} -> kill(tunnel) && drop_pid(state.pid_dir, id) end)
+    Enum.each(state.tunnels, fn {id, tunnel} ->
+      kill(tunnel)
+      drop_pid(state.pid_dir, id)
+    end)
+
     :ok
   end
 
@@ -152,7 +166,7 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
       :exit_status,
       :stderr_to_stdout,
       :hide,
-      args: ["tunnel", "--no-autoupdate", "run"],
+      args: ["tunnel", "--config", state.config, "--no-autoupdate", "run"],
       env: [{~c"TUNNEL_TOKEN", String.to_charlist(tunnel.token)}]
     ]
 

@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
 
   test "a connector's pid is kept while it runs; one left running by a Symphony that stopped hard is stopped at start", %{dir: dir, bin: bin} do
     pids = Path.join(dir, "pids")
-    tunnels = start(pid_dir: pids)
+    tunnels = start(dir: pids)
     :ok = Tunnels.run(tunnels, "t1", "tok", bin)
     assert wait_for(Path.join(dir, "pid"))
     Process.sleep(50)
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     File.write!(Path.join(pids, "reused.pid"), Integer.to_string(other_pid))
     File.write!(Path.join(pids, "junk.pid"), "not a pid")
 
-    _again = start(pid_dir: pids)
+    _again = start(dir: pids)
     assert Enum.find_value(1..100, fn _ -> if alive?(orphan_pid), do: Process.sleep(10) && nil, else: true end)
     assert alive?(other_pid)
     assert Path.wildcard(Path.join(pids, "*.pid")) == []
@@ -83,7 +83,9 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     assert wait_for(Path.join(dir, "token"))
     Process.sleep(50)
     assert File.read!(Path.join(dir, "token")) == "secret-token"
-    assert File.read!(Path.join(dir, "args")) == "tunnel --no-autoupdate run "
+    # Symphony's own config file, empty: no cloudflared config of the machine's is read.
+    assert [config] = Regex.run(~r{^tunnel --config (\S+) --no-autoupdate run $}, File.read!(Path.join(dir, "args")), capture: :all_but_first)
+    assert File.read!(config) == "{}\n"
     # Running it again changes nothing.
     assert Tunnels.run(tunnels, "t1", "secret-token", bin) == :ok
     assert Tunnels.running(tunnels) == ["t1"]
@@ -136,6 +138,46 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     assert_receive {:stopped, "t1", "cloudflared didn't start."}
   end
 
+  test "a connector waiting to start again starts at once when run again, its wait starting over", %{dir: dir, bin: bin} do
+    File.write!(Path.join(dir, "exit"), "")
+    tunnels = start()
+    :ok = Tunnels.run(tunnels, "t1", "tok", bin)
+    assert_receive {:stopped, "t1", _sentence}, 2_000
+    assert_receive {:timer, 1_000, {:start, "t1"}}
+    send(tunnels, {:start, "t1"})
+    assert_receive {:stopped, "t1", _sentence}, 2_000
+    assert_receive {:timer, 2_000, {:start, "t1"}}
+
+    # The network came back: run again, it starts now, not when its 2 s wait ends.
+    File.rm!(Path.join(dir, "exit"))
+    File.rm!(Path.join(dir, "pid"))
+    :ok = Tunnels.run(tunnels, "t1", "tok", bin)
+    assert wait_for(Path.join(dir, "pid"))
+    first = dir |> Path.join("pid") |> File.read!() |> String.trim()
+    # The wait it cut short ends later and finds it running.
+    send(tunnels, {:start, "t1"})
+    Process.sleep(100)
+    assert dir |> Path.join("pid") |> File.read!() |> String.trim() == first
+
+    # A stop now waits 1 s again.
+    System.cmd("kill", ["-9", first])
+    assert_receive {:timer, 1_000, {:start, "t1"}}, 2_000
+    :ok = Tunnels.stop(tunnels, "t1")
+  end
+
+  test "a connector given another token is started again with it", %{dir: dir, bin: bin} do
+    tunnels = start()
+    :ok = Tunnels.run(tunnels, "t1", "old-token", bin)
+    assert wait_for(Path.join(dir, "pid"))
+    Process.sleep(50)
+    File.rm!(Path.join(dir, "pid"))
+    :ok = Tunnels.run(tunnels, "t1", "new-token", bin)
+    assert wait_for(Path.join(dir, "pid"))
+    Process.sleep(50)
+    assert File.read!(Path.join(dir, "token")) == "new-token"
+    :ok = Tunnels.stop(tunnels, "t1")
+  end
+
   test "a connector running another cloudflared is started again on the one given", %{dir: dir, bin: bin} do
     tunnels = start()
     :ok = Tunnels.run(tunnels, "t1", "tok", bin)
@@ -166,7 +208,7 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
   test "by default a stop is told to no one and the start waits on a real timer", %{dir: dir, bin: bin} do
     File.write!(Path.join(dir, "exit"), "")
     name = Module.concat(__MODULE__, "Plain#{System.unique_integer([:positive])}")
-    start_supervised!({Tunnels, name: name, pid_dir: Path.join(dir, "pids")}, id: name)
+    start_supervised!({Tunnels, name: name, dir: Path.join(dir, "pids")}, id: name)
     :ok = Tunnels.run(name, "t1", "tok", bin)
     Process.sleep(200)
     assert Tunnels.running(name) == ["t1"]

@@ -1,0 +1,19 @@
+# `ip monitor address route` on Linux (iproute2's format): a DHCP lease, a container network, an IPv6
+# lifetime renewal, then the lease lost.
+2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global dynamic eth0
+       valid_lft 86400sec preferred_lft 86400sec
+local 10.0.0.5 dev eth0 table local proto kernel scope host src 10.0.0.5
+broadcast 10.0.0.255 dev eth0 table local proto kernel scope link src 10.0.0.5
+10.0.0.0/24 dev eth0 proto kernel scope link src 10.0.0.5
+default via 10.0.0.1 dev eth0 proto dhcp src 10.0.0.5 metric 100
+7: vethab12@if6    inet6 fe80::d0a1:2ff:fe3b:4c5d/64 scope link
+       valid_lft forever preferred_lft forever
+172.18.0.0/16 dev br-1a2b proto kernel scope link src 172.18.0.1 linkdown
+2: eth0    inet6 2001:db8::5/64 scope global dynamic mngtmpaddr
+       valid_lft 86400sec preferred_lft 14400sec
+2: eth0    inet6 2001:db8::5/64 scope global dynamic mngtmpaddr
+       valid_lft 86300sec preferred_lft 14300sec
+default via 10.0.0.1 dev eth0 proto dhcp src 10.0.0.5 metric 100
+Deleted default via 10.0.0.1 dev eth0 proto dhcp src 10.0.0.5 metric 100
+Deleted 2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global dynamic eth0
+Deleted 10.0.0.0/24 dev eth0 proto kernel scope link src 10.0.0.5

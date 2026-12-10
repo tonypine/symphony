@@ -47,8 +47,8 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     File.write!(bin, "#!/bin/sh\nexec sleep 30\n")
     File.chmod!(bin, 0o755)
     tunnels = Module.concat(__MODULE__, "Tunnels#{System.unique_integer([:positive])}")
-    pid_dir = Path.join(dir, "pids")
-    start_supervised!({Tunnels, name: tunnels, timer: fn _ms, _message -> make_ref() end, pid_dir: pid_dir})
+    tunnels_dir = Path.join(dir, "tunnels")
+    start_supervised!({Tunnels, name: tunnels, timer: fn _ms, _message -> make_ref() end, dir: tunnels_dir})
 
     tailscale = FakeTailscale.start(@dns)
     reach = start_supervised!({Agent, fn -> %{} end}, id: :reach)
@@ -79,7 +79,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       reach: reach,
       consumers: consumers,
       tunnels: tunnels,
-      pid_dir: pid_dir
+      tunnels_dir: tunnels_dir
     }
   end
 
@@ -651,13 +651,18 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
     end
 
-    test "a host whose address Symphony doesn't know that comes back on the tailnet stays there", ctx do
+    test "a host on the tailnet stays there, though Funnel publishes the same name; so does one unknown that comes back there", ctx do
       :ok = switch(tailscale(ctx), ctx.deps)
-      %{windows: windows} = ctx.hosts
+      %{windows: windows, linux: linux} = ctx.hosts
 
-      for host <- Map.values(ctx.hosts), host.id != windows.id do
+      for host <- Map.values(ctx.hosts), host.id not in [windows.id, linux.id] do
         :ok = Address.host_reached(host.id, "192.168.1.20:4443", ctx.server)
       end
+
+      # linux reaches the Funnel's name over the tailnet (Serve): not a public address.
+      :ok = Address.host_reached(linux.id, "tailnet:" <> @dns, ctx.server)
+      # Kept on the host before the restart below.
+      assert wait_until(fn -> Store.read(fn -> Store.get(Host, linux.id).reached_at end) == "tailnet:" <> @dns end)
 
       {:ok, {:ok, _host}, []} = Store.write(fn -> {:ok, Store.update(Host, windows.id, %{reached_at: nil}, DateTime.utc_now()), []} end)
       stop_supervised!(Address)
@@ -668,8 +673,12 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
       flush_commands()
 
-      # Back on the tailnet (no public name): it stays, told nothing, and the old address goes.
-      :ok = Address.host_reached(windows.id, "tonys-mac.tail1234.ts.net", ctx.server)
+      # linux was never waited for. windows comes back on the tailnet, at the Funnel's name: it stays,
+      # told nothing, and the old address goes.
+      linux_id = linux.id
+      refute_received {:command, ^linux_id, _command}
+      assert Address.run_api_base(linux.id, "https://symphony.tp.dev.br", ctx.server) == "https://" <> @dns
+      :ok = Address.host_reached(windows.id, "tailnet:" <> @dns, ctx.server)
       assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
       windows_id = windows.id
       refute_received {:command, ^windows_id, _command}
@@ -945,6 +954,13 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     :ok = Address.finish(auto, ctx.deps)
     assert {:wait, long, 300_000} = wait.("long", %{mine | "ttl" => 86_400})
     :ok = Address.finish(long, ctx.deps)
+
+    # The wait over, it is checked from outside again: one no longer answering moves no one.
+    assert {:wait, late, 120_000} = wait.("late", mine)
+    Agent.update(ctx.reach, &Map.put(&1, "late.tp.dev.br", {:error, "Timed out"}))
+    assert {:error, _sentence} = Address.finish(late, ctx.deps)
+    assert %{state: "failed"} = by_hostname("late.tp.dev.br")
+    assert %{state: "active"} = by_hostname("long.tp.dev.br")
     assert wait.("prox", %{mine | "proxied" => true}) == :ok
     assert switch(cloudflare(ctx, "fresh"), ctx.deps) == :ok
   end
@@ -1146,7 +1162,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       stop_supervised!(Tunnels)
       # Not back at once: the owner looks for it again until it is.
       Process.sleep(300)
-      start_supervised!({Tunnels, name: ctx.tunnels, timer: fn _ms, _message -> make_ref() end, pid_dir: ctx.pid_dir})
+      start_supervised!({Tunnels, name: ctx.tunnels, timer: fn _ms, _message -> make_ref() end, dir: ctx.tunnels_dir})
     end
 
     # A switch running when it restarts: the connectors run again once it ends.
@@ -1262,6 +1278,27 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     Agent.update(ctx.reach, &Map.put(&1, "symphony.tp.dev.br", {:error, "Timed out"}))
     :ok = Address.network_changed(server)
     assert_receive {:cloudflare, "PUT", _path}, 2_000
+    assert wait_until(fn -> :sys.get_state(server).task == nil end)
+  end
+
+  test "a network change starts a connector waiting out its backoff at once", ctx do
+    :ok = switch(cloudflare(ctx), ctx.deps)
+    server = Module.concat(__MODULE__, "Server#{System.unique_integer([:positive])}")
+    deps = %{ctx.deps | server: server, network_settle_ms: 0, network_interval_ms: 0}
+    start_supervised!({Address, Keyword.merge(Map.to_list(deps), name: server, boot: false)})
+    %{tunnel_id: tunnel_id} = by_hostname("symphony.tp.dev.br")
+
+    # The connector stopped while the network was gone: it waits to start again (this test's timer
+    # never fires), and the address no longer answers from outside.
+    %{os_pid: os_pid} = :sys.get_state(ctx.tunnels).tunnels[tunnel_id]
+    System.cmd("kill", ["-9", Integer.to_string(os_pid)])
+    assert wait_until(fn -> match?(%{port: nil}, :sys.get_state(ctx.tunnels).tunnels[tunnel_id]) end)
+    Agent.update(ctx.reach, &Map.put(&1, "symphony.tp.dev.br", {:error, "Timed out"}))
+
+    :ok = Address.network_changed(server)
+    running? = fn -> match?(%{port: port} when is_port(port), :sys.get_state(ctx.tunnels).tunnels[tunnel_id]) end
+    assert wait_until(running?)
+    refute :sys.get_state(ctx.tunnels).tunnels[tunnel_id].os_pid == os_pid
     assert wait_until(fn -> :sys.get_state(server).task == nil end)
   end
 

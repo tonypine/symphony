@@ -386,6 +386,14 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @spec network_changed(GenServer.server()) :: :ok
   def network_changed(server \\ __MODULE__), do: GenServer.cast(server, :network_changed)
 
+  @doc """
+  Host `host_id` enrolled at `hostname` (kept on the host as its `reached_at`): known at once, not
+  only after a restart, as where it reaches Symphony until its command stream says otherwise.
+  """
+  @spec host_enrolled(String.t(), String.t(), GenServer.server()) :: :ok
+  def host_enrolled(host_id, hostname, server \\ __MODULE__) when is_binary(host_id) and is_binary(hostname),
+    do: GenServer.cast(server, {:host_enrolled, host_id, hostname})
+
   @doc "A host's agent declined `agent.address`, saying `why`: the active address names it."
   @spec host_declined(String.t(), String.t(), GenServer.server()) :: :ok
   def host_declined(host_id, why, server \\ __MODULE__) when is_binary(host_id) and is_binary(why),
@@ -402,14 +410,15 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @doc """
   The address a remote run on `host_id` reports to Symphony at (its Run API's base): the one the
   host's command stream reached Symphony at when it isn't one of Symphony's public names (Symphony's
-  own listener on the host's network, or the tailnet), else `default`, the agent channel's.
+  own listener on the host's network, or the tailnet, even at the name Funnel publishes), else
+  `default`, the agent channel's.
   """
   @spec run_api_base(String.t(), String.t(), GenServer.server()) :: String.t()
   def run_api_base(host_id, default, server \\ __MODULE__) do
     publics = for %{state: state} = record <- records(), state in ["active", "retiring"], name <- names(record), do: name
 
     case reached(server)[host_id] do
-      reached when is_binary(reached) -> if reached in publics, do: default, else: "https://" <> reached
+      reached when is_binary(reached) -> if reached in publics, do: default, else: "https://" <> without_tailnet(reached)
       _not_reached -> default
     end
   end
@@ -457,6 +466,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def handle_call(:reached, _from, state), do: {:reply, state.reached, state}
 
   @impl true
+  def handle_cast({:host_enrolled, host_id, hostname}, state), do: {:noreply, put_in(state.reached[host_id], hostname)}
+
   def handle_cast({:host_reached, host_id, hostname}, state) do
     if state.reached[host_id] != hostname, do: keep_reached(host_id, hostname)
     state = put_in(state.reached[host_id], hostname)
@@ -786,7 +797,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
          {:ok, record} <- record |> check(deps) |> failed(record, deps) do
       case resolvers_wait_s(record) do
         nil ->
-          finish(record.id, deps)
+          move_in(record, deps)
 
         seconds ->
           step(record, "Waiting #{seconds} s for DNS caches to drop the old record")
@@ -795,13 +806,21 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
   end
 
-  @doc "The switch to `address_id`, up and checked: active, then its consumers moved."
+  @doc """
+  The switch to `address_id`, once DNS caches dropped the old record: checked from outside again
+  (the connector or DNS may have changed during the wait), then active and its consumers moved; a
+  check that fails fails the switch, as before the wait.
+  """
   @spec finish(String.t(), deps()) :: :ok | {:error, term()}
   def finish(address_id, deps) do
-    with {:ok, record} <- fetch(address_id) do
-      record = activate(record)
-      record |> move_consumers(deps) |> retire_when_moved(record, deps)
-    end
+    with {:ok, record} <- fetch(address_id),
+         {:ok, record} <- record |> check(deps) |> failed(record, deps),
+         do: move_in(record, deps)
+  end
+
+  defp move_in(record, deps) do
+    record = activate(record)
+    record |> move_consumers(deps) |> retire_when_moved(record, deps)
   end
 
   # A name whose CNAME pointed elsewhere unproxied may still be answered so by a resolver that cached
@@ -1215,7 +1234,11 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   # A host the active address waits for connected at one of its names: true once nothing is left to
   # wait for.
-  defp host_moved(host_id, reached), do: waited_for_left?("hosts", host_id, reached)
+  # A host reaching the active address's name over the tailnet (`tailnet:<name>`, its Serve) reaches
+  # it too.
+  defp host_moved(host_id, reached), do: waited_for_left?("hosts", host_id, without_tailnet(reached))
+
+  defp without_tailnet(reached), do: String.replace_prefix(reached, "tailnet:", "")
 
   # `id` (a host, or a run) of `consumer` no longer holds the old address up: true once the active
   # address waits for nothing more, every consumer moved. A host counts only at one of the active

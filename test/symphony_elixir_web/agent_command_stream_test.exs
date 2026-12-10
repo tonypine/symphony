@@ -234,6 +234,11 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
     assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(reached.([{"host", "192.168.1.5:4443"}])) == "192.168.1.5:4443"
     conn = %{Phoenix.ConnTest.build_conn() | req_headers: []}
     assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(conn) == conn.host
+
+    # A tailnet name: through Funnel (its header) it is the public address; over the tailnet it isn't.
+    funnel = [{"host", "mac.tail1234.ts.net:8443"}, {"tailscale-funnel-request", "?1"}]
+    assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(reached.(funnel)) == "mac.tail1234.ts.net:8443"
+    assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(reached.([{"host", "mac.tail1234.ts.net"}])) == "tailnet:mac.tail1234.ts.net"
   end
 
   defp open!(port, credential, headers \\ []) do
