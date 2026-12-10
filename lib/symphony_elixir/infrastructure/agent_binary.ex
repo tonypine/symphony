@@ -59,6 +59,9 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
   # Ends the installer Symphony serves: the agent channel's address, its length (4 bytes, big
   # endian) and this marker, which the installer reads from its own file.
   @address_marker "SYMPHONY-ADDRESS"
+  # Ends the block before the address when Symphony serves hosts under its own CA: the CA's PEM, its
+  # length (4 bytes, big endian) and this marker.
+  @ca_marker "SYMPHONY-CA"
 
   @doc "The binary for `arch`, or why there is none."
   @spec path(String.t()) :: {:ok, Path.t()} | {:error, :unknown_arch | :not_built}
@@ -80,11 +83,17 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
   @doc """
   The installer at `path` with `agent_url` after it: the address, its length in 4 bytes (big
   endian) and the marker `#{@address_marker}`. Windows runs the program and ignores what follows it;
-  the installer reads the address from there. The address is no secret.
+  the installer reads the address from there. The address is no secret. When hosts reach Symphony
+  under its own certificate authority (`ca_pem`, `SymphonyElixir.Infrastructure.HostsListener.ca_pem_for/2`),
+  the CA comes before the address the same way, ended by `#{@ca_marker}`: the installer's calls and
+  the agent it installs trust it. The CA is no secret either.
   """
-  @spec installer_with_address(Path.t(), String.t()) :: binary()
-  def installer_with_address(path, agent_url) when is_binary(agent_url),
-    do: File.read!(path) <> agent_url <> <<byte_size(agent_url)::32-big>> <> @address_marker
+  @spec installer_with_address(Path.t(), String.t(), String.t() | nil) :: binary()
+  def installer_with_address(path, agent_url, ca_pem \\ nil) when is_binary(agent_url),
+    do: File.read!(path) <> ca_block(ca_pem) <> agent_url <> <<byte_size(agent_url)::32-big>> <> @address_marker
+
+  defp ca_block(nil), do: ""
+  defp ca_block(ca_pem), do: ca_pem <> <<byte_size(ca_pem)::32-big>> <> @ca_marker
 
   defp find(name) do
     case Enum.find(Enum.map(folders(), &Path.join(&1, name)), &File.regular?/1) do

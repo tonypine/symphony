@@ -6,6 +6,7 @@ defmodule SymphonyElixirWeb.OnboardingControllerTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, response: 2]
   import Plug.Conn, only: [get_resp_header: 2]
 
+  alias SymphonyElixir.Infrastructure.{HostsListener, HostsTls}
   alias SymphonyElixirWeb.OnboardingController
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -60,6 +61,32 @@ defmodule SymphonyElixirWeb.OnboardingControllerTest do
     assert [~s(attachment; filename="symphony-agent-installer.exe")] = get_resp_header(conn, "content-disposition")
 
     Application.put_env(:symphony_elixir, :host_agent, url: nil, tailscale_cli: "/nonexistent/tailscale", binary_dir: tmp_dir)
-    assert build_conn() |> get("/join/windows/installer.exe") |> response(503) =~ "start Tailscale"
+    assert build_conn() |> get("/join/windows/installer.exe") |> response(503) =~ "SYMPHONY_AGENT_URL"
+  end
+
+  @tag :tmp_dir
+  test "under Symphony's own certificate authority, the installer carries it before the address and the page offers it", %{tmp_dir: tmp_dir} do
+    # No own authority (a public name): no CA block, no certificate group, no ca.pem.
+    Application.put_env(:symphony_elixir, :host_agent, url: "https://symphony.test/agent", binary_dir: tmp_dir)
+    refute build_conn() |> get("/join") |> response(200) =~ "Symphony's certificate"
+    assert build_conn() |> get("/join/ca.pem") |> response(404) =~ "public certificate"
+
+    start_supervised!({HostsListener, port: 0, ip: {127, 0, 0, 1}})
+    url = "https://localhost:#{HostsListener.port()}/agent"
+    ca_pem = HostsTls.ca_pem()
+    Application.put_env(:symphony_elixir, :host_agent, url: url, binary_dir: tmp_dir)
+    File.write!(Path.join(tmp_dir, "symphony-agent-installer-windows-amd64.exe"), "MZ")
+
+    assert build_conn() |> get("/join/windows/installer.exe") |> response(200) ==
+             "MZ" <> ca_pem <> <<byte_size(ca_pem)::32-big>> <> "SYMPHONY-CA" <> url <> <<byte_size(url)::32-big>> <> "SYMPHONY-ADDRESS"
+
+    page = build_conn() |> get("/join") |> response(200)
+    assert page =~ "Symphony's certificate"
+    assert page =~ "SHA-256 " <> HostsTls.fingerprint(ca_pem)
+    assert page =~ ~s(href="/join/ca.pem")
+
+    conn = build_conn() |> get("/join/ca.pem")
+    assert response(conn, 200) == ca_pem
+    assert ["application/x-pem-file"] = get_resp_header(conn, "content-type")
   end
 end

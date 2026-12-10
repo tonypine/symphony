@@ -63,6 +63,14 @@ defmodule SymphonyElixir.Infrastructure.HostsTlsTest do
     assert {:ok, _result} = :public_key.pkix_path_validation(certificate(Path.join(dir, "ca.pem")), [certificate(material.certfile)], [])
   end
 
+  test "the fingerprint is the certificate's SHA-256, as browsers show it", %{tmp_dir: dir} do
+    {:ok, %{ca_pem: ca_pem}} = HostsTls.ensure(dir, ["mac"])
+    [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(ca_pem)
+    expected = :sha256 |> :crypto.hash(der) |> Base.encode16() |> String.graphemes() |> Enum.chunk_every(2) |> Enum.map_join(":", &Enum.join/1)
+    assert HostsTls.fingerprint(ca_pem) == expected
+    assert HostsTls.fingerprint(ca_pem) =~ ~r/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/
+  end
+
   test "no names still makes a certificate", %{tmp_dir: dir} do
     assert {:ok, %{names: []}} = HostsTls.ensure(dir, [])
   end
