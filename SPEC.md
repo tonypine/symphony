@@ -3027,7 +3027,10 @@ not require recognizing or validating extension fields unless that extension is 
     `ANTHROPIC_DEFAULT_OPUS_MODEL` set to `<model>`. A `claude` run whose provider is
     `opencode-go` starts with the same env shape on
     `ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic` and `ANTHROPIC_AUTH_TOKEN`
-    from `OPENCODE_API_KEY`.
+    from `OPENCODE_API_KEY`. A `claude` run on `anthropic` starts with `ANTHROPIC_BASE_URL` set to
+    `execution.providers.anthropic.base_url` when one is set, and no other change: it signs in as
+    it always does. A run on a host carries it in its spec's `agent.base_url`, and the runner starts
+    Claude Code with it the same way.
   - If the provider's key variable is unset or blank, the run fails before the agent starts with
     an error naming the run kind and the variable. The key MUST NOT be written to config, logs,
     the audit log, the run store, or transcripts.

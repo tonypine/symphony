@@ -107,6 +107,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/providers/:provider/pause", ControlApiController, :pause_provider)
     post("/providers/:provider/resume", ControlApiController, :resume_provider)
     post("/providers/:provider/reserve", ControlApiController, :provider_reserve)
+    post("/providers/:provider/base_url", ControlApiController, :provider_base_url)
     post("/stop", ControlApiController, :stop)
     post("/dispatch_pr", ControlApiController, :dispatch_pr)
     post("/start", ControlApiController, :start)

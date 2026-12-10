@@ -94,7 +94,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: false}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.commit_identity == RunSpec.commit_identity(clone)
-      assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
+      assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low", base_url: nil}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
       assert spec.claude_code_version == version

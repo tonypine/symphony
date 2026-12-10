@@ -800,6 +800,18 @@ defmodule SymphonyElixir.Config.Schema do
       end
     end
 
+    @doc """
+    The endpoint claude reaches `provider` at (`execution.providers.<provider>.base_url`, Anthropic's
+    only), set as `ANTHROPIC_BASE_URL` in its runs; nil for claude's own endpoint.
+    """
+    @spec base_url(t(), String.t()) :: String.t() | nil
+    def base_url(%{providers: providers}, provider) when is_binary(provider) do
+      case Map.get(providers || %{}, provider) do
+        %{"base_url" => url} when is_binary(url) and url != "" -> url
+        _none -> nil
+      end
+    end
+
     @doc false
     @spec codex_default_approval_policy() :: map()
     def codex_default_approval_policy, do: @codex_default_approval_policy

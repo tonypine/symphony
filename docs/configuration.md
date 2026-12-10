@@ -711,6 +711,7 @@ execution:
   providers:
     anthropic:
       reserve:
+      base_url:
     opencode-go:
       reserve:
   prompts:
@@ -929,6 +930,16 @@ execution:
     read that fails (no key, a 401, a 403 for a key Go doesn't cover, no network) keeps the last
     windows, logs `Provider usage read failed; keeping the last windows provider=opencode-go
     reason=…` (no key only at debug level), and holds or fails no run.
+
+- `providers.anthropic.base_url` (default `null`, Claude's own endpoint; else an `http://` or
+  `https://` address, kept without a trailing slash): the endpoint claude reaches Anthropic at, a
+  gateway or a stand-in model. Every Claude run on Anthropic gets it as `ANTHROPIC_BASE_URL` with
+  its own sign-in, on this Mac and on hosts (the run spec's `agent.base_url`, which the runner gives
+  Claude Code). A run on another provider keeps that provider's own endpoint. Factory › Providers ›
+  Anthropic's Model endpoint sets it: written to the `symphony.yml` named in Settings once `symphony
+  check` passes, or, with none, sent to Symphony (`POST /api/v1/control/providers/anthropic/base_url`
+  with `base_url`, or null), which writes its own. Another provider's `base_url` is refused, naming
+  the key.
 
 **Project guides:**
 

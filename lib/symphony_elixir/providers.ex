@@ -29,6 +29,8 @@ defmodule SymphonyElixir.Providers do
       whose usage Symphony can't read (`usage_readable/0`);
     * `at_reserve`: a window reached the reserve, so a hold keeps new runs off it (a headroom hold,
       `SymphonyElixir.UsageLimit`) until the window resets.
+    * `base_url`: the endpoint claude reaches it at (`execution.providers.<provider>.base_url`,
+      Anthropic's only), nil for claude's own.
 
   Providers in use come first, then those not in use, each group in the harnesses' order.
 
@@ -54,7 +56,8 @@ defmodule SymphonyElixir.Providers do
           working: non_neg_integer(),
           tokens_today: non_neg_integer(),
           reserve: float() | nil,
-          at_reserve: boolean()
+          at_reserve: boolean(),
+          base_url: String.t() | nil
         }
 
   @typedoc """
@@ -67,7 +70,8 @@ defmodule SymphonyElixir.Providers do
     * `usage_windows`: the windows seen, `%{{provider, window} => %{resets_at:, utilization:}}`;
     * `working`: the provider of each run working now;
     * `tokens_today`: the tokens used today, by provider;
-    * `reserves`: each provider's reserve, by provider.
+    * `reserves`: each provider's reserve, by provider;
+    * `base_urls`: each provider's endpoint, by provider (`base_urls/1`).
   """
   @type facts :: %{
           optional(:runs) => [Run.t() | map()],
@@ -76,7 +80,8 @@ defmodule SymphonyElixir.Providers do
           optional(:usage_windows) => map(),
           optional(:working) => [String.t() | nil],
           optional(:tokens_today) => %{optional(String.t()) => non_neg_integer()},
-          optional(:reserves) => %{optional(String.t()) => float() | nil}
+          optional(:reserves) => %{optional(String.t()) => float() | nil},
+          optional(:base_urls) => %{optional(String.t()) => String.t()}
         }
 
   # The providers whose usage Symphony reads (`SymphonyElixir.ProviderUsage`): Anthropic's from the
@@ -93,6 +98,7 @@ defmodule SymphonyElixir.Providers do
     working = Map.get(facts, :working, [])
     tokens_today = Map.get(facts, :tokens_today, %{})
     reserves = Map.get(facts, :reserves, %{})
+    base_urls = Map.get(facts, :base_urls, %{})
 
     Harnesses.all_providers()
     |> Enum.map(fn provider ->
@@ -116,7 +122,8 @@ defmodule SymphonyElixir.Providers do
         working: Enum.count(working, &(&1 == provider)),
         tokens_today: Map.get(tokens_today, provider, 0),
         reserve: if(provider in @usage_readable, do: Map.get(reserves, provider)),
-        at_reserve: Enum.any?(holds, &UsageLimit.headroom?/1)
+        at_reserve: Enum.any?(holds, &UsageLimit.headroom?/1),
+        base_url: Map.get(base_urls, provider)
       }
     end)
     |> Enum.sort_by(&if(&1.in_use, do: 0, else: 1))
@@ -146,6 +153,15 @@ defmodule SymphonyElixir.Providers do
         reserve = Schema.Execution.reserve(execution, provider),
         into: %{},
         do: {provider, reserve}
+  end
+
+  @doc "Each provider's endpoint in `settings` (`execution.providers.<provider>.base_url`), by provider; one with none is left out."
+  @spec base_urls(Schema.t()) :: %{optional(String.t()) => String.t()}
+  def base_urls(%Schema{execution: execution}) do
+    for provider <- Map.keys(execution.providers || %{}),
+        url = Schema.Execution.base_url(execution, provider),
+        into: %{},
+        do: {provider, url}
   end
 
   @doc """
