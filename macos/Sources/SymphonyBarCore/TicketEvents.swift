@@ -643,13 +643,30 @@ public struct TicketEventsPayload: Equatable {
     /// stopped, as its paused step does, never done (SY-3).
     static func exitState(_ exit: String?) -> (TicketPage.Step.Result, String) {
         guard let exit = exit?.trimmedNonEmpty else { return (.done, "ended") }
-        let word = exit.replacingOccurrences(of: "_", with: " ")
+        let word = exitParts(exit).outcome.replacingOccurrences(of: "_", with: " ")
         let lower = word.lowercased()
         // The exits that name a step or a mechanism ("handoff", "ended normally") read as the outcome they stand for.
         if let outcome = exitOutcomes[lower] { return (.done, outcome) }
         if ["stopped", "canceled", "cancelled", "paused"].contains(where: lower.hasPrefix) { return (.stopped, word) }
         if lower.contains("fail") || lower.contains("error") || lower.contains("crash") { return (.failed, word) }
         return (.done, word)
+    }
+
+    /// A run's exit as its outcome and why, when it says why: "failed (The agent stopped answering.)" is "failed"
+    /// and the sentence, "stopped: its ticket moved to Done" is "stopped" and the rest, "handoff" is itself alone.
+    static func exitParts(_ exit: String) -> (outcome: String, why: String?) {
+        if exit.hasSuffix(")"), let open = exit.range(of: " (") {
+            return (String(exit[..<open.lowerBound]), String(exit[open.upperBound..<exit.index(before: exit.endIndex)]).trimmedNonEmpty)
+        }
+        if let colon = exit.range(of: ": ") {
+            return (String(exit[..<colon.lowerBound]), String(exit[colon.upperBound...]).trimmedNonEmpty)
+        }
+        return (exit, nil)
+    }
+
+    /// Why a run ended, as its exit says: the sentence its meta line shows. Nil when the exit says only its outcome.
+    public static func exitReason(_ exit: String?) -> String? {
+        exit?.trimmedNonEmpty.flatMap { exitParts($0).why }
     }
 
     static func runStep(

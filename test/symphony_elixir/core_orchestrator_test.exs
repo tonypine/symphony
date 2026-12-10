@@ -2,6 +2,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentProcesses
+  alias SymphonyElixir.AgentRunner.RunFailedError
 
   test "linear issue state reconciliation fetch with no running issues is a no-op" do
     assert {:ok, []} = Client.fetch_issue_states_by_ids([])
@@ -810,7 +811,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
                {:ok, [issue]}
              end)
 
-    assert %{attempt: 1, error: "an agent from a previous Symphony may still be running in the workspace"} =
+    assert %{attempt: 1, error: "An agent from a previous Symphony may still be running in the workspace."} =
              updated_state.retry_attempts[issue_id]
   end
 
@@ -1563,7 +1564,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     Process.sleep(50)
     state = :sys.get_state(pid)
 
-    assert %{attempt: 3, due_at_ms: due_at_ms, identifier: "MT-559", repo_key: "api", error: "agent exited: :boom"} =
+    assert %{attempt: 3, due_at_ms: due_at_ms, identifier: "MT-559", repo_key: "api", error: "Symphony hit an error it has no words for yet; its log has the details."} =
              state.retry_attempts[issue_id]
 
     assert_due_in_range(due_at_ms, 39_000, 40_500)
@@ -1608,7 +1609,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     state = :sys.get_state(pid)
 
     assert %{attempt: 2, due_at_ms: due_at_ms, delay_type: :linear_wait, error: error} = state.retry_attempts[issue_id]
-    assert error == "agent exited: waiting for Linear: {:run_claim_failed, {:linear_rate_limited, 1791000030000}}"
+    assert error == "Linear could not be reached."
     assert_due_in_range(due_at_ms, 4_000, 5_500)
   end
 
@@ -1657,12 +1658,14 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     state = :sys.get_state(pid)
 
     assert %{attempt: 3, due_at_ms: due_at_ms, delay_type: :ci_wait, error: error} = state.retry_attempts[issue_id]
-    assert error == "waiting for CI on 8f89fc0411dc: macos, a workflow still running"
+    assert error == "The run ended to wait for CI, still running: macos, a workflow."
     assert_due_in_range(due_at_ms, 59_000, 60_500)
-    assert log =~ "is waiting for CI on 8f89fc0411dc: macos, a workflow still running; retrying after CI"
+    assert log =~ "is waiting for CI"
+    assert log =~ "8f89fc0411dc"
+    assert log =~ "retrying after CI"
   end
 
-  test "worker exception exits store concise retry errors" do
+  test "worker exception exits store the run's end in plain words, with no ids or terms" do
     write_workflow_file!(Workflow.workflow_file_path())
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
     issue_id = "issue-exception-summary"
@@ -1694,15 +1697,15 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       |> Map.put(:retry_attempts, %{})
     end)
 
-    message = "Agent run failed: {:codex_stdio_write_failed, \"\e[31mERROR\e[0m\"}"
-    reason = {%RuntimeError{message: message}, [{SymphonyElixir.AgentRunner, :run, 3, []}]}
+    failure = RunFailedError.exception(issue_context: "issue_id=#{issue_id} issue_identifier=MT-EXCEPTION", reason: {:workspace_sync_failed, :diverged})
+    reason = {failure, [{SymphonyElixir.AgentRunner, :run, 3, []}]}
 
     send(pid, {:DOWN, ref, :process, self(), reason})
     Process.sleep(50)
     state = :sys.get_state(pid)
 
     assert %{error: error} = state.retry_attempts[issue_id]
-    assert error == "agent exited: Agent run failed: {:codex_stdio_write_failed, \"ERROR\"}"
+    assert error == "Symphony could not bring the run's workspace up to date."
   end
 
   test "first abnormal worker exit waits before retrying" do
@@ -1740,7 +1743,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     Process.sleep(50)
     state = :sys.get_state(pid)
 
-    assert %{attempt: 1, due_at_ms: due_at_ms, identifier: "MT-560", error: "agent exited: :boom"} =
+    assert %{attempt: 1, due_at_ms: due_at_ms, identifier: "MT-560", error: "Symphony hit an error it has no words for yet; its log has the details."} =
              state.retry_attempts[issue_id]
 
     assert_due_in_range(due_at_ms, 9_000, 10_500)

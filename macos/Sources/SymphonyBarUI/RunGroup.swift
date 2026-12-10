@@ -134,7 +134,7 @@ struct RunMetaLine: View {
         .monospacedDigit()
         .lineLimit(1)
         .truncationMode(.tail)
-        .help(run.endAnswer.map(Self.entriesHelp) ?? Self.help)
+        .help(run.endAnswer.map(Self.entriesHelp) ?? run.endReason ?? Self.help)
     }
 
     static let help = "The model and the tokens the run spent"

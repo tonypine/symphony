@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.Config.Schema
 
   defmodule AttachedPrGitHub do
@@ -318,7 +320,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       }
 
       capture_log(fn ->
-        assert_raise RuntimeError, ~r/workspace_hook_failed/, fn ->
+        assert_raise RunFailedError, ~r/workspace_hook_failed/, fn ->
           AgentRunner.run(on_ticket_record(issue), self(), run_profile: local_run_profile())
         end
       end)
@@ -377,7 +379,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       run =
         Task.async(fn ->
           capture_log(fn ->
-            assert_raise RuntimeError, ~r/workspace_hook_failed/, fn ->
+            assert_raise RunFailedError, ~r/workspace_hook_failed/, fn ->
               AgentRunner.run(on_ticket_record(issue), test_pid, run_profile: local_run_profile())
             end
           end)
@@ -1077,7 +1079,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
         state: "In Progress"
       }
 
-      assert_raise RuntimeError, ~r/workspace_prepare_failed/, fn ->
+      assert_raise RunFailedError, ~r/workspace_prepare_failed/, fn ->
         AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile(), worker_host: "worker-a")
       end
 
@@ -1131,7 +1133,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
 
       log =
         capture_log(fn ->
-          assert_raise RuntimeError, ~r/branch_already_checked_out_elsewhere/, fn ->
+          assert_raise RunFailedError, ~r/branch_already_checked_out_elsewhere/, fn ->
             AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
           end
         end)

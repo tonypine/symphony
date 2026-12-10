@@ -525,14 +525,14 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       Process.put(:fix_ticket_create, {:error, :linear_down})
       {result, _log} = with_log(fn -> host_run(ended(dev_server_block())) end)
       assert {:error, {:host_run_undecided, failed}} = result
-      assert failed =~ "qa_self_heal_failed"
+      assert failed =~ "Symphony could not file the fix ticket."
       Process.delete(:fix_ticket_create)
 
       # A block that goes to a person reports a decision request it could not post the same way.
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :disk_full})
       {result, _log} = with_log(fn -> host_run(ended(blocked_verdict([], "nope"))) end)
       assert {:error, {:host_run_undecided, failed}} = result
-      assert failed =~ "qa_escalation_failed"
+      assert failed == "Symphony could not apply the QA verdict. The disk is full."
     end
   end
 

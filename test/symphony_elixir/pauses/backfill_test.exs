@@ -446,7 +446,7 @@ defmodule SymphonyElixir.Pauses.BackfillTest do
       log = capture_log(fn -> assert Backfill.run_after_ledger(ledger: ledger) == {:error, :boom} end)
 
       assert log =~ "Failed to backfill pauses and questions: :ledger_backfill_pending"
-      assert %{error: ":ledger_backfill_pending", at: %DateTime{}} = Backfill.summary()
+      assert %{error: "Symphony could not carry the old pauses over. The ticket history has not been carried over yet.", at: %DateTime{}} = Backfill.summary()
     end
   end
 

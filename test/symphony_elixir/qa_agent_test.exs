@@ -310,9 +310,9 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [
                "the QA agent reached the per-issue token limit (9 of 5 tokens)",
                "QA does not run on remote workers yet (worker-1)",
-               "the QA agent's answer could not be read: :no_json",
-               "could not list the PR's changed files: " <> _,
-               "the QA agent could not finish: {:git_failed, 128}"
+               "Symphony could not read the QA agent's answer. Its log has the details.",
+               "Symphony could not list the pull request's changed files. A git command failed.",
+               "The QA agent could not finish. A git command failed."
              ] = reasons
     end
   end

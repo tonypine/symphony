@@ -36,7 +36,10 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   skipped (`skip_reason/1`).
   """
 
+  require Logger
+
   alias SymphonyElixir.Config.Schema.Phases
+  alias SymphonyElixir.ErrorSentence
   alias SymphonyElixir.GitHub.CiLog
 
   # The checks renamed on `main`, by their old names (as `normalize/1` reads them): a run from before
@@ -270,7 +273,11 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   end
 
   defp job_read({:ok, job}), do: %{job: Map.take(job, [:failed_steps, :annotations, :log])}
-  defp job_read({:error, reason}), do: %{error: inspect(reason)}
+
+  defp job_read({:error, reason}) do
+    Logger.warning("Failed check job read failed reason=#{inspect(reason)}")
+    %{error: ErrorSentence.describe_failure("Symphony could not read the failed job from GitHub.", reason)}
+  end
 
   @doc """
   The step's context options on a host run from `read_for_host/2`'s result as the spec carries it

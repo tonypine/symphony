@@ -1792,14 +1792,14 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
     assert_receive {:update_review, "issue-1780",
                     %{
-                      pending_reviewer_comments_lookup_error: ":disk_full",
+                      pending_reviewer_comments_lookup_error: "Symphony could not load the review's pending comments. The disk is full.",
                       pending_reviewer_comments_lookup_error_at: ^now
                     }}
 
     :ok =
       put_review(now, %{
         status: "rework_requested",
-        pending_reviewer_comments_lookup_error: ":disk_full",
+        pending_reviewer_comments_lookup_error: "Symphony could not load the review's pending comments. The disk is full.",
         pending_reviewer_comments_lookup_error_at: now,
         pending_last_addressed_comment_id: "comment-1",
         pending_reviewer_comments: [
@@ -1807,14 +1807,14 @@ defmodule SymphonyElixir.PrReviewPollerTest do
         ]
       })
 
-    assert {:error, {:pending_reviewer_comments_lookup_error, ":disk_full"}} =
+    assert {:error, {:pending_reviewer_comments_lookup_error, "Symphony could not load the review's pending comments. The disk is full."}} =
              PrReviewPoller.complete_pending_reviewer_comments("issue-1780", github: ActionGitHub, now: now)
 
     refute_receive {:github_reply, _, _, _}
 
     assert [
              %{
-               pending_reviewer_comments_lookup_error: ":disk_full",
+               pending_reviewer_comments_lookup_error: "Symphony could not load the review's pending comments. The disk is full.",
                pending_reviewer_comments: [%{id: "comment-1"}]
              }
            ] = RunStore.list_pr_reviews()
@@ -1826,7 +1826,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     :ok =
       put_review(now, %{
         status: "rework_requested",
-        pending_reviewer_comments_lookup_error: ":disk_full",
+        pending_reviewer_comments_lookup_error: "Symphony could not load the review's pending comments. The disk is full.",
         pending_reviewer_comments_lookup_error_at: DateTime.add(now, -1, :minute),
         pending_last_addressed_comment_id: "comment-1",
         pending_reviewer_comments: [
@@ -2833,7 +2833,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
                now: now
              )
 
-    assert [%{status: "state_transition_error", error: ":linear_unavailable", last_action: "rework"}] =
+    assert [%{status: "state_transition_error", error: "Symphony could not move the ticket after the review. Linear could not be reached.", last_action: "rework"}] =
              RunStore.list_pr_reviews()
   end
 
@@ -2851,7 +2851,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert {:ok, %{actions: [{:state_transition_error, "issue-1780", :rework, {:state_not_found, "In Progress"}}]}} =
              PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
 
-    assert [%{status: "state_transition_error", error: ~s({:state_not_found, "In Progress"})}] = RunStore.list_pr_reviews()
+    assert [%{status: "state_transition_error", error: "Symphony could not move the ticket after the review. Linear has no state named “In Progress”."}] = RunStore.list_pr_reviews()
   end
 
   test "cleans up workspace and tracking when PR is merged" do
@@ -3808,7 +3808,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert [
              %{
                status: "state_transition_error",
-               error: ":linear_unavailable",
+               error: "Symphony could not move the ticket after the review. Linear could not be reached.",
                last_action: "rework",
                last_action_at: nil,
                pending_reviewer_comments: [%{id: "comment-1"}]

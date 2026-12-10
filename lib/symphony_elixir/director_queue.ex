@@ -36,7 +36,7 @@ defmodule SymphonyElixir.DirectorQueue do
 
   alias SymphonyElixir.Config.{Cache, LineEditor}
   alias SymphonyElixir.Dispatch.Queue
-  alias SymphonyElixir.{Orchestrator, RunStore, TicketState, Workflow}
+  alias SymphonyElixir.{ErrorSentence, Orchestrator, RunStore, TicketState, Workflow}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @slot_path ["execution", "concurrency", "max_total"]
@@ -121,7 +121,7 @@ defmodule SymphonyElixir.DirectorQueue do
   defp slot_count(count), do: invalid_count(count)
 
   defp invalid_count(count),
-    do: {:error, {:invalid, "#{inspect(count)} is not a slot count: use a whole number from #{@slot_range.first} to #{@slot_range.last}."}}
+    do: {:error, {:invalid, "#{ErrorSentence.quote_value(count)} is not a slot count: use a whole number from #{@slot_range.first} to #{@slot_range.last}."}}
 
   defp write_slots(file, count) do
     case LineEditor.write(file, [{@slot_path, Integer.to_string(count)}]) do
@@ -135,7 +135,7 @@ defmodule SymphonyElixir.DirectorQueue do
   end
 
   defp format_reason({:not_a_block, key}), do: "#{key}: is not an indented block"
-  defp format_reason(reason), do: inspect(reason)
+  defp format_reason(reason), do: ErrorSentence.describe(reason)
 
   defp records do
     records = List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []))
@@ -209,7 +209,7 @@ defmodule SymphonyElixir.DirectorQueue do
       {:error, {:dependency_order, dependent, on}} -> {:error, {:conflict, below_reason(records, dependent, on)}}
       {:error, :not_in_queue} -> queued(%{ticket | sort_key: nil})
       {:error, :not_neighbours} -> {:error, {:conflict, "The queue changed while #{label(ticket)} was being moved; try again."}}
-      {:error, reason} -> {:error, {:store, "Symphony couldn't store the move: #{inspect(reason)}"}}
+      {:error, reason} -> {:error, {:store, ErrorSentence.describe_failure("Symphony could not store the move.", reason)}}
     end
   end
 

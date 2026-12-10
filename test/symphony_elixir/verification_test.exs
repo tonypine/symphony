@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.VerificationTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Verification.DevServer, as: DevServerConfig
   alias SymphonyElixir.Verification
@@ -945,7 +947,7 @@ defmodule SymphonyElixir.VerificationTest do
         state: "In Progress"
       }
 
-      assert_raise RuntimeError, ~r/workspace setup failed|enotdir|file exists/i, fn ->
+      assert_raise RunFailedError, ~r/workspace setup failed|enotdir|file exists/i, fn ->
         AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
       end
 

@@ -32,12 +32,12 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
 
   require Logger
 
-  alias SymphonyElixir.{Config, Orchestrator, PhaseSteps, QaAgent, QaVerification, RunStore, TicketEvents}
+  alias SymphonyElixir.{Config, ErrorSentence, Orchestrator, PhaseSteps, QaAgent, QaVerification, RunStore}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.RemoteRuns.{HostFaults, HostRun}
-  alias SymphonyElixir.{TicketPullRequest, TicketRecord, UsageLimit}
+  alias SymphonyElixir.{TicketEvents, TicketPullRequest, TicketRecord, UsageLimit}
 
   # A run stopped, or lost with its runner or host, has no pass to apply: the ticket's next pass
   # runs, and an epic review's is its error, which runs the review again.
@@ -280,7 +280,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
     else
       {:error, reason} ->
         Logger.warning("The QA verdict of run #{run_id} could not be applied: #{inspect(reason)}")
-        decided(run_id, spec, %{result: "failed", error: String.slice(inspect(reason), 0, 2_000)}, :failed)
+        decided(run_id, spec, %{result: "failed", error: ErrorSentence.describe_failure("Symphony could not apply the QA verdict.", reason)}, :failed)
     end
   end
 

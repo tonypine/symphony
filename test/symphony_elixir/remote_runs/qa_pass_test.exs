@@ -281,7 +281,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert :ok = QaVerification.apply_host_pass(issue(), stepped_pass.(head), pass_end(nil, %{stepped: failed}), opts)
       refute_received {:memory_tracker_state_update, @issue_id, _state}
       assert_received {:memory_tracker_comment, @issue_id, blocked}
-      assert blocked =~ "the QA run on its host could not end its pass"
+      assert blocked =~ "The QA run on its host could not end its pass."
     end
   end
 
@@ -376,7 +376,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       failed_end = %{outcome: "failed", error: "boom"}
       assert QaPass.apply_end("run-qa", spec("e"), failed_end, fetch_issue: fetch_issue, settings: settings!()) == :failed
       assert_received {HostRun, "run-qa", {:failed, failed}}
-      assert failed =~ ":gone"
+      assert failed == "Symphony could not apply the QA verdict. Its log has the details."
       assert [%{payload: %{result: "failed"}}] = TicketEvents.query(@issue_id, types: ["run.decided"])
 
       refused = %{spec("e") | ticket: %{repo_key: "", issue_id: @issue_id}}

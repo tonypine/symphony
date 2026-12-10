@@ -3,7 +3,7 @@ defmodule SymphonyElixir.OutboundGuard do
   The test environment's HTTP adapter: `config/config.exs` makes it Req's default adapter under
   `mix test`, so no test can reach a host other than this machine. A request to `127.0.0.1`,
   `localhost` or `::1` goes through `Req.Finch` as usual; any other host raises
-  `SymphonyElixir.OutboundConnectionInTest`, naming the host and the module that made the
+  `SymphonyElixir.OutboundConnectionInTestError`, naming the host and the module that made the
   request, before a connection opens. A test that stubs its requests (`plug:`, its own `adapter:`)
   never reaches it.
 
@@ -11,14 +11,14 @@ defmodule SymphonyElixir.OutboundGuard do
   it off, and the app never uses it.
   """
 
-  alias SymphonyElixir.OutboundConnectionInTest
+  alias SymphonyElixir.OutboundConnectionInTestError
 
   @local_hosts ["127.0.0.1", "localhost", "::1", "[::1]"]
 
   @doc "Sends `request` through `Req.Finch` when its host is this machine, else raises."
   @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t() | Exception.t()}
   def run(%Req.Request{url: %URI{host: host}} = request) do
-    if local?(host), do: Req.Finch.run(request), else: raise(OutboundConnectionInTest, host: host, caller: caller())
+    if local?(host), do: Req.Finch.run(request), else: raise(OutboundConnectionInTestError, host: host, caller: caller())
   end
 
   @doc "Whether `host` is this machine, the only host a test may reach."
@@ -37,7 +37,7 @@ defmodule SymphonyElixir.OutboundGuard do
   defp caller_module?(module), do: module != __MODULE__ and String.starts_with?(Atom.to_string(module), "Elixir.SymphonyElixir")
 end
 
-defmodule SymphonyElixir.OutboundConnectionInTest do
+defmodule SymphonyElixir.OutboundConnectionInTestError do
   @moduledoc "A test tried to open a connection to a host other than this machine (`SymphonyElixir.OutboundGuard`)."
 
   defexception [:host, :caller]

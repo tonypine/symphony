@@ -42,7 +42,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   require Logger
 
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
-  alias SymphonyElixir.{CiWait, Orchestrator, PrReviewPoller, RunEnd, RunStore, TicketEvents}
+  alias SymphonyElixir.{CiWait, ErrorSentence, Orchestrator, PrReviewPoller, RunEnd, RunStore, TicketEvents}
   alias SymphonyElixir.Linear.{RateLimit, TransientRetry}
   alias SymphonyElixir.RemoteRuns.{FinishedPullRequestRun, HostRun, QaPass}
   alias SymphonyElixir.{TicketPullRequest, TicketRecord, Tracker}
@@ -349,7 +349,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     case linear_failure(reason) do
       nil ->
         Logger.warning("Symphony could not decide the end of run #{finished.run_id} of ticket #{finished.issue_id}: #{inspect(reason)}")
-        recorded(finished, "run.decided", %{result: "failed", error: String.slice(inspect(reason), 0, 2_000)}, :failed)
+        recorded(finished, "run.decided", %{result: "failed", error: ErrorSentence.describe_failure("Symphony could not decide what comes after the run.", reason)}, :failed)
 
       failure ->
         wait_ms = linear_wait_ms(failure, opts)

@@ -51,7 +51,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     runs = [%{run_id: "run-1", runner_gone: true}, %{run_id: "run-2", runner_gone: false}]
     capture_log(fn -> assert {:ok, _host} = report(host_id, runs) end)
 
-    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert [%{payload: %{outcome: "lost", error: error, ended_because: "runner_gone"}}] = finished("run-1")
     assert error =~ "The runner of run run-1 on host host-"
     assert RunStore.get_run_spec("run-1") == nil
     assert RunToken.verify("run-1", token) == :error
@@ -78,11 +78,11 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
     capture_log(fn -> assert {:ok, _host} = report(host_id, runs) end)
 
-    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert [%{payload: %{outcome: "lost", error: error, ended_because: "runner_ended", runner_status: "exit status 1"}}] = finished("run-1")
     assert error =~ ~r/\AThe runner of run run-1 on host host-\S+ ended \(exit status 1\) without reporting the run's end\. Its last output:\n/
     assert String.ends_with?(error, "** (RuntimeError) default CA trust store not available")
 
-    assert [%{payload: %{error: error}}] = finished("run-2")
+    assert [%{payload: %{error: error, runner_status: "signal: killed"}}] = finished("run-2")
     assert String.ends_with?(error, "ended (signal: killed) without reporting the run's end. It printed nothing.")
 
     # The reason fits a run's error: the output's end is kept.
@@ -116,7 +116,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     {:ok, _command} = CommandStream.ack(host_id, command_id)
     refute CommandStream.pending?(host_id, "run-1", "run.start")
     capture_log(fn -> assert RunnerLoss.after_host_report(host, [], later(600)) == :ok end)
-    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert [%{payload: %{outcome: "lost", error: error, ended_because: "run_missing"}}] = finished("run-1")
     assert error =~ "has no run run-1"
   end
 
@@ -145,7 +145,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
       assert {:ok, _command} = Control.decline(host_id, other_command_id, "not mine")
     end)
 
-    assert [%{payload: %{outcome: "lost", error: error} = payload}] = finished("run-1")
+    assert [%{payload: %{outcome: "lost", error: error, ended_because: "start_declined"} = payload}] = finished("run-1")
     assert error =~ ~r/^Host host-\d+ did not start run run-1: sandbox formbricks-SY-1: docker: pull access denied/
     # A transient decline is a loss like any other.
     refute Map.has_key?(payload, :start_refused)
@@ -166,7 +166,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
       assert RunnerLoss.runner_unreached(host_id, "run-1", "again") == :ok
     end)
 
-    assert [%{payload: %{outcome: "lost", error: "Start the runner failed: The runner could not reach Symphony"} = payload}] = finished("run-1")
+    assert [%{payload: %{outcome: "lost", error: "Start the runner failed: The runner could not reach Symphony", ended_because: "runner_unreached"} = payload}] =
+             finished("run-1")
+
     refute Map.has_key?(payload, :start_refused)
     assert CommandStream.pending?(host_id, "run-1", "run.stop")
     assert finished("run-other") == []
@@ -227,7 +229,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     assert finished("run-1") == []
 
     capture_log(fn -> assert RunnerLoss.after_silence(now, since: DateTime.add(now, -1, :hour)) == :ok end)
-    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-1")
+    assert [%{payload: %{outcome: "lost", error: error, ended_because: "host_silent"}}] = finished("run-1")
     assert error =~ "has not reported for 11 minutes"
     assert finished("run-reporting") == []
     # A runner that outlived the silence is stopped before the ticket's next run starts there.
@@ -271,7 +273,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
     # The host reports: only the refusal ends the run.
     capture_log(fn -> assert RunnerLoss.after_silence(now) == :ok end)
-    assert [%{payload: %{outcome: "lost", error: error}}] = finished("run-refused")
+    assert [%{payload: %{outcome: "lost", error: error, ended_because: "reports_refused"}}] = finished("run-refused")
     assert error == "Symphony could not store the reports of run run-refused for 11 minutes: the run cannot report its end."
     assert RunToken.verify("run-refused", token) == :error
     assert finished("run-recent") == []
@@ -342,7 +344,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
     silent_since!(host_id, DateTime.add(now, -4, :minute))
     assert RunnerLoss.stop_unheard(host_id, "run-1", now: now, since: DateTime.add(now, -1, :hour)) == :ended
-    assert [%{payload: %{outcome: "stopped", error: error}}] = finished("run-1")
+    assert [%{payload: %{outcome: "stopped", error: error, ended_because: "host_silent"}}] = finished("run-1")
     assert error =~ ~r/^Stopped while host host-\d+ was silent/
     assert RunStore.get_run_spec("run-1") == nil
 
@@ -380,7 +382,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
     send(batch, :batch_through)
     assert Enum.any?(1..100, fn _ -> finished("run-1") != [] or (Process.sleep(20) && false) end)
-    assert [%{payload: %{outcome: "stopped"}}] = finished("run-1")
+    assert [%{payload: %{outcome: "stopped", ended_because: "host_silent"}}] = finished("run-1")
   end
 
   test "startup ends the runs each host's last stored report says are gone, once, and ignores a host that never reported its runs", %{host_id: host_id} do

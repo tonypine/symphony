@@ -12,8 +12,9 @@ defmodule SymphonyElixir.DependencyGate do
   require Logger
 
   alias SymphonyElixir.AgentTools.TicketRepo
-  alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, Notifications, TicketRecord, TicketSignals}
+  alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, ErrorSentence, Notifications, TicketRecord}
   alias SymphonyElixir.HumanActions.PlainWords
+  alias SymphonyElixir.TicketSignals
 
   @type gate :: %{
           workspace: Path.t(),
@@ -354,7 +355,7 @@ defmodule SymphonyElixir.DependencyGate do
         repo_key: gate.repo_key,
         state: issue_state(issue),
         reason: "dependency_audit_failed",
-        metadata: %{audit_error: inspect(error)}
+        metadata: %{audit_error: ErrorSentence.describe_failure("The dependency audit failed.", error)}
       }
     )
   end

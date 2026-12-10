@@ -296,7 +296,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       refusing = [creation: [linear: :later, store: RefuseSome]]
 
       assert Grooming.split("default", ctx.issue, refusing) ==
-               {:error, "sub-ticket s2 could not be created: Symphony couldn't store the ticket: :disk_full"}
+               {:error, "sub-ticket s2 could not be created: Symphony couldn't store the ticket. The disk is full."}
 
       assert [%{identifier: first}, second] = TicketPlan.current(ctx.issue_id).sub_tickets
       refute Map.has_key?(second, :identifier)
@@ -420,12 +420,12 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       # The store refuses the record: nothing is created, in the record or in Linear.
       Process.put(:refuse_creates, [:refused])
       refusing = [tracker: Scripted, creation: [linear: :later, store: RefuseSome]]
-      assert Tree.split("default", ctx.issue, refusing) == {:error, "sub-ticket s1 could not be created: Symphony couldn't store the ticket: :refused"}
+      assert Tree.split("default", ctx.issue, refusing) == {:error, "sub-ticket s1 could not be created: Symphony couldn't store the ticket. Its log has the details."}
 
       # The repo's prefix can't be found (a bare reason): a plain error, and nothing is created.
       unavailable = fn _repo, _opts -> {:error, :unavailable} end
       unnumbered = [tracker: Scripted, creation: [linear: :later, prefix: unavailable]]
-      assert Tree.split("default", ctx.issue, unnumbered) == {:error, "sub-ticket s1 could not be created: Symphony can't number a ticket of default: :unavailable"}
+      assert Tree.split("default", ctx.issue, unnumbered) == {:error, "sub-ticket s1 could not be created: Symphony can't number a ticket of default. The Symphony service it called was not running."}
 
       # The ticket's own record can't be read, or is not there: nothing is created.
       assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, NoRecords)) == {:error, "the ticket has no record"}

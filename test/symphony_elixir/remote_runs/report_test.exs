@@ -183,12 +183,13 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert RunStore.get_run_spec(@run_id) == nil
     assert [%{payload: %{outcome: "lost", error: "Host h1 was recreated."} = lost, run_id: @run_id}] = events(["run.finished"])
     refute Map.has_key?(lost, :start_refused)
+    refute Map.has_key?(lost, :ended_because)
 
     # A start its host's agent declined for good is marked so.
     :ok = RunStore.put_run_spec("run-refused", %{run_id: "run-refused", host_id: "hst_1", ticket: ticket})
-    assert Report.lost("run-refused", "Host h1 did not start run run-refused: no cache", start_refused: true) == {:ok, 1}
+    assert Report.lost("run-refused", "Host h1 did not start run run-refused: no cache", start_refused: true, ended_because: "start_declined") == {:ok, 1}
 
-    assert [%{payload: %{outcome: "lost", start_refused: true}}] =
+    assert [%{payload: %{outcome: "lost", start_refused: true, ended_because: "start_declined"}}] =
              Enum.filter(events(["run.finished"]), &(&1.run_id == "run-refused"))
 
     :ok = RunStore.put_run_spec("run-unknown", %{run_id: "run-unknown", host_id: "hst_1"})
@@ -416,6 +417,13 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
                ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
     end
 
+    test "validate/2 checks a runner's batch without applying it" do
+      assert {:ok, [_report]} = Report.validate(@run_id, [report(1)])
+      assert {:error, [%{seq: 1, reasons: [reason]}]} = Report.validate(@run_id, [report(1, "verdict.recorded", %{})])
+      assert reason =~ "is not one a runner may report"
+      assert events() == []
+    end
+
     test "the run id of a runner's event is the path's, whatever the body says" do
       assert Report.apply(@run_id, [report(1, "run.finished", %{"run_id" => "run-other", "outcome" => "passed"})]) == {:ok, 1}
       assert [%{payload: %{run_id: @run_id}}] = events(["run.finished"])
@@ -426,6 +434,16 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         payload = %{"outcome" => "failed", "error" => "step tests failed", "start_refused" => value}
         assert [%{seq: 1, reasons: [reason]}] = refused([report(1, "run.finished", payload)])
         assert reason =~ "start_refused"
+      end
+
+      assert events(["run.finished"]) == []
+    end
+
+    test "a runner's run.finished that says why Symphony ended it, or how its runner ended, is refused" do
+      for {field, value} <- [{"ended_because", "runner_ended"}, {"runner_status", "exit status 1"}] do
+        payload = %{"outcome" => "failed", "error" => "step tests failed", field => value}
+        assert [%{seq: 1, reasons: [reason]}] = refused([report(1, "run.finished", payload)])
+        assert reason =~ field
       end
 
       assert events(["run.finished"]) == []

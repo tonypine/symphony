@@ -12,6 +12,7 @@ defmodule SymphonyElixirWeb.ObservabilityApiController do
   alias SymphonyElixir.{
     ConductorGate,
     Config,
+    ErrorSentence,
     History,
     Home,
     Inbox,
@@ -138,7 +139,7 @@ defmodule SymphonyElixirWeb.ObservabilityApiController do
       {:ok, payload} -> json(conn, payload)
       {:error, :not_watched} -> error_response(conn, 404, "issue_not_watched", "The PR watcher doesn't watch this issue")
       {:error, :watcher_not_running} -> error_response(conn, 503, "watcher_not_running", "The PR watcher of this issue's repo isn't running")
-      {:error, reason} -> error_response(conn, 502, "watch_check_failed", "The PR watcher could not read: #{inspect(reason)}")
+      {:error, reason} -> error_response(conn, 502, "watch_check_failed", ErrorSentence.describe_failure("The PR watcher could not read the pull request.", reason))
     end
   end
 

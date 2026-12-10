@@ -85,6 +85,7 @@ defmodule SymphonyElixir.EpicReview do
     AgentTools,
     CiWait,
     Config,
+    ErrorSentence,
     Handoff,
     QaVerification,
     SelfHeal,
@@ -282,7 +283,7 @@ defmodule SymphonyElixir.EpicReview do
     |> Map.merge(attrs)
   end
 
-  defp unreachable_reason(base_ref, reason), do: "could not read the head of #{base_ref}: #{inspect(reason)}"
+  defp unreachable_reason(base_ref, reason), do: ErrorSentence.describe_failure("Symphony could not read the head of #{base_ref}.", reason)
 
   # The commit the review judges is the base branch head: the merged result of the epic's
   # sub-tickets, which is what the epic's intent is checked against. It is fetched into the
@@ -777,7 +778,7 @@ defmodule SymphonyElixir.EpicReview do
 
       {:error, reason} ->
         Logger.warning("Epic review could not read the failed log of run #{run.id}: #{inspect(reason)}")
-        "### #{run_name(run)}\n\n#{run.url}\n\nSymphony could not read this run's failed log: `#{inspect(reason)}`\n"
+        "### #{run_name(run)}\n\n#{run.url}\n\n#{ErrorSentence.describe_failure("Symphony could not read this run's failed log.", reason)}\n"
     end
   end
 

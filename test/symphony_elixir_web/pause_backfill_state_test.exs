@@ -90,7 +90,7 @@ defmodule SymphonyElixirWeb.PauseBackfillStateTest do
     :ok = RunStore.clear()
     restart(@now)
 
-    assert state() == %{"at" => "2026-10-30T07:00:00Z", "error" => ":ledger_backfill_pending"}
+    assert state() == %{"at" => "2026-10-30T07:00:00Z", "error" => "Symphony could not carry the old pauses over. The ticket history has not been carried over yet."}
   end
 
   test "a ticket that had a Blocked hold reads its pause, whose reason says what the hold said" do

@@ -138,6 +138,7 @@ defmodule SymphonyElixir.DirectorMoves do
     DecisionMove,
     Decisions,
     DispatchLoop,
+    ErrorSentence,
     Handoff,
     IdlePark,
     Infrastructure,
@@ -372,7 +373,7 @@ defmodule SymphonyElixir.DirectorMoves do
   defp answer_subject(subject, question, answer, opts) do
     case Keyword.get(opts, :questions, Questions).answer(subject, question.id, answer, by: Pauses.director()) do
       {:ok, answered} -> {:ok, answered}
-      {:error, reason} -> conflict("Could not answer the question #{question.id}: #{inspect(reason)}")
+      {:error, reason} -> conflict(ErrorSentence.describe_failure("Symphony could not answer the question.", reason))
     end
   end
 
@@ -567,7 +568,7 @@ defmodule SymphonyElixir.DirectorMoves do
   # Why the Question store refused an answer, in the words a move answers with.
   defp answer_refused(issue, id, :question_not_found), do: conflict("#{issue.identifier} has no question #{id}")
   defp answer_refused(issue, id, {:question_not_open, state}), do: conflict("#{issue.identifier}'s question #{id} is #{state}, not open")
-  defp answer_refused(issue, _id, reason), do: {:error, {:store, "couldn't answer the question on #{issue.identifier}: #{inspect(reason)}"}}
+  defp answer_refused(issue, _id, reason), do: {:error, {:store, ErrorSentence.describe_failure("Symphony could not answer the question on #{issue.identifier}.", reason)}}
 
   @doc """
   Takes back the last move on the ticket `identifier`: moves it back to the state it came from,
@@ -617,7 +618,7 @@ defmodule SymphonyElixir.DirectorMoves do
   defp reopen(_issue, _last), do: :ok
 
   defp reopened({:ok, question}, _issue), do: {:ok, question}
-  defp reopened({:error, reason}, issue), do: {:error, {:store, "couldn't reopen the question on #{issue.identifier}: #{inspect(reason)}"}}
+  defp reopened({:error, reason}, issue), do: {:error, {:store, ErrorSentence.describe_failure("Symphony could not reopen the question on #{issue.identifier}.", reason)}}
 
   @doc "The comment `:restart` posts: what the full reset did, then the Director's reason."
   @spec restart_comment(String.t(), String.t()) :: String.t()
@@ -655,7 +656,7 @@ defmodule SymphonyElixir.DirectorMoves do
     cond do
       not (is_list(input[:picks]) and input[:picks] != [] and Enum.all?(input.picks, &valid_pick?/1)) -> invalid_picks()
       not (present?(input[:question_id]) or present?(input[:request_comment_id])) -> {:error, {:invalid, "question_id or request_comment_id is required"}}
-      not valid_decide_move?(input[:move]) -> {:error, {:invalid, "move must be #{inspect(Map.keys(@decide_targets))} or left out"}}
+      not valid_decide_move?(input[:move]) -> {:error, {:invalid, "move must be one of #{@decide_targets |> Map.keys() |> Enum.map_join(", ", &to_string/1)}, or left out"}}
       true -> :ok
     end
   end
@@ -677,7 +678,7 @@ defmodule SymphonyElixir.DirectorMoves do
     case TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
       {:ok, %Issue{} = issue} -> {:ok, issue}
       {:error, :ticket_record_not_found} -> {:error, :issue_not_found}
-      {:error, reason} -> {:error, {:store, "couldn't read #{identifier}'s record: #{inspect(reason)}"}}
+      {:error, reason} -> {:error, {:store, ErrorSentence.describe_failure("Symphony could not read #{identifier}'s record.", reason)}}
     end
   end
 
@@ -1101,7 +1102,7 @@ defmodule SymphonyElixir.DirectorMoves do
         post_unblock_comment(issue, comment, to_state, opts)
 
       {:error, reason} ->
-        {:error, {:store, "couldn't lift the pause on #{issue.identifier}: #{inspect(reason)}"}}
+        {:error, {:store, ErrorSentence.describe_failure("Symphony could not lift the pause on #{issue.identifier}.", reason)}}
     end
   end
 
@@ -1372,7 +1373,7 @@ defmodule SymphonyElixir.DirectorMoves do
 
     partial(
       "recorded the decision on #{issue.identifier}, but Linear refused the move to " <>
-        "#{to_state} (#{inspect(reason)}); #{issue.identifier} continues in place"
+        "#{to_state}; #{issue.identifier} continues in place. #{ErrorSentence.describe(reason)}"
     )
   end
 
@@ -1419,8 +1420,8 @@ defmodule SymphonyElixir.DirectorMoves do
     record_audit(Atom.to_string(move), issue, issue.state, issue.state, comment, %{failed: "move"})
 
     partial(
-      "posted the comment on #{issue.identifier} and moved it to #{to_state} in Symphony, but Linear refused the move " <>
-        "(#{inspect(reason)}); Symphony moves it in Linear again on its own"
+      "posted the comment on #{issue.identifier} and moved it to #{to_state} in Symphony, but Linear refused the move; " <>
+        "Symphony moves it in Linear again on its own. #{ErrorSentence.describe(reason)}"
     )
   end
 

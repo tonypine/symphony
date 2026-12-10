@@ -92,6 +92,7 @@ defmodule SymphonyElixir.QaVerification do
     DecisionMove,
     DecisionRequest,
     EmptyChange,
+    ErrorSentence,
     Handoff,
     MergeConfirmation,
     PrWatch,
@@ -323,9 +324,15 @@ defmodule SymphonyElixir.QaVerification do
     empty_opts = [repo_key: repo_key(issue, opts), run: "QA"] ++ Keyword.take(opts, [:gh_runner])
 
     case EmptyChange.check(issue, pr_url, head, empty_opts) do
-      {:empty, heads} -> hold(issue, opts, head, {:no_change, pr_url, heads})
-      {:not_empty, heads} -> out_of_sync(issue, workspace, opts, settings, {heads, pr_url}, empty_opts)
-      {:error, reason} -> blocked(issue, opts, settings, head, blocked_outcome("GitHub's diff of the pull request could not be read: #{inspect(reason)}", %{}))
+      {:empty, heads} ->
+        hold(issue, opts, head, {:no_change, pr_url, heads})
+
+      {:not_empty, heads} ->
+        out_of_sync(issue, workspace, opts, settings, {heads, pr_url}, empty_opts)
+
+      {:error, reason} ->
+        cause = ErrorSentence.describe_failure("Symphony could not read GitHub's diff of the pull request.", reason)
+        blocked(issue, opts, settings, head, blocked_outcome(cause, %{}))
     end
   end
 
@@ -504,7 +511,7 @@ defmodule SymphonyElixir.QaVerification do
         apply_outcome(issue, opts, settings, pass.head, outcome)
 
       {:error, reason, tokens} ->
-        cause = "the QA run on its host could not end its pass: #{inspect(reason, limit: 20)}"
+        cause = ErrorSentence.describe_failure("The QA run on its host could not end its pass.", reason)
         blocked(issue, opts, settings, pass.head, cause |> blocked_outcome(Map.put(extra, :tokens, tokens)) |> Map.merge(fault || %{}))
     end
   end

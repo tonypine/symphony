@@ -796,7 +796,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       refusing = Keyword.put(opts, :creation, linear: :later, store: RefusingStore)
       response = DynamicTool.execute("linear_create_subissue", %{"title" => "Slice", "description" => "body"}, refusing)
       assert %{"error" => %{"code" => "subissue_not_created", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "Symphony did not create the sub-issue: Symphony couldn't store the ticket: :disk_full"
+      assert message =~ "Symphony did not create the sub-issue: Symphony couldn't store the ticket. The disk is full."
     end
 
     test "returns explicit error payloads for blocked_by refusals" do

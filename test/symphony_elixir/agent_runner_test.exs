@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.AgentRunnerTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.{Artifacts, Pauses, Questions, TicketEvents}
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.PhaseSteps.Transcript
@@ -761,7 +763,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_receive {:step_command, "mix compile --warnings-as-errors"}
     Agent.stop(orchestrator)
 
-    assert {:raised, %RuntimeError{message: message}} = Task.await(task, 10_000)
+    assert {:raised, %RunFailedError{message: message}} = Task.await(task, 10_000)
     assert message =~ "orchestrator_down"
   end
 end
