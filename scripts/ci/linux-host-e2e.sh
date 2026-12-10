@@ -316,6 +316,9 @@ YAML
     || { log "STAGE FAILED: the host agent delivered the changed answer to the runner"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   touch "$work/signals/answer-changed"
   stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "passed")] | length > 0'
+  # The happy path has no tool error: run_tests (reply 5) answered without one.
+  $requests landed "$work/logs/model-requests.jsonl" 6 \
+    || { log "STAGE FAILED: run_tests answered with a tool error"; exit 1; }
   stage "pushed" '[.. | objects | .head_sha? // .pushed_sha? // empty] | length > 0'
   stage "PR opened" '[.. | strings] | any(test("https://github.com/e2e/greet/pull/[0-9]+"))'
   stage "the next turn opened with the changed answer" \

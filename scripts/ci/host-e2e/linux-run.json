@@ -74,8 +74,7 @@
   [
     {
       "type": "tool_use",
-      "name": "mcp__symphony__run_tests",
-      "input": {}
+      "name": "mcp__symphony__run_tests", "input": {"files": ["test/greet_test.sh"]}
     }
   ],
   [
