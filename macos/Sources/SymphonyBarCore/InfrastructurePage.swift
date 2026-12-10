@@ -438,6 +438,7 @@ public enum InfrastructureEnrolmentSheet: Equatable {
     public static let windowsTitle = "On a Windows PC, open this address and type the code"
     public static let joinLabel = "Address"
     public static let pairingLabel = "Pairing code"
+    public static let certificateLabel = "Certificate"
     /// The join address's value while Symphony has none a machine can reach, wherever Symphony runs.
     public static let noJoinAddress = "No address"
     public static let copyAddressTitle = "Copy address"

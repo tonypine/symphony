@@ -568,16 +568,20 @@ public struct InfrastructureEnrolment: Equatable {
 }
 
 /// A pairing code: what a person types on a Windows PC's setup page once the installer from the join address ran; one
-/// use, for 10 minutes. The join address is nil while Symphony has no address a machine can reach.
+/// use, for 10 minutes. The join address is nil while Symphony has no address a machine can reach. The certificate
+/// fingerprint is the SHA-256 of Symphony's own certificate authority when the join address is its own HTTPS listener's
+/// (nil for Tailscale's or a public name): the person compares it with what the browser shows at that address.
 public struct InfrastructurePairing: Equatable {
     public var code: String
     public var expiresAt: Date?
     public var joinURL: String?
+    public var certificateFingerprint: String?
 
-    public init(code: String, expiresAt: Date?, joinURL: String?) {
+    public init(code: String, expiresAt: Date?, joinURL: String?, certificateFingerprint: String? = nil) {
         self.code = code
         self.expiresAt = expiresAt
         self.joinURL = joinURL
+        self.certificateFingerprint = certificateFingerprint
     }
 
     static func decode(_ data: Data) -> InfrastructurePairing? {
@@ -585,9 +589,12 @@ public struct InfrastructurePairing: Equatable {
             let code: String
             let expiresAt: String?
             let joinUrl: String?
+            let caSha256: String?
         }
         guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data) else { return nil }
-        return InfrastructurePairing(code: payload.code, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), joinURL: payload.joinUrl)
+        return InfrastructurePairing(
+            code: payload.code, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), joinURL: payload.joinUrl,
+            certificateFingerprint: payload.caSha256)
     }
 }
 

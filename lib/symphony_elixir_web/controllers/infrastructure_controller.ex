@@ -45,7 +45,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
-  alias SymphonyElixir.Infrastructure.{AgentUrl, HostVmSettings, Payload}
+  alias SymphonyElixir.Infrastructure.{AgentUrl, HostsListener, HostsTls, HostVmSettings, Payload}
 
   @kinds %{
     "host" => %{
@@ -156,16 +156,22 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   def mint_pairing_code(conn, params) do
     with {:ok, owner_id} <- field(params, "owner_id"),
          {:ok, %{code: code, expires_at: expires_at}} <- Infrastructure.mint_pairing_code(owner_id) do
-      {:ok, %{code: code, expires_at: expires_at, join_url: join_url()}}
+      agent_url = AgentUrl.resolve()
+      {:ok, %{code: code, expires_at: expires_at, join_url: join_url(agent_url), ca_sha256: ca_sha256(agent_url)}}
     end
     |> answer(conn)
   end
 
   # The onboarding page beside the agent channel, which Tailscale Serve publishes the same way.
-  defp join_url do
-    case AgentUrl.resolve() do
+  defp join_url(nil), do: nil
+  defp join_url(agent_url), do: String.replace_suffix(agent_url, "/agent", "") <> "/join"
+
+  # The SHA-256 of Symphony's own authority when the join address is its own listener's: the Mac app
+  # shows it, a channel the person trusts, to compare with what the browser and /join show.
+  defp ca_sha256(agent_url) do
+    case HostsListener.ca_pem_for(agent_url) do
       nil -> nil
-      agent_url -> String.replace_suffix(agent_url, "/agent", "") <> "/join"
+      ca_pem -> HostsTls.fingerprint(ca_pem)
     end
   end
 
