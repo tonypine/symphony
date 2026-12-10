@@ -120,6 +120,9 @@ defmodule SymphonyElixir.Application do
              SymphonyElixir.RunStore,
              # After the run store, before the orchestrator: it starts with the seeded runs and pauses.
              qa_seed_child_spec(),
+             # After the run store and the secret store, before the orchestrator: a headless
+             # Symphony's Claude token (`SYMPHONY_CLAUDE_TOKEN`), stored before the first dispatch.
+             SymphonyElixir.Infrastructure.ClaudeTokenFromEnv,
              # After the run store, where it keeps its records, and before the orchestrator, which
              # asks it for builds.
              # Before the orchestrator, whose dispatch gate asks it for a missing runner; its build's

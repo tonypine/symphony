@@ -5192,7 +5192,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, which Connect Claude stores: Symphony runs Claude Code's own
   `claude setup-token` in a pseudo-terminal it owns, in the mode that opens no browser, hands the
   sign-in address to the person and types back the code they paste, and keeps the long-lived token
-  it prints, with an expiry a year after it is put. While there is no token, a run that would go to
+  it prints, with an expiry a year after it is put. A Symphony started without the Mac app takes
+  the token at start from `SYMPHONY_CLAUDE_TOKEN`, stored the same way (a token equal to the stored
+  one is left as it is), and removes the variable from its own environment. While there is no token, a run that would go to
   a host is held, not sent ("Claude not connected"); once it is past its expiry, held as "Claude
   connection expired". Neither hold is an error or counts toward the dispatch loop guard; a
   connection runs a dispatch cycle at once. Disconnect deletes the token. The value is never

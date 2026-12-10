@@ -428,6 +428,9 @@ Before a ticket can run:
    builds the runner a host needs itself, once per runner tree and platform
    (`scripts/build-runner.sh`); the ticket reads "Building the runner" meanwhile.
 3. **Connect Claude** on the Providers page: runs on hosts use Symphony's own Claude Code token.
+   A Symphony started without the Mac app (a Linux server, CI) takes that token at start from
+   `SYMPHONY_CLAUDE_TOKEN` (what `claude setup-token` prints) and stores it as Connect Claude
+   would; the variable is removed from Symphony's environment once read.
 4. **Add the run image's pull credential** under Run image in Settings › Infrastructure, for Linux
    hosts (the image is a private ghcr package).
 5. **Give each repository a manifest**, `.symphony/manifest.yml`: the commands Symphony's step list
