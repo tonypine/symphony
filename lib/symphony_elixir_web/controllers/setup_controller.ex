@@ -13,7 +13,7 @@ defmodule SymphonyElixirWeb.SetupController do
   that name that repo and those that name none (`SymphonyElixir.Setup.for_repo/2`), and answer 404
   `repo_not_loaded` while the running config has no such repo, as between an Add Repo save and the
   reload or restart that reads it. `POST /api/v1/setup/github_updates/:action` runs an action (`turn_on`,
-  `run_step`, `test`, `leave_on_polling`, `restart_relay`, `recreate_secret`, `change_relay`,
+  `run_step`, `test`, `leave_on_polling`, `restart_relay`, `recreate_secret`,
   `turn_off`) and answers with the section as it leaves it. While no Setup server runs, the setup
   problems and their fixes answer 503 `setup_not_running`; in the app the server always runs.
   """
@@ -101,7 +101,7 @@ defmodule SymphonyElixirWeb.SetupController do
     end
   end
 
-  # `curl -d '{"relay": …}'` sends JSON as a form, which parses as one key with no value.
+  # `curl -d '{"step": …}'` sends JSON as a form, which parses as one key with no value.
   defp json_form(params) do
     Enum.reduce(params, %{}, fn
       {key, ""}, acc ->

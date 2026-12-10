@@ -597,16 +597,15 @@ defmodule SymphonyElixir.Config.Schema do
 
     defmodule Webhooks do
       @moduledoc false
-      # GitHub webhooks delivered through a relay to `POST /api/v1/github/webhook`. They feed the
-      # PR and CI watcher the same facts its reads find; polling stays on, every
-      # `fallback_poll_interval_ms` while deliveries are healthy, and catches up on anything a relay
-      # drops.
+      # GitHub webhooks delivered to `POST /api/v1/github/webhook`, at Symphony's address or through
+      # `gh webhook forward` (`SymphonyElixir.GitHub.WebhookSetup`). They feed the PR and CI watcher
+      # the same facts its reads find; polling stays on, every `fallback_poll_interval_ms` while
+      # deliveries are healthy, and catches up on anything a delivery drops.
       use Ecto.Schema
       import Ecto.Changeset
 
-      @relays ["smee", "cloudflare_tunnel", "gh_webhook_forward", "tailscale_funnel"]
       @events ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release"]
-      @fields [:enabled, :relay, :secret, :events, :fallback_poll_interval_ms, :silence_alert_minutes]
+      @fields [:enabled, :secret, :events, :fallback_poll_interval_ms, :silence_alert_minutes]
 
       @type t :: %__MODULE__{}
 
@@ -614,7 +613,6 @@ defmodule SymphonyElixir.Config.Schema do
       @primary_key false
       embedded_schema do
         field(:enabled, :boolean, default: false)
-        field(:relay, :string, default: "smee")
         field(:secret, :string)
         field(:events, {:array, :string}, default: @events)
         field(:fallback_poll_interval_ms, :integer, default: 300_000)
@@ -625,7 +623,6 @@ defmodule SymphonyElixir.Config.Schema do
       def changeset(schema, attrs) do
         schema
         |> cast(attrs, @fields, empty_values: [])
-        |> validate_inclusion(:relay, @relays)
         |> validate_subset(:events, @events)
         |> validate_number(:fallback_poll_interval_ms, greater_than: 0)
         |> validate_number(:silence_alert_minutes, greater_than: 0)

@@ -80,6 +80,7 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       now: fn -> @t0 end,
       repos: fn -> [%{key: "app", github: "acme/app"}, %{key: "lib", github: "acme/lib"}] end,
       port: fn -> 4040 end,
+      address: fn -> nil end,
       cache: cache
     ]
 
@@ -150,7 +151,7 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
 
   # Turns updates on through gh webhook forward and connects `app`; `lib` lacks admin access.
   defp turn_on! do
-    section(post_action("turn_on", ~s({"relay": "gh_webhook_forward"})))
+    section(post_action("turn_on", "{}"))
 
     for step <- ~w(relay gh_ready secret port repo:app repo:lib),
         do:
@@ -743,12 +744,15 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
   end
 
   test "takes curl's JSON sent as a form, as the walkthrough does" do
-    section = section(post_action("turn_on", ~s({"relay":"gh_webhook_forward"}), [{"content-type", "application/x-www-form-urlencoded"}]))
+    section = section(post_action("turn_on", "{}"))
     assert section["mode"] == "setting_up"
     assert section["relay"]["kind"] == "gh_webhook_forward"
 
-    section = section(post_action("run_step", "step=port", [{"content-type", "application/x-www-form-urlencoded"}]))
+    section = section(post_action("run_step", ~s({"step":"port"}), [{"content-type", "application/x-www-form-urlencoded"}]))
     assert %{"status" => "done"} = Enum.find(section["steps"], &(&1["id"] == "port"))
+
+    section = section(post_action("run_step", "step=secret", [{"content-type", "application/x-www-form-urlencoded"}]))
+    assert %{"status" => "done"} = Enum.find(section["steps"], &(&1["id"] == "secret"))
 
     assert %{
              "error" => %{"code" => "invalid_params"}
@@ -757,10 +761,6 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
 
   test "names a wrong action, wrong params, a conflict, and a symphony.yml it can't edit" do
     assert %{"error" => %{"code" => "not_found"}} = post_action("explode", "{}") |> json_response(404)
-
-    assert %{
-             "error" => %{"code" => "invalid_params"}
-           } = post_action("turn_on", ~s({"relay": "ngrok"})) |> json_response(422)
 
     assert %{
              "error" => %{"code" => "conflict", "message" => "Instant GitHub updates are off. Turn them on first."}

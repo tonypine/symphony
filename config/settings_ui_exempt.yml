@@ -195,7 +195,6 @@ exemptions:
       - github.open_pull_requests_as_draft
       - github.webhooks.enabled
       - github.webhooks.events
-      - github.webhooks.relay
       - github.webhooks.secret
 
   # human_actions
