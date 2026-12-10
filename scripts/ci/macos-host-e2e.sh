@@ -274,7 +274,7 @@ PLIST
   # 6. While the run lives: its Seatbelt profile, its egress proxy, then what the run left behind.
   stage "its Seatbelt profile" "sudo find /var/run/symphony -name '*.sb' | grep -q ."
   sudo find /var/run/symphony -name '*.sb' -exec cp {} "$work/logs/" \; 2>/dev/null || true
-  stage "its egress proxy listens" "lsof -nP -iTCP:47200-47455 -sTCP:LISTEN | grep -q LISTEN"
+  stage "its egress proxy listens" "sudo lsof -nP -iTCP:47200-47455 -sTCP:LISTEN | grep -q LISTEN"
   stage "prepare ran: runtimes and xcodegen" "sudo grep -q 'xcodegen generate' $agent_log || curl -fsS $engine/api/v1/$ticket | grep -q '\"prepare\"'"
   stage "the agent turn reached the model" "[ -s $work/logs/model-requests.jsonl ]"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
