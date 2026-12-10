@@ -8,7 +8,8 @@ defmodule SymphonyElixir.Runner.Prepare do
     2. `checkout`: the spec's branch, the sandbox's own when it has one (a stopped run's work is
        kept), else origin's, else a new one at `repo.base_commit`; a QA run's branch is always set
        to the head its pass verifies (`qa.head`), whatever the sandbox held; then the spec's
-       `commit_identity` is written into the clone's config (`user.name`, `user.email`): the
+       `commit_identity` is written into the clone's config (`user.name`, `user.email`), with an
+       empty `credential.helper` (no credential helper of the machine's runs): the
        sandbox user has no git identity, and the clone's config is read by every git command run
        in it, the agent's, the machine steps' and the runner's own, whatever their environment;
     3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, then made the agent's
@@ -64,8 +65,14 @@ defmodule SymphonyElixir.Runner.Prepare do
 
     with :ok <- clone_or_fetch(git, repo, workspace),
          :ok <- check_out(git, repo, get_in(spec, ["qa", "head"]), workspace),
+         :ok <- clear_credential_helpers(git, workspace),
          do: set_commit_identity(git, spec["commit_identity"], workspace)
   end
+
+  # Git authenticates with the run token's header alone. A helper the machine's git config names
+  # (macOS's osxkeychain) can't reach the keychain from the sandbox and only adds an error and a
+  # prompt to a refused push: an empty `credential.helper` in the clone's config resets the list.
+  defp clear_credential_helpers(git, workspace), do: git.(["config", "credential.helper", ""], workspace, "checkout")
 
   defp install(toolchain, workspace, options) do
     with :ok <- run_commands("install", toolchain, workspace, options), do: run_commands("prepare", toolchain, workspace, options)

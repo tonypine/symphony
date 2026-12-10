@@ -112,6 +112,11 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     refute File.read!(Path.join(workspace, ".git/config")) =~ @run_token
   end
 
+  test "the clone's config resets the machine's credential helpers", %{spec: spec, workspace: workspace, server: server} do
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
+    assert workspace |> git!(["config", "--local", "--get-all", "credential.helper"]) == "\n"
+  end
+
   test "the clone commits with the spec's identity, a spec without one leaves the clone's config as it is",
        %{spec: spec, workspace: workspace, server: server} do
     options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
