@@ -114,7 +114,7 @@ run() {
   # 1. The release, with the host agents and this tree's runner (release.yml builds them the same way).
   if [ -z "${E2E_RELEASE:-}" ]; then
     (cd "$repo" && make host-agent >"$work/logs/host-agent-build.log" 2>&1)
-    "$repo/scripts/build-runner.sh" linux-amd64 "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1
+    "$repo/scripts/build-runner.sh" "linux-$(dpkg --print-architecture)" "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1
     (cd "$repo" && MIX_ENV=prod make release >"$work/logs/release-build.log" 2>&1)
     release="$repo/_build/prod/rel/symphony"
     cp "$work"/runner-dist/symphony-runner-*.tar.gz "$release"/lib/symphony_elixir-*/priv/runner/
