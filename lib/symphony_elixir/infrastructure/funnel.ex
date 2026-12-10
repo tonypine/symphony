@@ -25,13 +25,17 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
   @https_port 443
   @ports [443, 8443, 10_000]
 
+  @doc "The runner that asks the Tailscale CLI itself."
+  @spec cli_runner() :: runner()
+  def cli_runner, do: &run/2
+
   @doc "The ports Funnel can serve on."
   @spec ports() :: [pos_integer()]
   def ports, do: @ports
 
   @doc "This Mac's name on the tailnet (`machine.tailnet.ts.net`), or why there is none."
   @spec hostname(runner()) :: {:ok, String.t()} | {:error, String.t()}
-  def hostname(runner \\ &run/2) do
+  def hostname(runner \\ cli_runner()) do
     with {:ok, cli} <- cli(), do: tailnet_name(cli, runner)
   end
 
@@ -40,7 +44,7 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
   on, then reads it back; answers the name.
   """
   @spec up(pos_integer(), [String.t()], runner()) :: {:ok, String.t()} | {:error, String.t()}
-  def up(port, paths, runner \\ &run/2) do
+  def up(port, paths, runner \\ cli_runner()) do
     with {:ok, cli} <- cli(),
          {:ok, dns} <- tailnet_name(cli, runner),
          {:ok, config} <- config(cli, runner),
@@ -52,7 +56,7 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
 
   @doc "Whether Funnel is on, on the tailnet name's port 443, with each of `paths` to `port`."
   @spec on?(pos_integer(), [String.t()], runner()) :: boolean()
-  def on?(port, paths, runner \\ &run/2) do
+  def on?(port, paths, runner \\ cli_runner()) do
     with {:ok, cli} <- cli(),
          {:ok, dns} <- tailnet_name(cli, runner),
          {:ok, config} <- config(cli, runner) do
@@ -67,7 +71,7 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
   has Serve publish its own paths to `port` again, which keeps them on the tailnet only.
   """
   @spec down(pos_integer(), [String.t()], runner()) :: :ok | {:error, String.t()}
-  def down(port, paths, runner \\ &run/2) do
+  def down(port, paths, runner \\ cli_runner()) do
     served = AgentUrl.served_paths()
 
     with {:ok, cli} <- cli(),

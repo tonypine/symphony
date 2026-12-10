@@ -38,17 +38,17 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
 
   @doc "Runs the connector of `tunnel_id` with `token`, unless it runs; a missing `cloudflared` is refused."
   @spec run(GenServer.server(), String.t(), String.t()) :: :ok | {:error, String.t()}
-  def run(server \\ __MODULE__, tunnel_id, token) when is_binary(tunnel_id) and is_binary(token) do
+  def run(server, tunnel_id, token) when is_binary(tunnel_id) and is_binary(token) do
     GenServer.call(server, {:run, tunnel_id, token})
   end
 
   @doc "Stops the connector of `tunnel_id`; one that doesn't run is stopped."
   @spec stop(GenServer.server(), String.t()) :: :ok
-  def stop(server \\ __MODULE__, tunnel_id) when is_binary(tunnel_id), do: GenServer.call(server, {:stop, tunnel_id})
+  def stop(server, tunnel_id) when is_binary(tunnel_id), do: GenServer.call(server, {:stop, tunnel_id})
 
   @doc "The tunnels whose connector runs or waits to start again."
   @spec running(GenServer.server()) :: [String.t()]
-  def running(server \\ __MODULE__), do: GenServer.call(server, :running)
+  def running(server), do: GenServer.call(server, :running)
 
   @doc "The path of `cloudflared`, or nil when this Mac has none."
   @spec executable() :: String.t() | nil
@@ -60,11 +60,15 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
   end
 
   @doc """
-  Installs `cloudflared` with Homebrew (the first of `brews` that exists) when it is missing;
-  answers its path, or why it couldn't.
+  Installs `cloudflared` with Homebrew when it is missing; answers its path, or why it couldn't.
+  `opts`: `:runner` (`fn command, args -> {output, status} end`) and `:brews`, the paths Homebrew
+  may be at, for tests.
   """
-  @spec install(runner(), [String.t()]) :: {:ok, String.t()} | {:error, String.t()}
-  def install(runner \\ &run_command/2, brews \\ @brew_paths) do
+  @spec install(keyword()) :: {:ok, String.t()} | {:error, String.t()}
+  def install(opts \\ []) do
+    runner = Keyword.get(opts, :runner, fn command, args -> System.cmd(command, args, stderr_to_stdout: true) end)
+    brews = Keyword.get(opts, :brews, @brew_paths)
+
     case executable() do
       nil -> brew_install(Enum.find(brews, &File.exists?/1), runner)
       path -> {:ok, path}
@@ -79,8 +83,6 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
       {_output, _status} -> {:error, "Homebrew couldn't install cloudflared."}
     end
   end
-
-  defp run_command(command, args), do: System.cmd(command, args, stderr_to_stdout: true)
 
   @impl true
   def init(opts) do

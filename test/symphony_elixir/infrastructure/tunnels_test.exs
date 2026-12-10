@@ -107,6 +107,15 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     assert_receive {:stopped, "t1", "cloudflared didn't start."}
   end
 
+  test "by default a stop is told to no one and the start waits on a real timer", %{dir: dir, bin: bin} do
+    File.write!(Path.join(dir, "exit"), "")
+    name = Module.concat(__MODULE__, "Plain#{System.unique_integer([:positive])}")
+    start_supervised!({Tunnels, name: name, executable: bin}, id: name)
+    :ok = Tunnels.run(name, "t1", "tok")
+    Process.sleep(200)
+    assert Tunnels.running(name) == ["t1"]
+  end
+
   test "the backoff doubles up to five minutes" do
     assert Enum.map([1, 2, 3, 10, 30], &Tunnels.backoff_ms/1) == [1_000, 2_000, 4_000, 300_000, 300_000]
   end
@@ -114,7 +123,8 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
   test "cloudflared is found as configured, and installed with Homebrew when missing", %{dir: dir, bin: bin} do
     Application.put_env(:symphony_elixir, :address, cloudflared: bin)
     assert Tunnels.executable() == bin
-    assert Tunnels.install(fn _brew, _args -> flunk("nothing to install") end) == {:ok, bin}
+    assert Tunnels.install() == {:ok, bin}
+    assert Tunnels.install(runner: fn _brew, _args -> flunk("nothing to install") end) == {:ok, bin}
 
     Application.put_env(:symphony_elixir, :address, cloudflared: Path.join(dir, "missing"))
     assert Tunnels.executable() == nil
@@ -128,12 +138,12 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
       {"", 0}
     end
 
-    assert Tunnels.install(installs, [brew]) == {:ok, Path.join(dir, "missing")}
+    assert Tunnels.install(runner: installs, brews: [brew]) == {:ok, Path.join(dir, "missing")}
     assert_received {:brew, ^brew, ["install", "--quiet", "cloudflared"]}
 
     File.rm!(Path.join(dir, "missing"))
-    assert Tunnels.install(fn _brew, _args -> {"", 0} end, [brew]) == {:error, "Homebrew installed cloudflared, but Symphony can't find it."}
-    assert Tunnels.install(fn _brew, _args -> {"Error", 1} end, [brew]) == {:error, "Homebrew couldn't install cloudflared."}
-    assert Tunnels.install(fn _brew, _args -> {"", 0} end, [Path.join(dir, "no-brew")]) == {:error, "cloudflared isn't installed on this Mac, and Homebrew isn't there to install it."}
+    assert Tunnels.install(runner: fn _brew, _args -> {"", 0} end, brews: [brew]) == {:error, "Homebrew installed cloudflared, but Symphony can't find it."}
+    assert Tunnels.install(runner: fn _brew, _args -> {"Error", 1} end, brews: [brew]) == {:error, "Homebrew couldn't install cloudflared."}
+    assert Tunnels.install(runner: fn _brew, _args -> {"", 0} end, brews: [Path.join(dir, "no-brew")]) == {:error, "cloudflared isn't installed on this Mac, and Homebrew isn't there to install it."}
   end
 end

@@ -171,12 +171,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
       |> Enum.max_by(& &1.updated_at, fn -> nil end)
   end
 
-  defp records do
-    case Store.read(fn -> Store.all(PublicAddress) end) do
-      records when is_list(records) -> records
-      _error -> []
-    end
-  end
+  # A store that can't be read raises, as the other reads do.
+  defp records, do: Store.read(fn -> Store.all(PublicAddress) end)
 
   defp address_view(nil), do: nil
 
@@ -199,7 +195,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   @doc "The networks and domains the address can come through: each Tailscale network account and each Cloudflare domain account."
   @spec choices(deps()) :: [map()]
-  def choices(deps \\ deps([])) do
+  def choices(deps) do
     {networks, domains} =
       fn ->
         providers = Map.new(Store.all(Provider), &{&1.id, &1})
@@ -213,10 +209,6 @@ defmodule SymphonyElixir.Infrastructure.Address do
         {networks, domains}
       end
       |> Store.read()
-      |> case do
-        {networks, domains} when is_list(networks) -> {networks, domains}
-        _error -> {[], []}
-      end
 
     {hostname, reason} = tailnet(networks, deps)
 
@@ -312,7 +304,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
     %{
       port: Keyword.get(opts, :port, &listening_port/0),
-      tailscale: Keyword.get(opts, :tailscale, &run_command/2),
+      tailscale: Keyword.get_lazy(opts, :tailscale, &Funnel.cli_runner/0),
       reachable: Keyword.get(opts, :reachable, &Reachability.check/1),
       tunnels: Keyword.get(opts, :tunnels, Tunnels),
       install: Keyword.get(opts, :install, &Tunnels.install/0),
@@ -328,8 +320,6 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # The port Symphony listens on, else the one symphony.yml pins.
   defp listening_port, do: HttpServer.bound_port() || Config.settings!().server.port
 
-  defp run_command(cli, args), do: System.cmd(cli, args, stderr_to_stdout: true)
-
   # Step 0: the choice, checked and kept as `bringing_up`.
 
   @doc false
@@ -340,13 +330,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
          {:ok, port} <- port(deps) do
       now = DateTime.utc_now()
 
-      Store.write(fn ->
-        if Enum.any?(Store.where(PublicAddress, :state, "bringing_up")), do: {:error, :switch_running}, else: keep_choice(choice, port, now)
-      end)
-      |> case do
-        {:ok, record, _events} -> {:ok, record}
-        error -> error
-      end
+      {:ok, record, _events} = Store.write(fn -> keep_choice(choice, port, now) end)
+      {:ok, record}
     end
   end
 
@@ -478,7 +463,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
          record = %{record | zone_id: zone_id, cloudflare_account_id: cloudflare_account_id, tunnel_id: tunnel_id},
          :ok <- refused(Cloudflare.put_ingress(input, cloudflare_account_id, tunnel_id, ingress(record, tunnel_id, record.port))),
          {:ok, dns_record_id} <- refused(Cloudflare.ensure_cname(input, zone_id, record.hostname, target(tunnel_id))),
-         {:ok, secret_id} <- keep_token(record.id, token),
+         {:ok, secret_id} = Infrastructure.put_secret("provider_credential", record.id, %{"token" => token}),
          {:ok, _path} <- deps.install.(),
          :ok <- Tunnels.run(deps.tunnels, tunnel_id, token) do
       changes = %{zone_id: zone_id, cloudflare_account_id: cloudflare_account_id, tunnel_id: tunnel_id, dns_record_id: dns_record_id, tunnel_secret_id: secret_id}
@@ -488,13 +473,6 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp refused({:refused, sentence}), do: {:error, sentence}
   defp refused(other), do: other
-
-  defp keep_token(address_id, token) do
-    case Infrastructure.put_secret("provider_credential", address_id, %{"token" => token}) do
-      {:ok, secret_id} -> {:ok, secret_id}
-      {:error, reason} -> {:error, Infrastructure.refusal_message(reason)}
-    end
-  end
 
   defp cloudflare_input(account_id) do
     with {:ok, %{account: account, provider: provider}} <- Store.read(fn -> domain_account_with_provider(account_id) end),
@@ -680,8 +658,6 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp take_down(%{via: "tailscale"} = old, deps), do: Funnel.down(old.port, @public_paths, deps.tailscale)
 
-  defp take_down(%{via: "cloudflare", tunnel_id: nil}, _deps), do: :ok
-
   defp take_down(%{via: "cloudflare"} = old, deps) do
     others = for %{state: state, tunnel_id: tunnel_id} = other <- records(), tunnel_id == old.tunnel_id, state in ["bringing_up", "active"], do: other
 
@@ -762,8 +738,6 @@ defmodule SymphonyElixir.Infrastructure.Address do
   defp on_port(%{port: port} = record, port), do: {:ok, record}
   defp on_port(record, port), do: update(record.id, %{port: port}, [])
 
-  defp connector_back(%{tunnel_id: nil}, _port, _deps), do: :ok
-
   defp connector_back(record, port, deps) do
     with {:ok, input} <- cloudflare_input(record.account_id),
          :ok <- refused(Cloudflare.put_ingress(input, record.cloudflare_account_id, record.tunnel_id, ingress(record, record.tunnel_id, port))),
@@ -811,15 +785,13 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   defp update(address_id, changes, events, now \\ DateTime.utc_now()) do
-    Store.write(fn ->
-      with {:ok, updated} <- Store.update(PublicAddress, address_id, changes, now) do
+    {:ok, updated, _events} =
+      Store.write(fn ->
+        {:ok, updated} = Store.update(PublicAddress, address_id, changes, now)
         {:ok, updated, Enum.map(events, fn {type, payload} -> event(type, payload, now) end)}
-      end
-    end)
-    |> case do
-      {:ok, updated, _events} -> {:ok, updated}
-      error -> error
-    end
+      end)
+
+    {:ok, updated}
   end
 
   defp event(type, payload, now) do

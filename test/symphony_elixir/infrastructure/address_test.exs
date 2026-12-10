@@ -423,6 +423,16 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     end)
 
     send(server, :unrelated)
+    assert %{task: nil} = :sys.get_state(server)
+  end
+
+  test "a check whose account's token is gone says so", ctx do
+    :ok = switch(cloudflare(ctx), ctx.deps)
+    Vault.delete(ctx.domain.credential_secret_id)
+    assert Address.recheck([by_hostname("symphony.tp.dev.br")], ctx.deps) == :ok
+    assert %{reason: "Symphony can't read the Cloudflare account's API token."} = by_hostname("symphony.tp.dev.br")
+    assert "/agent" in Address.public_paths() and "/api/v1/health" in Address.public_paths()
+    refute "/api/v1/state" in Address.public_paths()
   end
 
   test "an address the operator set for hosts stays theirs" do

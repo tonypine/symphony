@@ -51,5 +51,6 @@ defmodule SymphonyElixir.Linear.WebhookAddressTest do
   test "by default it asks whether Linear's webhooks are on" do
     # The test configuration has them off.
     assert WebhookAddress.move_to(@new, graphql: linear(listed([]))) == :none
+    assert WebhookAddress.move_to(@new) == :none
   end
 end

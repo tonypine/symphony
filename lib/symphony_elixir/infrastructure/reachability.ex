@@ -7,8 +7,8 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   GitHub's and Linear's deliveries come. It must answer 200 with `{"ok": true}`.
 
   `check/2` answers `:ok` or a sentence that says what failed (no public DNS record, no connection,
-  another answer). Tests set `config :symphony_elixir, :address, reachability: [resolve: fun,
-  req_options: [plug: ...]]`.
+  another answer). Tests set `config :symphony_elixir, :address, reachability: [resolve: fun, nameserver:
+  {ip, port}, req_options: [plug: ...]]`.
   """
 
   @nameserver {{1, 1, 1, 1}, 53}
@@ -23,7 +23,8 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   @spec check(String.t()) :: :ok | {:error, String.t()}
   def check(hostname) when is_binary(hostname) do
     config = Application.get_env(:symphony_elixir, :address, [])[:reachability] || []
-    resolve = Keyword.get(config, :resolve, &resolve/1)
+    nameserver = Keyword.get(config, :nameserver, @nameserver)
+    resolve = Keyword.get(config, :resolve, &resolve(&1, nameserver))
 
     case resolve.(hostname) do
       [address | _rest] -> ask(hostname, address, Keyword.get(config, :req_options, []))
@@ -31,9 +32,9 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
     end
   end
 
-  @doc "The IPv4 addresses public DNS (1.1.1.1, or `nameserver`) gives `hostname`, as strings."
+  @doc "The IPv4 addresses `nameserver` (public DNS: 1.1.1.1) gives `hostname`, as strings."
   @spec resolve(String.t(), {:inet.ip_address(), :inet.port_number()}) :: [String.t()]
-  def resolve(hostname, nameserver \\ @nameserver) do
+  def resolve(hostname, nameserver) do
     hostname
     |> String.to_charlist()
     |> :inet_res.lookup(:in, :a, nameservers: [nameserver], timeout: @timeout_ms)

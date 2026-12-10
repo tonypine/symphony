@@ -54,5 +54,7 @@ defmodule SymphonyElixir.Infrastructure.ReachabilityTest do
 
   test "a resolver that doesn't answer gives no address" do
     assert Reachability.resolve("symphony.tp.dev.br", {{127, 0, 0, 1}, 9}) == []
+    Application.put_env(:symphony_elixir, :address, reachability: [nameserver: {{127, 0, 0, 1}, 9}])
+    assert Reachability.check("symphony.tp.dev.br") == {:error, "Public DNS has no address for symphony.tp.dev.br yet."}
   end
 end

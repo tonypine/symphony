@@ -96,6 +96,25 @@ defmodule SymphonyElixir.Infrastructure.FunnelTest do
     assert Funnel.up(4000, @paths, deaf) == {:error, "Tailscale didn't turn Funnel on for every path."}
   end
 
+  test "by default it asks the Tailscale CLI itself", %{fake: _fake} do
+    dir = Path.join(System.tmp_dir!(), "funnel-cli-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    cli = Path.join(dir, "tailscale")
+    File.write!(cli, ~s(#!/bin/sh\nif [ "$1" = status ]; then echo '{"Self":{"DNSName":"#{@dns}."}}'; exit 0; fi\necho "NeedsLogin"; exit 1\n))
+    File.chmod!(cli, 0o755)
+    Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
+
+    assert Funnel.hostname() == {:ok, @dns}
+    refute Funnel.on?(4000, @paths)
+    assert Funnel.up(4000, @paths) == {:error, "Tailscale isn't running on this Mac."}
+    assert Funnel.down(4000, @paths) == {:error, "Tailscale isn't running on this Mac."}
+
+    # With no CLI configured, the one on the path or the app's is asked.
+    Application.put_env(:symphony_elixir, :host_agent, [])
+    assert {:error, _not_running_or_not_installed} = Funnel.hostname(fn _cli, _args -> {"", 1} end)
+  end
+
   test "no Tailscale CLI on this Mac", %{runner: runner} do
     Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: "/nonexistent/tailscale")
     assert Funnel.hostname(runner) == {:error, "Tailscale isn't installed on this Mac."}
