@@ -16,9 +16,12 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   (`SymphonyElixir.TicketEvents.VerdictFacts`).
   """
 
-  alias SymphonyElixir.TicketChecks
+  alias SymphonyElixir.{CheckType, TicketChecks}
 
   @tool_name "review_verdict"
+
+  # The check types QA proves after the review, so a review does not answer for them.
+  @qa_proved_types ["qa_step", "design_match"]
 
   @verdict_words %{
     "approve" => :approve,
@@ -133,12 +136,13 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
 
   @doc """
   The ids of the checks of the ticket `issue_id`'s plan a review answers for: every check of the
-  current plan (`SymphonyElixir.TicketChecks`) but the ones a person waived. None for a ticket that
-  is not groomed.
+  current plan (`SymphonyElixir.TicketChecks`) but the ones a person waived and the ones QA proves
+  by walking the built app (`qa_step`, `design_match`: `SymphonyElixir.CheckType`). None for a
+  ticket that is not groomed.
   """
   @spec plan_checks(String.t() | nil) :: [String.t()]
   def plan_checks(issue_id) when is_binary(issue_id) do
-    for %{id: id, state: state} <- TicketChecks.list(issue_id), state != :waived, do: id
+    for %{id: id, state: state} = check <- TicketChecks.list(issue_id), state != :waived, CheckType.of(check) not in @qa_proved_types, do: id
   end
 
   def plan_checks(_issue_id), do: []
@@ -210,7 +214,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     do: "`checks` must be a list of objects, each with a plan check's `id`, `proved` (true or false) and a non-empty `evidence`."
 
   def describe_error({:unknown_checks, ids}),
-    do: "`checks` names #{Enum.join(ids, ", ")}, which the ticket's plan does not hold; name only the plan's checks."
+    do: "`checks` names #{Enum.join(ids, ", ")}, which is not a check of the plan this review answers for; state only the checks the review's instructions name."
 
   def describe_error({:unproved_checks, ids}),
     do:
@@ -288,18 +292,25 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     end
   end
 
-  # An approve answers for every check of the plan: one it left out or stated unproved keeps it
-  # from approving. The last statement of a check counts.
-  defp proved_checks(%{verdict: :approve, checks: checks}, plan_checks) do
-    stated = Map.new(checks, &{&1.id, &1.proved})
-
-    case Enum.reject(plan_checks, &(Map.get(stated, &1) == true)) do
+  defp proved_checks(%{verdict: :approve} = result, plan_checks) do
+    case unproved_checks(result, plan_checks) do
       [] -> :ok
       open -> {:error, {:unproved_checks, open}}
     end
   end
 
   defp proved_checks(_result, _plan_checks), do: :ok
+
+  @doc """
+  The ids in `plan_checks` that `result`'s `checks` do not state as proved: one left out or stated
+  unproved. An approve needs none, whoever turns a verdict into one (the tool, the final message,
+  `SymphonyElixir.ReviewAgent.honour_decisions/3`). The last statement of a check counts.
+  """
+  @spec unproved_checks(map(), [String.t()]) :: [String.t()]
+  def unproved_checks(result, plan_checks) do
+    stated = result |> Map.get(:checks, []) |> Map.new(&{&1.id, &1.proved})
+    Enum.reject(plan_checks, &(Map.get(stated, &1) == true))
+  end
 
   defp coerce_findings(nil), do: {:ok, []}
 

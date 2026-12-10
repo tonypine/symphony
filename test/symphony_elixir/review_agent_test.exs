@@ -1176,12 +1176,16 @@ defmodule SymphonyElixir.ReviewAgentTest do
         text: "Pin the Go setup and explain each failure in the PR.",
         checks: [
           %{id: "c1", kind: "outcome", statement: "The audit test passes on Windows.", proof: "test"},
-          %{id: "c2", kind: "outcome", statement: "The PR description explains why each failure was random.", proof: "test"}
+          %{id: "c2", kind: "outcome", statement: "The PR description explains why each failure was random.", proof: "test"},
+          %{id: "c3", kind: "qa", statement: "The CI page shows green.", proof: "qa", state: "A groomed ticket", action: "Open the CI page", expect: "Green", size: "wide"},
+          %{id: "c4", kind: "outcome", statement: "The page looks like the design.", proof: "design"},
+          %{id: "c5", kind: "outcome", statement: "The old flag is gone.", proof: "test"}
         ],
         size: %{tokens: 100_000, runs: 1}
       }
 
       {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", groomed.id, plan)
+      {:ok, _waiver} = SymphonyElixir.TicketChecks.waive("default", groomed.id, "c5", "Not needed.", by: :person)
       write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
       on_exit(fn ->
@@ -1240,6 +1244,35 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
       assert_received {:review_agent_sequence_call, 2, nudge, _opts}
       assert nudge =~ "Symphony could not read your verdict: approve needs every check of the plan stated as proved in `checks`, and c1, c2 are not."
+    end
+
+    test "the review answers for the plan's checks but the ones QA proves and the ones a person waived", %{issue: issue} do
+      assert ReviewAgent.Verdict.plan_checks(issue.id) == ["c1", "c2"]
+
+      verdict = %{"verdict" => "approve", "checks" => [proved("c1"), proved("c2"), proved("c3")]}
+      assert {:error, {:unknown_checks, ["c3"]}} = ReviewAgent.Verdict.from_map(verdict, plan_checks: ["c1", "c2"])
+    end
+
+    test "a change request left with only decision notes approves only when every check is proved", %{issue: issue} do
+      decision = SymphonyElixir.Decisions.entry("comment-1", ~D[2026-12-10], "Keep the Go pin", "Pin Go here?", "Yes, pin it.")
+      {:ok, _decisions} = SymphonyElixir.RunStore.record_ticket_decisions("default", issue.id, [decision])
+
+      finding = %{summary: "Do not pin Go.", file: "feature.txt", line_range: {1, 1}, quoted_snippet: "q", suggested_fix: "Unpin."}
+      finding = Map.put(finding, :decision, "D1")
+      against_decision = %{verdict: :request_changes, comments: ["raw"], findings: [finding]}
+      c1 = %{id: "c1", proved: true, evidence: "e"}
+      open_check = Map.put(against_decision, :checks, [c1, %{id: "c2", proved: false, evidence: "Not said."}])
+
+      honoured = ReviewAgent.honour_decisions(open_check, issue)
+      assert %{verdict: :request_changes, findings: [], comments: [note | open]} = honoured
+      assert note =~ "Against decision D1, so a note, not a change request: Do not pin Go."
+      assert open == ["The review did not state check c2 of the plan as proved, so the change cannot be approved yet."]
+
+      unstated = ReviewAgent.honour_decisions(against_decision, issue)
+      assert %{verdict: :request_changes, comments: [_note, _c1, _c2]} = unstated
+
+      all_proved = Map.put(against_decision, :checks, [c1, %{c1 | id: "c2"}])
+      assert %{verdict: :approve, findings: [], comments: [_note]} = ReviewAgent.honour_decisions(all_proved, issue)
     end
 
     test "an empty title and description are said to be empty", %{repo: repo, issue: issue} do

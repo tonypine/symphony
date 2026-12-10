@@ -300,8 +300,10 @@ defmodule SymphonyElixir.ReviewAgent do
   (`SymphonyElixir.Decisions`): a finding that names a decision recorded on the ticket
   (`"decision": "D1"`, read from its store record) is dropped from the change request. A change
   request left with no other finding approves, with the dropped findings as its comments (decision
-  notes). A finding that names no recorded decision stays a finding.
-  `opts[:repo_key]` names the ticket's repo.
+  notes), under the rule every approve meets: each check of the plan the review answers for
+  (`Verdict.plan_checks/1`) stated as proved. With one left open it stays a change request whose
+  comments are the decision notes and the open checks. A finding that names no recorded decision
+  stays a finding. `opts[:repo_key]` names the ticket's repo.
   """
   @spec honour_decisions(result(), Issue.t(), keyword()) :: result()
   def honour_decisions(result, issue, opts \\ []) do
@@ -309,16 +311,28 @@ defmodule SymphonyElixir.ReviewAgent do
       {%{verdict: :request_changes, findings: [_finding | _rest] = findings}, %Issue{}} ->
         decided = issue |> Decisions.stored(opts) |> MapSet.new(& &1.id)
         {decision_findings, kept} = Enum.split_with(findings, &MapSet.member?(decided, Map.get(&1, :decision)))
-        honoured(result, Enum.map(decision_findings, &decision_note/1), kept)
+        honoured(result, Enum.map(decision_findings, &decision_note/1), kept, Verdict.plan_checks(issue.id))
 
       _other ->
         result
     end
   end
 
-  defp honoured(result, [], _kept), do: result
-  defp honoured(result, notes, []), do: Map.merge(result, %{verdict: :approve, findings: [], comments: notes})
-  defp honoured(result, _notes, kept), do: Map.merge(result, %{findings: kept, comments: Enum.map(kept, &finding_comment/1)})
+  defp honoured(result, [], _kept, _plan_checks), do: result
+
+  # A change request left with only decision notes approves under the one rule every approve meets:
+  # each check of the plan stated as proved (`Verdict.unproved_checks/2`). One left open keeps it a
+  # change request, with the decision notes and the open checks as its comments.
+  defp honoured(result, notes, [], plan_checks) do
+    case Verdict.unproved_checks(result, plan_checks) do
+      [] -> Map.merge(result, %{verdict: :approve, findings: [], comments: notes})
+      open -> Map.merge(result, %{findings: [], comments: notes ++ Enum.map(open, &open_check_comment/1)})
+    end
+  end
+
+  defp honoured(result, _notes, kept, _plan_checks), do: Map.merge(result, %{findings: kept, comments: Enum.map(kept, &finding_comment/1)})
+
+  defp open_check_comment(id), do: "The review did not state check #{id} of the plan as proved, so the change cannot be approved yet."
 
   defp decision_note(finding), do: "Against decision #{finding.decision}, so a note, not a change request: " <> finding_comment(finding)
 
@@ -773,7 +787,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   defp checks_rule(check_ids) do
     """
-    The plan's checks. State each check of the plan in your verdict's `checks`, by its id (#{Enum.join(check_ids, ", ")}): `proved` true when the diff, its tests and the pull request's title and description prove it, false when they do not, with the `evidence` you read. Approve only when every check is proved: the `review_verdict` tool refuses an approve that leaves a check unproved or unstated. Request changes for a check the change does not meet, naming it.
+    The plan's checks. State each check of the plan in your verdict's `checks`, by its id (#{Enum.join(check_ids, ", ")}): `proved` true when the diff, its tests and the pull request's title and description prove it, false when they do not, with the `evidence` you read. Approve only when every check is proved: the `review_verdict` tool refuses an approve that leaves a check unproved or unstated. Request changes for a check the change does not meet, naming it. QA proves the plan's `qa_step` and `design_match` checks after the review: they are not yours to state.
     """
   end
 

@@ -2287,7 +2287,10 @@ through which the reviewer records its verdict: its input schema is the verdict 
 `verdict` enum, `findings` with `file`, `line_range`, `quoted_snippet`, `summary` and
 `suggested_fix`, `comments` notes, a `reason`, and `checks`: each check of the ticket's plan, by
 its id, stated `proved` or not with its `evidence`), it MUST refuse an `approve` while a check of
-the plan that a person did not waive is unstated or stated unproved, naming those checks, it answers a verdict it cannot read with the
+the plan is unstated or stated unproved, naming those checks (the checks a review answers for are
+the plan's checks but the ones a person waived and the ones QA proves, `qa_step` and
+`design_match`; a change request that Symphony turns into an approval because its findings were all
+against recorded decisions meets the same rule), it answers a verdict it cannot read with the
 parser's error so the reviewer can call it again in the same turn, and the last verdict a turn
 recorded wins over the turn's text, even when the turn then failed. A verdict scraped as JSON from
 the reviewer's final message is the fallback for a turn that recorded none. Both are read leniently

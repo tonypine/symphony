@@ -258,7 +258,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
           {:invalid_finding_field, "a finding names a field the tool does not take; a finding takes summary, file, line_range, quoted_snippet, suggested_fix and decision."},
           {:invalid_finding_decision, "a finding's `decision` must be a recorded decision's id, such as D2."},
           {:invalid_checks, "`checks` must be a list of objects, each with a plan check's `id`, `proved` (true or false) and a non-empty `evidence`."},
-          {{:unknown_checks, ["c9"]}, "`checks` names c9, which the ticket's plan does not hold; name only the plan's checks."},
+          {{:unknown_checks, ["c9"]}, "`checks` names c9, which is not a check of the plan this review answers for; state only the checks the review's instructions name."},
           {{:unproved_checks, ["c3"]},
            "approve needs every check of the plan stated as proved in `checks`, and c3 is not. " <>
              "Prove each from the diff, its tests and the pull request's title and description, or request changes naming the check the change does not meet."},

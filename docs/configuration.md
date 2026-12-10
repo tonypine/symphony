@@ -1513,9 +1513,12 @@ request, the description is empty or GitHub could not be read.
 The reviewer records its verdict with the `review_verdict` tool, whose input schema is the verdict
 contract (`approve`, `request_changes` or `block`, findings with file, line range, quoted snippet,
 summary and suggested fix, and `checks`: each check of the ticket's plan, by its id, stated proved or
-not with the evidence). The tool refuses an `approve` while a check of the plan that a person did
-not waive is unstated or stated unproved, naming those checks, so a review cannot approve past a
-check it did not prove; the same rule holds for a verdict read from the final message. A reviewer that ends its turn without calling it is read from
+not with the evidence). The tool refuses an `approve` while a check of the plan is unstated or stated
+unproved, naming those checks, so a review cannot approve past a check it did not prove. The review
+answers for every check but the ones a person waived and the ones QA proves (`qa_step`,
+`design_match`). The same rule holds for a verdict read from the final message, and for a change
+request Symphony would turn into an approval because all its findings were against recorded
+decisions: with a check left open it stays a change request naming that check. A reviewer that ends its turn without calling it is read from
 the JSON in its final message instead. Both are read leniently (`Approved`, `changes_requested`, a
 line range `"12-15"`, a reversed pair), and a verdict Symphony still cannot read gets one repair
 turn in the same session, with the error, before the review counts as inconclusive. A finding
