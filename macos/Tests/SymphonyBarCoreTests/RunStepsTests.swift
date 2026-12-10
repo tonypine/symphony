@@ -30,6 +30,7 @@ final class RunStepsTests: XCTestCase {
         XCTAssertEqual(lines.map(\.kind), [.say, .tool, .result, .say, .tool, .result])
         XCTAssertEqual(lines[1].toolName, "Bash")
         XCTAssertEqual(lines[1].body, "mix test test/symphony_elixir/orchestrator_test.exs")
+        XCTAssertEqual(lines[1].phrased, "Ran mix test test/symphony_elixir/orchestrator_test.exs", "the logs read Symphony's phrase")
         XCTAssertEqual(lines[2].failed, true)
         XCTAssertEqual(lines[2].durationMs, 68_000)
         XCTAssertEqual(lines[2].durationText, "1 min 8 s")

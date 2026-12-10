@@ -63,6 +63,19 @@ struct TranscriptLineRow: View {
     }
 
     @ViewBuilder private var text: some View {
+        if let phrased = line.phrased {
+            // A call or a result Symphony phrased reads as its action row does (`ToolRows`), never the tool's name.
+            Text(phrased)
+                .font(DesignTokens.TypeStyle.secondary.font)
+                .foregroundStyle(line.kind == .tool ? DesignTokens.TextColor.primary.color : line.failed ? DesignTokens.Status.problem.tint : DesignTokens.TextColor.secondary.color)
+                .lineLimit(2)
+                .truncationMode(.tail)
+        } else {
+            raw
+        }
+    }
+
+    @ViewBuilder private var raw: some View {
         switch line.kind {
         case .say:
             ChipText(text: line.text, font: DesignTokens.TypeStyle.secondary.nsFont)
@@ -83,7 +96,7 @@ struct TranscriptLineRow: View {
     private var glyph: String {
         switch line.kind {
         case .say: "text.bubble"
-        case .tool: "wrench.and.screwdriver"
+        case .tool: line.actionIcon
         case .result: line.failed ? "xmark.octagon.fill" : "arrow.turn.down.right"
         }
     }

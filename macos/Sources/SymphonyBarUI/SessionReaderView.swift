@@ -251,12 +251,19 @@ struct SessionLineRow: View {
         withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { toggle() }
     }
 
+    /// Folded, a call or a result Symphony phrased reads as its action row does (`ToolRows`); unfolded, as it was saved.
+    private var phrased: String? { expanded ? nil : line.line.phrased }
+
     @ViewBuilder private var text: some View {
-        let words = line.line.kind == .tool
-            ? Text(line.line.toolName.map { $0 + "  " } ?? "").fontWeight(.semibold) + Text(line.line.body)
-            : Text(line.line.text.isEmpty && line.line.kind == .result ? TranscriptLineRow.emptyResult : line.line.text)
+        let words = if let phrased {
+            Text(phrased)
+        } else if line.line.kind == .tool {
+            Text(line.line.toolName.map { $0 + "  " } ?? "").fontWeight(.semibold) + Text(line.line.body)
+        } else {
+            Text(line.line.text.isEmpty && line.line.kind == .result ? TranscriptLineRow.emptyResult : line.line.text)
+        }
         let styled = words
-            .font(line.line.kind == .say ? DesignTokens.TypeStyle.secondary.font : .system(.callout, design: .monospaced))
+            .font(line.line.kind == .say || phrased != nil ? DesignTokens.TypeStyle.secondary.font : .system(.callout, design: .monospaced))
             .foregroundStyle(line.line.kind == .result
                 ? (line.line.failed ? AnyShapeStyle(DesignTokens.Status.problem.tint) : AnyShapeStyle(.secondary))
                 : AnyShapeStyle(.primary))
@@ -274,7 +281,7 @@ struct SessionLineRow: View {
     private var glyph: String {
         switch line.line.kind {
         case .say: "text.bubble"
-        case .tool: "wrench.and.screwdriver"
+        case .tool: line.line.actionIcon
         case .result: line.line.failed ? "xmark.octagon.fill" : "arrow.turn.down.right"
         }
     }

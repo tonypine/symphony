@@ -170,13 +170,28 @@ public struct ActionRow: Equatable {
 
 /// What a group of actions did, in one line: "wrote RecentlyDone.swift, ran 2 commands". Built from each call's tool and
 /// file fields only.
+extension TranscriptLine {
+    /// A line as the action rows read it (`ToolRows`): a call's phrase, a result's outcome (why it failed, else what came
+    /// back at a glance); nil when Symphony phrased neither, and the line reads as it was saved.
+    public var phrased: String? {
+        switch kind {
+        case .tool: phrase
+        case .result: failed ? reason.flatMap(ActionRow.outcome) : summary
+        case .say: nil
+        }
+    }
+
+    /// A call's glyph: its Symphony tool's own, else one for its kind.
+    public var actionIcon: String { icon ?? ActionRow.icon(of: tool) }
+}
+
 public struct ActionGist: Equatable {
     public enum Part: Equatable {
         /// The files written: "wrote" and a chip a file.
         case wrote([String])
         /// The files edited: "edited" and a chip a file.
         case edited([String])
-        /// A count in words: "read 1 file", "ran 22 commands", "ticket record ×3".
+        /// A count in words: "read 1 file", "ran 22 commands", "recorded on the ticket ×3".
         case words(String)
     }
 
@@ -190,7 +205,7 @@ public struct ActionGist: Equatable {
         var files: [String: [String]] = [:]
         for action in actions {
             guard let tool = action.call?.tool?.trimmingCharacters(in: .whitespaces), !tool.isEmpty else { continue }
-            let kind = Self.kind(of: tool)
+            let kind = Self.kind(of: tool, phrase: action.call?.phrase)
             if tally[kind] == nil { order.append(kind) }
             tally[kind, default: 0] += 1
             if let file = action.call?.file.map(Self.fileName), !file.isEmpty, !(files[kind] ?? []).contains(file) {
@@ -240,6 +255,14 @@ public struct ActionGist: Equatable {
         case "grep", "glob", "ls", "list": search
         default: words(tool)
         }
+    }
+
+    /// A tool's kind, a tool of no harness kind read as Symphony phrases its call (`ToolRows`): "ran the tests", not
+    /// "run tests". A call saved before Symphony phrased it reads its tool's name in words.
+    static func kind(of tool: String, phrase: String?) -> String {
+        let kind = kind(of: tool)
+        guard !kind.hasPrefix("\u{1}"), let phrase = phrase?.trimmingWhitespace().nonEmpty else { return kind }
+        return phrase.prefix(1).lowercased() + phrase.dropFirst()
     }
 
     static func words(_ tool: String) -> String {

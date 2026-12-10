@@ -269,6 +269,8 @@ struct ConductorReply: View {
 /// The Conductor inside a run's group. When it acted on the run (steered or stopped it) the message is drawn whole,
 /// under a line that says what it did and when it reaches the run; when it only watched, one quiet line.
 public struct ConductorRunNote: View {
+    public var componentName = "conductor-run-note"
+
     let message: ConductorMessage
     /// It tells its time; among a step's lines, whose minute line already does, it does not.
     let showsTime: Bool
@@ -281,7 +283,9 @@ public struct ConductorRunNote: View {
         _open = State(initialValue: open)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    private var componentBody: some View {
         Group {
             if message.actedOnRun { acted } else { quiet }
         }
@@ -384,6 +388,8 @@ public struct ConductorRunNote: View {
         SharedDateFormatter.string(date, format: "HH:mm", timeZone: NSTimeZone.default)
     }
 }
+
+extension ConductorRunNote: NamedComponent {}
 
 /// When the Conductor's guidance reaches the run: "at its next turn", "now".
 private struct TimingChip: View {

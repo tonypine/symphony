@@ -98,4 +98,25 @@ final class ActionRowTests: XCTestCase {
         XCTAssertEqual(ActionRow.dropping("Read ", from: "Edited x"), "Edited x")
         XCTAssertEqual(ActionRow.rows([]), [])
     }
+
+    /// The logs view and the folded gist read the same phrases as the action rows.
+    func testTheLogsAndTheGistReadTheRegistrysPhrases() {
+        var call = TranscriptLine(kind: .tool, text: "mcp__symphony__run_tests: {}", tool: "mcp__symphony__run_tests")
+        XCTAssertNil(call.phrased)
+        XCTAssertEqual(call.actionIcon, "circle.dotted")
+        call.phrase = "Ran the tests"
+        call.icon = "testtube.2"
+        call.symphony = true
+        XCTAssertEqual(call.phrased, "Ran the tests")
+        XCTAssertEqual(call.actionIcon, "testtube.2")
+        XCTAssertEqual(TranscriptLine(kind: .result, text: "{}", summary: "12 passed").phrased, "12 passed")
+        XCTAssertEqual(TranscriptLine(kind: .result, text: "Exit code 1", failed: true, reason: "Exited with code 1.").phrased, nil)
+        XCTAssertEqual(TranscriptLine(kind: .result, text: "Exit code 1\nmix not found", failed: true, reason: "mix not found").phrased, "mix not found")
+        XCTAssertNil(TranscriptLine(kind: .say, text: "Hi").phrased)
+        XCTAssertTrue(SessionReader.Line(id: "a", line: call).expands, "unfolds to the line as saved")
+
+        let bash = TranscriptLine(kind: .tool, text: "Bash: ls", tool: "Bash")
+        let gist = ActionGist([RunAction(call: call), RunAction(call: call), RunAction(call: bash), RunAction(call: TranscriptLine(kind: .tool, text: "x", tool: "mcp__other__thing"))])
+        XCTAssertEqual(gist.text, "ran the tests ×2, ran 1 command, thing")
+    }
 }
