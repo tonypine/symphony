@@ -6,7 +6,7 @@ final class QAElementReportTests: XCTestCase {
     private var root: URL!
 
     override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("qa-elements-\(UUID().uuidString)", isDirectory: true)
+        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("qa-elements-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
