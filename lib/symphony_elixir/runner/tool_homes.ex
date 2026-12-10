@@ -18,9 +18,14 @@ defmodule SymphonyElixir.Runner.ToolHomes do
   downloaded (Hex and rebar, packages, build caches) serves the next. The folders where those
   tools put programs (`GOBIN`, Mix's escripts, npm's and RubyGems' `bin`) come first on the PATH,
   where mise had put the install folder's.
+
+  Claude Code keeps its own temp files in `/tmp/claude-<uid>` unless `CLAUDE_CODE_TMPDIR` names
+  another folder, and a sandbox can't write `/tmp`. So the agent gets a private folder in the
+  sandbox's own temp folder (`$TMPDIR`) as `CLAUDE_CODE_TMPDIR`, with the rest of the session env
+  a local run gives it (`SymphonyElixir.AgentTmpDir.env/3`).
   """
 
-  alias SymphonyElixir.AgentEnv
+  alias SymphonyElixir.{AgentEnv, AgentTmpDir}
 
   @doc """
   The tools' variables for a sandbox user whose home is `home`, with `path`, the PATH, led by the
@@ -54,11 +59,20 @@ defmodule SymphonyElixir.Runner.ToolHomes do
   Sets the tools' variables (`env/2`) in the runner's own environment, for the sandbox user whose
   home is `home`, and lets them through to every command and the agent.
   """
-  @spec set(Path.t()) :: :ok
-  def set(home \\ System.user_home!()) do
-    variables = env(home, System.get_env("PATH"))
+  @spec set(Path.t(), Path.t()) :: :ok
+  def set(home \\ System.user_home!(), tmp_dir \\ System.tmp_dir!()) do
+    variables = Map.merge(env(home, System.get_env("PATH")), agent_tmp_env(tmp_dir))
     System.put_env(variables)
     AgentEnv.pass_through(Map.keys(variables))
+  end
+
+  @doc "The agent's temp folder, `claude` in `tmp_dir`, made private, as its session env; none when it can't be made."
+  @spec agent_tmp_env(Path.t()) :: %{String.t() => String.t()}
+  def agent_tmp_env(tmp_dir) do
+    case AgentTmpDir.create([Path.join(tmp_dir, "claude")]) do
+      {:ok, dir} -> AgentTmpDir.env("claude", dir)
+      :error -> %{}
+    end
   end
 
   defp blank_to_nil(""), do: nil
