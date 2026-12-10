@@ -284,6 +284,7 @@ PLIST
   stage "the code step passed" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" for e in json.load(sys.stdin)[\"events\"]))'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
+  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
 
   sudo test -d "$sandbox_home/.mix" -o -d "$sandbox_home/.hex" || fail "no MIX_HOME/HEX_HOME in the sandbox home"
   if sudo find /private/tmp -maxdepth 1 -user "$sandbox_user" -name 'claude-*' | grep -q .; then

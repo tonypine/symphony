@@ -826,6 +826,7 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 	command.build, command.test = append(command.build, folders...), append(command.test, folders...)
 	var projects []string
 	var scheme, plan string
+	destination := false
 	for i := 2; i < len(argv); i++ {
 		name, value, joined := optionWord(argv[i])
 		option := slices.IndexFunc(xcodebuildOptions, func(o xcodebuildOption) bool { return o.name == name })
@@ -859,7 +860,15 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 			scheme = value
 		case "-testPlan":
 			plan = value
+		case "-destination":
+			destination = true
 		}
+	}
+	// A window test runs on this Mac: test-without-building on a run file refuses to start without a
+	// destination, which xcodebuild test would have taken from the scheme.
+	if !destination {
+		command.build = append(command.build, "-destination", "platform=macOS")
+		command.test = append(command.test, "-destination", "platform=macOS")
 	}
 	switch len(projects) {
 	case 0:

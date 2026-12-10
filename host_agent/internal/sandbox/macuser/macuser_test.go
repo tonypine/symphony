@@ -830,9 +830,9 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	// The build as the sandbox's user under its profile, then the tests on the run file it made as
 	// symphony-desktop, under no profile.
 	want := "desktop build: asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + f.driver.Tools.SandboxExec + " -f " + buildProfile +
-		" /usr/bin/xcodebuild build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W\n" +
+		" /usr/bin/xcodebuild build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -destination platform=macOS\n" +
 		"desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- /usr/bin/xcodebuild test-without-building" + folders +
-		" -only-testing:W/QaKeyTests -xctestrun " + state + "/DerivedData/Build/Products/W_macosx27.0-arm64.xctestrun\n"
+		" -only-testing:W/QaKeyTests -destination platform=macOS -xctestrun " + state + "/DerivedData/Build/Products/W_macosx27.0-arm64.xctestrun\n"
 	if status != http.StatusOK || result.Output != want || result.Status != 0 {
 		t.Fatalf("%d %+v\nwant %q", status, result, want)
 	}
@@ -888,11 +888,11 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 			"build-for-testing" + folders + " -project " + project + " -scheme W -destination platform=macOS -quiet",
 			"test-without-building" + folders + " -destination platform=macOS -quiet -xctestrun " + products + "/W_macosx27.0-arm64.xctestrun"},
 		`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-testPlan","Plan"]`: {
-			"build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -testPlan Plan",
-			"test-without-building" + folders + " -xctestrun " + products + "/W_Plan_macosx27.0-arm64.xctestrun"},
+			"build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -testPlan Plan -destination platform=macOS",
+			"test-without-building" + folders + " -destination platform=macOS -xctestrun " + products + "/W_Plan_macosx27.0-arm64.xctestrun"},
 		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeDragTests","-configuration","Debug"]`: {
-			"build-for-testing" + folders + " -project UITests/W.xcodeproj -configuration Debug",
-			"test-without-building" + folders + " -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -xctestrun " + products + "/W_"},
+			"build-for-testing" + folders + " -project UITests/W.xcodeproj -configuration Debug -destination platform=macOS",
+			"test-without-building" + folders + " -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -destination platform=macOS -xctestrun " + products + "/W_"},
 	} {
 		status, result := post(job(argv))
 		lines := strings.Split(strings.TrimSuffix(result.Output, "\n"), "\n")
