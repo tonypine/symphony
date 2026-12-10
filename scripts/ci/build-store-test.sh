@@ -57,11 +57,9 @@ check "an empty store misses" miss "$($store get app k1 "$tmp/out" 2>/dev/null &
 $store put app k1 "$tmp/piece" incremental 2>/dev/null
 check "a filed piece is found" one "$($store get app k1 "$tmp/out" 2>/dev/null && cat "$tmp/out")"
 check "an incremental piece is not a clean one" miss "$($store get app k1 "$tmp/out" --clean 2>/dev/null && echo hit || echo miss)"
-# A get 20 minutes ago: no job can still be copying it, so a put may replace it.
-taken() { age "$SYMPHONY_CI_CACHE/store/$1/taken" 1200; }
-taken app/k1; echo two > "$tmp/piece"; $store put app k1 "$tmp/piece" clean 2>/dev/null
+echo two > "$tmp/piece"; $store put app k1 "$tmp/piece" clean 2>/dev/null
 check "a clean build replaces it" two "$($store get app k1 "$tmp/out" --clean 2>/dev/null && cat "$tmp/out")"
-taken app/k1; echo three > "$tmp/piece"; $store put app k1 "$tmp/piece" incremental 2>/dev/null
+echo three > "$tmp/piece"; $store put app k1 "$tmp/piece" incremental 2>/dev/null
 check "and an incremental one never replaces a clean one" two "$($store get app k1 "$tmp/out" 2>/dev/null && cat "$tmp/out")"
 mkdir "$tmp/dir"; echo in > "$tmp/dir/f"; $store put server k2 "$tmp/dir" incremental 2>/dev/null
 check "a folder is a piece too" in "$($store get server k2 "$tmp/outdir" 2>/dev/null && cat "$tmp/outdir/f")"
@@ -97,9 +95,33 @@ check "leaving nothing at its destination" no "$([ -e "$ro/out" ] && echo yes ||
 app_key=$($store key app); echo app-bin > "$tmp/app-bin"; $store put app "$app_key" "$tmp/app-bin" clean 2>/dev/null
 check "app stops on a failed copy rather than exit 0" 2 "$($store app "$ro/SymphonyBar" >/dev/null 2>&1; echo $?)"
 chmod 755 "$ro"; rm -rf "$SYMPHONY_CI_CACHE/store/app/$app_key"   # the piece counts below leave it out
-# A put never replaces a piece a job took in the last 10 minutes: that job may still be copying it.
-$store get server k2 "$tmp/o5" 2>/dev/null; echo other > "$tmp/dir3"; $store put server k2 "$tmp/dir3" incremental 2>/dev/null
-check "a put keeps a piece taken in the last 10 minutes" in "$($store get server k2 "$tmp/o6" 2>/dev/null && cat "$tmp/o6/f")"
+# A put never replaces a piece a job is copying (its take mark is there), only while it copies:
+# a finished take leaves no mark, and a stopped job's mark counts for 30 minutes only.
+mkdir -p "$tmp/dir3"; echo other > "$tmp/dir3/f"
+touch "$pieces/k2/taken.copying"
+$store put server k2 "$tmp/dir3" incremental 2>/dev/null
+check "a put keeps a piece a job is copying" in "$($store get server k2 "$tmp/o6" 2>/dev/null && cat "$tmp/o6/f")"
+check "and a finished take leaves no mark of its own" "taken.copying" "$(cd "$pieces/k2" && ls -d taken.*)"
+age "$pieces/k2/taken.copying" 2400
+$store put server k2 "$tmp/dir3" incremental 2>/dev/null
+check "a stopped job's mark older than 30 minutes no longer keeps it" other "$($store get server k2 "$tmp/o9" 2>/dev/null && cat "$tmp/o9/f")"
+$store get server k2 "$tmp/o10" 2>/dev/null; $store put server k2 "$tmp/dir" incremental 2>/dev/null
+check "and a branch job's finished take never keeps main's put out" in "$($store get server k2 "$tmp/o11" 2>/dev/null && cat "$tmp/o11/f")"
+# A get racing a put: the piece moved away under it is a miss, never a mark left at an empty key.
+mv "$pieces/k2" "$tmp/k2-aside"
+check "a get of a piece a put just moved away misses" 1 "$($store get server k2 "$tmp/o12" >/dev/null 2>&1; echo $?)"
+check "and leaves nothing at the key" no "$([ -e "$pieces/k2" ] && echo yes || echo no)"
+mv "$tmp/k2-aside" "$pieces/k2"
+# A get onto a destination it can't clear (a file it can't delete) fails, and never nests the piece in it.
+mkdir -p "$tmp/o13/locked"; touch "$tmp/o13/locked/x"; chmod 555 "$tmp/o13/locked"
+check "a get onto a destination it can't clear exits 3" 3 "$($store get server k2 "$tmp/o13" >/dev/null 2>&1; echo $?)"
+check "without nesting the piece in it" no "$([ -e "$tmp/o13/payload" ] || [ -e "$tmp/o13/f" ] && echo yes || echo no)"
+chmod -R u+w "$tmp/o13"
+# A piece with no done file can never be taken: prune drops it once no job used it in 30 minutes.
+mkdir -p "$pieces/legacy-old/payload" "$pieces/legacy-new/payload"; age "$pieces/legacy-old" 3600
+SYMPHONY_CI_IN_USE_MINUTES=180 $store prune 2>/dev/null
+check "prune drops a piece with no done file at once, past 30 minutes" "no yes" "$([ -d "$pieces/legacy-old" ] && echo yes || echo no) $([ -d "$pieces/legacy-new" ] && echo yes || echo no)"
+rm -rf "$pieces/legacy-new"
 # A piece with no done file (filed before done files, or not wholly written) is no clean piece to keep.
 mkdir -p "$pieces/legacy/payload"; echo old > "$pieces/legacy/payload/f"; echo clean > "$pieces/legacy/mode"
 $store put server legacy "$tmp/dir" incremental 2>/dev/null
@@ -140,6 +162,15 @@ check "so is a --fresh stopped half-way" fails "$(SYMPHONY_CI_WORK="$switch" $st
 check "leaving it no branch's either" "" "$(cat "$cut_active.ref" 2>/dev/null)"
 chmod -R u+w "$cut_active"
 check "and the old branch's next job starts it over" "" "$(ls "$(SYMPHONY_CI_WORK="$switch" $store work pr-old release 2>/dev/null)")"
+# The same with a saved state to copy in: the copy can't clear the folder, so it fails too, and
+# never nests the state inside what is left.
+echo saved > "$(SYMPHONY_CI_WORK="$switch" $store work pr-saved release --fresh 2>/dev/null)/state"; SYMPHONY_CI_WORK="$switch" $store save pr-saved release 2>/dev/null
+SYMPHONY_CI_WORK="$switch" $store work pr-old release --fresh >/dev/null 2>&1
+mkdir -p "$cut_active/locked"; touch "$cut_active/locked/x"; chmod 555 "$cut_active/locked"
+check "a switch to a saved state over a folder it can't clear fails" fails "$(SYMPHONY_CI_WORK="$switch" $store work pr-saved release >/dev/null 2>&1 && echo ran || echo fails)"
+check "with no branch's .ref" "" "$(cat "$cut_active.ref" 2>/dev/null)"
+check "and no state nested in the folder" no "$([ -e "$cut_active/release" ] || [ -e "$cut_active/state" ] && echo yes || echo no)"
+chmod -R u+w "$cut_active"
 
 # --fresh-once: from nothing once per job and commit; that job's later builds take the clean state.
 once() { GITHUB_RUN_ID="$1" GITHUB_RUN_ATTEMPT=1 GITHUB_JOB="$2" $store work main mix --fresh-once 2>/dev/null; }
@@ -401,6 +432,13 @@ linked="$tmp/linked-work"; mkdir -p "$linked" "$tmp/link-target/refs/pr-x"; ln -
 age "$tmp/link-target/refs/pr-x" 90000
 check "a work area holding a link is refused" 4 "$(SYMPHONY_CI_CACHE="$tmp/cache" SYMPHONY_CI_WORK="$linked" RUNNER_NAME=ci-a $store prune >/dev/null 2>&1; echo $?)"
 check "deleting nothing where it points" yes "$([ -d "$tmp/link-target/refs/pr-x" ] && echo yes || echo no)"
+# A link deeper down (a branch state, a store kind) is refused too.
+deep="$tmp/deep-cache"; mkdir -p "$deep/store" "$deep/work/Xcode-1.0/refs" "$tmp/deep-target/k"
+ln -s "$tmp/deep-target" "$deep/store/app"
+check "a cache with a link below its top level is refused" 4 "$(SYMPHONY_CI_CACHE="$deep" SYMPHONY_CI_KEEP_PIECES=0 SYMPHONY_CI_IN_USE_MINUTES=0 $store prune >/dev/null 2>&1; echo $?)"
+rm "$deep/store/app"; ln -s "$tmp/deep-target" "$deep/work/Xcode-1.0/refs/pr-x"
+check "and so is a work area with a linked branch state" 4 "$(SYMPHONY_CI_CACHE="$deep" RUNNER_NAME=ci-a SYMPHONY_CI_IN_USE_MINUTES=0 $store prune >/dev/null 2>&1; echo $?)"
+check "deleting nothing where they point" yes "$([ -d "$tmp/deep-target/k" ] && echo yes || echo no)"
 # What Finder writes into a folder it shows is no reason to refuse it.
 finder="$tmp/finder-cache"; mkdir -p "$finder/store" "$finder/work"; touch "$finder/.DS_Store" "$finder/._store" "$finder/work/.DS_Store"
 check "Finder's files are no reason to refuse a cache" "0 yes" "$(SYMPHONY_CI_CACHE="$finder" $store prune >/dev/null 2>&1; echo "$? $([ -f "$finder/.DS_Store" ] && echo yes || echo no)")"

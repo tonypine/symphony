@@ -121,15 +121,26 @@ toolchain() {
 safe_ref() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
 
 copy() { # APFS clones where the disk allows, a plain copy elsewhere
-  rm -rf "$2"; mkdir -p "$(dirname "$2")"
+  # A destination it can't clear fails the copy, never one nested in what is left of it.
+  rm -rf "$2" 2>/dev/null || return 1
+  [ ! -e "$2" ] || return 1
+  mkdir -p "$(dirname "$2")"
   cp -cR "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -R "$1" "$2"; }
 }
 
 age_seconds() { echo $(( $(date +%s) - $(stat -f %m "$1" 2>/dev/null || echo 0) )); }
 # Older than IN_USE_MINUTES: no job can still be using it.
 idle() { [ "$(age_seconds "$1")" -ge $((IN_USE_MINUTES * 60)) ]; }
-# Longer than any copy of a piece: a piece `get` touched more recently may still be being copied.
-COPY_MINUTES=10
+# Longer than any copy of a piece: a take mark older than this is a stopped job's.
+COPY_MINUTES=30
+# Whether a job is copying the piece at <entry>: it holds a take mark younger than COPY_MINUTES.
+being_copied() {
+  local mark
+  for mark in "$1"/taken.*; do
+    if [ -f "$mark" ] && [ "$(age_seconds "$mark")" -lt $((COPY_MINUTES * 60)) ]; then return 0; fi
+  done
+  return 1
+}
 # Not used in STALE_HOURS: not worth keeping warm.
 stale() { [ "$(age_seconds "$1")" -ge $((STALE_HOURS * 3600)) ]; }
 
@@ -312,20 +323,28 @@ cmd_get() {
   local entry="$ROOT/store/$kind/$key"
   # A piece is whole once its `done` file is there: `put` writes it last, before it renames the
   # piece into place.
-  [ -e "$entry/payload" ] && [ -f "$entry/done" ] || return 1
+  [ -d "$entry" ] && [ -e "$entry/payload" ] && [ -f "$entry/done" ] || return 1
   if [ "$only" = "--clean" ] && [ "$(cat "$entry/mode" 2>/dev/null)" != clean ]; then
     note "get: $kind/$key is from an incremental build; a clean one is wanted"
     return 1
   fi
-  # First, so `prune` (the folder's time) and `put` (its `taken` file) keep the piece while it is copied.
-  touch "$entry" "$entry/taken"
-  # A copy that fails (a full disk) leaves nothing at <dest> and exits 3, so the caller never
-  # takes part of a piece, and tells a failed copy from a miss.
-  if ! copy "$entry/payload" "$dest" 2>/dev/null; then
-    rm -rf "$dest"
+  # A take mark of its own while it copies (`put` keeps a piece that has one), made inside the
+  # piece, so a piece a put just moved away is a miss rather than a mark at an empty key; and
+  # removed when the copy ends. A job stopped mid-copy leaves its mark, which counts for
+  # COPY_MINUTES only. Touching the folder tells `prune` the piece is in use.
+  local mark status=0
+  mark=$(mktemp "$entry/taken.XXXXXX" 2>/dev/null) || return 1
+  touch -c "$entry"
+  # A copy that fails leaves nothing at <dest> and exits 3, so the caller never takes part of a
+  # piece, and tells a failed copy from a miss. One more try first: a put that found the mark
+  # only after moving the piece aside has moved it back.
+  if ! copy "$entry/payload" "$dest" 2>/dev/null && ! copy "$entry/payload" "$dest" 2>/dev/null; then
+    rm -rf "$dest" 2>/dev/null || true
     note "get: copying $kind/$key to $dest failed"
-    return 3
+    status=3
   fi
+  rm -f "$mark"
+  [ "$status" = 0 ] || return "$status"
   note "get: $kind/$key ($(cat "$entry/mode" 2>/dev/null)) -> $dest"
 }
 
@@ -338,10 +357,8 @@ cmd_put() {
   if [ "$mode" = incremental ] && [ -f "$entry/done" ] && [ "$(cat "$entry/mode" 2>/dev/null)" = clean ]; then
     note "put: $kind/$key already holds a clean build; kept"; return 0
   fi
-  # Nor one a job may be copying: `get` writes its `taken` file before it copies it.
-  if [ -f "$entry/taken" ] && [ "$(age_seconds "$entry/taken")" -lt $((COPY_MINUTES * 60)) ]; then
-    note "put: $kind/$key was taken in the last $COPY_MINUTES minutes and may still be being copied; kept"; return 0
-  fi
+  # Nor one a job is copying (a take mark of `get`'s).
+  if being_copied "$entry"; then note "put: $kind/$key is being copied by another job; kept"; return 0; fi
   if [ -e "$entry/payload" ] && [ -f "$src" ] && ! cmp -s "$src" "$entry/payload"; then
     note "put: $kind/$key differs from the piece already filed under that key (was $(cat "$entry/mode" 2>/dev/null), now $mode)"
   fi
@@ -352,11 +369,20 @@ cmd_put() {
   git -C "$REPO" rev-parse HEAD > "$tmp/commit" 2>/dev/null || true
   touch "$tmp/done"
   # The piece it replaces leaves its place by a rename before the new one is renamed in, and is
-  # deleted only then (drop), so a job stopped at any point never leaves part of a piece at the key.
-  drop "$entry"
-  if [ -e "$entry" ]; then rm -rf "$tmp"; note "put: $kind/$key was filed by another job meanwhile; kept"; return 0; fi
-  mv "$tmp" "$entry"
-  note "put: $kind/$key ($mode)"
+  # deleted only then, so a job stopped at any point never leaves part of a piece at the key. A
+  # take that began between the check above and the rename put its mark in the piece: it goes
+  # back, and the new piece is not filed.
+  local aside=""
+  if [ -e "$entry" ]; then
+    aside="$ROOT/store/$kind/.dropping.$key.$$"
+    mv "$entry" "$aside"
+    if being_copied "$aside"; then
+      mv "$aside" "$entry"; rm -rf "$tmp"; note "put: $kind/$key is being copied by another job; kept"; return 0
+    fi
+  fi
+  if [ -e "$entry" ]; then rm -rf "$tmp"; note "put: $kind/$key was filed by another job meanwhile; kept"
+  else mv "$tmp" "$entry"; note "put: $kind/$key ($mode)"; fi
+  if [ -n "$aside" ]; then rm -rf "$aside" 2>/dev/null || note "put: could not remove all of $aside; the next prune tries again"; fi
 }
 
 # get, for `app` and `server`: exit 0 on a hit, 1 on a miss (the caller builds), and the job stops
@@ -429,10 +455,11 @@ dedicated_folder() { # <folder> <names>
   real=$(cd "$folder" && pwd -P); home=$(cd "${HOME:-/}" 2>/dev/null && pwd -P || echo /)
   case "$home/" in "$real"/*|"$real") refuse "$folder is / or the home folder or a folder above it";; esac
   [ "$real" = / ] && refuse "$folder is /"
-  # A link would let prune delete in the folder it points to.
-  for entry in "$folder"/*; do
-    if [ -L "$entry" ]; then refuse "$folder holds $(basename "$entry"), a link; the build cache's folders are its own"; fi
-  done
+  # A link would let prune delete in the folder it points to. Prune walks no deeper than three
+  # levels (store/<kind>/<key>, <Xcode>/refs/<branch>, <Xcode>/active/<flavour>) and deletes below
+  # them with rm -rf, which removes a link and never what it points to.
+  entry=$(find -P "$folder" -mindepth 1 -maxdepth 3 -type l -print -quit 2>/dev/null)
+  if [ -n "$entry" ]; then refuse "$folder holds ${entry#"$folder"/}, a link; the build cache's folders are its own"; fi
   [ -f "$folder/$MARKER" ] && return 0
   for entry in "$folder"/* "$folder"/.[!.]*; do
     [ -e "$entry" ] || continue
@@ -478,6 +505,12 @@ cmd_prune() {
     n=0
     # newest first; `get` touches a piece, so one in use stays
     while IFS= read -r dir; do
+      # A piece with no `done` file can never be taken (filed before done files, or not wholly
+      # written): it goes once no job has used it in COPY_MINUTES (a job of the code before may).
+      if [ ! -f "$dir/done" ]; then
+        if [ "$(age_seconds "$dir")" -ge $((COPY_MINUTES * 60)) ]; then note "prune: $dir (no done file)"; drop "$dir"; fi
+        continue
+      fi
       n=$((n + 1))
       if [ "$n" -gt "$KEEP_PIECES" ] && idle "$dir"; then note "prune: $dir"; drop "$dir"; fi
     done < <(ls -1dt "$kind"*/ 2>/dev/null)
