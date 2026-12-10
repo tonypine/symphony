@@ -70,14 +70,15 @@ ticket_events() {
   curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" 2>/dev/null || echo "(no events)"
 }
 
-# Waits until `jq_test` holds for GET /api/v1/<ticket>; fails naming the stage, with the ticket and
-# its events.
+# Waits until `jq_test` holds for [GET /api/v1/<ticket>, its events]; fails naming the stage, with
+# the ticket and its events.
 stage() {
   name="$1" jq_test="$2"
   log "stage: $name"
   deadline=$(( $(date +%s) + stage_timeout ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    if curl -fsS "$engine/api/v1/$ticket" 2>/dev/null | jq -e "$jq_test" >/dev/null 2>&1; then
+    if { curl -fsS "$engine/api/v1/$ticket"; curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events"; } 2>/dev/null \
+      | jq -se "$jq_test" >/dev/null 2>&1; then
       log "stage passed: $name"; return 0
     fi
     sleep 2
@@ -248,14 +249,14 @@ YAML
   # 5. The ticket, stage by stage.
   ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Mark the greeting as changed\",\"ask\":\"Add a comment to greet.sh saying the scripted agent changed it.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
   log "filed $ticket"
-  stage "dispatched to the host" '[.. | strings] | any(test("host"; "i"))'
-  stage "setup steps" '[.. | objects | .step_id? // empty] | any(. == "setup" or . == "prepare")'
-  stage "agent turn" '[.. | objects | .step_id? // empty] | any(. == "implement")'
+  stage "dispatched to the host" '[.. | objects | .host_id? // empty] | length > 0'
+  stage "setup steps" '[.. | objects | select(.type? == "run.prepared")] | length > 0'
+  stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code")] | length > 0'
   stage "pushed" '[.. | objects | .head_sha? // .pushed_sha? // empty] | length > 0'
   stage "PR opened" '[.. | strings] | any(test("https://github.com/e2e/greet/pull/[0-9]+"))'
   stage "code review run" '[.. | strings] | any(test("review"; "i"))'
   stage "merged" '[.. | strings] | any(test("^merged$"; "i"))'
-  stage "Done" '.state == "Done" or .situation.state == "Done" or ([.. | strings] | any(. == "Done"))'
+  stage "Done" '.[0].ticket.phase? == "Done"'
 
   curl -fsS "$gh_url/pulls" | jq -e '.[0].merged == true' >/dev/null \
     || { log "the GitHub stand-in holds no merged pull request"; exit 1; }

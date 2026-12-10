@@ -7,7 +7,7 @@
     {"type": "tool_use", "name": "mcp__symphony__run_tests", "input": {}}
   ],
   [
-    {"type": "tool_use", "name": "mcp__symphony__ticket_record", "input": {"type": "step.completed", "payload": {"step_id": "implement", "outcome": "passed"}}}
+    {"type": "tool_use", "name": "mcp__symphony__ticket_record", "input": {"type": "step.completed", "payload": {"step_id": "code", "mode": "delegated", "title": "Write the code", "outcome": "passed"}}}
   ],
   [
     {"type": "tool_use", "name": "mcp__symphony__github_create_pull_request", "input": {"title": "Mark the greeting as changed", "body": "The scripted agent of the remote-run end-to-end test changed greet.sh."}}
