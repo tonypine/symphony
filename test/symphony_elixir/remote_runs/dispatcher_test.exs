@@ -750,6 +750,66 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("pr-web-8-2") == nil
     end
 
+    test "a ticket's run starts from its branch as GitHub moved it past the clone, detaching the Mac's workspace of it",
+         %{root: root, clone: clone} do
+      host_id = host!("linux", 3, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      origin = Path.join([root, "remotes", "acme/web.git"])
+      # An earlier run pushed the ticket's branch through the clone to GitHub.
+      pushed = ticket_branch!(root, clone, "auto/SY-1", &File.write!(Path.join(&1, "work.txt"), "work\n"))
+      git!(clone, ["push", "-q", origin, "auto/SY-1"])
+      # The Mac's Code Review workspace of the ticket has the branch checked out.
+      review = Path.join([root, "workspaces", "web", "issue-1"])
+      git!(clone, ["worktree", "add", "-q", review, "auto/SY-1"])
+      # Another ticket's workspace, whose branch starts with this one's name, keeps its branch.
+      other = Path.join([root, "workspaces", "web", "issue-11"])
+      git!(clone, ["worktree", "add", "-q", "-b", "auto/SY-11", other, "main"])
+      # GitHub's Update branch merged the base in, on GitHub only.
+      updated = origin_commit!(root, "auto/SY-1", "update.txt")
+      assert rev_parse!(clone, "refs/heads/auto/SY-1") == pushed
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1", spec: spec}}
+      assert rev_parse!(clone, "refs/heads/auto/SY-1") == updated
+      refute updated == pushed
+      assert spec.repo.branch == "auto/SY-1"
+      assert git_output!(review, ["branch", "--show-current"]) == ""
+      assert rev_parse!(review, "HEAD") == pushed
+      assert git_output!(other, ["branch", "--show-current"]) == "auto/SY-11"
+
+      # The next run finds the clone level with GitHub; a clone that lost the branch gets GitHub's.
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert rev_parse!(clone, "refs/heads/auto/SY-1") == updated
+      git!(clone, ["update-ref", "-d", "refs/heads/auto/SY-1"])
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-3") == {:ok, "run-3"}
+      assert rev_parse!(clone, "refs/heads/auto/SY-1") == updated
+    end
+
+    test "a ticket's branch the clone holds apart from GitHub's, or that a person's worktree has checked out, stays as it is",
+         %{root: root, clone: clone} do
+      host_id = host!("linux", 3, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      origin = Path.join([root, "remotes", "acme/web.git"])
+      on_github = ticket_branch!(root, clone, "auto/SY-1", &File.write!(Path.join(&1, "work.txt"), "work\n"))
+      git!(clone, ["push", "-q", origin, "auto/SY-1"])
+      git!(clone, ["update-ref", "-d", "refs/heads/auto/SY-1"])
+      apart = ticket_branch!(root, clone, "auto/SY-1", &File.write!(Path.join(&1, "more.txt"), "more\n"))
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert rev_parse!(clone, "refs/heads/auto/SY-1") == apart
+      refute apart == on_github
+
+      # A person's worktree outside the workspace root has the branch, which GitHub moved on.
+      git!(clone, ["update-ref", "refs/heads/auto/SY-1", on_github])
+      persons = Path.join(root, "persons-worktree")
+      git!(clone, ["worktree", "add", "-q", persons, "auto/SY-1"])
+      _updated = origin_commit!(root, "auto/SY-1", "update.txt")
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert rev_parse!(clone, "refs/heads/auto/SY-1") == on_github
+      assert git_output!(persons, ["branch", "--show-current"]) == "auto/SY-1"
+    end
+
     test "no address a host can reach Symphony at is an error" do
       _host_id = host!("linux", 2, 0)
 
@@ -1407,6 +1467,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     git!(seed, ["push", "-q", clone, "HEAD:refs/heads/#{branch}"])
     git!(seed, ["checkout", "-q", "main"])
     head
+  end
+
+  # A commit that writes `file` on `branch` as origin has it, pushed to origin alone: its head.
+  defp origin_commit!(root, branch, file) do
+    seed = Path.join(root, "seed")
+    origin = Path.join([root, "remotes", "acme/web.git"])
+    work = "update-#{System.unique_integer([:positive])}"
+    git!(seed, ["fetch", "-q", origin, "+refs/heads/#{branch}:refs/heads/#{work}"])
+    git!(seed, ["checkout", "-q", work])
+    File.write!(Path.join(seed, file), "update\n")
+    git!(seed, ["add", "-A"])
+    git!(seed, ["commit", "-q", "-m", file])
+    git!(seed, ["push", "-q", origin, "HEAD:refs/heads/#{branch}"])
+    git!(seed, ["checkout", "-q", "main"])
+    rev_parse!(seed, work)
   end
 
   # The fixture manifest `name` as the seed's manifest, with `files` beside it.

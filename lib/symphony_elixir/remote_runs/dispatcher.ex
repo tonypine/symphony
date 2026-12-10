@@ -163,6 +163,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          :ok <- claude_token(opts),
          {:ok, base} <- base(ticket, place_opts),
          :ok <- fetch_pull_request_head(base.clone, Keyword.get(opts, :subject), opts[:branch]),
+         :ok <- catch_up_ticket_branch(base.clone, ticket, kind, opts),
          :ok <- keep_qa_head(base.clone, opts[:qa], opts[:branch]),
          {:ok, place} <- host(ticket, run_tree(base, work_tree(base, ticket, kind, opts)), place_opts) do
       api_url = "#{symphony_url}/run-api/#{run_id}"
@@ -536,12 +537,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
-  defp branch_head(clone, branch) do
-    case Workspace.safe_git(["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}^{commit}"]) do
-      {sha, 0} -> String.trim(sha)
-      _none -> nil
-    end
-  end
+  defp branch_head(clone, branch), do: commit_of(clone, "refs/heads/#{branch}")
 
   defp git_ok?(clone, args), do: match?({_output, 0}, Workspace.safe_git(["-C", clone | args]))
 
@@ -680,6 +676,50 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   defp fetch_pull_request_head(_clone, {:pull_request, _pull_request}, nil), do: {:error, :pull_request_head_unnamed}
   defp fetch_pull_request_head(_clone, _ticket_subject, _branch), do: :ok
+
+  # A ticket's branch moves on GitHub too, past Symphony's clone: GitHub's Update branch merges the
+  # base into it, a person pushes to it, a landing run on this Mac pushes from its workspace. The
+  # clone is the runner's origin and its push's base, so a run that started from the clone's older
+  # head would push a branch GitHub refuses as not a fast-forward, and see no way past it (the run
+  # sees only the clone's branch). So before a ticket's run, origin's branch is fetched, and the
+  # clone's branch moves to it when it is behind it (or the clone has none). A branch the clone holds
+  # ahead of or apart from origin's stays: its push decides. A branch a person's own worktree has
+  # checked out is left as it is (`RepoClone.detach_workspaces/2`).
+  defp catch_up_ticket_branch(_clone, _ticket, :qa, _opts), do: :ok
+
+  defp catch_up_ticket_branch(clone, ticket, _kind, opts) do
+    case Keyword.get(opts, :subject, {:ticket, ticket.issue_id}) do
+      {:ticket, _issue_id} -> catch_up_branch(clone, branch(ticket, opts))
+      _pull_request -> :ok
+    end
+  end
+
+  defp catch_up_branch(clone, branch) do
+    tracking = "refs/remotes/origin/#{branch}"
+    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", "+refs/heads/#{branch}:#{tracking}"]) end
+
+    with {_fetched, 0} <- Fetcher.fetch(clone, fetch),
+         origin_head when is_binary(origin_head) <- commit_of(clone, tracking),
+         local_head = branch_head(clone, branch),
+         true <- behind?(clone, local_head, origin_head),
+         :ok <- RepoClone.detach_workspaces(clone, "refs/heads/#{branch}") do
+      {_output, 0} = Workspace.safe_git(["-C", clone, "update-ref", "refs/heads/#{branch}", origin_head])
+      Logger.info("remote_runs.ticket_branch_caught_up branch=#{branch} from=#{local_head || "none"} to=#{origin_head}")
+    end
+
+    :ok
+  end
+
+  defp behind?(_clone, head, head), do: false
+  defp behind?(_clone, nil, _origin_head), do: true
+  defp behind?(clone, local_head, origin_head), do: git_ok?(clone, ["merge-base", "--is-ancestor", local_head, origin_head])
+
+  defp commit_of(clone, ref) do
+    case Workspace.safe_git(["-C", clone, "rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do
+      {sha, 0} -> String.trim(sha)
+      _none -> nil
+    end
+  end
 
   # A QA run verifies the head its guards read (`qa.head`): the clone keeps it as the run's own
   # branch (`qa/<identifier>`), which the git endpoint serves and the runner checks out at that head

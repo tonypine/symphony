@@ -24,7 +24,7 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
   (`SymphonyElixir.RemoteRuns.CloneFailures`). A person's checkout is theirs to make.
   """
 
-  alias SymphonyElixir.{Config, ManagedClone, Workspace}
+  alias SymphonyElixir.{Config, ManagedClone, PathSafety, Workspace}
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.RemoteRuns.CloneFailures
   alias SymphonyElixir.Repo.Fetcher
@@ -105,6 +105,38 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
     refspec = "+refs/heads/#{base_branch}:refs/remotes/origin/#{base_branch}"
     _fetched = Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end)
     :ok
+  end
+
+  @doc """
+  Frees `ref` (`refs/heads/<branch>`) of `clone` for Symphony to move: a worktree of the clone with
+  it checked out (the Mac's Code Review or landing workspace of the ticket) makes git refuse to move
+  it, or would leave that worktree's files behind its branch. Such a workspace only reads the head,
+  so it is detached at the same commit, its files untouched. Only Symphony's own workspaces (under
+  the workspace root) are detached: a person's worktree of their own checkout (`workspace.repo`)
+  keeps its branch, and is answered as `{:checked_out, worktrees}` so the caller leaves the branch
+  alone.
+  """
+  @spec detach_workspaces(Path.t(), String.t()) :: :ok | {:checked_out, [Path.t()]}
+  def detach_workspaces(clone, ref) when is_binary(clone) and is_binary(ref) do
+    {listing, _status} = Workspace.safe_git(["worktree", "list", "--porcelain"], cd: clone, stderr_to_stdout: true)
+    roots = workspace_roots()
+
+    {symphony, persons} =
+      listing
+      |> String.split("\n\n", trim: true)
+      |> Enum.filter(&String.contains?(&1 <> "\n", "\nbranch #{ref}\n"))
+      |> Enum.map(fn entry -> entry |> String.split("\n") |> hd() |> String.replace_prefix("worktree ", "") end)
+      |> Enum.split_with(fn worktree -> Enum.any?(roots, &String.starts_with?(worktree, &1 <> "/")) end)
+
+    Enum.each(symphony, &Workspace.safe_git(["switch", "--detach", "--quiet"], cd: &1, stderr_to_stdout: true))
+    if persons == [], do: :ok, else: {:checked_out, persons}
+  end
+
+  # The workspace root as written and with its links resolved: git names worktrees by their real path.
+  defp workspace_roots do
+    root = Path.expand(Config.settings!().workspace.root)
+    # A root whose links cannot be read (`{:error, _}`) is matched as written only.
+    [root, root |> PathSafety.canonicalize() |> elem(1)] |> Enum.filter(&is_binary/1) |> Enum.uniq()
   end
 
   @doc """
