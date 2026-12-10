@@ -10,11 +10,11 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   | Step | Checks | Runs |
   | --- | --- | --- |
-  | `relay` | the relay is usable: the GitHub CLI's webhook extension for `gh_webhook_forward`, the public URL for the others | installs the extension, or keeps the URL it is given |
+  | `relay` | GitHub can reach Symphony: at Symphony's address, or through the GitHub CLI's webhook extension | installs the extension |
   | `gh_ready` | `gh` is signed in with a token that can manage webhooks (`admin:repo_hook`) | checks again: signing in is the person's |
   | `secret` | a webhook secret is set | makes one, hands it to the app (`SymphonyElixir.GitHub.WebhookSecret`) and writes `secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET` |
   | `port` | `dashboard.port` is pinned to the port Symphony listens on | pins it in `symphony.yml` |
-  | `repo:<key>` | the repository's relay runs (`gh_webhook_forward`), or the hook Symphony created exists | checks admin access, then starts the relay or creates the hook with `gh api repos/:repo/hooks` |
+  | `repo:<key>` | the hook Symphony created exists, or the repository's relay runs (`gh_webhook_forward`) | checks admin access, then creates the hook with `gh api repos/:repo/hooks` or starts the relay |
   | `test:<key>` | a delivery from the repository reached Symphony and verified after the test started | starts the relay again (a new forwarding hook is pinged) or pings the hook |
 
   A failure says what is wrong and what fixes it, in plain words (`detail`, `fix`), and names the
@@ -22,6 +22,15 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   with the webhook scope), `sign_in` (`gh auth login`) or `restart_symphony` (the pinned port isn't
   the one Symphony listens on). A repository whose step fails stays on polling; the others connect,
   and `leave_on_polling` takes a connected one back to polling.
+
+  ## Where GitHub delivers
+
+  Nobody chooses a relay. When Symphony has a public address
+  (`SymphonyElixir.Infrastructure.Address.public_url/0`), each repository gets a hook at
+  `<address>/api/v1/github/webhook` (relay kind `address`). Before the address existed a person
+  could paste a tunnel's URL; a record that still holds one (`relay_url`) keeps it as the address
+  until the first switch moves the hooks (`move_to/2`). With neither, Symphony runs `gh webhook
+  forward` for each repository (`gh_webhook_forward`).
 
   ## Mode
 
@@ -35,7 +44,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   (`poll_interval_ms`).
 
   What this Mac's setup did is kept in the run store (`{:setup, :webhooks}`): when it was turned
-  on, a URL relay's public URL, the hooks Symphony created (so turning off deletes only those), each
+  on, the public URL pasted before Symphony had an address, the hooks Symphony created (so turning off deletes only those), each
   step's last result and each test. No secret is kept there, in `symphony.yml` or in the section.
 
   Polling never depends on any of it: turning updates on or off only changes how soon the watcher
@@ -47,22 +56,17 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   alias SymphonyElixir.{Config, ErrorSentence, HttpServer, PrWatch, Secret, Workflow}
   alias SymphonyElixir.Config.{Cache, LineEditor}
   alias SymphonyElixir.GitHub.{PullRequest, RelaySupervisor, WebhookSecret}
+  alias SymphonyElixir.Infrastructure.Address
   alias SymphonyElixir.PrWatch.Health
   alias SymphonyElixir.Repo.Status, as: RepoStatus
 
   @store_key {:setup, :webhooks}
   @test_timeout_s 30
-  @relays ["gh_webhook_forward", "smee", "cloudflare_tunnel", "tailscale_funnel"]
   @webhook_path "/api/v1/github/webhook"
   @extension "cli/gh-webhook"
   @hook_scopes ["admin:repo_hook", "write:repo_hook", "repo"]
-  @relay_labels %{
-    "gh_webhook_forward" => "GitHub CLI forwarding",
-    "smee" => "smee.io",
-    "cloudflare_tunnel" => "Cloudflare Tunnel",
-    "tailscale_funnel" => "Tailscale Funnel"
-  }
-  @actions ~w(turn_on run_step test leave_on_polling restart_relay recreate_secret change_relay turn_off)
+  @relay_labels %{"address" => "Symphony's address", "gh_webhook_forward" => "GitHub CLI forwarding"}
+  @actions ~w(turn_on run_step test leave_on_polling restart_relay recreate_secret turn_off)
 
   @type failure :: %{required(:detail) => String.t(), required(:fix) => String.t(), optional(:action) => String.t()}
   @type result :: :ok | {:pending, String.t()} | {:error, failure()}
@@ -72,14 +76,10 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   @spec actions() :: [String.t()]
   def actions, do: @actions
 
-  @doc "The relays instant updates can use, the first the default (D1)."
-  @spec relays() :: [String.t()]
-  def relays, do: @relays
-
   @doc """
   Runs `action` with the request's `params` and returns the section as it leaves it. `opts` (for
   tests): `:gh` (or `:gh_runner`), `:hand_off`, `:secret`, `:run_store`, `:relays`, `:now`, `:symphony_file`,
-  `:repos`, `:port`, `:settings`.
+  `:repos`, `:port`, `:settings`, `:address`.
   """
   @spec action(String.t(), map(), keyword()) :: {:ok, map()} | {:error, action_error()}
   def action(action, params, opts) when action in @actions and is_map(params) do
@@ -107,7 +107,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     %{
       mode: mode(record, webhooks, steps, repos),
       enabled: webhooks.enabled,
-      relay: relay_entry(webhooks, record, ctx),
+      relay: relay_entry(record, ctx),
       secret: %{present: ctx.secret.() != nil, item: WebhookSecret.item(), env: WebhookSecret.env()},
       events: webhooks.events,
       turned_on_at: record.turned_on_at,
@@ -139,13 +139,22 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   # Every step, repository and relay entry asks for the settings and the repositories again, and
   # each read parses symphony.yml and WORKFLOW.md (and the repositories run git): the section reads
-  # them, the port and the secret once.
+  # them, the port, the secret and the address once.
   defp read_once(ctx) do
     settings = ctx.settings.()
     repos = ctx.repos.()
     port = ctx.port.()
     secret = ctx.secret.()
-    %{ctx | settings: fn -> settings end, repos: fn -> repos end, port: fn -> port end, secret: fn -> secret end}
+    address = ctx.address.()
+
+    %{
+      ctx
+      | settings: fn -> settings end,
+        repos: fn -> repos end,
+        port: fn -> port end,
+        secret: fn -> secret end,
+        address: fn -> address end
+    }
   end
 
   defp section_unavailable(reason) do
@@ -193,7 +202,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   @doc """
   At start: starts the relay of every repository instant updates connected through
-  `gh_webhook_forward` on this Mac, when they are on and the secret is set.
+  `gh_webhook_forward` on this Mac, when they are on, the secret is set and Symphony has no address.
   """
   @spec resume(keyword()) :: :ok
   def resume(opts \\ []) do
@@ -201,7 +210,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     record = load(ctx)
     webhooks = ctx.settings.().github.webhooks
 
-    if webhooks.enabled and webhooks.relay == "gh_webhook_forward" and record.turned_on_at != nil and ctx.secret.() != nil do
+    if webhooks.enabled and forward?(ctx) and record.turned_on_at != nil and ctx.secret.() != nil do
       for repo <- connected(record, ctx), do: start_relay(repo, ctx)
     end
 
@@ -212,18 +221,83 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
       :ok
   end
 
+  @doc """
+  Moves GitHub's deliveries to Symphony's new address, `base_url` (`https://<host>`), once it is
+  reachable. Each connected repository's hook Symphony created gets the new payload URL; a
+  repository connected by forwarding stops its relay and gets a hook there. The URL pasted before
+  Symphony had an address is forgotten once every repository moved.
+
+  `:none` when updates are off, were never turned on on this Mac, or connect no repository. Else
+  `:ok`, or the first failure as one sentence; the repository steps show each result.
+  """
+  @spec move_to(String.t(), keyword()) :: :ok | :none | {:error, String.t()}
+  def move_to(base_url, opts \\ []) do
+    ctx = context(opts)
+    if ctx.settings.().github.webhooks.enabled, do: move_connected(base_url, load(ctx), ctx), else: :none
+  end
+
+  defp move_connected(_base_url, %{turned_on_at: nil}, _ctx), do: :none
+
+  defp move_connected(base_url, record, ctx) do
+    case connected(record, ctx) do
+      [] ->
+        :none
+
+      repos ->
+        failures = for repo <- repos, {:error, failure} <- [record_step(ctx, "repo:" <> repo.key, move_repo(repo, base_url, record, ctx))], do: failure
+        record_step(ctx, "relay", :ok)
+        moved(failures, ctx)
+    end
+  end
+
+  defp moved([], ctx), do: update(ctx, &%{&1 | relay_url: nil})
+  defp moved([failure | _rest], _ctx), do: {:error, failure.detail}
+
+  defp move_repo(repo, base_url, record, ctx) do
+    with {:ok, _secret} <- secret!(ctx), do: move_hook(Map.get(record.hooks, repo.key), repo, base_url, ctx)
+  end
+
+  defp move_hook(%{id: id}, repo, base_url, ctx) do
+    with {:ok, _output} <- patch_hook(repo, id, base_url, ctx) |> move_failure(:patch, repo), do: :ok
+  end
+
+  defp move_hook(nil, repo, base_url, ctx), do: forward_to_hook(repo, base_url, ctx)
+
+  # At an address the repository step checks the hook, never the relay, so the relay stops first;
+  # a repository GitHub refuses a hook falls back to polling until its step runs again.
+  defp forward_to_hook(repo, base_url, ctx) do
+    RelaySupervisor.stop(ctx.relays, repo.key)
+    create_hook(repo, base_url, ctx, &move_failure(&1, :create, repo))
+  end
+
+  # One plain sentence per failure: GitHub's own output never reaches the address's switch.
+  defp move_failure({:ok, _output} = ok, _operation, _repo), do: ok
+
+  defp move_failure({:error, reason}, operation, repo) do
+    detail =
+      case {reason, operation} do
+        {{:gh_unavailable, _message}, _operation} -> "The GitHub CLI (gh) isn't installed, so Symphony couldn't move the webhook on #{repo.github}."
+        {{:gh_failed, _args, _status, output}, :patch} -> if(output =~ "HTTP 404", do: "The webhook Symphony added to #{repo.github} is gone.", else: refused(output, repo))
+        {{:gh_failed, _args, _status, output}, :create} -> refused(output, repo)
+        _other -> "GitHub didn't move the webhook on #{repo.github} to Symphony's address."
+      end
+
+    {:error, %{detail: detail, fix: "Run the webhook step for #{repo.key} again."}}
+  end
+
+  defp refused(output, repo) do
+    if output =~ ~r/HTTP 40[34]/,
+      do: "You need admin access to #{repo.github} to move its webhook.",
+      else: "GitHub didn't move the webhook on #{repo.github} to Symphony's address."
+  end
+
   ## Steps
 
   @doc "Checks one step (`relay`, `gh_ready`, `secret`, `port`, `repo:<key>`, `test:<key>`)."
   @spec check(String.t(), keyword() | map()) :: result()
   def check(step, opts) when is_list(opts), do: check(step, context(opts))
 
-  def check("relay", ctx) do
-    case relay_kind(ctx) do
-      "gh_webhook_forward" -> check_extension(ctx)
-      kind -> if load(ctx).relay_url, do: :ok, else: failure(:relay_url, kind)
-    end
-  end
+  def check("relay", ctx), do: if(forward?(ctx), do: check_extension(ctx), else: :ok)
 
   def check("gh_ready", ctx) do
     case ctx.gh.(["auth", "status"]) do
@@ -247,12 +321,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   def check("repo:" <> key, ctx) do
     with {:ok, repo} <- find_repo(key, ctx) do
-      record = load(ctx)
-
-      case relay_kind(ctx) do
-        "gh_webhook_forward" -> check_relay(repo, ctx)
-        _url_relay -> check_hook(repo, record, ctx)
-      end
+      if forward?(ctx), do: check_relay(repo, ctx), else: check_hook(repo, load(ctx), ctx)
     end
   end
 
@@ -268,20 +337,18 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   def check(step, _ctx), do: {:error, %{detail: "There is no setup step named “#{step}”.", fix: "Use one of the steps the section lists."}}
 
-  @doc "Runs one step; `params` carries a URL relay's `url` for `relay`."
+  @doc "Runs one step."
   @spec run(String.t(), map(), keyword() | map()) :: result()
   def run(step, params, opts) when is_list(opts), do: run(step, params, context(opts))
 
-  def run("relay", params, ctx) do
-    case relay_kind(ctx) do
-      "gh_webhook_forward" ->
-        with {:error, _failure} <- check_extension(ctx),
-             {:ok, _output} <- ctx.gh.(["extension", "install", @extension]) |> gh_failure(:extension_install) do
-          check_extension(ctx)
-        end
-
-      kind ->
-        keep_relay_url(Map.get(params, "url"), kind, ctx)
+  def run("relay", _params, ctx) do
+    with true <- forward?(ctx),
+         {:error, _failure} <- check_extension(ctx),
+         {:ok, _output} <- ctx.gh.(["extension", "install", @extension]) |> gh_failure(:extension_install) do
+      check_extension(ctx)
+    else
+      false -> :ok
+      result -> result
     end
   end
 
@@ -304,9 +371,9 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     with {:ok, repo} <- find_repo(key, ctx),
          :ok <- ready_for_repo(ctx),
          :ok <- check_admin(repo, ctx) do
-      case relay_kind(ctx) do
-        "gh_webhook_forward" -> start_relay(repo, ctx)
-        _url_relay -> ensure_hook(repo, ctx)
+      case address_url(ctx) do
+        nil -> start_relay(repo, ctx)
+        url -> ensure_hook(repo, url, ctx)
       end
     end
   end
@@ -326,24 +393,13 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   def run(step, _params, ctx), do: check(step, ctx)
 
-  defp keep_relay_url(nil, _kind, ctx), do: check("relay", ctx)
-
-  defp keep_relay_url(url, kind, ctx) do
-    with {:ok, url} <- relay_url(url, kind), do: update(ctx, &%{&1 | relay_url: url})
-  end
-
   ## Actions
 
-  defp apply_action("turn_on", params, ctx) do
-    old_relay = relay_kind(ctx)
-
+  # Where GitHub delivers follows Symphony's address, so a `relay` or `url` param is ignored.
+  defp apply_action("turn_on", _params, ctx) do
     # symphony.yml changes first, so an edit that fails leaves the setup as it was.
-    with {:ok, relay} <- relay_param(params),
-         {:ok, url} <- optional_url(params, relay),
-         :ok <- config_result(ctx, [{["github", "webhooks", "enabled"], "true"}, {["github", "webhooks", "relay"], relay}]) do
-      # Another relay than before: what the old one connected goes, as with change_relay.
-      if relay != old_relay, do: switch_relay(ctx)
-      update(ctx, &%{&1 | turned_on_at: &1.turned_on_at || ctx.now.(), relay_url: url || kept_url(&1, relay)})
+    with :ok <- config_result(ctx, [{["github", "webhooks", "enabled"], "true"}]) do
+      update(ctx, &%{&1 | turned_on_at: &1.turned_on_at || ctx.now.()})
       check_all(ctx)
     end
   end
@@ -403,32 +459,11 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     end
   end
 
-  defp apply_action("change_relay", params, ctx) do
-    with :ok <- enabled(ctx),
-         {:ok, relay} <- relay_param(params),
-         {:ok, url} <- optional_url(params, relay),
-         :ok <- config_result(ctx, [{["github", "webhooks", "relay"], relay}]) do
-      switch_relay(ctx)
-      update(ctx, &%{&1 | relay_url: url})
-      record_step(ctx, "relay", check("relay", ctx))
-      :ok
-    end
-  end
-
   defp apply_action("turn_off", _params, ctx) do
     with :ok <- config_result(ctx, [{["github", "webhooks", "enabled"], "false"}]) do
       disconnect(ctx)
       update(ctx, &%{&1 | turned_on_at: nil, steps: Map.take(&1.steps, ["relay", "gh_ready", "secret", "port"]), tests: %{}})
     end
-  end
-
-  defp kept_url(_record, "gh_webhook_forward"), do: nil
-  defp kept_url(record, _relay), do: record.relay_url
-
-  # The steps that belong to the relay start over; the ones that don't (gh, secret, port) stay.
-  defp switch_relay(ctx) do
-    disconnect(ctx)
-    update(ctx, &%{&1 | relay_url: nil, steps: Map.take(&1.steps, ["gh_ready", "secret", "port"]), tests: %{}})
   end
 
   # Stops the relays and deletes the hooks Symphony created; a hook it couldn't delete stays
@@ -442,9 +477,9 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   end
 
   defp reconnect(repo, ctx) do
-    case relay_kind(ctx) do
-      "gh_webhook_forward" -> record_step(ctx, "repo:" <> repo.key, start_relay(repo, ctx))
-      _url_relay -> record_step(ctx, "repo:" <> repo.key, update_hook_secret(repo, ctx))
+    case address_url(ctx) do
+      nil -> record_step(ctx, "repo:" <> repo.key, start_relay(repo, ctx))
+      url -> record_step(ctx, "repo:" <> repo.key, update_hook_secret(repo, url, ctx))
     end
   end
 
@@ -509,7 +544,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     if String.contains?(String.downcase(error), "already exists") do
       %{
         detail: "Someone is already forwarding #{repo.github}'s webhooks: GitHub lets one person forward a repository at a time.",
-        fix: "Stop the other gh webhook forward for #{repo.github}, or choose a relay with a public URL."
+        fix: "Stop the other gh webhook forward for #{repo.github}, or give Symphony an address in Settings › Symphony."
       }
     else
       %{detail: "The relay for #{repo.github} stopped: #{error}", fix: "Symphony starts it again by itself; restart the relay to try now."}
@@ -541,27 +576,27 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     end
   end
 
-  defp ensure_hook(repo, ctx) do
-    record = load(ctx)
+  defp ensure_hook(repo, url, ctx) do
+    case check_hook(repo, load(ctx), ctx) do
+      :ok -> :ok
+      {:error, _failure} -> create_hook(repo, url, ctx, &gh_failure(&1, {:hook_create, repo}))
+    end
+  end
 
-    with {:error, _failure} <- check_hook(repo, record, ctx),
-         {:ok, payload_url} <- payload_url(record.relay_url, relay_kind(ctx)) |> url_failure(ctx),
-         # The repository step runs once the secret is there (`ready_for_repo/1`).
-         body = hook_body(payload_url, ctx.secret.(), ctx),
-         create = api_args(repo, "hooks") ++ ["--method", "POST"],
-         {:ok, output} <- ctx |> gh_with_input(create, body) |> gh_failure({:hook_create, repo}),
+  # The repository step runs once the secret is there (`ready_for_repo/1`).
+  defp create_hook(repo, url, ctx, failure_of) do
+    body = hook_body(payload_url(url), ctx.secret.(), ctx)
+    create = api_args(repo, "hooks") ++ ["--method", "POST"]
+
+    with {:ok, output} <- ctx |> gh_with_input(create, body) |> failure_of.(),
          {:ok, %{"id" => id}} <- decode(output) do
       update(ctx, &put_in(&1, [:hooks, repo.key], %{id: id, github: repo.github}))
       :ok
     else
       {:ok, _other} -> {:error, %{detail: "GitHub didn't say which hook it created on #{repo.github}.", fix: "Run this step again."}}
       {:error, _failure} = error -> error
-      :ok -> :ok
     end
   end
-
-  defp url_failure({:ok, _url} = ok, _ctx), do: ok
-  defp url_failure({:error, :no_url}, ctx), do: failure(:relay_url, relay_kind(ctx))
 
   defp make_secret(ctx) do
     case ctx.hand_off.(WebhookSecret.generate()) do
@@ -575,18 +610,18 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   defp write_secret_setting(ctx), do: write_config(ctx, [{["github", "webhooks", "secret"], WebhookSecret.setting()}])
 
-  defp update_hook_secret(repo, ctx) do
-    record = load(ctx)
-
-    # Called right after a new secret was handed off.
-    # GitHub replaces the whole config on PATCH, so the hook's URL goes with the new secret.
-    with %{id: id} <- Map.get(record.hooks, repo.key) || failure(:not_connected, repo),
-         {:ok, payload_url} <- payload_url(record.relay_url, relay_kind(ctx)) |> url_failure(ctx),
-         %{config: config} = hook_body(payload_url, ctx.secret.(), ctx),
-         {:ok, _output} <-
-           gh_with_input(ctx, api_args(repo, "hooks/#{id}") ++ ["--method", "PATCH"], %{config: config}) |> gh_failure({:hook_create, repo}) do
+  # Called right after a new secret was handed off.
+  defp update_hook_secret(repo, url, ctx) do
+    with %{id: id} <- Map.get(load(ctx).hooks, repo.key) || failure(:not_connected, repo),
+         {:ok, _output} <- patch_hook(repo, id, url, ctx) |> gh_failure({:hook_create, repo}) do
       :ok
     end
+  end
+
+  # GitHub replaces the whole config on PATCH, so the URL and the secret go together.
+  defp patch_hook(repo, id, url, ctx) do
+    %{config: config} = hook_body(payload_url(url), ctx.secret.(), ctx)
+    gh_with_input(ctx, api_args(repo, "hooks/#{id}") ++ ["--method", "PATCH"], %{config: config})
   end
 
   defp delete_hook(%{id: id, github: github}, ctx) do
@@ -608,18 +643,16 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   end
 
   defp send_test(repo, ctx) do
-    case relay_kind(ctx) do
-      "gh_webhook_forward" ->
-        case RelaySupervisor.restart(ctx.relays, repo.key) do
-          :ok -> check_relay(repo, ctx)
-          {:error, :not_running} -> start_relay(repo, ctx)
-        end
-
-      _url_relay ->
-        with %{id: id} <- Map.get(load(ctx).hooks, repo.key) || failure(:not_connected, repo),
-             {:ok, _output} <- ctx.gh.(api_args(repo, "hooks/#{id}/pings") ++ ["--method", "POST"]) |> gh_failure({:ping, repo}) do
-          :ok
-        end
+    if forward?(ctx) do
+      case RelaySupervisor.restart(ctx.relays, repo.key) do
+        :ok -> check_relay(repo, ctx)
+        {:error, :not_running} -> start_relay(repo, ctx)
+      end
+    else
+      with %{id: id} <- Map.get(load(ctx).hooks, repo.key) || failure(:not_connected, repo),
+           {:ok, _output} <- ctx.gh.(api_args(repo, "hooks/#{id}/pings") ++ ["--method", "POST"]) |> gh_failure({:ping, repo}) do
+        :ok
+      end
     end
   end
 
@@ -673,7 +706,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   defp ready_for_repo(ctx) do
     cond do
       ctx.secret.() == nil -> {:error, %{detail: "There is no webhook secret yet.", fix: "Run the secret step first."}}
-      relay_kind(ctx) == "gh_webhook_forward" and not is_integer(ctx.port.()) -> failure(:port, nil)
+      forward?(ctx) and not is_integer(ctx.port.()) -> failure(:port, nil)
       true -> :ok
     end
   end
@@ -733,11 +766,12 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   defp step_status("test", _step, stored, false, _ctx), do: stored || pending()
   defp step_status(kind, step, _stored, _tested, ctx) when kind in ["secret", "port", "test"], do: entry_of(check(step, ctx))
   defp step_status("repo", step, %{status: "done"} = stored, _tested, ctx), do: if(forward?(ctx), do: entry_of(check(step, ctx)), else: stored)
+  # GitHub delivers to Symphony's address with nothing to install.
+  defp step_status("relay", _step, stored, _tested, ctx), do: if(forward?(ctx), do: stored || pending(), else: %{status: "done"})
   defp step_status(_kind, _step, nil, _tested, _ctx), do: pending()
   defp step_status(_kind, _step, stored, _tested, _ctx), do: stored
 
   defp pending, do: %{status: "pending", detail: nil, fix: nil}
-  defp forward?(ctx), do: relay_kind(ctx) == "gh_webhook_forward"
 
   defp entry_of(:ok), do: %{status: "done"}
   defp entry_of({:pending, detail}), do: %{status: "waiting", detail: detail}
@@ -747,7 +781,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   defp step_kind("test:" <> key), do: {"test", key}
   defp step_kind(step), do: {step, nil}
 
-  defp title("relay", _repo, _ctx), do: "Choose how GitHub's updates reach this Mac"
+  defp title("relay", _repo, _ctx), do: "How GitHub's updates reach Symphony"
   defp title("gh_ready", _repo, _ctx), do: "GitHub CLI signed in, with access to webhooks"
   defp title("secret", _repo, _ctx), do: "Webhook secret saved"
   defp title("port", _repo, _ctx), do: "Symphony's port pinned"
@@ -757,7 +791,13 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   defp github_name(%{github: github}) when is_binary(github), do: github
   defp github_name(%{key: key}), do: key
 
-  defp done_detail("relay", "done", ctx), do: "Through #{Map.fetch!(@relay_labels, relay_kind(ctx))}"
+  defp done_detail("relay", "done", ctx) do
+    case address_url(ctx) do
+      nil -> "Through GitHub CLI forwarding"
+      url -> "At #{URI.parse(url).host}"
+    end
+  end
+
   defp done_detail("test", "done", _ctx), do: "received and verified"
   defp done_detail(_kind, _status, _ctx), do: nil
 
@@ -810,22 +850,20 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     end
   end
 
-  defp relay_entry(webhooks, record, ctx) do
-    kind = webhooks.relay
+  defp relay_entry(record, ctx) do
+    url = address_url(ctx, record)
+    kind = if url, do: "address", else: "gh_webhook_forward"
     port = ctx.port.()
 
     %{
       kind: kind,
-      label: Map.get(@relay_labels, kind, kind),
-      runs_in_symphony: kind == "gh_webhook_forward",
-      url: if(kind == "gh_webhook_forward", do: nil, else: record.relay_url),
-      payload_url: payload_url(record.relay_url, kind) |> ok_or_nil(),
+      label: Map.fetch!(@relay_labels, kind),
+      runs_in_symphony: url == nil,
+      url: url,
+      payload_url: url && payload_url(url),
       local_url: if(is_integer(port), do: local_url(port))
     }
   end
-
-  defp ok_or_nil({:ok, value}), do: value
-  defp ok_or_nil(_error), do: nil
 
   defp mode(_record, %{enabled: false}, _steps, _repos), do: "off"
   defp mode(%{turned_on_at: nil}, _webhooks, _steps, _repos), do: "needs_setup"
@@ -864,10 +902,6 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   defp failure(:no_secret), do: {:error, %{detail: "Symphony has no webhook secret on this Mac.", fix: "Run the secret step: Symphony makes one and the app keeps it as #{WebhookSecret.item()}."}}
   defp failure(:no_test), do: {:error, %{detail: "Symphony hasn't sent a test delivery yet.", fix: "Send a test."}}
-
-  defp failure(:relay_url, kind) do
-    {:error, %{detail: "Symphony needs the public URL of your #{Map.get(@relay_labels, kind, kind)} relay.", fix: "Run this step with the relay's https URL."}}
-  end
 
   defp failure(:port, port) do
     fix = if is_integer(port), do: "Run this step: Symphony pins dashboard.port to #{port} in symphony.yml.", else: "Start Symphony, then run this step again."
@@ -917,36 +951,10 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   ## Params
 
-  defp relay_param(params) do
-    relay = Map.get(params, "relay", "gh_webhook_forward")
-    if relay in @relays, do: {:ok, relay}, else: {:error, {:unprocessable, "relay must be one of #{Enum.join(@relays, ", ")}."}}
-  end
-
-  defp optional_url(params, relay) do
-    case {Map.get(params, "url"), relay} do
-      {nil, _relay} -> {:ok, nil}
-      {_url, "gh_webhook_forward"} -> {:ok, nil}
-      {url, relay} -> with({:error, failure} <- relay_url(url, relay), do: {:error, {:unprocessable, failure.detail}})
-    end
-  end
-
-  defp relay_url(url, relay) when is_binary(url) do
-    url = url |> String.trim() |> String.trim_trailing("/")
-
-    case URI.parse(url) do
-      %URI{scheme: "https", host: host} when is_binary(host) and host != "" -> {:ok, url}
-      _other -> {:error, %{detail: "The #{Map.get(@relay_labels, relay, relay)} URL must be an https:// address, not “#{url}”.", fix: "Copy the relay's public URL again."}}
-    end
-  end
-
-  defp relay_url(url, relay), do: relay_url(to_string(url), relay)
-
-  # smee's channel URL is where GitHub delivers; a tunnel's public host serves Symphony's own path.
-  defp payload_url(nil, _kind), do: {:error, :no_url}
-  defp payload_url(url, "smee"), do: {:ok, url}
-
-  defp payload_url(url, _kind) do
-    if String.ends_with?(url, @webhook_path), do: {:ok, url}, else: {:ok, url <> @webhook_path}
+  # Symphony's address serves its own webhook path; a URL pasted before may already end in it.
+  defp payload_url(url) do
+    url = String.trim_trailing(url, "/")
+    if String.ends_with?(url, @webhook_path), do: url, else: url <> @webhook_path
   end
 
   defp step_param(%{"step" => step}, ctx) when is_binary(step) do
@@ -982,9 +990,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   end
 
   defp runs_relay(ctx) do
-    if relay_kind(ctx) == "gh_webhook_forward",
-      do: :ok,
-      else: {:error, {:conflict, "Symphony doesn't run the #{Map.get(@relay_labels, relay_kind(ctx))} relay; restart it where it runs."}}
+    if forward?(ctx), do: :ok, else: {:error, {:conflict, "GitHub delivers to Symphony's address, so there is no relay to restart."}}
   end
 
   ## Config and the record
@@ -1012,7 +1018,10 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     end
   end
 
-  defp relay_kind(ctx), do: ctx.settings.().github.webhooks.relay
+  # Symphony's address, or the URL a person pasted before Symphony had one; nil means forwarding.
+  defp address_url(ctx, record \\ nil), do: ctx.address.() || (record || load(ctx)).relay_url
+
+  defp forward?(ctx), do: address_url(ctx) == nil
 
   defp find_repo(key, ctx) do
     case Enum.find(ctx.repos.(), &(&1.key == key)) do
@@ -1098,7 +1107,8 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
       file: Keyword.get_lazy(opts, :symphony_file, &Workflow.symphony_file_path/0),
       repos: Keyword.get(opts, :repos, &configured_repos/0),
       port: Keyword.get(opts, :port, &listening_port/0),
-      settings: Keyword.get(opts, :settings, &Config.settings!/0)
+      settings: Keyword.get(opts, :settings, &Config.settings!/0),
+      address: Keyword.get(opts, :address, &Address.public_url/0)
     }
   end
 

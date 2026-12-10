@@ -271,7 +271,7 @@ extension SymphonyWindowModel {
         case .restartRelay: return restartRelay()
         case .turnOn: return openGitHubUpdatesSetup(.turnOn, section: section)
         case .finishSetup: return openGitHubUpdatesSetup(.finishSetup, section: section)
-        case .turnOff, .recreateSecret, .changeRelay: break
+        case .turnOff, .recreateSecret: break
         }
         guard githubUpdatesSheet?.isWorking != true else { return }
         githubUpdatesSheet = GitHubUpdatesSheet(action, section: section)
@@ -304,14 +304,6 @@ extension SymphonyWindowModel {
     func githubUpdatesSetupPerform(_ button: GitHubUpdatesSetup.Button, on rowID: String) {
         guard let controller = githubUpdatesSetupController else { return }
         Task { await controller.perform(button, on: rowID) }
-    }
-
-    func githubUpdatesSetupPick(relay: String) {
-        githubUpdatesSetupController?.pick(relay: relay)
-    }
-
-    func githubUpdatesSetupURL(_ url: String) {
-        githubUpdatesSetupController?.setURL(url)
     }
 
     /// The app came back to the front, as after Terminal: a row waiting on it checks at once.
@@ -427,7 +419,6 @@ extension SymphonyWindowModel {
         switch kind {
         case .turnOff: "Instant updates are off. Symphony checks GitHub every \(GitHubUpdatesCard.interval(section.poll.intervalMs))."
         case .recreateSecret: "Symphony made a new webhook secret and connected the repos again."
-        case .changeRelay: "Symphony now uses \(section.relay.label)."
         }
     }
 }
@@ -547,7 +538,6 @@ struct SetupContent: View {
                     .sheet(item: githubSheet) { sheet in
                         GitHubUpdatesSheetView(
                             sheet: sheet,
-                            change: { model.githubUpdatesSheet = $0 },
                             cancel: model.cancelGitHubUpdatesSheet,
                             confirm: { model.confirm(sheet) }
                         )
@@ -608,8 +598,6 @@ struct SetupContent: View {
 
     private var githubSetupActions: GitHubUpdatesSetupActions {
         GitHubUpdatesSetupActions(
-            pick: model.githubUpdatesSetupPick(relay:),
-            setURL: model.githubUpdatesSetupURL,
             perform: model.githubUpdatesSetupPerform,
             back: model.githubUpdatesSetupBack,
             forward: model.githubUpdatesSetupForward,

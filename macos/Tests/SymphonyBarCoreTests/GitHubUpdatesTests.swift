@@ -8,7 +8,6 @@ final class GitHubUpdatesTests: XCTestCase {
           open_pull_requests_as_draft: true
           webhooks:
             enabled: true
-            relay: smee
             fallback_poll_interval_ms: 600000  # 10 minutes
             silence_alert_minutes: 15
 

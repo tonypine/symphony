@@ -316,6 +316,9 @@ let galleryEntries: [GalleryEntry] = [
         id: "runs", title: "Factory › Runs", kind: .screen, prefixes: ["runs-page"],
         files: ["SymphonyBarUI/RunsPageView.swift", "SymphonyBar/RunsPageContent.swift", "SymphonyBarCore/RunsPage.swift"]),
     GalleryEntry(
+        id: "settings-address", title: "Settings › Symphony › Address", kind: .screen, prefixes: ["settings-address-"],
+        files: ["SymphonyBarUI/SymphonyAddressBlockView.swift", "SymphonyBarCore/SymphonyAddress.swift"]),
+    GalleryEntry(
         id: "settings-conductor", title: "Settings › Conductor", kind: .screen, prefixes: ["settings-conductor-"],
         files: ["SymphonyBar/ConductorSection.swift", "SymphonyBarCore/ConductorSettings.swift"]),
     GalleryEntry(

@@ -9,6 +9,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision]}
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
       GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
+      GET  /api/v1/infrastructure/address       -> {"active", "pending", "retiring", "choices", "funnel_ports"}: Symphony's public address (`SymphonyElixir.Infrastructure.Address.view/1`)
 
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
@@ -24,6 +25,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/claude/login                 {} -> {"login_id", "url"}: Connect Claude; the person opens url and signs in
       POST /api/v1/control/infrastructure/claude/login/:id/code        {code} -> the Claude connection once its token is stored; a dispatch cycle runs at once
       POST /api/v1/control/infrastructure/claude/disconnect            {} -> the Claude connection, not connected: the token is deleted
+      POST /api/v1/control/infrastructure/address                      {via, account_id, zone?, subdomain?} -> the address view, the new one bringing_up: the switch goes on in the background and each step is an infrastructure event; 409 while a switch runs
 
   `kind` is `host` (an account at a host provider: Magalu, Locaweb, Owned) or `domain` (an account at a
   domain provider: Cloudflare). The reads need no token; the writes need the control token, as every
@@ -45,7 +47,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
-  alias SymphonyElixir.Infrastructure.{AgentUrl, HostsListener, HostsTls, HostVmSettings, Payload}
+  alias SymphonyElixir.Infrastructure.{Address, AgentUrl, HostsListener, HostsTls, HostVmSettings, Payload}
 
   @kinds %{
     "host" => %{
@@ -112,6 +114,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec claude_connection(Conn.t(), map()) :: Conn.t()
   def claude_connection(conn, _params), do: json(conn, Infrastructure.claude_connection())
+
+  @spec address(Conn.t(), map()) :: Conn.t()
+  def address(conn, _params), do: json(conn, Address.view())
 
   # Control
 
@@ -257,6 +262,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     |> answer(conn)
   end
 
+  @spec switch_address(Conn.t(), map()) :: Conn.t()
+  def switch_address(conn, params), do: params |> Map.take(~w(via account_id zone subdomain)) |> Address.switch() |> answer(conn)
+
   defp kind(params) do
     case Map.fetch(@kinds, params["kind"]) do
       {:ok, kind} -> {:ok, kind}
@@ -290,5 +298,6 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   defp status({tag, _detail}) when tag in @not_found, do: 404
   defp status({:account_in_use, _users}), do: 409
+  defp status(:switch_running), do: 409
   defp status(_reason), do: 422
 end

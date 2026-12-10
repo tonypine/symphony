@@ -86,10 +86,9 @@ workspaces:
 # github:
 #   enterprise_hosts: []
 #   failed_run_log_max_bytes: 65536
-#   # CI results through a webhook relay; see docs/github-webhooks.md. Needs a fixed dashboard.port.
+#   # CI results through GitHub webhooks, at Symphony's address or forwarded; see docs/github-webhooks.md. Needs a fixed dashboard.port.
 #   webhooks:
 #     enabled: false
-#     relay: smee   # smee | cloudflare_tunnel | gh_webhook_forward
 #     secret: $GITHUB_WEBHOOK_SECRET
 
 # How every run is executed. What each kind of run starts with is `runs:`, below.

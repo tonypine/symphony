@@ -50,7 +50,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(rows(report, "GitHub"), [
             "CI poller": "Running, checks every 1 min",
             "Review poller": "Running, checks every 1 min",
-            "Webhooks": "On through smee.io, last event 4 min ago",
+            "Webhooks": "On, last event 4 min ago",
             "Events received": "214 events (2 rejected)",
             "CI results": "96 by webhook, 7 by poll",
         ])

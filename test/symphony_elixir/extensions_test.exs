@@ -2393,7 +2393,6 @@ defmodule SymphonyElixir.ExtensionsTest do
   test "the state api shows each repository's GitHub webhook delivery health" do
     webhooks = %{
       enabled: true,
-      relay: "smee",
       last_event_at: DateTime.add(DateTime.utc_now(), -90, :second),
       events_received: 12,
       rejected: 1,

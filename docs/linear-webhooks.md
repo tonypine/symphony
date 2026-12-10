@@ -39,20 +39,17 @@ never stops Symphony from starting, and every delivery is then refused as `missi
 
 ## Create the webhook
 
-Symphony listens on `127.0.0.1`, so the deliveries reach it
-through the same relay as GitHub's; the steps below use the Tailscale Funnel relay.
+Symphony listens on `127.0.0.1`; Linear's deliveries reach it at Symphony's address, the public
+HTTPS name chosen in the app's Settings › Symphony (a Tailscale Funnel name or a Cloudflare tunnel
+name such as `https://symphony.example.com`). The address serves `/api/v1/linear/webhook`, as it
+serves GitHub's path.
 
-1. Add the Linear path to the funnel, which serves it on your relay's public `ts.net` URL:
-
-   ```sh
-   tailscale funnel --bg --set-path /api/v1/linear/webhook http://127.0.0.1:4000/api/v1/linear/webhook
-   ```
-
-   Use your dashboard port in place of `4000` when `dashboard.port` sets another one.
+1. Give Symphony an address in Settings › Symphony, if it has none yet.
 2. In Linear, open **Settings → API → Webhooks** (a workspace admin can) and create a webhook for the
-   workspace. Point its URL at the relay's public URL with the path above, such as
-   `https://<your-machine>.<tailnet>.ts.net/api/v1/linear/webhook`, and pick the data changes to
-   send (issues at least).
+   workspace. Point its URL at the address with that path, such as
+   `https://symphony.example.com/api/v1/linear/webhook`, and pick the data changes to send (issues
+   at least). When the address changes later, Symphony moves the webhook to the new one
+   (`SymphonyElixir.Linear.WebhookAddress`).
 3. Copy the signing secret Linear shows for the webhook into `SYMPHONY_LINEAR_WEBHOOK_SECRET` in the
    environment Symphony runs with. Never write the value into `symphony.yml`.
 4. Turn the webhook on in `symphony.yml`:

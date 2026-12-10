@@ -29,7 +29,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, HostVm}
+  alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, CommandStream, HostVm}
   alias SymphonyElixir.{Questions, RunStore}
   alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
@@ -143,7 +143,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, a
   declined `run.start` ends its run lost with it (`RunnerLoss.start_declined/4`), and a declined
   `vm.reconfigure` records the machine's settings change failed with it, and a declined
-  `agent.update` records the update refused (`AgentUpdate.declined/3`). A `run.start` declined
+  `agent.update` records the update refused (`AgentUpdate.declined/3`), and a declined `agent.address`
+  names the host on Symphony's address (`Address.host_declined/3`). A `run.start` declined
   permanently (`{:permanent, agent_started_at}`: no start can succeed on the host until a person
   acts, said by the agent started then) first records that the host refuses runs
   (`Infrastructure.refuse_run_starts/4`), so placement holds the runs it would take rather than
@@ -187,6 +188,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   defp record_declined(machine_id, %{type: "vm.reconfigure"}, why, _permanence), do: HostVm.settings_declined(machine_id, why)
   defp record_declined(host_id, %{type: "agent.update"}, why, _permanence), do: AgentUpdate.declined(host_id, why)
+  defp record_declined(host_id, %{type: "agent.address"}, why, _permanence), do: Address.host_declined(host_id, why)
 
   defp record_declined(_host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id}, why, _permanence) do
     case take_pending_steer(run_id, steer_id) do

@@ -142,7 +142,6 @@
         "events_received": 214,
         "last_event_at": "2026-10-07T13:58:40Z",
         "rejected": 2,
-        "relay": "smee.io",
         "results_via_poll": 7,
         "results_via_webhook": 96
       }

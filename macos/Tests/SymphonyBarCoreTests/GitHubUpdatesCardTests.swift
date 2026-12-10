@@ -77,10 +77,12 @@ final class GitHubUpdatesCardTests: XCTestCase {
     }
 
     func testMissingFieldsReadAsDefaults() throws {
-        let data = Data(#"{"github_updates": {"mode": "off", "relay": {"kind": "smee"}, "steps": [{"id": "relay"}, {}], "repos": [{"key": "app"}, {}], "rate_limit": {"limit": 5000}}}"#.utf8)
+        let data = Data(#"{"github_updates": {"mode": "off", "relay": {"kind": "address"}, "steps": [{"id": "relay"}, {}], "repos": [{"key": "app"}, {}], "rate_limit": {"limit": 5000}}}"#.utf8)
         let section = try XCTUnwrap(GitHubUpdatesSection.decode(data))
         XCTAssertFalse(section.enabled)
-        XCTAssertEqual(section.relay, GitHubUpdatesSection.Relay(kind: "smee", label: "smee.io", runsInSymphony: false))
+        XCTAssertEqual(section.relay, GitHubUpdatesSection.Relay(kind: "address", label: "Symphony's address", runsInSymphony: false))
+        let forwarding = try XCTUnwrap(GitHubUpdatesSection.decode(Data(#"{"github_updates": {"mode": "off"}}"#.utf8)))
+        XCTAssertEqual(forwarding.relay, GitHubUpdatesSection.Relay(kind: "gh_webhook_forward", label: "GitHub CLI forwarding", runsInSymphony: true))
         XCTAssertEqual(section.secret, GitHubUpdatesSection.Secret(present: false))
         XCTAssertEqual(section.steps, [GitHubUpdatesSection.Step(id: "relay", kind: "relay", title: "relay", status: .pending)])
         XCTAssertEqual(section.repos, [GitHubUpdatesSection.Repo(key: "app", connected: false)])
@@ -122,9 +124,9 @@ final class GitHubUpdatesCardTests: XCTestCase {
             "acme/docs, Polling only, You need admin access to acme/docs to add a webhook.",
         ])
         XCTAssertTrue(card.showsDetails)
-        XCTAssertEqual(card.details.map(\.label), ["Relay", "Secret", "Events", "Address"])
+        XCTAssertEqual(card.details.map(\.label), ["Delivery", "Secret", "Events", "Address"])
         XCTAssertEqual(card.details[0].value, "GitHub CLI forwarding")
-        XCTAssertEqual(card.details[0].action, .changeRelay)
+        XCTAssertNil(card.details[0].action, "Symphony's address decides it, in Settings")
         XCTAssertEqual(card.details[1].value, "Saved in your Keychain as symphony-github-webhook")
         XCTAssertEqual(card.details[1].action, .recreateSecret)
         XCTAssertEqual(card.details[2].value, "check_suite, check_run, workflow_run, pull_request, push, release")
@@ -135,16 +137,17 @@ final class GitHubUpdatesCardTests: XCTestCase {
         XCTAssertNil(card.requests)
     }
 
-    func testAURLRelayShowsItsURLAndPublicAddress() throws {
+    func testSymphonysAddressShowsAsTheDeliveryAndItsPayloadURL() throws {
         var section = try section("github-updates")
-        section.relay = .init(kind: "smee", label: "smee.io", runsInSymphony: false, url: "https://smee.io/abc", payloadURL: "https://smee.io/abc",
-                              localURL: "http://127.0.0.1:4040/api/v1/github/webhook")
+        section.relay = .init(kind: "address", label: "Symphony's address", runsInSymphony: false, url: "https://symphony.example.com",
+                              payloadURL: "https://symphony.example.com/api/v1/github/webhook", localURL: "http://127.0.0.1:4040/api/v1/github/webhook")
         section.events = []
         section.repos[0].lastDeliveryAt = now.addingTimeInterval(-20)
         let card = card(section)
-        XCTAssertEqual(card.details[0].value, "smee.io, https://smee.io/abc")
+        XCTAssertEqual(card.details[0].value, "Symphony's address")
+        XCTAssertTrue(card.sentence.contains("at once, through Symphony's address."), card.sentence)
         XCTAssertEqual(card.details[2].value, "None")
-        XCTAssertEqual(card.details[3].value, "https://smee.io/abc")
+        XCTAssertEqual(card.details[3].value, "https://symphony.example.com/api/v1/github/webhook")
         XCTAssertEqual(card.repos[0].detail, "Last update just now")
 
         section.relay.payloadURL = nil
@@ -152,7 +155,7 @@ final class GitHubUpdatesCardTests: XCTestCase {
         section.secret = .init(present: true)
         section.repos = [section.repos[0], .init(key: "new", connected: true)]
         let bare = self.card(section)
-        XCTAssertEqual(bare.details.map(\.label), ["Relay", "Secret", "Events"])
+        XCTAssertEqual(bare.details.map(\.label), ["Delivery", "Secret", "Events"])
         XCTAssertEqual(bare.details[1].value, "Saved in your Keychain")
         XCTAssertEqual(bare.repos[1].detail, "No update yet")
         XCTAssertTrue(bare.sentence.contains("in 2 repos"))
@@ -177,9 +180,9 @@ final class GitHubUpdatesCardTests: XCTestCase {
         XCTAssertEqual(card.repos[0].word, "Polling")
         XCTAssertEqual(card.repos[0].detail, "Checked every 30 s. The relay can't start again: unable to connect to webhooks server, forwarding stopped.")
 
-        // A relay this Mac doesn't run can't be restarted from here; a quiet GitHub isn't a relay that is down.
+        // At Symphony's address there is no relay to restart; a quiet GitHub isn't a relay that is down.
         var url = section
-        url.relay = .init(kind: "smee", label: "smee.io", runsInSymphony: false)
+        url.relay = .init(kind: "address", label: "Symphony's address", runsInSymphony: false)
         url.repos = url.repos.map { repo in
             var repo = repo
             repo.relayState = nil
@@ -297,7 +300,7 @@ final class GitHubUpdatesCardTests: XCTestCase {
         XCTAssertEqual(row.fixes.map(\.title), ["Restart Relay", "Open Setup"])
         XCTAssertNil(row.ticketIdentifier)
 
-        state.snapshot.setup?.githubUpdates?.relay = .init(kind: "smee", label: "smee.io", runsInSymphony: false)
+        state.snapshot.setup?.githubUpdates?.relay = .init(kind: "address", label: "Symphony's address", runsInSymphony: false)
         state.snapshot.setup?.githubUpdates?.repos[0].relayState = nil
         state.snapshot.setup?.githubUpdates?.repos[1].relayState = nil
         let quiet = try XCTUnwrap(Overview.problems(state, now: now).first { $0.id == "github-updates" })
@@ -331,16 +334,15 @@ final class GitHubUpdatesCardTests: XCTestCase {
         XCTAssertTrue(sheet.stays.hasPrefix("The webhook secret stays in your Keychain"))
         XCTAssertEqual(sheet.verb, "Turn Off")
         XCTAssertTrue(sheet.isDestructive)
-        XCTAssertFalse(sheet.picksRelay)
         XCTAssertEqual(sheet.request.action, .turnOff)
         XCTAssertEqual(sheet.request.params, [:])
         XCTAssertEqual(sheet.id, "turn_off")
 
         var url = try section("github-updates")
-        url.relay = .init(kind: "smee", label: "smee.io", runsInSymphony: false, url: "https://smee.io/abc")
+        url.relay = .init(kind: "address", label: "Symphony's address", runsInSymphony: false, url: "https://symphony.example.com")
         url.repos = [url.repos[0]]
         XCTAssertEqual(GitHubUpdatesSheet(.turnOff, section: url)?.happens,
-                       "Symphony stops listening through smee.io and removes the webhooks it added to 1 repo. It goes on checking GitHub every 30 s, "
+                       "Symphony removes the webhooks it added to 1 repo. It goes on checking GitHub every 30 s, "
                            + "so tickets react within a minute instead of seconds.")
     }
 
@@ -357,39 +359,10 @@ final class GitHubUpdatesCardTests: XCTestCase {
         XCTAssertNil(GitHubUpdatesSheet(.restartRelay, section: try section("github-updates")), "Restart Relay needs no sheet")
     }
 
-    func testTheRelaySheetChangesTheRelayPickedAndTurningOnOpensTheGuidedSetup() throws {
+    func testTurningOnOpensTheGuidedSetupNotASheet() throws {
         // Turn On Instant Updates… and Finish Setup… open the guided setup (GitHubUpdatesSetup), not a sheet of their own.
         XCTAssertNil(GitHubUpdatesSheet(.turnOn, section: try section("github-updates-off")))
         XCTAssertNil(GitHubUpdatesSheet(.finishSetup, section: try section("github-updates")))
-
-        var change = try XCTUnwrap(GitHubUpdatesSheet(.changeRelay, section: try section("github-updates")))
-        XCTAssertEqual(change.title, "Change how GitHub reaches this Mac?")
-        XCTAssertEqual(change.verb, "Change Relay")
-        XCTAssertTrue(change.picksRelay)
-        XCTAssertEqual(change.relay, "gh_webhook_forward")
-        XCTAssertEqual(change.option?.label, "GitHub CLI forwarding")
-        XCTAssertTrue(change.option?.note.hasPrefix("Recommended.") == true)
-        XCTAssertTrue(change.option?.recommended == true)
-        XCTAssertFalse(change.needsURL)
-        XCTAssertTrue(change.canConfirm)
-        XCTAssertEqual(change.request.params, ["relay": "gh_webhook_forward"])
-
-        // A URL relay needs its public URL before it can change.
-        change.relay = "smee"
-        XCTAssertTrue(change.needsURL)
-        XCTAssertFalse(change.canConfirm)
-        XCTAssertEqual(change.confirmReason, "Enter the address first.")
-        XCTAssertEqual(change.option?.note, "Free, no account. Anyone with the channel URL can read the updates.")
-        change.relay = "cloudflare_tunnel"
-        change.url = "  https://hooks.example.com "
-        XCTAssertTrue(change.canConfirm)
-        XCTAssertEqual(change.request.action, .changeRelay)
-        XCTAssertEqual(change.request.params, ["relay": "cloudflare_tunnel", "url": "https://hooks.example.com"])
-        XCTAssertEqual(change.id, "change_relay")
-
-        XCTAssertEqual(GitHubUpdatesSheet.relays.map(\.id), ["gh_webhook_forward", "smee", "cloudflare_tunnel", "tailscale_funnel"])
-        XCTAssertEqual(GitHubUpdatesSheet.relayLabel("tailscale_funnel"), "Tailscale Funnel")
-        XCTAssertEqual(GitHubUpdatesSheet.relayLabel("carrier_pigeon"), "carrier_pigeon")
     }
 
     func testASheetWorksThenShowsWhyItFailed() throws {
@@ -413,16 +386,15 @@ final class GitHubUpdatesCardTests: XCTestCase {
 
     func testRequestsPostTheActionWithItsParams() throws {
         let base = URL(string: "http://127.0.0.1:4040")!
-        let request = GitHubUpdatesAPI.request(.turnOn, params: ["relay": "smee", "url": "https://smee.io/abc"], base: base)
-        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:4040/api/v1/setup/github_updates/turn_on")
+        let request = GitHubUpdatesAPI.request(.runStep, params: ["step": "repo:app"], base: base)
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:4040/api/v1/setup/github_updates/run_step")
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
         XCTAssertEqual(request.timeoutInterval, GitHubUpdatesAPI.timeout)
-        XCTAssertEqual(String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self), #"{"relay":"smee","url":"https:\/\/smee.io\/abc"}"#)
+        XCTAssertEqual(String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self), #"{"step":"repo:app"}"#)
         XCTAssertEqual(GitHubUpdatesAPI.path(.restartRelay), "api/v1/setup/github_updates/restart_relay")
         XCTAssertEqual(GitHubUpdatesAPI.path(.recreateSecret), "api/v1/setup/github_updates/recreate_secret")
-        XCTAssertEqual(GitHubUpdatesAPI.path(.changeRelay), "api/v1/setup/github_updates/change_relay")
     }
 
     func testAnswersReadAsTheSectionOrTheReason() throws {
@@ -434,8 +406,8 @@ final class GitHubUpdatesCardTests: XCTestCase {
                        .failed("Couldn't restart the relay: Instant GitHub updates are off. Turn them on first."))
         XCTAssertEqual(GitHubUpdatesAPI.result(.recreateSecret, statusCode: 200, data: Data("{}".utf8)),
                        .failed("Couldn't re-create the webhook secret: Symphony's answer couldn't be read."))
-        XCTAssertEqual(GitHubUpdatesAPI.result(.changeRelay, statusCode: 404, data: Data()),
-                       .failed("Couldn't change the relay: this Symphony predates instant updates. Update it."))
+        XCTAssertEqual(GitHubUpdatesAPI.result(.turnOff, statusCode: 404, data: Data()),
+                       .failed("Couldn't turn off instant updates: this Symphony predates instant updates. Update it."))
         XCTAssertEqual(GitHubUpdatesAPI.result(.turnOn, statusCode: 500, data: Data(#"{"error": {"message": " "}}"#.utf8)),
                        .failed("Couldn't turn on instant updates: Symphony answered with HTTP 500."))
     }

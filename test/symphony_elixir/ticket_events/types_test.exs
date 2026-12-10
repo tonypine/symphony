@@ -19,7 +19,8 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
     infrastructure.provider_account_checked infrastructure.domain_provider_account_checked
     infrastructure.enrolment_token_minted infrastructure.host_enrolled infrastructure.environment_saved infrastructure.secret_put infrastructure.secret_refused
-    infrastructure.secret_removed
+    infrastructure.secret_removed infrastructure.address_chosen infrastructure.address_checked infrastructure.address_failed
+    infrastructure.address_activated infrastructure.address_consumers_moved infrastructure.address_retired
     infrastructure.host_manifest_rendered infrastructure.host_reported
     infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_recovered infrastructure.agent_update
     infrastructure.pairing_code_minted infrastructure.machine_paired infrastructure.machine_credential_reissued

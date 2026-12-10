@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.ControlToken
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Infrastructure.{Address, CommandStream, Entity, PublicAddress, Store}
 
   @endpoint SymphonyElixirWeb.Endpoint
   # A short shutdown timeout: the streams a test leaves open would hold the server's stop.
@@ -177,14 +177,40 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
     assert %{"error" => %{"code" => "invalid_command_id"}} = ack("one", credential) |> json_response(422)
   end
 
+  test "a host Symphony's address waits for has moved once its stream connects at the address's name", %{port: port, host_id: host_id, credential: credential} do
+    unless Process.whereis(Address), do: start_supervised!({Address, boot: false})
+    hostname = "symphony.tp.dev.br"
+    waiting = %{"result" => "moving", "waiting" => [%{"id" => host_id, "name" => "linux-vm"}]}
+    consumers = %{"github" => %{"result" => "moved"}, "linear" => %{"result" => "moved"}, "hosts" => waiting}
+
+    {:ok, address, _events} =
+      Store.write(fn ->
+        attrs = %{via: "cloudflare", hostname: hostname, state: "active", port: 4000, checks: %{}, consumers: consumers}
+        address = Entity.new(PublicAddress, attrs, DateTime.utc_now())
+        :ok = Store.insert(PublicAddress, address)
+        {:ok, address, []}
+      end)
+
+    # At another name (the loopback) it hasn't moved; at the address's name it has.
+    client = open!(port, credential)
+    wait_until(fn -> CommandStream.connected?(host_id) end)
+    :sys.get_state(Address)
+    assert %{consumers: %{"hosts" => ^waiting}} = Store.read(fn -> Store.get(PublicAddress, address.id) end)
+    :gen_tcp.close(elem(client, 0))
+
+    _client = open!(port, credential, host: hostname)
+    wait_until(fn -> match?(%{consumers: %{"hosts" => %{"result" => "moved"}}}, Store.read(fn -> Store.get(PublicAddress, address.id) end)) end)
+  end
+
   defp open!(port, credential, headers \\ []) do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+    {host, headers} = Keyword.pop(headers, :host, "127.0.0.1")
     extra = Enum.map_join(headers, fn {key, value} -> "#{key}: #{value}\r\n" end)
 
     :ok =
       :gen_tcp.send(
         socket,
-        "GET /agent/commands HTTP/1.1\r\nhost: 127.0.0.1\r\naccept: text/event-stream\r\nauthorization: Bearer #{credential}\r\n#{extra}\r\n"
+        "GET /agent/commands HTTP/1.1\r\nhost: #{host}\r\naccept: text/event-stream\r\nauthorization: Bearer #{credential}\r\n#{extra}\r\n"
       )
 
     [headers, body] = socket |> recv_until!("\r\n\r\n", 5_000) |> String.split("\r\n\r\n", parts: 2)

@@ -35,6 +35,10 @@ final class SettingsPage: ObservableObject {
     /// section shows.
     var infrastructure: InfrastructureSettings?
 
+    /// Settings › Symphony › Address: Symphony's public address, which the GitHub and Linear blocks and the
+    /// Infrastructure page also show.
+    var address: SymphonyAddressModel?
+
     /// The form shown, nil until the page is first shown in this window.
     @Published private(set) var model: SettingsViewModel?
     /// The section the page shows.

@@ -2277,7 +2277,7 @@ MainActor.assumeIsolated {
             renderScreen(scheme, to: "reconcile-\(name)") { reconcilePage(report, expanded: expanded, window: $0) }
         }
         // The guided setup and Add Repo's Instant updates (TP-954).
-        render(githubSetup(.relay), scheme, to: "github-setup-relay-\(suffix).png")
+        render(githubSetup(.start), scheme, to: "github-setup-start-\(suffix).png")
         render(githubSetup(.gitHubCLI, answer: "github_updates/run_step.2.json"), scheme, to: "github-setup-permission-\(suffix).png")
         render(githubSetup(.secretAndPort, answer: "github_updates/run_step.4.json") { $0.secretSave = .saved }, scheme, to: "github-setup-secret-\(suffix).png")
         render(githubSetup(.repos, answer: "github_updates/run_step.7.json"), scheme, to: "github-setup-repos-\(suffix).png")
@@ -2313,6 +2313,12 @@ MainActor.assumeIsolated {
         for (name, settings, error) in conductorSettingsStates {
             render(conductorSettings(settings, error: error), scheme, to: "settings-conductor-\(name)-\(suffix).png")
         }
+        // Settings › Symphony › Address: Tailscale up, Cloudflare picked, switching, a failed check, a webhook not
+        // moved, the address down, a refused switch, no account; then the rows that point back to it.
+        for (name, block) in addressStates {
+            render(addressSettings(block), scheme, to: "settings-address-\(name)-\(suffix).png")
+        }
+        render(addressConsumers(), scheme, to: "settings-address-consumers-\(suffix).png")
         for (name, providers, selection, keys) in providersStates {
             renderScreen(scheme, to: name) { providersScreen(providers, selection: selection, keys: keys, window: $0) }
         }
