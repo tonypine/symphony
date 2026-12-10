@@ -19,6 +19,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     TicketState
   }
 
+  alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Dispatch.HostRunHold
   alias SymphonyElixir.PrWatch.Attempts
   alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, Report}
@@ -135,7 +136,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :failed end)
 
       assert {"run.decided", %{result: "failed", error: error}} = remote_decision()
-      assert error =~ "machine_handoff_failed"
+      assert error == "Symphony could not decide what comes after the run. Symphony could not move the ticket to its next state."
       assert log =~ "could not decide the end of run"
     end
 
@@ -199,9 +200,13 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       pr_head("sha-old")
       assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :awaiting
       assert [%{run_id: run_id}] = FinishedRun.awaiting()
+      # What the run's tools remembered of it is kept while its end waits, and forgotten once decided.
+      registry = CommentRegistry.for_run(run_id)
+      :ok = CommentRegistry.record(registry, "comment-1")
 
       FinishedRun.redecide_reported(%{head: "sha-other", pr_urls: []}, github: ProgressGitHub)
       refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      assert CommentRegistry.owned?(registry, "comment-1")
 
       pr_head("sha-new")
       FinishedRun.redecide_reported(%{head: "sha-new", pr_urls: []}, github: ProgressGitHub)
@@ -209,6 +214,20 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert {"run.decided", %{result: "decided", run_id: ^run_id}} = remote_decision()
       assert FinishedRun.awaiting() == []
+      refute CommentRegistry.owned?(registry, "comment-1")
+    end
+
+    test "is decided with no move once its registry says the run asked a person for a decision" do
+      pr_head("sha-old")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :awaiting
+      assert [%{run_id: run_id}] = FinishedRun.awaiting()
+      :ok = CommentRegistry.record_human_action_request(CommentRegistry.for_run(run_id))
+
+      pr_head("sha-new")
+      FinishedRun.redecide_reported(%{head: "sha-new", pr_urls: []}, github: ProgressGitHub)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      assert {"run.decided", %{result: "decided", run_id: ^run_id}} = remote_decision()
     end
 
     test "is decided again at startup" do
@@ -464,7 +483,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       capture_log(fn -> assert finish_remote_run!("In Progress", opts) == :failed end)
 
       assert {"run.decided", %{result: "failed", error: error}} = remote_decision()
-      assert error =~ ":raised"
+      assert error == "Symphony could not decide what comes after the run. Symphony hit an error in its own code; its log has the details."
     end
   end
 
@@ -560,7 +579,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", run_id: run_id) == :failed end)
 
       assert_received {HostRun, ^run_id, {:failed, error}}
-      assert error =~ "machine_handoff_failed"
+      assert error == "Symphony could not decide what comes after the run. Symphony could not move the ticket to its next state."
     end
 
     test "is told a run that did not pass, and a run decided before" do
@@ -808,7 +827,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
         :ok = put_pending_ci_failure(approved: approved)
         capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same", handoff: "sha-same") == :failed end)
         assert {"run.decided", %{result: "failed", error: error}} = remote_decision()
-        assert error =~ "green_fix_handoff_failed"
+        assert error == "Symphony could not decide what comes after the run. Symphony could not move the ticket back after its CI fix."
       end
     end
   end
@@ -963,7 +982,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       capture_log(fn -> assert finish_remote_run!("Rework", start_head: "sha-same", head: "sha-fixed") == :failed end)
 
       assert {"run.decided", %{error: error}} = remote_decision()
-      assert error =~ "pushed_head_handoff_failed"
+      assert error == "Symphony could not decide what comes after the run. Symphony could not move the ticket to Code Review."
       assert RunStore.get_rework_base("default", "issue-progress") == "sha-same"
     end
   end
@@ -1124,7 +1143,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :failed end)
 
       assert {"run.decided", %{error: error}} = remote_decision()
-      assert error =~ "pushed_pr_head_handoff_failed"
+      assert error == "Symphony could not decide what comes after the run. Symphony could not move the ticket to Code Review."
     end
   end
 
@@ -1195,7 +1214,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       capture_log(fn -> assert finish_remote_run!("Rework", start_head: "sha-rework", handed_off: false) == :failed end)
 
       assert {"run.decided", %{error: error}} = remote_decision()
-      assert error =~ "rework_handoff_failed"
+      assert error == "Symphony could not decide what comes after the run. Symphony could not move the ticket to its next state."
     end
 
     defp entered_rework! do
@@ -1228,8 +1247,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :failed end)
 
       assert {"run.decided", %{error: error}} = remote_decision()
-      assert error =~ "pushed_head_handoff_failed"
-      assert error =~ "handoff_signal_missing"
+      assert error == "Symphony could not decide what comes after the run. The run did not say it was ready to hand off."
       refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert Enum.any?(ticket_signals("issue-progress"), &(&1.name == "handoff_missing"))
     end
@@ -1248,10 +1266,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
       assert log =~ "its plan's checks c1 are open"
       assert {"run.decided", %{error: error}} = remote_decision()
-      assert error =~ "checks_unproved"
+      assert error == "Symphony could not decide what comes after the run. Some of the plan's checks are not proved yet."
       refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert [%{payload: %{text: note}}] = TicketEvents.query("issue-progress", types: ["note"])
-      assert note =~ "- [c1] The handoff waits. (proof: test)"
+      assert note =~ "- [c1] The handoff waits. (test)"
 
       proof = %{check_id: "c1", by: "test", test: "test/handoff_test.exs"}
       {:ok, _proved} = SymphonyElixir.TicketChecks.prove("default", "issue-progress", proof, actor: {:agent, "run-1", "rework"})

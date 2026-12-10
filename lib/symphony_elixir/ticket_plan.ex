@@ -22,7 +22,7 @@ defmodule SymphonyElixir.TicketPlan do
   reads the store no more.
   """
 
-  alias SymphonyElixir.{PrWatch, RunStore, TicketEvents, TicketProjection}
+  alias SymphonyElixir.{CheckType, PrWatch, RunStore, TicketEvents, TicketProjection}
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.{Event, Types}
 
@@ -63,9 +63,19 @@ defmodule SymphonyElixir.TicketPlan do
   @spec versions(ticket()) :: [map()]
   def versions(ticket) do
     for %Event{} = event <- events(ticket, "plan.written") do
-      event.payload |> Map.drop(@machine_fields) |> Map.merge(%{event_id: event.id, at: event.at})
+      event.payload |> Map.drop(@machine_fields) |> Map.merge(%{event_id: event.id, at: event.at}) |> typed()
     end
   end
+
+  # Each check with its type (a plan with no checks, such as a split, reads as stored): a plan
+  # written before checks had types reads with the one its
+  # `kind` and `proof` derive to, and without the checks that derive to none
+  # (`SymphonyElixir.CheckType.typed/1`).
+  defp typed(%{checks: checks} = plan), do: %{plan | checks: for(check <- checks, typed = CheckType.typed(check), do: typed)}
+  defp typed(plan), do: plan
+
+  # The versions as stored, with every check a version ever held: an id is never given twice.
+  defp stored_versions(history), do: for(%Event{type: "plan.written", payload: payload} <- history, do: payload)
 
   @doc """
   Records `plan` as the next version of the plan of `repo_key`'s ticket `issue_id`: a
@@ -103,7 +113,7 @@ defmodule SymphonyElixir.TicketPlan do
   @spec write(String.t() | nil, String.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, term()}
   def write(repo_key, issue_id, plan, opts \\ []) when is_binary(issue_id) and is_map(plan) do
     history = issue_id |> RunStore.list_ticket_events(types: ["plan.written", "ask.recorded"]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
-    earlier = versions(history)
+    earlier = stored_versions(history)
     payload = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1) |> identified(earlier) |> placed(earlier)
 
     {new_ask?, opts} = Keyword.pop(opts, :new_ask, false)
@@ -169,7 +179,7 @@ defmodule SymphonyElixir.TicketPlan do
   end
 
   defp place(check, stored) do
-    with %{} <- check, "qa" <- field(check, :kind), %{} = before <- Map.get(stored, check_id(check)) do
+    with %{} <- check, true <- CheckType.placed?(check), %{} = before <- Map.get(stored, check_id(check)) do
       Enum.reduce(@placed_fields, check, &keep_stored(&2, before, &1))
     else
       _new_or_other_kind -> check
@@ -192,7 +202,7 @@ defmodule SymphonyElixir.TicketPlan do
 
   defp unplaced(plan, earlier, true) do
     used = used_ids(earlier)
-    for %{kind: "qa", id: id} = check <- plan.checks, id not in used, name <- @placed_fields, not Map.has_key?(check, name), do: "QA check #{id} has no #{name}"
+    for %{id: id} = check <- plan.checks, CheckType.walked?(check), id not in used, name <- @placed_fields, not Map.has_key?(check, name), do: "QA check #{id} has no #{name}"
   end
 
   defp used_ids(versions), do: for(%{checks: checks} <- versions, check <- checks, uniq: true, do: check_id(check))
@@ -217,7 +227,7 @@ defmodule SymphonyElixir.TicketPlan do
 
     case older do
       [%Event{payload: previous} | _rest] when newer == [] ->
-        for %{} = check <- field(previous, :checks), field(check, :kind) == "outcome", change = outcome_change(check, plan.checks), do: change
+        for %{} = check <- field(previous, :checks), field(check, :kind) == "outcome", CheckType.typed(check), change = outcome_change(check, plan.checks), do: change
 
       _first_version_or_new_ask ->
         []
@@ -244,7 +254,8 @@ defmodule SymphonyElixir.TicketPlan do
     reasons =
       outcome_changes ++
         repeated("check id", Enum.map(checks, & &1.id)) ++
-        for(%{kind: "qa"} = check <- checks, field <- [:action, :expect], not Map.has_key?(check, field), do: "QA check #{check.id} has no #{field}") ++
+        for(check <- checks, CheckType.walked?(check), field <- [:action, :expect], not Map.has_key?(check, field), do: "QA check #{check.id} has no #{field}") ++
+        for(%{type: "removed"} = check <- checks, not Map.has_key?(check, :search), do: "check #{check.id} is of type `removed` and names no `search`") ++
         repeated("sub-ticket key", keys) ++
         for(%{key: key} = entry <- sub_tickets, after_key <- Map.get(entry, :after, []), after_key == key or after_key not in keys, do: "sub-ticket #{key} waits after #{after_key}")
 

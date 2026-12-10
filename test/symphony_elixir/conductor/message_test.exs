@@ -59,8 +59,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
         "summary" => "The list keeps its filter and its search text.",
         "text" => "Approach: store both.",
         "checks" => [
-          %{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a reload.", "proof" => "test"},
-          %{"kind" => "outcome", "statement" => "The search text survives a reload.", "proof" => "test"}
+          %{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a reload.", "type" => "test"},
+          %{"kind" => "outcome", "statement" => "The search text survives a reload.", "type" => "test"}
         ],
         "size" => %{"tokens" => 2, "runs" => 2}
       },
@@ -222,8 +222,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       qa = %{id: "c2", kind: "qa", statement: "The list is filtered.", proof: "qa", action: "Reload", expect: "Filtered", setting: setting, walked_on: walked_on}
       plan!(record.issue_id, %{checks: [%{id: "c1", kind: "outcome", statement: "The filter survives a reload.", proof: "test"}, qa]})
 
-      kept = %{"id" => "c2", "kind" => "qa", "statement" => "The list is filtered.", "proof" => "qa", "action" => "Reload", "expect" => "Still filtered"}
-      outcome = %{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a reload.", "proof" => "test"}
+      kept = %{"id" => "c2", "kind" => "evidence", "statement" => "The list is filtered.", "type" => "qa_step", "action" => "Reload", "expect" => "Still filtered"}
+      outcome = %{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a reload.", "type" => "test"}
       turn = %{issue_id: record.issue_id, repo_key: "default", junction: "message", message: %{event: say!(record.issue_id)}}
 
       kept_plan = answered_plan(%{"checks" => [outcome, kept]})
@@ -256,8 +256,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
           twice =
             answered_plan(%{
               "checks" => [
-                %{"id" => "c1", "kind" => "outcome", "statement" => "a", "proof" => "test"},
-                %{"id" => "c1", "kind" => "qa", "statement" => "b", "proof" => "qa", "action" => "c", "expect" => "d"}
+                %{"id" => "c1", "kind" => "outcome", "statement" => "a", "type" => "test"},
+                %{"id" => "c1", "kind" => "evidence", "statement" => "b", "type" => "qa_step", "action" => "c", "expect" => "d"}
               ]
             })
 
@@ -498,7 +498,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   end
 
   test "a message that changes what is asked may change an outcome, and no other answer may", ctx do
-    changed = answered_plan(%{"checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a restart of the app.", "proof" => "test"}]})
+    changed = answered_plan(%{"checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a restart of the app.", "type" => "test"}]})
     say!(ctx.issue_id, "It must survive a restart of the app, not only a reload.")
 
     assert Message.tend(ctx.issue_id, opts(%{"message" => reply(%{"ask" => true, "plan" => changed})})) == :done
@@ -509,7 +509,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   test "a turn before the merge may waive a check that is not an outcome", ctx do
     checks = [
       %{id: "c1", kind: "outcome", statement: "The filter survives a reload.", proof: "test"},
-      %{id: "c2", kind: "evidence", statement: "A screenshot of the list.", proof: "attached"}
+      %{id: "c2", kind: "evidence", statement: "A screenshot of the list.", proof: "test"}
     ]
 
     {:ok, _event} = TicketPlan.write("default", ctx.issue_id, plan(%{checks: checks, reason: "More checks", by: "recalibration"}))
@@ -680,7 +680,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
         "layers" => ["logic"],
         "summary" => "The list keeps its filter.",
         "text" => "Approach: store the filter.",
-        "checks" => [%{"kind" => "outcome", "statement" => "The filter survives a reload.", "proof" => "test"}],
+        "checks" => [%{"kind" => "outcome", "statement" => "The filter survives a reload.", "type" => "test"}],
         "size" => %{"tokens" => 1, "runs" => 1}
       }
     end

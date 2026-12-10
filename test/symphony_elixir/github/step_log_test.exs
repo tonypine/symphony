@@ -1,0 +1,67 @@
+defmodule SymphonyElixir.GitHub.StepLogTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.GitHub.StepLog
+  alias SymphonyElixir.TestSupport.JobLogs
+
+  @failed_lines [
+    "##[group]Run scripts/test-desktop-lock.sh",
+    "##[endgroup]",
+    "Testing the desktop lock",
+    JobLogs.failure(),
+    "##[error]Process completed with exit code 1."
+  ]
+
+  defp failed_step(keys \\ :camel, opts \\ []), do: keys |> JobLogs.steps(opts) |> StepLog.steps() |> StepLog.failed() |> hd()
+
+  defp contents({:ok, lines}), do: Enum.map(lines, &(&1 |> String.split("Z ", parts: 2) |> List.last()))
+
+  test "steps/1 reads gh's and the jobs API's steps alike, and failed/1 keeps the failed ones" do
+    assert StepLog.steps(JobLogs.steps(:camel)) == StepLog.steps(JobLogs.steps(:snake))
+
+    assert [%{number: 7, name: "Test the desktop lock", conclusion: "FAILURE", started_at: "2026-12-02T07:22:02Z", completed_at: "2026-12-02T07:22:15Z"}] =
+             StepLog.failed(StepLog.steps(JobLogs.steps() ++ ["not a step"]))
+
+    assert StepLog.steps(nil) == []
+    assert [%{name: nil, conclusion: nil}] = StepLog.steps([%{}])
+    assert StepLog.failed?("timed_out")
+    refute StepLog.failed?(nil)
+  end
+
+  test "isolate/3 reads the step's lines from gh's step column when it names the step" do
+    assert contents(StepLog.isolate(JobLogs.log(step_column: :named), nil, failed_step(:camel, times: false))) == @failed_lines
+  end
+
+  test "isolate/3 reads them from the step's times when gh names no step, trimmed at the steps that share its boundary seconds" do
+    assert contents(StepLog.isolate(JobLogs.log(), nil, failed_step())) == @failed_lines
+    assert contents(StepLog.isolate(JobLogs.log(), nil, failed_step(:snake))) == @failed_lines
+    # A step without a name is placed by its times alone.
+    assert contents(StepLog.isolate(JobLogs.log(), nil, %{failed_step() | name: nil})) == @failed_lines
+  end
+
+  test "isolate/3 cannot tell the step's lines apart without its times, with times it cannot read, or with no line in them" do
+    log = JobLogs.log()
+    step = failed_step()
+
+    assert StepLog.isolate(log, nil, failed_step(:camel, times: false)) == :error
+    assert StepLog.isolate(log, nil, %{step | started_at: "yesterday"}) == :error
+    assert StepLog.isolate(log, nil, %{step | completed_at: "2026-12-02T07:00:00Z"}) == :error
+    assert StepLog.isolate(log, nil, %{step | started_at: "2026-12-03T07:00:00Z", completed_at: "2026-12-03T07:00:10Z"}) == :error
+    assert StepLog.isolate("", nil, step) == :error
+  end
+
+  test "isolate/3 keeps the named job's lines of a run's log, and a line gh printed without columns stays with the one before" do
+    other = "other job\tUNKNOWN STEP\t2026-12-02T07:22:05.0Z ERROR: the other job's failure"
+    run_log = Enum.join([JobLogs.log(job: "release gate"), other, "a line without columns"], "\n")
+
+    assert contents(StepLog.isolate(run_log, "release gate", failed_step())) == @failed_lines
+    assert {:ok, [_other, "a line without columns"]} = StepLog.isolate(run_log, "other job", failed_step())
+
+    # A job named otherwise than the log's only job reads the whole log; among several, none.
+    assert contents(StepLog.isolate(JobLogs.log(), "mac checks", failed_step())) == @failed_lines
+    assert StepLog.isolate(run_log, "missing job", failed_step()) == :error
+
+    # Lines before any with columns have no time.
+    assert StepLog.isolate("no columns\nat all", nil, failed_step()) == :error
+  end
+end

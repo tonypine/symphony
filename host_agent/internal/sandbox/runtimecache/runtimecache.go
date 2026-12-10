@@ -331,9 +331,20 @@ func (c *Cache) fillRuntime(ctx context.Context, installer Installer, name, vers
 	}
 	defer unlock()
 	toolFilled := filepath.Join(c.Filled, url.PathEscape(name))
+	step := sandbox.InstallStep(name, version)
 	if _, err := os.Stat(filepath.Join(toolFilled, url.PathEscape(version))); err == nil {
+		sandbox.CachedStep(ctx, step)
 		return nil
 	}
+	end := sandbox.BeginStep(ctx, step)
+	err = c.installRuntime(ctx, installer, name, version, toolFilled, dependencies)
+	end(err)
+	return err
+}
+
+// installRuntime installs name at version, beside the versions of it filled before, and records it
+// filled in toolFilled.
+func (c *Cache) installRuntime(ctx context.Context, installer Installer, name, version, toolFilled string, dependencies map[string]string) error {
 	if err := checkBackend(ctx, installer, name); err != nil {
 		return err
 	}

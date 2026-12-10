@@ -52,7 +52,8 @@ defmodule SymphonyElixir.Situation do
 
   `waiting_for_slot` is said only of a ticket that passed every dispatch condition but a free slot,
   on Symphony or, for a run that goes to a host's sandbox, on every host of its kind ("Host full").
-  Such a run whose repository has no manifest reads `paused_by_rule` "No manifest", and one no
+  Such a run whose repository has no manifest reads `paused_by_rule` "No manifest", one whose manifest on the base
+  branch Symphony refuses "Invalid manifest" with the loader's problems as its cause, and one no
   enrolled host takes `paused_by_rule` "No host for linux" (or "macos").
   A dispatch skip reads `paused_by_rule` only when the orchestrator names the rule behind it (its
   entry's `rule`); any other skip is told by the gate that closed (its entry's `gate`), never by the
@@ -187,7 +188,7 @@ defmodule SymphonyElixir.Situation do
     settings = settings || Config.settings!()
 
     %{
-      running: by_issue(snapshot, :running, &Map.take(&1, [:run_kind, :started_at, :step])),
+      running: by_issue(snapshot, :running, &(&1 |> Map.take([:run_kind, :started_at, :step]) |> put_setting_up(&1))),
       retrying: by_issue(snapshot, :retrying, &retry_facts(&1, now)),
       slot_waiting: by_issue(snapshot, :slot_waiting, &Map.take(&1, [:since, :reason, :ci_wait])),
       skipped: by_issue(snapshot, :dispatch_skipped, &Map.take(&1, [:since, :reason, :rule, :gate, :provider, :reserve, :cause, :error, :sign_in_since])),
@@ -285,9 +286,10 @@ defmodule SymphonyElixir.Situation do
       skip = Map.get(live.skipped, issue_id) || %{}
       retry = Map.get(live.retrying, issue_id)
 
-      running? = Map.has_key?(live.running, issue_id)
+      # A host run that sets up its sandbox reads otherwise than one whose agent works.
+      running = running_signature(Map.get(live.running, issue_id))
 
-      {issue_id, {running?, failure_retry?(retry), ci_retry?(retry), slot, skip[:rule], skip[:gate]}}
+      {issue_id, {running, failure_retry?(retry), ci_retry?(retry), slot, skip[:rule], skip[:gate]}}
     end)
   end
 
@@ -720,7 +722,8 @@ defmodule SymphonyElixir.Situation do
     run_kind = run_kind(started, running)
     label = run_label(started, run_kind)
     step = current_step(started, ctx.events) || live_step(running)
-    word = if step, do: "Working on the #{step.id} step", else: "Working"
+
+    word = working_word(running, step)
     run = %{id: started && Map.get(started.payload, :run_id), kind: run_kind, number: started && Map.get(started.payload, :run_number), label: label}
 
     base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
@@ -813,7 +816,7 @@ defmodule SymphonyElixir.Situation do
   end
 
   # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
-  # clone, a clone not on this Mac or no manifest, a kind no host takes, a capability no host has,
+  # clone, a clone not on this Mac, no manifest or one Symphony refuses, a kind no host takes, a capability no host has,
   # every host of the kind full, a host that reports no platform, a runner tarball of the build
   # Symphony does not hold (building it, its build failed, or a release that carries none), a Claude Code
   # its host does not hold yet or whose checksum does not match, a private run image the host
@@ -828,6 +831,10 @@ defmodule SymphonyElixir.Situation do
 
   defp skipped(:no_manifest, skip, _ctx) do
     base("paused_by_rule", "No manifest", skip_cause(skip), "It starts once its repository has a .symphony/manifest.yml.", skip[:since])
+  end
+
+  defp skipped(:invalid_manifest, skip, _ctx) do
+    base("paused_by_rule", "Invalid manifest", skip_cause(skip), "It starts once a push to its repository's base branch brings a .symphony/manifest.yml Symphony takes.", skip[:since])
   end
 
   defp skipped(gate, skip, _ctx) when gate in [:no_linux_host, :no_macos_host] do
@@ -1282,6 +1289,18 @@ defmodule SymphonyElixir.Situation do
       _none_or_completed -> nil
     end
   end
+
+  defp running_signature(nil), do: false
+  defp running_signature(%{setting_up: true}), do: :setting_up
+  defp running_signature(_running), do: true
+
+  defp working_word(%{setting_up: true}, _step), do: "Setting up sandbox"
+  defp working_word(_running, nil), do: "Working"
+  defp working_word(_running, step), do: "Working on the #{step.id} step"
+
+  # A host run setting up its sandbox (`SymphonyElixir.RemoteRuns.SetupSteps`) says so.
+  defp put_setting_up(facts, %{host_run: %{setup: %{phase: "setting_up"}}}), do: Map.put(facts, :setting_up, true)
+  defp put_setting_up(facts, _entry), do: facts
 
   defp live_step(%{step: %{id: id} = step}) when is_binary(id), do: %{id: id, title: Map.get(step, :title), at: Map.get(step, :started_at)}
   defp live_step(_running), do: nil

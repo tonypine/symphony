@@ -75,8 +75,27 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     decoded = @ticket |> RunSpec.build(:qa, with_services, options()) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
     assert decoded["app_service_images"] == ["postgres:16", "redis:latest"]
 
+    # A service the manifest declares that no product names is one the run's agent may start.
+    declared = %{with_services | raw: Map.put(manifest.raw, "services", [%{"name" => "postgres", "version" => "16"}, %{"name" => "ghcr.io/acme/queue", "version" => "2"}])}
+    assert RunSpec.build(@ticket, :implementation, declared, options()).app_service_images == ["postgres:16", "redis:latest", "ghcr.io/acme/queue:2"]
+
     none = RunSpec.build(@ticket, :implementation, %{manifest | products: []}, options())
     assert none.app_service_images == []
+    assert none.services == []
+  end
+
+  test "a ticket's run starts with the services attached to the ticket's runs, their images named; a pull request's run with none", %{manifest: manifest} do
+    ticket = %{@ticket | issue_id: "issue-with-services-#{System.unique_integer([:positive])}"}
+    {:ok, _attached} = SymphonyElixir.TicketServices.attach(ticket.repo_key, ticket.issue_id, ["redis", "nats:2"])
+    declaring = %{manifest | raw: Map.put(manifest.raw, "services", [%{"name" => "redis", "version" => "7"}])}
+
+    spec = RunSpec.build(ticket, :implementation, declaring, options())
+    assert spec.services == [%{name: "redis", image: "redis:7", env: %{}, port: 6379}, %{name: "nats", image: "nats:2", env: %{}, port: 4222}]
+    assert spec.app_service_images == ["redis:7", "nats:2"]
+    assert %{"services" => [%{"name" => "redis", "image" => "redis:7", "port" => 6379}, _nats]} = spec |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+
+    pull_request = {:pull_request, %{repository: "acme/app", number: 7, head_sha: nil}}
+    assert RunSpec.build(ticket, :implementation, declaring, Keyword.put(options(), :subject, pull_request)).services == []
   end
 
   test "a pull request's run names the pull request as its subject and carries no ticket past", %{manifest: manifest} do
@@ -187,6 +206,27 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     assert [%{id: "qa_pass", mode: "delegated", title: "QA pass"}] = RunSpec.build(@ticket, :qa, manifest, options(qa: qa, qa_steps: [hd(qa_steps)])).steps
     assert [%{id: "qa_pass"}] = RunSpec.build(@ticket, :qa, manifest, options()).steps
+  end
+
+  test "a spec carries the identity the run commits with, Symphony AI's when none is given", %{manifest: manifest} do
+    identity = %{name: "Pat Example", email: "pat@example.com"}
+    assert RunSpec.build(@ticket, :implementation, manifest, options(commit_identity: identity)).commit_identity == identity
+    assert RunSpec.build(@ticket, :implementation, manifest, options()).commit_identity == %{name: "Symphony AI", email: "symphony-ai@users.noreply.github.com"}
+  end
+
+  test "the commit identity is the one git reads in Symphony's clone, Symphony AI's for what git has none of" do
+    clone = Path.join(System.tmp_dir!(), "run-spec-identity-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(clone) end)
+    {_output, 0} = System.cmd("git", ["init", "-q", clone])
+    no_user_config = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+
+    assert RunSpec.commit_identity(clone, no_user_config) == %{name: "Symphony AI", email: "symphony-ai@users.noreply.github.com"}
+
+    {_output, 0} = System.cmd("git", ["-C", clone, "config", "user.name", "Pat Example"])
+    assert RunSpec.commit_identity(clone, no_user_config) == %{name: "Pat Example", email: "symphony-ai@users.noreply.github.com"}
+
+    {_output, 0} = System.cmd("git", ["-C", clone, "config", "user.email", "pat@example.com"])
+    assert RunSpec.commit_identity(clone) == %{name: "Pat Example", email: "pat@example.com"}
   end
 
   test "this engine speaks protocol 1 and accepts the one before it" do

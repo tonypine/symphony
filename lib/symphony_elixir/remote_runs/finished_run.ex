@@ -33,13 +33,16 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   Every end it reads, decided or not, is told to the orchestrator's task that waits on the run
   (`SymphonyElixir.RemoteRuns.HostRun.notify_end/2`). A run on a host goes on through Symphony's
-  restart, and no task waits on it after one: an end that is not decided (failed, stopped, lost)
-  then tells the orchestrator itself, so the ticket's next run goes at once.
+  restart, and the orchestrator that starts waits on it again (`HostRun.resume/3`). A run no task
+  waits on (one that ended before the orchestrator took it back, a pull request's): an end that is
+  not decided (failed, stopped, lost) then tells the orchestrator itself, so the ticket's next run
+  goes at once.
   """
 
   require Logger
 
-  alias SymphonyElixir.{CiWait, Orchestrator, PrReviewPoller, RunEnd, RunStore, TicketEvents}
+  alias SymphonyElixir.AgentTools.Linear.CommentRegistry
+  alias SymphonyElixir.{CiWait, ErrorSentence, Orchestrator, PrReviewPoller, RunEnd, RunStore, TicketEvents}
   alias SymphonyElixir.Linear.{RateLimit, TransientRetry}
   alias SymphonyElixir.RemoteRuns.{FinishedPullRequestRun, HostRun, QaPass}
   alias SymphonyElixir.{TicketPullRequest, TicketRecord, Tracker}
@@ -81,9 +84,11 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   def start(run_id, spec, payload, opts \\ []) do
     case spec do
       %{subject: %{type: "pull_request"}} ->
+        :ok = CommentRegistry.forget_run(run_id)
         decide_in_task(run_id, fn -> FinishedPullRequestRun.apply_end(spec, payload) end, opts)
 
       %{kind: kind, ticket: %{repo_key: repo, issue_id: issue}} when kind in @qa_kinds and ticket?(repo, issue) ->
+        :ok = CommentRegistry.forget_run(run_id)
         decide_in_task(run_id, fn -> QaPass.apply_end(run_id, spec, payload, Keyword.take(opts, [:settings, :fetch_issue])) end, opts)
 
       %{ticket: %{repo_key: repo_key, issue_id: issue_id}} when ticket?(repo_key, issue_id) ->
@@ -93,7 +98,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
         decide_in_task(run_id, fn -> decide_at_run_end(finished, opts) end, opts)
 
       _no_ticket ->
-        :ok
+        CommentRegistry.forget_run(run_id)
     end
   end
 
@@ -112,7 +117,14 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   against its `now_ms_fun`, as `SymphonyElixir.Linear.TransientRetry.run/2` does.
   """
   @spec decide(finished(), keyword()) :: :decided | :awaiting | :failed | :skipped
-  def decide(%{payload: payload} = finished, opts \\ []) do
+  def decide(%{run_id: run_id} = finished, opts \\ []) do
+    answer = decide_end(finished, opts)
+    # What the run's tools remembered of it is read by its decision, and by the next one while it waits.
+    if answer != :awaiting, do: CommentRegistry.forget_run(run_id)
+    answer
+  end
+
+  defp decide_end(%{payload: payload} = finished, opts) do
     case field(payload, :outcome) do
       "passed" ->
         # One decision per ticket at a time: the lock's resource is the ticket, its requester this process.
@@ -337,7 +349,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     case linear_failure(reason) do
       nil ->
         Logger.warning("Symphony could not decide the end of run #{finished.run_id} of ticket #{finished.issue_id}: #{inspect(reason)}")
-        recorded(finished, "run.decided", %{result: "failed", error: String.slice(inspect(reason), 0, 2_000)}, :failed)
+        recorded(finished, "run.decided", %{result: "failed", error: ErrorSentence.describe_failure("Symphony could not decide what comes after the run.", reason)}, :failed)
 
       failure ->
         wait_ms = linear_wait_ms(failure, opts)

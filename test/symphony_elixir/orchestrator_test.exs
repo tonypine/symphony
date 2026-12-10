@@ -286,6 +286,45 @@ defmodule SymphonyElixir.OrchestratorTest do
       assert %{step: nil} = running_of(state, "walk-1")
     end
 
+    test "sets up until its task says its agent works, naming the step it is on" do
+      state = orchestrator_state(1) |> run(issue("walk-1", "TP-1", "In Progress"), run_id: "run-host") |> on_host("walk-1", "run-host")
+      assert %{host_run: %{setup: %{phase: "setting_up"}}} = state.running["walk-1"]
+
+      step = %{phase: "setting_up", step: "Pull the run image", started_at: "t1", bytes_done: 4, bytes_total: 10}
+      {:noreply, state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-host", step}, state)
+      assert %{host_run: %{setup: ^step}} = state.running["walk-1"]
+
+      # Another run's setup, or one of a ticket not running, changes nothing.
+      assert {:noreply, ^state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-earlier", %{phase: "running"}}, state)
+      assert {:noreply, ^state} = Orchestrator.handle_info({:host_run_setup, "gone", "run-host", %{phase: "running"}}, state)
+
+      {:noreply, state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-host", %{phase: "running"}}, state)
+      assert %{host_run: %{setup: %{phase: "running"}}} = state.running["walk-1"]
+    end
+
+    test "counts its turns and keeps its last message and live lines from what its agent reported" do
+      state = orchestrator_state(1) |> run(issue("walk-1", "TP-1", "In Progress"), run_id: "run-host") |> on_host("walk-1", "run-host")
+      at = DateTime.utc_now()
+      turns = state.running["walk-1"].turn_count
+
+      updates = [
+        %{event: :session_started, timestamp: at, session_id: "s-1", payload: %{session_id: "s-1"}},
+        %{event: :tool_use, timestamp: at, payload: %{method: "item/tool/call", params: %{tool: "Edit", file: "lib/a.ex"}}},
+        %{event: :agent_text, timestamp: at, payload: %{method: "agent_message_delta", params: %{msg: %{content: "Writing the change."}}}}
+      ]
+
+      state =
+        Enum.reduce(updates, state, fn update, state ->
+          {:noreply, state} = Orchestrator.handle_info({:codex_worker_update, "walk-1", update}, state)
+          state
+        end)
+
+      running = running_of(state, "walk-1")
+      assert running.turn_count == turns + 1
+      assert %{event: :agent_text} = running.last_codex_message
+      assert [%{event: :session_started}, %{event: :tool_use}, %{event: :agent_text}] = running.transcript_buffer
+    end
+
     test "is left to its host by both watchdogs, however long it shows nothing here" do
       long_ago = DateTime.add(DateTime.utc_now(), -3_600, :second)
 

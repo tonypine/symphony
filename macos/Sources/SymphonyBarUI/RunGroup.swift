@@ -3,7 +3,7 @@ import SymphonyBarCore
 
 /// One run of an agent as a foldable group (the catalog's Run group): its header line (the kind and number, the state
 /// mark and word, a short bar per step, where it stopped when folded, and its duration), the meta line under it (the
-/// model by its name, the time and the tokens: "Claude Opus 5.5 · 12 min · 600K tokens", the prototype's `.run-meta`),
+/// model by its name and the tokens: "Claude Opus 5.5 · 600K tokens", the prototype's `.run-meta`),
 /// and unfolded, its steps in a `StepList`. The run now starts unfolded and live; an ended run starts folded.
 public struct RunGroup: View {
     let run: RunGroupModel
@@ -123,26 +123,21 @@ public struct RunGroup: View {
     static let metaIndent: CGFloat = 12 + DesignTokens.Space.s2 + TimelineMark.size + DesignTokens.Space.s2
 }
 
-/// The line under a run's head: its model by name, its time (counting on while it runs) and its tokens.
+/// The line under a run's head: its model by name and its tokens; its time is the head's.
 struct RunMetaLine: View {
     let run: RunGroupModel
-    @Environment(\.timelineReference) private var reference
 
     var body: some View {
-        LiveDurationText(seconds: run.durationSeconds ?? 0, reference: run.isLive && run.durationSeconds != nil ? reference : nil) { seconds in
-            var run = run
-            if run.durationSeconds != nil { run.durationSeconds = seconds }
-            return run.meta ?? ""
-        }
+        Text(run.meta ?? "")
         .font(DesignTokens.TypeStyle.secondary.font)
         .foregroundStyle(.secondary)
         .monospacedDigit()
         .lineLimit(1)
         .truncationMode(.tail)
-        .help(run.endAnswer.map(Self.entriesHelp) ?? Self.help)
+        .help(run.endAnswer.map(Self.entriesHelp) ?? run.endReason ?? Self.help)
     }
 
-    static let help = "The model, how long the run took and the tokens it spent"
+    static let help = "The model and the tokens the run spent"
 
     /// What the run answered when it ended, a line each: "Verdict: approved".
     static func entriesHelp(_ answer: StepAnswer) -> String {
@@ -341,7 +336,8 @@ struct RunHeaderLayout: Layout {
     }
 }
 
-/// A short bar per step, in its state's tint; the one it is on breathes while it works, still under Reduce Motion. On
+/// A short bar per step, in its state's tint, in a track no wider than `maxWidth`; the one it is on breathes while it
+/// works, still under Reduce Motion. On
 /// the window's page it breathes on Core Animation (`LayerPulse`), off the main thread (TP-1480); a snapshot draws it
 /// still.
 public struct StepBars: View {
@@ -354,15 +350,59 @@ public struct StepBars: View {
     }
 
     public var body: some View {
-        HStack(spacing: 3) {
-            ForEach(steps) { step in
+        let track = Self.track(count: steps.count)
+        HStack(spacing: track.gap) {
+            ForEach(Self.marks(steps, perBar: track.perBar)) { step in
                 bar(step)
-                    .frame(width: 14, height: 4)
+                    .frame(width: track.barWidth, height: 4)
                     .help("\(step.title): \(step.state.word.lowercased())")
             }
         }
-        .fixedSize()
+        .frame(width: track.width, alignment: .leading)
         .accessibilityHidden(true)
+    }
+
+    /// How a run's bars fit the track: each bar's width, the gap between bars, how many steps one bar stands for, and
+    /// the track's whole width.
+    struct Track: Equatable {
+        let barWidth: CGFloat
+        let gap: CGFloat
+        let perBar: Int
+        let width: CGFloat
+    }
+
+    /// The widest the track gets, whatever the run's steps: a long run's bars narrow, then merge, inside it, so the
+    /// header never runs past the timeline's column (MA-7's run 14, 37 steps).
+    static let maxWidth: CGFloat = 168
+    static let fullBar: CGFloat = 14
+    static let fullGap: CGFloat = 3
+    static let narrowGap: CGFloat = 2
+    static let narrowestBar: CGFloat = 5
+
+    /// A bar per step at full width while they fit; else narrower bars down to `narrowestBar`; past that, one bar
+    /// stands for several steps in a row.
+    static func track(count: Int) -> Track {
+        guard count > 0 else { return Track(barWidth: fullBar, gap: fullGap, perBar: 1, width: 0) }
+        let full = CGFloat(count) * fullBar + CGFloat(count - 1) * fullGap
+        if full <= maxWidth { return Track(barWidth: fullBar, gap: fullGap, perBar: 1, width: full) }
+        let narrow = ((maxWidth - CGFloat(count - 1) * narrowGap) / CGFloat(count)).rounded(.down)
+        if narrow >= narrowestBar {
+            return Track(barWidth: narrow, gap: narrowGap, perBar: 1, width: CGFloat(count) * narrow + CGFloat(count - 1) * narrowGap)
+        }
+        let bars = max(Int((maxWidth + narrowGap) / (narrowestBar + narrowGap)), 1)
+        let perBar = Int((Double(count) / Double(bars)).rounded(.up))
+        let shown = Int((Double(count) / Double(perBar)).rounded(.up))
+        return Track(barWidth: narrowestBar, gap: narrowGap, perBar: perBar, width: CGFloat(shown) * narrowestBar + CGFloat(shown - 1) * narrowGap)
+    }
+
+    /// The step each bar draws: every step when a bar stands for one; else, of each run of `perBar` steps, the one that
+    /// matters most (the one it is on, then a failure, then a question, then the last).
+    static func marks(_ steps: [RunStep], perBar: Int) -> [RunStep] {
+        guard perBar > 1 else { return steps }
+        return stride(from: 0, to: steps.count, by: perBar).map { start in
+            let chunk = steps[start..<min(start + perBar, steps.count)]
+            return chunk.first(where: \.isLive) ?? chunk.first { $0.state == .failed } ?? chunk.first { $0.state == .paused } ?? chunk.last!
+        }
     }
 
     @ViewBuilder private func bar(_ step: RunStep) -> some View {

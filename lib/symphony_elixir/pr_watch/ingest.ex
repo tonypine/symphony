@@ -21,7 +21,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | `release` `published` | none | the app repository's newest release (`SymphonyElixir.PrWatch.Release`) |
   | `workflow_run` completed on a watched commit, or a `release` run on `main` of Symphony's own repository | none | its release build is checked at once, held ticket or not (`SymphonyElixir.ReleaseBuild.delivered/2`) |
   | `workflow_run` completed on `main` of a configured repo, any other workflow, not a pull request's | none | a failed run files its workflow's fix ticket, or adds to the open one; a passed run turns its workflow green (`SymphonyElixir.MainWorkflows.delivered/2`) |
-  | `push` to a configured repository's base branch, or a PR merged into it | none | Symphony's clone of the repository fetches the base and the repository gets a dispatch cycle at once, so a ticket held for its manifest moves (`SymphonyElixir.RemoteRuns.BasePush`), whether or not a watcher runs |
+  | `push` to a configured repository's base branch, or a PR merged into it | none | Symphony's clone of the repository fetches the base, its `WORKFLOW.md` is read from it, and the repository gets a dispatch cycle at once, so a ticket held for its manifest or a workflow that did not render moves (`SymphonyElixir.RemoteRuns.BasePush`), whether or not a watcher runs |
   | `workflow_run`, `check_suite` completed | none | a ticket paused waiting for CI on that commit is lifted at once and dispatched (`SymphonyElixir.CiWait.finished/2`) |
   | `ping` | none | none: every watched PR is read now, catching up on what the relay missed |
 

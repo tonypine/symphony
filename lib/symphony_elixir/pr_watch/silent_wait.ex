@@ -84,7 +84,7 @@ defmodule SymphonyElixir.PrWatch.SilentWait do
 
   # The upkeep GitHub refused on the record's head, which nothing but the next read retries.
   defp upkeep_failure(%{upkeep_failure: %{head_sha: head} = failure, head_sha: head}),
-    do: "#{failure.rule} `#{failure.kind}` failed on the head (#{failure.error}), and only the next read retries it"
+    do: "#{failure.rule} `#{failure.kind}` failed on the head, and only the next read retries it. #{failure.error}"
 
   defp upkeep_failure(_watch), do: nil
 

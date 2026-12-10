@@ -5,7 +5,7 @@
   "open_questions": [
     {
       "asked_at": "2026-10-18T10:02:00Z",
-      "asked_by": "Implementation run 1",
+      "asked_by": "Code #1",
       "confirm": null,
       "id": "q-420",
       "title": "Keep the old coupon field?"
@@ -19,7 +19,7 @@
         "set_at": "2026-10-18T10:02:00Z",
         "set_by": {
           "kind": "run",
-          "name": "Implementation run 1"
+          "name": "Code #1"
         },
         "text": "Waiting for your answer",
         "waits_on": {
@@ -43,7 +43,7 @@
     "releasable": false,
     "set_by": {
       "kind": "run",
-      "name": "Implementation run 1"
+      "name": "Code #1"
     },
     "since": "2026-10-18T10:02:00Z"
   },

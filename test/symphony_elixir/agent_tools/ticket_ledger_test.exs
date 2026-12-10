@@ -198,19 +198,12 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
                call("ticket_record", %{"type" => "evidence", "payload" => good}, session(ctx))
     end
 
-    test "a run records its test result as counts it states; one without them or in another shape is refused with the shape (TP-1697)", ctx do
-      for payload <- [%{"passed" => 41}, %{"passed" => 41, "failed" => "1"}, %{"passed" => 41, "failed" => 1, "output" => "41 tests, 1 failure"}] do
-        assert {false, %{"error" => %{"reason" => "invalid_payload", "shape" => shape}}} = call("ticket_record", %{"type" => "tests.ran", "payload" => payload}, session(ctx))
-        assert shape == Types.shape("tests.ran")
-      end
-
-      nothing_written()
+    test "a test result is the run_tests tool's to record: ticket_record refuses one, so every tests.ran is a run Symphony saw", ctx do
       result = %{"passed" => 41, "failed" => 1, "skipped" => 2, "duration_ms" => 95_000}
 
-      assert {true, %{"event" => %{"type" => "tests.ran", "payload" => ^result, "summary" => %{"title" => "Tests ran: 1 failed, 41 passed, 2 skipped"}}}} =
-               call("ticket_record", %{"type" => "tests.ran", "payload" => result}, session(ctx))
-
-      assert [%{type: "tests.ran", payload: %{passed: 41, failed: 1}}] = RunStore.list_ticket_events(@issue_id, [])
+      assert {false, %{"error" => %{"reason" => "not_allowed", "allowed" => allowed}}} = call("ticket_record", %{"type" => "tests.ran", "payload" => result}, session(ctx))
+      refute "tests.ran" in allowed
+      nothing_written()
     end
 
     test "an artifact outside the workspace and $TMPDIR is refused, and nothing is written", ctx do
@@ -222,6 +215,18 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
       assert %{"reason" => "invalid_artifact", "path" => ^outside, "schema" => %{}} = error
       assert error["message"] =~ "outside the workspace and $TMPDIR"
+      {:ok, workspace} = SymphonyElixir.PathSafety.canonicalize(ctx.workspace)
+      {:ok, tmp_dir} = SymphonyElixir.PathSafety.canonicalize(ctx.tmp_dir)
+      assert error["message"] =~ "(#{workspace}, #{tmp_dir})"
+      nothing_written()
+
+      # A session with neither folder says so.
+      note = %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => [outside]}
+
+      assert {false, %{"error" => %{"reason" => "invalid_artifact", "message" => message}}} =
+               call("ticket_record", note, session(ctx, workspace: nil, agent_tmp_dir: nil))
+
+      assert message =~ "this session has no workspace or $TMPDIR to attach a file from"
       nothing_written()
     end
 

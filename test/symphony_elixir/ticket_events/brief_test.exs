@@ -396,7 +396,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       assert text =~
                """
                Messages (2):
-               - 2026-10-22T10:01:00Z, the Director wrote (given to Implementation run 2 at 2026-10-22T10:03:00Z): Keep the button.
+               - 2026-10-22T10:01:00Z, the Director wrote (given to Code #2 at 2026-10-22T10:03:00Z): Keep the button.
                  Users know it.
                - 2026-10-22T10:02:00Z, Sam wrote (not read by a run yet): Use the new copy.
                """

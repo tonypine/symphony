@@ -376,7 +376,10 @@ cache and its own folder.
 
 On macOS (`sandbox/macuser`) a sandbox is a user, `symphony-run-<ticket>`: hidden, not an admin, no
 password and no shell, with a primary group of its own (its uid's number; never `staff`, and a number
-another group holds makes no sandbox); its home (0700) is the workspace. The desktop user, `symphony-desktop`, has an
+another group holds makes no sandbox); its home (0700) is the workspace. The desktop user, `symphony-desktop` (a standard user, hidden, in
+`_developer`, holding no secrets, logged in by macOS at boot with a random password kept only in
+`/etc/kcpassword`; the agent makes it and its auto-login at every start and before any sandbox, and the
+host VM's provisioning has it made before the VM's first restart), has an
 inherit-only ACL entry on it (what is made in the home carries its rights, the home itself gives it
 nothing, so nothing in the home is reached) and the home's own search right only while one of the
 sandbox's desktop jobs holds the desktop lock: the agent adds it when the job starts and takes it back

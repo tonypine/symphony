@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.OutboundGuardTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{OutboundConnectionInTest, OutboundGuard}
+  alias SymphonyElixir.{OutboundConnectionInTestError, OutboundGuard}
 
   test "is Req's default adapter in the test env" do
     assert Req.default_options()[:adapter] == OutboundGuard
@@ -9,9 +9,9 @@ defmodule SymphonyElixir.OutboundGuardTest do
   end
 
   test "a request to a host other than this machine raises, naming the host and the module that made it" do
-    error = assert_raise OutboundConnectionInTest, fn -> Req.get("https://example.com/path", retry: false) end
+    error = assert_raise OutboundConnectionInTestError, fn -> Req.get("https://example.com/path", retry: false) end
 
-    assert %OutboundConnectionInTest{host: "example.com", caller: __MODULE__} = error
+    assert %OutboundConnectionInTestError{host: "example.com", caller: __MODULE__} = error
 
     assert Exception.message(error) ==
              "SymphonyElixir.OutboundGuardTest opened a connection to example.com in a test. Tests reach only 127.0.0.1 and localhost: " <>
@@ -21,7 +21,7 @@ defmodule SymphonyElixir.OutboundGuardTest do
   test "the Linear adapter pointed at the public Linear host fails before a connection opens" do
     write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear", tracker_endpoint: "https://api.linear.app/graphql", tracker_api_token: "token")
 
-    error = assert_raise OutboundConnectionInTest, fn -> Client.graphql("query { viewer { id } }") end
+    error = assert_raise OutboundConnectionInTestError, fn -> Client.graphql("query { viewer { id } }") end
 
     assert %{host: "api.linear.app", caller: SymphonyElixir.Linear.Client} = error
     assert Exception.message(error) =~ "SymphonyElixir.Linear.Client opened a connection to api.linear.app in a test."

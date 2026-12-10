@@ -50,12 +50,12 @@ final class ConductorTokensTests: XCTestCase {
         XCTAssertEqual(TicketEventsPayload().conductorTokens, 0)
     }
 
-    func testAConductorRunShowsItsModelDurationAndTokensLikeAnyRun() throws {
+    func testAConductorRunShowsItsModelAndTokensLikeAnyRun() throws {
         let history = try XCTUnwrap(TicketEventsPayload.decode(Data(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/timeline/conductor.json"))))
         let run = try XCTUnwrap(RunGroupModel.groups(history, reference: Date()).first { $0.id == "run-c1" })
         XCTAssertEqual(run.tokensText, "18K tokens")
-        XCTAssertEqual(run.meta, "Claude Opus 5.5 · 1 min · 18K tokens")
+        XCTAssertEqual(run.meta, "Claude Opus 5.5 · 18K tokens")
     }
 
     func testAConductorRunThatRecordedNoTokensShowsNone() throws {

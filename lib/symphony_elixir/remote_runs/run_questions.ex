@@ -15,9 +15,12 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   The body is the decision request (`SymphonyElixir.DecisionRequest.check/1`) with the step it is
   asked at: `step_id`, `title`, `question`, `why`, `if_unanswered`, `recommendation_reason` and
   `options` (2 or more, each with a `label`, an `effect`, `recommended` on exactly one, and at most
-  three `tradeoffs` of a `kind` and a `text`). The sandbox runs untrusted code, so the shape is
-  checked before anything reads it, and only these fields are read: an option cannot unlock a
-  protected path.
+  three `tradeoffs` of a `kind` and a `text`, and the agent-protected paths it `unlocks`). The
+  sandbox runs untrusted code, so the shape is checked before anything reads it, and only these
+  fields are read. An option's `unlocks` is what it is on the Mac (`SymphonyElixir.PathUnlock`): it
+  may name only protected paths, the Why names what each such option lets the ticket change in plain
+  words (`SymphonyElixir.PathUnlock.describe_unlocks/1`), and the Director's pick grants them to the
+  ticket, so the run's next push of them (`SymphonyElixir.RemoteRuns.GitEndpoint`) is accepted.
 
   Once the Director answers a question a remote run asked at a step, `send_answer/1` (called by
   `SymphonyElixir.Questions.answer/4`) sends the answer down the command stream of the run's host
@@ -27,12 +30,13 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
 
   require Logger
 
-  alias SymphonyElixir.{Questions, RunStore}
+  alias SymphonyElixir.{AgentSandboxConfig, PathUnlock, Questions, RunStore}
+  alias SymphonyElixir.Conductor.Message
   alias SymphonyElixir.RemoteRuns.{Control, RunSpec}
 
   @step_id_max 200
   @request_fields ~w(title question why if_unanswered recommendation_reason)
-  @option_fields ~w(label effect recommended tradeoffs)
+  @option_fields ~w(label effect recommended tradeoffs unlocks waives)
   @tradeoff_fields ~w(kind text)
   @asker_name "The run"
 
@@ -60,18 +64,46 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   nothing (`:not_remote`). An answer that cannot be sent (the run's spec names no host) is logged;
   it goes down the stream of the run's host when that stream connects
   (`SymphonyElixir.RemoteRuns.Control.connect/2`), and the runner gets it when it asks the question
-  again (`ask/2`).
+  again (`ask/2`). An answer the ticket's Conductor is reading is not sent yet (`:held`, `held?/1`):
+  it goes once that turn ended (`release/1`), so the run goes on with what the answer promised
+  already carried out.
   """
-  @spec send_answer(map()) :: :ok | :not_remote | {:error, :no_host}
+  @spec send_answer(map()) :: :ok | :not_remote | :held | {:error, :no_host}
   def send_answer(%{id: id, step: step, asked_by: %{run_id: run_id}, answer: %{text: _text}} = question)
       when is_binary(step) and is_binary(run_id) do
     case RunStore.get_run_spec(run_id) do
-      %{ticket: ticket} = spec -> send_to_host(spec, ticket, run_id, id, question)
+      %{ticket: ticket} = spec -> if held?(ticket), do: :held, else: send_to_host(spec, ticket, run_id, id, question)
       _local -> :not_remote
     end
   end
 
   def send_answer(_question), do: :not_remote
+
+  @doc """
+  Whether the answers to the questions of the runs on `ticket` (a run spec's ticket) are held back:
+  the ticket's Conductor is reading one (`SymphonyElixir.Conductor.Message.reading?/1`), and the run
+  goes on only once that turn carried out what the answer promises.
+  """
+  @spec held?(map()) :: boolean()
+  def held?(%{repo_key: repo_key, issue_id: issue_id}) when is_binary(repo_key) and is_binary(issue_id), do: Message.reading?({:ticket, repo_key, issue_id})
+  def held?(_ticket), do: false
+
+  @doc """
+  Sends the answers `ticket`'s runs on hosts still wait for, once the Conductor no longer reads
+  them (`send_answer/1`): each answered question a run asked at a step whose host's agent has not
+  acked it. Always `:ok`.
+  """
+  @spec release(Questions.ticket()) :: :ok
+  def release({:ticket, _repo_key, _issue_id} = ticket) do
+    for %{step: step, asked_by: %{run_id: run_id}} = question <- Questions.answered(ticket),
+        is_binary(step) and is_binary(run_id),
+        question.id not in List.wrap(delivered(run_id)),
+        do: send_answer(question)
+
+    :ok
+  end
+
+  defp delivered(run_id), do: with({:error, _reason} <- RunStore.get_answers_delivered(run_id), do: [])
 
   defp send_to_host(spec, ticket, run_id, id, question) do
     case Map.get(spec, :host_id) do
@@ -92,7 +124,8 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   defp answered_or_asked(ticket, run_id, step_id, request) do
     case answered(ticket, run_id, step_id, request) do
       nil -> with {:ok, %{id: id}} <- ask_on(ticket, run_id, step_id, request), do: {:ok, %{id: id, answer: nil}}
-      question -> {:ok, %{id: question.id, answer: Control.answer_of(question)}}
+      # An answer the Conductor still reads is not the run's yet: the question reads as open.
+      question -> {:ok, %{id: question.id, answer: if(held?(ticket), do: nil, else: Control.answer_of(question))}}
     end
   end
 
@@ -116,7 +149,8 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
       String.trim(step_id) == "" or String.length(step_id) > @step_id_max -> invalid("`step_id` must name the step the question is asked at.")
       not Enum.all?(@request_fields, &text_or_absent?(Map.get(body, &1))) -> invalid("`#{Enum.join(@request_fields, "`, `")}` must be text.")
       not Enum.all?(options, &option?/1) -> invalid("Each of `options` must be an object with a text `label` and `effect`.")
-      true -> {:ok, String.trim(step_id), body |> take(@request_fields) |> Map.put(:options, Enum.map(options, &option/1))}
+      unprotected_unlocks(options) != [] -> invalid(unprotected_message(unprotected_unlocks(options)))
+      true -> {:ok, String.trim(step_id), body |> take(@request_fields) |> Map.put(:options, Enum.map(options, &option/1)) |> describe_unlocks()}
     end
   end
 
@@ -127,20 +161,36 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   defp option?(%{"label" => label, "effect" => effect} = option) when is_binary(label) and is_binary(effect) do
     recommended = Map.get(option, "recommended")
     tradeoffs = Map.get(option, "tradeoffs")
-    (is_nil(recommended) or is_boolean(recommended)) and (is_nil(tradeoffs) or (is_list(tradeoffs) and Enum.all?(tradeoffs, &tradeoff?/1)))
+
+    (is_nil(recommended) or is_boolean(recommended)) and (is_nil(tradeoffs) or (is_list(tradeoffs) and Enum.all?(tradeoffs, &tradeoff?/1))) and
+      texts_or_absent?(Map.get(option, "unlocks")) and texts_or_absent?(Map.get(option, "waives"))
   end
 
   defp option?(_option), do: false
+
+  defp texts_or_absent?(value), do: is_nil(value) or (is_list(value) and Enum.all?(value, &is_binary/1))
 
   defp tradeoff?(%{"kind" => kind, "text" => text}), do: is_binary(kind) and is_binary(text)
   defp tradeoff?(_tradeoff), do: false
 
   defp option(option) do
-    case take(option, @option_fields) do
-      %{tradeoffs: tradeoffs} = fields -> %{fields | tradeoffs: Enum.map(tradeoffs, &take(&1, @tradeoff_fields))}
-      fields -> fields
-    end
+    option
+    |> take(@option_fields)
+    |> Map.update(:tradeoffs, nil, &Enum.map(&1, fn tradeoff -> take(tradeoff, @tradeoff_fields) end))
+    |> Map.reject(fn {_field, value} -> is_nil(value) end)
+    |> Map.update(:unlocks, [], &PathUnlock.protected/1)
   end
+
+  defp unprotected_unlocks(options), do: options |> Enum.flat_map(&List.wrap(&1["unlocks"])) |> PathUnlock.unprotected() |> Enum.uniq()
+
+  defp unprotected_message(paths) do
+    "`unlocks` names paths that are not protected: #{Enum.join(paths, ", ")}. It may only name the protected paths: " <>
+      "#{Enum.join(AgentSandboxConfig.workspace_protected_paths(), ", ")}, or one path inside #{Enum.join(AgentSandboxConfig.file_grant_folders(), ", ")}."
+  end
+
+  # A request with no why is refused by the writing standard: the unlocks' sentences must not fill it.
+  defp describe_unlocks(%{why: why} = request) when is_binary(why), do: PathUnlock.describe_unlocks(request)
+  defp describe_unlocks(request), do: request
 
   defp text_or_absent?(value), do: is_nil(value) or is_binary(value)
 

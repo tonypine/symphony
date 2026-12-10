@@ -501,7 +501,7 @@ public struct JournalModel: Equatable {
         }
     }
 
-    /// Who did it, as the Timeline names them: "Rule: CI wait", a person, "Implementation run", "Symphony".
+    /// Who did it, as the Timeline names them: "Rule: CI wait", a person, "Code", "Symphony".
     static func actor(_ event: JournalPayload.Event) -> String {
         guard let by = event.by else { return TimelineModel.actor(event.event, history: TicketEventsPayload()) }
         let name = by.name?.trimmedNonEmpty

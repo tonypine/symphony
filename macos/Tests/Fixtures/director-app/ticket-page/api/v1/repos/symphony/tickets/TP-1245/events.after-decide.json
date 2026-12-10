@@ -85,7 +85,7 @@
             "effort": "high"
           },
           "summary": {
-            "title": "Implementation run 1 started"
+            "title": "Code #1 started"
           },
           "artifacts": [],
           "children": []
@@ -702,7 +702,7 @@
             "exit": "paused"
           },
           "summary": {
-            "title": "Implementation run 2 ended",
+            "title": "Code #2 ended",
             "detail": "Waiting on your answer"
           },
           "artifacts": [],
@@ -747,7 +747,7 @@
       },
       "summary": {
         "title": "Waiting on you",
-        "detail": "Implementation run 2 asked a question"
+        "detail": "Code #2 asked a question"
       },
       "artifacts": [],
       "children": []

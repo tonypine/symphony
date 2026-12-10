@@ -22,7 +22,7 @@ defmodule SymphonyElixir.QaAgent do
   require Logger
 
   alias SymphonyElixir.AgentSandboxConfig
-  alias SymphonyElixir.{AgentTelemetry, RunStore, TicketChecks, TicketPlan}
+  alias SymphonyElixir.{AgentTelemetry, CheckType, ErrorSentence, RunStore, TicketChecks, TicketPlan}
   alias SymphonyElixir.Decisions
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.Issue
@@ -971,7 +971,7 @@ defmodule SymphonyElixir.QaAgent do
     Plan:
     #{parent_plan(parent.plan)}
     Checks:
-    #{parent.checks |> Enum.map_join("\n", &"- [#{&1.id}] #{&1.kind}, proof: #{&1.proof}, #{&1.state}: #{&1.statement}") |> blank_or("(none)")}
+    #{parent.checks |> Enum.map_join("\n", &"- [#{&1.id}] #{&1.kind}, #{CheckType.of(&1)}, #{&1.state}: #{&1.statement}") |> blank_or("(none)")}
     """
   end
 
@@ -1158,7 +1158,7 @@ defmodule SymphonyElixir.QaAgent do
     do: "the QA agent reached the per-issue token limit (#{total} of #{limit} tokens)"
 
   def blocked_reason({:remote_worker_unsupported, host}), do: "QA does not run on remote workers yet (#{host})"
-  def blocked_reason({:malformed_qa_response, reason}), do: "the QA agent's answer could not be read: #{inspect(reason)}"
-  def blocked_reason({:changed_files_unlisted, reason}), do: "could not list the PR's changed files: #{inspect(reason)}"
-  def blocked_reason(reason), do: "the QA agent could not finish: #{inspect(reason)}"
+  def blocked_reason({:malformed_qa_response, reason}), do: ErrorSentence.describe_failure("Symphony could not read the QA agent's answer.", reason)
+  def blocked_reason({:changed_files_unlisted, reason}), do: ErrorSentence.describe_failure("Symphony could not list the pull request's changed files.", reason)
+  def blocked_reason(reason), do: ErrorSentence.describe_failure("The QA agent could not finish.", reason)
 end

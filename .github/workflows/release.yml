@@ -83,9 +83,11 @@ jobs:
       smoke: true
       installer: true
 
-  # Every UI adapter's conformance against its fixture app (ui-adapters-ci.yml, all of them): no
-  # adapter image is published from a commit where one fails. Part of the release gate: its jobs are
-  # named `release gate / ui adapters / …`, so a red one files the gate's fix ticket
+  # The UI adapters' conformance against their fixture apps (ui-adapters-ci.yml): on a push to main,
+  # the adapters the pushed commit's paths feed, as on its pull request; on a tag or by hand, all of
+  # them. `ui-adapters-ci` is a required check and main is strict, so an adapter a commit changes
+  # already passed on that same tree. Part of the release gate: its jobs are named
+  # `release gate / ui adapters / …`, so a red one files the gate's fix ticket
   # (`SymphonyElixir.ReleaseBuild.gate_failure?/1`) like the Mac checks.
   ui-adapters:
     name: release gate / ui adapters
@@ -93,7 +95,7 @@ jobs:
     permissions:
       contents: read
     with:
-      all: true
+      all: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') }}
 
   # Each UI adapter's artifact (scripts/build-adapter.sh): its folder at /adapter in an image of
   # nothing else, pushed as ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>, <tree> being
@@ -247,17 +249,26 @@ jobs:
       contents: read
       packages: write
 
-  # The runner release of this commit's tree for Linux hosts, x86_64 and arm64, built in Docker
-  # (scripts/build-runner.sh; arm64 under QEMU on this x86_64 runner). The `release` job puts the
-  # tarballs in the release's priv/runner/, which Symphony serves at
-  # /agent/runner/<tree>/linux-<arch> (lib/symphony_elixir/infrastructure/runner_tarball.ex).
+  # The runner release of this commit's tree for Linux hosts, one job per platform, each on a GitHub
+  # host of its own architecture so both build natively, built in Docker (scripts/build-runner.sh).
+  # It needs nothing from the gate and starts with it; `release` waits for both. The `release` job
+  # puts the tarballs in the release's priv/runner/, which Symphony serves at
+  # /agent/runner/<tree>/linux-<arch> (lib/symphony_elixir/infrastructure/runner_tarball.ex). The
+  # tarball is named by the whole tree, so only the dependencies are kept between builds: Hex, deps/
+  # and the compiled dependencies, by platform, builder (the script names it) and mix.lock.
   linux-runners:
-    name: linux runners
-    needs: gate
-    runs-on: ubuntu-24.04
+    name: linux runners (${{ matrix.platform }})
+    strategy:
+      matrix:
+        include:
+          - platform: linux-amd64
+            host: ubuntu-24.04
+          - platform: linux-arm64
+            host: ubuntu-24.04-arm
+    runs-on: ${{ matrix.host }}
     permissions:
       contents: read
-    timeout-minutes: 90
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -265,20 +276,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Prepare QEMU
-        run: docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+      - name: Restore the dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/runner-deps
+          key: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh') }}-${{ hashFiles('mix.lock') }}
+          restore-keys: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh') }}-
 
-      - name: Build the Linux runners
+      - name: Build the runner
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          SYMPHONY_RUNNER_DEPS_CACHE: ${{ runner.temp }}/runner-deps
         run: |
-          for platform in linux-amd64 linux-arm64; do
-            scripts/build-runner.sh "$platform" runner-dist
-          done
+          scripts/build-runner.sh "$PLATFORM" runner-dist
           ls -l runner-dist
 
-      - name: Keep the runners for the release
+      - name: Keep the runner for the release
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: runner-linux
+          name: runner-${{ matrix.platform }}
           path: runner-dist/*.tar.gz
           retention-days: 1
 
@@ -368,7 +384,8 @@ jobs:
       - name: Get the Linux runners
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: runner-linux
+          pattern: runner-linux-*
+          merge-multiple: true
           path: ${{ runner.temp }}/runner
 
       # The runner release of this commit's tree for every host platform, which Symphony serves at

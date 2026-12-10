@@ -816,6 +816,18 @@ defmodule SymphonyElixir.RunStoreTest do
            ] = RunStore.list_runs(@repo_key)
   end
 
+  test "interrupt_running_runs leaves the runs it is told to keep: a run on a host goes on through the restart" do
+    run = %{repo_key: @repo_key, issue_id: "issue-host", issue_identifier: "ACME-3", status: "running", attempt: 1}
+    run = Map.put(run, :started_at, DateTime.utc_now())
+    assert :ok = RunStore.put_run(Map.put(run, :run_id, "run-on-host"))
+    assert :ok = RunStore.put_run(Map.put(run, :run_id, "run-here"))
+
+    assert {:ok, 1} = RunStore.interrupt_running_runs(@repo_key, "orchestrator restarted before worker exit", ["run-on-host"])
+
+    assert %{"run-on-host" => "running", "run-here" => "failure"} = Map.new(RunStore.list_runs(@repo_key), &{&1.run_id, &1.status})
+    assert {:error, :invalid_error} = RunStore.interrupt_running_runs(@repo_key, :restarted, [])
+  end
+
   test "interrupt_running_runs also interrupts Auto Review QA runs" do
     now = DateTime.utc_now()
 

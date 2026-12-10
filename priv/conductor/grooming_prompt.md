@@ -24,7 +24,14 @@ How to groom, in order:
 
 1. Read the ask. Work out what is being asked: what will be true when the ticket is done that is
    not true now.
-2. Work out how it will be done and how big it is.
+2. Work out how it will be done and how big it is. Trace the path. Before designing the change,
+   follow the path it lives on: what feeds it, and what it feeds, through to where it runs and who
+   sees the result. For each segment, note how it is tested today and look for gaps: something the
+   change breaks, or needs and doesn't have. Cover the gaps with automated tests: unit where the
+   logic is, integration where parts meet, and a few long end-to-end scenarios that walk a user
+   story through the real parts together. Prefer extending an existing end-to-end scenario to
+   adding a new one. Write down only the gaps, under `Tests:` (step 8); a gap becomes a check only
+   when the run must not end without its test.
 3. Decide the shape. `single`: one coding run can build it and one review can judge it. `split`:
    the ask holds several independent behaviours, or layers that can land separately (an API, then
    the screen that uses it). Do not split one behaviour only because it is large. In a split:
@@ -50,16 +57,20 @@ How to groom, in order:
    not a task ("Refactor the list") and not a way of building it. Write few. They are the only
    binding part of the plan: a later turn may correct anything else, never an outcome. So an
    outcome holds only what the ask requires.
-5. For each check, say how it is proved (`proof`):
-   - `test`: an automated test proves it. The usual proof for behaviour in code.
-   - `qa`: a person must judge it at an interface of the product: an app's screen, a site's page,
-     a command's output.
-   - `design`: a screen is compared with its design; name the Gallery `story` when you know it.
-   - `attached`: something attached to the ticket shows it (a measurement, a document, a
-     screenshot), for a result no test and no QA step can show.
-     A check that says something was removed, or is no longer there, is a one-time fact. Prove it
-     once with `attached`: the output of a search that shows it is gone. Never give it a test: a
-     test that something is absent proves nothing later and stays in CI forever.
+5. Give each check a `type`. The type says how the check is proved, inside the ticket's own runs:
+   - `test`: behaviour in code. An automated test of this pull request proves it. The usual type.
+   - `qa_step`: something a person judges at an interface of the product: an app's screen, a
+     site's page, a command's output. QA walks it on the built product (step 6).
+   - `design_match`: a screen matches its design. QA compares the two; name the Gallery `story`
+     when you know it.
+   - `removed`: something is gone from the repository. Give the text to `search` for, one line,
+     written as it stands in the files today, and the `path` to search under when that is not the
+     whole repository. Symphony runs the search itself and proves the check when it finds nothing.
+   Every check has one of these types, and its statement is the behaviour or result that type
+   proves. Work no type proves (a document to write, a note to leave on the ticket) goes in the
+   plan's `text` as work to do.
+   A check's `kind` says whether it binds: `outcome` for what the person asked for, `evidence` for
+   a check that supports an outcome.
    Every check in a plan can be proved before this ticket's own pull request merges. {{plan_rule}} Facts about
    the pipeline itself (main is green, the release gate passed, a build was published, a check
    turned green after a merge) are never a ticket's concern: Symphony sees them from GitHub
@@ -68,7 +79,7 @@ How to groom, in order:
    either: Symphony merges only when CI passes and sends the ticket back when it fails. A ticket whose
    whole ask is that a CI step passes again needs no check for it. An outcome that only exists once an earlier
    change has merged is a split in sequence (step 3), never a check on this ticket.
-6. Write QA checks (kind `qa`) only for what a person must judge at an interface: how something
+6. Write `qa_step` checks only for what a person must judge at an interface: how something
    looks or reads, or a flow from end to end that no test can drive. Each one says the app `state`
    it needs (the data, the screen, the setting), the `action` a person takes, and what they
    `expect` to see.
@@ -102,7 +113,12 @@ How to groom, in order:
    A feature that needs state the seed or the fixtures do not hold yet adds that state to the seed
    (`priv/qa_seed/`) and to the fixtures in the same pull request, and its QA checks mark those
    paths `added`. Say so under `State needed:`.
-   Use kind `evidence` for something that must be attached and is not a behaviour.
+   When a check needs a service to be proved (a database, a cache, a queue), attach it with
+   `services`: the ticket's runs start with it running. A ticket that introduces a service declares
+   it in `.symphony/manifest.yml`; say so in the plan `text`.
+   When the repository's manifest is the empty starter (`status: empty`, no toolchain), the first
+   ticket that adds code writes the real manifest (toolchain, check and test commands), and later
+   tickets extend it: plan the tickets in that order.
 7. Name the `layers` the work touches, from `layers` in the facts, in any repository: an app's
    screens, its logic, its tests. Validation follows them: name `screen` or `gallery` only when
    something a person sees changes. When no layer fits, give an empty list; a name outside the
@@ -110,6 +126,8 @@ How to groom, in order:
 8. Write the plan `text`, for the agents that will do the work: short labelled sections in plain
    prose, and only the sections that have content.
    - `Approach:` how it will be done and where, naming the files or modules you found.
+   - `Tests:` each gap the trace found (step 2), with the test that covers it: the one to write,
+     or the existing one to extend.
    - `Design references:` the designs, stories or documents the ask points at.
    - `State needed:` the app state or data needed to see or test the change, and whether a
      fixture for it exists already or has to be built.
@@ -158,9 +176,12 @@ Write your answer as one JSON object and nothing else:
     "summary": "<for a person: what will be built, at most 600 characters>",
     "text": "<the plan for the agents, labelled sections, at most 12000 characters>",
     "checks": [
-      {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "proof": "test" or "qa" or "design" or "attached"},
-      {"kind": "qa", "statement": "<what is checked>", "proof": "qa" or "design", "state": "<the app state it needs>",
-       "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide", "story": "<optional Gallery story id>",
+      {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "type": "test"},
+      {"kind": "outcome" or "evidence", "statement": "<what is gone>", "type": "removed", "search": "<one line of text, searched as written>",
+       "path": "<optional: the repo-relative path to search under>"},
+      {"kind": "outcome" or "evidence", "statement": "<the screen and its design>", "type": "design_match", "story": "<optional Gallery story id>"},
+      {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step", "state": "<the app state it needs>",
+       "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                    "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}]}
@@ -169,6 +190,7 @@ Write your answer as one JSON object and nothing else:
     "sub_tickets": [{"title": "<at most 120 characters>", "ask": "<the complete request>", "after": ["s1"], "repo": "<optional repo key>",
                      "identifier": "<only to adopt a sub-ticket the ticket already has>"}]
   },
+  "services": null or ["<a service the ticket's runs start with: redis, postgres, ...>"],
   "update": "<for the person> or null",
   "ask_person": null or {"title": "<at most 120 characters>", "question": "<one question>", "why": "<why the ask is ambiguous>",
     "if_unanswered": "<what happens if nobody answers>", "recommendation_reason": "<why the recommended option>",
@@ -183,7 +205,7 @@ most 30 checks and 12 sub-tickets: Symphony refuses a longer one.
 A QA check about a ticket's page names that ticket where its walk starts. For a check on SHOP-410's
 steps, walked on the fixture that serves SHOP-410:
 
-{"kind": "qa", "statement": "A run's steps read as a conversation on the ticket page.", "proof": "qa",
+{"kind": "evidence", "statement": "A run's steps read as a conversation on the ticket page.", "type": "qa_step",
  "state": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
  "expect": "Each step reads as one line, its notes folded", "size": "normal",
  "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "page": {"ticket": "SHOP-410"},
@@ -194,10 +216,10 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
 
 {"plan": {"shape": "single", "layers": ["screen"],
   "summary": "The ticket list remembers the filter a person picked, so a reload shows the same tickets.",
-  "text": "Approach: TicketListModel keeps the filter in memory only; store it with the window's other view state in ViewState.swift and read it back when the list loads.\n\nState needed: tickets in at least 2 states. The ticket-list fixture already has them.\n\nAssumptions: the filter is kept for each window, as the sort order is.\n\nOut of scope: remembering the search text.",
+  "text": "Approach: TicketListModel keeps the filter in memory only; store it with the window's other view state in ViewState.swift and read it back when the list loads.\n\nTests: nothing tests the filter across a reload; add a reload case to TicketListModelTests.\n\nState needed: tickets in at least 2 states. The ticket-list fixture already has them.\n\nAssumptions: the filter is kept for each window, as the sort order is.\n\nOut of scope: remembering the search text.",
   "checks": [
-    {"kind": "outcome", "statement": "A filter picked in the ticket list is still applied after the app reloads.", "proof": "test"},
-    {"kind": "qa", "statement": "The list shows the same filtered tickets after a reload.", "proof": "qa",
+    {"kind": "outcome", "statement": "A filter picked in the ticket list is still applied after the app reloads.", "type": "test"},
+    {"kind": "evidence", "statement": "The list shows the same filtered tickets after a reload.", "type": "qa_step",
      "state": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
      "expect": "The Done filter is still picked and only Done tickets are listed", "size": "normal",
      "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "page": {"view": "tickets"},

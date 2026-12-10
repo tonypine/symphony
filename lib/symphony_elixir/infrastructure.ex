@@ -56,7 +56,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
-  alias SymphonyElixir.RemoteRuns.{Placement, RunnerLoss, RunSpec}
+  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SetupSteps}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -120,6 +120,8 @@ defmodule SymphonyElixir.Infrastructure do
   @enrolment_token_seconds 3_600
   # The longest reason a refusal of a host's runs keeps.
   @start_refusal_max 1_000
+  # The most of an ended runner's output a host's report keeps: the agent sends its last lines.
+  @runner_output_max 4_000
   # The host agent's systemd unit: it starts after Docker and the network, and again when it stops.
   @agent_unit """
   [Unit]
@@ -348,6 +350,25 @@ defmodule SymphonyElixir.Infrastructure do
   @spec host_vm_summary(String.t()) :: map() | nil
   def host_vm_summary(machine_id) when is_binary(machine_id), do: HostVm.summary(machine_id)
 
+  @doc """
+  Host `host_id`'s name as a person reads it: its own, then its machine's in parentheses for a host
+  VM (`symphony-host (tonypine-m2)`); nil for a host Symphony does not know.
+  """
+  @spec host_name(String.t()) :: String.t() | nil
+  def host_name(host_id) when is_binary(host_id) do
+    Store.read(fn -> host_name_with_machine(Store.get(Host, host_id)) end)
+  end
+
+  defp host_name_with_machine(%{name: name, machine_id: machine_id}) when is_binary(name) and is_binary(machine_id) do
+    case Store.get(Host, machine_id) do
+      %{name: machine} when is_binary(machine) -> "#{name} (#{machine})"
+      _machine -> name
+    end
+  end
+
+  defp host_name_with_machine(%{name: name}) when is_binary(name), do: name
+  defp host_name_with_machine(_host), do: nil
+
   @doc "Creates a host at a provider through its driver: not yet."
   @spec create_host(String.t(), map()) :: error()
   def create_host(_account_id, _attrs), do: {:error, :not_yet}
@@ -381,8 +402,9 @@ defmodule SymphonyElixir.Infrastructure do
   machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
   `address`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
   its run.start is still `starting`, and for each sandbox's latest started run whether its
-  `runner_gone`), which ends a run whose runner is gone, or that the host does not have, as lost
-  (`SymphonyElixir.RemoteRuns.RunnerLoss`).
+  `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
+  `status` and the end of its `output`), which ends a run whose runner is gone, or that the host
+  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`).
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
   services and the status, what Settings › Infrastructure shows, the capacity a valid one
@@ -409,6 +431,7 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, host} <- fn -> record_report(host_id, report, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
       RunnerLoss.after_host_report(host, report.runs, now)
+      :ok = notify_setup_steps(report.runs)
       :ok = AgentUpdate.after_report(host.id, now)
       {:ok, host}
     end
@@ -679,9 +702,12 @@ defmodule SymphonyElixir.Infrastructure do
   the host agent reads them, gives the guest's file system a disk the machine grew, installs mise
   at `/opt/homebrew/bin/mise` when the guest has none (the runners and the runtime cache run it),
   joins the tailnet when it carries a key (the key file is removed once used), downloads the agent
-  from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent` and runs
-  it as the `#{@macos_agent_label}` launchd daemon, kept alive, which starts it again after an
-  update (`SymphonyElixir.Infrastructure.AgentUpdate`). Homebrew runs as the user who owns it, never
+  from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent`, has it
+  make the desktop user desktop jobs run as and macOS's auto-login of it (`symphony-agent
+  desktop-user`), and installs it as the `#{@macos_agent_label}` launchd daemon, kept alive, which
+  starts it again after an update (`SymphonyElixir.Infrastructure.AgentUpdate`). The script does not
+  start the daemon: the machine restarts the VM once the script ends, so the desktop user logs in at
+  that boot and the daemon starts with it, and no restart cuts the agent's enrolment short. Homebrew runs as the user who owns it, never
   as root. The token and the tailnet key are the only secrets it carries, both single use.
   """
   @spec macos_enrolment_script(String.t(), enrolment()) :: String.t()
@@ -723,11 +749,12 @@ defmodule SymphonyElixir.Infrastructure do
           "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5 -o /opt/symphony/symphony-agent.new \"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\"",
           "chmod 0755 /opt/symphony/symphony-agent.new",
           "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent",
+          "# The desktop user desktop jobs run as, logged in by macOS from the next boot.",
+          "/opt/symphony/symphony-agent desktop-user",
+          "# Started at boot: the machine restarts the VM once this script ends.",
           "cat > /Library/LaunchDaemons/#{@macos_agent_label}.plist <<'PLIST'",
           String.trim_trailing(@macos_agent_job),
-          "PLIST",
-          "launchctl bootout system/#{@macos_agent_label} 2>/dev/null || true",
-          "launchctl bootstrap system /Library/LaunchDaemons/#{@macos_agent_label}.plist"
+          "PLIST"
         ],
       "\n"
     ) <> "\n"
@@ -1371,7 +1398,7 @@ defmodule SymphonyElixir.Infrastructure do
     case result do
       {:ok, found} -> checked |> Map.merge(%{credential_check: "ok", credential_check_reason: nil}) |> Map.merge(Map.take(found, [:zones]))
       {:refused, reason} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: reason})
-      {:error, {:unknown_driver, name}} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: "No driver is named #{inspect(name)}."})
+      {:error, {:unknown_driver, name}} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: "No driver is named “#{name}”."})
     end
   end
 
@@ -1740,16 +1767,48 @@ defmodule SymphonyElixir.Infrastructure do
   defp capabilities(%{} = capabilities), do: for({name, value} <- capabilities, is_binary(value), into: %{}, do: {to_string(name), value})
   defp capabilities(_capabilities), do: %{}
 
-  # The runs the host holds, each saying whether it is starting and whether its runner is gone; an
-  # entry that is not one is dropped. nil when the report has none: an agent before it says nothing
-  # of its runs.
+  # The runs the host holds, each saying whether it is starting and whether its runner is gone, how
+  # a runner its host saw end ended (`runner_end/1`), and the setup steps of its start
+  # (`SetupSteps.read/1`); an entry that is not one is dropped. nil when the report has none: an
+  # agent before it says nothing of its runs.
   defp runs(runs) when is_list(runs) do
     for %{} = run <- runs, run_id = attr(run, :run_id), filled?(run_id) do
-      %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
+      reported =
+        %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
+        |> put_present("runner_end", runner_end(attr(run, :runner_end)))
+
+      case SetupSteps.read(attr(run, :setup_steps)) do
+        [_ | _] = steps -> Map.put(reported, "setup_steps", steps)
+        _none -> reported
+      end
     end
   end
 
   defp runs(_runs), do: nil
+
+  # How a run's runner process ended, as its host saw it: its exit `status` ("exit status 1") and
+  # the end of what it printed (`output`, the agent's last lines of it, kept to
+  # `@runner_output_max` characters from its end). Text a sandbox wrote: data, never read as more.
+  defp runner_end(%{} = runner_end) do
+    case {attr(runner_end, :status), attr(runner_end, :output)} do
+      {status, output} when is_binary(status) and status != "" ->
+        output = if is_binary(output), do: output, else: ""
+        %{"status" => String.slice(status, 0, 100), "output" => String.slice(output, -@runner_output_max, @runner_output_max)}
+
+      _none ->
+        nil
+    end
+  end
+
+  defp runner_end(_none), do: nil
+
+  # Each run's setup steps go to its waiting task, which records what is new (`SetupSteps`).
+  defp notify_setup_steps(runs) when is_list(runs) do
+    for %{"run_id" => run_id, "setup_steps" => steps} <- runs, do: HostRun.notify_setup_steps(run_id, steps)
+    :ok
+  end
+
+  defp notify_setup_steps(_runs), do: :ok
 
   defp put_capacity(last_report, nil), do: last_report
   defp put_capacity(last_report, capacity), do: Map.put(last_report, "capacity", capacity)

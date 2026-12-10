@@ -84,7 +84,7 @@ defmodule SymphonyElixirWeb.Presenter do
         waiting_on_you = Inbox.items(snapshot, inbox)
         repositories = Map.get(snapshot, :repositories, [])
         records = ticket_state_records()
-        shared = %{dependents: records |> Map.values() |> dependents_index(), update_hold_cache: update_hold_cache(snapshot)}
+        shared = %{dependents: records |> Map.values() |> dependents_index(), update_hold_cache: update_hold_cache(snapshot), live: Situation.live_facts(snapshot)}
         status = &with_ticket_status(&1, records, repositories, false, shared)
         running_status = &with_ticket_status(&1, records, repositories, true, shared)
 
@@ -233,6 +233,7 @@ defmodule SymphonyElixirWeb.Presenter do
         symphony_pause: pauses.symphony_pause,
         repository_pause: repository_pause_in(pauses.repositories, record.repo_key),
         running?: Map.has_key?(live.running, record.issue_id),
+        host_run?: host_run?(live, record.issue_id),
         dependents: Map.get(dependents, record.issue_id, []),
         update_hold_cache: cache
       })
@@ -503,13 +504,15 @@ defmodule SymphonyElixirWeb.Presenter do
   defp record_payload(payload, record, running?, snapshot) do
     repository_pause = if is_binary(payload.repo_key), do: repository_pause_reason(payload.repo_key), else: nil
     events = ticket_events(payload.issue_id)
+    record_or_ticket = record || %{issue_id: payload.issue_id, repo_key: payload.repo_key}
+    situation = situation_payload(record_or_ticket, Situation.live_facts(snapshot), nil)
 
     payload
     |> Map.put(:ticket, ticket_payload(record))
     |> Map.put(:verdicts, verdicts_payload(record))
     |> Map.put(:watch, WatchPayload.watch(record))
-    |> Map.put(:situation, situation_payload(record || %{issue_id: payload.issue_id, repo_key: payload.repo_key}, Situation.live_facts(snapshot), nil))
-    |> Map.merge(Lifecycle.read(payload.issue_id, DateTime.utc_now(), running_entry(snapshot, payload.issue_id), paused?(record)))
+    |> Map.put(:situation, situation)
+    |> Map.merge(Lifecycle.read(payload.issue_id, DateTime.utc_now(), running_entry(snapshot, payload.issue_id), Lifecycle.held?(record, situation)))
     |> Map.merge(Marks.read(record, events))
     |> Map.put(:brief, TicketBrief.read(events))
     |> Map.merge(plan_payload(events))
@@ -521,6 +524,7 @@ defmodule SymphonyElixirWeb.Presenter do
         repo_key: payload.repo_key,
         repository_pause: repository_pause,
         running?: running?,
+        host_run?: host_run?(Situation.live_facts(snapshot), payload.issue_id),
         dependents: ticket_state_records() |> Map.values() |> dependents_index() |> Map.get(payload.issue_id, []),
         update_hold_cache: update_hold_cache(snapshot)
       })
@@ -535,7 +539,11 @@ defmodule SymphonyElixirWeb.Presenter do
 
     %{
       plan: plan && plan |> Map.delete(:checks) |> stamped(),
-      checks: for(check <- TicketChecks.list(events), do: %{check | state: Atom.to_string(check.state), proved_by: stamped(check.proved_by), waived: stamped(check.waived)}),
+      checks:
+        for(
+          check <- TicketChecks.list(events),
+          do: %{check | state: Atom.to_string(check.state), proved_by: stamped(check.proved_by), waived: stamped(check.waived), reopened: stamped(check.reopened)}
+        ),
       asks: events |> TicketPlan.ask() |> Enum.map(&stamped/1)
     }
   end
@@ -594,6 +602,10 @@ defmodule SymphonyElixirWeb.Presenter do
 
   defp moves_payload(record, live), do: record |> TicketMoves.facts(live) |> TicketMoves.read()
 
+  # Whether the last dispatch pass passed over the ticket for its run on a host no task waits on
+  # (`SymphonyElixir.Dispatch.HostRunHold`'s `:host_run`): its Start now is not allowed.
+  defp host_run?(live, issue_id), do: match?(%{gate: :host_run}, Map.get(live.skipped, issue_id))
+
   # The open tickets that depend on each ticket, by the issue id depended on: they refuse its cancel
   # (`SymphonyElixir.TicketMoves`, `SymphonyElixir.Dispatch.DependsOn.dependents_index/2`).
   defp dependents_index(records) do
@@ -621,6 +633,7 @@ defmodule SymphonyElixirWeb.Presenter do
       repo_key: repo_key,
       repository_pause: repository_pause,
       running?: running?,
+      host_run?: host_run?(shared.live, entry.issue_id),
       dependents: Map.get(shared.dependents, entry.issue_id, []),
       update_hold_cache: shared.update_hold_cache
     }
@@ -812,13 +825,15 @@ defmodule SymphonyElixirWeb.Presenter do
   end
 
   defp watched_issue_payload(record, live, records, pauses, snapshot) do
+    situation = situation_payload(record, live, records)
+
     Map.merge(
       %{
         issue_id: record.issue_id,
         identifier: record.issue_identifier,
         repo_key: record.repo_key,
         watch: WatchPayload.watch(record),
-        situation: situation_payload(record, live, records),
+        situation: situation,
         pull_request: PullRequestPayload.read(record),
         moves:
           moves_payload(record, %{
@@ -827,16 +842,14 @@ defmodule SymphonyElixirWeb.Presenter do
             symphony_pause: pauses.symphony_pause,
             repository_pause: repository_pause_in(pauses.repositories, record.repo_key),
             running?: Map.has_key?(live.running, record.issue_id),
+            host_run?: host_run?(live, record.issue_id),
             dependents: Map.get(pauses.dependents, record.issue_id, []),
             update_hold_cache: pauses.update_hold_cache
           })
       },
-      Lifecycle.read(record.issue_id, DateTime.utc_now(), running_entry(snapshot, record.issue_id), paused?(record))
+      Lifecycle.read(record.issue_id, DateTime.utc_now(), running_entry(snapshot, record.issue_id), Lifecycle.held?(record, situation))
     )
   end
-
-  # Whether a pause holds the ticket now (`pause_payload/1` reads it), which pauses its lifecycle's stage.
-  defp paused?(record), do: match?(%{pause: %{reasons: _}}, record)
 
   # The orchestrator's entry for the run working on ticket `issue_id` now, or nil.
   defp running_entry(snapshot, issue_id), do: snapshot |> Map.get(:running, []) |> Enum.find(&(Map.get(&1, :issue_id) == issue_id))
@@ -1396,7 +1409,9 @@ defmodule SymphonyElixirWeb.Presenter do
       state: entry.state,
       url: URLUtils.present_url(Map.get(entry, :url)),
       pull_request_url: URLUtils.pull_request_url(entry),
-      worker_host: Map.get(entry, :worker_host),
+      worker_host: worker_host(entry),
+      phase: run_phase(entry),
+      setup_step: setup_step_payload(entry),
       workspace_path: Map.get(entry, :workspace_path),
       session_id: entry.session_id,
       transcript_path: Map.get(entry, :transcript_path),
@@ -1540,17 +1555,20 @@ defmodule SymphonyElixirWeb.Presenter do
     running
     |> Map.get(:issue_id)
     |> Transcript.run_now(Map.get(running, :run_id), buffered_transcript_events(running))
+    |> put_setup_step(running)
     |> Map.merge(%{
       run_id: Map.get(running, :run_id),
       repo_key: Map.get(running, :repo_key),
-      worker_host: Map.get(running, :worker_host),
+      worker_host: worker_host(running),
+      phase: run_phase(running),
+      setup_step: setup_step_payload(running),
       workspace_path: Map.get(running, :workspace_path),
       session_id: running.session_id,
       transcript_path: Map.get(running, :transcript_path),
       turn_count: Map.get(running, :turn_count, 0),
       state: running.state,
       started_at: iso8601(running.started_at),
-      last_event: running.last_codex_event,
+      last_event: running.last_codex_event || setup_event(running),
       last_message: running_message(running),
       linear_wait_until: running |> Map.get(:linear_wait_until) |> iso8601(),
       pending_tool: running |> Map.get(:pending_tool) |> pending_tool_payload(),
@@ -1565,6 +1583,32 @@ defmodule SymphonyElixirWeb.Presenter do
       }
     })
   end
+
+  # A run on a host names the host it went to; one on this Mac its SSH worker, if any.
+  defp worker_host(entry), do: Map.get(entry, :worker_host) || get_in(entry, [:host_run, :host_name])
+
+  # A host run sets up (`SymphonyElixir.RemoteRuns.SetupSteps`) until its runner prepared the
+  # workspace; every other run is running.
+  defp run_phase(%{host_run: %{setup: %{phase: phase}}}) when is_binary(phase), do: phase
+  defp run_phase(_entry), do: "running"
+
+  # The setup step a host run is on while it sets up, with an image pull's bytes; nil otherwise.
+  defp setup_step_payload(%{host_run: %{setup: %{phase: "setting_up", step: step} = setup}}) when is_binary(step),
+    do: Map.take(setup, [:step, :started_at, :bytes_done, :bytes_total])
+
+  defp setup_step_payload(_entry), do: nil
+
+  defp setup_event(entry), do: if(setup_step_payload(entry), do: "run.setup_step")
+
+  # While a host run sets up and walks no step yet, its current step is the setup step it is on.
+  defp put_setup_step(%{current_step: nil} = now, running) do
+    case setup_step_payload(running) do
+      %{step: step} = setup -> %{now | current_step: %{id: "setup", title: step, mode: nil, started_at: Map.get(setup, :started_at)}}
+      nil -> now
+    end
+  end
+
+  defp put_setup_step(now, _running), do: now
 
   defp retry_issue_payload(retry) do
     %{

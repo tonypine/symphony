@@ -313,7 +313,7 @@ defmodule SymphonyElixir.InstructionsHoldTest do
       end)
 
       state = :sys.get_state(pid)
-      assert %{error: "agent exited: Holding for the build of not-a-s: the instructions on main need it (the instructions did not render)"} = state.retry_attempts[issue_id]
+      assert %{error: "The run's instructions need a newer Symphony build, so it waits for that build."} = state.retry_attempts[issue_id]
     end
   end
 

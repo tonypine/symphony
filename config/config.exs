@@ -98,7 +98,7 @@ if config_env() == :test do
     main_ci_opts: [github_repo: nil]
 
   # No test reaches the network: every Req request goes through the guard, which lets 127.0.0.1 and
-  # localhost through and raises `SymphonyElixir.OutboundConnectionInTest` for any other host. A test
+  # localhost through and raises `SymphonyElixir.OutboundConnectionInTestError` for any other host. A test
   # that stubs its requests (`plug:`, its own `adapter:`) replaces it.
   config :req, default_options: [adapter: SymphonyElixir.OutboundGuard]
 

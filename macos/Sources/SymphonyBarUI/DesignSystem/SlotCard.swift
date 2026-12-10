@@ -64,12 +64,19 @@ public struct SlotCardModel: Equatable {
     public var next: String?
     /// Its pull request; nil before one is opened.
     public var pullRequest: PullRequest?
+    /// Its situation's kind, which says how the stage it is in reads (`LifecycleModel.currentStage`); nil says it by
+    /// `status` alone.
+    public var situationKind: DesignTokens.SituationKind?
+    /// The read holds the stage it is in paused.
+    public var stagePaused: Bool
 
     public init(
         identifier: String, title: String, epic: String? = nil, status: DesignTokens.Status, stage: Int, since: String, word: String,
         sentence: String, tokens: [TokenLine.Stage], tokenTotal: Int, tokenCap: Int?, plan: String, proved: Int, checks: Int,
-        next: String?, pullRequest: PullRequest?
+        next: String?, pullRequest: PullRequest?, situationKind: DesignTokens.SituationKind? = nil, stagePaused: Bool = false
     ) {
+        self.situationKind = situationKind
+        self.stagePaused = stagePaused
         self.identifier = identifier
         self.title = title
         self.epic = epic
@@ -93,26 +100,34 @@ public struct SlotCardModel: Equatable {
         ("coding", "Coding"), ("code_review", "Code Review"), ("qa", "QA"), ("merging", "Merging"), ("done", "Done"),
     ]
 
-    /// The current stage's word: "Now" while it works, "Waiting on you", or "Needs attention".
-    public var currentWord: String {
-        switch status {
-        case .you: "Waiting on you"
-        case .problem: "Needs attention"
-        default: "Now"
+    /// How the stage it is in reads: as its situation says it ("Now" only while it works, "Paused" while a pause holds
+    /// it, "Waiting on you"); with no situation, by its status ("Now", "Waiting on you", "Needs attention").
+    public var currentStage: LifecycleModel.CurrentStage {
+        if situationKind != nil || stagePaused { return LifecycleModel.currentStage(situationKind, paused: stagePaused) }
+        return switch status {
+        case .you: .init(state: .current, word: "Waiting on you", status: .you, symbol: DesignTokens.Status.you.symbol)
+        case .problem: .init(state: .current, word: "Needs attention", status: .problem, symbol: DesignTokens.Status.problem.symbol)
+        default: LifecycleModel.currentStage(nil)
         }
     }
 
+    /// The current stage's word: "Now" while it works, "Paused", "Waiting on you", or "Needs attention".
+    public var currentWord: String { currentStage.word }
+
+    /// The status pill's glyph: its situation's, else its status's.
+    public var pillSymbol: String { situationKind?.symbol ?? status.symbol }
+
     /// The stepper's stages, each with its word alone and no visits or time: Passed before the current stage, the
-    /// current one in its status's colour, Not yet after it.
+    /// current one as `currentStage` says it, Not yet after it.
     public var stages: [LifecycleModel.Stage] {
         let current = min(max(stage, 0), Self.stageNames.count - 1)
-        let now = (word: currentWord, status: status)
+        let now = currentStage
         return Self.stageNames.enumerated().map { index, named in
             let (state, word, tint): (TicketLifecycle.StageState, String, DesignTokens.Status) =
-                index < current ? (.passed, "Passed", .done) : index == current ? (.current, now.word, now.status) : (.notYet, "Not yet", .idle)
+                index < current ? (.passed, "Passed", .done) : index == current ? (now.state, now.word, now.status) : (.notYet, "Not yet", .idle)
             return LifecycleModel.Stage(
                 id: named.id, title: named.name, state: state, word: word, line: word, status: tint,
-                accessibilityLabel: "\(named.name), \(word.lowercased())"
+                accessibilityLabel: "\(named.name), \(word.lowercased())", symbol: index == current ? now.symbol : nil
             )
         }
     }
@@ -199,7 +214,7 @@ public struct SlotCard: View {
                 ChecksBar(proved: ticket.proved, total: ticket.checks)
                     .frame(maxWidth: .infinity, minHeight: queue.lineHeight, alignment: .leading)
                 fact(ticket.pullRequest?.ci)
-                SlotStatusPill(status: ticket.status, word: ticket.word, sentence: ticket.sentence)
+                SlotStatusPill(status: ticket.status, word: ticket.word, sentence: ticket.sentence, symbol: ticket.pillSymbol)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 nextCheck(ticket.next)
                 fact(ticket.pullRequest?.review)
@@ -365,18 +380,22 @@ struct EmptySlot: View {
     }
 }
 
-/// The status pill: the status's glyph and word in its colour on its tint, then the sentence, cut with an ellipsis.
+/// The status pill: the glyph and word in the status's colour on its tint, then the sentence, cut with an ellipsis on
+/// its one line and read whole on hover.
 public struct SlotStatusPill: View {
     public var componentName = "slot-status-pill"
 
     let status: DesignTokens.Status
     let word: String
     let sentence: String
+    let symbol: String
 
-    public init(status: DesignTokens.Status, word: String, sentence: String) {
+    /// `symbol`: the situation's glyph (a pause for Paused); nil draws the status's.
+    public init(status: DesignTokens.Status, word: String, sentence: String, symbol: String? = nil) {
         self.status = status
         self.word = word
         self.sentence = sentence
+        self.symbol = symbol ?? status.symbol
     }
 
     public var body: some View { componentBody.componentElement(named: componentName) }
@@ -384,7 +403,7 @@ public struct SlotStatusPill: View {
     @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         HStack(spacing: queue.pillGap) {
-            Image(systemName: status.symbol)
+            Image(systemName: symbol)
                 .font(DesignTokens.TypeStyle.font(size: queue.pillGlyph - 1, weight: DesignTokens.TypeStyle.label.weight))
                 .foregroundStyle(status.tint)
                 .frame(width: queue.pillGlyph, height: queue.pillGlyph)
@@ -404,6 +423,7 @@ public struct SlotStatusPill: View {
         .frame(minHeight: queue.pillHeight)
         .background(status.badgeFill, in: Capsule())
         .fixedSize(horizontal: false, vertical: true)
+        .help(sentence)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(word): \(sentence)")
     }

@@ -51,6 +51,8 @@ type sandboxes struct {
 	imageMissing bool
 	pulled       []string
 	pullFails    error
+	// pullProgress are the bytes done of 100 each pull tells as it goes.
+	pullProgress []int64
 }
 
 func (s *sandboxes) Platform(context.Context) (string, error) {
@@ -69,7 +71,10 @@ func (s *sandboxes) RunImages(context.Context) ([]string, error) {
 
 func (s *sandboxes) HasImage(context.Context, string) (bool, error) { return !s.imageMissing, nil }
 
-func (s *sandboxes) PullImage(_ context.Context, image string, credential sandbox.RegistryCredential) error {
+func (s *sandboxes) PullImage(ctx context.Context, image string, credential sandbox.RegistryCredential) error {
+	for _, done := range s.pullProgress {
+		sandbox.StepProgress(ctx, sandbox.StepPullImage, done, 100)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pulled = append(s.pulled, image+" "+credential.Username+":"+credential.Token)
@@ -845,7 +850,44 @@ func TestTheRunsReportedAreEachSandboxsStartedRunAndWhetherItsRunnerIsGonePastTh
 	}
 }
 
+// endedDriver is a driver that saw its sandboxes' runners end (sandbox.RunnerEnds).
+type endedDriver struct {
+	*sandboxes
+	ends map[string]sandbox.RunnerEnd
+}
+
+func (d *endedDriver) RunnerEnd(box sandbox.Sandbox) (sandbox.RunnerEnd, bool) {
+	end, ended := d.ends[box.Key]
+	return end, ended
+}
+
+func TestARunWhoseRunnerTheDriverSawEndIsGoneAtOnceAndSaysHowItEnded(t *testing.T) {
+	dir := t.TempDir()
+	runs, driver, _, _ := newRuns(t, dir)
+	ctx := context.Background()
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	ended := &endedDriver{sandboxes: driver, ends: map[string]sandbox.RunnerEnd{}}
+	runs.Sandboxes = ended
+	// Inside the start's grace, its runner not answering yet: not gone.
+	driver.state = sandbox.StateIdle
+	if got := runs.Reported(ctx, time.Now()); !sameRuns(got, []manifest.Run{{RunID: "run-1"}}) {
+		t.Fatalf("starting up: %v", got)
+	}
+	// The driver saw it end: gone now, with its exit status and the end of what it printed.
+	ended.ends["formbricks-SY-1"] = sandbox.RunnerEnd{Status: "exit status 1", Output: "default CA trust store not available"}
+	want := []manifest.Run{{RunID: "run-1", RunnerGone: true, RunnerEnd: &manifest.RunnerEnd{Status: "exit status 1", Output: "default CA trust store not available"}}}
+	if got := runs.Reported(ctx, time.Now()); !sameRuns(got, want) {
+		t.Fatalf("ended: %+v", got)
+	}
+}
+
+// sameRuns says whether got are the runs want, their setup steps aside (setupsteps_test.go).
 func sameRuns(got, want []manifest.Run) bool {
+	for index := range got {
+		got[index].SetupSteps = nil
+	}
 	sort.Slice(got, func(i, j int) bool { return got[i].RunID < got[j].RunID })
 	sort.Slice(want, func(i, j int) bool { return want[i].RunID < want[j].RunID })
 	return reflect.DeepEqual(got, want)

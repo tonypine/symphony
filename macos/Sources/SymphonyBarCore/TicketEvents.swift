@@ -82,7 +82,7 @@ public struct TicketEventsPayload: Equatable {
         public var detail: String?
     }
 
-    /// Which run read a message (`message.sent`'s `read`): the run, its title ("Implementation run 2") and when.
+    /// Which run read a message (`message.sent`'s `read`): the run, its title ("Code #2") and when.
     public struct MessageRead: Equatable {
         public var runID: String?
         public var run: String?
@@ -204,6 +204,11 @@ public struct TicketEventsPayload: Equatable {
         public var testResult: TicketTestResult?
         /// The check a test proves (`check.proved` by a test): the check's id and the test.
         public var provedCheck: TicketProvedCheck?
+        /// A setup step's state (`run.setup_step`: running, done, cached, failed), its times and its error.
+        public var state: String?
+        public var startedAt: String?
+        public var endedAt: String?
+        public var error: String?
 
         enum CodingKeys: String, CodingKey {
             case kind, outcome, exit, stepId, title, reason, returnsTo, returnsToTitle, questionId, model, effort, tokens, durationMs
@@ -284,6 +289,10 @@ public struct TicketEventsPayload: Equatable {
             changes = RunChanges(fields: fields)
             testResult = TicketTestResult(fields: fields)
             provedCheck = TicketProvedCheck(fields: fields)
+            state = fields?.text("state")
+            startedAt = fields?.text("startedAt")
+            endedAt = fields?.text("endedAt")
+            error = fields?.text("error")
         }
     }
 
@@ -578,17 +587,28 @@ public struct TicketEventsPayload: Equatable {
     /// The events a run's header stands for.
     static let headerTypes: Set<String> = ["run.started", "run.ended"]
 
-    /// "QA run 2", "Implementation run 1", "Code Review run 3".
+    /// "QA #2", "Code #1", "Code review #3": a run's short name and its number among that kind's runs on the ticket.
     public static func runTitle(kind: String?, number: Int?) -> String {
-        let name: String
+        let name = runName(kind: kind)
+        return number.map { "\(name) #\($0)" } ?? name
+    }
+
+    /// A run kind's short name (Tony, 2026-12-08): every place a run is titled says it so.
+    public static func runName(kind: String?) -> String {
         switch kind {
-        case nil, "": name = "Agent"
-        case "qa": name = "QA"
-        case "code_review": name = "Code Review"
-        case "ci_fix": name = "CI Fix"
-        case let kind?: name = Overview.phaseName(kind)
+        case nil, "": "Agent"
+        case "implementation": "Code"
+        case "rework": "Rework"
+        case "code_review": "Code review"
+        case "qa": "QA"
+        case "ci_fix": "CI fix"
+        case "review_feedback": "Feedback"
+        case "landing": "Landing"
+        case "epic_review": "Epic review"
+        case "conductor": "Conductor"
+        case "plan_revision": "Plan"
+        case let kind?: Overview.phaseName(kind)
         }
-        return number.map { "\(name) run \($0)" } ?? "\(name) run"
     }
 
     /// A run's state: its verdict's outcome when it has one, else running, else how it ended.
@@ -601,6 +621,11 @@ public struct TicketEventsPayload: Equatable {
     }
 
     /// "passed", "failed", "approved", "sent back".
+    /// The exits a finished run's badge reads as its outcome.
+    static let exitOutcomes: [String: String] = [
+        "handoff": "handed off", "ended normally": "done", "normal": "done", "success": "done", "completed": "done",
+    ]
+
     static func verdictState(kind: String?, outcome: String) -> (TicketPage.Step.Result, String) {
         switch (kind, outcome) {
         case ("qa", "pass"): return (.done, "passed")
@@ -614,15 +639,34 @@ public struct TicketEventsPayload: Equatable {
         }
     }
 
-    /// How a run ended, in the run's own word: "handoff", "ended normally", "failed". A run that paused on a question
-    /// reads stopped, as its paused step does, never done (SY-3).
+    /// How a run ended, as its outcome reads: "handed off", "done", "failed". A run that paused on a question reads
+    /// stopped, as its paused step does, never done (SY-3).
     static func exitState(_ exit: String?) -> (TicketPage.Step.Result, String) {
         guard let exit = exit?.trimmedNonEmpty else { return (.done, "ended") }
-        let word = exit.replacingOccurrences(of: "_", with: " ")
+        let word = exitParts(exit).outcome.replacingOccurrences(of: "_", with: " ")
         let lower = word.lowercased()
+        // The exits that name a step or a mechanism ("handoff", "ended normally") read as the outcome they stand for.
+        if let outcome = exitOutcomes[lower] { return (.done, outcome) }
         if ["stopped", "canceled", "cancelled", "paused"].contains(where: lower.hasPrefix) { return (.stopped, word) }
         if lower.contains("fail") || lower.contains("error") || lower.contains("crash") { return (.failed, word) }
         return (.done, word)
+    }
+
+    /// A run's exit as its outcome and why, when it says why: "failed (The agent stopped answering.)" is "failed"
+    /// and the sentence, "stopped: its ticket moved to Done" is "stopped" and the rest, "handoff" is itself alone.
+    static func exitParts(_ exit: String) -> (outcome: String, why: String?) {
+        if exit.hasSuffix(")"), let open = exit.range(of: " (") {
+            return (String(exit[..<open.lowerBound]), String(exit[open.upperBound..<exit.index(before: exit.endIndex)]).trimmedNonEmpty)
+        }
+        if let colon = exit.range(of: ": ") {
+            return (String(exit[..<colon.lowerBound]), String(exit[colon.upperBound...]).trimmedNonEmpty)
+        }
+        return (exit, nil)
+    }
+
+    /// Why a run ended, as its exit says: the sentence its meta line shows. Nil when the exit says only its outcome.
+    public static func exitReason(_ exit: String?) -> String? {
+        exit?.trimmedNonEmpty.flatMap { exitParts($0).why }
     }
 
     static func runStep(

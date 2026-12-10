@@ -31,6 +31,20 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   @type t :: %{title: String.t(), detail: String.t() | nil}
 
   @kind_names %{"qa" => "QA", "ci_fix" => "CI Fix", "pre_push_review" => "Pre-push Review"}
+  # A run kind's short name, as every place a run is titled says it (`Code #2`).
+  @run_kind_names %{
+    "implementation" => "Code",
+    "rework" => "Rework",
+    "code_review" => "Code review",
+    "qa" => "QA",
+    "ci_fix" => "CI fix",
+    "review_feedback" => "Feedback",
+    "landing" => "Landing",
+    "epic_review" => "Epic review",
+    "conductor" => "Conductor",
+    "plan_revision" => "Plan",
+    "pre_push_review" => "Pre-push review"
+  }
   # The step modes whose title is Symphony's words (the step list's), so a title may say it.
   @symphony_steps ["machine", "orchestrated"]
   @step_types ["step.started", "step.completed"]
@@ -47,6 +61,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     "qa" => " by QA",
     "design" => " against the design",
     "attached" => " by an attachment",
+    "search" => " by a search that found nothing",
     "sub_tickets" => " by its sub-tickets"
   }
   @intervened %{
@@ -84,8 +99,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   @doc """
   The line of a run's group in the timeline, from the run's `run.started`, `run.ended` and step
   events in the order they were written: once the run ended, its `run.ended`'s summary; while it
-  runs, the step it is on ("Implementation run 2 running: Build"), or the Question its newest step
-  paused on ("Implementation run 2 paused on your answer"); between steps, its `run.started`'s. Nil
+  runs, the step it is on ("Code #2 running: Build"), or the Question its newest step
+  paused on ("Code #2 paused on your answer"); between steps, its `run.started`'s. Nil
   for a run with neither a start nor an end.
   """
   @spec run_group([Event.t()]) :: t() | nil
@@ -209,10 +224,12 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("run.dispatched", payload, _event), do: {"Run sent to a host", [words(text(payload, :kind))]}
   defp summary("run.removed", _payload, _event), do: {"Sandbox removed from its host", []}
   defp summary("run.prepared", payload, _event), do: {"Run prepared", [text(payload, :image)]}
+  defp summary("run.setup_step", payload, _event), do: {text(payload, :step) || "Setup step", [text(payload, :state), text(payload, :error)]}
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
+  defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
-  defp summary("git.push_failed", payload, _event), do: {"Branch push to GitHub failed", [text(payload, :branch)]}
+  defp summary("git.push_failed", payload, _event), do: {text(payload, :reason) || "Branch push to GitHub failed", [text(payload, :branch)]}
   defp summary("run.finished", payload, _event), do: {"Run finished" <> suffix(": ", words(text(payload, :outcome))), [text(payload, :error)]}
   defp summary("run.awaiting", payload, _event), do: {"Waiting on GitHub after the run", [text(payload, :reason), short_sha(text(payload, :head))]}
   defp summary("run.decided", %{result: "failed"}, _event), do: {"Symphony could not decide after the run", []}
@@ -423,6 +440,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("message.read", _payload, _event), do: {"Message read by a run", []}
   defp summary("brief.written", payload, _event), do: {"Brief written", [text(payload, :text)]}
   defp summary("conductor.update", payload, _event), do: {"Update", [text(payload, :text)]}
+  defp summary("services.attached", payload, _event), do: {"Services attached to the ticket's runs", [Enum.join(List.wrap(field(payload, :services)), ", ")]}
+
   defp summary("conductor.instructions", payload, _event), do: {"Conductor instructions", [text(payload, :text)]}
   defp summary("conductor.steer", payload, _event), do: {"Conductor steered", [text(payload, :text)]}
   defp summary("report.published", payload, _event), do: {"Report published", [text(payload, :text)]}
@@ -467,6 +486,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {"Check proved" <> Map.get(@proved_by, text(payload, :by), ""), [text(payload, :check_id), text(payload, :test), text(payload, :details)]}
   end
 
+  defp summary("check.reopened", payload, _event), do: {"Check not proved", [text(payload, :check_id), text(payload, :text)]}
   defp summary("check.waived", payload, _event), do: {"Check waived", [text(payload, :check_id), text(payload, :reason)]}
 
   defp summary("conductor.intervention", payload, _event) do
@@ -670,12 +690,17 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   @spec model_name(map()) :: String.t() | nil
   def model_name(payload) when is_map(payload), do: ModelNames.display_name(text(payload, :model))
 
-  @doc "A run as a person reads it, from its event's payload: `Implementation run 2`, `Run` with no kind."
+  @doc "A run as a person reads it, from its event's payload: `Code #2`, `Run` with no kind."
   @spec run_name(map()) :: String.t()
   def run_name(payload) do
-    name = kind_name(text(payload, :run_kind))
-    run = if name, do: "#{name} run", else: "Run"
-    run <> suffix(" ", count(payload, :run_number))
+    name = run_kind_name(text(payload, :run_kind))
+    name <> suffix(" #", count(payload, :run_number))
+  end
+
+  defp run_kind_name(nil), do: "Run"
+
+  defp run_kind_name(kind) do
+    Map.get_lazy(@run_kind_names, kind, fn -> kind |> String.replace("_", " ") |> String.capitalize() end)
   end
 
   defp record_phase(payload), do: text(payload, :record_phase) || "its phase"
@@ -871,6 +896,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   # A payload validated on write has atom keys; a legacy record may have kept them as strings.
   defp field(payload, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
+
+  # Who asked for a run's service (`service.started`).
+  defp started_by(by), do: Map.get(%{"manifest" => "named by the manifest", "agent" => "started by the agent", "conductor" => "attached by the Conductor"}, by)
 
   defp text(payload, key) do
     case field(payload, key) do

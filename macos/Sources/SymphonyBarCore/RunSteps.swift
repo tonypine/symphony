@@ -142,16 +142,56 @@ public struct RunNow: Equatable {
         }
     }
 
+    /// The setup step a host run is on while it sets up its sandbox (`running.setup_step`), with an image pull's bytes.
+    public struct SetupStep: Equatable, Decodable {
+        public var step: String
+        public var bytesDone: Int64?
+        public var bytesTotal: Int64?
+
+        public init(step: String, bytesDone: Int64? = nil, bytesTotal: Int64? = nil) {
+            self.step = step
+            self.bytesDone = bytesDone
+            self.bytesTotal = bytesTotal
+        }
+
+        /// "Pull the run image · 1.2 of 3.4 GB": the step, and how far it got when it tells.
+        public var line: String {
+            guard let done = bytesDone, let total = bytesTotal, total > 0 else { return step }
+            return step + RunGroupModel.metaSeparator + Self.bytes(done, of: total)
+        }
+
+        /// "1.2 of 3.4 GB", "120 of 800 MB": both in the unit of the total.
+        static func bytes(_ done: Int64, of total: Int64) -> String {
+            let (unit, size): (String, Double) = total >= 1_000_000_000 ? ("GB", 1e9) : total >= 1_000_000 ? ("MB", 1e6) : ("KB", 1e3)
+            func figure(_ bytes: Int64) -> String {
+                let value = Double(bytes) / size
+                return value >= 100 ? String(format: "%.0f", value) : String(format: "%.1f", value)
+            }
+            return "\(figure(done)) of \(figure(total)) \(unit)"
+        }
+    }
+
     public var currentStep: CurrentStep?
     public var lines: [TranscriptLine]
     /// The run these are of, nil when the read doesn't say: only that run's block shows them.
     public var runID: String?
+    /// The run's phase as Symphony holds it: `setting_up` while a host run sets up its sandbox, else `running`.
+    public var phase: String?
+    public var setupStep: SetupStep?
 
-    public init(currentStep: CurrentStep?, lines: [TranscriptLine], runID: String? = nil) {
+    public init(currentStep: CurrentStep?, lines: [TranscriptLine], runID: String? = nil, phase: String? = nil, setupStep: SetupStep? = nil) {
         self.currentStep = currentStep
         self.lines = lines
         self.runID = runID
+        self.phase = phase
+        self.setupStep = setupStep
     }
+
+    /// The run sets up its sandbox: nothing of its agent works yet.
+    public var isSettingUp: Bool { phase == Self.settingUp }
+    public static let settingUp = "setting_up"
+    /// The badge's word while the run sets up (Tony, 2026-12-08).
+    public static let settingUpWord = "Setting up sandbox"
 
     /// The ticket read's `running`, nil when no run is working on the ticket or the read doesn't say.
     public static func decode(issue data: Data) -> RunNow? {
@@ -159,12 +199,17 @@ public struct RunNow: Equatable {
             let runId: String?
             let currentStep: CurrentStep?
             let recentLines: [Lossy]?
+            let phase: String?
+            let setupStep: SetupStep?
         }
         struct Issue: Decodable {
             let running: Running?
         }
         guard let running = (try? TranscriptLine.decoder.decode(Issue.self, from: data))?.running else { return nil }
-        return RunNow(currentStep: running.currentStep, lines: (running.recentLines ?? []).compactMap(\.line), runID: running.runId)
+        return RunNow(
+            currentStep: running.currentStep, lines: (running.recentLines ?? []).compactMap(\.line), runID: running.runId,
+            phase: running.phase, setupStep: running.setupStep
+        )
     }
 
     /// A line, or nothing when it doesn't decode, so one odd line doesn't lose the others.
@@ -248,6 +293,11 @@ public struct RunStep: Equatable, Identifiable {
     public var screenshots: [TicketScreenshot] = []
     /// The facts the run recorded while it was in this step, oldest first: drawn in its conversation where recorded.
     public var facts: [RunFact] = []
+    /// A step of the central list the repository's manifest leaves empty (`outcome` `empty`): it ran nothing.
+    public var ranNothing = false
+    /// Not a step but Symphony refusing the run's push between two steps (`git.push_failed`): a failed row that stops
+    /// nothing, since the run goes on to its next step.
+    public var isPushRefusal = false
 
     public init(
         id: String, stepID: String, title: String, state: State, reason: String? = nil, durationSeconds: Int? = nil,
@@ -278,7 +328,7 @@ public struct RunStep: Equatable, Identifiable {
 
     /// A step the run stopped at: one that failed to run (not a QA check that judged the change failed), or asked.
     public var stopsTheRun: Bool {
-        state == .paused || (state == .failed && answer?.judgement != .failed)
+        state == .paused || (state == .failed && answer?.judgement != .failed && !isPushRefusal)
     }
 
     /// Whether the step has lines to unfold into: a transcript, or the run now's lines. The step the run now is on
@@ -403,7 +453,7 @@ public struct RunGroupModel: Equatable, Identifiable {
 
     /// The run's id.
     public var id: String
-    /// "Implementation run 2".
+    /// "Code #2".
     public var title: String
     public var state: State
     /// "Running", "Passed", "Sent back", "Handoff".
@@ -433,6 +483,9 @@ public struct RunGroupModel: Equatable, Identifiable {
     /// The facts the run recorded outside its steps, oldest first: drawn in its conversation where recorded, or after
     /// its steps.
     public var facts: [RunFact] = []
+    /// While the run sets up its sandbox, the step it is on (`RunNow.SetupStep.line`): the line under its head says it
+    /// instead of its model and time.
+    public var setupLine: String?
     /// The Conductor's turn (run kind `conductor`): the timeline folds it behind "Show all events", where its update
     /// stands on its own.
     public var isMechanical = false
@@ -484,8 +537,10 @@ public struct RunGroupModel: Equatable, Identifiable {
     /// The line under the run's head (the prototype's `.run-meta`): "Claude Opus 5.5 · 12 min · 600K tokens · Asked
     /// you a question", the time so far while it runs. Nil when it has none of them.
     public var meta: String? {
+        if let setupLine { return setupLine }
         let reason = endReason.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }
-        let parts: [String] = [model, duration, tokensText, outcome, reason].compactMap { $0 }
+        // The run's time is the header's, at its end: said once (Tony, 2026-12-09).
+        let parts: [String] = [model, tokensText, outcome, reason].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: Self.metaSeparator)
     }
 
@@ -505,14 +560,14 @@ public struct RunGroupModel: Equatable, Identifiable {
         return isLive ? "after \(step.title)" : "ended after \(step.title)"
     }
 
-    /// The header for VoiceOver: "Implementation run 2, running, on Tests, 42 minutes, 1.2M tokens".
+    /// The header for VoiceOver: "Code #2, running, on Tests, 42 minutes, 1.2M tokens".
     public var accessibilityLabel: String {
         let spoken = durationSeconds.map(Overview.spokenDuration)
         let new = showsNewDot ? TimelineEntry.newWords : nil
         return ([title, word.lowercased(), whereText, spoken, tokensText, model, new].compactMap { $0 }).joined(separator: ", ")
     }
 
-    /// The fold's button: "Expand Implementation run 1, failed".
+    /// The fold's button: "Expand Code #1, failed".
     public func foldAccessibilityLabel(folded: Bool) -> String {
         (folded ? "Expand " : "Collapse ") + title + ", " + word.lowercased()
     }
@@ -579,8 +634,8 @@ public struct RunGroupModel: Equatable, Identifiable {
         } else {
             nil
         }
-        let modelID = (run.model ?? started?.payload.model)?.trimmingWhitespace().nonEmpty
-        let model = run.modelName?.trimmingWhitespace().nonEmpty ?? modelID.map(ModelName.display)
+        let modelID = (run.model ?? started?.payload.model)?.trimmingWhitespace().nonEmpty.flatMap(Self.namedModel)
+        let model = run.modelName?.trimmingWhitespace().nonEmpty.flatMap(Self.namedModel) ?? modelID.map(ModelName.display)
         let effort = (run.effort ?? started?.payload.effort)?.trimmingWhitespace().nonEmpty
         let live = state == .running
         var (steps, spans) = stepsAndSpans(events, live: live, runNow: runNow, reference: reference)
@@ -601,7 +656,14 @@ public struct RunGroupModel: Equatable, Identifiable {
         // A run on no step (one that walks none, a QA or Code Review run, or one between steps) has its newest lines
         // under the run itself.
         if live, let runNow, runNow.currentStep == nil { group.liveLines = runNow.lines }
+        // A host run setting up its sandbox says so, and the step it is on, until its agent works.
+        if live, let runNow, runNow.isSettingUp {
+            group.word = RunNow.settingUpWord
+            group.setupLine = runNow.setupStep?.line
+        }
+        // The badge reads the outcome alone; why the run ended goes on its meta line.
         group.endReason = ended?.payload.reason?.trimmingWhitespace().nonEmpty
+            ?? (live ? nil : TicketEventsPayload.exitReason(run.exit ?? ended?.payload.exit))
         group.endAnswer = ended?.payload.answer.flatMap { $0.entries.isEmpty ? nil : $0 }
         group.transcript = ended?.artifacts.first { $0.kind == "transcript" }?.sessionLines
         group.screenshots = outside
@@ -614,6 +676,9 @@ public struct RunGroupModel: Equatable, Identifiable {
             .map { RunConductorMessage(message: $0, afterStep: afterStep($0.at, steps: steps, spans: spans)) }
         return group
     }
+
+    /// A model Symphony names, not "none": a run with no model says nothing of it.
+    static func namedModel(_ model: String) -> String? { model.lowercased() == "none" ? nil : model }
 
     /// The step a message written at `at` comes after: the last that started before it. Nil puts it before the first step.
     /// A message with no time, or in a run whose steps carry no times, comes after the last.
@@ -684,21 +749,61 @@ public struct RunGroupModel: Equatable, Identifiable {
                 id: count == 1 ? stepID : "\(stepID)#\(count)", stepID: stepID, title: title?.trimmingWhitespace().nonEmpty ?? stepID,
                 state: .current
             ))
+            // A step the run enters again after Symphony refused its push says so.
+            if steps.dropLast().last?.isPushRefusal == true { steps[steps.count - 1].title += againSuffix }
             if let at { startedAt[steps.count - 1] = at }
             return steps.count - 1
         }
 
-        for event in events where event.type == "step.started" || event.type == "step.completed" {
-            guard let stepID = event.payload.stepID?.trimmingWhitespace().nonEmpty else { continue }
+        var setupIndex: [String: Int] = [:]
+        for event in events where event.type == setupStepType {
+            guard let name = event.payload.step?.trimmingWhitespace().nonEmpty else { continue }
+            let started = event.payload.startedAt.flatMap(TicketPage.date)
+            let key = name + "|" + (event.payload.startedAt ?? "")
+            let index = setupIndex[key] ?? begin(setupStepPrefix + name, title: name, at: started)
+            setupIndex[key] = index
+            var step = steps[index]
+            switch event.payload.state {
+            case "done", "cached":
+                step.state = .done
+                step.reason = event.payload.state == "cached" ? cachedReason : nil
+            case "failed":
+                step.state = .failed
+                step.reason = event.payload.error?.trimmingWhitespace().nonEmpty
+                step.reasonDetail = step.reason
+            default:
+                step.state = .current
+            }
+            if step.state != .current, let ended = event.payload.endedAt.flatMap(TicketPage.date) {
+                endedAt[index] = ended
+                if let started { step.durationSeconds = max(Int(ended.timeIntervalSince(started)), 0) }
+            }
+            steps[index] = step
+        }
+
+        for event in events where event.type == "step.started" || event.type == "step.completed" || event.type == pushRefusedType {
             let at = event.date
+            if event.type == pushRefusedType {
+                var refusal = RunStep(
+                    id: "\(pushRefusedType)#\(steps.count)", stepID: pushRefusedType,
+                    title: event.payload.reason?.trimmingWhitespace().nonEmpty ?? pushRefusedTitle, state: .failed
+                )
+                refusal.isPushRefusal = true
+                steps.append(refusal)
+                continue
+            }
+            guard let stepID = event.payload.stepID?.trimmingWhitespace().nonEmpty else { continue }
             if event.type == "step.started" {
                 _ = begin(stepID, title: event.payload.title, at: at)
                 continue
             }
             let index = steps.lastIndex { $0.stepID == stepID && $0.state == .current } ?? begin(stepID, title: event.payload.title, at: nil)
             var step = steps[index]
-            if let title = event.payload.title?.trimmingWhitespace().nonEmpty { step.title = title }
+            if let title = event.payload.title?.trimmingWhitespace().nonEmpty {
+                step.title = step.title.hasSuffix(againSuffix) ? title + againSuffix : title
+            }
             (step.state, step.reason) = completion(event.payload)
+            step.ranNothing = event.payload.outcome?.lowercased() == "empty"
             step.answer = event.payload.answer
             if step.state == .failed { step.reasonDetail = event.payload.reason?.trimmingWhitespace().nonEmpty }
             if let ms = event.payload.durationMs {
@@ -711,8 +816,9 @@ public struct RunGroupModel: Equatable, Identifiable {
             if let at { endedAt[index] = at }
         }
 
-        // The run now's step, written to the read before the feed has its start.
-        if live, let current = runNow?.currentStep, !steps.contains(where: { $0.stepID == current.id && $0.state == .current }) {
+        // The run now's step, written to the read before the feed has its start; its setup step is the feed's own.
+        if live, let current = runNow?.currentStep, current.id != setupCurrentStepID,
+           !steps.contains(where: { $0.stepID == current.id && $0.state == .current }) {
             _ = begin(current.id, title: current.title, at: current.startedDate)
         }
 
@@ -731,6 +837,18 @@ public struct RunGroupModel: Equatable, Identifiable {
 
     static let endedInStep = "The run ended during this step"
 
+    /// A host run's setup steps (`run.setup_step`): drawn first among its steps, each with its time.
+    public static let setupStepType = "run.setup_step"
+    /// Symphony refused the run's push (`git.push_failed`), as the step rows say it.
+    public static let pushRefusedType = "git.push_failed"
+    static let pushRefusedTitle = "Push refused"
+    /// The title of a step the run enters again after a refused push.
+    public static let againSuffix = " (again)"
+    static let setupStepPrefix = "setup:"
+    /// The id the ticket read gives the setup step a run is on.
+    static let setupCurrentStepID = "setup"
+    static let cachedReason = "Cached"
+
     /// A `step.completed`'s state and its reason. A step that ran to an answer and judged it (a QA check's
     /// `result.status`) is drawn with what it judged; "the step ran" is not what the row says.
     static func completion(_ payload: TicketEventsPayload.Payload) -> (RunStep.State, String?) {
@@ -746,6 +864,43 @@ public struct RunGroupModel: Equatable, Identifiable {
         case "empty": return (.skipped, payload.reason?.trimmingWhitespace().nonEmpty.map { "nothing to run: \($0)" } ?? "nothing to run")
         default: return (.done, payload.reason?.trimmingWhitespace().nonEmpty)
         }
+    }
+}
+
+/// A row of a run's step list: a step, or steps in a row that ran nothing because the repository's manifest names no
+/// check for them, drawn as one row that unfolds into them ("7 checks skipped: the manifest has no checks").
+public enum StepListItem: Equatable, Identifiable {
+    case step(RunStep)
+    case ranNothing([RunStep])
+
+    public var id: String {
+        switch self {
+        case let .step(step): step.id
+        case let .ranNothing(steps): "ran-nothing:" + (steps.first?.id ?? "")
+        }
+    }
+
+    /// The fewest steps in a row that fold into one row.
+    public static let foldsFrom = 2
+
+    /// `steps` as their rows, oldest first.
+    public static func items(_ steps: [RunStep]) -> [StepListItem] {
+        var items: [StepListItem] = []
+        var run: [RunStep] = []
+        func flush() {
+            if run.count >= foldsFrom { items.append(.ranNothing(run)) } else { items += run.map(StepListItem.step) }
+            run = []
+        }
+        for step in steps {
+            if step.ranNothing { run.append(step) } else { flush(); items.append(.step(step)) }
+        }
+        flush()
+        return items
+    }
+
+    /// "7 checks skipped: the manifest has no checks".
+    public static func ranNothingTitle(_ count: Int) -> String {
+        "\(count) \(count == 1 ? "check" : "checks") skipped: the manifest has no checks"
     }
 }
 

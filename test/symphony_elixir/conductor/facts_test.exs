@@ -314,7 +314,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
         layers: ["api", "screen"],
         summary: "Two sub-tickets: the API, then the list.",
         text: "Approach: the API first.",
-        checks: [%{id: "c1", kind: "outcome", statement: "The list is filtered.", proof: "test"}],
+        checks: [%{id: "c1", kind: "outcome", statement: "The list is filtered.", type: "test", proof: "test"}],
         size: %{tokens: 1, runs: 1},
         sub_tickets: [%{key: "s1", title: "The API filter", ask: "Add it."}]
       }
@@ -442,7 +442,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert facts.asks == [%{event_id: ask.id, source: "linear", text: "Filter the list."}]
       assert %{version: 2, shape: "split", summary: "Two sub-tickets: the API, then the list."} = facts.plan
       assert facts.plan.event_id != written.id
-      assert facts.checks == [%{id: "c1", kind: "outcome", statement: "The list is filtered.", proof: "test", state: "open"}]
+      assert facts.checks == [%{id: "c1", kind: "outcome", statement: "The list is filtered.", type: "test", state: "open"}]
       assert facts.rounds == %{made: 1, limit: 3, left: 2}
 
       # Each ticket whose record names it as parent, with what its own record and events hold.
@@ -455,7 +455,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
                state: "Done",
                pull_request: "merged",
                plan: "The API takes a filter.",
-               checks: [%{id: "c1", kind: "outcome", statement: "The list is filtered.", proof: "test", state: "open"}],
+               checks: [%{id: "c1", kind: "outcome", statement: "The list is filtered.", type: "test", state: "open"}],
                notes: [%{event_id: found.id, tag: "discovery", text: "The endpoint pages by 50."}],
                asks: [%{event_id: child_ask.id, source: "parent", from: family.parent.issue_identifier, text: "Add it."}]
              }
@@ -493,7 +493,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
       facts = Facts.build(TicketState.normalize(root), "final_check", token_cap: nil)
       statement = "The list is filtered."
-      check = &Map.merge(%{id: "c1", kind: "outcome", statement: statement, proof: "test", state: "proved"}, %{proved_by: &1})
+      check = &Map.merge(%{id: "c1", kind: "outcome", statement: statement, type: "test", state: "proved"}, %{proved_by: &1})
 
       assert [mid] = facts.sub_tickets
       assert %{identifier: _, state: "Done", pull_request: "none", notes: [], asks: []} = mid
@@ -530,7 +530,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
   describe "a groomed ticket at the other junctions" do
     setup ctx do
       checks = [
-        %{id: "c1", kind: "outcome", statement: "The button signs in.", proof: "test"},
+        %{id: "c1", kind: "outcome", statement: "The button signs in.", type: "test", proof: "test"},
         %{
           id: "c2",
           kind: "qa",
@@ -542,7 +542,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
           setting: %{source: "live", page: "Login", window: %{width: 1440, height: 900}, appearance: "dark"},
           walked_on: [%{path: "priv/qa_seed/symphony/seed.json", holds: "present"}]
         },
-        %{id: "c3", kind: "outcome", statement: "The export matches.", proof: "attached"}
+        %{id: "c3", kind: "outcome", statement: "The export matches.", proof: "test"}
       ]
 
       plan = %{shape: "single", layers: ["screen"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
@@ -566,18 +566,25 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert facts.ticket.decisions == [%{title: "Scope", answer: "Only the button."}]
 
       assert facts.checks == [
-               %{id: "c1", kind: "outcome", statement: "The button signs in.", proof: "test", state: "proved", proved_by: %{by: "test", test: "login_test › signs in", event_id: proof.id}},
+               %{
+                 id: "c1",
+                 kind: "outcome",
+                 statement: "The button signs in.",
+                 type: "test",
+                 state: "proved",
+                 proved_by: %{by: "test", test: "login_test › signs in", event_id: proof.id}
+               },
                # A turn that writes the checks again sees where the QA check is walked and on what state.
                %{
                  id: "c2",
                  kind: "qa",
+                 type: "qa_step",
                  statement: "The login works.",
-                 proof: "qa",
                  state: "open",
                  setting: %{source: "live", page: "Login", window: %{width: 1440, height: 900}, appearance: "dark"},
                  walked_on: [%{path: "priv/qa_seed/symphony/seed.json", holds: "present"}]
                },
-               %{id: "c3", kind: "outcome", statement: "The export matches.", proof: "attached", state: "waived", waived: "No export exists to attach."}
+               %{id: "c3", kind: "outcome", statement: "The export matches.", type: "test", state: "waived", waived: "No export exists to attach."}
              ]
 
       assert [%{event_id: id, run_id: "run-1", text: "c3 cannot be proved: there is no export."}] = facts.check_notes
@@ -589,9 +596,15 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       # Before the merge, a check that is still open is said plainly; with none open, nothing is.
       assert %{open_checks: %{rule: rule, checks: open}} = Facts.build(ctx.record, "before_merge", token_cap: nil)
       assert rule =~ "still open, and the pull request merges next"
-      assert open == [%{id: "c2", kind: "qa", statement: "The login works.", proof: "qa"}]
+      assert open == [%{id: "c2", kind: "qa", statement: "The login works.", type: "qa_step"}]
       {:ok, _proved} = SymphonyElixir.TicketChecks.prove(ctx.repo, ctx.issue_id, %{check_id: "c2", by: "qa"})
       refute Map.has_key?(Facts.build(ctx.record, "before_merge", token_cap: nil), :open_checks)
+
+      # A check whose proof Symphony found not to hold is open again, with why.
+      fault = %{reason: "skipped", text: "skipped: its run skipped 2 test(s)."}
+      {:ok, _reopened} = SymphonyElixir.TicketChecks.reopen(ctx.repo, ctx.issue_id, "c1", fault)
+      assert [%{id: "c1", state: "open", reopened: ^fault} = reopened | _rest] = Facts.build(ctx.record, "after_coding", token_cap: nil).checks
+      refute Map.has_key?(reopened, :proved_by)
     end
 
     test "a ticket with no plan holds none of it", ctx do

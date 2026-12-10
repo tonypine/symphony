@@ -23,7 +23,8 @@ import (
 // A UI adapter's artifact is $FAKE_ADAPTER (create without --name, then cp out of it); an adapter
 // started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
 // script), and the kill of its session is only recorded. An app service started with `run -d` is
-// kept by name in services, which `ps` lists and `rm` takes from, as a container whose status is
+// kept by name in services, which `ps` lists (with --format, as its service name and image) and
+// `rm` takes from, as a container whose status is
 // $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH; a
 // connect from the sandbox to a service's port is refused while $FAKE_DOCKER_STATE/closed-<name>
 // exists, and the sandbox has no bash while $FAKE_DOCKER_STATE/no-bash does; a `run -d` fails
@@ -73,7 +74,7 @@ start) echo running > "$state/container-$last"; exit 0 ;;
 rm)
   case "$*" in *symphony-svc-*) [ -n "$FAKE_SERVICE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_SERVICE_RM_FAILS" >&2; exit 1; } ;; esac
   for argument; do
-    rm -f "$state/container-$argument" "$state/health-$argument"
+    rm -f "$state/container-$argument" "$state/health-$argument" "$state/svc-$argument"
     [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
   done
   exit 0 ;;
@@ -113,6 +114,9 @@ run)
   name=""; previous=""
   for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
   echo "$name" >> "$state/services"
+  alias=""; previous=""
+  for argument; do [ "$previous" = "--network-alias" ] && alias="$argument"; previous="$argument"; done
+  echo "$alias $last" > "$state/svc-$name"
   echo "${FAKE_SERVICE_STATUS:-running}" > "$state/container-$name"
   [ -n "$FAKE_SERVICE_HEALTH" ] && echo "$FAKE_SERVICE_HEALTH" > "$state/health-$name"
   exit 0 ;;
@@ -121,7 +125,13 @@ pull)
   [ "$last" = "$FAKE_REFUSED_IMAGE" ] && { echo "Error: pull access denied for $last" >&2; exit 1; }
   [ -n "$FAKE_PULL_SECONDS" ] && exec sleep "$FAKE_PULL_SECONDS"
   touch "$state/image-$(echo "$last" | tr / _)"; exit 0 ;;
-ps) [ -f "$state/services" ] && cat "$state/services"; exit 0 ;;
+ps)
+  [ -f "$state/services" ] || exit 0
+  case "$*" in
+  *"--format"*) while read -r name; do cat "$state/svc-$name" 2>/dev/null; done < "$state/services" ;;
+  *) cat "$state/services" ;;
+  esac
+  exit 0 ;;
 update) exit 0 ;;
 exec)
   case "$*" in
@@ -287,6 +297,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
 		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
 		"-e HTTPS_PROXY=http://127.0.0.1:",
+		"-e TMPDIR=/tmp ",
 		"--pull never ",
 		"ghcr.io/tonypine/symphony-run:abc infinity",
 	} {

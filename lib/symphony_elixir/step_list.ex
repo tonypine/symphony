@@ -147,8 +147,24 @@ defmodule SymphonyElixir.StepList do
         do: entry["check"] || entry["fix"] || entry["run"]
   end
 
-  defp manifest_step?(%Step{id: "prepare"}), do: true
-  defp manifest_step?(%Step{box: box}), do: box != nil
+  @doc "Whether `step` runs commands the manifest names: `prepare`, or a step bound to one of its boxes."
+  @spec manifest_step?(Step.t()) :: boolean()
+  def manifest_step?(%Step{id: "prepare"}), do: true
+  def manifest_step?(%Step{box: box}), do: box != nil
+
+  @doc """
+  Every entry of `manifest` that `step` may run, on any host and whatever changed, as the manifest
+  writes it: `prepare`'s `install` and `prepare` commands, the checks of the step's boxes at its
+  cost, the test runners or the wider runs. None for a step of Symphony's own, an agent step or a
+  manifest with no toolchain.
+  """
+  @spec manifest_entries(Step.t(), RepoManifest.t()) :: [map()]
+  def manifest_entries(%Step{} = step, %RepoManifest{} = manifest) do
+    case {manifest_step?(step), toolchain(manifest)} do
+      {true, %Toolchain{} = toolchain} -> entries(step, toolchain)
+      _none -> []
+    end
+  end
 
   defp toolchain(%RepoManifest{toolchains: [toolchain | _rest]}), do: toolchain
   defp toolchain(%RepoManifest{}), do: nil

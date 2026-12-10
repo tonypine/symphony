@@ -506,7 +506,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   defp end_lost_run(run_id, host) do
-    case Report.lost(run_id, "Host #{host.name} was recreated, and the run's sandbox with it.") do
+    case Report.lost(run_id, "Host #{host.name} was recreated, and the run's sandbox with it.", ended_because: "host_recreated") do
       {:ok, _applied} -> :ok
       {:error, reason} -> Logger.warning("Lost run #{run_id} of recreated host #{host.id} was not ended as lost; the host's next report ends it: #{inspect(reason)}")
     end

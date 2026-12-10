@@ -347,7 +347,7 @@ defmodule SymphonyElixir.SituationTest do
     test "says who asked what, by the run's name in the ledger" do
       assert %{
                word: "Waiting on you",
-               cause: "Implementation run 3 asked: How should the times read.",
+               cause: "Code #3 asked: How should the times read.",
                next: "Answer below; the next run starts at once.",
                since: @at,
                waits_on: %{question_id: "q-1"}
@@ -703,6 +703,8 @@ defmodule SymphonyElixir.SituationTest do
       {:no_clone, "its repository names no clone on this Mac for runs on hosts (workspace.source or workspace.repo)", "paused_by_rule", "No clone"},
       {:clone_missing, "its repository's clone /Users/me/web is not on this Mac: it is not a git checkout", "paused_by_rule", "Clone missing"},
       {:no_manifest, "its repository has no .symphony/manifest.yml", "paused_by_rule", "No manifest"},
+      {:invalid_manifest, "Symphony does not take the .symphony/manifest.yml on its repository's base branch: #/apps: Schema does not allow additional properties.", "paused_by_rule",
+       "Invalid manifest"},
       {:start_refused, "host linux-vm refuses its runs: this host has no runner cache", "paused_by_rule", "Host refuses runs"},
       {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
       {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
@@ -1237,19 +1239,19 @@ defmodule SymphonyElixir.SituationTest do
       assert %{
                kind: "working",
                word: "Working on the tests step",
-               cause: "Rework run 2 is answering the review's findings.",
+               cause: "Rework #2 is answering the review's findings.",
                next: "It hands off to Code Review when it pushes.",
                since: @later,
                waits_on: %{step: "tests", run_id: "run-3"},
                step: %{id: "tests", title: "Tests and coverage"},
-               run: %{id: "run-3", kind: "rework", number: 2, label: "Rework run 2"}
+               run: %{id: "run-3", kind: "rework", number: 2, label: "Rework #2"}
              } = compute(record(), events, live(%{running: %{@id => %{run_kind: "rework", started_at: @at}}}))
     end
 
     test "with no step open it reads the run" do
       running = live(%{running: %{@id => %{run_kind: :qa, started_at: @at}}})
 
-      assert %{word: "Working", cause: "QA run is walking the user journeys.", next: "It hands off to Merging when it passes.", since: @at, step: nil, waits_on: nil} = compute(record(), [], running)
+      assert %{word: "Working", cause: "QA is walking the user journeys.", next: "It hands off to Merging when it passes.", since: @at, step: nil, waits_on: nil} = compute(record(), [], running)
 
       completed = event("step.completed", %{step_id: "code", title: "Write", mode: "delegated", outcome: "passed"}, %{run_id: "run-3"})
       assert compute(record(), [started(), completed], running).step == nil
@@ -1260,6 +1262,11 @@ defmodule SymphonyElixir.SituationTest do
       running = live(%{running: %{@id => %{run_kind: "implementation", started_at: @at, step: step}}})
 
       assert %{word: "Working on the build step", since: @later, step: %{id: "build", title: "Build"}} = compute(record(), [], running)
+    end
+
+    test "a host run that sets up its sandbox says so until its agent works" do
+      running = live(%{running: %{@id => %{run_kind: "implementation", started_at: @at, setting_up: true}}})
+      assert %{word: "Setting up sandbox"} = compute(record(), [], running)
     end
 
     test "a run the ledger ended is not the run now" do
@@ -1381,6 +1388,11 @@ defmodule SymphonyElixir.SituationTest do
       facts = Situation.live_facts(snapshot, @at)
 
       assert facts.running == %{"a" => %{run_kind: "qa", started_at: @at, step: nil}}
+
+      setting_up = %{issue_id: "s", run_kind: "implementation", started_at: @at, host_run: %{setup: %{phase: "setting_up"}}}
+      facts_setting_up = Situation.live_facts(%{snapshot | running: [setting_up]}, @at)
+      assert facts_setting_up.running["s"].setting_up == true
+      assert {:setting_up, false, false, nil, nil, nil} = Situation.live_signature(facts_setting_up)["s"]
       assert facts.retrying["b"] == %{attempt: 2, error: "boom", delay_type: nil, sign_in: nil, due_at: ~U[2026-10-30 09:01:00.000Z]}
       assert facts.retrying["c"].due_at == nil
       assert facts.slot_waiting["d"].reason == "work slots full"
@@ -1437,9 +1449,9 @@ defmodule SymphonyElixir.SituationTest do
       assert Situation.sync(stored_record(), live(arrange("waiting_for_slot"))) == :unchanged
 
       assert {:ok, %Event{payload: second, phase: "Todo"} = event} = Situation.sync(stored_record(), live(arrange("working")))
-      assert %{from: "waiting_for_slot", to: "working", cause: "Implementation run is writing the code."} = second
+      assert %{from: "waiting_for_slot", to: "working", cause: "Code is writing the code."} = second
       assert event.actor == %{kind: :machine}
-      assert %{title: "Working", detail: "Implementation run is writing the code."} = event.summary
+      assert %{title: "Working", detail: "Code is writing the code."} = event.summary
 
       assert [_first, _second] = changes()
     end

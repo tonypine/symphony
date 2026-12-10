@@ -68,7 +68,7 @@ final class TimelineQuietTests: XCTestCase {
         // A run's note reads whole, every line of it, by the run.
         guard case let .entry(note)? = folded.items.first(where: { $0.run == nil }) else { return XCTFail("The note is the newest entry") }
         XCTAssertEqual(note.detail, "QA plan:\n1. Open the page.\n2. Walk step 2.")
-        XCTAssertEqual(note.actor, "QA run 2")
+        XCTAssertEqual(note.actor, "QA #2")
         XCTAssertEqual(TimelineModel.showAllEvents, "Show all events")
     }
 
@@ -125,9 +125,9 @@ final class TimelineQuietTests: XCTestCase {
             if case let .entry(entry) = item, entry.finding != nil { return entry }
             return nil
         }
-        XCTAssertEqual(cards.map { $0.finding?.resolution }, ["Resolved by Tony", "Resolved in QA run 2"])
+        XCTAssertEqual(cards.map { $0.finding?.resolution }, ["Resolved by Tony", "Resolved in QA #2"])
         XCTAssertEqual(cards.last?.eventIDs, ["f1", "r1"])
-        XCTAssertEqual(cards.last?.finding?.accessibilityLabel, "Finding, The row is cut, Expected whole., Resolved in QA run 2")
+        XCTAssertEqual(cards.last?.finding?.accessibilityLabel, "Finding, The row is cut, Expected whole., Resolved in QA #2")
         // An open finding says nothing of a resolution.
         XCTAssertNil(TimelineFinding(title: "Open").resolution)
     }

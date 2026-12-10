@@ -796,7 +796,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       refusing = Keyword.put(opts, :creation, linear: :later, store: RefusingStore)
       response = DynamicTool.execute("linear_create_subissue", %{"title" => "Slice", "description" => "body"}, refusing)
       assert %{"error" => %{"code" => "subissue_not_created", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "Symphony did not create the sub-issue: Symphony couldn't store the ticket: :disk_full"
+      assert message =~ "Symphony did not create the sub-issue: Symphony couldn't store the ticket. The disk is full."
     end
 
     test "returns explicit error payloads for blocked_by refusals" do
@@ -1455,6 +1455,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"maxItems" => 3, "items" => %{"required" => ["kind", "text"], "properties" => %{"kind" => %{"enum" => ["good", "cost", "risk"]}}}} = tradeoffs
       assert %{"type" => "array", "items" => %{"type" => "string"}, "description" => unlocks} = option["properties"]["unlocks"]
       assert unlocks =~ "picking it grants each one for this ticket only"
+      assert %{"type" => "array", "items" => %{"type" => "string"}, "description" => waives} = option["properties"]["waives"]
+      assert waives =~ "the person's pick records each one as waived by them, an outcome included"
       assert description =~ "To change an agent-protected file, ask with an option whose `unlocks` names it"
       assert description =~ "a request without options is refused"
       assert description =~ "The question stands alone"
@@ -2414,6 +2416,40 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
   end
 
+  test "github.push_branch refuses a changed manifest Symphony does not take, naming the loader's problems" do
+    workspace = tmp_workspace!("github-push-branch-manifest")
+    base = String.duplicate("c", 40)
+
+    try do
+      git_runner = fn
+        ["branch", "--show-current"], _opts -> {"auto/ACME-3051\n", 0}
+        ["remote" | _rest], _opts -> {"git@github.com:acme/symphony.git\n", 0}
+        ["config" | _rest], _opts -> {"", 1}
+        ["ls-remote", "--symref", "origin", "HEAD"], _opts -> {"ref: refs/heads/main\tHEAD\n", 0}
+        ["ls-remote" | _rest], _opts -> {"#{base}\trefs/heads/main\n", 0}
+        ["fetch" | _rest], _opts -> {"", 0}
+        ["ls-tree" | _rest], _opts -> {"", 0}
+        ["merge-base" | _rest], _opts -> {base <> "\n", 0}
+        ["diff", "--name-only", _range, "--", ".symphony/manifest.yml"], _opts -> {".symphony/manifest.yml\n", 0}
+        ["diff" | _rest], _opts -> {"", 0}
+        ["show", "refs/heads/auto/ACME-3051:.symphony/manifest.yml"], _opts -> {"version: 6\nstatus: mapped\n", 0}
+        ["push" | _rest], _opts -> flunk("the push should be refused")
+      end
+
+      opts = github_tool_opts(workspace, git_runner: git_runner)
+      response = DynamicTool.execute("github_push_branch", %{}, opts)
+
+      assert response["success"] == false
+      assert %{"error" => %{"code" => "manifest_invalid", "message" => message, "problems" => [problem]}} = Jason.decode!(response["output"])
+      assert problem =~ "\"required\":[\"facts_hash\",\"products\",\"toolchain\"]"
+      assert message =~ "changes .symphony/manifest.yml into one Symphony does not take"
+      assert message =~ problem
+      assert message =~ "check the file with manifest_check"
+    after
+      File.rm_rf(workspace)
+    end
+  end
+
   test "github.push_branch refusals name the push check command and the recorded failures" do
     workspace = tmp_workspace!("github-push-branch-push-check")
     head = String.duplicate("a", 40)
@@ -2754,7 +2790,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
                sync.(:protected)
 
       assert message =~ "changes write-protected files itself: .agents/skills/push/SKILL.md"
-      assert message =~ "linear_create_subissue"
+      assert message =~ "linear_request_human_action, an option whose `unlocks` names them"
 
       assert {false, %{"error" => %{"code" => "git_merge_failed", "status" => 2, "output" => "local changes would be overwritten", "message" => message}}} =
                sync.(:refused)

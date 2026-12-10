@@ -161,8 +161,8 @@
        {
         "type": "question",
         "decision_id": "c-1245-request",
-        "title": "Stop Rework run 2?",
-        "question": "Stop Rework run 2 and send the ticket back with the build error?",
+        "title": "Stop Rework #2?",
+        "question": "Stop Rework #2 and send the ticket back with the build error?",
         "options": [
          {
           "label": "Stop and send back",

@@ -188,6 +188,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
     DirectorPriority,
     DirectorQueue,
     DirectorRulings,
+    ErrorSentence,
     ProviderReserves
   }
 
@@ -445,7 +446,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
         error_response(conn, 404, "ticket_not_found", reason)
 
       {:error, reason} ->
-        error_response(conn, 502, "store_error", inspect(reason))
+        error_response(conn, 502, "store_error", ErrorSentence.describe_failure("Symphony could not store it.", reason))
     end
   end
 
@@ -779,7 +780,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
   end
 
   defp respond_linear_error(conn, reason),
-    do: error_response(conn, 502, "linear_error", "Linear request failed: #{inspect(reason)}")
+    do: error_response(conn, 502, "linear_error", ErrorSentence.describe_failure("The Linear request failed.", reason))
 
   # A present, trimmed parameter, else the request error naming it.
   defp required_param(value, name) do
@@ -809,7 +810,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
 
   defp invalid_slot(slot) do
     count = Config.settings!().execution.max_concurrent_agents
-    {:error, {:invalid_request, "#{inspect(slot)} is not a slot: use a whole number from 1 to #{count}."}}
+    {:error, {:invalid_request, "#{ErrorSentence.quote_value(slot)} is not a slot: use a whole number from 1 to #{count}."}}
   end
 
   defp start_note(note) do

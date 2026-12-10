@@ -44,7 +44,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   require Logger
 
-  alias SymphonyElixir.{Config, HttpServer, PrWatch, Secret, Workflow}
+  alias SymphonyElixir.{Config, ErrorSentence, HttpServer, PrWatch, Secret, Workflow}
   alias SymphonyElixir.Config.{Cache, LineEditor}
   alias SymphonyElixir.GitHub.{PullRequest, RelaySupervisor, WebhookSecret}
   alias SymphonyElixir.PrWatch.Health
@@ -266,7 +266,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     end
   end
 
-  def check(step, _ctx), do: {:error, %{detail: "There is no setup step named #{inspect(step)}.", fix: "Use one of the steps the section lists."}}
+  def check(step, _ctx), do: {:error, %{detail: "There is no setup step named “#{step}”.", fix: "Use one of the steps the section lists."}}
 
   @doc "Runs one step; `params` carries a URL relay's `url` for `relay`."
   @spec run(String.t(), map(), keyword() | map()) :: result()
@@ -935,7 +935,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
     case URI.parse(url) do
       %URI{scheme: "https", host: host} when is_binary(host) and host != "" -> {:ok, url}
-      _other -> {:error, %{detail: "The #{Map.get(@relay_labels, relay, relay)} URL must be an https:// address, got #{inspect(url)}.", fix: "Copy the relay's public URL again."}}
+      _other -> {:error, %{detail: "The #{Map.get(@relay_labels, relay, relay)} URL must be an https:// address, not “#{url}”.", fix: "Copy the relay's public URL again."}}
     end
   end
 
@@ -950,7 +950,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
   end
 
   defp step_param(%{"step" => step}, ctx) when is_binary(step) do
-    if step in step_ids(ctx), do: {:ok, step}, else: {:error, {:not_found, "There is no setup step named #{inspect(step)}."}}
+    if step in step_ids(ctx), do: {:ok, step}, else: {:error, {:not_found, "There is no setup step named #{ErrorSentence.quote_value(step)}."}}
   end
 
   defp step_param(_params, _ctx), do: {:error, {:unprocessable, "Name the step to run in step."}}

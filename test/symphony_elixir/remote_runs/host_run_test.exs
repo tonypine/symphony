@@ -3,8 +3,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
   # to a host with the first-turn prompt and the ticket's plan, then waited on until Symphony read its end.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, Messages, Questions, TicketPlan}
-  alias SymphonyElixir.RemoteRuns.HostRun
+  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, Messages, Questions, TicketEvents, TicketPlan}
+  alias SymphonyElixir.RemoteRuns.{HostRun, SetupSteps}
 
   @issue %Issue{id: "issue-host", identifier: "TP-900", title: "Add the export button", description: "Export the table as CSV", state: "In Progress", repo_key: "default"}
 
@@ -73,10 +73,84 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       :ok = HostRun.notify_usage("run-host-usage", :turn_completed, usage)
       assert_receive {:codex_worker_update, "issue-host", %{event: :turn_completed}}
 
+      # What the agent said and did goes the same way, for the run's turns, last message and live lines.
+      said = %{event: :agent_text, timestamp: DateTime.utc_now(), payload: %{params: %{msg: %{content: "Writing the change."}}}}
+      :ok = HostRun.notify_activity("run-host-usage", said)
+      assert_receive {:codex_worker_update, "issue-host", ^said}
+
       :ok = HostRun.notify_end("run-host-usage", :decided)
       assert Task.await(task) == :ok
       assert HostRun.notify_usage("run-host-usage", :token_count, usage) == :ok
       refute_receive {:codex_worker_update, _issue, _update}, 50
+    end
+
+    test "follows the run's setup and tells the orchestrator the step it is on until the runner prepared the workspace" do
+      recipient = self()
+      task = Task.async(fn -> HostRun.run(@issue, recipient, run_opts("run-host-setup")) end)
+      assert_receive {:host_dispatched, "run-host-setup", _ticket, _kind, _opts}
+      assert_receive {:host_run, "issue-host", %{run_id: "run-host-setup", host_name: nil}}
+
+      pull = %{"step" => "Pull the run image", "state" => "running", "started_at" => "t1", "bytes_done" => 5, "bytes_total" => 10}
+      :ok = HostRun.notify_setup_steps("run-host-setup", [pull])
+      assert_receive {:host_run_setup, "issue-host", "run-host-setup", %{phase: "setting_up", step: "Pull the run image", bytes_done: 5}}
+
+      # The same steps again tell nothing.
+      :ok = HostRun.notify_setup_steps("run-host-setup", [pull])
+      refute_receive {:host_run_setup, _issue, _run, _setup}, 50
+
+      :ok = HostRun.notify_setup("run-host-setup", "run.prepared", %{})
+      assert_receive {:host_run_setup, "issue-host", "run-host-setup", %{phase: "running"}}
+      :ok = HostRun.notify_runner_heard("run-host-setup")
+      refute_receive {:host_run_setup, _issue, _run, _setup}, 50
+
+      assert [%{payload: %{step: "Pull the run image", state: "running"}}] = RunStore.list_ticket_events(@issue.id, types: ["run.setup_step"])
+
+      :ok = HostRun.notify_end("run-host-setup", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "fails its \"Start the runner\" step and ends lost when the runner never calls Symphony within the wait" do
+      HostDispatchDouble.place_on("host-7")
+      recipient = self()
+      opts = run_opts("run-host-unreached", runner_connect_timeout_ms: 50)
+      task = Task.async(fn -> HostRun.run(@issue, recipient, opts) end)
+      assert_receive {:host_dispatched, "run-host-unreached", _ticket, _kind, _opts}
+
+      start = %{"step" => "Start the runner", "state" => "running", "started_at" => "2026-12-09T10:00:00Z"}
+      :ok = HostRun.notify_setup_steps("run-host-unreached", [start])
+      assert_receive {:host_run_setup, "issue-host", "run-host-unreached", %{phase: "setting_up", step: "Start the runner"}}
+
+      # Past the wait the step failed and the run is ended lost in it; the same steps again arm no second wait.
+      log =
+        capture_log(fn ->
+          :ok = HostRun.notify_setup_steps("run-host-unreached", [start])
+          assert_receive {:host_run_setup, "issue-host", "run-host-unreached", %{phase: "setting_up"} = view}, 1_000
+          refute Map.has_key?(view, :step)
+        end)
+
+      assert log =~ "Run run-host-unreached on host host-7 is lost: Start the runner failed: The runner could not reach Symphony"
+
+      assert [_running, %{payload: %{state: "failed", error: "The runner could not reach Symphony"}}] =
+               RunStore.list_ticket_events(@issue.id, types: ["run.setup_step"])
+
+      :ok = HostRun.notify_end("run-host-unreached", :decided)
+      Task.await(task)
+    end
+
+    test "keeps its \"Start the runner\" step once the runner called Symphony within the wait" do
+      recipient = self()
+      task = Task.async(fn -> HostRun.run(@issue, recipient, run_opts("run-host-heard", runner_connect_timeout_ms: 50)) end)
+      assert_receive {:host_dispatched, "run-host-heard", _ticket, _kind, _opts}
+
+      :ok = HostRun.notify_setup_steps("run-host-heard", [%{"step" => "Start the runner", "state" => "running", "started_at" => "t1"}])
+      :ok = HostRun.notify_runner_heard("run-host-heard")
+      assert_receive {:host_run_setup, "issue-host", "run-host-heard", %{phase: "setting_up", step: "Start the runner"}}
+      assert_receive {:host_run_setup, "issue-host", "run-host-heard", %{phase: "setting_up"}}
+      refute_receive {:host_run_setup, _issue, _run, _setup}, 150
+
+      assert [%{payload: %{state: "running"}}, %{payload: %{state: "done"}}] = RunStore.list_ticket_events(@issue.id, types: ["run.setup_step"])
+      :ok = HostRun.notify_end("run-host-heard", :decided)
+      assert Task.await(task) == :ok
     end
 
     test "of red CI carries each failed check's read for the host's failed-check step, which cannot read GitHub" do
@@ -84,7 +158,12 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-ci", ci_failure: ci_failure, run_profile: %{kind: :ci_fix})) end)
 
       assert_receive {:host_dispatched, "run-host-ci", _ticket, :ci_fix, opts}
-      assert opts[:ci_failure] == %{commit_sha: "abc1234", pr_url: nil, failed_checks: [%{name: "tests", job_id: nil, error: ":no_job"}]}
+
+      assert opts[:ci_failure] == %{
+               commit_sha: "abc1234",
+               pr_url: nil,
+               failed_checks: [%{name: "tests", job_id: nil, error: "Symphony could not read the failed job from GitHub. The check has no job to read."}]
+             }
 
       :ok = HostRun.notify_end("run-host-ci", :decided)
       assert Task.await(task) == :ok
@@ -291,6 +370,86 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
 
       assert [%{payload: %{message_id: message_id, run_id: "run-host-10"}}] = read_events()
       assert message_id == message.id
+    end
+  end
+
+  describe "a run on a host Symphony kept the spec of through its restart" do
+    defp keep_spec(run_id, extra \\ %{}) do
+      spec = Map.merge(%{run_id: run_id, host_id: "host-7", kind: "implementation", agent: %{model: "opus"}, ticket: %{repo_key: "default", issue_id: @issue.id, identifier: "TP-900"}}, extra)
+      :ok = RunStore.put_run_spec(run_id, spec)
+    end
+
+    test "is one of the kept runs, with its ticket, kind, agent, host and setup; a pull request's run and an epic review's pass are not" do
+      keep_spec("run-kept")
+      keep_spec("run-kept-pr", %{subject: %{type: "pull_request", number: 7}})
+      keep_spec("run-kept-epic", %{kind: "qa", qa: %{epic_review: true}})
+      :ok = RunStore.put_run_spec("run-kept-bare", %{host_id: "host-7", ticket: %{repo_key: "default", issue_id: @issue.id}})
+      {:ok, _event} = TicketEvents.record("default", @issue.id, "run.prepared", %{run_id: "run-kept"}, run_id: "run-kept")
+
+      assert [kept] = HostRun.kept()
+      assert %{run_id: "run-kept", kind: "implementation", agent: %{model: "opus"}, host_id: "host-7", host_name: nil} = kept
+      assert kept.ticket == %{repo_key: "default", issue_id: "issue-host", identifier: "TP-900"}
+      assert SetupSteps.view(kept.setup) == %{phase: "running"}
+
+      assert run_specs_unreadable(fn -> HostRun.kept() end) == []
+    end
+
+    test "is waited on again as before the restart: its agent's reports reach the orchestrator and its end ends the wait" do
+      keep_spec("run-back")
+      [kept] = HostRun.kept()
+      recipient = self()
+      task = Task.async(fn -> HostRun.resume(kept, recipient) end)
+
+      eventually(fn -> HostRun.awaited?("run-back") end)
+      said = %{event: :agent_text, timestamp: DateTime.utc_now(), payload: %{params: %{msg: %{content: "Still writing."}}}}
+      :ok = HostRun.notify_activity("run-back", said)
+      assert_receive {:codex_worker_update, "issue-host", ^said}
+
+      :ok = HostRun.notify_end("run-back", {:ended, "lost", "The runner is gone"})
+      assert Task.await(task) == {:error, {:host_run_ended, "lost", "The runner is gone"}}
+    end
+
+    test "that ended while Symphony started, its end decided with no task waiting, ends the wait at once" do
+      keep_spec("run-ended")
+      [kept] = HostRun.kept()
+      :ok = RunStore.delete_run_spec("run-ended")
+
+      assert HostRun.resume(kept, nil) == :ok
+    end
+
+    test "takes the wait over from the task of the orchestrator before it, once that task is gone" do
+      keep_spec("run-over")
+      [kept] = HostRun.kept()
+      test = self()
+
+      before =
+        spawn(fn ->
+          {:ok, _owner} = Registry.register(HostRun, "run-over", nil)
+          send(test, :waiting)
+          receive do: (:stop -> :ok)
+        end)
+
+      assert_receive :waiting
+      task = Task.async(fn -> HostRun.resume(kept, nil) end)
+      refute Task.yield(task, 50)
+
+      send(before, :stop)
+      eventually(fn -> Registry.lookup(HostRun, "run-over") == [{task.pid, nil}] end)
+      :ok = HostRun.notify_end("run-over", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "taken back while its runner starts fails that step when the runner never calls Symphony within the wait" do
+      keep_spec("run-starting")
+      step = %{run_id: "run-starting", step: "Start the runner", state: "running", started_at: "t1"}
+      {:ok, _event} = TicketEvents.record("default", @issue.id, "run.setup_step", step, run_id: "run-starting")
+      [kept] = HostRun.kept()
+      recipient = self()
+      task = Task.async(fn -> HostRun.resume(kept, recipient, runner_connect_timeout_ms: 20) end)
+
+      assert_receive {:host_run_setup, "issue-host", "run-starting", %{phase: "setting_up"}}, 1_000
+      :ok = HostRun.notify_end("run-starting", {:ended, "lost", "Start the runner failed"})
+      assert {:error, {:host_run_ended, "lost", _error}} = Task.await(task)
     end
   end
 

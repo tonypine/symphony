@@ -15,7 +15,10 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   after it) when:
 
     * the host reports its runner gone: a runner that ended without delivering its end, a sandbox
-      the host's restart stopped, a runner killed in its sandbox;
+      the host's restart stopped, a runner killed in its sandbox. A host that saw the runner's
+      process end reports it at once, with how it ended (`runner_end`: its exit status and the end
+      of what it printed), and the loss's reason says so: "The runner of run … ended (exit status
+      1) without reporting the run's end. Its last output: …";
     * the host does not list it, its `run.start` no longer waits in the host's command stream
       (`SymphonyElixir.Infrastructure.CommandStream.pending?/4`) and it was dispatched longer than
       the start's grace before the report (`@start_grace_seconds`): the host has no such run, as
@@ -87,8 +90,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
   def after_host_report(%{id: host_id} = host, runs, %DateTime{} = reported_at) when is_list(runs) do
     for %{host_id: ^host_id, run_id: run_id} = spec <- List.wrap(RunStore.list_run_specs()), is_binary(run_id) do
-      with reason when is_binary(reason) <- loss(spec, Enum.find(runs, &(&1["run_id"] == run_id)), host, reported_at),
-           do: end_lost(run_id, host_id, reason)
+      with {reason, loss_opts} <- loss(spec, Enum.find(runs, &(&1["run_id"] == run_id)), host, reported_at),
+           do: end_lost(run_id, host_id, reason, loss_opts)
     end
 
     :ok
@@ -107,7 +110,27 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
         name = Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
         reason = String.slice("Host #{name} did not start run #{run_id}: #{why}", 0, @reason_max)
         start_refused = match?({:permanent, _agent_started_at}, permanence)
-        _ended_or_not = end_lost(run_id, host_id, reason, start_refused: start_refused)
+        _ended_or_not = end_lost(run_id, host_id, reason, start_refused: start_refused, ended_because: "start_declined")
+        :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  @doc """
+  Ends run `run_id` on host `host_id` lost because its runner, started there, never reached Symphony
+  (`SymphonyElixir.RemoteRuns.HostRun`): its loss reads "Start the runner failed: `why`", as a start
+  its host declined in that step does, and the runner is sent `run.stop`, so its sandbox ends as any
+  lost run's does. A run that is not on that host, or ended already, is left alone.
+  """
+  @spec runner_unreached(String.t() | nil, String.t(), String.t(), keyword()) :: :ok
+  def runner_unreached(host_id, run_id, why, opts \\ []) when is_binary(run_id) and is_binary(why) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: ^host_id} when is_binary(host_id) ->
+        if end_lost(run_id, host_id, "Start the runner failed: #{why}", ended_because: "runner_unreached") == :ended,
+          do: stop_when_heard(host_id, run_id, Keyword.get(opts, :command_stream, CommandStream))
+
         :ok
 
       _other ->
@@ -143,7 +166,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
         seconds > @silent_run_seconds do
       reason = "Host #{host_name(host)} has not reported for #{div(seconds, 60)} minutes: its sandboxes and runners are out of reach."
       # A run not ended is checked again at the next poll: one stop is sent, once it ends.
-      if end_lost(run_id, host_id, reason) == :ended, do: stop_when_heard(host_id, run_id, command_stream)
+      if end_lost(run_id, host_id, reason, ended_because: "host_silent") == :ended,
+        do: stop_when_heard(host_id, run_id, command_stream)
     end
 
     after_refusals(Map.new(specs), now)
@@ -157,7 +181,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
 
       case specs do
         %{^run_id => host_id} when seconds > @silent_run_seconds ->
-          end_lost(run_id, host_id, "Symphony could not store the reports of run #{run_id} for #{div(seconds, 60)} minutes: the run cannot report its end.")
+          end_lost(run_id, host_id, "Symphony could not store the reports of run #{run_id} for #{div(seconds, 60)} minutes: the run cannot report its end.", ended_because: "reports_refused")
 
         %{^run_id => _host_id} ->
           :ok
@@ -220,7 +244,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   defp end_stopped(run_id, host) do
     error = "Stopped while host #{host_name(host)} was silent: its runner could not be told."
 
-    case Report.ended(run_id, "stopped", error, wait_for_lock: false) do
+    case Report.ended(run_id, "stopped", error, wait_for_lock: false, ended_because: "host_silent") do
       {:error, :busy} -> end_stopped_after_batch(run_id, host, error)
       ended -> log_unended(ended, run_id, host)
     end
@@ -229,7 +253,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   end
 
   defp end_stopped_after_batch(run_id, host, error) do
-    end_run = fn -> run_id |> Report.ended("stopped", error) |> log_unended(run_id, host) end
+    end_run = fn -> run_id |> Report.ended("stopped", error, ended_because: "host_silent") |> log_unended(run_id, host) end
     {:ok, _task} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, end_run)
     :ok
   end
@@ -292,14 +316,33 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     :ok
   end
 
+  # A run's loss: its reason, kept whole as the run's error, and the `Report.lost/3` options that say
+  # it in fields (why it was lost, how its runner ended). A runner its host saw end says how: its
+  # exit status and the end of what it printed are the loss's reason, the output cut from its start
+  # so the reason fits a run's error.
+  defp loss(spec, %{"runner_gone" => true, "runner_end" => %{"status" => status} = runner_end}, host, _reported_at) do
+    ended = "The runner of run #{spec.run_id} on host #{host_name(host)} ended (#{status}) without reporting the run's end."
+    opts = [ended_because: "runner_ended", runner_status: String.slice(to_string(status), 0, 100)]
+
+    case String.trim(Map.get(runner_end, "output") || "") do
+      "" ->
+        {ended <> " It printed nothing.", opts}
+
+      output ->
+        said = ended <> " Its last output:\n"
+        room = @reason_max - String.length(said)
+        {said <> String.slice(output, -room, room), opts}
+    end
+  end
+
   defp loss(spec, %{"runner_gone" => true}, host, _reported_at),
-    do: "The runner of run #{spec.run_id} on host #{host_name(host)} is gone: its sandbox runs no runner, so the run cannot report again."
+    do: {"The runner of run #{spec.run_id} on host #{host_name(host)} is gone: its sandbox runs no runner, so the run cannot report again.", [ended_because: "runner_gone"]}
 
   defp loss(_spec, %{}, _host, _reported_at), do: nil
 
   defp loss(spec, nil, host, reported_at) do
     if not CommandStream.pending?(host.id, spec.run_id, "run.start") and dispatched_before?(spec, DateTime.add(reported_at, -@start_grace_seconds)),
-      do: "Host #{host_name(host)} has no run #{spec.run_id}: its sandbox and runner are gone."
+      do: {"Host #{host_name(host)} has no run #{spec.run_id}: its sandbox and runner are gone.", [ended_because: "run_missing"]}
   end
 
   # Whether the run's `run.dispatched` was recorded before `bound`; a dispatch the ledger cannot
@@ -324,7 +367,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     :exit, reason -> Logger.warning("Lost run #{run_id} on host #{host_id} was not sent run.stop: #{inspect(reason)}")
   end
 
-  defp end_lost(run_id, host_id, reason, opts \\ []) do
+  defp end_lost(run_id, host_id, reason, opts) do
     Logger.warning("Run #{run_id} on host #{host_id} is lost: #{reason}")
 
     case Report.lost(run_id, reason, opts) do

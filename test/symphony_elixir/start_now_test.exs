@@ -60,6 +60,11 @@ defmodule SymphonyElixir.StartNowTest do
       assert {:error, "A run is already working on it."} = StartNow.check(%{@facts | running?: true})
     end
 
+    test "a run of the ticket that lives on a host with no task waiting on it is the refusal" do
+      assert {:error, "Its run is working on a host."} = StartNow.check(Map.put(@facts, :host_run?, true))
+      assert :ok = StartNow.check(Map.put(@facts, :host_run?, false))
+    end
+
     test "the refusals answer in order: the pauses before the Question before the run" do
       paused = %{
         @facts

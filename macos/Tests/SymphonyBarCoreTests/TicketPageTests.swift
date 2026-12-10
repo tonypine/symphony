@@ -25,7 +25,7 @@ final class TicketPageTests: XCTestCase {
 
         // J3 step 2: run 2, its turn, last activity 14 min ago and tokens against the cap.
         let now = try XCTUnwrap(page.now)
-        XCTAssertEqual(now.run, "Implementation run 2")
+        XCTAssertEqual(now.run, "Code #2")
         XCTAssertEqual(now.model, "claude-opus-5-5 · high")
         XCTAssertEqual(now.runningTime, "22 min")
         XCTAssertEqual(now.turn, 7)
@@ -44,14 +44,14 @@ final class TicketPageTests: XCTestCase {
         XCTAssertEqual(page.runTokens, 1_240_000)
 
         // The timeline: run 1 failed, then run 2 live.
-        XCTAssertEqual(page.timeline.map(\.title), ["Implementation run 1", "Implementation run 2"])
+        XCTAssertEqual(page.timeline.map(\.title), ["Code #1", "Code #2"])
         let failed = page.timeline[0]
         XCTAssertEqual(failed.result, .failed)
         XCTAssertEqual(failed.timeText, "13:03")
         XCTAssertEqual(failed.duration, "22 min")
         XCTAssertEqual(failed.tokensText, "860K")
         XCTAssertEqual(failed.detail, "mix test timed out after 20 min: CheckoutTotalTest hangs on the rounding test")
-        XCTAssertEqual(failed.accessibilityLabel, "13:03, implementation run 1, failed, 22 minutes")
+        XCTAssertEqual(failed.accessibilityLabel, "13:03, code #1, failed, 22 minutes")
         XCTAssertEqual(page.timeline[1].result, .current)
         XCTAssertEqual(page.timeline[1].resultWord, "running")
 
@@ -82,9 +82,9 @@ final class TicketPageTests: XCTestCase {
             TicketPage.Fact(label: "Merged", value: "13:40"),
         ])
         // The approve move shows once although both audit queries returned it.
-        XCTAssertEqual(page.timeline.map(\.title), ["Implementation run 1", "Rework run 1", "Moved to Merging by you", "Merged"])
+        XCTAssertEqual(page.timeline.map(\.title), ["Code #1", "Rework #1", "Moved to Merging by you", "Merged"])
         XCTAssertEqual(page.timeline.map(\.timeText), ["10:02", "12:10", "13:12", "13:40"])
-        XCTAssertEqual(page.timeline[0].accessibilityLabel, "10:02, implementation run 1, done, 29 minutes")
+        XCTAssertEqual(page.timeline[0].accessibilityLabel, "10:02, code #1, done, 29 minutes")
         XCTAssertEqual(page.timeline[3].detail, pullRequest.absoluteString)
     }
 
@@ -356,7 +356,7 @@ final class TicketPageTests: XCTestCase {
         let page = TicketPage(identifier: "P-1", sources: TicketPage.Sources(state: state, runs: runs), now: wallClock, timeZone: utc)
 
         let now = try? XCTUnwrap(page.now)
-        XCTAssertEqual(now?.run, "Agent run 3")
+        XCTAssertEqual(now?.run, "Agent #3")
         XCTAssertNil(now?.model)
         XCTAssertEqual(now?.lastActivity, "2 s ago")
         XCTAssertEqual(now?.pendingTool, "waiting on linear_graphql for 2 min")
@@ -371,7 +371,7 @@ final class TicketPageTests: XCTestCase {
         XCTAssertEqual(page.facts.map(\.label), ["Type", "Pull request"])
         XCTAssertEqual(page.facts[0].value, "Plan")
         XCTAssertEqual(page.facts.first { $0.label == "Pull request" }?.value, "https://example.com/pr")
-        XCTAssertEqual(page.timeline.map(\.title), ["Agent run 1", "Agent run 2", "QA pass run 1", "Agent run 3"])
+        XCTAssertEqual(page.timeline.map(\.title), ["Agent #1", "Agent #2", "QA #1", "Agent #3"])
         XCTAssertEqual(page.timeline.map(\.resultWord), ["failed", "failed", "timeout", "running"])
         XCTAssertEqual(page.timeline[2].duration, "5 min")
     }
@@ -881,12 +881,12 @@ final class TicketPageFeedTests: XCTestCase {
         for _ in 0 ..< 500 where !done() { await Task.yield() }
     }
 
-    /// A page of the feed with QA run 2's result: its verdict and its end.
+    /// A page of the feed with QA #2's result: its verdict and its end.
     private static let qaRunTwoEnded = TicketEventsTests.page(nextSince: "2026-10-18T11:31:00Z", entries: [
         TicketEventsTests.run("run-qa-2", number: 2, status: "ended", exit: "ended normally", verdict: "fail", ended: "2026-10-18T11:31:00Z", events: [
             TicketEventsTests.event("ev-17", seq: 17, type: "finding.recorded", at: "2026-10-18T11:25:00Z", run: "run-qa-2", title: "QA found truncated"),
             TicketEventsTests.event("ev-18", seq: 18, type: "verdict.recorded", at: "2026-10-18T11:30:00Z", run: "run-qa-2", title: "QA verdict: fail", payload: #"{"kind":"qa","outcome":"fail"}"#),
-            TicketEventsTests.event("ev-19", seq: 19, type: "run.ended", at: "2026-10-18T11:31:00Z", run: "run-qa-2", title: "QA run 2 ended", payload: #"{"exit":"ended normally"}"#),
+            TicketEventsTests.event("ev-19", seq: 19, type: "run.ended", at: "2026-10-18T11:31:00Z", run: "run-qa-2", title: "QA #2 ended", payload: #"{"exit":"ended normally"}"#),
         ]),
     ])
 
@@ -897,15 +897,15 @@ final class TicketPageFeedTests: XCTestCase {
 
         XCTAssertEqual(page.repoKey, "web-shop")
         XCTAssertEqual(page.timeline.map(\.title), [
-            "Entered In Progress from Todo", "Implementation run 1", "Entered QA from Code Review", "QA run 1",
-            "Sent back to Rework by QA", "Note by you", "Entered QA from Code Review", "QA run 2",
+            "Entered In Progress from Todo", "Code #1", "Entered QA from Code Review", "QA #1",
+            "Sent back to Rework by QA", "Note by you", "Entered QA from Code Review", "QA #2",
         ])
         let failed = try XCTUnwrap(page.timeline.first { $0.runID == "run-qa-1" })
         XCTAssertEqual(failed.resultWord, "failed")
         XCTAssertEqual(failed.children.last?.title, "QA verdict: fail")
         XCTAssertEqual(failed.children.flatMap(\.screenshots).count, 3)
         XCTAssertEqual(page.timeline.last?.resultWord, "running")
-        // The state's generated_at is the reference: QA run 2 has run 9 minutes.
+        // The state's generated_at is the reference: QA #2 has run 9 minutes.
         XCTAssertEqual(page.timeline.last?.duration, "9 min")
     }
 
@@ -913,7 +913,7 @@ final class TicketPageFeedTests: XCTestCase {
         // An older Symphony: no feed, so the runs and the verdicts make the timeline.
         for events in [nil, TicketEventsPayload()] {
             let page = try fixturePage("ticket-ledger-no-feed", events: events)
-            XCTAssertEqual(page.timeline.map(\.title), ["Implementation run 1", "QA pass run 1", "QA failed"])
+            XCTAssertEqual(page.timeline.map(\.title), ["Code #1", "QA #1", "QA failed"])
             XCTAssertEqual(page.timeline[2].detail, "on bbb2222")
             XCTAssertFalse(page.timeline.contains(where: \.isGroup))
         }
@@ -1059,7 +1059,7 @@ final class TicketPageFeedTests: XCTestCase {
         let text = "Keep the run header visible when the pane is narrow."
         let readPage = TicketEventsResult.loaded(Data(TicketEventsTests.page(nextSince: "2026-10-18T11:19:40Z", entries: [
             TicketEventsTests.run("run-impl-2", kind: "implementation", number: 2, status: "running", started: "2026-10-18T11:19:30Z", events: [
-                TicketEventsTests.event("ev-21", seq: 21, type: "run.started", at: "2026-10-18T11:19:30Z", run: "run-impl-2", title: "Implementation run 2 started"),
+                TicketEventsTests.event("ev-21", seq: 21, type: "run.started", at: "2026-10-18T11:19:30Z", run: "run-impl-2", title: "Code #2 started"),
                 TicketEventsTests.event(
                     "ev-22", seq: 22, type: "message.read", at: "2026-10-18T11:19:40Z", run: "run-impl-2", title: "Message read by a run",
                     payload: #"{"message_id":"ev-20","run_id":"run-impl-2"}"#
@@ -1079,7 +1079,7 @@ final class TicketPageFeedTests: XCTestCase {
         await reader.settle()
         let page = try fixturePage("ticket-ledger", events: reader.events)
         let message = try XCTUnwrap(messages(page).first)
-        XCTAssertEqual(message.detail, "Read by Implementation run 2 at 11:19")
+        XCTAssertEqual(message.detail, "Read by Code #2 at 11:19")
         XCTAssertFalse(message.waitsForRun)
         XCTAssertNotEqual(page.timelineModel(calendar: utcCalendar).items.first?.id, "entry-ev-20")
         let held = try XCTUnwrap(reader.events?.events.first { $0.id == "ev-20" })
@@ -1501,7 +1501,7 @@ final class TicketPageFeedTests: XCTestCase {
         reader.follow(identifier: "SHOP-410", repoKey: "web-shop")
         await reader.settle()
         var page = try fixturePage("ticket-ledger", events: reader.events)
-        XCTAssertEqual(page.timeline.last?.title, "QA run 2")
+        XCTAssertEqual(page.timeline.last?.title, "QA #2")
         XCTAssertEqual(page.timeline.last?.resultWord, "running")
         XCTAssertEqual(page.timeline.last?.result, .current)
 
@@ -1520,11 +1520,11 @@ final class TicketPageFeedTests: XCTestCase {
         XCTAssertEqual(feed.paths.last, "api/v1/repos/web-shop/tickets/SHOP-410/events?group=run&limit=200&since=16")
         page = try fixturePage("ticket-ledger", events: reader.events)
         let run = try XCTUnwrap(page.timeline.last)
-        XCTAssertEqual(run.title, "QA run 2")
+        XCTAssertEqual(run.title, "QA #2")
         XCTAssertEqual(run.resultWord, "failed")
         XCTAssertEqual(run.result, .failed)
         XCTAssertEqual(run.children.last?.title, "QA verdict: fail")
-        XCTAssertEqual(run.foldAccessibilityLabel(folded: true), "Expand QA run 2, failed")
+        XCTAssertEqual(run.foldAccessibilityLabel(folded: true), "Expand QA #2, failed")
         // The fold is kept by run id, the same before and after the read.
         XCTAssertEqual(run.runID, "run-qa-2")
         stream.stop()

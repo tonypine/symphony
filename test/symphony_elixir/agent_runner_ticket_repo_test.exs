@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.AgentRunnerTicketRepoTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.{HostDispatchDouble, PrRun}
@@ -80,8 +82,8 @@ defmodule SymphonyElixir.AgentRunnerTicketRepoTest do
 
     log =
       capture_log(fn ->
-        assert_raise RuntimeError, ~r/\{:ticket_repo, \{:ticket_has_no_repo, "#{unrecorded}"\}\}/, fn -> run.(unrecorded) end
-        assert_raise RuntimeError, ~r/\{:ticket_repo, \{:repo_not_configured, "runner-unconfigured-repo"\}\}/, fn -> run.(unconfigured) end
+        assert_raise RunFailedError, ~r/\{:ticket_repo, \{:ticket_has_no_repo, "#{unrecorded}"\}\}/, fn -> run.(unrecorded) end
+        assert_raise RunFailedError, ~r/\{:ticket_repo, \{:repo_not_configured, "runner-unconfigured-repo"\}\}/, fn -> run.(unconfigured) end
       end)
 
     assert log =~ "could not resolve the repository of its ticket issue_id=\"#{unrecorded}\""

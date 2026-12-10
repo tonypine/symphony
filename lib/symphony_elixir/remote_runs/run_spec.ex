@@ -14,7 +14,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   Run API address the runner reports to (`api_url`) and what the walker reads of the ticket's past
   (`context`, `SymphonyElixir.RemoteRuns.TicketContext`), since the runner has none of Symphony's
   stores. A ticket's run whose last run is gone while its question waited goes on at the question's
-  step with its answer (`resume`, `resume/3`), and asks nothing again.
+  step with its answer (`resume`, `resume/3`), and asks nothing again. It carries the name and
+  email the run's commits are made with (`commit_identity`, `commit_identity/2`): a sandbox has
+  no git identity of its own, and its runner writes this one into the clone's config.
 
   A run's `subject` is what it works for: a ticket (`{:ticket, issue_id}`) or a pull request with
   no ticket (`{:pull_request, %{repository, number, head_sha}}`: its GitHub repository as `gh`
@@ -36,15 +38,18 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   this one and the one before it (`accepted_protocols/0`).
   """
 
-  alias SymphonyElixir.{BuildInfo, PhaseSteps, RepoManifest, RunKind, RunStore, StepList, TicketEvents}
+  alias SymphonyElixir.{BuildInfo, GitConfigCommands, PhaseSteps, RepoManifest, RunKind, RunStore, StepList}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{Control, TicketContext}
   alias SymphonyElixir.Runner.AppServices
   alias SymphonyElixir.StepList.Step
+  alias SymphonyElixir.TicketEvents
+  alias SymphonyElixir.TicketServices
 
   @protocol 1
+  @default_commit_identity %{name: "Symphony AI", email: "symphony-ai@users.noreply.github.com"}
   @qa_pass_step %Step{
     id: "qa_pass",
     title: "QA pass",
@@ -73,6 +78,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             credentials: [],
             caches: [],
             app_service_images: [],
+            services: [],
             adapters: [],
             session: %{resume_id: nil},
             resume: nil,
@@ -80,6 +86,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             ci_failure: nil,
             host_id: nil,
             api_url: nil,
+            commit_identity: @default_commit_identity,
             context: TicketContext.empty()
 
   @typedoc "What a run works for: a ticket, or a pull request with no ticket (see the moduledoc)."
@@ -108,6 +115,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           credentials: [String.t()],
           caches: [%{path: String.t(), sha256: String.t()}],
           app_service_images: [String.t()],
+          services: [AppServices.service()],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
           session: %{resume_id: String.t() | nil},
           resume: resume() | nil,
@@ -115,8 +123,12 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           ci_failure: map() | nil,
           host_id: String.t() | nil,
           api_url: String.t() | nil,
+          commit_identity: commit_identity(),
           context: TicketContext.t()
         }
+
+  @typedoc "The `user.name` and `user.email` a run's commits are made with."
+  @type commit_identity :: %{name: String.t(), email: String.t()}
 
   @typedoc """
   A QA run's pass context: the head its verdict binds to, the PR and its branch, the playbooks' kinds and what
@@ -165,20 +177,25 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   `model` and `effort`; anything else it carries is left out), `egress`, `internet_access` (default `"strict"`),
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `adapters` (the names of the UI adapters its QA tools
-  drive apps with, each carried with its tree and artifact in this build), `resume_id`, `host_id` and `api_url` (the run's Run API address,
+  drive apps with, each carried with its tree and artifact in this build), `commit_identity` (default
+  `commit_identity/2`'s fallback), `resume_id`, `host_id` and `api_url` (the run's Run API address,
   `…/run-api/<run_id>`) are optional, and so are a CI Fix run's `ci_failure` (`SymphonyElixir.PhaseSteps.FailedCheck.read_for_host/3`), a QA run's `qa` (`t:qa/0`) and `qa_steps`
   (the steps of `phases.qa`, of which its agent steps are walked). `phase`, the ticket's phase now, tells the ticket context
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   `subject` is the ticket's (`{:ticket, issue_id}`) unless it names a pull request, whose run reads
   no ticket context. `app_service_images` are the images of the app services the manifest's
-  products start (`SymphonyElixir.Runner.AppServices.needed/1`), as they are named there: the
-  host's agent starts no app service whose image the spec does not name.
+  products start (`SymphonyElixir.Runner.AppServices.needed/1`) and of the services it declares
+  (`declared/1`), as they are named there: the host's agent starts no other image for a
+  pass, and adds no image of a registry other than Docker Hub that the spec does not name. `services`
+  are the services attached to the ticket's runs (`SymphonyElixir.TicketServices.for_run/2`), which
+  the runner starts before the walk; their images are named too.
   """
   @spec build(map(), RunKind.t(), RepoManifest.t(), keyword()) :: t()
   def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
     runner_tree = Keyword.get_lazy(opts, :runner_tree, &BuildInfo.runner_tree/0)
     subject = Keyword.get(opts, :subject, {:ticket, issue_id})
     steps = steps(kind, manifest, opts)
+    services = services(subject, manifest)
 
     %__MODULE__{
       run_id: Keyword.fetch!(opts, :run_id),
@@ -199,7 +216,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       claude_code_version: Keyword.get_lazy(opts, :claude_code_version, &Release.version/0),
       credentials: Keyword.get(opts, :credentials, []),
       caches: Keyword.get(opts, :caches, []),
-      app_service_images: manifest |> AppServices.needed() |> Enum.map(& &1.image),
+      app_service_images: (AppServices.needed(manifest) ++ AppServices.declared(manifest) ++ services) |> Enum.map(& &1.image) |> Enum.uniq(),
+      services: services,
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       resume:
@@ -210,8 +228,32 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       ci_failure: Keyword.get(opts, :ci_failure),
       host_id: Keyword.get(opts, :host_id),
       api_url: Keyword.get(opts, :api_url),
+      commit_identity: Keyword.get(opts, :commit_identity, @default_commit_identity),
       context: context(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, opts)
     }
+  end
+
+  @doc """
+  The git identity Symphony's clone at `directory` commits with, as a run on this Mac does: its
+  `user.name` and `user.email` as git reads them there (the clone's config, else the user's, else
+  the system's), each `Symphony AI <symphony-ai@users.noreply.github.com>`'s when git has none.
+  `env` is added to git's environment (for tests).
+  """
+  @spec commit_identity(Path.t(), [{String.t(), String.t()}]) :: commit_identity()
+  def commit_identity(directory, env \\ []) do
+    %{
+      name: git_config(directory, "user.name", env) || @default_commit_identity.name,
+      email: git_config(directory, "user.email", env) || @default_commit_identity.email
+    }
+  end
+
+  defp git_config(directory, key, env) do
+    options = [stderr_to_stdout: true, env: env]
+
+    case System.cmd("git", ["-C", directory | GitConfigCommands.subcommand_args(["config", "--get", key])], options) do
+      {value, 0} -> if String.trim(value) == "", do: nil, else: String.trim(value)
+      _unset -> nil
+    end
   end
 
   @doc """
@@ -246,6 +288,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   end
 
   defp session_of(_issue_id, _asker), do: nil
+
+  # The services attached to the ticket's runs (`SymphonyElixir.TicketServices`); a pull request's run has none.
+  defp services({:ticket, issue_id}, manifest), do: TicketServices.for_run(issue_id, manifest)
+  defp services({:pull_request, _pull_request}, _manifest), do: []
 
   defp steps(:qa, _manifest, opts) do
     case opts |> Keyword.get(:qa_steps, []) |> Enum.reject(&(&1.mode == "machine")) do

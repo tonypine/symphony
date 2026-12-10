@@ -1,9 +1,10 @@
 defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
   alias SymphonyElixir.{Artifacts, CiWait, ClaudeCode, Codex, DispatchLoop, Handoff, InstructionsHold, Paths}
   alias SymphonyElixir.Inbox.Item
-  alias SymphonyElixir.{Pauses, Questions, TicketEvents, TicketState}
+  alias SymphonyElixir.{Pauses, Questions, TicketEvents, TicketSignals, TicketState}
 
   @repo_key "loop-repo"
   @issue_id "issue-dispatch-loop"
@@ -292,11 +293,32 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     test "a failure is recorded with its reason" do
       down(:DownFailed, :boom)
 
-      assert [%{run_id: "run-1", outcome: %{exit: "failed (:boom)", head: nil}}] =
+      assert [%{run_id: "run-1", outcome: %{exit: "failed (Symphony hit an error it has no words for yet; its log has the details.)", head: nil}}] =
                ticket_dispatches(@issue_id)
 
-      assert [{"run.ended", %{run_id: "run-1", exit: "failed (:boom)", counted: true} = payload}] = ticket_events(@repo_key, @issue_id, "run.ended")
+      assert [{"run.ended", %{run_id: "run-1", exit: "failed (Symphony hit an error it has no words for yet; its log has the details.)", counted: true} = payload}] =
+               ticket_events(@repo_key, @issue_id, "run.ended")
+
       refute Map.has_key?(payload, :head)
+    end
+
+    test "a host run whose runner stopped before it reported says so, from its host and its run.finished, with no ids or terms" do
+      error = "The runner of run run-1 on host symphony-host ended (exit status 1)"
+      finished = %{run_id: "run-1", outcome: "lost", error: error, ended_because: "runner_ended", runner_status: "exit status 1"}
+      :ok = TicketSignals.record_event(@repo_key, @issue_id, "run.finished", finished, run_id: "run-1")
+      run = %{repo_key: @repo_key, run_id: "run-1", issue_id: @issue_id, issue_identifier: @identifier, status: "running"}
+      :ok = RunStore.put_run(run)
+
+      reason = {:host_run_ended, "lost", finished.error}
+      failure = RunFailedError.exception(issue_context: "issue_id=#{@issue_id} issue_identifier=#{@identifier}", reason: reason)
+      pid = start_orchestrator(:DownHostRunLost)
+      log = send_down(pid, "run-1", "In Progress", {failure, []}, host_run: %{host_id: "host-1", host_name: "symphony-host"})
+
+      sentence = "The runner on symphony-host stopped before it reported, with exit status 1."
+      assert [{"run.ended", %{run_id: "run-1", exit: exit}}] = ticket_events(@repo_key, @issue_id, "run.ended")
+      assert exit == "failed (#{sentence})"
+      assert [%{error: ^sentence}] = Enum.filter(RunStore.list_runs(@repo_key, :all), &(&1.run_id == "run-1"))
+      assert log =~ "host_run_ended"
     end
 
     test "a run an unreachable model API stopped counts no attempt" do
@@ -330,7 +352,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       # The run's model and effort, from its start.
       assert %{model: "claude-opus-5-5", effort: "high"} = payload
       assert payload.duration_ms >= 90_000
-      assert ended.summary.title == "Implementation run 3 ended: handoff"
+      assert ended.summary.title == "Code #3 ended: handoff"
 
       # The same run's end delivered again is the same event.
       send_down(pid, "run-handoff", "In Progress", :normal)
@@ -554,7 +576,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert log =~ "PR runs are not retried"
       assert ticket_events(@repo_key, @issue_id, "run.ended") == []
 
-      assert [%{status: "held", error: "agent exited: held on its host: every host that takes its runs is full"}] =
+      assert [%{status: "held", error: "The run is held: every host that takes its runs is full."}] =
                Enum.filter(RunStore.list_runs(@repo_key, :all), &(&1.run_id == "run-held"))
     end
   end

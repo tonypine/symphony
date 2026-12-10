@@ -13,6 +13,7 @@ import (
 type fakeServices struct {
 	mu      sync.Mutex
 	started [][]Service
+	added   [][]Service
 	stops   int
 	fail    error
 }
@@ -24,6 +25,16 @@ func (f *fakeServices) Start(_ context.Context, services []Service) error {
 		return f.fail
 	}
 	f.started = append(f.started, services)
+	return nil
+}
+
+func (f *fakeServices) Add(_ context.Context, services []Service) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return f.fail
+	}
+	f.added = append(f.added, services)
 	return nil
 }
 
@@ -59,6 +70,14 @@ func TestAppServicesAreStartedAndRemovedThroughTheAgentSocket(t *testing.T) {
 	}
 	if len(services.started) != 1 || len(services.started[0]) != 2 || services.started[0][0].Env["POSTGRES_HOST_AUTH_METHOD"] != "trust" || services.started[0][0].Port != 5432 {
 		t.Fatalf("started %+v", services.started)
+	}
+
+	// A request with add starts its services beside the ones that run.
+	if status, body := send(t, socket, http.MethodPost, `{"pass_id":"run-1","add":true,"services":[{"name":"nats","image":"nats:2"}]}`); status != http.StatusOK {
+		t.Fatalf("add %d %s", status, body)
+	}
+	if len(services.started) != 1 || len(services.added) != 1 || services.added[0][0].Name != "nats" {
+		t.Fatalf("started %+v added %+v", services.started, services.added)
 	}
 
 	if status, body := send(t, socket, http.MethodDelete, ""); status != http.StatusOK || services.stops != 1 {
@@ -99,8 +118,16 @@ func TestServicesTheHostCannotStartAreABadGatewayAndAHostWithoutThemSaysSo(t *te
 	if status, body := send(t, socket, http.MethodPost, `{"services":[{"name":"nosuch","image":"nosuch:latest"}]}`); status != http.StatusBadGateway || !strings.Contains(body, "pull access denied") {
 		t.Fatalf("start %d %s", status, body)
 	}
+	if status, body := send(t, socket, http.MethodPost, `{"add":true,"services":[{"name":"nosuch","image":"nosuch:latest"}]}`); status != http.StatusBadGateway || !strings.Contains(body, "pull access denied") {
+		t.Fatalf("add %d %s", status, body)
+	}
 	if status, _ := send(t, socket, http.MethodDelete, ""); status != http.StatusBadGateway {
 		t.Fatalf("stop %d", status)
+	}
+	// A start that failed on its image is told apart from a service that did not run.
+	failing.fail = ImageError{Err: errors.New("app service nosuch (nosuch:latest): pull access denied")}
+	if status, body := send(t, socket, http.MethodPost, `{"add":true,"services":[{"name":"nosuch","image":"nosuch:latest"}]}`); status != http.StatusUnprocessableEntity || !strings.Contains(body, "pull access denied") {
+		t.Fatalf("add %d %s", status, body)
 	}
 
 	none := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: &processTable{}})

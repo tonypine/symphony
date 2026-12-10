@@ -5,7 +5,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{CodeLookup, GitHub, Linear, RunChecks, RunTests, TicketLedger}
+  alias SymphonyElixir.AgentTools.{
+    CodeLookup,
+    GitHub,
+    Linear,
+    ManifestCheck,
+    RunChecks,
+    RunTests,
+    Services,
+    TicketLedger
+  }
+
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
@@ -339,6 +349,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
                       "description" =>
                         "True when picking this option sends the pull request back to Code Review as it is, with no change: the pick moves the ticket to Code Review itself and no rework run starts. Only on a ticket in Rework; elsewhere the request is refused."
                     },
+                    "waives" => %{
+                      "type" => "array",
+                      "items" => %{"type" => "string"},
+                      "description" =>
+                        "The ids of the open checks of the ticket's plan this option waives, e.g. `[\"c2\"]`: the person's pick records each one as waived by them, an outcome included, and the handoff stops waiting on it."
+                    },
                     "unlocks" => %{
                       "type" => "array",
                       "items" => %{"type" => "string"},
@@ -495,8 +511,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "description" =>
         "Read the log of a failed GitHub Actions job in this run's repository, to name a red check's cause instead of guessing it from the job's name. " <>
           "Pass one of run_id (a workflow run: its failed jobs), job_id (one job) or pr_number (the failed checks of a pull request). " <>
-          "Each job comes with its failed steps, its annotations and the last #{SymphonyElixir.GitHub.CiLog.default_line_limit()} lines of its failed steps' log " <>
-          "(at most #{SymphonyElixir.GitHub.CiLog.job_limit()} jobs). failed_only (default true) refuses a job that did not fail; false reads every job and step. " <>
+          "Each job comes with its failed steps, its annotations and the last #{SymphonyElixir.GitHub.CiLog.default_line_limit()} lines of its failed steps' own log " <>
+          "(at most #{SymphonyElixir.GitHub.CiLog.job_limit()} jobs). When a failed step's lines cannot be separated from the job's log, the job's notice says so, names the step, and its log is the end of the whole job's (log_of: job). " <>
+          "failed_only (default true) refuses a job that did not fail; false reads every job and step. " <>
           "A run, job or pull request of another repository is refused.",
       "inputSchema" => %{
         "type" => "object",
@@ -521,6 +538,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # reviewer's or QA's.
   @tool_schemas @tool_schemas ++ [RunTests.tool_spec(), RunChecks.tool_spec()]
 
+  # Reads the workspace's repository manifest as Symphony does, and the manifest's format
+  # (`SymphonyElixir.AgentTools.ManifestCheck`): a read tool, so every run kind has it.
+  @tool_schemas @tool_schemas ++ [ManifestCheck.tool_spec()]
+
   # The infrastructure module's tools (`SymphonyElixir.AgentTools.Infrastructure`), scoped to the
   # repository of the run's ticket: a coding run's tools, never the reviewer's, the Conductor's or QA's,
   # since one of them saves.
@@ -530,6 +551,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # only in the `:conductor` scope: every other run reads its workspace with its own tools.
   @code_lookup_schemas CodeLookup.tool_specs()
   @code_lookup_tools Enum.map(@code_lookup_schemas, & &1["name"])
+
+  # The Conductor's read of its ticket's services (`SymphonyElixir.AgentTools.Services`), listed and
+  # allowed only in the `:conductor` scope: a run on a host reads its own with the runner's tool.
+  @services_schema Services.tool_spec()
+  @services_tool @services_schema["name"]
 
   @tool_names Enum.map(@tool_schemas, & &1["name"])
   @invalid_tool_names Enum.reject(@tool_names, fn name -> Regex.match?(~r/^[a-zA-Z0-9_-]+$/, name) end)
@@ -573,11 +599,13 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_ci_log" => ["run_id", "job_id", "pr_number", "failed_only"],
     "run_tests" => ["files"],
     "run_checks" => [],
+    "manifest_check" => ["show"],
     "review_verdict" => Verdict.tool_arguments(),
     "qa_verdict" => QaVerdict.tool_arguments()
   }
   @allowed_arguments Map.merge(@allowed_arguments, TicketLedger.tool_arguments())
   @allowed_arguments Map.merge(@allowed_arguments, CodeLookup.tool_arguments())
+  @allowed_arguments Map.merge(@allowed_arguments, Services.tool_arguments())
   @allowed_arguments Map.merge(@allowed_arguments, InfrastructureTools.tool_arguments())
   @legacy_tool_aliases %{
     "linear.update_state" => "linear_update_state",
@@ -611,7 +639,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
                      "github_list_pr_review_comments",
                      "github_list_pr_reviews",
                      "github_get_failed_run_log",
-                     "github_ci_log"
+                     "github_ci_log",
+                     "manifest_check"
                    ])
 
   # The QA agent reads like the reviewer and may attach evidence files; it never
@@ -667,7 +696,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   # A Conductor turn reads like the reviewer, records no verdict, and looks at the code through
   # Symphony (it has no file tool of its own).
-  def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas
+  def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas ++ [@services_schema]
 
   def tool_specs(:qa) do
     @tool_schemas
@@ -744,8 +773,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("run_tests", context, args, opts), do: RunTests.run(context, args, opts)
   defp execute_tool("infrastructure_" <> _rest = tool, context, args, _opts), do: InfrastructureTools.call(tool, context, args)
   defp execute_tool("run_checks", context, _args, opts), do: RunChecks.run(context, opts)
+  defp execute_tool("manifest_check", context, args, _opts), do: ManifestCheck.run(context, args)
   defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)
   defp execute_tool("code_read", context, args, _opts), do: CodeLookup.read(context, args)
+  defp execute_tool(@services_tool, context, args, opts), do: Services.read(context, args, opts)
   defp execute_tool("review_verdict", _context, args, opts), do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink))
 
   defp execute_authorized_tool(tool, context, args, opts) do
@@ -769,7 +800,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     end
   end
 
-  defp authorize_tool_scope(tool, opts) when tool in @code_lookup_tools do
+  defp authorize_tool_scope(tool, opts) when tool in @code_lookup_tools or tool == @services_tool do
     case Keyword.get(opts, :tool_scope) do
       :conductor -> :ok
       scope -> {:error, {:tool_scope_rejected, scope, tool}}
@@ -1071,7 +1102,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp tool_error_payload({:ticket_ledger, error}), do: %{"error" => error}
   defp tool_error_payload({:run_tests, error}), do: %{"error" => error}
   defp tool_error_payload({:run_checks, error}), do: %{"error" => error}
+  defp tool_error_payload({:manifest_check, error}), do: %{"error" => error}
   defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
+  defp tool_error_payload({:services, error}), do: %{"error" => error}
   defp tool_error_payload({:infrastructure, error}), do: %{"error" => error}
 
   defp tool_error_payload(:invalid_arguments) do
@@ -1137,6 +1170,16 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "tool_scope_rejected",
         "message" => "qa_verdict records the QA agent's verdict; only a QA session may call it.",
         "tool" => "qa_verdict"
+      }
+    }
+  end
+
+  defp tool_error_payload({:tool_scope_rejected, _scope, @services_tool = tool}) do
+    %{
+      "error" => %{
+        "code" => "tool_scope_rejected",
+        "message" => "#{tool} is the Conductor's read of a ticket's services; a run on a host reads its own with its sandbox's `services` tool.",
+        "tool" => tool
       }
     }
   end
@@ -1720,8 +1763,22 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "protected_paths_changed",
         "message" =>
           "Refused: this branch changes write-protected files itself: #{Enum.join(files, ", ")}. An agent must not change its own " <>
-            "instructions or workflow files. Drop those changes from the branch, and file a follow-up with linear_create_subissue for a person to make them.",
+            "instructions or workflow files without a person's leave. Drop those changes from the branch, or, when the ticket needs them, ask the person with " <>
+            "linear_request_human_action, an option whose `unlocks` names them: their pick lets this branch change them.",
         "files" => files
+      }
+    }
+  end
+
+  defp tool_error_payload({:manifest_invalid, problems}) do
+    %{
+      "error" => %{
+        "code" => "manifest_invalid",
+        "message" =>
+          "Push refused: this branch changes .symphony/manifest.yml into one Symphony does not take, and it would start no run of the " <>
+            "repository once it merged: #{Enum.join(problems, "; ")}. Fix each problem at its place, check the file with manifest_check, " <>
+            "commit, then call github_push_branch again.",
+        "problems" => problems
       }
     }
   end

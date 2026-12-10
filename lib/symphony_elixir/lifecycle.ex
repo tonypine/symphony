@@ -15,7 +15,9 @@ defmodule SymphonyElixir.Lifecycle do
   the five (Backlog, Todo) belongs to no stage.
 
   A stage behind the one the ticket is in reads `passed` (or `skipped`, never entered and with no run counted in it); the one it is
-  in reads `current`, or `paused` while the ticket is held (its record holds a pause). A stage ahead
+  in reads `current`, or `paused` while the ticket is held (`held?/2`: its record holds a pause, or
+  its situation says a pause or a rule keeps every run off it, its repository's pause among them),
+  so a stage no run can work in never reads as worked in. A stage ahead
   reads by the ticket's last move out of it: `sent_back` when it went into Rework (a review's or
   QA's verdict), `passed` when it went on to a later stage, and `not_yet` otherwise or when the ticket
   never entered it.
@@ -105,6 +107,19 @@ defmodule SymphonyElixir.Lifecycle do
     |> TicketEvents.query(limit: :all)
     |> List.wrap()
     |> compute(now |> facts() |> Map.merge(%{running: running, held?: held?}))
+  end
+
+  @held_kinds ["paused_by_rule", "waiting_for_provider"]
+
+  @doc """
+  Whether ticket `record` is held now, which pauses the stage it is in: its record holds a pause, or
+  its `situation` (`SymphonyElixir.Situation.payload/1`) is one a pause or a rule keeps every run off
+  (`paused_by_rule`: Symphony's, its repository's or a dispatch rule's pause; `waiting_for_provider`:
+  its provider paused or out of reach).
+  """
+  @spec held?(map() | nil, map() | nil) :: boolean()
+  def held?(record, situation) do
+    match?(%{pause: %{reasons: _}}, record) or match?(%{kind: kind} when kind in @held_kinds, situation)
   end
 
   @doc "What `compute/2` and `stage_spans/2` need beside the ledger, from the settings, at `now`."

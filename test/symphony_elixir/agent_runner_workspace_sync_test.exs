@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.{TicketEvents, TicketPullRequest}
 
   # Coding-agent stand-in: reports the head its workspace stands on when the turn starts.
@@ -59,7 +61,7 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
     test "never lands from a workspace with local work: the run fails naming it", ctx do
       File.write!(Path.join(ctx.workspace, "notes.txt"), "draft")
 
-      log = capture_log(fn -> assert_raise RuntimeError, ~r/workspace_sync_failed/, fn -> run(ctx) end end)
+      log = capture_log(fn -> assert_raise RunFailedError, ~r/workspace_sync_failed/, fn -> run(ctx) end end)
 
       assert log =~ "Not starting TP-88's landing: its workspace could not be brought to the PR head"
       refute_received {:turn_on, _head}

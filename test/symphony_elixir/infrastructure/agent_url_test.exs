@@ -58,4 +58,133 @@ defmodule SymphonyElixir.Infrastructure.AgentUrlTest do
     resolved = AgentUrl.resolve(fn _cli, _args -> status("mac.ts.net.") end)
     assert resolved in [nil, "https://mac.ts.net/agent"]
   end
+
+  describe "publish/2" do
+    defp serve_status(handlers) do
+      {Jason.encode!(%{"Web" => %{"mac.ts.net:443" => %{"Handlers" => handlers}, "mac.ts.net:8443" => %{"Handlers" => %{}}}}), 0}
+    end
+
+    defp proxy(port, path), do: %{"Proxy" => "http://127.0.0.1:#{port}#{path}"}
+
+    # A Tailscale whose Serve keeps the handlers set with `serve --bg --set-path`, starting from given.
+    defp tailscale(given, test) do
+      {:ok, handlers} = Agent.start_link(fn -> given end)
+
+      fn _cli, args ->
+        send(test, {:ran, args})
+
+        case args do
+          ["status", "--json"] -> status("mac.ts.net.")
+          ["serve", "status", "--json"] -> serve_status(Agent.get(handlers, & &1))
+          ["serve", "--bg", "--set-path", path, target] -> Agent.update(handlers, &Map.put(&1, path, %{"Proxy" => target})) && {"", 0}
+        end
+      end
+    end
+
+    test "the paths hosts use: the agent channel and its downloads, the onboarding page and the Run API" do
+      assert AgentUrl.served_paths() == ["/agent", "/join", "/run-api"]
+    end
+
+    test "publishes every path missing on the tailnet address, to the same path on the port, and touches nothing else", %{cli: cli} do
+      Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
+      runner = tailscale(%{"/" => proxy(8090, ""), "/agent" => proxy(4000, "/agent"), "/join" => proxy(3999, "/join")}, self())
+
+      assert AgentUrl.publish(4000, runner) == {:ok, "https://mac.ts.net/agent"}
+      assert_received {:ran, ["serve", "--bg", "--set-path", "/join", "http://127.0.0.1:4000/join"]}
+      assert_received {:ran, ["serve", "--bg", "--set-path", "/run-api", "http://127.0.0.1:4000/run-api"]}
+      refute_received {:ran, ["serve", "--bg", "--set-path", "/agent", _target]}
+      refute_received {:ran, ["serve", "--bg", "--set-path", "/", _target]}
+    end
+
+    test "with every path published it sets nothing", %{cli: cli} do
+      Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
+      runner = tailscale(Map.new(AgentUrl.served_paths(), &{&1, proxy(4000, &1)}), self())
+
+      assert AgentUrl.publish(4000, runner) == {:ok, "https://mac.ts.net/agent"}
+      refute_received {:ran, ["serve", "--bg" | _rest]}
+    end
+
+    test "a path Serve does not keep, a refused serve or an unreadable status is a failure that names it", %{cli: cli} do
+      Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
+
+      forgetful = fn
+        _cli, ["status", "--json"] -> status("mac.ts.net.")
+        _cli, ["serve", "status", "--json"] -> serve_status(%{"/agent" => proxy(4000, "/agent")})
+        _cli, ["serve", "--bg" | _rest] -> {"", 0}
+      end
+
+      assert AgentUrl.publish(4000, forgetful) == {:error, {:not_published, ["/join", "/run-api"]}}
+
+      refused = fn
+        _cli, ["serve", "--bg" | _rest] -> {"Access denied: serve config denied\n", 1}
+        cli, args -> forgetful.(cli, args)
+      end
+
+      assert AgentUrl.publish(4000, refused) == {:error, {:serve_failed, "/join", 1, "Access denied: serve config denied"}}
+
+      assert AgentUrl.publish(4000, fn
+               _cli, ["status", "--json"] -> status("mac.ts.net.")
+               _cli, ["serve", "status", "--json"] -> {"not running\n", 1}
+             end) == {:error, {:serve_status_failed, 1, "not running"}}
+
+      assert AgentUrl.publish(4000, fn
+               _cli, ["status", "--json"] -> status("mac.ts.net.")
+               _cli, ["serve", "status", "--json"] -> {"[]", 0}
+             end) == {:error, :serve_status_unreadable}
+
+      assert AgentUrl.publish(4000, fn _cli, _args -> {"stopped", 1} end) == {:error, :no_tailnet_name}
+    end
+
+    test "with no Tailscale CLI it fails; with a configured address or no port it skips, asking nothing" do
+      Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: "/nonexistent/tailscale")
+      assert AgentUrl.publish(4000, fn _cli, _args -> flunk("ran a missing CLI") end) == {:error, :no_tailscale_cli}
+      assert {:skipped, _why} = AgentUrl.publish(nil, fn _cli, _args -> flunk("asked Tailscale") end)
+
+      Application.put_env(:symphony_elixir, :host_agent, url: "https://mac.example/agent")
+      assert {:skipped, "the agent channel's address is configured: https://mac.example/agent"} = AgentUrl.publish(4000, fn _cli, _args -> flunk("asked Tailscale") end)
+    end
+
+    test "the start task publishes on the port it is given and logs how it ended", %{cli: cli} do
+      Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
+      File.write!(cli, "#!/bin/sh\necho stopped; exit 1\n")
+      File.chmod!(cli, 0o755)
+
+      for {env, port, line} <- [
+            {[tailscale_cli: cli], 4000, "agent_url.publish_failed reason=:no_tailnet_name"},
+            {[url: "https://mac.example/agent"], 4000, "agent_url.publish_skipped"}
+          ] do
+        Application.put_env(:symphony_elixir, :host_agent, env)
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            %{start: {Task, :start_link, [fun]}} = AgentUrl.child_spec(port: port)
+            fun.()
+          end)
+
+        assert log =~ line
+      end
+
+      handlers = Map.new(AgentUrl.served_paths(), &{&1, proxy(4000, &1)})
+      serve = Jason.encode!(%{"Web" => %{"mac.ts.net:443" => %{"Handlers" => handlers}}})
+
+      File.write!(cli, """
+      #!/bin/sh
+      case "$1" in
+      status) echo '{"Self":{"DNSName":"mac.ts.net."}}' ;;
+      serve) echo '#{serve}' ;;
+      esac
+      """)
+
+      Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          %{start: {Task, :start_link, [fun]}, restart: :temporary} = AgentUrl.child_spec(port: 4000)
+          fun.()
+        end)
+
+      assert log =~ "agent_url.published url=https://mac.ts.net/agent paths=/agent,/join,/run-api"
+      assert %{id: AgentUrl} = AgentUrl.child_spec([])
+    end
+  end
 end

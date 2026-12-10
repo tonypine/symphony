@@ -15,10 +15,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"hold.set", %{kind: "blocked", reason: "Waiting on TP-12"}, [], %{title: "Blocked hold set", detail: "Waiting on TP-12"}},
     {"hold.cleared", %{kind: "blocked", by: "TP-12 done"}, [], %{title: "Blocked hold cleared", detail: "by TP-12 done"}},
     {"run.started", %{run_id: "run-3", run_kind: "rework", run_number: 3, state: "Rework", head: "e051234abcdef", model: "claude-opus-5-5", effort: "high"}, [],
-     %{title: "Rework run 3 started", detail: "Claude Opus 5.5 · in Rework · at e051234"}},
+     %{title: "Rework #3 started", detail: "Claude Opus 5.5 · in Rework · at e051234"}},
     {"run.started_by_person", %{run_id: "run-3", run_kind: "implementation", run_number: 1, by: "the Director", note: "customer demo"}, [],
-     %{title: "Implementation run 1 started by the Director", detail: "customer demo"}},
-    {"run.ended", @run_ended, [@transcript], %{title: "Rework run 3 ended: handoff", detail: "Claude Opus 5.5 · 21 min · 13.4M tokens · transcript"}},
+     %{title: "Code #1 started by the Director", detail: "customer demo"}},
+    {"run.ended", @run_ended, [@transcript], %{title: "Rework #3 ended: handoff", detail: "Claude Opus 5.5 · 21 min · 13.4M tokens · transcript"}},
     {"attempt.pushed", %{head: "e051234abcdef", attempt: 5, intent: "Render the summary on record"}, [], %{title: "Attempt 5 pushed e051234", detail: "Render the summary on record"}},
     {"run.changed",
      %{
@@ -91,7 +91,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"run.dispatched", %{run_id: "run-4", host_id: "hst_1", kind: "implementation"}, [], %{title: "Run sent to a host", detail: "implementation"}},
     {"run.removed", %{run_id: "run-4", host_id: "hst_1"}, [], %{title: "Sandbox removed from its host", detail: nil}},
     {"run.prepared", %{run_id: "run-4", image: "ghcr.io/symphony/sandbox:abc"}, [], %{title: "Run prepared", detail: "ghcr.io/symphony/sandbox:abc"}},
+    {"run.setup_step", %{run_id: "run-4", step: "Pull the run image", state: "failed", started_at: "t1", error: "no space"}, [], %{title: "Pull the run image", detail: "failed · no space"}},
     {"runtime.added", %{run_id: "run-4", runtime: "python@3.12"}, [], %{title: "Runtime added", detail: "python@3.12"}},
+    {"service.started", %{run_id: "run-4", service: "redis", image: "redis:7-alpine", by: "agent"}, [], %{title: "Service started", detail: "redis:7-alpine · started by the agent"}},
     {"agent.event", %{run_id: "run-4", kind: "message", text: "Reading the failing test."}, [], %{title: "Agent event", detail: "message · Reading the failing test."}},
     {"run.finished", %{run_id: "run-4", outcome: "failed", error: "The build step failed."}, [], %{title: "Run finished: failed", detail: "The build step failed."}},
     {"run.awaiting", %{run_id: "run-4", handed_off: true, head: "e051234abcdef", reason: "CI runs on the run's head"}, [],
@@ -103,6 +105,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"message.read", %{message_id: "evt-1", run_id: "run-4"}, [], %{title: "Message read by a run", detail: nil}},
     {"brief.written", %{text: "Each ticket says what it delivers.", walkthrough: "Read a ticket."}, [], %{title: "Brief written", detail: "Each ticket says what it delivers."}},
     {"conductor.update", %{junction: "after_qa_fail", text: "QA failed the login step again.", refs: ["evt_1"]}, [], %{title: "Update", detail: "QA failed the login step again."}},
+    {"services.attached", %{junction: "grooming", services: ["redis", "postgres"]}, [], %{title: "Services attached to the ticket's runs", detail: "redis, postgres"}},
     {"conductor.instructions", %{junction: "after_coding", text: "Check the empty list first."}, [], %{title: "Conductor instructions", detail: "Check the empty list first."}},
     {"conductor.steer", %{text: "Stop retrying the build; read its error first.", when: "now", trigger: "step_failed_twice"}, [],
      %{title: "Conductor steered", detail: "Stop retrying the build; read its error first."}},
@@ -166,11 +169,21 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"plan.written", %{version: 1, reason: "Grooming", summary: "The ticket page shows the plan."}, [], %{title: "Plan written", detail: "The ticket page shows the plan."}},
     {"check.proved", %{check_id: "c1", by: "test", test: "plan_test.exs › shows the plan"}, [], %{title: "Check proved by a test", detail: "c1 · plan_test.exs › shows the plan"}},
     {"check.waived", %{check_id: "c2", reason: "Nothing can test it."}, [], %{title: "Check waived", detail: "c2 · Nothing can test it."}},
+    {"check.reopened", %{check_id: "c1", reason: "skipped", text: "Its test was skipped."}, [], %{title: "Check not proved", detail: "c1 · Its test was skipped."}},
     {"conductor.intervention", %{action: "stopped", reason: "The plan changed.", by: "TP-1"}, [], %{title: "Run stopped by the Conductor of TP-1", detail: "The plan changed."}}
   ]
 
   defp event(type, payload, artifacts \\ []), do: %Event{type: type, payload: payload, artifacts: artifacts}
   defp render(type, payload, artifacts \\ []), do: Summary.render(event(type, payload, artifacts))
+
+  test "a push Symphony refused reads as its reason" do
+    assert %{title: "Push refused: ci.yml is protected", detail: "sy-1"} =
+             render("git.push_failed", %{run_id: "run-4", branch: "sy-1", head: "abc", error: "denied", reason: "Push refused: ci.yml is protected"})
+  end
+
+  test "a setup step with no name still reads as one" do
+    assert %{title: "Setup step", detail: "done"} = render("run.setup_step", %{run_id: "run-4", state: "done", started_at: "t1"})
+  end
 
   test "a fixture per catalog type renders the documented wording" do
     assert @fixtures |> Enum.map(&elem(&1, 0)) |> Enum.sort() == Types.catalog() |> Map.keys() |> Enum.sort()
@@ -379,9 +392,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
       assert ended.(%{}, []) == %{title: "Run ended: handoff", detail: nil}
       assert ended.(%{run_kind: "qa", duration_ms: 45_500, tokens: 999}, ["artifact-1"]).detail == "45 s · 999 tokens"
-      assert ended.(%{run_kind: "qa"}, []).title == "QA run ended: handoff"
-      assert ended.(%{run_kind: "ci_fix", run_number: 1}, []).title == "CI Fix run 1 ended: handoff"
-      assert ended.(%{run_kind: "review_feedback"}, []).title == "Review Feedback run ended: handoff"
+      assert ended.(%{run_kind: "qa"}, []).title == "QA ended: handoff"
+      assert ended.(%{run_kind: "new_kind", run_number: 2}, []).title == "New kind #2 ended: handoff"
+      assert ended.(%{run_kind: "ci_fix", run_number: 1}, []).title == "CI fix #1 ended: handoff"
+      assert ended.(%{run_kind: "review_feedback"}, []).title == "Feedback ended: handoff"
       assert ended.(%{duration_ms: 3_600_000, tokens: 12_500}, []).detail == "1 h · 12.5K tokens"
       assert ended.(%{duration_ms: 5_400_000, tokens: 2_000_000}, []).detail == "1 h 30 min · 2M tokens"
       assert ended.(%{tokens: %{total_tokens: 850_000, input_tokens: 800_000}}, []).detail == "850K tokens"
@@ -393,7 +407,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     end
 
     test "a run start without its kind, number, state or head" do
-      assert render("run.started", %{run_id: "r", run_kind: "implementation"}) == %{title: "Implementation run started", detail: nil}
+      assert render("run.started", %{run_id: "r", run_kind: "implementation"}) == %{title: "Code started", detail: nil}
     end
 
     test "a decision reads as asked, then answered or withdrawn" do
@@ -533,12 +547,12 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       failed = run_event(3, "step.completed", Map.merge(@build, %{outcome: "failed", returns_to: "code"}))
       paused = run_event(5, "step.completed", %{step_id: "code", title: "Writing the code", mode: "delegated", outcome: "paused", question_id: "q-1"})
 
-      assert Summary.run_group([started]) == %{title: "Implementation run 2 started", detail: "in In Progress"}
-      assert Summary.run_group([started, build]) == %{title: "Implementation run 2 running: Build", detail: nil}
+      assert Summary.run_group([started]) == %{title: "Code #2 started", detail: "in In Progress"}
+      assert Summary.run_group([started, build]) == %{title: "Code #2 running: Build", detail: nil}
       # Between steps the run reads as started.
-      assert Summary.run_group([started, build, failed]) == %{title: "Implementation run 2 started", detail: "in In Progress"}
-      assert Summary.run_group([started, build, failed, code]) == %{title: "Implementation run 2 running a step", detail: "Writing the code"}
-      assert Summary.run_group([started, build, failed, code, paused]) == %{title: "Implementation run 2 paused on your answer", detail: "Writing the code"}
+      assert Summary.run_group([started, build, failed]) == %{title: "Code #2 started", detail: "in In Progress"}
+      assert Summary.run_group([started, build, failed, code]) == %{title: "Code #2 running a step", detail: "Writing the code"}
+      assert Summary.run_group([started, build, failed, code, paused]) == %{title: "Code #2 paused on your answer", detail: "Writing the code"}
     end
 
     test "once the run ended, its line is its end's; a run with neither reads nil" do
@@ -546,7 +560,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       build = run_event(2, "step.started", Map.put(@build, :command, "mix compile"))
       ended = run_event(3, "run.ended", %{run_id: "run-1", run_kind: "implementation", run_number: 2, exit: "handoff"})
 
-      assert Summary.run_group([started, build, ended]) == %{title: "Implementation run 2 ended: handoff", detail: nil}
+      assert Summary.run_group([started, build, ended]) == %{title: "Code #2 ended: handoff", detail: nil}
       assert Summary.run_group([build]) == nil
       assert Summary.run_group([]) == nil
     end
@@ -709,6 +723,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"brief.written", %{text: "Plain words.", walkthrough: "Read it."}},
       {"conductor.update", %{junction: "before_merge", text: "QA passed every step; it merges next."}},
       {"conductor.instructions", %{junction: "after_rework", text: "Walk the empty state first."}},
+      {"services.attached", %{junction: "grooming", services: ["redis"]}},
       {"conductor.steer", %{text: "Read the failing test before you change the code again.", when: "next_turn", trigger: "step_failed"}},
       {"report.published", %{run_id: "report_1", text: "TP-1 merged."}},
       {"infrastructure.provider_account_added", %{account_id: "pac_1", provider_id: "prv_magalu", name: "Magalu · main"}},
@@ -752,7 +767,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"run.dispatched", %{run_id: "run_4", host_id: "hst_1", kind: "implementation"}},
       {"run.removed", %{run_id: "run_4", host_id: "hst_1"}},
       {"run.prepared", %{run_id: "run_4", image: "ghcr.io/symphony/sandbox:abc"}},
+      {"run.setup_step", %{run_id: "run_4", step: "Pull the run image", state: "running", started_at: "2026-12-09T10:00:00Z"}},
       {"runtime.added", %{run_id: "run_4", runtime: "python@3.12"}},
+      {"service.started", %{run_id: "run_4", service: "redis", image: "redis:7-alpine", by: "agent"}},
       {"agent.event", %{run_id: "run_4", kind: "message", text: "Reading the failing test."}},
       {"run.finished", %{run_id: "run_4", outcome: "failed", error: "The build step failed."}},
       {"run.awaiting", %{run_id: "run_4", handed_off: true, head: @sha, reason: "CI runs on the run's head"}},
@@ -766,6 +783,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"plan.written", %{version: 2, reason: "A sub-ticket ended.", by: "recalibration", shape: "split", summary: "Two parts."}},
       {"check.proved", %{check_id: "c1", by: "attached", evidence: "evt_1"}},
       {"check.waived", %{check_id: "c1", reason: "Nothing can test it."}},
+      {"check.reopened", %{check_id: "c1", reason: "skipped", text: "Its test was skipped."}},
       {"conductor.intervention", %{action: "replanned", reason: "The ask changed.", by: "TP-1", target: "TP-2"}},
       {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "TP-1"}}
     ]

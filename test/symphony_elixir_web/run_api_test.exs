@@ -5,11 +5,11 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.Conductor.Facts
-  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, Questions, TicketEvents, TicketPlan}
+  alias SymphonyElixir.Conductor.{Facts, Message}
+  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Control, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken}
   alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 
@@ -151,6 +151,11 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
     conn = build_conn() |> put_req_header("content-type", "application/json") |> put_req_header("authorization", "Bearer " <> token)
     assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/run-api/run-1/questions", Jason.encode!(body)) end
+
+    # The ledger tool's call carries the files a run attaches, so it is taken as large; no other tool's is.
+    files = %{"type" => "note", "payload" => %{"text" => "x"}, "artifact_files" => [%{"name" => "out.txt", "bytes" => big}]}
+    assert %{"error" => %{"code" => "not_found"}} = post(conn, "/run-api/run-1/tools/ticket_record", Jason.encode!(files)) |> json_response(404)
+    assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/run-api/run-1/tools/linear_add_comment", Jason.encode!(files)) end
   end
 
   test "the plug takes no options" do
@@ -391,6 +396,33 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert other_id != question_id
     end
 
+    test "an answer the ticket's Conductor is reading is held from the run until that turn ended (MA-9)", ctx do
+      %{token: token, repo_key: repo_key, host_id: host_id} = ctx
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      {:ok, answered} = Questions.answer(ticket, question_id, "Replace it now", then_pause: &Message.reading_reason/1)
+      assert RunQuestions.send_answer(answered) == :held
+      refute_receive {CommandStream, :command, _command}
+
+      # The runner asking again, and its host's stream connecting again, get nothing yet.
+      assert %{"question_id" => ^question_id, "answer" => nil} = post_json("/questions", question_body(), token) |> json_response(200)
+      assert Questions.open(ticket) == []
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert RunQuestions.release(ticket) == :ok
+      refute_receive {CommandStream, :command, _command}
+
+      # The turn ended: the answer goes down, once.
+      {:ok, _pause} = Pauses.clear_reasons(ticket, &Message.reading_reason?/1, by: %{kind: :symphony, name: "Symphony"})
+      assert RunQuestions.release(ticket) == :ok
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", question_id: ^question_id, answer: %{option: 2}}}
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+      assert RunQuestions.release(ticket) == :ok
+      refute_receive {CommandStream, :command, _command}
+      assert RunQuestions.held?(%{}) == false
+    end
+
     test "an answer to a remote run's question that cannot be sent is logged, and the runner gets it by asking again", %{token: token} do
       :ok = RunStore.put_run_spec("run-1", Map.delete(RunStore.get_run_spec("run-1"), :host_id))
       assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
@@ -413,14 +445,65 @@ defmodule SymphonyElixirWeb.RunApiTest do
       refute_receive {CommandStream, :command, _command}
     end
 
+    test "an option's waives names the open checks of the plan the Director's pick waives, checked when it is asked",
+         %{token: token, repo_key: repo_key} do
+      checks = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}]
+      shape = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["tooling"]}
+      plan = Map.merge(shape, %{summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}})
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(repo_key, @issue_id, plan)
+      [run_both, replace] = question_body()["options"]
+
+      unknown = [Map.put(run_both, "waives", ["c9"]), replace]
+      assert %{"error" => %{"message" => message}} = post_json("/questions", question_body(%{"options" => unknown}), token) |> json_response(422)
+      assert message =~ "`waives` names c9, not open checks of the ticket's plan. The open checks: c1."
+
+      bad_shape = [Map.put(run_both, "waives", "c1"), replace]
+      assert post_json("/questions", question_body(%{"options" => bad_shape}), token).status == 422
+
+      options = [Map.put(run_both, "waives", ["c1"]), replace]
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(%{"options" => options}), token) |> json_response(200)
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week")
+      assert [%{id: "c1", state: :waived, waived: %{reason: "The person waived it: they picked “Run both for a week”."}}] = SymphonyElixir.TicketChecks.list(@issue_id)
+    end
+
+    test "an option's unlocks names the protected paths the Director's pick grants the ticket, in plain words in the Why",
+         %{token: token, repo_key: repo_key} do
+      [run_both, replace] = question_body()["options"]
+      options = [Map.put(run_both, "unlocks", [".github/workflows/ci.yml"]), replace]
+
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(%{"options" => options}), token) |> json_response(200)
+
+      assert [%{options: [%{unlocks: [".github/workflows/ci.yml"]}, %{unlocks: []}], why: why}] = Questions.open({:ticket, repo_key, @issue_id})
+      assert why =~ "“Run both for a week” lets this ticket change a CI workflow or GitHub setting"
+
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week")
+      assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"})
+
+      unprotected = [Map.put(run_both, "unlocks", ["lib/parser.ex"]), replace]
+      refused = post_json("/questions", question_body(%{"options" => unprotected, "step_id" => "review"}), token)
+      assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
+      assert message =~ "not protected: lib/parser.ex"
+    end
+
     test "a question that misses the writing standard or is malformed is 422; a run with no spec is 404", %{token: token} do
       refused = post_json("/questions", question_body(%{"why" => ""}), token)
       assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
       assert message =~ "why"
 
+      # With no why at all, an unlocking option's sentence does not stand in for one.
+      [run_both, replace] = question_body()["options"]
+      unlocking = [Map.put(run_both, "unlocks", ["WORKFLOW.md"]), replace]
+      no_why = question_body(%{"options" => unlocking}) |> Map.delete("why")
+      assert %{"error" => %{"code" => "invalid_question", "message" => message}} = post_json("/questions", no_why, token) |> json_response(422)
+      assert message =~ "why"
+
       bad_tradeoff = [%{"label" => "A", "effect" => "B", "tradeoffs" => ["risky"]}, %{"label" => "C", "effect" => "D", "recommended" => "yes"}]
 
-      for broken <- [%{"step_id" => ""}, %{"step_id" => 7}, %{"options" => "two"}, %{"options" => ["a", "b"]}, %{"options" => bad_tradeoff}, %{"title" => 3}] do
+      bad_unlocks = [%{"label" => "A", "effect" => "B", "unlocks" => "WORKFLOW.md"}, %{"label" => "C", "effect" => "D", "unlocks" => [7]}]
+
+      broken_bodies = [%{"step_id" => ""}, %{"step_id" => 7}, %{"options" => "two"}, %{"options" => ["a", "b"]}, %{"options" => bad_tradeoff}]
+
+      for broken <- broken_bodies ++ [%{"options" => bad_unlocks}, %{"title" => 3}] do
         assert %{"error" => %{"code" => "invalid_question"}} = post_json("/questions", question_body(broken), token) |> json_response(422)
       end
 
@@ -477,7 +560,14 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       read = fn run_id, run_token -> build_conn() |> put_req_header("authorization", "Bearer " <> run_token) |> get("/run-api/#{run_id}/unproved_checks") end
 
-      assert %{"unproved_checks" => [%{"id" => "c1", "statement" => "It works.", "state" => "open"}], "refused_checks_answer" => "retry"} =
+      assert %{"unproved_checks" => [%{"id" => "c1", "statement" => "It works.", "state" => "open"}], "refused_checks_answer" => "retry", "proof_claims" => []} =
+               read.("run-1", token) |> json_response(200)
+
+      # A proof by a test is a claim the runner's checks step judges: what it rests on rides along.
+      proof = %{check_id: "c1", by: "test", test: "test/it_test.exs: it works"}
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(repo_key, @issue_id, proof, actor: {:agent, "run-1", "implementation"})
+
+      assert %{"unproved_checks" => [], "proof_claims" => [%{"id" => "c1", "state" => "proved", "rests_on" => %{"test" => "test/it_test.exs"}}]} =
                read.("run-1", token) |> json_response(200)
 
       {unrecorded, _digest} = RunToken.mint("run-9")

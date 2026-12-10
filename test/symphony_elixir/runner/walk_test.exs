@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Steers, Walk}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, Walk}
   alias SymphonyElixir.TicketEvents.Event
 
   # A harness that runs no agent: each turn calls the test's `script` with the prompt, the session's
@@ -105,6 +105,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
           counted = %{input_tokens: 9, uncached_input_tokens: 9, output_tokens: 2, usage_series: 5, other: "dropped"}
           turn_options[:on_message].({:token_usage, counted})
           turn_options[:on_message].({:turn_completed, %{input_tokens: 9, output_tokens: 2, usage_series: 5}})
+          turn_options[:on_message].({:agent_text, "Writing the change."})
+          turn_options[:on_message].({:tool_use, "Edit", %{"file_path" => "lib/a.ex"}})
+          turn_options[:on_message].({:tool_result, String.duplicate("x", 5_000), :failed})
           %{"output" => asked} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
           record_step(session, "code", %{outcome: "paused", question_id: Jason.decode!(asked)["question_id"]})
         end
@@ -141,6 +144,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
              Enum.filter(journal, &(&1["type"] == "agent.usage"))
 
     refute Map.has_key?(counted, "other")
+
+    # What the agent said and did, for the run's live lines: the session, its message, a call and its result, cut short.
+    activity = journal |> Enum.filter(&(&1["type"] == "agent.activity")) |> Enum.map(& &1["payload"])
+    assert [%{"event" => "session_started", "session_id" => "session-1"} | _] = activity
+    assert %{"event" => "agent_text", "text" => "Writing the change.", "at" => at} = Enum.find(activity, &(&1["event"] == "agent_text"))
+    assert {:ok, _at, 0} = DateTime.from_iso8601(at)
+    assert %{"tool" => "Edit", "file" => "lib/a.ex"} = Enum.find(activity, &(&1["event"] == "tool_use"))
+    assert %{"failed" => true, "text" => result} = Enum.find(activity, &(&1["event"] == "tool_result"))
+    assert String.length(result) == 4_000
     assert %{"payload" => %{"outcome" => "passed", "head" => ^head, "workspace" => workspace}} = List.last(journal)
     assert %{"head" => ^head, "pushed_head" => ^head, "clean" => true, "unpushed_commits" => 0, "took_base" => false} = workspace
     assert is_binary(workspace["start_head"]) and workspace["start_head"] != head
@@ -504,9 +516,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     monitor = Process.monitor(ui_sessions)
     assert_receive {:DOWN, ^monitor, :process, ^ui_sessions, _reason}
 
-    # Another kind of run has only runtime_add.
+    # Another kind of run has only runtime_add and the two services tools.
     script = fn "code", _prompt, session, _turn_options ->
-      assert Enum.map(session.options[:runner_tools].specs, & &1["name"]) == ["runtime_add"]
+      assert Enum.map(session.options[:runner_tools].specs, & &1["name"]) == ["runtime_add", "services", "start_service"]
       record_step(session, "code", %{outcome: "passed"})
     end
 
@@ -518,6 +530,11 @@ defmodule SymphonyElixir.Runner.WalkTest do
     def start(socket, services, pass_id) do
       send(:walk_test, {:services_started, socket, services, pass_id})
       if Enum.any?(services, &(&1.name == "nosuch")), do: {:error, "the host could not start the app services nosuch (501): no Linux host"}, else: :ok
+    end
+
+    def add(socket, services, pass_id) do
+      send(:walk_test, {:services_added, socket, services, pass_id})
+      :ok
     end
 
     def stop(socket, pass_id) do
@@ -532,6 +549,66 @@ defmodule SymphonyElixir.Runner.WalkTest do
     manifest = Map.merge(context.spec["manifest"], %{"version" => 6, "status" => "empty", "products" => [web], "services" => services})
     qa_pass = %{"id" => "qa_pass", "title" => "QA pass", "mode" => "delegated"}
     %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => [hd(context.spec["steps"]), qa_pass]}
+  end
+
+  defp declaring(spec, services), do: put_in(spec["manifest"], Map.merge(spec["manifest"], %{"version" => 6, "status" => "empty", "products" => [], "services" => services}))
+
+  test "a code run starts no service unasked; its agent reads the catalogue and starts the one it needs, which goes with the run", context do
+    Process.register(self(), :walk_test)
+    redis = %{"name" => "redis", "version" => "7", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}
+    home = Path.join(context.root, "home")
+
+    script = fn
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+
+      "code", prompt, session, _turn_options ->
+        refute prompt =~ "redis"
+        %{call: call, specs: specs} = session.options[:runner_tools]
+        assert Enum.map(specs, & &1["name"]) == ["runtime_add", "services", "start_service"]
+
+        assert %{"services" => [%{"service" => "redis", "image" => "redis:7", "declared" => true, "running" => false}]} = Jason.decode!(call.("services", %{})["output"])
+        started = Jason.decode!(call.("start_service", %{"service" => "redis"})["output"])
+        assert started == %{"service" => "redis", "image" => "redis:7", "declared" => true, "running" => true, "host" => "redis", "port" => 6379, "env" => %{"REDIS_URL" => "redis://redis:6379"}}
+        assert Jason.decode!(call.("services", %{"service" => "redis"})["output"]) == started
+        # The agent's shell has the variables from its next command.
+        assert File.read!(Runtimes.env_file(home)) == "export REDIS_URL='redis://redis:6379'\n"
+        record_step(session, "code", %{outcome: "passed"})
+    end
+
+    options = Keyword.merge(walk_options(context, script), app_services: FakeAppServices, agent_socket: Path.join(context.root, "agent.sock"))
+    assert Walk.run(declaring(context.spec, [redis]), options) == {:done, :handed_off}
+    socket = Path.join(context.root, "agent.sock")
+    refute_received {:services_started, _socket, _services, _pass}
+    assert_received {:set_env, none} when none == %{}
+    assert_received {:services_added, ^socket, [%{name: "redis", image: "redis:7"}], "run-1"}
+    assert_received {:set_env, %{"REDIS_URL" => "redis://redis:6379"}}
+    assert_received {:services_stopped, ^socket, "run-1"}
+
+    assert [{"redis", "redis:7", "agent"}] =
+             for(%{"type" => "service.started", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: {payload["service"], payload["image"], payload["by"]})
+  end
+
+  test "a code run starts with the services attached to its ticket's runs: running before its agent, and recorded as the Conductor's", context do
+    Process.register(self(), :walk_test)
+    attached = [%{"name" => "redis", "image" => "redis:7", "env" => %{}, "port" => 6379}]
+
+    script = fn
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+
+      "code", _prompt, session, _turn_options ->
+        read = Jason.decode!(session.options[:runner_tools].call.("services", %{"service" => "redis"})["output"])
+        assert %{"service" => "redis", "image" => "redis:7", "running" => true, "env" => %{"REDIS_URL" => "redis://redis:6379"}} = read
+        record_step(session, "code", %{outcome: "passed"})
+    end
+
+    options = Keyword.merge(walk_options(context, script), app_services: FakeAppServices)
+    assert Walk.run(Map.put(context.spec, "services", attached), options) == {:done, :handed_off}
+    assert_received {:services_started, nil, [%{name: "redis", image: "redis:7", env: %{}, port: 6379}], "run-1"}
+    assert_received {:set_env, %{"REDIS_URL" => "redis://redis:6379"}}
+    assert_received {:services_stopped, nil, "run-1"}
+    assert [{"redis", "conductor"}] = for(%{"type" => "service.started", "payload" => p} <- ReportBuffer.journal(context.names.buffer), do: {p["service"], p["by"]})
   end
 
   test "a QA run starts its products' app services before the walk, passes on the verdict it holds, and reports the pass", context do
@@ -764,6 +841,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
   defp run_walk(context, script), do: context |> start_walk(script) |> Task.await(20_000)
 
   defp walk_options(context, script) do
+    test = self()
+
     [
       workspace: context.workspace,
       harness: FakeHarness,
@@ -773,6 +852,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       run_api: context.names.client,
       answers: context.names.answers,
       steers: context.names.steers,
+      run_services: [home: Path.join(context.root, "home"), set_env: &send(test, {:set_env, &1}), app_services: __MODULE__.FakeAppServices],
       # No host agent serves one here: a desktop end-to-end suite could not run.
       desktop_socket: Path.join(context.root, "desktop.sock")
     ]

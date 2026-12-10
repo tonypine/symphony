@@ -181,9 +181,11 @@ private struct StageCell: View {
     /// One row of a stacked strip: the name and the line side by side under the bar.
     let stacked: Bool
 
-    private var current: Bool { stage.state == .current }
-    /// Its line says it in its status colour, semibold: the stage it works in, or the one that sent it back.
-    private var emphasized: Bool { stage.state == .current || stage.state == .sentBack }
+    /// The stage the ticket is in, worked in or held: its tile is tinted in its status colour, so a paused ticket shows
+    /// where it stopped in the paused colour, never the working one.
+    private var current: Bool { stage.state == .current || stage.state == .paused }
+    /// Its line says it in its status colour, semibold: the stage it is in, or the one that sent it back.
+    private var emphasized: Bool { current || stage.state == .sentBack }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s1 + 2) {
@@ -239,7 +241,8 @@ private struct StageCell: View {
     }
 
     private var symbol: String {
-        switch stage.state {
+        if let symbol = stage.symbol { return symbol }
+        return switch stage.state {
         case .current: "circle.dotted.circle"
         case .paused: "pause.circle"
         case .sentBack: "arrow.uturn.backward.circle.fill"

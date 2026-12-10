@@ -28,12 +28,17 @@ defmodule SymphonyElixir.Runner.Walk do
 
   A QA run's agent drives the products through the runner's `ui_*` tools and ends the pass with
   `qa_verdict` (`SymphonyElixir.Runner.UiSessions`): an agent step it ends without recording how
-  passes once a verdict is held. The `app.services` its products name are started by the host
-  agent beside the sandbox before the walk, and removed once it ends, stopped or not
-  (`SymphonyElixir.Runner.AppServices`); a host that could not start them leaves the products that
-  need them an environment fault. Its `run.finished` carries the pass (`qa`: the verdict, the gaps,
+  passes once a verdict is held. Its `run.finished` carries the pass (`qa`: the verdict, the gaps,
   the evidence ids, whether an app started), and its clone is left as it is: a QA run commits and
   pushes nothing.
+
+  The services a QA run's products name (`app.services`), and the ones the Conductor attached to
+  the ticket's runs (`spec.services`), are started by the host agent beside the sandbox before the
+  walk (`SymphonyElixir.Runner.AppServices`); a host that could not start them leaves a QA run's
+  products that need them an environment fault. Any run's agent reads its services and
+  starts the one its work needs with the runner's tools (`services`, `start_service`,
+  `SymphonyElixir.Runner.RunServices`): no service starts in a code run unasked. A run's services
+  are removed once it ends, stopped or not, and each run starts with its own list.
 
   A turn the provider's usage limit ended, or one whose agent could not reach the model API, ends
   the walk failed, and its `run.finished` carries the limit as the harness read it (`usage_limit`,
@@ -56,11 +61,13 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{QaSteps, Steers, UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{QaSteps, RunServices, Steers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.{UsageLimit, Workspace}
 
   @session_event_kind "session"
+  # The most of one message or tool result a run on a host forwards as its activity.
+  @activity_text_max 4_000
   @usage_keys ~w(input_tokens uncached_input_tokens cached_input_tokens cache_creation_input_tokens output_tokens total_tokens usage_series)a
   @prepare_step "prepare"
   @handoff_step "handoff"
@@ -86,7 +93,8 @@ defmodule SymphonyElixir.Runner.Walk do
   `agent_socket` (the host agent's socket, `SymphonyElixir.Runner.UiSessions.agent_socket_path/1`,
   which relays a QA run's UI sessions the sandbox cannot open itself and starts its app services),
   `app_services` (a module with `start/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
-  default), and the runner's processes:
+  default), `run_services` (options for `SymphonyElixir.Runner.RunServices`, the sandbox user's
+  `home` among them), and the runner's processes:
   `report_buffer`, `run_api`, `answers` and `steers`.
   """
   @spec run(map(), keyword()) :: result()
@@ -102,7 +110,7 @@ defmodule SymphonyElixir.Runner.Walk do
              :ok <- harness_named(spec),
              :ok <- prepared(prepare.(spec, options)) do
           send(walker, {__MODULE__, :start_head, head(context)})
-          context = context |> Map.merge(%{manifest: manifest, walker: walker}) |> start_ui_sessions()
+          context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions()
           context |> walk_run(steps) |> tell_qa_pass(context)
         end
       end)
@@ -283,6 +291,7 @@ defmodule SymphonyElixir.Runner.Walk do
       e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
       agent_socket: Keyword.get(options, :agent_socket),
       app_services: Keyword.get(options, :app_services, AppServices),
+      run_services: Keyword.put(Keyword.get(options, :run_services, []), :report_buffer, report_buffer),
       spec: spec
     }
     |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
@@ -291,9 +300,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
   # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. It ends with
   # the walk's task, and every app it started stops then.
-  defp start_ui_sessions(%{kind: "qa"} = context) do
-    services_fault = start_app_services(context)
-
+  defp start_ui_sessions(%{kind: "qa", services_fault: services_fault} = context) do
     {:ok, ui_sessions} =
       UiSessions.start_link(
         manifest: context.manifest,
@@ -313,23 +320,34 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp start_ui_sessions(context), do: context
 
+  # A QA run's products' services and the ones attached to the ticket's runs are started before
+  # the walk; a code run with none attached starts with none. Either way the run's list of
+  # services is its own, never an earlier run's.
+  defp start_services(context) do
+    declared = if context.kind == "qa", do: AppServices.needed(context.manifest), else: []
+    attached = Enum.reject(RunServices.attached(context.spec), fn service -> Enum.any?(declared, &(&1.name == service.name)) end)
+    started = Enum.map(declared, &%{service: &1, by: "manifest"}) ++ Enum.map(attached, &%{service: &1, by: "conductor"})
+    fault = start_app_services(context, Enum.map(started, & &1.service))
+    RunServices.provisioned(if(fault, do: [], else: started), context.run_services)
+    Map.put(context, :services_fault, fault)
+  end
+
+  # Tells the walker a service was asked of the host, so the run's end removes what started.
+  defp services_asked(walker), do: fn -> send(walker, {__MODULE__, :app_services_asked}) end
+
+  defp start_app_services(_context, []), do: nil
+
   # The walker is told before the host is asked, so a stop during the start removes what started.
-  defp start_app_services(context) do
-    case AppServices.needed(context.manifest) do
-      [] ->
+  defp start_app_services(context, services) do
+    context.services_asked.()
+
+    case context.app_services.start(context.agent_socket, services, context.run_id) do
+      :ok ->
         nil
 
-      services ->
-        send(context.walker, {__MODULE__, :app_services_asked})
-
-        case context.app_services.start(context.agent_socket, services, context.run_id) do
-          :ok ->
-            nil
-
-          {:error, detail} ->
-            Logger.warning("Runner walk of run #{context.run_id} could not start its app services: #{detail}")
-            detail
-        end
+      {:error, detail} ->
+        Logger.warning("Runner walk of run #{context.run_id} could not start its app services: #{detail}")
+        detail
     end
   end
 
@@ -542,7 +560,8 @@ defmodule SymphonyElixir.Runner.Walk do
           report_buffer: context.report_buffer,
           ui_sessions: context[:ui_sessions],
           agent_socket: context.agent_socket,
-          workspace: context.workspace
+          workspace: context.workspace,
+          run_services: Keyword.put(context.run_services, :on_asked, context.services_asked)
         ),
         context.session_options
       )
@@ -589,11 +608,25 @@ defmodule SymphonyElixir.Runner.Walk do
   @spec report_agent_message(term(), map()) :: :ok
   def report_agent_message(message, context), do: report_update(AppServer.event_to_update(message) || message, nil, context)
 
-  defp report_update(%{event: :session_started, session_id: session_id}, owner, context) when is_binary(session_id) do
+  defp report_update(%{event: :session_started, session_id: session_id} = update, owner, context) when is_binary(session_id) do
     if owner, do: send(owner, {__MODULE__, :session, session_id})
     payload = %{run_id: context.run_id, kind: @session_event_kind, data: %{session_id: session_id}}
     _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
-    :ok
+    report_activity(update, %{session_id: session_id}, context)
+  end
+
+  # What the agent says and does, as the Mac's orchestrator reads it from its harness: Symphony gives
+  # it to the run's entry (`RemoteRuns.HostRun.notify_activity/2`), so a run on a host shows its turns,
+  # its last message and its live lines as a run on the Mac does.
+  defp report_update(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}} = update, _owner, context) when is_binary(text),
+    do: report_activity(update, %{text: bound(text, @activity_text_max)}, context)
+
+  defp report_update(%{event: :tool_use, payload: %{params: %{tool: tool} = params}} = update, _owner, context) when is_binary(tool),
+    do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file])), context)
+
+  defp report_update(%{event: :tool_result, payload: %{params: %{text: text} = params}} = update, _owner, context) when is_binary(text) do
+    fields = %{text: bound(text, @activity_text_max)}
+    report_activity(update, if(Map.get(params, :failed) == true, do: Map.put(fields, :failed, true), else: fields), context)
   end
 
   # The agent's token usage, as the harness counts it: Symphony records it on the run as it does
@@ -605,6 +638,15 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp report_update(_update, _owner, _context), do: :ok
+
+  defp report_activity(%{event: event} = update, fields, context) do
+    at = Map.get(update, :timestamp) || DateTime.utc_now()
+    payload = Map.merge(fields, %{event: Atom.to_string(event), at: DateTime.to_iso8601(at)})
+    _seq = ReportBuffer.append("agent.activity", payload, nil, server: context.report_buffer)
+    :ok
+  end
+
+  defp bound(text, max), do: if(String.length(text) > max, do: String.slice(text, 0, max), else: text)
 
   defp last_session_id(known) do
     receive do

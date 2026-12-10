@@ -2589,8 +2589,8 @@ defmodule SymphonyElixir.Config.Schema do
 
     @doc """
     The machine step command Symphony runs itself for the step that guards the handoff of a ticket
-    with a plan: it fails, naming them, while a check of the plan that a test or an attachment
-    proves is open, and passes at once for a ticket with no plan (`SymphonyElixir.PhaseSteps`).
+    with a plan: it fails, naming them, while a `test` or `removed` check of the plan
+    is open, and passes at once for a ticket with no plan (`SymphonyElixir.PhaseSteps`).
     """
     @spec checks_command() :: String.t()
     def checks_command, do: @checks_command

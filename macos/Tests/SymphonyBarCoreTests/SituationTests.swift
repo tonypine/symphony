@@ -95,11 +95,11 @@ final class SituationTests: XCTestCase {
         let (situation, text) = try line("working")
         XCTAssertEqual(situation.kind, .working)
         XCTAssertEqual(situation.step, Situation.Step(id: "tests", title: "Tests and coverage"))
-        XCTAssertEqual(situation.run, Situation.Run(id: "run-2", kind: "rework", number: 2, label: "Implementation run 2"))
+        XCTAssertEqual(situation.run, Situation.Run(id: "run-2", kind: "rework", number: 2, label: "Code #2"))
         XCTAssertEqual(situation.since, date("2026-10-30T16:09:00Z"))
         XCTAssertEqual(
             text.sentence,
-            "Working on the tests step · Implementation run 2 is answering Code Review's finding. · It hands off to Code Review when it pushes. · for 8 min"
+            "Working on the tests step · Code #2 is answering Code Review's finding. · It hands off to Code Review when it pushes. · for 8 min"
         )
         XCTAssertEqual(text.age, "8 min")
         XCTAssertEqual(text.kind.status, .working)
@@ -140,7 +140,7 @@ final class SituationTests: XCTestCase {
         XCTAssertEqual(situation.kind, .you)
         XCTAssertEqual(
             text.sentence,
-            "Waiting on you · Implementation run 3 asked how the paused line's times should read. · Answer below; the next run starts at once. · for 8 min"
+            "Waiting on you · Code #3 asked how the paused line's times should read. · Answer below; the next run starts at once. · for 8 min"
         )
         XCTAssertEqual(text.kind.status, .you)
     }

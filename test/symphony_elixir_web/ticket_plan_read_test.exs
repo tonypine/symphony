@@ -19,7 +19,7 @@ defmodule SymphonyElixirWeb.TicketPlanReadTest do
     checks: [
       %{id: "c1", kind: "outcome", statement: "The page shows the plan.", proof: "test"},
       %{id: "c2", kind: "qa", statement: "The panel folds.", proof: "qa", state: "A groomed ticket", action: "Fold it", expect: "One line"},
-      %{id: "c3", kind: "evidence", statement: "The design was compared.", proof: "attached"}
+      %{id: "c3", kind: "evidence", statement: "The design was compared.", proof: "test"}
     ],
     size: %{tokens: 200_000, runs: 2}
   }
@@ -86,6 +86,7 @@ defmodule SymphonyElixirWeb.TicketPlanReadTest do
              id: "c1",
              kind: "outcome",
              statement: "The page shows the plan.",
+             type: "test",
              proof: "test",
              state: "proved",
              proved_by: %{
@@ -98,7 +99,8 @@ defmodule SymphonyElixirWeb.TicketPlanReadTest do
                head: "abc1234",
                run_id: "run-1"
              },
-             waived: nil
+             waived: nil,
+             reopened: nil
            }
 
     assert %{id: "c2", kind: "qa", state: "open", needs: "A groomed ticket", action: "Fold it", expect: "One line", proved_by: nil, waived: nil} = second

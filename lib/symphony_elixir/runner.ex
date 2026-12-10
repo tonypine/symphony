@@ -22,6 +22,16 @@ defmodule SymphonyElixir.Runner do
   whose proxy variable is not a usable proxy address, rather than call Symphony directly. Its git commands
   inherit the same variables, which git reads itself.
 
+  The certificates those calls trust are the file `SSL_CERT_FILE` names when it is set, as git and
+  curl read it: a macOS sandbox reaches no keychain, so OTP finds no system certificate there
+  (`:public_key.cacerts_get/0` fails) and every call to Symphony would raise. The host agent names
+  the system's bundle in that variable. A runner whose `SSL_CERT_FILE` names no readable file does
+  not start; one with no such variable trusts what OTP finds, as on a Linux host.
+
+  Before any command runs, the runner points the tools' per-user state (Mix, Hex, rebar, Go, npm,
+  RubyGems) at the sandbox user's home (`SymphonyElixir.Runner.ToolHomes`): mise would point some
+  of them into the host's read-only runtime cache.
+
   The runner then starts its tree (`SymphonyElixir.Runner.Application`), with its report buffer
   in `<home>/.symphony-runner/<run_id>`, and walks the run (`SymphonyElixir.Runner.Walk`: prepare
   the workspace, then the step list) until the run ends: the walk ends (`{:walked, result}`, once
@@ -38,10 +48,11 @@ defmodule SymphonyElixir.Runner do
   """
 
   alias SymphonyElixir.BuildInfo
-  alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, ReportBuffer, RunApiClient, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, ReportBuffer, RunApiClient, ToolHomes, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
+  @ca_bundle_variable "SSL_CERT_FILE"
   @symphony_not_https "Symphony's address is not HTTPS; a sandbox reaches Symphony only over HTTPS"
   @stop_wait_ms 30_000
   # An ended run's reports are awaited until Symphony takes or refuses them, never a timer: a stop
@@ -74,7 +85,9 @@ defmodule SymphonyElixir.Runner do
   take to end before it is killed, and how long its last reports may then take to reach Symphony
   (30 seconds by default each), and `delivery_wait_ms`, how long an ended walk's last reports may
   take to reach Symphony before the run ends without them (until Symphony takes or refuses them by
-  default; a stop meanwhile bounds the wait to `stop_wait_ms`, a cancel ends it). `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
+  default; a stop meanwhile bounds the wait to `stop_wait_ms`, a cancel ends it), and
+  `set_tool_homes`, which points the run's tools at folders of the sandbox user's home
+  (`ToolHomes.set/0` by default). `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
   by default).
   """
   @spec run([String.t()], keyword()) :: result()
@@ -86,7 +99,10 @@ defmodule SymphonyElixir.Runner do
     with {:ok, spec_path, control_path} <- parse(argv),
          {:ok, spec} <- read_spec(spec_path),
          {:ok, run_token} <- credentials(spec, env),
-         {:ok, proxy_options} <- proxy_options(spec, env) do
+         {:ok, proxy_options} <- proxy_options(spec, env),
+         {:ok, connection_options} <- trusting(proxy_options, env) do
+      # Before any command runs: the tools' homes are the sandbox user's, never the runtime cache's.
+      Keyword.get(options, :set_tool_homes, &ToolHomes.set/0).()
       read_run_token = fn -> run_token end
       owner = self()
       reference = make_ref()
@@ -98,7 +114,7 @@ defmodule SymphonyElixir.Runner do
           control_path: control_path,
           api_url: spec["api_url"],
           run_token: read_run_token,
-          req_options: proxy_options ++ Keyword.get(options, :req_options, []),
+          req_options: connection_options ++ Keyword.get(options, :req_options, []),
           on_end: fn outcome -> send(owner, {reference, outcome}) end
         )
 
@@ -300,6 +316,23 @@ defmodule SymphonyElixir.Runner do
       {:ok, []} -> {:ok, []}
       {:ok, proxy_options} -> if URI.parse(spec["api_url"]).scheme == "https", do: {:ok, proxy_options}, else: {:error, @symphony_not_https}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The CA bundle the environment names (`SSL_CERT_FILE`) is what the calls to Symphony trust: in a
+  # macOS sandbox OTP finds no system certificate, and Mint raises on every call.
+  defp trusting(req_options, env) do
+    case env.(@ca_bundle_variable) do
+      unset when unset in [nil, ""] ->
+        {:ok, req_options}
+
+      path ->
+        if File.regular?(path) do
+          connect_options = Keyword.get(req_options, :connect_options, []) ++ [transport_opts: [cacertfile: path]]
+          {:ok, Keyword.put(req_options, :connect_options, connect_options)}
+        else
+          {:error, "the CA bundle #{@ca_bundle_variable} names is not a file: the runner could not verify Symphony's certificate"}
+        end
     end
   end
 

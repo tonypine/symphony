@@ -178,7 +178,7 @@ run working on the ticket now.
 | --- | --- |
 | `current` | The `id` of the stage the ticket is in; null in a phase outside the stages and once it is Done. |
 | `stages[].id`, `name` | `coding` (In Progress), `code_review`, `qa`, `merging`, `done`, always these five in this order. |
-| `stages[].state` | `current`; `paused`: the stage the ticket is in while a pause holds it (the ticket read's `pause`); `passed`: a stage behind the current one that it entered, or a stage ahead it left for a later one; `skipped`: a stage behind the current one that it never entered; `sent_back`: a stage ahead that sent the ticket back (its last move out of it went into Rework, a Code Review or QA verdict), until the ticket enters it again; `not_yet`: the other stages ahead. Done reads `passed` once reached. |
+| `stages[].state` | `current`; `paused`: the stage the ticket is in while it is held: a pause holds it (the ticket read's `pause`), or its `situation` is `paused_by_rule` (Symphony's, its repository's or a dispatch rule's pause) or `waiting_for_provider`, so no run can work in it; `passed`: a stage behind the current one that it entered, or a stage ahead it left for a later one; `skipped`: a stage behind the current one that it never entered; `sent_back`: a stage ahead that sent the ticket back (its last move out of it went into Rework, a Code Review or QA verdict), until the ticket enters it again; `not_yet`: the other stages ahead. Done reads `passed` once reached. |
 | `stages[].visits` | How many times the ticket entered the stage. |
 | `stages[].time_ms` | Wall time in the stage, summed over its visits, up to now for the phase it is in. Pauses count. Done takes none. |
 | `stages[].agent_time_ms` | How long the runs of the stage ran: the ended ones, and the one working now up to now. |
@@ -631,8 +631,9 @@ and the asks it has, if any.
 | Field | What it holds |
 | --- | --- |
 | `plan` | The newest `plan.written`, without its checks: `version`, `reason`, `by` (`grooming`, `recalibration`, `parent`, `run`), `shape` (`single`, `split`), `layers`, `summary` (for a person), `text` (for agents), `size` (`tokens`, `runs`), `sub_tickets` for a split (each `key`, `title`, `ask`, `after`, `repo`, `identifier`), the event's id as `event_id` and when it was written as `at`. Null for a ticket with no plan. |
-| `checks` | The plan's checks, in its order: `id` (the same across plan versions), `kind` (`outcome`, `qa`, `evidence`), `statement`, `proof` (`test`, `qa`, `design`, `attached`), and for a `qa` check `needs` (the app state it needs), `action`, `expect`, `size` and `story`. |
-| `checks[].state` | `open`, `proved` (a `check.proved` names it, on any head) or `waived` (no proof names it and a `check.waived` does). |
+| `checks` | The plan's checks, in its order: `id` (the same across plan versions), `kind` (`outcome`, `evidence`, and `qa` in a plan written before checks had types), `statement`, `type` (`test`, `qa_step`, `design_match`, `removed`; a stored check of an older plan that fits none of them is not listed), `proof` (`test`, `qa`, `design`, `search`), for a `removed` check the `search` text and its optional `path`, and for a `qa_step` check `needs` (the app state it needs), `action`, `expect`, `size` and `story`. |
+| `checks[].state` | `open`, `proved` (a `check.proved` names it, on any head, and no `check.reopened` came after it) or `waived` (no proof names it and a `check.waived` does). |
+| `checks[].reopened` | For an open check whose proof Symphony found not to hold: the `reason` (`skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`, `nothing_attached`, `found_again`), its `text`, the `event_id` and `at`. Null otherwise. |
 | `checks[].proved_by` | The newest proof: `by`, `test`, `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
 | `checks[].waived` | The waiver: `reason`, `event_id` and `at`. Null when the check was not waived. |
 | `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`, `control`: the ticket was created through `POST /api/v1/control/tickets`), `from` (the parent ticket or the message event), `at` and `event_id`. |
@@ -646,9 +647,8 @@ ticket's history that every run's prompt carries opens, for a groomed ticket, wi
 A run's test result is a `tests.ran` event on the ticket's history: `passed` and `failed` (both
 required, integers of 0 or more) and, when known, `skipped`, `duration_ms`, the test `files` that
 ran and the `failed_files` among them. The `run_tests` tool records it for the run, with the counts its test framework's results state and
-the files it ran; a run that ran tests another way records it through `ticket_record`, as numbers it
-states, never pasted output. A record missing a count or holding another field is refused, with the
-valid shape. In
+the files it ran. The tool alone records it (`ticket_record` refuses the type), so each one is a
+test run Symphony saw: what a check proved by a test rests on. In
 the events feed (`GET /api/v1/repos/:repo_key/tickets/:issue_identifier/events`, with or without
 `group=run`) the event sits in its run's group, its `payload` holding those fields as recorded, and its
 `summary.title` reads "Tests ran: 1 failed, 41 passed, 2 skipped" (the failed and skipped counts only
@@ -1256,7 +1256,7 @@ case or by id: a ticket with none is `404` `ticket_not_found`. `junction` is opt
 
 At `grooming` the document is another one, since no run has worked on the ticket yet: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `labels`), `asks` (every `ask.recorded`, oldest first: `event_id`, `source`, `from`, `text`), the person's `decisions`, `notes` and `answers`, `parent` (null, or the parent ticket's `identifier`, `title`, current `plan` (`event_id`, `version`, `shape`, `layers`, `summary`, `text`, `sub_tickets`) and tagged `notes`), `siblings` (the parent's other sub-tickets that hold a tagged note: `identifier`, `title`, `phase`, `notes`), `layers` (each layer a plan may name: `name`, `means`; a plan may name none, and Symphony drops a name outside the list), `conductor`, `earlier_tries` (each earlier Grooming try on the ticket that wrote no plan, oldest first: `event_id`, `try`, `at` and the `reason` Symphony gave, such as why it refused the answer; empty on a first try) and `budget`. The Grooming turn itself also reads `code`: whether the repository is checked out in its working directory. The document also holds `sub_tickets`: the sub-tickets the ticket already has (`identifier`, `title`, `state`), for a split to adopt.
 
-At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is the tree's: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `phase` and `pull_request`: `merged`, `unmerged` or `none`), `asks`, `plan` (as a parent's at `grooming`), `checks` (each `id`, `kind`, `statement`, `proof` and `state`: `open`, `proved` or `waived`), `sub_tickets` (each `identifier` and `state`, and for one Symphony tracks its `title`, `phase`, `pull_request`, `plan` (its plan's summary), `checks`, tagged `notes` and `asks`), `rounds` (`made`, `limit`, `left`), the person's `decisions`, `notes` and `answers`, `conductor` and `budget`.
+At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is the tree's: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `phase` and `pull_request`: `merged`, `unmerged` or `none`), `asks`, `plan` (as a parent's at `grooming`), `checks` (each `id`, `kind`, `statement`, `type` and `state`: `open`, `proved` or `waived`), `sub_tickets` (each `identifier` and `state`, and for one Symphony tracks its `title`, `phase`, `pull_request`, `plan` (its plan's summary), `checks`, tagged `notes` and `asks`), `rounds` (`made`, `limit`, `left`), the person's `decisions`, `notes` and `answers`, `conductor` and `budget`.
 
 | Key | What it holds |
 | --- | --- |

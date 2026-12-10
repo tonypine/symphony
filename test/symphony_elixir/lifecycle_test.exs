@@ -225,6 +225,15 @@ defmodule SymphonyElixir.LifecycleTest do
       assert states(Lifecycle.compute(events ++ moved([{"11:30", "Done"}]), held)) == ["passed", "passed", "skipped", "skipped", "passed"]
     end
 
+    test "a ticket is held by its own pause, or by a situation a pause or a rule keeps every run off" do
+      assert Lifecycle.held?(%{pause: %{reasons: [%{text: "Waiting for MT-2"}]}}, %{kind: "working"})
+      assert Lifecycle.held?(%{pause: nil}, %{kind: "paused_by_rule"})
+      assert Lifecycle.held?(nil, %{kind: "waiting_for_provider"})
+      refute Lifecycle.held?(%{pause: nil}, %{kind: "working"})
+      refute Lifecycle.held?(%{pause: nil}, %{kind: "waiting_on_you"})
+      refute Lifecycle.held?(nil, nil)
+    end
+
     test "a stage with no recorded entry that a run worked in reads passed, not skipped" do
       events = [started("2026-10-30T09:00", "run-1"), ended("2026-10-30T09:30", "run-1", tokens: 1_500)] ++ moved([{"10:00", "Code Review"}, {"11:00", "QA"}])
 

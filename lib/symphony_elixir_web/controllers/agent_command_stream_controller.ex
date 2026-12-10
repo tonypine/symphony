@@ -5,7 +5,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
 
       GET  /agent/commands            (Last-Event-ID: <id>?)  -> text/event-stream
       POST /agent/commands/:id/ack                           -> {"id"}
-      POST /agent/commands/:id/decline  {"reason", "permanent"?, "agent_started_at"?} -> {"id"}
+      POST /agent/commands/:id/decline  {"reason", "permanent"?, "agent_started_at"?, "step"?} -> {"id"}
 
   The agent holds the stream open. Each command is one message, its `id:` the command's id and its
   `data:` the command as JSON (`id`, `type`, `run_id` and the fields of its type). On connect come
@@ -61,7 +61,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
   def decline(conn, %{"id" => id} = params) do
     with {command_id, ""} <- Integer.parse(id),
          reason when is_binary(reason) and reason != "" <- Map.get(params, "reason"),
-         {:ok, command} <- Control.decline(conn.assigns.host.id, command_id, reason, permanence(params)) do
+         {:ok, command} <- Control.decline(conn.assigns.host.id, command_id, reason, permanence(params), step(params)) do
       json(conn, %{id: command.id})
     else
       {:error, :not_found} -> refuse(conn, 404, :not_found)
@@ -73,6 +73,10 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
 
   defp permanence(%{"permanent" => true} = params), do: {:permanent, agent_started_at(params)}
   defp permanence(_params), do: :transient
+
+  # The setup step of a run's start the decline came in (`SymphonyElixir.RemoteRuns.SetupSteps`).
+  defp step(%{"step" => step}) when is_binary(step) and step != "", do: step
+  defp step(_params), do: nil
 
   defp agent_started_at(%{"agent_started_at" => started_at}) when is_binary(started_at), do: started_at
   defp agent_started_at(_params), do: nil

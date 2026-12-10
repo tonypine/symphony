@@ -274,7 +274,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
                DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(Keyword.put(opts, :orchestrator, orchestrator)))
 
       assert message ==
-               "MOT-40 was not restarted: GitHub refused to close #{@restart_pr_url} (:forbidden); " <>
+               "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony's GitHub token lacks the permission.; " <>
                  "its run was ended, so it stays stopped until you restart or unblock it"
 
       assert_received {:stop_running, "pr"}
@@ -321,7 +321,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:restart, message}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
 
-      assert message == "MOT-40 was not restarted: GitHub refused to close #{@restart_pr_url} (:forbidden)"
+      assert message == "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony's GitHub token lacks the permission."
       refute_received {:memory_tracker_state_update, _id, _state}
       refute_received {:memory_tracker_comment, _id, _body}
       refute_received {:remove_workspaces, _identifier}
@@ -335,7 +335,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:restart, message}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
 
-      assert message == "MOT-40 was not restarted: couldn't remove the workspace of MOT-40 ({:error, :busy})"
+      assert message == "MOT-40 was not restarted: Symphony could not remove the workspace of MOT-40. Another Symphony task held its lock."
       refute_received {:memory_tracker_state_update, _id, _state}
     end
 
@@ -383,7 +383,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:error, {:partial, message}} = DirectorMoves.move(:backlog, "MOT-40", %{note: "No"}, opts)
 
       assert message ==
-               "posted the comment on MOT-40 and moved it to Backlog in Symphony, but Linear refused the move (:state_failed); Symphony moves it in Linear again on its own"
+               "posted the comment on MOT-40 and moved it to Backlog in Symphony, but Linear refused the move; Symphony moves it in Linear again on its own. Linear did not take the move."
 
       assert_received {:memory_tracker_comment, "pr", "Moved to Backlog by the Director:\n\nNo"}
 
@@ -726,7 +726,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       stop("repo-director")
       release = fn _ticket, _held -> {:error, :boom} end
 
-      assert {:error, {:store, "couldn't lift the pause on MOT-40: :boom"}} = DirectorMoves.move(:unblock, "MOT-40", %{}, Keyword.put(opts, :release, release))
+      assert {:error, {:store, "Symphony could not lift the pause on MOT-40. Its log has the details."}} = DirectorMoves.move(:unblock, "MOT-40", %{}, Keyword.put(opts, :release, release))
       assert Pauses.stopped?({:ticket, "repo-director", "pr"})
     end
 
@@ -1036,7 +1036,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       # Someone reopened it meanwhile: there is no answer to take back.
       {:ok, _reopened} = Questions.reopen(ticket, id)
-      assert {:error, {:store, "couldn't reopen the question on MOT-40: {:question_not_answered, :open}"}} = DirectorMoves.undo("MOT-40", opts)
+      assert {:error, {:store, "Symphony could not reopen the question on MOT-40. The question has no answer to undo."}} = DirectorMoves.undo("MOT-40", opts)
     end
   end
 
@@ -1661,7 +1661,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert DirectorMoves.move(:backlog, "MOT-40", %{}, opts) == {:error, :issue_not_found}
 
-      assert {:error, {:store, "couldn't read MOT-40's record: :mnesia_down"}} =
+      assert {:error, {:store, "Symphony could not read MOT-40's record. Symphony's store is not running."}} =
                DirectorMoves.move(:backlog, "MOT-40", %{}, Keyword.put(opts, :store, UnreadableStore))
 
       refute_received {:memory_tracker_state_update, _id, _state}
@@ -1955,7 +1955,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:conflict, "MOT-40 has no question q-none"}} = DirectorMoves.answer_held_question("MOT-40", "q-none", "1", opts)
       assert {:error, {:store, message}} = DirectorMoves.answer_held_question("MOT-40", question.id, "  ", opts)
-      assert message =~ "couldn't answer the question on MOT-40: :blank_answer"
+      assert message == "Symphony could not answer the question on MOT-40. The answer is empty."
 
       assert {:ok, _result} = DirectorMoves.answer_held_question("MOT-40", question.id, "Keep it paused", opts)
 
@@ -2676,6 +2676,111 @@ defmodule SymphonyElixir.DirectorMovesTest do
       :ok = Pauses.stop(@held, DateTime.utc_now())
 
       assert {:ok, %{move: "unblock"}} = DirectorMoves.run_again("MOT-40", opts)
+      refute Pauses.paused?(@held)
+    end
+  end
+
+  describe "the answer to a question a run asked goes to the Conductor before the run goes on (MA-9)" do
+    @waive_label "Waive the check and hand off now"
+
+    # MOT-40, groomed with a check nobody can prove, whose run asked the person to waive it.
+    defp run_asked!(asked_by \\ %{kind: :run, name: "The run"}) do
+      conducted!("In Progress")
+
+      checks = [
+        %{id: "c1", kind: "outcome", statement: "Checkout works.", proof: "test"},
+        %{id: "c2", kind: "evidence", statement: "The manifest names the service.", proof: "test"}
+      ]
+
+      plan = %{shape: "single", layers: ["logic"], summary: "Checkout works.", text: "Approach: add checkout.", checks: checks, size: %{tokens: 1, runs: 1}}
+      {:ok, _written} = SymphonyElixir.TicketPlan.write("repo-director", "pr", Map.merge(plan, %{reason: "A check was added.", by: "recalibration"}), change_outcomes: true)
+
+      request = %{
+        title: "Let MOT-40 hand off with one check unproved",
+        question: "Should MOT-40 hand off with the manifest check unproved?",
+        why: "No test in this repository can read the manifest, so the run cannot prove the check.",
+        if_unanswered: "MOT-40 waits on this step and the run keeps its session open.",
+        recommendation_reason: "QA walks the service anyway, which shows what the check asks.",
+        options: [
+          %{label: @waive_label, effect: "The check is waived and the run hands off.", recommended: true},
+          %{label: "Keep the run working", effect: "The run tries again."}
+        ]
+      }
+
+      {:ok, question} = Questions.ask(@held, request, asked_by: asked_by)
+      question
+    end
+
+    defp decide_pick(question, label, opts), do: DirectorMoves.move(:decide, "MOT-40", %{picks: [%{question: question.question, answer: label}], question_id: question.id}, opts)
+
+    test "the picked option's waiver is carried out by a turn the ticket waits on, and the question is not asked again", %{opts: opts} do
+      question = run_asked!()
+      waiver = %{"waive" => [%{"check_id" => "c2", "reason" => "No test here can read the manifest; QA's walk shows the service."}]}
+      opts = with_conductor(opts, reading_turn(waiver))
+
+      assert {:ok, %{move: "decide", moved: false}} = decide_pick(question, @waive_label, opts)
+
+      # The turn ran with the question, its options and the pick, while the ticket waited on it.
+      assert_received {:reading, prompt, ["The Conductor is reading your answer: " <> _title]}
+      assert prompt =~ ~s("answers_question": {)
+      assert prompt =~ ~s("picked": #{Jason.encode!(@waive_label)})
+      for option <- question.options, do: assert(prompt =~ ~s("label": #{Jason.encode!(option.label)}))
+      assert prompt =~ "The answer is final: never ask it again"
+      refute prompt =~ "it was not one of the question's options"
+
+      # What the option promised is done, the answer stands, and nothing holds the ticket.
+      assert [%{id: "c1", state: :open}, %{id: "c2", state: :waived}] = SymphonyElixir.TicketChecks.list("pr")
+      assert %{state: :answered, answer: %{option: 1}} = Questions.find(@held, question.id)
+      assert Questions.open(@held) == []
+      refute Pauses.paused?(@held)
+      assert reply_under!(answer_message!(question, @waive_label)) == "I read your answer."
+    end
+
+    test "an answer in the person's own words goes the same way, and a turn that changes nothing still lets the run go on", %{opts: opts} do
+      question = run_asked!()
+      opts = with_conductor(opts, reading_turn(%{}))
+
+      assert {:ok, %{move: "decide"}} = decide_pick(question, "Prove it by hand in QA instead.", opts)
+
+      assert_received {:reading, prompt, ["The Conductor is reading your answer: " <> _title]}
+      assert prompt =~ ~s("picked": null)
+      assert %{state: :answered, answer: %{option: nil}} = Questions.find(@held, question.id)
+      assert Questions.open(@held) == []
+      refute Pauses.paused?(@held)
+    end
+
+    for {name, case_name} <- [{"fails", :fails}, {"cannot run now", :unavailable}, {"is never started because its message can't be recorded", :refused}] do
+      test "a turn that #{name} never holds the run, and the question is not asked again", %{opts: opts} do
+        question = run_asked!()
+
+        opts =
+          case unquote(case_name) do
+            :fails -> with_conductor(opts, failing_turn())
+            :unavailable -> with_conductor(opts, reading_turn(%{}), available?: fn _profile -> false end)
+            :refused -> opts |> with_conductor(reading_turn(%{})) |> Keyword.put(:send_message, fn _repo_key, _issue_id, _text, _opts -> {:error, :store_down} end)
+          end
+
+        capture_log(fn -> assert {:ok, %{move: "decide"}} = decide_pick(question, @waive_label, opts) end)
+
+        assert %{state: :answered, answer: %{option: 1}} = Questions.find(@held, question.id)
+        assert Questions.open(@held) == []
+        refute Pauses.paused?(@held)
+        refute_received {:reading, _prompt, _why}
+      end
+    end
+
+    test "the Conductor's own question, and a ticket whose messages are not the Conductor's, are answered as before", %{opts: opts} do
+      question = run_asked!(%{kind: :run, name: "Conductor"})
+      conducted = with_conductor(opts, reading_turn(%{}))
+      assert {:ok, %{move: "decide"}} = decide_pick(question, @waive_label, conducted)
+      stop_supervised!(FakeOrchestrator)
+
+      question = run_asked!()
+      off = with_conductor(opts, reading_turn(%{}), settings: %Schema.Conductor{enabled: false})
+      assert {:ok, %{move: "decide"}} = decide_pick(question, @waive_label, off)
+
+      refute_received {:reading, _prompt, _why}
+      assert RunStore.list_ticket_events("pr", types: ["message.sent"]) == []
       refute Pauses.paused?(@held)
     end
   end

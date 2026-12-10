@@ -37,6 +37,7 @@ defmodule SymphonyElixir.Restart do
   require Logger
 
   alias SymphonyElixir.AgentProcesses
+  alias SymphonyElixir.ErrorSentence
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketPullRequest
@@ -91,7 +92,7 @@ defmodule SymphonyElixir.Restart do
         if open?(activity[:state]), do: close_pull_request(github, issue, pr_url, activity), else: :ok
 
       {:error, reason} ->
-        failed("couldn't read #{pr_url} (#{inspect(reason)})")
+        failed(ErrorSentence.describe_failure("Symphony could not read the pull request.", reason))
     end
   end
 
@@ -102,7 +103,7 @@ defmodule SymphonyElixir.Restart do
         :ok
 
       {:error, reason} ->
-        failed("GitHub refused to close #{pr_url} (#{inspect(reason)})")
+        failed(ErrorSentence.describe_failure("GitHub refused to close the pull request.", reason))
     end
   end
 
@@ -117,10 +118,10 @@ defmodule SymphonyElixir.Restart do
 
     case WorkspaceRemoval.remove_now(issue, :restart, workspace) do
       :ok -> :ok
-      other -> failed("couldn't remove the workspace of #{issue.identifier} (#{inspect(other)})")
+      other -> failed(ErrorSentence.describe_failure("Symphony could not remove the workspace of #{issue.identifier}.", other))
     end
   rescue
-    error -> failed("couldn't remove the workspace of #{issue.identifier} (#{Exception.message(error)})")
+    error -> failed(ErrorSentence.describe_failure("Symphony could not remove the workspace of #{issue.identifier}.", error))
   end
 
   defp failed(message), do: {:error, {:restart, message}}

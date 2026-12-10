@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   # (SymphonyElixir.Infrastructure.HostVm), and the machine's agent carries it out.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure}
+  alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, Store}
   alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement}
 
@@ -89,7 +89,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert script =~ "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise\n"
       assert script =~ "\"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\""
       assert script =~ "<key>KeepAlive</key>\n\t<true/>"
-      assert script =~ "launchctl bootstrap system /Library/LaunchDaemons/com.tonypine.symphony.agent.plist\n"
+      # The desktop user and its auto-login are made before the machine's restart, where the daemon
+      # starts: the script never starts it, so the restart cuts no enrolment short.
+      assert script =~ "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent\n"
+      assert script =~ "\n/opt/symphony/symphony-agent desktop-user\n# Started at boot"
+      assert script =~ "cat > /Library/LaunchDaemons/com.tonypine.symphony.agent.plist <<'PLIST'\n"
+      refute script =~ "launchctl"
       refute script =~ "tailscale"
 
       assert {:ok, %{host: enrolled}} = Infrastructure.enrol_host(token_in(script), %{name: "symphony-host", agent_version: "0.3.0"})
@@ -261,12 +266,18 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
       # Past the boot window, still silent: recreated, with the runs it held recorded as lost.
       :ok = RunStore.put_run_spec("run-lost", %{run_id: "run-lost", host_id: host.id})
+      ticket = %{repo_key: "default", issue_id: "issue-lost", identifier: "SY-1"}
+      :ok = RunStore.put_run_spec("run-lost-ticket", %{run_id: "run-lost-ticket", host_id: host.id, kind: "implementation", ticket: ticket})
+      {:ok, _event} = TicketEvents.record("default", "issue-lost", "run.dispatched", %{run_id: "run-lost-ticket", host_id: host.id, kind: "implementation"}, run_id: "run-lost-ticket")
       set!(host, %{recovery: %{"step" => "restart", "at" => DateTime.utc_now() |> DateTime.add(-301) |> DateTime.to_iso8601(), "by" => "symphony"}})
       {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
       assert_receive {CommandStream, :command, %{type: "vm.recreate", host_id: ^host_id}}
       assert Infrastructure.host_status(get(host)) == "Recreating host"
       recreate = Enum.find(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_recovery" and &1.payload.step == "recreate"))
-      assert recreate.payload.lost_run_ids == ["run-lost"]
+      assert Enum.sort(recreate.payload.lost_run_ids) == ["run-lost", "run-lost-ticket"]
+
+      assert [%{payload: %{outcome: "lost", ended_because: "host_recreated"}}] =
+               TicketEvents.query("issue-lost", types: ["run.finished"], run_id: "run-lost-ticket", limit: :all)
 
       # The recreated VM's agent reports: the recovery is over.
       {:ok, _} = Infrastructure.report_host(host.id, %{"status" => "live", "services" => %{}, "agent_started_at" => DateTime.to_iso8601(DateTime.utc_now())})

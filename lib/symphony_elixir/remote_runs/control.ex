@@ -31,7 +31,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, HostVm}
   alias SymphonyElixir.{Questions, RunStore}
-  alias SymphonyElixir.RemoteRuns.RunnerLoss
+  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
   @typedoc "An answer as a run receives it."
   @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil}
@@ -150,16 +150,24 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   send them again, and the run's ticket is held, not retried (`HostRun`); a `:transient` one may
   succeed when the run is sent again.
   """
-  @spec decline(String.t(), integer(), String.t(), permanence()) ::
+  @spec decline(String.t(), integer(), String.t(), permanence(), String.t() | nil) ::
           {:ok, CommandStream.command()} | {:error, :not_found}
-  def decline(host_id, command_id, why, permanence \\ :transient)
+  def decline(host_id, command_id, why, permanence \\ :transient, step \\ nil)
       when is_binary(host_id) and is_integer(command_id) and is_binary(why) do
     with {:ok, command} <- CommandStream.ack(host_id, command_id) do
       :ok = refuse_run_starts(host_id, command, why, permanence)
-      :ok = record_declined(host_id, command, why, permanence)
+      :ok = record_failed_step(host_id, command, step, why)
+      :ok = record_declined(host_id, command, failed_in(step, why), permanence)
       {:ok, command}
     end
   end
+
+  # A run.start declined in one of its setup steps: the step failed, and the run's end names it.
+  defp record_failed_step(host_id, %{type: "run.start", run_id: run_id}, step, why), do: SetupSteps.declined(host_id, run_id, step, why)
+  defp record_failed_step(_host_id, _command, _step, _why), do: :ok
+
+  defp failed_in(step, why) when is_binary(step) and step != "", do: "#{step} failed: #{why}"
+  defp failed_in(_step, why), do: why
 
   defp refuse_run_starts(host_id, %{type: "run.start", run_id: run_id}, why, {:permanent, agent_started_at}),
     do: Infrastructure.refuse_run_starts(host_id, run_id, agent_started_at, why)
@@ -212,7 +220,9 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   defp send_undelivered_answers(host_id, specs) do
     send_pending_steers(host_id, specs)
 
+    # An answer the ticket's Conductor still reads goes once that turn ended (`RunQuestions.release/1`).
     for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
+        not RunQuestions.held?(ticket),
         delivered = RunStore.get_answers_delivered(run_id),
         question <- answered(ticket, run_id),
         question.id not in delivered do

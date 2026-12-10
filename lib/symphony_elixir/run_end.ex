@@ -209,8 +209,10 @@ defmodule SymphonyElixir.RunEnd do
   defp remote_run_opts(%Issue{} = issue, run_end, opts) do
     head_sync = Keyword.merge(Keyword.get(opts, :head_sync, []), wait_ms: 0, branch_tip_reader: fn _workspace, _host, _branch -> Map.get(run_end, :pushed_head) end)
 
+    # What the run's tools recorded (a decision request, a handed off head) is read from its registry.
     opts
     |> Keyword.put_new_lazy(:settings, fn -> Config.settings_for_repo!(Keyword.get(opts, :repo_key)) end)
+    |> Keyword.put_new(:linear_comment_registry, CommentRegistry.for_run(Keyword.get(opts, :run_id)))
     |> Keyword.put(:head_sync, head_sync)
     |> put_ci_failure(issue)
     |> put_pr_conflict(issue)
@@ -673,8 +675,8 @@ defmodule SymphonyElixir.RunEnd do
     end
   end
 
-  # A groomed ticket is not handed off while a check of its plan that a test or an attachment
-  # proves is open (`SymphonyElixir.TicketJourney.unproved/1`): a push is not gated by the step the
+  # A groomed ticket is not handed off while a `test` or `removed` check of its plan
+  # is open (`SymphonyElixir.TicketJourney.unproved/1`): a push is not gated by the step the
   # run is on, so the step list's `symphony:checks` guard alone would not hold it.
   defp hand_off_to_state(%Issue{id: issue_id} = issue, post_pr_state, reason, run_context) do
     case TicketJourney.unproved(issue_id) do

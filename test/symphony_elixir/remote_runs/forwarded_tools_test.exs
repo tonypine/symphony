@@ -3,8 +3,9 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
   # own ticket, whatever the arguments name.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Handoff, ManagedClone, McpServer, Questions, TicketEvents, WorkflowSource}
-  alias SymphonyElixir.RemoteRuns.ForwardedTools
+  alias SymphonyElixir.AgentTools.Linear.CommentRegistry
+  alias SymphonyElixir.{Handoff, ManagedClone, McpServer, Questions, TicketEvents, TicketState, WorkflowSource}
+  alias SymphonyElixir.RemoteRuns.{ForwardedTools, RunQuestions}
 
   @issue_id "issue-1"
   @other_issue_id "issue-other"
@@ -46,6 +47,156 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     refute_received {:linear_called, _variables}
   end
 
+  describe "a comment the run created" do
+    defp comment_client(test_pid) do
+      fn query, variables, _opts ->
+        send(test_pid, {:linear_called, variables})
+
+        cond do
+          query =~ "commentCreate" -> {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "brief", "body" => variables.body}}}}}
+          query =~ "commentUpdate" -> {:ok, %{"data" => %{"commentUpdate" => %{"success" => true, "comment" => %{"id" => variables.id, "body" => variables.body}}}}}
+          query =~ "commentDelete" -> {:ok, %{"data" => %{"commentDelete" => %{"success" => true}}}}
+        end
+      end
+    end
+
+    defp question do
+      %{
+        "step_id" => "code",
+        "title" => "Pick the export format",
+        "question" => "Which format should the export of SY-1 use?",
+        "why" => "The ticket names an export and no format for it.",
+        "if_unanswered" => "SY-1 waits on this step and the run keeps its session open.",
+        "recommendation_reason" => "CSV opens in every spreadsheet.",
+        "options" => [%{"label" => "CSV", "effect" => "The export is a CSV file.", "recommended" => true}, %{"label" => "JSON", "effect" => "The export is a JSON file."}]
+      }
+    end
+
+    test "is the run's to edit at a later step, after the run paused on a question and went on", %{repo_key: repo_key} do
+      client = comment_client(self())
+
+      # The code step posts the review brief.
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Review brief"}, linear_client: client)
+
+      # The run pauses on a question, the Director answers, and the same run goes on.
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, %{id: question_id, answer: nil}} = RunQuestions.ask("run-1", question())
+        assert {:ok, _answered} = Questions.answer({:ticket, repo_key, @issue_id}, question_id, "CSV")
+      end)
+
+      # The handoff step edits the brief.
+      arguments = %{"comment_id" => "brief", "body" => "## Review brief\n\nCSV export."}
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_update_comment", arguments, linear_client: client)
+      assert_received {:linear_called, %{id: "brief", body: "## Review brief\n\nCSV export."}}
+    end
+
+    test "stays refused to another run, and to its own run once that run deleted it" do
+      client = comment_client(self())
+      # Another run of the same ticket.
+      :ok = RunStore.put_run_spec("run-2", %{RunStore.get_run_spec("run-1") | run_id: "run-2"})
+      refused = fn _query, _variables, _opts -> flunk("Linear is not called for a comment the run does not own") end
+      arguments = %{"comment_id" => "brief", "body" => "Edited"}
+
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_add_comment", %{"body" => "## Review brief"}, linear_client: client)
+
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-2", "linear_update_comment", arguments, linear_client: refused)
+      assert %{"error" => %{"code" => ":comment_not_owned_by_run"}} = output(result)
+      assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-2", "linear_delete_comment", %{"comment_id" => "brief"}, linear_client: refused)
+
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_delete_comment", %{"comment_id" => "brief"}, linear_client: client)
+      assert {:ok, %{"isError" => true}} = ForwardedTools.call("run-1", "linear_update_comment", arguments, linear_client: refused)
+    end
+  end
+
+  # Each forwarded call is a session of its own: what one call recorded, the next one finds in the
+  # run's registry.
+  describe "what the run's tools remember from one call to the next" do
+    defp no_linear(_query, _variables, _opts), do: flunk("Linear is not called")
+
+    test "a sub-issue the run filed is not filed twice, and a later one may be blocked by it", %{repo_key: repo_key} do
+      :ok = repo_key |> TicketState.new(@issue_id, %{issue_identifier: "SY-1", title: "The ticket"}) |> TicketState.put_phase("In Progress") |> RunStore.put_ticket_state()
+      opts = [creation: [linear: :later], linear_client: &no_linear/3]
+
+      assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "linear_create_subissue", %{"title" => "Slice", "description" => "body"}, opts)
+      assert %{"issue" => %{"identifier" => identifier}} = output(result)
+
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "linear_create_subissue", %{"title" => " slice", "description" => "body"}, opts)
+      assert %{"error" => %{"code" => "duplicate_subissue", "identifier" => ^identifier}} = output(result)
+
+      later = %{"title" => "Next slice", "description" => "body", "blocked_by" => [identifier]}
+      assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "linear_create_subissue", later, opts)
+      assert %{"issue" => %{"blockedBy" => [^identifier]}} = output(result)
+    end
+
+    test "a project update is posted, once per run" do
+      client = fn query, _variables, _opts ->
+        if query =~ "SymphonyAgentProjectUpdateScope",
+          do: {:ok, %{"data" => %{"issue" => %{"project" => %{"id" => "project-1"}}}}},
+          else: {:ok, %{"data" => %{"projectUpdateCreate" => %{"success" => true, "projectUpdate" => %{"id" => "update-1"}}}}}
+      end
+
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_create_project_update", %{"body" => "Shipped"}, linear_client: client)
+
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "linear_create_project_update", %{"body" => "Again"}, linear_client: client)
+      assert %{"error" => %{"code" => "project_update_cap_reached", "cap" => 1}} = output(result)
+    end
+
+    test "a document the run created is its own to update before Linear lists it as attached" do
+      document = %{"id" => "doc-1", "title" => "SY-1 · Brief", "url" => "https://linear.app/acme/document/sy-1-brief-abc"}
+      scope = %{"id" => @issue_id, "identifier" => "SY-1", "project" => %{"id" => "project-1"}, "attachments" => %{"nodes" => []}}
+
+      client = fn query, _variables, _opts ->
+        cond do
+          query =~ "SymphonyAgentDocumentScope" -> {:ok, %{"data" => %{"issue" => scope}}}
+          query =~ "SymphonyAgentCreateDocument" -> {:ok, %{"data" => %{"documentCreate" => %{"success" => true, "document" => document}}}}
+          query =~ "SymphonyAgentAttachDocument" -> {:ok, %{"data" => %{"attachmentCreate" => %{"success" => true}}}}
+          query =~ "SymphonyAgentUpdateDocument" -> {:ok, %{"data" => %{"documentUpdate" => %{"success" => true, "document" => document}}}}
+        end
+      end
+
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "linear_create_document", %{"title" => "Brief", "content" => "# Brief"}, linear_client: client)
+      assert CommentRegistry.document_ids(CommentRegistry.for_run("run-1")) == ["doc-1"]
+
+      arguments = %{"document_id" => "doc-1", "content" => "# Brief v2"}
+      assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "linear_update_document", arguments, linear_client: client)
+      assert %{"document" => %{"id" => "doc-1"}} = output(result)
+    end
+
+    test "a decision request is posted, and the run's end reads that the run asked", %{repo_key: repo_key} do
+      :ok = RunStore.update_ticket_state(@issue_id, %{phase: "In Progress"})
+      client = fn _query, _variables, _opts -> {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}} end
+
+      request = %{
+        "title" => "Add the release signing secrets",
+        "why" => "Release fails.",
+        "decision" => %{
+          "question" => "Add the secret, or ship unsigned?",
+          "options" => [%{"label" => "Add it", "effect" => "Releases sign again.", "recommended" => true}, %{"label" => "Ship unsigned", "effect" => "No signing."}],
+          "recommendation_reason" => "Signing is a one-time setup."
+        },
+        "if_unanswered" => "Every release keeps failing."
+      }
+
+      refute CommentRegistry.human_action_requested?(CommentRegistry.for_run("run-1"))
+
+      assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "linear_request_human_action", request, linear_client: client)
+      assert %{"requested" => true} = output(result)
+      assert %{request: true} = Questions.deciding({:ticket, repo_key, @issue_id})
+      assert CommentRegistry.human_action_requested?(CommentRegistry.for_run("run-1"))
+      refute CommentRegistry.human_action_requested?(CommentRegistry.for_run("run-2"))
+    end
+
+    test "a run with no id has no registry, and a forgotten one is empty again" do
+      assert CommentRegistry.for_run(nil) == nil
+      registry = CommentRegistry.for_run("run-1")
+      :ok = CommentRegistry.record_pull_request(registry)
+      assert CommentRegistry.pull_request_created?(registry)
+
+      assert CommentRegistry.forget_run("run-1") == :ok
+      refute CommentRegistry.pull_request_created?(registry)
+    end
+  end
+
   test "the agent's ledger tool records on the run's ticket as the agent, never on the ticket the arguments name" do
     arguments = %{"type" => "note", "payload" => %{"text" => "The parser is fixed"}, "issue_id" => @other_issue_id, "ticket" => @other_issue_id}
 
@@ -55,6 +206,34 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert [%{actor: actor, run_id: "run-1"}] = TicketEvents.query(@issue_id, types: ["note"])
     assert actor == %{kind: :agent, run_id: "run-1", run_kind: "implementation"}
     assert TicketEvents.query(@other_issue_id, types: ["note"]) == []
+  end
+
+  test "the files a run attaches arrive as bytes, are kept with the event, and leave no file behind" do
+    root = Path.join(System.tmp_dir!(), "forwarded-artifacts-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(root) end)
+    files = [%{"name" => "out.txt", "bytes" => Base.encode64("first")}, %{"name" => "out.txt", "bytes" => Base.encode64("second")}]
+    # A path the sandbox names itself is never read here.
+    arguments = %{"type" => "note", "payload" => %{"text" => "The output"}, "artifact_files" => files, "artifacts" => ["/etc/hosts"]}
+
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "ticket_record", arguments, artifact_root: root)
+    assert %{"event" => %{"artifacts" => [%{"id" => first, "label" => "out.txt", "kind" => "log"}, %{"id" => second, "label" => "out.txt"}]}} = output(result)
+    assert {:ok, "first"} = first |> SymphonyElixir.Artifacts.path() |> then(fn {:ok, path} -> File.read(path) end)
+    assert {:ok, "second"} = second |> SymphonyElixir.Artifacts.path() |> then(fn {:ok, path} -> File.read(path) end)
+    assert File.ls!(root) == []
+  end
+
+  test "files of the wrong shape are refused, a path with no bytes reads nothing, and nothing is written" do
+    note = %{"type" => "note", "payload" => %{"text" => "x"}}
+
+    for files <- ["out.txt", [%{"name" => "out.txt"}], [%{"name" => "../out.txt", "bytes" => Base.encode64("x")}], [%{"name" => "out.txt", "bytes" => "***"}]] do
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "ticket_record", Map.put(note, "artifact_files", files))
+      assert %{"error" => %{"reason" => "invalid_artifact", "message" => "`artifact_files` must be a list of files" <> _rest}} = output(result)
+    end
+
+    assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "ticket_record", Map.put(note, "artifacts", ["/etc/hosts"]))
+    assert %{"error" => %{"reason" => "invalid_artifact", "message" => message}} = output(result)
+    assert message =~ "this session has no workspace or $TMPDIR"
+    assert TicketEvents.query(@issue_id, types: ["note"]) == []
   end
 
   test "the ledger tool keeps today's writer rules: a type a run may not record is refused and nothing is written" do
@@ -154,7 +333,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     local = McpServer.local_tool_names()
     forwarded = McpServer.forwarded_tool_names()
 
-    assert local == ["run_checks", "run_tests"]
+    assert local == ["run_checks", "run_tests", "manifest_check"]
     assert Enum.all?(~w(linear_add_comment ticket_record ticket_events ticket_plan ticket_repo infrastructure_status github_get_pull_request), &(&1 in forwarded))
     assert "github_create_pull_request" in forwarded
     refute Enum.any?(~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file run_tests code_search code_read), &(&1 in forwarded))
@@ -232,6 +411,12 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
 
       assert Handoff.emitted?("web", @issue_id, head)
       refute Handoff.emitted?("web", @issue_id, String.duplicate("0", 40))
+
+      # The run's registry, which its end is decided from, knows the pull request and the head.
+      registry = CommentRegistry.for_run("run-1")
+      assert CommentRegistry.pull_request_created?(registry)
+      assert CommentRegistry.handed_off?(registry, head)
+      refute CommentRegistry.handed_off?(registry, String.duplicate("0", 40))
       assert git!(clone, ["worktree", "list", "--porcelain"]) |> String.split("worktree ") |> length() == 2
     end
 

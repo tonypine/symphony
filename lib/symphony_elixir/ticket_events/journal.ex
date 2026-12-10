@@ -53,7 +53,9 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "run.dispatched" => "run",
     "run.removed" => "run",
     "run.prepared" => "run",
+    "run.setup_step" => "run",
     "runtime.added" => "run",
+    "service.started" => "run",
     "agent.event" => "run",
     "run.finished" => "run",
     "run.awaiting" => "run",
@@ -80,12 +82,14 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "brief.written" => "note",
     "conductor.update" => "note",
     "conductor.instructions" => "note",
+    "services.attached" => "note",
     "conductor.steer" => "run",
     "conductor.intervention" => "note",
     "ask.recorded" => "note",
     "plan.written" => "note",
     "check.proved" => "finding",
-    "check.waived" => "finding"
+    "check.waived" => "finding",
+    "check.reopened" => "finding"
   }
 
   @typedoc """

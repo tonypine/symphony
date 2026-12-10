@@ -11,7 +11,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, Placement, RunSpec, RunToken}
-  alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource, WorkflowStore}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
@@ -68,7 +68,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   end
 
   describe "dispatch/3" do
-    test "places the run, keeps its spec, mints its token, records the host and sends run.start", %{base_commit: base_commit} do
+    test "places the run, keeps its spec, mints its token, records the host and sends run.start", %{base_commit: base_commit, clone: clone} do
       host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
 
@@ -93,6 +93,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
+      assert spec.commit_identity == RunSpec.commit_identity(clone)
       assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
@@ -112,6 +113,29 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
       assert RunStore.get_run_spec("run-1").internet_access == "open"
+    end
+
+    test "a repository's allowed domains, less its denied ones, are the run's egress" do
+      host!("linux", 2, 0)
+      network!("allowlist")
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").egress == ["api.example.com", "*.cdn.example.com"]
+      refute "hex.pm" in RunStore.get_run_spec("run-1").egress
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2", egress: ["only.example.com"]) == {:ok, "run-2"}
+      assert RunStore.get_run_spec("run-2").egress == ["only.example.com"]
+    end
+
+    test "a repository that sets no allowed domains, blocks the network or cannot be read sends none" do
+      host!("linux", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").egress == []
+
+      network!("block")
+      assert Config.host_run_allowed_domains("web") == []
+      assert Config.host_run_allowed_domains("nowhere") == []
     end
 
     test "a ticket whose run that asked a question is gone enters at the question's step with its answer, in that run's session" do
@@ -263,6 +287,30 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == nil
       assert RunStore.get_run_token_digest("run-1") == nil
       assert TicketEvents.query(@issue_id, types: ["run.dispatched"]) == []
+    end
+
+    @tag manifest: {:yaml, "version: 6\nstatus: mapped\nservices: {}\napps: {}\n"}
+    test "a repository whose manifest Symphony refuses is held with the loader's problems until the base moves", %{clone: clone, base_commit: base_commit} do
+      _host_id = host!("linux", 2, 0)
+      on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
+
+      assert {:held, {:invalid_manifest, problems}} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+      assert "#/services: Type mismatch. Expected Array but got Object." in problems
+      assert "#/apps: Schema does not allow additional properties." in problems
+      assert Dispatcher.hold(@ticket) == {:invalid_manifest, problems}
+      assert RunStore.get_run_spec("run-1") == nil
+      assert TicketEvents.query(@issue_id, types: ["run.dispatched"]) == []
+
+      assert {reason, :invalid_manifest} = HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web")
+      assert reason == "Symphony does not take the .symphony/manifest.yml on its repository's base branch: " <> Enum.join(problems, "; ")
+      assert HostHold.describe({:invalid_manifest, problems}) == reason
+
+      # A push to the base branch brings a manifest Symphony takes: the hold is gone.
+      tree = manifest_tree!(clone, "version: 6\nstatus: empty\n")
+      {moved, 0} = System.cmd("git", ["-C", clone, "commit-tree", tree, "-p", base_commit, "-m", "a manifest Symphony takes"], env: @git_env)
+      git!(clone, ["update-ref", "refs/remotes/origin/main", String.trim(moved)])
+
+      assert Dispatcher.hold(@ticket) == nil
     end
 
     test "the gate reads a base commit's manifest once, and reads again when the base moves", %{clone: clone, base_commit: base_commit} do
@@ -903,6 +951,39 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
     end
 
+    test "reads the WORKFLOW.md pushed to the base into the snapshot and the store before the cycle", %{root: root} do
+      {:ok, repo} = Config.repo("web")
+      store = start_supervised!({WorkflowStore, name: nil, path_resolver: fn -> WorkflowSource.read_path(repo) end})
+      assert {:ok, %{prompt: "Work the ticket."}} = WorkflowStore.current(store)
+
+      pushed = push_workflow!(root, "Work the ticket, now fixed.\n")
+      test_pid = self()
+      push = %{repo_url: "https://github.com/acme/web", ref: "main", head_sha: pushed}
+
+      assert BasePush.delivered(push, refresh: &send(test_pid, {:refresh, &1, File.read!(WorkflowSource.read_path(repo))})) == ["web"]
+      assert_receive {:refresh, "web", "Work the ticket, now fixed.\n"}, 5_000
+      assert {:ok, %{prompt: "Work the ticket, now fixed."}} = WorkflowStore.current(store)
+      assert {:ok, %{prompt: "Work the ticket, now fixed."}} = Config.workflow_for_repo("web")
+    end
+
+    test "a WORKFLOW.md pushed to the base that does not load keeps the last good one and its error", %{root: root} do
+      {:ok, repo} = Config.repo("web")
+      pushed = push_workflow!(root, "---\nfoo: [\n---\nBroken\n")
+      test_pid = self()
+      push = %{repo_url: "https://github.com/acme/web", ref: "main", head_sha: pushed}
+
+      log =
+        capture_log(fn ->
+          assert BasePush.delivered(push, refresh: &send(test_pid, {:refresh, &1})) == ["web"]
+          assert_receive {:refresh, "web"}, 5_000
+        end)
+
+      assert log =~ "keeping last known good workflow"
+      assert File.read!(WorkflowSource.read_path(repo)) == "Work the ticket.\n"
+      assert {:workflow_parse_error, _reason} = WorkflowSource.ref_error(repo)
+      assert {:ok, %{prompt: "Work the ticket."}} = Config.workflow_for_repo("web")
+    end
+
     @tag manifest: nil
     test "a push to another branch, or of a repository no configuration names, fetches nothing", %{root: root, clone: clone, base_commit: base_commit} do
       _pushed = push_manifest!(root)
@@ -931,6 +1012,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       eventually(fn -> Task.Supervisor.children(supervisor) == [] end)
       refute_received {:refresh, _repo_key}
       refute File.exists?(clone)
+
+      # Its workflow is read from that clone, so it keeps the last snapshot, with no error.
+      {:ok, repo} = Config.repo("web")
+      assert File.read!(WorkflowSource.read_path(repo)) == "Work the ticket.\n"
+      assert WorkflowSource.ref_error(repo) == nil
     end
 
     @tag manifest: nil
@@ -1100,6 +1186,19 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # The repository on its origin: a README, a yarn.lock and, unless `manifest` is nil, the fixture
   # manifest of that name (or the YAML of `{:yaml, yaml}`) as `.symphony/manifest.yml`. Answers the
   # commit.
+  # The tree of a repository that holds only `yaml` as its manifest, written into `clone`.
+  defp manifest_tree!(clone, yaml) do
+    path = Path.join(System.tmp_dir!(), "manifest-#{System.unique_integer([:positive])}.yml")
+    File.write!(path, yaml)
+    {blob, 0} = git!(clone, ["hash-object", "-w", path])
+    File.rm!(path)
+    env = [{"GIT_INDEX_FILE", path <> ".index"} | @git_env]
+    {_output, 0} = System.cmd("git", ["-C", clone, "update-index", "--add", "--cacheinfo", "100644,#{String.trim(blob)},.symphony/manifest.yml"], env: env)
+    {tree, 0} = System.cmd("git", ["-C", clone, "write-tree"], env: env)
+    File.rm!(path <> ".index")
+    String.trim(tree)
+  end
+
   defp origin!(root, manifest) do
     origin = Path.join([root, "remotes", "acme/web.git"])
     seed = Path.join(root, "seed")
@@ -1131,6 +1230,24 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   end
 
   # The repository `web`, Symphony's managed clone of `acme/web`, and the `more` repositories' YAML.
+  # The repository's network setting: two allowed domains, one of them written loosely, and one denied.
+  defp network!(mode) do
+    path = Workflow.symphony_file_path()
+
+    File.write!(
+      path,
+      String.replace(
+        File.read!(path),
+        "execution:\n",
+        "execution:\n  permissions:\n    network:\n      mode: #{mode}\n" <>
+          "      allowed_domains: [API.example.com, '*.cdn.example.com', denied.example.com]\n" <>
+          "      denied_domains: [denied.example.com]\n"
+      )
+    )
+
+    Cache.clear()
+  end
+
   defp write_symphony!(root, more \\ "") do
     File.write!(Workflow.symphony_file_path(), """
     issues:
@@ -1181,6 +1298,14 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     File.cp!(Path.join(@manifests, "cal_com.yml"), Path.join(seed, ".symphony/manifest.yml"))
     git!(seed, ["add", "."])
     git!(seed, ["commit", "-q", "-m", "manifest"])
+    git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
+    git_output!(seed, ["rev-parse", "HEAD"])
+  end
+
+  defp push_workflow!(root, content) do
+    seed = Path.join(root, "seed")
+    File.write!(Path.join(seed, "WORKFLOW.md"), content)
+    git!(seed, ["commit", "-q", "-am", "workflow"])
     git!(seed, ["push", "-q", Path.join([root, "remotes", "acme/web.git"]), "main"])
     git_output!(seed, ["rev-parse", "HEAD"])
   end

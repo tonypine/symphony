@@ -24,11 +24,12 @@ public struct RunConversationView: View {
     public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
-        VStack(alignment: .leading, spacing: Self.entrySpacing) {
-            ForEach(entries) { entry in
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 ConversationEntryView(entry: entry, open: folds.isOpen(entry.id)) {
                     withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { folds.toggle(entry.id, among: entries.map(\.id)) }
                 }
+                .padding(.top, index == 0 ? 0 : Self.spacing(entries[index - 1], entry))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -38,6 +39,13 @@ public struct RunConversationView: View {
 
     /// Between two entries.
     public static let entrySpacing: CGFloat = DesignTokens.Space.s3
+    /// Between two facts in a row with no minute line between them: a step list's row spacing, so the checks a step
+    /// proved read as rows at the pitch of the steps around them.
+    public static let factSpacing: CGFloat = StepListMetrics.rowSpacing
+
+    static func spacing(_ previous: ConversationEntry, _ entry: ConversationEntry) -> CGFloat {
+        previous.kind == .fact && entry.kind == .fact && entry.minute == nil ? factSpacing : entrySpacing
+    }
     /// Between a note and its fold line.
     public static let foldSpacing: CGFloat = DesignTokens.Space.s1
     public static let accessibilityLabel = "What the agent said and did"
@@ -411,6 +419,7 @@ public struct ConversationFact: View {
             ConversationTestResultLine(result: result)
         case let .provedChecks(test, checkIDs):
             ConversationProvedChecks(test: test, checkIDs: checkIDs)
+                .frame(minHeight: StepListMetrics.rowHeight)
         case let .changes(changes):
             ConversationChanges(changes: changes)
         }
@@ -676,18 +685,17 @@ public struct ConversationProvedChecks: View {
     public var body: some View { componentBody.componentElement(named: componentName) }
 
     @ViewBuilder private var componentBody: some View {
-        FlowLayout(spacing: DesignTokens.Space.s1, lineSpacing: 2) {
+        // One line: the test in the body font, cut short at its end, and the checks it proves after it, whole.
+        HStack(alignment: .center, spacing: DesignTokens.Space.s1) {
             Image(systemName: "checkmark.seal")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(DesignTokens.Status.done.tint)
             Text(test)
-                .font(DesignTokens.TypeStyle.mono.font)
+                .font(DesignTokens.TypeStyle.body.font)
                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
                 .lineLimit(1)
-                .truncationMode(.middle)
-            Text(Self.covers)
-                .font(DesignTokens.TypeStyle.secondary.font)
-                .foregroundStyle(DesignTokens.TextColor.tertiary.color)
+                .truncationMode(.tail)
+                .help(test)
             ForEach(checkIDs, id: \.self) { check in
                 ConversationFactChip(status: .done, symbol: DesignTokens.Status.done.symbol, title: check)
             }

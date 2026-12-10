@@ -7,8 +7,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
   import Phoenix.ConnTest, only: [build_conn: 0, post: 3, get: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{ManagedClone, TicketEvents, WorkflowSource}
-  alias SymphonyElixir.RemoteRuns.{GitEndpoint, RunToken}
+  alias SymphonyElixir.{ManagedClone, PathUnlock, Questions, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.RemoteRuns.{GitEndpoint, RunQuestions, RunToken}
   alias SymphonyElixirWeb.Endpoint
 
   @endpoint Endpoint
@@ -200,6 +200,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert status != 0
       assert [%{payload: payload}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
       assert payload.error =~ "permission denied"
+      assert payload.reason == "Push refused: Symphony could not push it to GitHub"
     end
   end
 
@@ -220,8 +221,73 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       refute_received {:github_push, _args, _cd}
       assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
       assert status != 0
-      assert [%{payload: %{error: error}}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
+      assert [%{payload: %{error: error, reason: reason}}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
       assert error =~ "protected_paths_changed"
+      assert reason == "Push refused: .github/workflows/x.yml is protected"
+    end
+
+    test "a push that changes the manifest into one Symphony does not take is refused with the loader's problems", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      File.mkdir_p!(Path.join(work, ".symphony"))
+      File.write!(Path.join(work, ".symphony/manifest.yml"), "version: 6\nstatus: mapped\nservices: {}\n")
+      git!(work, ["add", ".symphony"])
+      git!(work, ["commit", "-q", "-m", "manifest"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "Symphony does not take its .symphony/manifest.yml"
+        assert output =~ "#/services: Type mismatch. Expected Array but got Object."
+        assert output =~ "check with manifest_check"
+      end)
+
+      refute_received {:github_push, _args, _cd}
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+      assert [%{payload: %{error: error, reason: reason}}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
+      assert error =~ "manifest_invalid"
+      assert reason =~ "Push refused: Symphony does not take its .symphony/manifest.yml"
+      assert reason =~ "#/services: Type mismatch. Expected Array but got Object."
+    end
+
+    test "a protected path the run's question unlocks, once the Director picks it, lets the push through", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      File.mkdir_p!(Path.join(work, ".github/workflows"))
+      File.write!(Path.join(work, ".github/workflows/ci.yml"), "on: push\n")
+      git!(work, ["add", ".github"])
+      git!(work, ["commit", "-q", "-m", "ci"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "an option whose `unlocks` names them"
+      end)
+
+      # The agent asks through the question tool, as the runner forwards it (`Runner.Mcp`).
+      body = %{
+        "step_id" => "code",
+        "title" => "Add the CI workflow",
+        "question" => "May this ticket add the workflow that runs its checks on every pull request?",
+        "why" => "The ticket asks for checks on every pull request, and they run from a workflow file.",
+        "if_unanswered" => "SY-1 waits on this step and the run keeps its session open.",
+        "recommendation_reason" => "The checks are what the ticket asks for.",
+        "options" => [
+          %{"label" => "Allow this ticket to add the CI workflow", "effect" => "The workflow is added.", "recommended" => true, "unlocks" => [".github/workflows/ci.yml"]},
+          %{"label" => "Leave it out", "effect" => "The ticket ships without its checks."}
+        ]
+      }
+
+      capture_log(fn ->
+        assert {:ok, %{id: question_id, answer: nil}} = RunQuestions.ask("run-1", body)
+        assert PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"}) == []
+        assert {:ok, _answered} = Questions.answer({:ticket, "web", @issue_id}, question_id, "Allow this ticket to add the CI workflow")
+      end)
+
+      assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"})
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert rev!(clone, "refs/heads/#{@branch}") == rev!(work, "HEAD")
+      assert_received {:github_push, ["push", "origin", @branch], ^clone}
     end
 
     test "a push adding a secret is refused", %{root: root, url: url, token: token} do

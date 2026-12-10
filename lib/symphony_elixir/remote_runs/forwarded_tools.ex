@@ -12,17 +12,28 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   kind, the repository of its ticket and the run's branch. An argument that names a ticket, a
   repository or a branch (`issue_id`, `ticket`, `repo_key`, `head`, ...) is dropped, so every call
   acts on the run's own ticket and branch; the tools refuse any other argument they do not take
-  (`SymphonyElixir.Codex.DynamicTool`). The session holds no workspace: a tool that reads a file,
+  (`SymphonyElixir.Codex.DynamicTool`). Each call is a session of its own, so what the run's tools
+  remember from one call to the next (the comments, sub-issues and documents it created, what it
+  asked a person, the heads it handed off) is the run's registry in the run store
+  (`SymphonyElixir.AgentTools.Linear.CommentRegistry.for_run/1`), kept until the run's end is
+  decided. The session holds no workspace: a tool that reads a file,
   fetches or pushes is not forwarded (`SymphonyElixir.McpServer.forwarded_tool_names/0`), the
   pull request tool opens the run's branch into its repository's base once it passes the dependency
   gate on that branch (`SymphonyElixir.RemoteRuns.PullRequestGate`), and the ledger tool
   (`ticket_record`) records as the agent of the run with today's writer rules
-  (`SymphonyElixir.AgentTools.TicketLedger`), with no artifact, since the files of a remote run reach
-  Symphony with its reports.
+  (`SymphonyElixir.AgentTools.TicketLedger`).
+
+  The files that tool attaches are in the sandbox, so the runner sends each one's name and bytes
+  (`artifact_files`: `[%{"name", "bytes"}]`, the bytes as base64, `SymphonyElixir.Runner.Mcp`) in
+  place of its path. They are written to a folder of this call alone, which is the only folder the
+  tool may ingest from (its session's `agent_tmp_dir`), kept in the artifact store with the event
+  under the checks of any artifact (size, type), and the folder is removed. A path the sandbox
+  names itself (`artifacts`) reads nothing here: the session has no folder but that one.
   """
 
   require Logger
 
+  alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.{Config, McpServer}
   alias SymphonyElixir.RemoteRuns.{PullRequestGate, RepoClone, RunSpec}
@@ -31,6 +42,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   # The arguments that would name another ticket, repository or branch than the run's.
   @target_arguments ~w(issue_id issueId issue issue_identifier identifier ticket ticket_id repo_key head branch base)
   @pull_request_tool "github_create_pull_request"
+  @ledger_tool "ticket_record"
   @task_supervisor SymphonyElixir.TaskSupervisor
   # How long a forwarded call may take, the pull request's dependency audit included.
   @timeout_ms 300_000
@@ -44,7 +56,8 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   @doc """
   Runs tool `name` with `arguments` for run `run_id`. `opts` are passed to the tool as a session's
   clients are (`linear_client`, `gh_runner`), below what the run's spec sets; `timeout_ms` bounds
-  the call (5 minutes by default). `:not_forwarded` for a tool that is not forwarded, `:unknown_run`
+  the call (5 minutes by default) and `artifact_root` is where the folder of a call's attached
+  files is made (the system's temp folder by default). `:not_forwarded` for a tool that is not forwarded, `:unknown_run`
   for a run with no spec, `:invalid_arguments` for arguments that are not an object. A tool that
   crashes or runs out of time is an error result with a fixed text; the error itself is logged.
   """
@@ -68,14 +81,56 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   defp arguments(arguments) when is_map(arguments), do: {:ok, Map.drop(arguments, @target_arguments)}
   defp arguments(_arguments), do: {:error, :invalid_arguments}
 
+  # The ledger tool with files from the sandbox: they are attached from a folder of this call.
+  defp run(run_id, @ledger_tool, %{"artifact_files" => files} = arguments, spec, opts) do
+    arguments = Map.drop(arguments, ["artifact_files", "artifacts"])
+    root = Keyword.get_lazy(opts, :artifact_root, &System.tmp_dir!/0)
+    folder = Path.join(root, "symphony-run-artifacts-#{Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)}")
+
+    try do
+      case received_files(files, folder) do
+        {:ok, paths} -> run(run_id, @ledger_tool, Map.put(arguments, "artifacts", paths), spec, Keyword.put(opts, :artifact_folder, folder))
+        :error -> invalid_artifact_files()
+      end
+    after
+      File.rm_rf(folder)
+    end
+  end
+
   defp run(run_id, name, arguments, %{ticket: ticket} = spec, opts) do
+    {artifact_folder, opts} = Keyword.pop(opts, :artifact_folder)
     repository = repository(ticket.repo_key)
-    session = session(run_id, spec, repository)
+    session = run_id |> session(spec, repository) |> Keyword.put(:agent_tmp_dir, artifact_folder)
 
     case gate(name, session, repository, spec, opts) do
       {:ok, session} -> DynamicTool.execute(name, arguments, Keyword.merge(opts, session))
       {:blocked, failure} -> failure
     end
+  end
+
+  # Each file under its own folder, so two files of one name both keep it as their label.
+  defp received_files(files, folder) when is_list(files) do
+    files
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {file, index}, {:ok, paths} ->
+      with %{"name" => name, "bytes" => encoded} when is_binary(name) and is_binary(encoded) <- file,
+           true <- Path.basename(name) == name and name not in ["", ".", ".."],
+           {:ok, bytes} <- Base.decode64(encoded) do
+        path = Path.join([folder, Integer.to_string(index), name])
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, bytes)
+        {:cont, {:ok, paths ++ [path]}}
+      else
+        _malformed -> {:halt, :error}
+      end
+    end)
+  end
+
+  defp received_files(_files, _folder), do: :error
+
+  defp invalid_artifact_files do
+    error = %{"reason" => "invalid_artifact", "message" => "`artifact_files` must be a list of files, each a `name` with no folder and its `bytes` as base64."}
+    %{"output" => Jason.encode!(%{"error" => error}), "success" => false}
   end
 
   # A pull request passes the dependency gate on the branch the run pushed, and its handoff is bound
@@ -114,7 +169,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
       issue_id: ticket.issue_id,
       workspace: nil,
       agent_tmp_dir: nil,
-      comment_registry: nil,
+      comment_registry: CommentRegistry.for_run(run_id),
       command_security: Map.put(security, :base_branch, Config.base_branch(ticket.repo_key)),
       cwd: repository && clone(ticket.repo_key),
       tool_scope: nil,

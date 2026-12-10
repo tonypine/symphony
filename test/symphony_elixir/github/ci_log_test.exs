@@ -2,6 +2,7 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.GitHub.CiLog
+  alias SymphonyElixir.TestSupport.JobLogs
 
   @repo "acme/app"
   @run_url "https://github.com/acme/app/actions/runs/101"
@@ -69,6 +70,12 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       },
       attrs
     )
+  end
+
+  defp desktop_lock_run(steps) do
+    run_payload(%{
+      "jobs" => [%{"databaseId" => 201, "name" => "release gate / mac checks (app)", "conclusion" => "failure", "url" => @run_url <> "/job/201", "steps" => steps}]
+    })
   end
 
   defp annotations do
@@ -159,6 +166,68 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       assert {:ok, %{jobs: [%{log: "bad ? byte"}]}} = read({:run, "101"}, [], invalid)
     end
 
+    test "a failed step followed by steps that print more reads the failed step's own end, whether gh names its step or not" do
+      for step_column <- [:unknown, :named] do
+        overrides = %{
+          ["run", "view", "101", "-R", @repo, "--json", "databaseId,url,workflowName,jobs"] => json(desktop_lock_run(JobLogs.steps(:camel))),
+          ["run", "view", "--job", "201", "--log-failed", "-R", @repo] => {JobLogs.log(step_column: step_column), 0}
+        }
+
+        assert {:ok, %{jobs: [job]}} = read({:run, "101"}, [], overrides)
+        assert %{failed_steps: ["Test the desktop lock"], log_of: "failed_steps", notice: nil, log_lines: 5, total_lines: 5, truncated: false} = job
+
+        assert job.log ==
+                 "##[group]Run scripts/test-desktop-lock.sh\n##[endgroup]\nTesting the desktop lock\n#{JobLogs.failure()}\n##[error]Process completed with exit code 1."
+      end
+
+      # The jobs API's step times read the same, and the line limit keeps the step's end.
+      job = %{["api", "repos/acme/app/actions/jobs/201"] => json(job_payload("201", "failure", %{"steps" => JobLogs.steps(:snake)}))}
+      log = %{["run", "view", "--job", "201", "--log-failed", "-R", @repo] => {JobLogs.log(), 0}}
+      assert {:ok, %{jobs: [job]}} = read({:job, "201"}, [line_limit: 2], Map.merge(job, log))
+      assert %{log: "#{JobLogs.failure()}\n##[error]Process completed with exit code 1.", total_lines: 5, truncated: true} == Map.take(job, [:log, :total_lines, :truncated])
+    end
+
+    test "several failed steps each give their own lines, in order" do
+      steps = for step <- JobLogs.steps(:camel), do: if(step["number"] == 9, do: %{step | "conclusion" => "failure"}, else: step)
+
+      overrides = %{
+        ["run", "view", "101", "-R", @repo, "--json", "databaseId,url,workflowName,jobs"] => json(desktop_lock_run(steps)),
+        ["run", "view", "--job", "201", "--log-failed", "-R", @repo] => {JobLogs.log(), 0}
+      }
+
+      assert {:ok, %{jobs: [job]}} = read({:run, "101"}, [], overrides)
+      assert %{failed_steps: ["Test the desktop lock", "Prune the build store"], log_of: "failed_steps", total_lines: 306} = job
+      assert job.log =~ ~r/\A##\[group\]Run scripts\/test-desktop-lock.sh\n.*exit code 1\.\n##\[group\]Run scripts\/prune-build-store.sh\n/s
+      refute job.log =~ "Downloading"
+    end
+
+    test "a failed step whose lines cannot be told apart is named, and the log is said to be the whole job's" do
+      untimed = JobLogs.steps(:camel, times: false)
+
+      overrides = %{
+        ["run", "view", "101", "-R", @repo, "--json", "databaseId,url,workflowName,jobs"] => json(desktop_lock_run(untimed)),
+        ["run", "view", "--job", "201", "--log-failed", "-R", @repo] => {JobLogs.log(), 0}
+      }
+
+      assert {:ok, %{jobs: [job]}} = read({:run, "101"}, [], overrides)
+      assert %{log_of: "job", truncated: true, total_lines: 911} = job
+
+      assert job.notice ==
+               "The lines of the failed step 7 “Test the desktop lock” could not be separated from the job's log: GitHub's log names no step for them " <>
+                 "and the step's times do not place them. The log below is the end of the whole job's log, every step's, not that step's own output."
+
+      # Several, one without a number: each is named.
+      steps = for step <- untimed, do: if(step["number"] == 9, do: %{step | "conclusion" => "failure", "number" => nil}, else: step)
+      overrides = Map.put(overrides, ["run", "view", "101", "-R", @repo, "--json", "databaseId,url,workflowName,jobs"], json(desktop_lock_run(steps)))
+      assert {:ok, %{jobs: [%{log_of: "job", notice: notice}]}} = read({:run, "101"}, [], overrides)
+      assert notice =~ "The lines of the failed steps 7 “Test the desktop lock”, “Prune the build store” could not be separated"
+      assert notice =~ "not those steps' own output."
+
+      # A failed job that names no failed step reads its log as gh prints it, with no notice.
+      no_steps = Map.put(overrides, ["run", "view", "101", "-R", @repo, "--json", "databaseId,url,workflowName,jobs"], json(desktop_lock_run([])))
+      assert {:ok, %{jobs: [%{log_of: "job", notice: nil, failed_steps: []}]}} = read({:run, "101"}, [], no_steps)
+    end
+
     test "reads at most ten jobs and counts the rest" do
       jobs = for n <- 1..12, do: %{"databaseId" => 300 + n, "name" => "shard #{n}", "conclusion" => "failure", "url" => "#{@run_url}/job/#{300 + n}"}
 
@@ -228,6 +297,10 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
     test "refuses a job that did not fail when failed_only is set, and reads it when it is not" do
       assert read({:job, "202"}) == {:error, {:job_not_failed, "202", "SUCCESS"}}
       assert {:ok, %{jobs: [%{job_id: "202", log: "ok"}]}} = read({:job, "202"}, failed_only: false)
+
+      bare = %{["api", "repos/acme/app/actions/jobs/202"] => json(job_payload("202", nil, %{"run_id" => nil}))}
+      assert {:ok, %{jobs: [job]}} = read({:job, "202"}, [failed_only: false], bare)
+      assert %{job_id: "202", run_id: nil, conclusion: nil, failed_steps: []} = job
     end
 
     test "refuses a job of another repository" do

@@ -308,8 +308,8 @@ final class PRWatchTests: XCTestCase {
         let unnamedBase = try card(["rule": "R23"], facts: ["base_ref": "release"])
         XCTAssertEqual(unnamedBase.headline, "A check is red on release too: waiting for it to go green there")
 
-        let fix = try card(["rule": "R21", "action": "ci_fix", "reason": "test failed on PR #42: CI Fix run 3 of 10"], facts: ["ci": "red", "failing_check": "test"])
-        XCTAssertEqual(fix.headline, "test failed on PR #42: CI Fix run 3 of 10")
+        let fix = try card(["rule": "R21", "action": "ci_fix", "reason": "test failed on PR #42: CI fix #3 of 10"], facts: ["ci": "red", "failing_check": "test"])
+        XCTAssertEqual(fix.headline, "test failed on PR #42: CI fix #3 of 10")
         XCTAssertEqual(fix.word, "Fixing")
         XCTAssertEqual(try card(["action": "ci_fix", "reason": NSNull()], facts: [:]).headline, "Sent to CI Fix")
 

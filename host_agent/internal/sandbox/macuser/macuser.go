@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -68,6 +69,10 @@ type Tools struct {
 	Taskpolicy  string
 	SandboxExec string
 	Xcodebuild  string
+	// Defaults, Createhomedir and Dseditgroup keep the desktop user (desktopuser.go).
+	Defaults      string
+	Createhomedir string
+	Dseditgroup   string
 	// Mise is the host's mise, which runtime fills run (runtimes.go).
 	Mise string
 }
@@ -75,18 +80,21 @@ type Tools struct {
 // SystemTools are macOS's own.
 func SystemTools() Tools {
 	return Tools{
-		Sysadminctl: "/usr/sbin/sysadminctl",
-		Dscl:        "/usr/bin/dscl",
-		ID:          "/usr/bin/id",
-		Chown:       "/usr/sbin/chown",
-		Chmod:       "/bin/chmod",
-		Stat:        "/usr/bin/stat",
-		Pkill:       "/usr/bin/pkill",
-		Launchctl:   "/bin/launchctl",
-		Taskpolicy:  "/usr/sbin/taskpolicy",
-		SandboxExec: "/usr/bin/sandbox-exec",
-		Xcodebuild:  xcodebuildPath,
-		Mise:        "/opt/homebrew/bin/mise",
+		Sysadminctl:   "/usr/sbin/sysadminctl",
+		Dscl:          "/usr/bin/dscl",
+		ID:            "/usr/bin/id",
+		Chown:         "/usr/sbin/chown",
+		Chmod:         "/bin/chmod",
+		Stat:          "/usr/bin/stat",
+		Pkill:         "/usr/bin/pkill",
+		Launchctl:     "/bin/launchctl",
+		Taskpolicy:    "/usr/sbin/taskpolicy",
+		SandboxExec:   "/usr/bin/sandbox-exec",
+		Xcodebuild:    xcodebuildPath,
+		Defaults:      "/usr/bin/defaults",
+		Createhomedir: "/usr/sbin/createhomedir",
+		Dseditgroup:   "/usr/sbin/dseditgroup",
+		Mise:          "/opt/homebrew/bin/mise",
 	}
 }
 
@@ -131,10 +139,21 @@ type Driver struct {
 	// DesktopProcesses lists the desktop user's processes, so a QA pass ends the ones left outside
 	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes).
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
-	Log              *log.Logger
+	// LoginWindowPreferences is loginwindow's preferences domain, whose autoLoginUser is the user
+	// macOS logs in at boot, and KcpasswordFile the password file that auto-login reads
+	// (desktopuser.go).
+	LoginWindowPreferences string
+	KcpasswordFile         string
+	Log                    *log.Logger
 
 	mu       sync.Mutex
 	desktops map[string]*http.Server
+	// runnerEnds is how each ticket's last runner ended (RunnerEnd), until its next one starts.
+	runnerEnds map[string]sandbox.RunnerEnd
+	desktopMu  sync.Mutex
+	// desktopUser names the desktop user EnsureDesktopUser keeps in place of DesktopUser: a proof's
+	// scratch account.
+	desktopUser string
 
 	adaptersMu      sync.Mutex
 	androidMu       sync.Mutex
@@ -162,18 +181,21 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		MiseSystemConfig: "/etc/mise",
 		RuntimeRoot:      "/opt/symphony/runtimes",
 		// The adapter cache and the evidence are root's, outside every sandbox's reach.
-		AdapterRoot:      "/opt/symphony/adapters",
-		AdapterRegistry:  adapterRegistry,
-		EvidenceRoot:     "/var/db/symphony-agent/ui-evidence",
-		GrantsFile:       "/var/db/symphony-agent/grants.json",
-		AndroidSDK:       DefaultAndroidSDK,
-		Android:          androidEmulatorProbe(DefaultAndroidSDK),
-		DesktopProcesses: desktop.UserProcesses(DesktopUser),
-		Log:              logger,
+		AdapterRoot:            "/opt/symphony/adapters",
+		AdapterRegistry:        adapterRegistry,
+		EvidenceRoot:           "/var/db/symphony-agent/ui-evidence",
+		GrantsFile:             "/var/db/symphony-agent/grants.json",
+		AndroidSDK:             DefaultAndroidSDK,
+		Android:                androidEmulatorProbe(DefaultAndroidSDK),
+		DesktopProcesses:       desktop.UserProcesses(DesktopUser),
+		LoginWindowPreferences: "/Library/Preferences/com.apple.loginwindow",
+		KcpasswordFile:         "/etc/kcpassword",
+		Log:                    logger,
 	}
 }
 
 var _ sandbox.Driver = (*Driver)(nil)
+var _ sandbox.RunnerEnds = (*Driver)(nil)
 
 // userPrefix starts every sandbox user's name; no other user is ever deleted.
 const userPrefix = "symphony-run-"
@@ -214,7 +236,8 @@ type account struct {
 func (a account) owner() string { return a.uid + ":" + a.gid }
 
 // Create fills the host's runtime cache with the runtimes of the run's manifest (runtimes.go),
-// makes the ticket's user, its home and its folders, or finds them, and (again after the agent's
+// makes the ticket's user, its home (after the desktop user, desktopuser.go) and its folders, or
+// finds them, and (again after the agent's
 // restart) has the sandbox's proxy listener and desktop socket serve.
 func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
 	ticket := spec.SandboxKey()
@@ -245,6 +268,11 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, err
 	}
 	if made {
+		// The home names the desktop user in an access entry, which chmod refuses for a user that
+		// is not there.
+		if _, err := d.EnsureDesktopUser(ctx); err != nil {
+			return box, fmt.Errorf("the desktop user %s: %w", DesktopUser, err)
+		}
 		if err := d.shareHome(ctx, home, user); err != nil {
 			return box, err
 		}
@@ -513,6 +541,19 @@ func (d *Driver) proxyPort(ticket string) int {
 	return port
 }
 
+// caBundle is the system's root certificates as one file, under /private/etc, which every sandbox
+// reads. A tool that asks the Security framework for the roots instead needs securityd, which the
+// profile does not reach (the keychains): OTP's public_key:cacerts_get/0 runs `security` and finds
+// no certificate, so Mix and Hex cannot fetch. caBundleEnv names the file for what reads it from a
+// variable: Mix and Hex (HEX_CACERTS_PATH), OpenSSL's tools and the runner itself, an OTP release,
+// for its calls to Symphony (SSL_CERT_FILE). Node, Python's
+// certifi and the system's curl carry or find their roots without securityd, so they need none.
+const caBundle = "/etc/ssl/cert.pem"
+
+func caBundleEnv() []string {
+	return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
+}
+
 func proxyEnv(port int) []string {
 	proxy := "http://127.0.0.1:" + strconv.Itoa(port)
 	return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "HTTP_PROXY=" + proxy, "http_proxy=" + proxy}
@@ -567,7 +608,7 @@ func (d *Driver) Close() {
 }
 
 // DesktopUser is the account desktop jobs run as: a standard user that logs in at the desktop by
-// itself and holds no secrets (scripts/qa-vm/provision.sh makes it). A job is refused while anyone
+// itself and holds no secrets (the agent makes it, desktopuser.go). A job is refused while anyone
 // else is at the desktop.
 const DesktopUser = "symphony-desktop"
 
@@ -782,10 +823,17 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	if err != nil {
 		return fmt.Errorf("writing the spec: %w", err)
 	}
-	output, err := os.OpenFile(filepath.Join(d.stateDir(ticket), runnerLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	logPath := filepath.Join(d.stateDir(ticket), runnerLog)
+	output, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
+	// Where this runner's output starts in the log, which every runner of the ticket appends to.
+	var logStart int64
+	if info, err := output.Stat(); err == nil {
+		logStart = info.Size()
+	}
+	d.forgetRunnerEnd(ticket)
 	argv := append([]string{"asuser", user.uid}, d.AsUser...)
 	argv = append(argv, user.uid, user.gid, "--",
 		d.Tools.Taskpolicy, "-c", "utility",
@@ -799,6 +847,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		// The version is Symphony's pin: Claude Code's own updater stays off.
 		"DISABLE_AUTOUPDATER=1",
 	}, proxyEnv(d.proxyPort(ticket))...)
+	env = append(env, caBundleEnv()...)
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])
 	}
@@ -814,9 +863,55 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	go func() {
 		err := command.Wait()
 		output.Close()
-		d.Log.Printf("sandbox %s: the runner ended (%v)", ticket, err)
+		status := "exit status 0"
+		if err != nil {
+			status = err.Error()
+		}
+		d.Log.Printf("sandbox %s: the runner ended (%s)", ticket, status)
+		end := sandbox.RunnerEnd{Status: status, Output: sandbox.OutputTail(readFrom(logPath, logStart), start.Env)}
+		d.mu.Lock()
+		if d.runnerEnds == nil {
+			d.runnerEnds = map[string]sandbox.RunnerEnd{}
+		}
+		d.runnerEnds[ticket] = end
+		d.mu.Unlock()
+		if start.Ended != nil {
+			start.Ended()
+		}
 	}()
 	return nil
+}
+
+// RunnerEnd is how the ticket's last runner ended: its exit status and the end of what it printed
+// into its log since it started. False while it runs, and for a runner this agent did not start.
+func (d *Driver) RunnerEnd(box sandbox.Sandbox) (sandbox.RunnerEnd, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	end, ended := d.runnerEnds[box.Key]
+	return end, ended
+}
+
+func (d *Driver) forgetRunnerEnd(ticket string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.runnerEnds, ticket)
+}
+
+// readFrom is the file's text from offset on, its last 64 KB at most; "" when it cannot be read.
+func readFrom(path string, offset int64) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err == nil && info.Size()-offset > 64<<10 {
+		offset = info.Size() - 64<<10
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	text, _ := io.ReadAll(file)
+	return string(text)
 }
 
 // writeSpec writes spec into a new file of the home, readable by the user alone; a name already

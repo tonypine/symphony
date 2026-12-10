@@ -434,7 +434,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       account = magalu_account!()
       now = DateTime.utc_now()
       {:ok, _provider, []} = Store.write(fn -> with {:ok, provider} <- Store.update(Provider, "prv_magalu", %{driver: "aws"}, now), do: {:ok, provider, []} end)
-      assert {:ok, %{credential_check: "refused", credential_check_reason: ~s(No driver is named "aws".)}} = Infrastructure.check_provider_account(account.id)
+      assert {:ok, %{credential_check: "refused", credential_check_reason: "No driver is named “aws”."}} = Infrastructure.check_provider_account(account.id)
 
       {:ok, :ok, []} = Store.write(fn -> {:ok, Store.delete(Provider, "prv_magalu"), []} end)
       assert {:error, {:unknown_provider, "prv_magalu"}} = Infrastructure.check_provider_account(account.id)

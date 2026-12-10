@@ -85,6 +85,7 @@ defmodule SymphonyElixir.EpicReview do
     AgentTools,
     CiWait,
     Config,
+    ErrorSentence,
     Handoff,
     QaVerification,
     SelfHeal,
@@ -282,7 +283,7 @@ defmodule SymphonyElixir.EpicReview do
     |> Map.merge(attrs)
   end
 
-  defp unreachable_reason(base_ref, reason), do: "could not read the head of #{base_ref}: #{inspect(reason)}"
+  defp unreachable_reason(base_ref, reason), do: ErrorSentence.describe_failure("Symphony could not read the head of #{base_ref}.", reason)
 
   # The commit the review judges is the base branch head: the merged result of the epic's
   # sub-tickets, which is what the epic's intent is checked against. It is fetched into the
@@ -777,7 +778,7 @@ defmodule SymphonyElixir.EpicReview do
 
       {:error, reason} ->
         Logger.warning("Epic review could not read the failed log of run #{run.id}: #{inspect(reason)}")
-        "### #{run_name(run)}\n\n#{run.url}\n\nSymphony could not read this run's failed log: `#{inspect(reason)}`\n"
+        "### #{run_name(run)}\n\n#{run.url}\n\n#{ErrorSentence.describe_failure("Symphony could not read this run's failed log.", reason)}\n"
     end
   end
 
@@ -793,13 +794,16 @@ defmodule SymphonyElixir.EpicReview do
 
     #{if job.annotations == [], do: "- none", else: Enum.map_join(job.annotations, "\n", &("- " <> unfenced(&1)))}
 
-    The last #{job.log_lines} lines of the failed steps' log#{if job.truncated, do: " (of #{job.total_lines})", else: ""}:
+    #{log_heading(job)}#{if job.truncated, do: " (of #{job.total_lines})", else: ""}:
 
     ```text
     #{log_tail(job.log)}
     ```
     """
   end
+
+  defp log_heading(%{notice: notice} = job) when is_binary(notice), do: "#{notice}\n\nThe last #{job.log_lines} lines of the whole job's log"
+  defp log_heading(job), do: "The last #{job.log_lines} lines of the failed steps' log"
 
   defp run_name(run), do: run.workflow_name || "Run #{run.id}"
 

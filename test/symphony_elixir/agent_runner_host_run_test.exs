@@ -4,6 +4,8 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
   # Mac; its task ends as Symphony read the run's end.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.{HostDispatchDouble, Infrastructure, RunStore}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.RemoteRuns.{Control, HostRun, Report}
@@ -115,7 +117,7 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
     capture_log(fn ->
       assert {:ok, _command} = Control.decline(host.id, third_command, "secret DATABASE_URL: not found")
-      assert {:raised, %RuntimeError{message: message}} = Task.await(third, 5_000)
+      assert {:raised, %RunFailedError{message: message}} = Task.await(third, 5_000)
       assert message =~ "host_run_ended"
       assert message =~ "secret DATABASE_URL: not found"
     end)
@@ -125,7 +127,7 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
     capture_log(fn ->
       assert {:ok, _applied} = Report.lost("run-fourth", "The runner of run run-fourth on host linux-vm is gone.")
-      assert {:raised, %RuntimeError{message: message}} = Task.await(fourth, 5_000)
+      assert {:raised, %RunFailedError{message: message}} = Task.await(fourth, 5_000)
       assert message =~ "The runner of run run-fourth on host linux-vm is gone."
     end)
   end
@@ -140,7 +142,7 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
     capture_log(fn ->
       assert {:ok, _applied} = Report.lost("run-lifted", "Host linux-vm did not start run run-lifted: no runner cache", start_refused: true)
-      assert {:raised, %RuntimeError{message: message}} = Task.await(task, 5_000)
+      assert {:raised, %RunFailedError{message: message}} = Task.await(task, 5_000)
       assert message =~ "host_run_ended"
       assert message =~ "no runner cache"
     end)
@@ -157,7 +159,7 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
     capture_log(fn ->
       assert {:ok, _command} = Control.decline(host.id, command_id, "secret DATABASE_URL: not found")
-      assert {:raised, %RuntimeError{message: message}} = Task.await(task, 5_000)
+      assert {:raised, %RunFailedError{message: message}} = Task.await(task, 5_000)
       assert message =~ "host_run_ended"
     end)
 
@@ -185,5 +187,39 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
     :ok = HostRun.notify_end("run-claim", :decided)
     assert Task.await(task, 5_000) == :ok
+  end
+
+  test "a run on a host taken back after Symphony's restart is waited on again, and its task ends as a run's does" do
+    issue = issue("TP-BACK", "In Progress")
+    ticket = %{repo_key: "default", issue_id: issue.id, identifier: issue.identifier}
+
+    resume = fn run_id ->
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: "host-1", kind: "implementation", ticket: ticket})
+      kept = Enum.find(HostRun.kept(), &(&1.run_id == run_id))
+
+      task =
+        Task.async(fn ->
+          try do
+            AgentRunner.resume_on_host(issue, nil, kept)
+          catch
+            :exit, reason -> {:exited, reason}
+            :error, error -> {:raised, error}
+          end
+        end)
+
+      eventually(fn -> HostRun.awaited?(run_id) end)
+      task
+    end
+
+    task = resume.("run-back-decided")
+    :ok = HostRun.notify_end("run-back-decided", :decided)
+    assert Task.await(task, 5_000) == :ok
+
+    capture_log(fn ->
+      task = resume.("run-back-lost")
+      :ok = HostRun.notify_end("run-back-lost", {:ended, "lost", "The runner is gone"})
+      assert {:raised, %RunFailedError{message: message}} = Task.await(task, 5_000)
+      assert message =~ "host_run_ended"
+    end)
   end
 end

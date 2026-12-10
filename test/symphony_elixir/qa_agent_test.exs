@@ -310,9 +310,9 @@ defmodule SymphonyElixir.QaAgentTest do
       assert [
                "the QA agent reached the per-issue token limit (9 of 5 tokens)",
                "QA does not run on remote workers yet (worker-1)",
-               "the QA agent's answer could not be read: :no_json",
-               "could not list the PR's changed files: " <> _,
-               "the QA agent could not finish: {:git_failed, 128}"
+               "Symphony could not read the QA agent's answer. Its log has the details.",
+               "Symphony could not list the pull request's changed files. A git command failed.",
+               "The QA agent could not finish. A git command failed."
              ] = reasons
     end
   end
@@ -588,7 +588,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ ~r/<linear_issue_title>\s*Parent\s*<\/linear_issue_title>/
       assert prompt =~ ~r/What the person asked for:\n<linear_ticket_plan>\s*Ship the check command\.\s*<\/linear_ticket_plan>/
       assert prompt =~ ~r/Plan:\n<linear_ticket_plan>\s*One command\.\n\nAdd the command and its help\.\s*<\/linear_ticket_plan>/
-      assert prompt =~ "Checks:\n- [c1] outcome, proof: test, open: The command prints the checks."
+      assert prompt =~ "Checks:\n- [c1] outcome, test, open: The command prints the checks."
       assert prompt =~ "### Playbook: cli"
       assert prompt =~ @sha
       assert prompt =~ ~s("verdict": "pass" | "fail" | "blocked")

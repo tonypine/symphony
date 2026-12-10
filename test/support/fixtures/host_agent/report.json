@@ -31,7 +31,7 @@
   "runs": [
     {"run_id": "run-starting", "starting": true, "runner_gone": false},
     {"run_id": "run-contract", "starting": false, "runner_gone": false},
-    {"run_id": "run-gone", "starting": false, "runner_gone": true}
+    {"run_id": "run-gone", "starting": false, "runner_gone": true, "runner_end": {"status": "exit status 1", "output": "symphony_runner: the runner's processes failed (:shutdown)"}}
   ],
   "agent_version": "0.1.0",
   "agent_digest": "5f2b000000000000000000000000000000000000000000000000000000000000",

@@ -439,7 +439,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     assert %{attempt: 3, usage_limit_key: @anthropic} = state.retry_attempts[first.id]
     assert %{attempt: 3, usage_limit_key: @anthropic} = state.retry_attempts[second.id]
     refute Map.has_key?(state.retry_attempts, pr.id)
-    assert %{status: "model_api_unreachable", error: "agent exited: model API unreachable (ENOTFOUND)"} = run_record(pr_run_id)
+    assert %{status: "model_api_unreachable", error: "The agent could not reach the model API."} = run_record(pr_run_id)
     assert length(Regex.scan(~r/Model API unreachable/, log)) == 1
     assert log =~ "Agent task could not reach the model API for issue_id=issue-outage-first"
     assert log =~ "PR agent task could not reach the model API for issue_id=pr:default:9"
@@ -943,7 +943,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
         assert since == ctx.now
         assert %{attempt: attempt, delay_type: :usage_limit, error: error} = state.retry_attempts[issue.id]
         assert error == "the agent could not sign in to Claude (#{message}); trying again at #{DateTime.to_iso8601(first_probe)}"
-        assert [%{error: "agent exited: the agent could not sign in (" <> _}] = held_runs.()
+        assert [%{error: "The agent could not sign in to its model provider."}] = held_runs.()
         assert sign_in_questions.() == []
 
         # 2. The ticket waits for the provider in words, with the message and since when.

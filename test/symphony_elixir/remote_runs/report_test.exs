@@ -56,7 +56,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
 
       assert Report.apply(@run_id, [report(1, "agent.usage", @usage)]) == {:ok, 1}
 
-      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :usage, @run_id, update}
+      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :harness_update, @run_id, update}
       assert %{event: :turn_completed, usage_series: 4, usage: %{input_tokens: 12, output_tokens: 3}} = update
       assert events() == []
     end
@@ -66,6 +66,47 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"output_tokens" => -1}})])
       assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"output_tokens" => "3"}})])
       assert [%{seq: 1}] = refused([report(1, "agent.usage", %{"event" => "token_count", "usage" => %{"secret" => 3}})])
+    end
+  end
+
+  describe "the agent's activity" do
+    test "is no ticket event: it goes to the task waiting on the run as the update the harness gives on the Mac" do
+      {:ok, _owner} = Registry.register(SymphonyElixir.RemoteRuns.HostRun, @run_id, nil)
+      at = "2026-12-09T21:44:47Z"
+
+      reports = [
+        report(1, "agent.activity", %{"event" => "session_started", "at" => at, "session_id" => "s-1"}),
+        report(2, "agent.activity", %{"event" => "agent_text", "at" => at, "text" => "Writing the change."}),
+        report(3, "agent.activity", %{"event" => "tool_use", "at" => at, "tool" => "Edit", "file" => "lib/a.ex"}),
+        report(4, "agent.activity", %{"event" => "tool_result", "at" => at, "text" => "boom", "failed" => true})
+      ]
+
+      assert Report.apply(@run_id, reports) == {:ok, 4}
+      {:ok, timestamp, 0} = DateTime.from_iso8601(at)
+      assert [started, said, called, answered] = harness_updates(4)
+      assert %{event: :session_started, session_id: "s-1", timestamp: ^timestamp} = started
+      assert %{event: :agent_text, payload: %{params: %{msg: %{content: "Writing the change."}}}} = said
+      assert %{event: :tool_use, payload: %{params: %{tool: "Edit", file: "lib/a.ex"}}} = called
+      assert %{event: :tool_result, payload: %{params: %{text: "boom", failed: true}}} = answered
+      assert events() == []
+    end
+
+    test "is refused with an unknown event, no time, a field the event doesn't carry, or a text too long" do
+      at = "2026-12-09T21:44:47Z"
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "other", "at" => at})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "text" => "hi"})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "at" => "yesterday", "text" => "hi"})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "at" => at, "tool" => "Edit"})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "at" => at})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "tool_result", "at" => at, "text" => "x", "failed" => "yes"})])
+      assert [%{seq: 1}] = refused([report(1, "agent.activity", %{"event" => "agent_text", "at" => at, "text" => String.duplicate("x", 4_001)})])
+    end
+  end
+
+  defp harness_updates(count) do
+    for _n <- 1..count do
+      assert_receive {SymphonyElixir.RemoteRuns.HostRun, :harness_update, @run_id, update}
+      update
     end
   end
 
@@ -142,12 +183,13 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert RunStore.get_run_spec(@run_id) == nil
     assert [%{payload: %{outcome: "lost", error: "Host h1 was recreated."} = lost, run_id: @run_id}] = events(["run.finished"])
     refute Map.has_key?(lost, :start_refused)
+    refute Map.has_key?(lost, :ended_because)
 
     # A start its host's agent declined for good is marked so.
     :ok = RunStore.put_run_spec("run-refused", %{run_id: "run-refused", host_id: "hst_1", ticket: ticket})
-    assert Report.lost("run-refused", "Host h1 did not start run run-refused: no cache", start_refused: true) == {:ok, 1}
+    assert Report.lost("run-refused", "Host h1 did not start run run-refused: no cache", start_refused: true, ended_because: "start_declined") == {:ok, 1}
 
-    assert [%{payload: %{outcome: "lost", start_refused: true}}] =
+    assert [%{payload: %{outcome: "lost", start_refused: true, ended_because: "start_declined"}}] =
              Enum.filter(events(["run.finished"]), &(&1.run_id == "run-refused"))
 
     :ok = RunStore.put_run_spec("run-unknown", %{run_id: "run-unknown", host_id: "hst_1"})
@@ -216,6 +258,44 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert text =~ "[c1] It works."
     end
 
+    test "of a proof that does not hold reopens the check: a test judged from Symphony's own record, an attached file on the runner's word" do
+      agent = {:agent, @run_id, "implementation"}
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test", test: "test/it_test.exs: it works"}, actor: agent)
+      ran = %{passed: 0, failed: 0, skipped: 2, files: ["test/it_test.exs"], failed_files: []}
+      {:ok, _ran} = TicketEvents.record(@repo_key, @issue_id, "tests.ran", ran, actor: agent, run_id: @run_id)
+
+      assert Report.apply(@run_id, [report(1), report(2, "checks.refused", %{"check_ids" => ["c1"], "head" => @sha, "missing_files" => []})]) == {:ok, 2}
+
+      assert [%{payload: %{check_id: "c1", reason: "skipped"}}] = events(["check.reopened"])
+      assert [%{state: :open, reopened: %{reason: "skipped"}}] = SymphonyElixir.TicketChecks.list(@issue_id)
+      assert [%{payload: %{text: text}}] = events(["note"])
+      assert text =~ "[c1] It works. (test). Its proof does not hold: skipped:"
+
+      # The same file run with nothing skipped, and proved again: a refusal that names it finds it proved.
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "attached", evidence: "docs/it.md"}, actor: agent)
+      assert Report.apply(@run_id, [report(3, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => ["docs/other.md"]})]) == {:ok, 3}
+      assert [_one] = events(["check.reopened"])
+
+      assert Report.apply(@run_id, [report(4, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => ["docs/it.md"]})]) == {:ok, 4}
+      assert [_skipped, %{payload: %{check_id: "c1", reason: "attachment_removed"}}] = events(["check.reopened"])
+    end
+
+    test "a search that found nothing proves the open removed checks it names, and nothing else; one found again reopens the check" do
+      plan = %{shape: "single", layers: ["logic"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "The person asked.", by: "recalibration"}
+      removed = %{kind: "evidence", statement: "The workpad is gone.", type: "removed", proof: "search", search: "workpad"}
+      {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(plan, :checks, [%{id: "c1", kind: "outcome", statement: "It works.", proof: "test"}, removed]))
+
+      assert Report.apply(@run_id, [report(1), report(2, "checks.searched", %{"check_ids" => ["c1", "c2", "gone"], "head" => @sha})]) == {:ok, 2}
+      assert [%{id: "c1", state: :open}, %{id: "c2", state: :proved, proved_by: %{by: "search", head: @sha, run_id: @run_id}}] = SymphonyElixir.TicketChecks.list(@issue_id)
+
+      assert Report.apply(@run_id, [report(3, "checks.refused", %{"check_ids" => ["c2"], "found_again" => ["c2"]})]) == {:ok, 3}
+      assert [%{payload: %{check_id: "c2", reason: "found_again", text: "the search for `workpad` finds it in the run's checkout again."}}] = events(["check.reopened"])
+
+      assert {:error, {:invalid, [%{seq: 4}]}} = Report.apply(@run_id, [report(4, "checks.searched", %{"check_ids" => ["c2"], "head" => "main"})])
+      assert {:error, {:invalid, [%{seq: 4}]}} = Report.apply(@run_id, [report(4, "checks.searched", %{"check_ids" => []})])
+      assert {:error, {:invalid, [%{seq: 4}]}} = Report.apply(@run_id, [report(4, "checks.refused", %{"check_ids" => ["c2"], "found_again" => [2]})])
+    end
+
     test "naming no check the plan still holds open records nothing" do
       assert Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["gone"]})]) == {:ok, 1}
       assert events(["note"]) == []
@@ -224,6 +304,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     test "with no check ids, or a head that is not a sha, is refused" do
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => []})])
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "head" => "main"})])
+      assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => [1]})])
     end
   end
 
@@ -332,7 +413,15 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         assert reason =~ "is not one a runner may report"
       end
 
-      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared runtime.added agent.event agent.usage run.finished checks.refused step.transcript checks.ran tests.ran)
+      assert Report.reportable_types() ==
+               ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
+    end
+
+    test "validate/2 checks a runner's batch without applying it" do
+      assert {:ok, [_report]} = Report.validate(@run_id, [report(1)])
+      assert {:error, [%{seq: 1, reasons: [reason]}]} = Report.validate(@run_id, [report(1, "verdict.recorded", %{})])
+      assert reason =~ "is not one a runner may report"
+      assert events() == []
     end
 
     test "the run id of a runner's event is the path's, whatever the body says" do
@@ -345,6 +434,16 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         payload = %{"outcome" => "failed", "error" => "step tests failed", "start_refused" => value}
         assert [%{seq: 1, reasons: [reason]}] = refused([report(1, "run.finished", payload)])
         assert reason =~ "start_refused"
+      end
+
+      assert events(["run.finished"]) == []
+    end
+
+    test "a runner's run.finished that says why Symphony ended it, or how its runner ended, is refused" do
+      for {field, value} <- [{"ended_because", "runner_ended"}, {"runner_status", "exit status 1"}] do
+        payload = %{"outcome" => "failed", "error" => "step tests failed", field => value}
+        assert [%{seq: 1, reasons: [reason]}] = refused([report(1, "run.finished", payload)])
+        assert reason =~ field
       end
 
       assert events(["run.finished"]) == []

@@ -116,7 +116,7 @@ final class JournalPageTests: XCTestCase {
     func testEachRowHasTheTimelinesGlyphForItsClassAndWhoDidIt() throws {
         let rows = Dictionary(uniqueKeysWithValues: try model().rows.map { ($0.id, $0) })
         let expected: [(String, TimelineEntry.Kind, String)] = [
-            ("j01", .runPassed, "QA run"),
+            ("j01", .runPassed, "QA"),
             ("j02", .rule, "Rule: PR watcher R22"),
             ("j03", .phase, "Symphony"),
             ("j04", .pauseCleared, "Symphony"),
@@ -124,14 +124,14 @@ final class JournalPageTests: XCTestCase {
             ("j06", .rule, "Rule: Blocked-by links"),
             ("j07", .questionAnswered, "Tony"),
             ("j08", .situation, "Symphony"),
-            ("j09", .questionAsked, "Implementation run"),
+            ("j09", .questionAsked, "Code"),
             ("j10", .pause, "Rule: Blocked-by links"),
             ("j11", .person, "Tony"),
-            ("j12", .runFailed, "Code Review run"),
+            ("j12", .runFailed, "Code review"),
             ("j13", .phase, "Symphony"),
             ("j14", .rule, "Rule: CI wait"),
             ("j15", .pause, "Tony"),
-            ("j16", .runFailed, "QA run"),
+            ("j16", .runFailed, "QA"),
         ]
         for (id, kind, actor) in expected {
             XCTAssertEqual(rows[id]?.entry.kind, kind, id)

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"runtime"
@@ -18,6 +19,33 @@ import (
 )
 
 func execAsUser(args []string) error { return macuser.ExecAsUser(args) }
+
+// ensureDesktopUser is `symphony-agent desktop-user`: the host VM's provisioning makes the desktop
+// user and its auto-login with it before the VM's first restart, so the user is at the desktop
+// from that boot on.
+func ensureDesktopUser() error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("desktop-user runs on macOS only")
+	}
+	logger := log.New(os.Stderr, "", 0)
+	return logDesktopUser(logger, macuser.New(nil, nil, "", logger).EnsureDesktopUser)
+}
+
+// logDesktopUser ensures the desktop user and says what it found and did.
+func logDesktopUser(logger *log.Logger, ensure func(context.Context) (macuser.DesktopState, error)) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	state, err := ensure(ctx)
+	switch {
+	case err != nil:
+		logger.Printf("the desktop user %s: %v", macuser.DesktopUser, err)
+	case state.AtDesktop:
+		logger.Printf("the desktop user %s is at the desktop", macuser.DesktopUser)
+	default:
+		logger.Printf("the desktop user %s logs in at the host's next restart (made %t, auto-login set %t): until then desktop jobs are refused", macuser.DesktopUser, state.Made, state.AutoLoginSet)
+	}
+	return err
+}
 
 // sandboxes is the sandbox driver of the host's kind, with the runner cache it starts runners from:
 // Docker on Linux, a user per sandbox on macOS, none elsewhere.
@@ -45,6 +73,9 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger) (sandbox.Driver, *runner
 		defer cancel()
 		driver.CloseHomes(ctx)
 		driver.SweepAndroidMarks(ctx)
+		// The desktop user desktop jobs and UI sessions run as, made and logged in automatically
+		// at boot: a person may have changed either since the last start.
+		logDesktopUser(logger, driver.EnsureDesktopUser)
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	}
 	return nil, nil

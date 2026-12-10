@@ -270,7 +270,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     @checks [
       %{id: "c1", kind: "outcome", statement: "Notes\n ship.", proof: "test"},
       %{id: "c2", kind: "qa", statement: "The page shows them.", proof: "qa", action: "Open it", expect: "They show"},
-      %{id: "c3", kind: "evidence", statement: "A file.", proof: "attached"}
+      %{id: "c3", kind: "evidence", statement: "A file.", proof: "test"}
     ]
     @plan %{shape: "single", layers: ["docs"], summary: "The release notes\nship with the release.", text: "Approach: write them."}
 

@@ -7,9 +7,15 @@ defmodule SymphonyElixir.GitHub.FailedLog do
   `gh run view --log-failed` starts each line with the job, the step and a timestamp, tab separated.
   The first error line drops them: the timestamp changes every run, and the line is the failure
   signature the same-failure streak compares between runs.
+
+  With `isolate_steps: true`, each run's jobs are read too (`run_steps/2`) and the excerpt is cut
+  from the failed steps' own lines (`SymphonyElixir.GitHub.StepLog`): when `gh` cannot match a log
+  to its steps it prints the whole job, whose end is the steps that ran after the failure. When the
+  failed steps' lines cannot be told apart, the excerpt says so and names them, and there is no
+  first error line rather than another step's.
   """
 
-  alias SymphonyElixir.GitHub.PullRequest
+  alias SymphonyElixir.GitHub.{PullRequest, StepLog}
 
   @no_run_id "No GitHub Actions run id was available for the failed check."
   @error_line ~r/(error|failed|failure|exception|stacktrace|traceback|panic)/i
@@ -22,18 +28,20 @@ defmodule SymphonyElixir.GitHub.FailedLog do
   @doc """
   The excerpt of the failed logs of `run_ids`, at most `line_limit` lines each, with the first error
   line found. One run gives its excerpt alone; several are each headed by their run id. No run id
-  gives a line saying so. `opts[:github]` replaces `SymphonyElixir.GitHub.PullRequest`; the other
-  `opts` go to `gh`.
+  gives a line saying so. `opts[:github]` replaces `SymphonyElixir.GitHub.PullRequest`;
+  `opts[:isolate_steps]` cuts each excerpt from the failed steps' own lines, as the moduledoc says;
+  the other `opts` go to `gh`.
   """
   @spec read([String.t()], pos_integer(), keyword()) :: {:ok, log()} | {:error, term()}
   def read(run_ids, line_limit, opts \\ []) when is_list(run_ids) do
     github = Keyword.get(opts, :github, PullRequest)
-    gh_opts = Keyword.drop(opts, [:github])
+    isolate? = Keyword.get(opts, :isolate_steps, false)
+    gh_opts = Keyword.drop(opts, [:github, :isolate_steps])
 
     run_ids
     |> Enum.reduce_while({:ok, []}, fn run_id, {:ok, logs} ->
       case github.fetch_failed_log(run_id, gh_opts) do
-        {:ok, log} -> {:cont, {:ok, [{run_id, excerpt(log, line_limit)} | logs]}}
+        {:ok, log} -> {:cont, {:ok, [run_excerpt(github, run_id, log, line_limit, isolate?, gh_opts) | logs]}}
         {:error, reason} -> {:halt, {:error, {:failed_log_unavailable, run_id, reason}}}
       end
     end)
@@ -44,14 +52,43 @@ defmodule SymphonyElixir.GitHub.FailedLog do
     end
   end
 
-  defp joined([{_run_id, excerpt}]), do: %{excerpt: excerpt, error: first_error(excerpt)}
+  # A run's excerpt, and the error line to quote in place of its first one: "" when its failed
+  # steps' lines could not be told apart, so no other step's line is quoted as theirs.
+  defp run_excerpt(github, run_id, log, line_limit, true, gh_opts) do
+    with {:ok, jobs} <- github.run_steps(run_id, gh_opts),
+         [_ | _] = failed <- for(job <- jobs, step <- StepLog.failed(job.steps), do: {job.name, step}) do
+      {excerpt, error} = isolated_excerpt(Enum.map(failed, fn {job, step} -> {job, step, StepLog.isolate(log, job, step)} end), line_limit)
+      {run_id, excerpt, error}
+    else
+      _unknown -> run_excerpt(github, run_id, log, line_limit, false, gh_opts)
+    end
+  end
 
-  defp joined([{_run_id, first} | _rest] = logs) do
+  defp run_excerpt(_github, run_id, log, line_limit, false, _gh_opts), do: {run_id, excerpt(log, line_limit), nil}
+
+  defp isolated_excerpt(isolated, line_limit) do
+    case for({job, step, :error} <- isolated, do: "“#{step.name}” (job “#{job}”)") do
+      [] -> {isolated |> Enum.flat_map(fn {_job, _step, {:ok, lines}} -> lines end) |> Enum.join("\n") |> excerpt(line_limit), nil}
+      unseparated -> {unseparated_notice(unseparated), ""}
+    end
+  end
+
+  defp unseparated_notice(steps) do
+    "The lines of the failed step #{Enum.join(steps, ", ")} could not be separated from the job's log: GitHub's log names " <>
+      "no step for them and the step's times do not place them, so no line of it is quoted here."
+  end
+
+  defp joined([{_run_id, excerpt, error}]), do: %{excerpt: excerpt, error: error || first_error(excerpt)}
+
+  defp joined([{_run_id, first, first_override} | _rest] = logs) do
     %{
-      excerpt: Enum.map_join(logs, "\n\n", fn {run_id, excerpt} -> "Run #{run_id} failed log:\n#{excerpt}" end),
-      error: Enum.find_value(logs, &error_line(elem(&1, 1))) || first_error(first)
+      excerpt: Enum.map_join(logs, "\n\n", fn {run_id, excerpt, _error} -> "Run #{run_id} failed log:\n#{excerpt}" end),
+      error: Enum.find_value(logs, &isolated_error/1) || first_override || first_error(first)
     }
   end
+
+  defp isolated_error({_run_id, excerpt, nil}), do: error_line(excerpt)
+  defp isolated_error(_unseparated), do: nil
 
   @doc """
   The tests job `job` reports failed in `log`, a `gh run view --log-failed` output, once each in

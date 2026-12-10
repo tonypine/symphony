@@ -26,7 +26,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   (`SymphonyElixir.RemoteRuns.RepoClone.origin_url/1`) with its own credentials through the
   guards of `github_push_branch` (`SymphonyElixir.AgentTools.GitHub.push_branch_to_origin/4`: origin
   and push URLs, protected paths but those the ticket's decisions unlocked, secret patterns in the
-  added lines, the repo's push check) and records `git.pushed` on the ticket. When a guard refuses
+  added lines, a changed `.symphony/manifest.yml` that Symphony's loader takes, the repo's push check) and records `git.pushed` on the ticket. When a guard refuses
   or the push fails, the branch is moved back in the clone, `git.push_failed` is recorded, and the
   client is told its push was refused and why: nothing reports a push that did not reach GitHub.
   Each outcome logs one `remote_runs.git_push` line.
@@ -377,12 +377,28 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
       {:error, reason} ->
         undone = undo_update(run.clone, update)
         error = reason |> inspect() |> String.slice(0, @error_max)
-        record(run, "git.push_failed", %{run_id: run.run_id, branch: branch, head: new, error: error}, {:error, "failed undone=#{undone} reason=#{error}"})
+        payload = %{run_id: run.run_id, branch: branch, head: new, error: error, reason: refused_reason(reason)}
+        record(run, "git.push_failed", payload, {:error, "failed undone=#{undone} reason=#{error}"})
         refuse_push(conn, updates, capabilities, "#{ref} was not updated: " <> describe_refusal(reason))
     end
   end
 
-  defp describe_refusal({:protected_paths_changed, files}), do: "it changes protected paths (#{Enum.join(files, ", ")})"
+  # The refusal as the ticket's timeline says it.
+  defp refused_reason({:protected_paths_changed, files}) when is_list(files),
+    do: "Push refused: #{Enum.join(files, ", ")} #{if match?([_one], files), do: "is", else: "are"} protected"
+
+  defp refused_reason(reason), do: "Push refused: " <> describe_refusal(reason)
+
+  defp describe_refusal({:protected_paths_changed, files}),
+    do:
+      "it changes protected paths (#{Enum.join(files, ", ")}). Drop those changes, or ask the Director with " <>
+        "linear_request_human_action, an option whose `unlocks` names them; the Director's pick lets the push through"
+
+  defp describe_refusal({:manifest_invalid, problems}),
+    do:
+      "Symphony does not take its .symphony/manifest.yml, and would start no run of the repository once it merged: " <>
+        "#{Enum.join(problems, "; ")}. Fix each, check with manifest_check, commit and push again"
+
   defp describe_refusal(:secret_pattern_detected), do: "it adds a line that looks like a secret"
 
   defp describe_refusal({:push_check_required, _why, %{"head" => head}}),

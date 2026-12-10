@@ -27,7 +27,9 @@ import (
 
 // fakeTool is every system tool the driver runs, told apart by the name it is called by. Each keeps
 // its command line in <root>/s/argv; the users are files in <root>/s/users/, and the user at the
-// desktop is <root>/s/console (symphony-desktop when it is not there). launchctl keeps its
+// desktop is <root>/s/console (symphony-desktop when it is not there). chmod refuses an access entry
+// naming a user that is not there, as macOS's does; loginwindow's auto-login is <root>/s/auto-login
+// (defaults) and the _developer group's members <root>/s/developer-<user>. launchctl keeps its
 // environment in <root>/s/env, runs an adapter as cat (it exits at once while <root>/s/adapter-exits
 // is there) and, for a desktop job, prints its command line. The tools are in
 // <root>/bin: the state folder is found from there, since launchctl gets only the run's variables.
@@ -49,12 +51,33 @@ sysadminctl)
   exit 0 ;;
 dscl)
   mkdir -p "$state/groups"
+  # dscl . reading its commands on standard input (a password): what it says is <root>/s/dscl-says.
+  [ $# -eq 1 ] && { cat > "$state/dscl-stdin"; cat "$state/dscl-says" 2> /dev/null; exit 0; }
   case "$2 $3" in
   "-read /Groups/"*) [ -f "$state/groups/${3#/Groups/}" ] || exit 56 ;;
   "-search /Groups") cat "$state/groups-taken" 2> /dev/null ;;
   "-create /Groups/"*) touch "$state/groups/${3#/Groups/}" ;;
   "-delete /Groups/"*) rm -f "$state/groups/${3#/Groups/}" ;;
   "-create /Users/"*) [ "$4" = PrimaryGroupID ] && echo "$5" > "$state/users/${3#/Users/}.gid" ;;
+  esac
+  exit 0 ;;
+chmod)
+  # As macOS's: an access entry naming a user that is not there is refused.
+  case "$1" in +a|-a)
+    name=$(printf '%s' "$2" | sed -n 's/^user:\([^ ]*\) .*/\1/p')
+    [ -z "$name" ] || [ -f "$state/users/$name" ] || { echo "chmod: Unable to translate '$name' to a UUID" >&2; exit 1; }
+  esac
+  exit 0 ;;
+defaults)
+  case "$1" in
+  read) cat "$state/auto-login" 2> /dev/null || exit 1 ;;
+  write) [ -f "$state/defaults-fails" ] && exit 1; echo "$4" > "$state/auto-login" ;;
+  esac
+  exit 0 ;;
+dseditgroup)
+  case "$2" in
+  checkmember) [ -f "$state/developer-$4" ] || exit 67 ;;
+  edit) touch "$state/developer-$4" ;;
   esac
   exit 0 ;;
 stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
@@ -136,7 +159,8 @@ func newFixture(t *testing.T) *fixture {
 		"sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "id": &tools.ID, "chown": &tools.Chown,
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
 		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild,
-		"mise": &tools.Mise,
+		"mise": &tools.Mise, "defaults": &tools.Defaults, "createhomedir": &tools.Createhomedir,
+		"dseditgroup": &tools.Dseditgroup,
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeTool), 0o755); err != nil {
@@ -164,7 +188,10 @@ func newFixture(t *testing.T) *fixture {
 		AdapterRegistry: "http://127.0.0.1:1",
 		EvidenceRoot:    filepath.Join(root, "evidence"),
 		GrantsFile:      filepath.Join(root, "grants.json"),
-		Log:             log.New(io.Discard, "", 0),
+		// loginwindow's preferences and the auto-login's password file are the test's.
+		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
+		KcpasswordFile:         filepath.Join(root, "kcpassword"),
+		Log:                    log.New(io.Discard, "", 0),
 	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}
@@ -368,6 +395,10 @@ func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 		if output, err := run("/bin/sh", "-c", "cat "+filepath.Join(home, "mine")+" && echo x > "+filepath.Join(home, "written")); err != nil || output != "mine\n" {
 			t.Fatalf("%s: the home's file: %q %v", kind, output, err)
 		}
+		// The root certificates the runner's variables name are readable (caBundleEnv).
+		if output, err := run("/bin/cat", caBundle); err != nil || !strings.Contains(output, "BEGIN CERTIFICATE") {
+			t.Fatalf("%s: the CA bundle: %v", kind, err)
+		}
 		if output, err := run("/bin/cat", filepath.Join(beside, "sentinel")); err == nil || strings.Contains(output, "not yours") {
 			t.Fatalf("%s: the file beside the home was read: %q", kind, output)
 		}
@@ -436,7 +467,9 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 			t.Fatalf("a value on a command line: %q", line)
 		}
 	}
-	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + home + "/.tmp"} {
+	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + home + "/.tmp",
+		// The roots by file: the profile does not reach securityd.
+		"HEX_CACERTS_PATH=/etc/ssl/cert.pem", "SSL_CERT_FILE=/etc/ssl/cert.pem"} {
 		if !strings.Contains(env, want+"\n") {
 			t.Fatalf("no %s in\n%s", want, env)
 		}
@@ -927,5 +960,53 @@ func TestTheSelectedXcodeIsTheBundleTheXcodeSelectLinkIsIn(t *testing.T) {
 	}
 	if got := selectedXcode(filepath.Join(root, "none")); got != "" {
 		t.Fatalf("none: %q", got)
+	}
+}
+
+func TestARunnerThatEndedSaysItsExitStatusAndTheEndOfWhatItPrinted(t *testing.T) {
+	f := newFixture(t)
+	box, err := f.driver.Create(context.Background(), spec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ended := f.driver.RunnerEnd(box); ended {
+		t.Fatal("a sandbox with no runner yet says one ended")
+	}
+	told := make(chan struct{}, 1)
+	launch := func(script string) {
+		t.Helper()
+		if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		start := sandbox.RunStart{Spec: []byte(`{"run_id":"run-1"}`), Env: map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value-secret"}, RunnerTree: strings.Repeat("a", 40), ClaudeCodeVersion: "2.1.337",
+			Ended: func() { told <- struct{}{} }}
+		if err := f.driver.StartRunner(context.Background(), box, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The driver tells the end once it holds it.
+	ended := func() sandbox.RunnerEnd {
+		t.Helper()
+		select {
+		case <-told:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the runner's end was not told")
+		}
+		end, ended := f.driver.RunnerEnd(box)
+		if !ended {
+			t.Fatal("the runner's end is not known")
+		}
+		return end
+	}
+
+	launch(`echo "default CA trust store not available"; echo "token rt-value-secret" >&2; exit 1`)
+	want := sandbox.RunnerEnd{Status: "exit status 1", Output: "default CA trust store not available\ntoken [SYMPHONY_RUN_TOKEN]"}
+	if got := ended(); got != want {
+		t.Fatalf("end %+v", got)
+	}
+	// The ticket's next runner: the end is its own, and only what it printed.
+	launch(`echo "handed off"`)
+	if got := ended(); got != (sandbox.RunnerEnd{Status: "exit status 0", Output: "handed off"}) {
+		t.Fatalf("second end %+v", got)
 	}
 }

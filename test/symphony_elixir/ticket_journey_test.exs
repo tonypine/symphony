@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.TicketJourneyTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.{TicketChecks, TicketEvents, TicketJourney, TicketPlan}
 
   @repo_key "journey-repo"
@@ -8,7 +9,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
 
   @outcome %{id: "c1", kind: "outcome", statement: "The page shows\nthe plan.", proof: "test"}
   @walk %{id: "c2", kind: "qa", statement: "The panel folds.", proof: "qa", state: "A groomed ticket", action: "Fold it", expect: "One line", size: "wide"}
-  @attached %{id: "c3", kind: "evidence", statement: "The design was compared.", proof: "attached"}
+  @attached %{id: "c3", kind: "evidence", statement: "The design was compared.", proof: "test"}
   @design %{id: "c4", kind: "qa", statement: "The panel matches the design.", proof: "design", action: "Open it", expect: "It matches"}
   @plan %{
     reason: "Grooming",
@@ -151,7 +152,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
 
     test "the prompt's text keeps every check whole: a long ask is what gets cut, and the plan's text only after it" do
       limit = SymphonyElixir.PromptSafety.ticket_plan_limit()
-      checks = for n <- 1..30, do: %{kind: "evidence", statement: String.duplicate("s", 590) <> " end #{n}", proof: "attached"}
+      checks = for n <- 1..30, do: %{kind: "evidence", statement: String.duplicate("s", 590) <> " end #{n}", proof: "test"}
       {:ok, _ask} = TicketPlan.record_ask(@repo_key, @issue_id, String.duplicate("a", 99_000) <> " ask end")
       plan!(%{@plan | checks: [@outcome | Enum.drop(checks, 1)], text: String.duplicate("p", 11_000) <> " plan end"})
 
@@ -276,13 +277,13 @@ defmodule SymphonyElixir.TicketJourneyTest do
 
              ## Checks
 
-             - [c1] outcome, proof: test, proved by test (plan_test.exs › shows the plan): The page shows the plan.
-             - [c2] qa, proof: qa, open: The panel folds.
+             - [c1] outcome, test, proved by test (plan_test.exs › shows the plan): The page shows the plan.
+             - [c2] qa, qa_step, open: The panel folds.
                State: A groomed ticket
                Action: Fold it
                Expect: One line
-             - [c3] evidence, proof: attached, waived: The design was compared.
-             - [c4] qa, proof: design, proved by design: The panel matches the design.
+             - [c3] evidence, test, waived: The design was compared.
+             - [c4] qa, design_match, proved by design: The panel matches the design.
                Action: Open it
                Expect: It matches\
              """
@@ -298,7 +299,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.plan_text(@issue_id) == "## Ask\n\nNo ask was recorded.\n\n## Plan\n\nRead the plan from the ledger and draw it.\n\n## Checks\n\nThe plan has no check."
     end
 
-    test "check_proofs/2 takes a test for a check the plan proves by a test or an attachment" do
+    test "check_proofs/2 takes a test for a `test` check of the plan" do
       assert TicketJourney.check_proofs(@issue_id, [%{"step" => " c1 ", "test" => " plan_test.exs › shows the plan "}, %{"check" => "c3", "test" => "attached_test.exs"}]) ==
                {:ok, [%{check_id: "c1", test: "plan_test.exs › shows the plan"}, %{check_id: "c3", test: "attached_test.exs"}]}
 
@@ -306,10 +307,10 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert {:error, {:invalid_walkthrough_proof, message}} = TicketJourney.check_proofs(@issue_id, unknown)
       assert message == "`c9` is not a check of this ticket's plan. Its checks are: c1, c2, c3, c4"
 
-      assert {:error, {:invalid_walkthrough_proof, "check c2 is proved by QA (`proof: qa` in the plan): leave it for QA"}} =
+      assert {:error, {:invalid_walkthrough_proof, "check c2 is proved by QA (a `qa_step` check in the plan): leave it for QA"}} =
                TicketJourney.check_proofs(@issue_id, [%{"check" => "c1", "test" => "x"}, %{"check" => "c2", "test" => "x"}])
 
-      assert {:error, {:invalid_walkthrough_proof, "check c4 is proved by QA (`proof: design` in the plan): leave it for QA"}} =
+      assert {:error, {:invalid_walkthrough_proof, "check c4 is proved by QA (a `design_match` check in the plan): leave it for QA"}} =
                TicketJourney.check_proofs(@issue_id, [%{"check" => "c4", "test" => "x"}])
 
       for test <- ["  ", "a `b`", "a\nb"] do
@@ -344,7 +345,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
     end
 
     test "record_walked/4 never proves through a step number a check a test or an attachment proves" do
-      # c1 is a `proof: test` outcome and c3 a `proof: attached` check: QA never walks them, so a
+      # c1 is a `proof: test` outcome and c3 a `attached` check: QA never walks them, so a
       # verdict step that only carries their number proves neither.
       results = [%{name: "Step 1: the page shows the plan", status: "pass"}, %{name: "Step 3: compared", status: "pass"}]
       assert TicketJourney.record_walked(@repo_key, issue(), results, run_id: "qa-1", head_sha: "def5678") == :ok
@@ -421,8 +422,9 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert [%{id: "c1"}, %{id: "c3"}] = unproved = TicketJourney.unproved(issue())
       message = TicketJourney.unproved_message(unproved)
 
-      assert message =~ "The plan has 2 open check(s) that a test or an attachment proves, so the ticket is not handed off yet:"
-      assert message =~ "- [c1] The page shows the plan. (proof: test)\n- [c3] The design was compared. (proof: attached)"
+      assert message =~ "The plan has 2 open check(s) that the coding work proves, so the ticket is not handed off yet:"
+      refute message =~ "removed` check"
+      assert message =~ "- [c1] The page shows the plan. (test)\n- [c3] The design was compared. (test)"
       assert message =~ "`linear_record_walkthrough_proofs` with the check's id as `step` and the test"
       assert message =~ "is waived by the Conductor after coding, with its reason"
       refute message =~ "—"
@@ -430,6 +432,44 @@ defmodule SymphonyElixir.TicketJourneyTest do
       prove!(%{check_id: "c1", by: "test", test: "plan_test.exs"})
       {:ok, _waived} = TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
       assert TicketJourney.unproved(@issue_id) == []
+    end
+
+    test "a removed check is owed before the handoff, shown to the run with its search, and proved by Symphony's search once per head" do
+      removed = %{kind: "evidence", statement: "The workpad is gone.", type: "removed", proof: "search", search: "workpad"}
+      plan = %{shape: "single", layers: ["logic"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "The person asked.", by: "recalibration"}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, Map.put(plan, :checks, [%{kind: "outcome", statement: "It works.", proof: "qa"}, removed]), change_outcomes: true)
+
+      assert [%{type: "removed", search: "workpad"} = open] = TicketJourney.unproved(issue())
+      message = TicketJourney.unproved_message([Map.put(open, :found, "the search for `workpad` still finds it in: lib/pad.ex.")])
+      assert message =~ "(removed). Not proved yet: the search for `workpad` still finds it in: lib/pad.ex."
+      assert message =~ "A `removed` check: Symphony searches the checkout for the check's text at this step and proves the check itself"
+      refute message =~ "linear_record_walkthrough_proofs"
+
+      assert TicketJourney.plan_text(issue()) =~ "evidence, removed, open: The workpad is gone. (Symphony searches the repository for `workpad`)"
+
+      sink = %{repo_key: @repo_key, issue_id: @issue_id, changes: %{head: String.duplicate("a", 40)}}
+      assert LocalSink.prove_searched(sink, [open]) == :ok
+      assert TicketJourney.prove_searched(@repo_key, @issue_id, [open], head_sha: String.duplicate("a", 40)) == :ok
+      assert [%{payload: %{by: "search", details: "Symphony searched the repository for `workpad` and found nothing."}}] = RunStore.list_ticket_events(@issue_id, types: ["check.proved"])
+      assert TicketJourney.unproved(issue()) == []
+      assert [%{rests_on: %{search: "workpad"}}] = TicketJourney.proof_claims(issue())
+    end
+
+    test "proof_claims/1 are the proved checks whose proof is a run's claim, with what it rests on; a reopened check's message says why" do
+      assert TicketJourney.proof_claims(nil) == []
+      assert TicketJourney.proof_claims(issue()) == []
+
+      prove!(%{check_id: "c1", by: "test", test: "test/plan_test.exs: shows the plan"})
+      prove!(%{check_id: "c3", by: "attached", evidence: "docs/design.md"})
+
+      claims = TicketJourney.proof_claims(@issue_id)
+      assert [%{id: "c1", state: :proved, rests_on: on_test}, %{id: "c3", rests_on: on_file}] = claims
+      assert {on_test, on_file} == {%{test: "test/plan_test.exs"}, %{file: "docs/design.md"}}
+
+      {:ok, _reopened} = TicketChecks.reopen(@repo_key, @issue_id, "c1", %{reason: "never_ran", text: "never ran: nothing ran it."})
+      assert [%{id: "c3"}] = TicketJourney.proof_claims(@issue_id)
+      assert [%{id: "c1"}] = unproved = TicketJourney.unproved(@issue_id)
+      assert TicketJourney.unproved_message(unproved) =~ "- [c1] The page shows the plan. (test). Its proof did not hold: never ran: nothing ran it."
     end
 
     test "a stored check that still carries after_merge is an open check like any other" do
@@ -446,19 +486,28 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert Enum.map(TicketJourney.owed_by_qa(issue()), & &1.id) == ["c2", "c4", "c6"]
       assert Enum.map(TicketJourney.steps(issue()), & &1.check_id) == ["c2", "c4", "c6"]
       assert Enum.map(TicketChecks.open(@issue_id), & &1.id) == ["c1", "c2", "c3", "c4", "c5", "c6"]
-      assert TicketJourney.plan_text(issue()) =~ "- [c5] outcome, proof: test, open: The release shows."
+      assert TicketJourney.plan_text(issue()) =~ "- [c5] outcome, test, open: The release shows."
     end
 
-    test "a stored check whose proof is ci is listed as stored and owed by no step" do
+    test "a stored check that fits no type, proved by ci or something attached, is not a check: nothing lists it or waits on it" do
       assert {:ok, written} = TicketPlan.write(@repo_key, @issue_id, @plan)
 
       # A plan stored while the proof `ci` existed (the pull request's own CI run) still carries it.
       ci = %{id: "c1", kind: "outcome", statement: "The tests run faster than on main.", proof: "ci", ci_check: "backend-ci"}
-      stored = %{written | id: "evt-ci", seq: nil, idempotency: nil, payload: %{written.payload | checks: [ci]}}
+      attached = %{id: "c2", kind: "evidence", statement: "A note says why.", proof: "attached"}
+      stored = %{written | id: "evt-ci", seq: nil, idempotency: nil, payload: %{written.payload | checks: [ci, attached]}}
       assert {:ok, _stored} = RunStore.append_ticket_event(stored)
 
-      assert [%{id: "c1", proof: "ci", state: :open}] = TicketChecks.list(@issue_id)
+      assert TicketPlan.current(@issue_id).checks == []
+      assert TicketChecks.list(@issue_id) == []
       assert TicketChecks.open(@issue_id) == []
+      assert {:error, {:unknown_check, "c2"}} = TicketChecks.waive(@repo_key, @issue_id, "c2", "No note.")
+
+      # A later version need not list them, outcome or not, and never reuses their ids.
+      kept = %{kind: "outcome", statement: "The tests pass.", proof: "test"}
+      assert {:ok, %{payload: %{checks: [%{id: id}]}}} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [kept]})
+      assert id not in ["c1", "c2"]
+      {:ok, _waived} = TicketChecks.waive(@repo_key, @issue_id, id, "x", by: :person)
       assert TicketJourney.owed_before_merge(issue()) == []
       assert TicketJourney.unproved(issue()) == []
       assert TicketJourney.owed_by_qa(issue()) == []

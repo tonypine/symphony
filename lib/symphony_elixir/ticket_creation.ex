@@ -62,6 +62,7 @@ defmodule SymphonyElixir.TicketCreation do
   alias SymphonyElixir.{
     Config,
     DirectorPriority,
+    ErrorSentence,
     LinearCopy,
     Orchestrator,
     RepoTeams,
@@ -228,7 +229,7 @@ defmodule SymphonyElixir.TicketCreation do
   defp parent(name, records) do
     case find(records, name) do
       {:ok, record} -> {:ok, record}
-      :error -> invalid("Symphony doesn't track the parent #{inspect(name)}")
+      :error -> invalid("Symphony doesn't track the parent #{ErrorSentence.quote_value(name)}")
     end
   end
 
@@ -238,7 +239,7 @@ defmodule SymphonyElixir.TicketCreation do
     Enum.reduce_while(names, {:ok, []}, fn name, {:ok, acc} ->
       case find(records, name) do
         {:ok, record} -> {:cont, {:ok, acc ++ [record]}}
-        :error -> {:halt, invalid("Symphony doesn't track the dependency #{inspect(name)}")}
+        :error -> {:halt, invalid("Symphony doesn't track the dependency #{ErrorSentence.quote_value(name)}")}
       end
     end)
     |> then(fn
@@ -306,7 +307,7 @@ defmodule SymphonyElixir.TicketCreation do
       {:error, {:prefix_refused, reason}} -> invalid("Symphony can't number a ticket of #{repo}: #{reason}")
       # Any other failure (settings that can't be read, a repo they don't name) is a plain error, so
       # every caller gets one of `t:error/0`'s shapes.
-      {:error, reason} -> {:error, {:store, "Symphony can't number a ticket of #{repo}: #{inspect(reason)}"}}
+      {:error, reason} -> {:error, {:store, ErrorSentence.describe_failure("Symphony can't number a ticket of #{repo}.", reason)}}
     end
   end
 
@@ -368,7 +369,7 @@ defmodule SymphonyElixir.TicketCreation do
   defp refused({:dependency_order, _ticket, on}, request),
     do: conflict("the new ticket depends on #{Map.get(request.dependency_names, on, on)} and must stay below it")
 
-  defp refused(reason, _request), do: {:error, {:store, "Symphony couldn't store the ticket: #{inspect(reason)}"}}
+  defp refused(reason, _request), do: {:error, {:store, ErrorSentence.describe_failure("Symphony couldn't store the ticket.", reason)}}
 
   # The ask is on the record as its description too, which Grooming records when this fails.
   defp recorded_ask(%{ask_opts: nil}, _issue_id, _opts), do: :ok

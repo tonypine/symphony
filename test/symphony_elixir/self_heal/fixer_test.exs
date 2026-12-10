@@ -222,7 +222,7 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
 
       refusing = Keyword.put(repo("TP", ["Fix Project"]), :creation, linear: :later, store: RefusingStore)
       assert {:error, {:store, message}} = Fixer.create(create_attrs(scope), refusing)
-      assert message =~ ":disk_full"
+      assert message =~ "The disk is full."
       assert RunStore.list_all_ticket_states() == []
     end
   end

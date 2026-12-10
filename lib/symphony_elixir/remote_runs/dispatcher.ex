@@ -20,7 +20,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   host's command stream. When the event or the command fails, the spec and the
   token are taken back, so a run no host knows holds no slot and reads no secret. A repository
   whose settings name no clone (`:no_clone`) or whose clone is not on this Mac
-  (`{:clone_missing, folder, why}`), a repository without a manifest, a kind no host takes,
+  (`{:clone_missing, folder, why}`), a repository without a manifest or whose manifest on the base
+  branch Symphony's loader refuses (`{:invalid_manifest, problems}`: no later read of the same commit
+  takes it, so it is held, never an error the orchestrator would retry), a kind no host takes,
   a run that needs a capability no host has ("No host with android-emulator"), a kind whose hosts
   are all full, a host whose agent declined a start permanently and no other with room
   (`{:start_refused, host_name, reason}`, until its agent restarts or Symphony runs another build:
@@ -87,6 +89,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           :no_clone
           | {:clone_missing, Path.t(), String.t()}
           | :no_manifest
+          | {:invalid_manifest, [String.t()]}
           | {:no_host, Placement.host_kind()}
           | {:missing, [String.t()]}
           | :no_free_slot
@@ -103,6 +106,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           :no_clone
           | {:clone_missing, Path.t(), String.t()}
           | :no_manifest
+          | {:invalid_manifest, [String.t()]}
           | :no_host
           | {:missing, [String.t()]}
           | :no_free_slot
@@ -120,7 +124,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
   (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
   worktree's), `prompt`, `plan`, `agent` (`RunSpec.build/4`), `phase`, `resume_id`, `credentials` (names),
-  `egress`, `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, this build's
+  `egress` (default the repository's allowed domains, `Config.host_run_allowed_domains/1`), `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, this build's
   run image, `BuildInfo.run_image/0`; none for a macOS host), `qa` (a QA run's pass context,
   `RunSpec.build/4`) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
@@ -187,6 +191,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   What holds `ticket` back from a host now, as `dispatch/3` would find it: `:no_clone` (its
   repository's settings name no clone, `SymphonyElixir.RemoteRuns.RepoClone`),
   `{:clone_missing, folder, why}` (the clone they name is not on this Mac), `:no_manifest`,
+  `{:invalid_manifest, problems}` (the base branch's manifest is one Symphony's loader refuses, with
+  the loader's problems, until the base branch moves),
   `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
   `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platform, build}` (the
   placed host's platform, whose runner tarball of this build Symphony does not hold, and where
@@ -545,6 +551,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp read_manifest(clone, base_commit) do
     case RepoManifest.read(clone, base_commit) do
       {:error, :no_manifest} -> {:held, :no_manifest}
+      {:error, {:invalid, problems}} -> {:held, {:invalid_manifest, problems}}
       read -> read
     end
   end
@@ -707,7 +714,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
       phase: opts[:phase],
       resume_id: opts[:resume_id],
-      egress: Keyword.get(opts, :egress, []),
+      egress: Keyword.get_lazy(opts, :egress, fn -> Config.host_run_allowed_domains(ticket.repo_key) end),
       internet_access: Keyword.get_lazy(opts, :internet_access, fn -> Config.internet_access(ticket.repo_key) end),
       credentials: Keyword.get(opts, :credentials, []),
       caches: caches,
@@ -715,7 +722,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       qa: opts[:qa],
       ci_failure: opts[:ci_failure],
       qa_steps: Keyword.get(opts, :qa_steps, []),
-      host_id: place.host_id
+      host_id: place.host_id,
+      commit_identity: Keyword.get_lazy(opts, :commit_identity, fn -> RunSpec.commit_identity(place.clone) end)
     )
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
   end

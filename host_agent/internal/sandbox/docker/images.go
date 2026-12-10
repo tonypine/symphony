@@ -131,10 +131,9 @@ func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox
 			return refused(fmt.Errorf("the Docker daemon answered %d: %s", response.StatusCode, refusal.Message))
 		}
 		progress := json.NewDecoder(download.Progress{Reader: response.Body, Moved: moved})
+		layers := pullLayers{}
 		for {
-			var message struct {
-				Error string `json:"error"`
-			}
+			var message pullMessage
 			if err := progress.Decode(&message); errors.Is(err, io.EOF) {
 				return nil
 			} else if err != nil {
@@ -143,12 +142,65 @@ func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox
 			if message.Error != "" {
 				return refused(errors.New(message.Error))
 			}
+			if done, total, ok := layers.take(message); ok {
+				sandbox.StepProgress(ctx, sandbox.StepPullImage, done, total)
+			}
 		}
 	})
 	if err != nil {
 		return fmt.Errorf("pulling %s: %w", image, err)
 	}
 	return nil
+}
+
+// pullMessage is one progress message of the daemon's pull: a layer's id, its status ("Downloading",
+// "Download complete", "Pull complete"), and while it downloads, its bytes so far and in all; or the
+// pull's error.
+type pullMessage struct {
+	Error          string `json:"error"`
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	ProgressDetail struct {
+		Current int64 `json:"current"`
+		Total   int64 `json:"total"`
+	} `json:"progressDetail"`
+}
+
+// pullLayers is how far a pull's layers got: the bytes downloaded of each layer whose size the
+// daemon gave, a layer whose download completed counting whole.
+type pullLayers struct {
+	done, total map[string]int64
+}
+
+// take reads message into the layers, and answers the pull's bytes done and in all when it moved
+// them.
+func (l *pullLayers) take(message pullMessage) (done, total int64, moved bool) {
+	if message.ID == "" {
+		return 0, 0, false
+	}
+	if l.done == nil {
+		l.done, l.total = map[string]int64{}, map[string]int64{}
+	}
+	switch message.Status {
+	case "Downloading":
+		if message.ProgressDetail.Total <= 0 {
+			return 0, 0, false
+		}
+		l.done[message.ID], l.total[message.ID] = message.ProgressDetail.Current, message.ProgressDetail.Total
+	case "Download complete", "Pull complete":
+		size, ok := l.total[message.ID]
+		if !ok {
+			return 0, 0, false
+		}
+		l.done[message.ID] = size
+	default:
+		return 0, 0, false
+	}
+	for id, size := range l.total {
+		total += size
+		done += min(l.done[id], size)
+	}
+	return done, total, true
 }
 
 // registryRefusal is how the daemon words a registry's refusal of the credential, and only that:

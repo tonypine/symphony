@@ -9,7 +9,7 @@ defmodule SymphonyElixir.ChecksHoldTest do
     :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: issue_id, issue_identifier: "HOLD-#{n}", phase: "In Progress"})
 
     plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
-    checks = [%{id: "c1", kind: "outcome", statement: "The export\n matches.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "A file.", proof: "attached"}]
+    checks = [%{id: "c1", kind: "outcome", statement: "The export\n matches.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "A file.", proof: "test"}]
     {:ok, _plan} = TicketPlan.write("default", issue_id, Map.put(plan, :checks, checks))
     %{issue_id: issue_id, plan: Map.put(plan, :checks, checks)}
   end
@@ -27,9 +27,24 @@ defmodule SymphonyElixir.ChecksHoldTest do
     assert refused(ctx.issue_id, "run-1") == :retry
     assert refused(ctx.issue_id, "run-1") == :retry
     assert [%{run_id: "run-1", payload: %{text: text}}] = notes(ctx.issue_id)
-    assert text =~ "- [c1] The export matches. (proof: test)"
+    assert text =~ "- [c1] The export matches. (test)"
     assert refused(ctx.issue_id, "run-1", "sha-2") == :retry
     assert length(notes(ctx.issue_id)) == 2
+  end
+
+  test "a refused check whose proof Symphony found not to hold is recorded as open again", ctx do
+    run!(ctx.issue_id, "run-1")
+    {:ok, _proved} = TicketChecks.prove("default", ctx.issue_id, %{check_id: "c1", by: "test", test: "test/export_test.exs: matches"}, actor: {:agent, "run-1", "implementation"})
+    {:ok, _waived} = TicketChecks.waive("default", ctx.issue_id, "c2", "Nothing can be attached.")
+    assert TicketChecks.open(ctx.issue_id) == []
+
+    [proved | _rest] = TicketChecks.list(ctx.issue_id)
+    failing = Map.put(proved, :unproved, %{reason: "skipped", text: "skipped: its run skipped 2 test(s)."})
+
+    assert ChecksHold.refused("default", ctx.issue_id, [failing], %{run_id: "run-1", head: "sha-1"}) == :retry
+    assert [%{id: "c1", reopened: %{reason: "skipped"}}] = TicketChecks.open(ctx.issue_id)
+    assert [%{payload: %{text: text}}] = notes(ctx.issue_id)
+    assert text =~ "- [c1] The export matches. (test). Its proof does not hold: skipped: its run skipped 2 test(s)."
   end
 
   test "the second coding run in a row that is refused asks the person", ctx do
@@ -75,7 +90,7 @@ defmodule SymphonyElixir.ChecksHoldTest do
     question = ChecksHold.question("HOLD-1", TicketChecks.open(ctx.issue_id), "Code Review")
 
     assert question.title == "HOLD-1: checks of its plan are still not proved"
-    assert question.question =~ "[c1] The export matches. (proof: test); [c2] A file. (proof: attached)"
+    assert question.question =~ "[c1] The export matches. (test); [c2] A file. (test)"
 
     assert [%{label: "Send it back for the checks", recommended: true} = back, %{label: "Waive them and pass it on", move: move}, %{label: "Cancel the ticket", move: %{to: "Canceled"}}] =
              question.options

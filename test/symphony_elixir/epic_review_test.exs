@@ -456,7 +456,7 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     test "a waived check is not one the review has to resolve" do
-      :ok = plan!([outcome("c1", "The settings window opens."), %{id: "c2", kind: "evidence", statement: "A file.", proof: "attached"}])
+      :ok = plan!([outcome("c1", "The settings window opens."), %{id: "c2", kind: "evidence", statement: "A file.", proof: "test"}])
       {:ok, _waiver} = TicketChecks.waive(@repo_key, @issue_id, "c2", "Not needed.")
 
       assert {:ok, checks} = EpicReview.checks(epic(), settings!())
@@ -1255,6 +1255,27 @@ defmodule SymphonyElixir.EpicReviewTest do
       refute ci["description"] =~ "line 40 "
     end
 
+    test "a failed step whose lines cannot be told apart from the job's log is named, and the log called the whole job's" do
+      overrides = %{
+        "view" => fn
+          ["run", "view", "501" | _rest] ->
+            job = %{"databaseId" => 601, "name" => "verify", "conclusion" => "failure", "url" => nil, "steps" => [%{"name" => "Verify app bundle", "number" => 4, "conclusion" => "failure"}]}
+            {Jason.encode!(%{"url" => @red_run, "workflowName" => "CI", "jobs" => [job]}), 0}
+
+          ["run", "view", "--job", "601" | _rest] ->
+            {"verify\tUNKNOWN STEP\t2026-10-20T06:30:00.000Z checking the bundle\nverify\tUNKNOWN STEP\t2026-10-20T06:30:09.000Z Post job cleanup.\n", 0}
+        end
+      }
+
+      agent_result(:fail, %{steps: [ci_step("Red: #{@red_run}")]})
+
+      assert :ok = run(epic(), gh_runner: red_gh(overrides))
+
+      assert [ci] = created_subissues()
+      assert ci["description"] =~ "The lines of the failed step 4 “Verify app bundle” could not be separated from the job's log"
+      assert ci["description"] =~ "not that step's own output.\n\nThe last 2 lines of the whole job's log:\n\n```text\nchecking the bundle\nPost job cleanup.\n```"
+    end
+
     test "a log Symphony cannot read is named in the follow-up, and the follow-up is still filed" do
       overrides = %{"view" => fn _args -> {"HTTP 404: Not Found", 1} end}
       agent_result(:fail, %{steps: [ci_step("Red: #{@red_run}")]})
@@ -1262,7 +1283,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       log = capture_log(fn -> assert :ok = run(epic(), gh_runner: red_gh(overrides)) end)
 
       assert [ci] = created_subissues()
-      assert ci["description"] =~ "### CI\n\n#{@red_run}\n\nSymphony could not read this run's failed log: `{:gh_failed"
+      assert ci["description"] =~ "### CI\n\n#{@red_run}\n\nSymphony could not read this run's failed log. A GitHub command failed.\n"
       assert log =~ "Epic review could not read the failed log of run 501"
     end
 

@@ -113,6 +113,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     CodeReview,
     Config,
     Decisions,
+    ErrorSentence,
     IdlePark,
     LandingOrder,
     Orchestrator,
@@ -1353,7 +1354,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp upkept(_result, _ctx), do: []
 
   defp upkeep_failure(%{outcome: {:error, reason}, action: action}, ctx),
-    do: %{rule: action.rule, kind: action.kind, head_sha: ctx.read[:head_sha], error: inspect(reason), at: ctx.now}
+    do: %{rule: action.rule, kind: action.kind, head_sha: ctx.read[:head_sha], error: ErrorSentence.describe_failure("Symphony could not keep the branch up to date.", reason), at: ctx.now}
 
   defp upkeep_failure(_result, _ctx), do: nil
 
@@ -1363,7 +1364,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     Logger.info(
       "pr_watch.upkeep issue_id=#{entry.issue.id} issue_identifier=#{entry.issue.identifier} repo_key=#{state.repo_key} " <>
         "phase=#{entry.phase} rule=#{action.rule} action=#{action.kind} head_sha=#{ctx.read[:head_sha]} " <>
-        "outcome=#{outcome_name(outcome)} reason=#{inspect(action.reason)}"
+        "outcome=#{outcome_name(outcome)} reason=#{inspect(action.reason)}" <> upkeep_error(outcome)
     )
   end
 
@@ -1484,7 +1485,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # a step carries the ticket on to it: the code is behind the plan (a version written after the newest
   # coding run started) or the Conductor held it, else whether a check the next step owes is open. In
   # Merging, and in CI Fix on the way back to it, that is every open check;
-  # before it, a check a test or an attachment proves, as at the handoff (QA proves its own).
+  # before it, a `test` or `removed` check, as at the handoff (QA proves `qa_step` and `design_match`).
   defp merge_guard(%{phase: phase, issue: %{id: issue_id}, ticket: ticket}) when phase in @guarded_phases do
     case TicketJourney.outdated(issue_id) do
       nil -> if owed(issue_id, phase, ticket.origin) == [], do: :clear, else: :open_checks
@@ -1788,7 +1789,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp outcome_name({:error, _reason}), do: :error
   defp outcome_name(outcome), do: outcome
 
-  defp outcome_error({:error, reason}), do: inspect(reason)
+  defp upkeep_error({:error, error}), do: " error=#{inspect(error)}"
+  defp upkeep_error(_outcome), do: ""
+
+  defp outcome_error({:error, reason}), do: ErrorSentence.describe_failure("The action failed.", reason)
   defp outcome_error(_outcome), do: nil
 
   defp apply_opts(state), do: Keyword.take(state.opts, [:tracker, :github, :run_store, :self_heal, :fixer, :gh_runner, :symphony_repo_key, :terminal_states])

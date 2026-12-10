@@ -47,6 +47,57 @@ defmodule SymphonyElixir.QuestionsTest do
 
   defp reasons, do: Enum.map(TicketState.pause_reasons(RunStore.get_ticket_state(@issue_id)), &{&1.kind, &1.waits_on})
 
+  describe "an option that waives checks of the plan" do
+    @waiving_plan %{
+      reason: "Grooming",
+      by: "grooming",
+      shape: "single",
+      layers: ["tooling"],
+      summary: "s",
+      text: "t",
+      checks: [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "A log is attached.", proof: "test"}],
+      size: %{tokens: 1, runs: 1}
+    }
+
+    defp waiving(ids), do: %{@request | options: List.update_at(@request.options, 0, &Map.put(&1, :waives, ids))}
+
+    setup do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", @issue_id, @waiving_plan)
+      :ok
+    end
+
+    test "the person's pick waives the checks it names as the person's, an outcome included" do
+      assert {:ok, %{id: id, options: [first | rest]}} = Questions.ask(@ticket, waiving(["c1"]), asked_by: @run, at: @at)
+      assert [%{check_id: "c1", reason: "The person waived it: they picked “Ship today”."}] = first.waive
+      refute Map.has_key?(first, :waives)
+      refute Enum.any?(rest, &Map.has_key?(&1, :waive))
+
+      assert {:ok, _answered} = Questions.answer(@ticket, id, "Ship today")
+      assert [%{id: "c1", state: :waived, waived: %{reason: "The person waived it: they picked “Ship today”."}}, %{id: "c2", state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
+      assert SymphonyElixir.DecisionMove.person_waives?(Questions.answered(@ticket), "c1")
+      refute SymphonyElixir.DecisionMove.person_waives?(Questions.answered(@ticket), "c2")
+    end
+
+    test "another pick, free text, or an answer that is not a person's waives nothing" do
+      {:ok, %{id: id}} = Questions.ask(@ticket, waiving(["c1", "c2"]), asked_by: @run, at: @at)
+      assert {:ok, _answered} = Questions.answer(@ticket, id, "Drop it")
+      assert Enum.all?(SymphonyElixir.TicketChecks.list(@issue_id), &(&1.state == :open))
+
+      {:ok, %{id: id}} = Questions.ask(@ticket, %{waiving(["c1"]) | title: "Ship TP-12 after all"}, asked_by: @run, at: @at)
+      assert {:ok, _answered} = Questions.answer(@ticket, id, "1", by: %{kind: :rule, name: "A rule"})
+      assert Enum.all?(SymphonyElixir.TicketChecks.list(@issue_id), &(&1.state == :open))
+      refute SymphonyElixir.DecisionMove.person_waives?(Questions.answered(@ticket), "c1")
+    end
+
+    test "a question that names a check the plan does not hold open is refused when it is asked" do
+      assert {:error, {:invalid_question, message}} = Questions.ask(@ticket, waiving(["c1", "c9"]), asked_by: @run, at: @at)
+      assert message == "`waives` names c9, not open checks of the ticket's plan. The open checks: c1, c2."
+
+      assert {:error, {:invalid_question, "Each option's `waives` must be a list of check ids, as strings."}} = Questions.ask(@ticket, waiving([7]), asked_by: @run, at: @at)
+      assert Questions.open(@ticket) == []
+    end
+  end
+
   describe "ask/3" do
     test "asking a question puts it on the ticket and pauses the ticket on it, naming the question" do
       assert {:ok, question} = Questions.ask(@ticket, @request, asked_by: @run, step: "Plan the split", confirm: "Merging", at: @at)

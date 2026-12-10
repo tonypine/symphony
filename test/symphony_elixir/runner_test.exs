@@ -32,7 +32,7 @@ defmodule SymphonyElixir.RunnerTest do
   end
 
   defp options(context, plug \\ fn conn -> Req.Test.json(conn, %{"applied_through" => 0}) end) do
-    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug], walk: &walk_until_stopped/1]
+    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug], walk: &walk_until_stopped/1, set_tool_homes: fn -> :ok end]
   end
 
   # A walk at its code step until the host agent stops it.
@@ -66,6 +66,20 @@ defmodule SymphonyElixir.RunnerTest do
     assert Task.await(task) == {:ended, :stopped}
     refute File.exists?(context.socket)
     refute Process.whereis(ReportBuffer)
+  end
+
+  test "a runner points the tools' homes at the sandbox user's before its walk runs a command", context do
+    test = self()
+    {:ok, homes} = Agent.start_link(fn -> :unset end)
+    walk = fn _spec -> send(test, {:walked, Agent.get(homes, & &1)}) && walk_until_stopped(nil) end
+    options = Keyword.merge(options(context), walk: walk, set_tool_homes: fn -> Agent.update(homes, fn _unset -> :set end) end)
+    task = Task.async(fn -> Runner.run(argv(context), options) end)
+
+    assert_receive {:walked, :set}
+
+    wait_for(fn -> File.exists?(context.socket) end)
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
   end
 
   test "a walk that ends ends the run, once its reports reached Symphony", context do
@@ -434,6 +448,46 @@ defmodule SymphonyElixir.RunnerTest do
       assert {:error, "the egress proxy in HTTPS_PROXY is not an http://<host>:<port> address" <> _rest} = Runner.run(argv(context), options(context))
       refute File.exists?(context.socket)
     end
+  end
+
+  # A macOS sandbox reaches no keychain: OTP finds no system certificate there, and every call to
+  # Symphony raised until the runner read the bundle the host agent names.
+  test "a runner trusts the CA bundle SSL_CERT_FILE names, through the proxy too", context do
+    bundle = Path.join(context.root, "cert.pem")
+    File.write!(bundle, "")
+    context = %{context | env: Map.merge(context.env, %{"https_proxy" => "http://127.0.0.1:3128", "SSL_CERT_FILE" => bundle})}
+    task = start_run(context)
+
+    assert %{req_options: req_options} = :sys.get_state(RunApiClient)
+    assert req_options[:connect_options] == [proxy: {:http, "127.0.0.1", 3128, []}, transport_opts: [cacertfile: bundle]]
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+
+    write_spec(context.spec)
+    context = %{context | env: context.env |> Map.delete("https_proxy") |> Map.put("SSL_CERT_FILE", bundle)}
+    task = start_run(context)
+
+    assert %{req_options: req_options} = :sys.get_state(RunApiClient)
+    assert req_options[:connect_options] == [transport_opts: [cacertfile: bundle]]
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+  end
+
+  test "a runner whose SSL_CERT_FILE names no file does not start, and one with an empty variable trusts what OTP finds", context do
+    missing = %{context | env: Map.put(context.env, "SSL_CERT_FILE", Path.join(context.root, "absent.pem"))}
+
+    assert {:error, "the CA bundle SSL_CERT_FILE names is not a file" <> _rest} = Runner.run(argv(missing), options(missing))
+    refute File.exists?(context.socket)
+
+    write_spec(context.spec)
+    task = start_run(%{context | env: Map.put(context.env, "SSL_CERT_FILE", "")})
+
+    assert %{req_options: [plug: _plug]} = :sys.get_state(RunApiClient)
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
   end
 
   test "without a proxy a runner calls Symphony directly, at whatever address it is given", context do

@@ -855,7 +855,7 @@ struct TimelineRunRow: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    /// The group for VoiceOver: "Started at 09:02 by Implementation run 1".
+    /// The group for VoiceOver: "Started at 09:02 by Code #1".
     static func accessibilityLabel(_ run: RunGroupModel, time: String) -> String {
         "Started at \(time) by \(run.title)"
     }

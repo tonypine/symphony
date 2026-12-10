@@ -54,8 +54,8 @@ final class TicketEventsTests: XCTestCase {
         let timeline = steps(try Self.sharedPayload())
 
         XCTAssertEqual(timeline.map(\.title), [
-            "Entered In Progress from Todo", "Implementation run 1", "Entered QA from Code Review", "QA run 1",
-            "Sent back to Rework by QA", TicketPage.noteByYou, "Entered QA from Code Review", "QA run 2",
+            "Entered In Progress from Todo", "Code #1", "Entered QA from Code Review", "QA #1",
+            "Sent back to Rework by QA", TicketPage.noteByYou, "Entered QA from Code Review", "QA #2",
         ])
         XCTAssertEqual(timeline.map(\.timeText), ["10:01", "10:02", "10:30", "10:31", "10:47", "10:50", "11:10", "11:11"])
         XCTAssertEqual(timeline.filter(\.isGroup).map(\.runID), ["run-impl-1", "run-qa-1", "run-qa-2"])
@@ -64,7 +64,7 @@ final class TicketEventsTests: XCTestCase {
 
         let implementation = timeline[1]
         XCTAssertEqual(implementation.result, .done)
-        XCTAssertEqual(implementation.resultWord, "handoff")
+        XCTAssertEqual(implementation.resultWord, "handed off")
         XCTAssertEqual(implementation.duration, "18 min")
         // The run's start and end are its header; what happened in it is inside.
         XCTAssertEqual(implementation.children.map(\.title), ["Note added"])
@@ -73,7 +73,7 @@ final class TicketEventsTests: XCTestCase {
     func testTheFailedQARunHoldsItsFindingsWithTheirScreenshotsAndTheResultLast() throws {
         let run = try XCTUnwrap(steps(try Self.sharedPayload()).first { $0.runID == "run-qa-1" })
 
-        XCTAssertEqual(run.title, "QA run 1")
+        XCTAssertEqual(run.title, "QA #1")
         XCTAssertEqual(run.result, .failed)
         XCTAssertEqual(run.resultWord, "failed")
         XCTAssertEqual(run.durationSeconds, 15 * 60)
@@ -91,19 +91,19 @@ final class TicketEventsTests: XCTestCase {
         XCTAssertFalse(missing.available)
         XCTAssertEqual(missing.unavailableAccessibilityLabel, "Screenshot Verdict badge after refresh unavailable")
 
-        XCTAssertEqual(run.foldAccessibilityLabel(folded: false), "Collapse QA run 1, failed")
-        XCTAssertEqual(run.foldAccessibilityLabel(folded: true), "Expand QA run 1, failed")
+        XCTAssertEqual(run.foldAccessibilityLabel(folded: false), "Collapse QA #1, failed")
+        XCTAssertEqual(run.foldAccessibilityLabel(folded: true), "Expand QA #1, failed")
     }
 
     func testARunUnderWaySaysRunningWithItsRepliesNested() throws {
         let run = try XCTUnwrap(steps(try Self.sharedPayload()).last)
 
-        XCTAssertEqual(run.title, "QA run 2")
+        XCTAssertEqual(run.title, "QA #2")
         XCTAssertEqual(run.result, .current)
         XCTAssertEqual(run.resultWord, "running")
         // Running from 11:11 to the reference, 11:20.
         XCTAssertEqual(run.durationSeconds, 9 * 60)
-        XCTAssertEqual(run.foldAccessibilityLabel(folded: true), "Expand QA run 2, running")
+        XCTAssertEqual(run.foldAccessibilityLabel(folded: true), "Expand QA #2, running")
         XCTAssertEqual(run.children.map(\.detail), ["Walking step 1 at 1440×900."])
         XCTAssertEqual(run.children[0].children.map(\.detail), ["The run header stays visible."])
     }
@@ -117,7 +117,7 @@ final class TicketEventsTests: XCTestCase {
             entries: [Self.run("run-qa-2", number: 2, status: "ended", exit: "ended normally", verdict: "pass", ended: "2026-10-18T11:30:00Z", events: [
                 Self.event("ev-16", seq: 16, type: "note", at: "2026-10-18T11:13:00Z", run: "run-qa-2", parent: "ev-15", title: "Note added", detail: "Edited."),
                 Self.event("ev-17", seq: 17, type: "verdict.recorded", at: "2026-10-18T11:29:00Z", run: "run-qa-2", title: "QA verdict: pass", payload: #"{"kind":"qa","outcome":"pass"}"#),
-                Self.event("ev-18", seq: 18, type: "run.ended", at: "2026-10-18T11:30:00Z", run: "run-qa-2", title: "QA run 2 ended", payload: #"{"exit":"ended normally"}"#),
+                Self.event("ev-18", seq: 18, type: "run.ended", at: "2026-10-18T11:30:00Z", run: "run-qa-2", title: "QA #2 ended", payload: #"{"exit":"ended normally"}"#),
             ])]
         ).utf8)))
 
@@ -177,7 +177,7 @@ final class TicketEventsTests: XCTestCase {
         ]).utf8)))
 
         // A run that says nowhere when it started has no place on the timeline.
-        XCTAssertEqual(steps(payload).map(\.title), ["Code Review run 3"])
+        XCTAssertEqual(steps(payload).map(\.title), ["Code review #3"])
         XCTAssertEqual(steps(payload).first?.result, .stopped)
         XCTAssertEqual(steps(payload).first?.resultWord, "stopped by director")
     }
@@ -199,12 +199,12 @@ final class TicketEventsTests: XCTestCase {
     }
 
     func testRunTitlesAndStates() {
-        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "qa", number: 2), "QA run 2")
-        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "code_review", number: 1), "Code Review run 1")
-        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "ci_fix", number: 4), "CI Fix run 4")
-        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "implementation", number: nil), "Implementation run")
-        XCTAssertEqual(TicketEventsPayload.runTitle(kind: nil, number: 1), "Agent run 1")
-        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "", number: 1), "Agent run 1")
+        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "qa", number: 2), "QA #2")
+        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "code_review", number: 1), "Code review #1")
+        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "ci_fix", number: 4), "CI fix #4")
+        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "implementation", number: nil), "Code")
+        XCTAssertEqual(TicketEventsPayload.runTitle(kind: nil, number: 1), "Agent #1")
+        XCTAssertEqual(TicketEventsPayload.runTitle(kind: "", number: 1), "Agent #1")
 
         let verdicts: [(String?, String)] = [
             ("qa", "pass"), ("qa", "fail"), ("qa", "skip"), ("code_review", "approve"), ("code_review", "rework"),
@@ -221,6 +221,21 @@ final class TicketEventsTests: XCTestCase {
         XCTAssertEqual(TicketEventsPayload.exitState("agent_failed").0, .failed)
         XCTAssertEqual(TicketEventsPayload.exitState("Cancelled").0, .stopped)
         XCTAssertEqual(TicketEventsPayload.exitState("handoff").0, .done)
+    }
+
+    // A failed run's badge reads its outcome alone; why it ended is the exit's sentence, for the meta line.
+    func testARunsExitSplitsIntoItsOutcomeAndWhy() {
+        let sentence = "The agent showed no activity for 5 minutes, so Symphony restarted it."
+        XCTAssertEqual(TicketEventsPayload.exitState("failed (\(sentence))").1, "failed")
+        XCTAssertEqual(TicketEventsPayload.exitState("failed (\(sentence))").0, .failed)
+        XCTAssertEqual(TicketEventsPayload.exitReason("failed (\(sentence))"), sentence)
+        XCTAssertEqual(TicketEventsPayload.exitReason("failed (Its log (the run's) has the details.)"), "Its log (the run's) has the details.")
+        XCTAssertEqual(TicketEventsPayload.exitState("stopped: its ticket moved to Done").1, "stopped")
+        XCTAssertEqual(TicketEventsPayload.exitReason("stopped: its ticket moved to Done"), "its ticket moved to Done")
+        XCTAssertEqual(TicketEventsPayload.exitState("token budget spent (12k tokens of a 10k limit)").1, "token budget spent")
+        XCTAssertNil(TicketEventsPayload.exitReason("handoff"))
+        XCTAssertNil(TicketEventsPayload.exitReason("failed ( )"))
+        XCTAssertNil(TicketEventsPayload.exitReason(nil))
     }
 
     // SY-3: a run that paused on a question is never drawn done: no green chip with a check beside "Paused".
@@ -426,7 +441,7 @@ final class TicketEventsTests: XCTestCase {
     func testTheStepFixtureReadsEachStepWithItsOutcomeAndItsOutputs() throws {
         let run = try XCTUnwrap(steps(try Self.stepsPayload()).first { $0.runID == "run-impl-1" })
 
-        XCTAssertEqual(run.title, "Implementation run 1")
+        XCTAssertEqual(run.title, "Code #1")
         XCTAssertEqual(run.children.map(\.title), [
             "Step started", "Step passed", "building started", "building passed in 2 min", "tests started",
             "tests failed: back to writing the code", "Step started", "Paused on your answer",

@@ -2,8 +2,8 @@ defmodule SymphonyElixir.ChecksHold do
   @moduledoc """
   The bound on a groomed ticket whose handoff keeps being refused for open checks.
 
-  A groomed ticket is not handed off while a check of its plan that a test or an attachment proves
-  is open (`SymphonyElixir.TicketJourney.unproved/1`): the step list's `symphony:checks` step fails,
+  A groomed ticket is not handed off while a `test` or `removed` check of its plan (the two types
+  the coding work proves: `SymphonyElixir.CheckType`) is open (`SymphonyElixir.TicketJourney.unproved/1`): the step list's `symphony:checks` step fails,
   and so does the handoff itself. A check nobody can prove that way would send the ticket around
   for good, unless the Conductor waives it. So each refusal is recorded (`refused/4`, a note under
   `checks_unproved:<run>:…`, which also tells the next run which checks it owes), and when the
@@ -14,8 +14,8 @@ defmodule SymphonyElixir.ChecksHold do
   ticket.
   """
 
+  alias SymphonyElixir.{CheckType, TicketChecks, TicketEvents, TicketJourney}
   alias SymphonyElixir.Conductor.Facts
-  alias SymphonyElixir.{TicketChecks, TicketEvents, TicketJourney}
   alias SymphonyElixir.TicketEvents.Event
 
   @key "checks_unproved:"
@@ -32,11 +32,15 @@ defmodule SymphonyElixir.ChecksHold do
   `run`, once per run, head and set of checks, and answers what follows: `:ask` when the ticket's
   two newest coding runs were both refused and no plan version or waiver came in between, so the
   person decides (`question/3`); else `:retry`, and the run goes on to prove them.
+  A check of `checks` whose proof Symphony found not to hold (`unproved`,
+  `SymphonyElixir.CheckProof.unproved/3`) is recorded as open again first
+  (`SymphonyElixir.TicketChecks.reopen/4`), so the ticket's record says what the refusal found.
   """
   @spec refused(String.t() | nil, String.t(), [TicketChecks.check()], run()) :: :retry | :ask
   def refused(repo_key, issue_id, checks, run) when is_binary(issue_id) do
     run_id = Map.get(run, :run_id)
     ids = Enum.map_join(checks, ",", & &1.id)
+    for %{unproved: fault} = check <- checks, do: TicketChecks.reopen(repo_key, issue_id, check.id, fault)
     note = %{text: String.slice(TicketJourney.unproved_message(checks), 0, 4_000)}
     _ = TicketEvents.record(repo_key, issue_id, "note", note, run_id: run_id, idempotency: "#{@key}#{run_id}:#{Map.get(run, :head)}:#{ids}")
     if looping?(Facts.events(issue_id)), do: :ask, else: :retry
@@ -86,13 +90,15 @@ defmodule SymphonyElixir.ChecksHold do
   """
   @spec question(String.t(), [TicketChecks.check()], String.t()) :: map()
   def question(name, checks, to) do
-    listed = Enum.map_join(checks, "; ", &"[#{&1.id}] #{one_line(&1.statement)} (proof: #{&1.proof})")
+    listed = Enum.map_join(checks, "; ", &"[#{&1.id}] #{one_line(&1.statement)} (#{CheckType.of(&1)})")
     waivers = Enum.map(checks, &%{check_id: &1.id, reason: @waived_by_person})
 
     %{
       title: String.slice("#{name}: checks of its plan are still not proved", 0, 120),
       question: "Two runs in a row could not pass #{name} on to review, because these checks of its plan are still not proved: #{Facts.fit(listed, 1_500)}. What should happen?",
-      why: "A check that a test or an attached file proves must be proved, or waived, before #{name} goes to review. The runs did not prove these, and nobody waived them.",
+      why:
+        "A check that a test proves, or that Symphony's own search proves, must be proved or waived before #{name} goes to review. " <>
+          "The runs did not prove these, and nobody waived them.",
       if_unanswered: "#{name} stays paused and nobody works on it.",
       recommendation_reason: "The checks are part of the plan. Waive them only when you know they cannot be proved this way.",
       options: [
@@ -111,7 +117,7 @@ defmodule SymphonyElixir.ChecksHold do
   @spec merged_question(String.t(), String.t() | nil, [TicketChecks.check()]) :: map()
   def merged_question(name, pr, checks) do
     pr = pr || "The pull request"
-    listed = Enum.map_join(checks, "; ", &"[#{&1.id}] #{one_line(&1.statement)} (proof: #{&1.proof})")
+    listed = Enum.map_join(checks, "; ", &"[#{&1.id}] #{one_line(&1.statement)} (#{CheckType.of(&1)})")
     waivers = Enum.map(checks, &%{check_id: &1.id, reason: @waived_on_merge})
 
     %{
