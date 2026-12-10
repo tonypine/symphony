@@ -201,7 +201,7 @@ YAML
     SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
     SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
     SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
-    ERL_AFLAGS="-symphony_elixir managed_clone_url_base <<\"file://$work/origins/\">>" \
+    ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>'" \
       exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
         >"$work/logs/engine.log" 2>&1
   ) &
