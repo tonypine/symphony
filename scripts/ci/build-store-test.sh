@@ -23,6 +23,15 @@ check() { # name expected actual
 # order never rests on the clock moving on between two steps (a sleep, a touch a moment later),
 # which a busy or resynced VM clock does not promise.
 age() { touch -t "$(date -r $(( $(date +%s) - $2 )) +%Y%m%d%H%M.%S)" "$1"; }
+# Makes what a delete left in <dir> look set aside <seconds> ago (its name carries the time).
+set_aside_ago() {
+  local leftover since
+  for leftover in "$1"/.dropping.*; do
+    [ -e "$leftover" ] || continue
+    since=${leftover%.*}; since=${since##*.}
+    mv "$leftover" "${leftover%."$since".*}.$(( $(date +%s) - $2 )).${leftover##*.}"
+  done
+}
 
 # A made-up repository with the script in it, so keys read its HEAD.
 repo="$tmp/repo"
@@ -83,6 +92,9 @@ SYMPHONY_CI_KEEP_PIECES=0 SYMPHONY_CI_IN_USE_MINUTES=0 $store prune 2>/dev/null
 check "a delete of a piece stopped half-way leaves a miss, not part of the piece" miss "$($store get server k2 "$tmp/o4" 2>/dev/null && echo hit || echo miss)"
 chmod -R u+w "$pieces"
 SYMPHONY_CI_IN_USE_MINUTES=0 $store prune 2>/dev/null
+check "a prune keeps what a delete set aside under a minute ago (a put may move it back)" yes "$(leftovers=("$pieces"/.dropping.*); [ -e "${leftovers[0]}" ] && echo yes || echo no)"
+set_aside_ago "$pieces" 120
+SYMPHONY_CI_IN_USE_MINUTES=0 $store prune 2>/dev/null
 check "and the next prune clears what is left of it" no "$(leftovers=("$pieces"/.dropping.*); [ -e "${leftovers[0]}" ] && echo yes || echo no)"
 check "as it clears a stopped put's folder" no "$([ -d "$pieces/.put.cut" ] && echo yes || echo no)"
 # The pieces those checks used up are filed again for the checks below.
@@ -94,6 +106,7 @@ check "a get whose copy fails exits 3" 3 "$($store get server k2 "$ro/out" >/dev
 check "leaving nothing at its destination" no "$([ -e "$ro/out" ] && echo yes || echo no)"
 app_key=$($store key app); echo app-bin > "$tmp/app-bin"; $store put app "$app_key" "$tmp/app-bin" clean 2>/dev/null
 check "app stops on a failed copy rather than exit 0" 2 "$($store app "$ro/SymphonyBar" >/dev/null 2>&1; echo $?)"
+check "naming the failed copy in the run's annotations" yes "$(out=$($store app "$ro/SymphonyBar" 2>&1 || true); grep -q "::error::build-store: could not copy the app piece" <<< "$out" && echo yes || echo no)"
 chmod 755 "$ro"; rm -rf "$SYMPHONY_CI_CACHE/store/app/$app_key"   # the piece counts below leave it out
 # A put never replaces a piece a job is copying (its take mark is there), only while it copies:
 # a finished take leaves no mark, and a stopped job's mark counts for 30 minutes only.
@@ -107,6 +120,14 @@ $store put server k2 "$tmp/dir3" incremental 2>/dev/null
 check "a stopped job's mark older than 30 minutes no longer keeps it" other "$($store get server k2 "$tmp/o9" 2>/dev/null && cat "$tmp/o9/f")"
 $store get server k2 "$tmp/o10" 2>/dev/null; $store put server k2 "$tmp/dir" incremental 2>/dev/null
 check "and a branch job's finished take never keeps main's put out" in "$($store get server k2 "$tmp/o11" 2>/dev/null && cat "$tmp/o11/f")"
+# A take that begins between put's check and its swap (the test's hook makes it happen there): the
+# put moves the piece back and files nothing, so the copy goes on reading it.
+check "a take that begins as a put swaps the piece makes the put move it back" in "$(SYMPHONY_CI_TEST_HOOK="[ \"\$1\" = put-swap ] && touch '$pieces/k2/taken.late' || true" $store put server k2 "$tmp/dir3" incremental 2>/dev/null; $store get server k2 "$tmp/o14" 2>/dev/null && cat "$tmp/o14/f")"
+check "leaving nothing aside" no "$(leftovers=("$pieces"/.dropping.*); [ -e "${leftovers[0]}" ] && echo yes || echo no)"
+rm -f "$pieces/k2/taken.late"
+# A copy that fails once (the piece away a moment: that move-back) is tried once more.
+hook="case \"\$1\" in get-copy) mv '$pieces/k2/payload' '$tmp/payload-away';; get-retry) mv '$tmp/payload-away' '$pieces/k2/payload';; esac"
+check "a get whose first copy fails tries once more" in "$(SYMPHONY_CI_TEST_HOOK="$hook" $store get server k2 "$tmp/o15" 2>/dev/null && cat "$tmp/o15/f")"
 # A get racing a put: the piece moved away under it is a miss, never a mark left at an empty key.
 mv "$pieces/k2" "$tmp/k2-aside"
 check "a get of a piece a put just moved away misses" 1 "$($store get server k2 "$tmp/o12" >/dev/null 2>&1; echo $?)"
@@ -326,7 +347,7 @@ SYMPHONY_CI_WORK="$cut" as ci-a prune 2>/dev/null
 check "a drop stopped half-way leaves neither the folder nor its .ref in place" "" "$(ls "$cbase/active")"
 check "only a hidden leftover" yes "$(leftovers=("$cbase"/active/.dropping.sandbox.*); [ -e "${leftovers[0]}" ] && echo yes || echo no)"
 check "so the next build of that branch does not build on it" "" "$(ls "$(SYMPHONY_CI_WORK="$cut" as ci-a work pr-c sandbox 2>/dev/null)")"
-chmod -R u+w "$cbase/active"
+chmod -R u+w "$cbase/active"; set_aside_ago "$cbase/active" 120
 SYMPHONY_CI_WORK="$cut" as ci-a prune 2>/dev/null
 check "and the next prune clears the leftover" no "$(leftovers=("$cbase"/active/.dropping.*); [ -e "${leftovers[0]}" ] && echo yes || echo no)"
 

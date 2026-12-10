@@ -205,11 +205,30 @@ drop() {
   local path=${1%/} trash
   rm -f "$path.ref" "$path.fresh"
   [ -e "$path" ] || return 0
-  trash="$(dirname "$path")/.dropping.$(basename "$path").$$"
+  trash=$(aside_name "$path")
   if mv "$path" "$trash" && rm -rf "$trash" 2>/dev/null; then return 0; fi
   note "prune: could not remove all of $path; the next prune tries again"
 }
-clear_leftovers() { local dir; for dir in "$@"; do rm -rf "${dir%/}"/.dropping.* 2>/dev/null || true; done; }
+# The name a folder takes when it leaves its place to be deleted: .dropping.<name>.<time>.<pid>,
+# beside it. The time is when it left (a rename keeps the folder's own time).
+aside_name() { echo "$(dirname "$1")/.dropping.$(basename "$1").$(date +%s).$$"; }
+# Deletes what is left of folders set aside to be deleted, once set aside over a minute ago: a
+# younger one may be a piece `put` moved aside and is about to move back (a take began meanwhile).
+clear_leftovers() {
+  local dir leftover since
+  for dir in "$@"; do
+    for leftover in "${dir%/}"/.dropping.*; do
+      [ -e "$leftover" ] || continue
+      since=${leftover%.*}; since=${since##*.}
+      case "$since" in ''|*[!0-9]*) since=0;; esac
+      if [ $(( $(date +%s) - since )) -ge 60 ]; then rm -rf "$leftover" 2>/dev/null || true; fi
+    done
+  done
+}
+
+# A step tests run their own command at (SYMPHONY_CI_TEST_HOOK <stage>), to make a race happen
+# where it can: nothing when unset, as on every runner.
+test_hook() { if [ -n "${SYMPHONY_CI_TEST_HOOK:-}" ]; then bash -c "$SYMPHONY_CI_TEST_HOOK" test-hook "$1"; fi; }
 
 # A compiler's folder cannot be copied to another path and reused: Swift's module cache refuses
 # files compiled under another path. So every build runs in one fixed place, <work>/<toolchain>/active/<flavour>,
@@ -338,7 +357,8 @@ cmd_get() {
   # A copy that fails leaves nothing at <dest> and exits 3, so the caller never takes part of a
   # piece, and tells a failed copy from a miss. One more try first: a put that found the mark
   # only after moving the piece aside has moved it back.
-  if ! copy "$entry/payload" "$dest" 2>/dev/null && ! copy "$entry/payload" "$dest" 2>/dev/null; then
+  test_hook get-copy
+  if ! copy "$entry/payload" "$dest" 2>/dev/null && ! { test_hook get-retry; copy "$entry/payload" "$dest" 2>/dev/null; }; then
     rm -rf "$dest" 2>/dev/null || true
     note "get: copying $kind/$key to $dest failed"
     status=3
@@ -374,7 +394,8 @@ cmd_put() {
   # back, and the new piece is not filed.
   local aside=""
   if [ -e "$entry" ]; then
-    aside="$ROOT/store/$kind/.dropping.$key.$$"
+    test_hook put-swap
+    aside=$(aside_name "$entry")
     mv "$entry" "$aside"
     if being_copied "$aside"; then
       mv "$aside" "$entry"; rm -rf "$tmp"; note "put: $kind/$key is being copied by another job; kept"; return 0
@@ -390,7 +411,10 @@ cmd_put() {
 take_piece() {
   local status=0
   cmd_get "$@" || status=$?
-  [ "$status" -le 1 ] || die "get: could not copy the $1 piece $2 to $3 (the sizes: build-store.sh space)"
+  if [ "$status" -gt 1 ]; then
+    echo "::error::build-store: could not copy the $1 piece $2 to $3, so the job stops rather than build it again on this disk. build-store.sh space shows what fills it." >&2
+    exit 2
+  fi
   return "$status"
 }
 
