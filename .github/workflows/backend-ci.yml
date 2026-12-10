@@ -184,12 +184,25 @@ jobs:
             host_agent
             docs/design/catalog
 
+      # On a cache miss mise-action downloads mise as a zip and unpacks it with `unzip`, which the
+      # windows-latest image (win25) no longer has on its path: the step failed whenever the cache
+      # missed and passed when it hit. Git for Windows ships an unzip.
+      - name: Put an unzip on the path
+        shell: pwsh
+        working-directory: .
+        run: |
+          $gitUsrBin = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          if (-not (Test-Path (Join-Path $gitUsrBin 'unzip.exe'))) { throw "no unzip.exe in $gitUsrBin" }
+          $gitUsrBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Set up Go
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
           install: true
           install_args: go
           cache: true
+          # Bumped once so the next run misses the cache and goes through the download and unzip.
+          cache_key_prefix: mise-v2
 
       - name: Test the host agent on Windows
         run: go vet ./... && go test ./internal/console ./internal/machine ./internal/installui/... ./internal/status ./internal/setup ./internal/webui ./cmd/symphony-agent-installer
