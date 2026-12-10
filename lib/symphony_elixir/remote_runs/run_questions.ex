@@ -80,6 +80,31 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   def send_answer(_question), do: :not_remote
 
   @doc """
+  Tells the runner of the remote run that asked `question` at a step, now withdrawn, that it ended,
+  down its host's command stream (`SymphonyElixir.RemoteRuns.Control.send_question_ended/4`): the
+  runner stops waiting on it and its step fails with the reason. Any other question sends nothing
+  (`:not_remote`), as does a run whose spec names no host (`{:error, :no_host}`, logged): its
+  runner is gone with its spec.
+  """
+  @spec send_ended(map()) :: :ok | :not_remote | {:error, :no_host}
+  def send_ended(%{id: id, step: step, asked_by: %{run_id: run_id}, withdrawn: %{reason: reason}}) when is_binary(step) and is_binary(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id} when is_binary(host_id) ->
+        {:ok, _command_id} = Control.send_question_ended(host_id, run_id, id, reason)
+        :ok
+
+      %{ticket: ticket} ->
+        Logger.warning("remote_runs.question_ended_unsent issue_id=#{Map.get(ticket, :issue_id)} run_id=#{run_id} question_id=#{id} reason=:no_host")
+        {:error, :no_host}
+
+      _local ->
+        :not_remote
+    end
+  end
+
+  def send_ended(_question), do: :not_remote
+
+  @doc """
   Whether the answers to the questions of the runs on `ticket` (a run spec's ticket) are held back:
   the ticket's Conductor is reading one (`SymphonyElixir.Conductor.Message.reading?/1`), and the run
   goes on only once that turn carried out what the answer promises.
@@ -97,7 +122,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   def release({:ticket, _repo_key, _issue_id} = ticket) do
     for %{step: step, asked_by: %{run_id: run_id}} = question <- Questions.answered(ticket),
         is_binary(step) and is_binary(run_id),
-        question.id not in List.wrap(delivered(run_id)),
+        Control.delivery_id(question) not in List.wrap(delivered(run_id)),
         do: send_answer(question)
 
     :ok
@@ -108,7 +133,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   defp send_to_host(spec, ticket, run_id, id, question) do
     case Map.get(spec, :host_id) do
       host_id when is_binary(host_id) ->
-        {:ok, _command_id} = Control.send_answer(host_id, run_id, id, Control.answer_of(question))
+        {:ok, _command_id} = Control.send_answer(host_id, run_id, question)
         :ok
 
       _none ->

@@ -35,6 +35,18 @@ defmodule SymphonyElixir.Runner.AnswersTest do
     assert Task.await(second) == {:ok, "yes"}
   end
 
+  test "a withdrawn question ends its wait, now and later; an answer given again replaces the one kept", %{server: server} do
+    waiting = Task.async(fn -> Answers.await("q-5", server: server) end)
+    eventually_waiting(server, "q-5")
+    Answers.deliver("q-5", {:ended, "The ticket was cancelled."}, server)
+    assert Task.await(waiting) == {:ended, "The ticket was cancelled."}
+    assert Answers.await("q-5", server: server) == {:ended, "The ticket was cancelled."}
+
+    Answers.deliver("q-6", "yes", server)
+    Answers.deliver("q-6", "no", server)
+    assert Answers.await("q-6", server: server) == {:ok, "no"}
+  end
+
   test "a wait with a timeout gives up", %{server: server} do
     assert Answers.await("q-4", server: server, timeout: 20) == {:error, :timeout}
   end

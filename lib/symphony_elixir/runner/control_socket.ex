@@ -7,6 +7,9 @@ defmodule SymphonyElixir.Runner.ControlSocket do
     * `{"type": "answer", "question_id": "…", "answer": …}`: the answer to a question the run
       asked, handed to `on_answer` (question id, answer), which
       `SymphonyElixir.Runner.Answers.deliver/3` is in the runner;
+    * `{"type": "question_ended", "question_id": "…", "text": "…"}`: a question the run asked was
+      withdrawn (`text` says why): nobody answers it now, so it is handed to `on_answer` as
+      `{:ended, text}` and the step waiting on it stops waiting;
     * `{"type": "steer", "text": "…"}`: the Conductor's guidance for the run's next agent turn,
       handed to `on_steer` (text), which `SymphonyElixir.Runner.Steers.deliver/2` is in the runner;
     * `{"type": "stop"}`: stop the run, keeping the sandbox (`on_stop`);
@@ -127,6 +130,9 @@ defmodule SymphonyElixir.Runner.ControlSocket do
     end
   end
 
+  defp ended_reason(%{"text" => text}) when is_binary(text) and text != "", do: text
+  defp ended_reason(_command), do: "The question was withdrawn."
+
   defp split_lines(buffer) do
     {lines, [rest]} = buffer |> String.split("\n") |> Enum.split(-1)
 
@@ -142,6 +148,9 @@ defmodule SymphonyElixir.Runner.ControlSocket do
     case Jason.decode(line) do
       {:ok, %{"type" => "answer", "question_id" => question_id} = command} when is_binary(question_id) ->
         callbacks.on_answer.(question_id, Map.get(command, "answer"))
+
+      {:ok, %{"type" => "question_ended", "question_id" => question_id} = command} when is_binary(question_id) ->
+        callbacks.on_answer.(question_id, {:ended, ended_reason(command)})
 
       {:ok, %{"type" => "steer", "text" => text}} when is_binary(text) ->
         callbacks.on_steer.(text)

@@ -359,7 +359,8 @@ defmodule SymphonyElixir.Questions do
   @doc """
   Withdraws the open question `id` on `ticket`, which nobody answers now, for `reason`. Records
   `question.withdrawn` with the reason, which history keeps, and `opts[:cause]` (`t:cause/0`) when
-  given, and clears the question's pause reason.
+  given, and clears the question's pause reason. A remote run waiting on it is told it ended
+  (`SymphonyElixir.RemoteRuns.RunQuestions.send_ended/1`).
   """
   @spec withdraw(subject(), String.t(), String.t(), [end_opt()]) :: {:ok, question()} | {:error, term()}
   def withdraw(subject, id, reason, opts \\ []) do
@@ -368,7 +369,10 @@ defmodule SymphonyElixir.Questions do
          {:ok, cause} <- cause(Keyword.get(opts, :cause)),
          {:ok, by} <- actor(Keyword.get(opts, :by, @symphony)),
          {:ok, at} <- at(opts) do
-      update(subject, at, &withdrawn(subject, &1, &2, id, {reason, cause}, by, at))
+      with {:ok, question} <- update(subject, at, &withdrawn(subject, &1, &2, id, {reason, cause}, by, at)) do
+        RunQuestions.send_ended(question)
+        {:ok, question}
+      end
     end
   end
 

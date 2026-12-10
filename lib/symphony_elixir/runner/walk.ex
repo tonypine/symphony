@@ -422,7 +422,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     case PhaseSteps.run_machine_steps(steps, step, machine_context) do
       {:turn, next_step, carry} -> walk(steps, next_step, carry, %{}, context)
-      {:paused, paused, question_id} -> resume_machine(steps, paused, await_answer(question_id, context), context)
+      {:paused, paused, question_id} -> with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), context))
       {:end, nil} -> {:done, :handed_off}
       {:end, %{step: failed, output: output}} -> {:failed, failed.id, PhaseSteps.failure_reason(output)}
     end
@@ -569,10 +569,8 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp after_agent({:paused_on, question_ids}, steps, step, _notes, context) do
-    answers = Enum.map(question_ids, &await_answer(&1, context))
-    walk(steps, step, nil, %{resume: resume_note(step, answers)}, context)
-  end
+  defp after_agent({:paused_on, question_ids}, steps, step, _notes, context),
+    do: with_answers(step, question_ids, context, &walk(steps, step, nil, %{resume: resume_note(step, &1)}, context))
 
   defp after_agent(:none, steps, step, notes, context) when not is_map_key(notes, :reminder),
     do: walk(steps, step, nil, %{reminder: true}, context)
@@ -702,10 +700,25 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
+  # The answers to every question `step` paused on, in turn, handed to `go_on`; a question withdrawn
+  # meanwhile fails the step with why, since nobody answers it now.
+  defp with_answers(step, question_ids, context, go_on) do
+    question_ids
+    |> Enum.reduce_while([], fn question_id, answers ->
+      case await_answer(question_id, context) do
+        {:ok, answer} -> {:cont, answers ++ [answer]}
+        {:ended, reason} -> {:halt, {:ended, reason}}
+      end
+    end)
+    |> case do
+      {:ended, reason} -> {:failed, step.id, "The question the #{step.title} step waited on was withdrawn, so nobody answers it: #{reason}"}
+      answers -> go_on.(answers)
+    end
+  end
+
   defp await_answer(question_id, context) do
     Logger.info("Runner walk of run #{context.run_id} waits on the answer to question #{question_id}")
-    {:ok, answer} = Answers.await(question_id, server: context.answers)
-    answer
+    Answers.await(question_id, server: context.answers)
   end
 
   # The questions and their answers as the resumed turn's prompt gives them: each question's own

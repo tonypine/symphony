@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   `SymphonyElixirWeb.AgentCommandStreamController`) and acks each command once its driver accepted
   it (`POST /agent/commands/:id/ack`).
 
-  A command is a map with a `type` (`run.start`, `run.stop`, `run.remove`, `run.steer` or `answer`), the
+  A command is a map with a `type` (`run.start`, `run.stop`, `run.remove`, `run.steer`, `answer` or `question.ended`), the
   `run_id` it is for, and the fields its type needs; or, to a machine, `vm.restart` or `vm.recreate`
   with the `host_id` of its host VM and the `reason`, or `vm.reconfigure` with the VM's new
   `cpu_cores`, `memory_gb` and `disk_gb` (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
@@ -29,7 +29,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   import Kernel, except: [send: 2]
 
-  @run_types ~w(run.start run.stop run.remove run.steer answer)
+  @run_types ~w(run.start run.stop run.remove run.steer answer question.ended)
   @host_types ~w(vm.restart vm.recreate vm.reconfigure agent.update agent.address)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."

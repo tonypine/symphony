@@ -258,6 +258,21 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Task.await(task, 20_000) == {:done, :handed_off}
   end
 
+  test "a question withdrawn while the step waits on it fails the step with why", context do
+    script = fn "code", _prompt, session, _turn_options ->
+      %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+      record_step(session, "code", %{outcome: "paused", question_id: "q-1"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:question, _asked}, 5_000
+    refute Task.yield(task, 200)
+
+    send_line(context.control, %{type: "question_ended", question_id: "q-1", text: "The ticket was cancelled."})
+    assert {:failed, "code", reason} = Task.await(task, 10_000)
+    assert reason =~ "waited on was withdrawn, so nobody answers it: The ticket was cancelled."
+  end
+
   test "a step the agent ends paused with no question asked in its turn fails with the plain cause, never waiting", context do
     script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "paused", question_id: "allow-backend-ci-edit"}) end
 

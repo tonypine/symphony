@@ -6,7 +6,10 @@ defmodule SymphonyElixir.Runner.Answers do
   `question_id` Symphony gives it, calls `await/2`, which blocks until the answer comes. The host
   agent sends the answer down the control socket (`SymphonyElixir.Runner.ControlSocket`, an
   `answer` line), which calls `deliver/3`. An answer that arrives before anyone waits is kept, so
-  the wait that follows returns it at once; every process waiting on the question gets it.
+  the wait that follows returns it at once; every process waiting on the question gets it. A
+  question withdrawn (a `question_ended` line) is delivered as `{:ended, reason}`: the wait returns
+  `{:ended, reason}`, as every later one does. A later answer to the same question (one the Director
+  took back and gave again) replaces the one kept.
   """
 
   use GenServer
@@ -16,12 +19,15 @@ defmodule SymphonyElixir.Runner.Answers do
   def start_link(options), do: GenServer.start_link(__MODULE__, :ok, name: Keyword.get(options, :name, __MODULE__))
 
   @doc """
-  Waits for the answer to `question_id`. Options: `timeout` (milliseconds, `:infinity` by default)
-  and `server`.
+  Waits for the answer to `question_id`, or `{:ended, reason}` when the question was withdrawn.
+  Options: `timeout` (milliseconds, `:infinity` by default) and `server`.
   """
-  @spec await(String.t(), keyword()) :: {:ok, term()} | {:error, :timeout}
+  @spec await(String.t(), keyword()) :: {:ok, term()} | {:ended, String.t()} | {:error, :timeout}
   def await(question_id, options \\ []) when is_binary(question_id) do
-    {:ok, GenServer.call(Keyword.get(options, :server, __MODULE__), {:await, question_id}, Keyword.get(options, :timeout, :infinity))}
+    case GenServer.call(Keyword.get(options, :server, __MODULE__), {:await, question_id}, Keyword.get(options, :timeout, :infinity)) do
+      {:ended, reason} -> {:ended, reason}
+      answer -> {:ok, answer}
+    end
   catch
     :exit, {:timeout, _call} -> {:error, :timeout}
   end

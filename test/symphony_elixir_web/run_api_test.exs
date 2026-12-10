@@ -440,6 +440,43 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: %{option: 2}}}
     end
 
+    test "a question withdrawn while the run waits tells its runner it ended, with why", %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      {:ok, _withdrawn} = Questions.withdraw(ticket, question_id, "The ticket was cancelled.")
+      assert_receive {CommandStream, :command, %{type: "question.ended", run_id: "run-1", question_id: ^question_id, reason: "The ticket was cancelled."}}
+
+      # A run whose spec names no host is gone with its runner: logged, nothing sent.
+      :ok = RunStore.put_run_spec("run-1", Map.delete(RunStore.get_run_spec("run-1"), :host_id))
+      assert %{"question_id" => other_id} = post_json("/questions", question_body(%{"step_id" => "review"}), token) |> json_response(200)
+      log = capture_log(fn -> {:ok, _withdrawn} = Questions.withdraw(ticket, other_id, "The ticket was cancelled.") end)
+      assert log =~ "remote_runs.question_ended_unsent issue_id=#{@issue_id} run_id=run-1 question_id=#{other_id} reason=:no_host"
+      refute_receive {CommandStream, :command, _command}
+    end
+
+    test "an answer taken back (Undo) and given again goes to the run again, under a new delivery", %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", question_id: ^question_id, delivery_id: ^question_id}}
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Run both for a week")
+      delivery_id = "#{question_id}:1"
+      assert_receive {CommandStream, :command, %{id: again, type: "answer", question_id: ^question_id, delivery_id: ^delivery_id, answer: %{option: 1}}}
+      assert {:ok, %{id: ^again}} = Control.acknowledge(host_id, again)
+
+      # Both deliveries acked: a connect sends neither again.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+    end
+
     test "an answer to a remote run's question that cannot be sent is logged, and the runner gets it by asking again", %{token: token} do
       :ok = RunStore.put_run_spec("run-1", Map.delete(RunStore.get_run_spec("run-1"), :host_id))
       assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)

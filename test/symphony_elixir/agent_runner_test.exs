@@ -350,7 +350,9 @@ defmodule SymphonyElixir.AgentRunnerTest do
     Application.put_env(:symphony_elixir, :walk_agent_script, fn
       1, _prompt, _opts ->
         {:ok, _layout} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run"}, request: true)
-        {:ok, _colour} = Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour", question: "Which accent colour: blue or green?"}, asked_by: %{kind: :run, name: "The run"}, request: true)
+
+        {:ok, _colour} =
+          Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour", question: "Which accent colour: blue or green?"}, asked_by: %{kind: :run, name: "The run"}, request: true)
 
       count, prompt, opts ->
         WalkAgent.record_step(count, prompt, opts)

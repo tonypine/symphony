@@ -159,6 +159,8 @@ const (
 	ControlSteer  = "steer"
 	ControlStop   = "stop"
 	ControlCancel = "cancel"
+	// ControlQuestionEnded: a question the run waits on was withdrawn; Text says why.
+	ControlQuestionEnded = "question_ended"
 )
 
 // ControlMessage is one line of the runner's control socket.
@@ -166,7 +168,8 @@ type ControlMessage struct {
 	Type       string          `json:"type"`
 	QuestionID string          `json:"question_id,omitempty"`
 	Answer     json.RawMessage `json:"answer,omitempty"`
-	// Text is a steer's guidance, which the runner gives its agent at the next turn.
+	// Text is a steer's guidance, which the runner gives its agent at the next turn, or why a
+	// question ended.
 	Text string `json:"text,omitempty"`
 }
 

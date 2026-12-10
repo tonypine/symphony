@@ -41,10 +41,36 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   @ended "the run ended before its runner took it"
 
-  @doc "Sends the answer to run `run_id`'s question `question_id` down `host_id`'s command stream."
-  @spec send_answer(String.t(), String.t(), String.t(), answer()) :: {:ok, pos_integer()} | {:error, :invalid_command}
-  def send_answer(host_id, run_id, question_id, answer) when is_binary(host_id) and is_binary(question_id) and is_map(answer) do
-    CommandStream.send(host_id, %{type: "answer", run_id: run_id, question_id: question_id, answer: answer})
+  @doc """
+  Sends the answer of run `run_id`'s answered `question` down `host_id`'s command stream
+  (`answer_of/1`), named by its delivery (`delivery_id/1`): an answer the Director took back and
+  gave again is delivered again.
+  """
+  @spec send_answer(String.t(), String.t(), map()) :: {:ok, pos_integer()} | {:error, :invalid_command}
+  def send_answer(host_id, run_id, %{id: question_id} = question) when is_binary(host_id) and is_binary(question_id) do
+    CommandStream.send(host_id, %{type: "answer", run_id: run_id, question_id: question_id, delivery_id: delivery_id(question), answer: answer_of(question)})
+  end
+
+  @doc """
+  The delivery of `question`'s answer: its id for its first answer, and the id with the number of
+  answers taken back (Undo) for each answer after, so the host's agent, which takes each delivery
+  once, takes the new answer.
+  """
+  @spec delivery_id(map()) :: String.t()
+  def delivery_id(%{id: id} = question) do
+    case length(Map.get(question, :taken_back) || []) do
+      0 -> id
+      taken_back -> "#{id}:#{taken_back}"
+    end
+  end
+
+  @doc """
+  Tells run `run_id`'s runner on `host_id` that its question `question_id` ended for `reason`
+  (withdrawn: nobody answers it now), so it stops waiting on it.
+  """
+  @spec send_question_ended(String.t(), String.t(), String.t(), String.t()) :: {:ok, pos_integer()} | {:error, :invalid_command}
+  def send_question_ended(host_id, run_id, question_id, reason) when is_binary(host_id) and is_binary(question_id) and is_binary(reason) do
+    CommandStream.send(host_id, %{type: "question.ended", run_id: run_id, question_id: question_id, reason: reason})
   end
 
   @doc """
@@ -176,7 +202,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   defp refuse_run_starts(_host_id, _command, _why, _permanence), do: :ok
 
-  defp record_delivered(%{type: "answer", run_id: run_id, question_id: question_id}), do: RunStore.put_answer_delivered(run_id, question_id)
+  defp record_delivered(%{type: "answer", run_id: run_id, question_id: question_id} = command),
+    do: RunStore.put_answer_delivered(run_id, Map.get(command, :delivery_id) || question_id)
 
   defp record_delivered(%{type: "run.steer", run_id: run_id, steer_id: steer_id}) do
     case take_pending_steer(run_id, steer_id) do
@@ -228,8 +255,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
         not RunQuestions.held?(ticket),
         delivered = answers_delivered(run_id),
         question <- answered(ticket, run_id),
-        question.id not in delivered do
-      {:ok, _id} = send_answer(host_id, run_id, question.id, answer_of(question))
+        delivery_id(question) not in delivered do
+      {:ok, _id} = send_answer(host_id, run_id, question)
     end
 
     :ok
