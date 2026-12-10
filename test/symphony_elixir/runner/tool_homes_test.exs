@@ -42,7 +42,7 @@ defmodule SymphonyElixir.Runner.ToolHomesTest do
   @tag :tmp_dir
   test "set puts them in the runner's environment and lets them through to every command", %{tmp_dir: tmp_dir} do
     names = Map.keys(ToolHomes.env(@home, nil)) ++ Map.keys(SymphonyElixir.AgentTmpDir.env("claude", "/x"))
-    saved = Map.new(names, &{&1, System.get_env(&1)})
+    saved = Map.new(["TMPDIR" | names], &{&1, System.get_env(&1)})
     passed = :persistent_term.get(AgentEnv, [])
 
     on_exit(fn ->
@@ -67,9 +67,12 @@ defmodule SymphonyElixir.Runner.ToolHomesTest do
       assert {String.to_charlist(name), String.to_charlist(System.get_env(name))} in built
     end
 
-    # The runner's own home is the sandbox user's.
-    assert ToolHomes.set(System.user_home!(), tmp_dir) == :ok
+    # The runner's own home is the sandbox user's, and the agent's temp folder is in its own.
+    System.put_env("TMPDIR", Path.join(tmp_dir, "own"))
+    File.mkdir_p!(Path.join(tmp_dir, "own"))
+    assert ToolHomes.set() == :ok
     assert System.get_env("MIX_HOME") == Path.join(System.user_home!(), ".mix")
+    assert System.get_env("CLAUDE_CODE_TMPDIR") == Path.join([tmp_dir, "own", "claude"])
   end
 
   @tag :tmp_dir
