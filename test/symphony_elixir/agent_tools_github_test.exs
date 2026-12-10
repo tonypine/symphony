@@ -1014,7 +1014,10 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
                GitHub.get_pull_request(scoped_context(workspace), git_runner: git_runner, gh_runner: no_pr_runner)
 
       assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} =
-               GitHub.get_pull_request(scoped_context(workspace), git_runner: git_runner, gh_runner: other_gh_failure_runner)
+               GitHub.get_pull_request(scoped_context(workspace),
+                 git_runner: git_runner,
+                 gh_runner: other_gh_failure_runner
+               )
     after
       File.rm_rf(workspace)
     end

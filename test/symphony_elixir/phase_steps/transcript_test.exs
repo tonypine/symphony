@@ -146,7 +146,7 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
       text =
         [
           %{type: "assistant", message: %{content: [%{type: "tool_use", id: "b", name: "Bash", input: %{command: "which mix"}}]}},
-          %{type: "assistant", message: %{content: [%{type: "tool_use", id: "g", name: "mcp__symphony__github_get_pull_request", input: %{}}]}},
+          %{type: "assistant", message: %{content: [%{type: "tool_use", id: "g", name: "mcp__symphony__github_get_pull_request"} |> Map.put(:input, %{})]}},
           %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "g", is_error: true, content: [%{type: "text", text: no_pr}]}]}},
           %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "b", is_error: true, content: "Exit code 1\nmix not found"}]}},
           %{type: "assistant", message: %{content: [%{type: "tool_use", id: "t", name: "mcp__symphony__run_tests", input: %{}}]}},

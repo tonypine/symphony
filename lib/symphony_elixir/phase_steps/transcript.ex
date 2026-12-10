@@ -26,8 +26,8 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   alias SymphonyElixir.Artifacts.Transcript, as: SessionFile
   alias SymphonyElixir.PhaseSteps.ToolRows
   alias SymphonyElixir.RunStore
-  alias SymphonyElixir.ToolErrorSentence
   alias SymphonyElixir.TicketEvents.Event
+  alias SymphonyElixir.ToolErrorSentence
 
   @args_chars 300
   @result_chars 500
@@ -137,10 +137,11 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   # What came back: its first lines, and when the tool failed, why in one sentence (`reason`).
   defp result_line(text, tool, failed, at) do
     line = line("result", result_summary(text), at)
+    output = result_string(text)
 
     if failed,
-      do: Map.merge(line, %{failed: true, reason: ToolErrorSentence.describe(tool, result_string(text))}),
-      else: line |> put_present(:summary, ToolRows.summary(tool, result_string(text))) |> put_details(ToolRows.details(tool, result_string(text)))
+      do: Map.merge(line, %{failed: true, reason: ToolErrorSentence.describe(tool, output)}),
+      else: line |> put_present(:summary, ToolRows.summary(tool, output)) |> put_details(ToolRows.details(tool, output))
   end
 
   defp put_details(line, []), do: line
@@ -295,7 +296,9 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   end
 
   defp stream_line(%{timestamp: %DateTime{} = at} = update, tool, since) do
-    if since && DateTime.compare(at, since) == :lt, do: {[], last_tool(update, tool)}, else: stream_lines(update, tool, DateTime.to_iso8601(at))
+    if since && DateTime.compare(at, since) == :lt,
+      do: {[], last_tool(update, tool)},
+      else: stream_lines(update, tool, DateTime.to_iso8601(at))
   end
 
   defp stream_line(_update, tool, _since), do: {[], tool}
