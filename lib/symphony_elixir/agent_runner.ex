@@ -896,9 +896,9 @@ defmodule SymphonyElixir.AgentRunner do
     context = step_context(run_context)
 
     case PhaseSteps.resume_point(steps, context) do
-      {paused, question} ->
-        Logger.info("Resuming step #{paused.id} of #{issue_context(run_context.issue)} on the answer to question #{question.id}")
-        resume_walk(agent_module, run_context, paused, question, 0, max_turns)
+      {paused, questions} ->
+        Logger.info("Resuming step #{paused.id} of #{issue_context(run_context.issue)} on the answers to questions #{Enum.map_join(questions, ", ", & &1.id)}")
+        resume_on_answers(agent_module, run_context, paused, questions, max_turns)
 
       nil ->
         start_walk_at(agent_module, run_context, PhaseSteps.restart_point(steps, context), step, max_turns)
@@ -1440,6 +1440,25 @@ defmodule SymphonyElixir.AgentRunner do
     with :answered <- await_answers(run_context, step, question_ids),
          {:ok, questions} <- resumable(run_context, question_ids) do
       resume_walk(agent_module, run_context, step, resumed_on(step, questions), turn_number, max_turns)
+    else
+      {:error, {:orchestrator_down, _reason}} = error ->
+        error
+
+      ended ->
+        Logger.info("Step #{step.id} of #{issue_context(run_context.issue)} ends with its run: #{inspect(ended)}")
+        :ok
+    end
+  end
+
+  # A step a run that is gone paused on questions goes on once every one is answered: the ones still
+  # open are waited for, as the run that asked them would have.
+  defp resume_on_answers(agent_module, run_context, step, questions, max_turns) do
+    open = for %{state: :open, id: id} <- questions, do: id
+    ids = Enum.map(questions, & &1.id)
+
+    with :answered <- await_answers(run_context, step, open),
+         {:ok, answered} <- resumable(run_context, ids) do
+      resume_walk(agent_module, run_context, step, resumed_on(step, answered), 0, max_turns)
     else
       {:error, {:orchestrator_down, _reason}} = error ->
         error

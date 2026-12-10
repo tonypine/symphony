@@ -202,7 +202,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
   takes an answer back, after which the question is open again and its next answer is a new
   `question.answered`. `question.answer_delivered` is the answer reaching the runner of the run on a
   host that asked (its host's agent acked it, `delivery_id` naming which answer when one was taken
-  back). `question.not_asked` is the request a run was refused because it reached its
+  back). `question.answer_corrected` is a changed answer reaching a run's agent after the step its
+  earlier answer resumed went on (an Undo and a new answer): the agent's next turn opened with it,
+  and redoes what depended on the earlier answer (`delivery_id` names the new answer).
+  `question.not_asked` is the request a run was refused because it reached its
   limit of requests (`cap`), with the `title` and `question` it would have asked: nothing is asked and
   nothing pauses.
 
@@ -845,6 +848,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [question_id: :string, run_id: :string],
       optional: [delivery_id: :string] ++ @signal,
+      idempotency: {:fields, [:delivery_id]}
+    },
+    "question.answer_corrected" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [question_id: :string, run_id: :string, delivery_id: :string],
+      optional: @signal,
       idempotency: {:fields, [:delivery_id]}
     },
     "question.not_asked" => %{

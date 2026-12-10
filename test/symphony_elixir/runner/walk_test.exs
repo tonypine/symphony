@@ -1015,6 +1015,77 @@ defmodule SymphonyElixir.Runner.WalkTest do
     refute_received {:question, _body}
   end
 
+  # A lost run's turn asked two questions; one was answered before the new run started.
+  test "a spec that resumes a lost run's step waits for its questions still open, then resumes with every answer", context do
+    first = %{"text" => "Use A", "option" => 1, "label" => "A", "question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1"}
+    resume = %{"entry_step" => "code", "answer" => first, "answers" => [first], "awaiting" => ["q-2"], "session_id" => "session-0"}
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", resume)
+    test = self()
+
+    script = fn "code", prompt, session, _turn_options ->
+      send(test, {:resumed, prompt})
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    task = start_walk(%{context | spec: spec}, script)
+    refute_receive {:resumed, _prompt}, 300
+    send_line(context.control, %{type: "answer", question_id: "q-2", answer: %{text: "Green", option: 2, label: "Green", question: "Which colour?"}})
+
+    assert_receive {:resumed, prompt}, 5_000
+    assert prompt =~ "paused this step on 2 questions"
+    assert prompt =~ "Question: Which layout?\n\nPicked: A\n\nAnswer: Use A"
+    assert prompt =~ "Question: Which colour?\n\nAnswer: Green"
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    refute_received {:question, _body}
+  end
+
+  test "an answer changed after the step went on from it opens the next turn as a correction, recorded on the ticket", context do
+    first = %{"text" => "Use A", "option" => 1, "label" => "A", "question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1"}
+    resume = %{"entry_step" => "code", "answers" => [first], "awaiting" => [], "session_id" => nil}
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", resume)
+    changed = Map.merge(first, %{"text" => "Use B", "option" => 2, "label" => "B", "delivery_id" => "q-1:1", "was" => "Use A"})
+    test = self()
+
+    script = fn "code", prompt, session, _turn_options ->
+      send(test, {:turn_prompt, prompt})
+
+      if prompt =~ "The person changed an answer" do
+        record_step(session, "code", %{outcome: "passed"})
+      else
+        # The person takes the answer back and gives another while the turn works; the same delivery again is no change.
+        :ok = Answers.deliver("q-1", first, context.names.answers)
+        :ok = Answers.deliver("q-1", changed, context.names.answers)
+        {:ok, %{}}
+      end
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn_prompt, resumed}
+    refute resumed =~ "The person changed an answer"
+    assert_received {:turn_prompt, corrected}
+    assert corrected =~ "Redo what depended on the earlier answer"
+    assert corrected =~ "Question: Which layout?\n\nPicked: B\n\nAnswer: Use B\n\nAnswer taken back: Use A"
+
+    assert [%{"question_id" => "q-1", "delivery_id" => "q-1:1"}] =
+             for(%{"type" => "question.answer_corrected", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload)
+  end
+
+  test "a changed answer a run before this one never took opens its first turn", context do
+    changed = %{"text" => "Use B", "label" => "B", "option" => 2, "question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1:1", "was" => nil}
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("corrections", [changed])
+    test = self()
+
+    script = fn "code", prompt, session, _turn_options ->
+      send(test, {:turn_prompt, prompt})
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn_prompt, prompt}
+    assert prompt =~ "Answer taken back: (not kept)"
+    assert [_corrected] = for(%{"type" => "question.answer_corrected"} <- ReportBuffer.journal(context.names.buffer), do: :corrected)
+  end
+
   test "a spec that resumes a machine step's question hands the person's words to the step it fails to", context do
     steps = Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code", "fast_checks"]))
     resume = %{"entry_step" => "fast_checks", "answer" => %{"text" => "Make the check fast"}, "session_id" => nil}

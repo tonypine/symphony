@@ -71,9 +71,12 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   @spec send_answer(map()) :: :ok | :not_remote | :held | {:error, :no_host}
   def send_answer(%{id: id, step: step, asked_by: %{run_id: run_id}, answer: %{text: _text}} = question)
       when is_binary(step) and is_binary(run_id) do
-    case RunStore.get_run_spec(run_id) do
-      %{ticket: ticket} = spec -> if held?(ticket), do: :held, else: send_to_host(spec, ticket, run_id, id, question)
-      _local -> :not_remote
+    case answering_run(question) do
+      {run_id, %{ticket: ticket} = spec} ->
+        if held?(ticket), do: :held, else: send_to_host(spec, ticket, run_id, id, question)
+
+      nil ->
+        :not_remote
     end
   end
 
@@ -120,13 +123,45 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   """
   @spec release(Questions.ticket()) :: :ok
   def release({:ticket, _repo_key, _issue_id} = ticket) do
-    for %{step: step, asked_by: %{run_id: run_id}} = question <- Questions.answered(ticket),
-        is_binary(step) and is_binary(run_id),
+    for %{step: step, asked_by: %{run_id: asked_by}} = question <- Questions.answered(ticket),
+        is_binary(step) and is_binary(asked_by),
+        {run_id, _spec} <- List.wrap(answering_run(question)),
         Control.delivery_id(question) not in List.wrap(delivered(run_id)),
         do: send_answer(question)
 
     :ok
   end
+
+  @doc """
+  The run that takes the answer to `question` (asked by a run at a step), with its spec: the run
+  that asked it while Symphony keeps its spec, else the ticket's run that went on from that run's
+  step with it (`goes_on_from?/2`); nil when no run on a host takes it.
+  """
+  @spec answering_run(map()) :: {String.t(), map()} | nil
+  def answering_run(%{id: id, asked_by: %{run_id: run_id}}) when is_binary(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{ticket: _ticket} = spec ->
+        {run_id, spec}
+
+      _gone ->
+        specs = with {:error, _reason} <- RunStore.list_run_specs(), do: []
+        Enum.find_value(specs, &if(goes_on_from?(&1, id), do: {&1.run_id, &1}))
+    end
+  end
+
+  def answering_run(_question), do: nil
+
+  @doc """
+  Whether the run of `spec` went on from question `question_id`, which a run gone before it asked
+  (`SymphonyElixir.RemoteRuns.RunSpec.resume/3`): it waits for its answer, or resumed on it, and
+  takes a changed answer to it.
+  """
+  @spec goes_on_from?(map(), String.t()) :: boolean()
+  def goes_on_from?(%{resume: %{} = resume}, question_id) do
+    question_id in List.wrap(Map.get(resume, :awaiting)) or Enum.any?(List.wrap(Map.get(resume, :answers)), &(Map.get(&1, :question_id) == question_id))
+  end
+
+  def goes_on_from?(_spec, _question_id), do: false
 
   defp delivered(run_id), do: with({:error, _reason} <- RunStore.get_answers_delivered(run_id), do: [])
 

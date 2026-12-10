@@ -605,6 +605,10 @@ defmodule SymphonyElixir.Questions do
   @spec answered(subject()) :: [question()]
   def answered(subject), do: subject |> questions() |> Enum.filter(&(&1.state == :answered))
 
+  @doc "The questions on `subject` withdrawn before anyone answered them, in the order they were asked."
+  @spec withdrawn(subject()) :: [question()]
+  def withdrawn(subject), do: subject |> questions() |> Enum.filter(&(&1.state == :withdrawn))
+
   @doc """
   The open questions on a subject that is not a ticket (Symphony itself, then each repository by
   its key), each with its subject, in the order they were asked: the Inbox's rows with no ticket.

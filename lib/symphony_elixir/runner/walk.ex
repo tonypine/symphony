@@ -375,12 +375,21 @@ defmodule SymphonyElixir.Runner.Walk do
   # dispatch), else where the ticket's last run stopped, else the first step after `prepare`.
   defp entry(steps, %{spec: %{"resume" => %{"entry_step" => step_id} = resume}} = context) do
     case Enum.find(steps, &(&1.id == step_id)) do
-      nil -> stopped_at(steps, context)
-      step -> {:resume, step, Map.get(resume, "answer") || %{}, Map.get(resume, "session_id")}
+      nil ->
+        stopped_at(steps, context)
+
+      step ->
+        answers = resumed_answers(resume)
+        :ok = Answers.took(answers, context.answers)
+        {:resume, step, answers, List.wrap(resume["awaiting"]), Map.get(resume, "session_id")}
     end
   end
 
   defp entry(steps, context), do: stopped_at(steps, context)
+
+  # The answers a spec resumes with, oldest first; a spec from before it carried them all has the one.
+  defp resumed_answers(%{"answers" => [_ | _] = answers}), do: answers
+  defp resumed_answers(resume), do: [Map.get(resume, "answer") || %{}]
 
   defp stopped_at(steps, context) do
     case PhaseSteps.restart_point(steps, context) do
@@ -395,14 +404,19 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp walk_from(_steps, {nil, _carry, _notes, _session_id}, _context), do: {:done, :handed_off}
 
-  # The question was asked by a run that is gone and is answered: the step goes on as the answer
-  # says, in the session of the run that asked it, and nothing is asked again.
-  defp walk_from(steps, {:resume, step, answer, session_id}, context) do
+  # The questions were asked by a run that is gone: once the ones still open are answered too, the
+  # step goes on as the answers say, in the session of the run that asked them, and nothing is
+  # asked again.
+  defp walk_from(steps, {:resume, step, answers, awaiting, session_id}, context) do
     context = if is_binary(session_id), do: %{context | session_id: session_id}, else: context
 
-    if PhaseSteps.machine?(step),
-      do: resume_machine(steps, step, answer, context),
-      else: walk(steps, step, nil, %{resume: resume_note(step, answer)}, context)
+    with_answers(step, awaiting, context, fn awaited, context ->
+      answers = answers ++ awaited
+
+      if PhaseSteps.machine?(step),
+        do: resume_machine(steps, step, List.last(answers), context),
+        else: walk(steps, step, nil, %{resume: resume_note(step, answers)}, context)
+    end)
   end
 
   defp walk_from(steps, {step, carry, notes, session_id}, context) do
@@ -606,8 +620,11 @@ defmodule SymphonyElixir.Runner.Walk do
         context.session_options
       )
 
+    {corrected, context} = corrected(step, context)
+
     prompt =
-      steered(context) <> context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+      steered(context) <>
+        corrected <> context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
       on_message = &on_message(&1, owner, context)
@@ -629,6 +646,23 @@ defmodule SymphonyElixir.Runner.Walk do
       end
     end
   end
+
+  # The answers the person changed after the walk went on from them, which open this turn: the ones
+  # a run before this one never took (the spec's `corrections`, at the first turn) and the ones that
+  # came since (`Answers.take_corrections/1`), each recorded on the ticket as taken.
+  defp corrected(step, context) do
+    {from_spec, spec} = Map.pop(context.spec, "corrections")
+    corrections = List.wrap(from_spec) ++ Answers.take_corrections(context.answers)
+
+    for %{"question_id" => question_id, "delivery_id" => delivery_id} <- corrections do
+      :ok = context.sink.record_event(context, "question.answer_corrected", %{question_id: question_id, delivery_id: delivery_id}, [])
+    end
+
+    section = corrections |> Enum.map(&correction(step, &1)) |> PhaseSteps.correction_section()
+    {section, %{context | spec: spec}}
+  end
+
+  defp correction(step, answer), do: Map.put(resume_note(step, answer), :was, Map.get(answer, "was"))
 
   # The protected paths a person's decision lets this ticket change (`SymphonyElixir.PathUnlock`), as
   # a run on the Mac's prompt names them.

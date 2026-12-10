@@ -10,6 +10,11 @@ defmodule SymphonyElixir.Runner.Answers do
   question withdrawn (a `question_ended` line) is delivered as `{:ended, reason}`: the wait returns
   `{:ended, reason}`, as every later one does. A later answer to the same question (one the Director
   took back and gave again) replaces the one kept.
+
+  An answer the walk already went on from (a wait returned it, or the run resumed on it from its
+  spec, `took/2`) that changes after (a new `delivery_id`: the Director took it back and gave
+  another) is a correction: it waits for the walk's next agent turn (`take_corrections/1`), which
+  opens with it.
   """
 
   use GenServer
@@ -36,13 +41,21 @@ defmodule SymphonyElixir.Runner.Answers do
   @spec deliver(String.t(), term(), GenServer.server()) :: :ok
   def deliver(question_id, answer, server \\ __MODULE__) when is_binary(question_id), do: GenServer.call(server, {:deliver, question_id, answer})
 
+  @doc "Notes the `answers` (each naming its `question_id`) the walk went on from without waiting: the ones its spec resumed it on."
+  @spec took([map()], GenServer.server()) :: :ok
+  def took(answers, server \\ __MODULE__) when is_list(answers), do: GenServer.call(server, {:took, answers})
+
+  @doc "The changed answers to questions the walk already went on from, oldest first, taken off the queue."
+  @spec take_corrections(GenServer.server()) :: [map()]
+  def take_corrections(server \\ __MODULE__), do: GenServer.call(server, :take_corrections)
+
   @impl true
-  def init(:ok), do: {:ok, %{waiting: %{}, answers: %{}}}
+  def init(:ok), do: {:ok, %{waiting: %{}, answers: %{}, taken: %{}, corrections: []}}
 
   @impl true
   def handle_call({:await, question_id}, from, state) do
     case Map.fetch(state.answers, question_id) do
-      {:ok, answer} -> {:reply, answer, state}
+      {:ok, answer} -> {:reply, answer, take(state, question_id, answer)}
       :error -> {:noreply, %{state | waiting: Map.update(state.waiting, question_id, [from], &[from | &1])}}
     end
   end
@@ -50,6 +63,28 @@ defmodule SymphonyElixir.Runner.Answers do
   def handle_call({:deliver, question_id, answer}, _from, state) do
     {waiting, others} = Map.pop(state.waiting, question_id, [])
     Enum.each(waiting, &GenServer.reply(&1, answer))
-    {:reply, :ok, %{state | waiting: others, answers: Map.put(state.answers, question_id, answer)}}
+    state = %{state | waiting: others, answers: Map.put(state.answers, question_id, answer)}
+
+    state =
+      cond do
+        waiting != [] -> take(state, question_id, answer)
+        changed?(Map.get(state.taken, question_id), answer) -> %{take(state, question_id, answer) | corrections: state.corrections ++ [answer]}
+        true -> state
+      end
+
+    {:reply, :ok, state}
   end
+
+  def handle_call({:took, answers}, _from, state) do
+    {:reply, :ok, Enum.reduce(answers, state, fn answer, state -> take(state, answer["question_id"], answer) end)}
+  end
+
+  def handle_call(:take_corrections, _from, state), do: {:reply, state.corrections, %{state | corrections: []}}
+
+  defp take(state, question_id, answer) when is_binary(question_id), do: %{state | taken: Map.put(state.taken, question_id, answer)}
+  defp take(state, _question_id, _answer), do: state
+
+  # A new delivery of an answer the walk went on from; a withdrawal is no answer to redo with.
+  defp changed?(%{"delivery_id" => taken}, %{"delivery_id" => delivered}) when is_binary(delivered), do: delivered != taken
+  defp changed?(_taken, _answer), do: false
 end

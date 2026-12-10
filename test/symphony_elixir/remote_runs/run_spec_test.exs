@@ -198,6 +198,69 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert [%{"path" => ".github/workflows/backend-ci.yml", "answer" => "1"}] = decoded["path_unlocks"]
   end
 
+  test "a spec resumes every question the lost run asked at the step, the answered ones with their answers and the open ones to wait for", %{manifest: manifest} do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    ticket = {:ticket, @ticket.repo_key, @ticket.issue_id}
+    asker = %{kind: :run, name: "The run", run_id: "run-0"}
+
+    request = fn title ->
+      %{
+        title: title,
+        question: "#{title}?",
+        why: "Two fit.",
+        if_unanswered: "The step waits.",
+        recommendation_reason: "A.",
+        options: [%{label: "A", effect: "A", recommended: true}, %{label: "B", effect: "B"}]
+      }
+    end
+
+    {:ok, layout} = Questions.ask(ticket, request.("Pick the layout"), asked_by: asker, step: "code")
+    {:ok, colour} = Questions.ask(ticket, request.("Pick the colour"), asked_by: asker, step: "code")
+    # Another run's question at the same step is not this step's.
+    {:ok, _other} = Questions.ask(ticket, request.("Pick the font"), asked_by: %{asker | run_id: "run-9"}, step: "code")
+    {:ok, _answered} = Questions.answer(ticket, colour.id, "2")
+    paused = %{step_id: "code", mode: "delegated", title: "Write the code", outcome: "paused", question_id: colour.id}
+    {:ok, _event} = TicketEvents.record(@ticket.repo_key, @ticket.issue_id, "step.completed", paused, run_id: "run-0")
+
+    colour_id = colour.id
+    layout_id = layout.id
+
+    resume = RunSpec.build(@ticket, :implementation, manifest, options()).resume
+    assert %{entry_step: "code", answer: %{question_id: ^colour_id, label: "B"}} = resume
+    assert [%{question_id: ^colour_id}] = resume.answers
+    assert resume.awaiting == [layout_id]
+
+    {:ok, _answered} = Questions.answer(ticket, layout.id, "1")
+    assert %{answers: [%{question_id: ^layout_id}, %{question_id: ^colour_id}], awaiting: []} = RunSpec.build(@ticket, :implementation, manifest, options()).resume
+  end
+
+  test "a ticket's run carries the changed answers its runs before never took; a pull request's run none", %{manifest: manifest} do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    ticket = {:ticket, @ticket.repo_key, @ticket.issue_id}
+
+    request = %{
+      title: "Pick",
+      question: "Which?",
+      why: "Two fit.",
+      if_unanswered: "The step waits.",
+      recommendation_reason: "A.",
+      options: [%{label: "A", effect: "A", recommended: true}, %{label: "B", effect: "B"}]
+    }
+
+    {:ok, question} = Questions.ask(ticket, request, asked_by: %{kind: :run, name: "The run", run_id: "run-0"}, step: "code")
+    {:ok, _answered} = Questions.answer(ticket, question.id, "1")
+    {:ok, _event} = TicketEvents.record(@ticket.repo_key, @ticket.issue_id, "question.answer_delivered", %{question_id: question.id, run_id: "run-0"}, run_id: "run-0")
+    {:ok, _reopened} = Questions.reopen(ticket, question.id)
+    {:ok, _answered} = Questions.answer(ticket, question.id, "2")
+
+    question_id = question.id
+    assert [%{question_id: ^question_id, label: "B", was: "1"}] = RunSpec.build(@ticket, :implementation, manifest, options()).corrections
+    pull_request = {:pull_request, %{repository: "acme/web", number: 7, head_sha: nil}}
+    assert RunSpec.build(@ticket, :implementation, manifest, options(subject: pull_request)).corrections == []
+  end
+
   test "a spec runs the runner tree of this build, in this build's run image", %{manifest: manifest} do
     spec = RunSpec.build(@ticket, :implementation, manifest, Keyword.drop(options(), [:image, :runner_tree]))
 

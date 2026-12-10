@@ -999,6 +999,32 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp resumed(_none), do: []
 
+  @doc """
+  The section that opens a turn with the answers the person changed after the run went on from
+  them (an Undo and a new answer, `SymphonyElixir.Runner.Answers.take_corrections/1`): each
+  question, the answer taken back (`was`) and the new one, and what to do about it. Empty for none.
+  """
+  @type changed_answer :: %{
+          question: String.t(),
+          was: String.t() | nil,
+          answer: %{text: String.t(), label: String.t() | nil}
+        }
+  @spec correction_section([changed_answer()]) :: String.t()
+  def correction_section([]), do: ""
+
+  def correction_section(corrections) when is_list(corrections) do
+    text = Enum.map_join(corrections, "\n\n", &(answered(&1) <> "\n\nAnswer taken back: #{&1.was || "(not kept)"}"))
+
+    Enum.join(
+      [
+        "The person changed an answer this run already went on from. Redo what depended on the earlier answer, then go on with this step as the new answer says. The question, the new answer and the one taken back, verbatim:",
+        "",
+        PromptSafety.linear_block(text, "changed_answer", @prompt_output_bytes * 8)
+      ],
+      "\n"
+    ) <> "\n\n"
+  end
+
   defp answered(%{question: question, answer: %{text: words} = answer} = asked) do
     case Map.get(answer, :label) || Questions.option_label(asked) do
       label when is_binary(label) and label != words -> "Question: #{question}\n\nPicked: #{label}\n\nAnswer: #{words}"
@@ -1158,23 +1184,34 @@ defmodule SymphonyElixir.PhaseSteps do
 
   @doc """
   The step a new run of `context`'s ticket resumes at: when the ticket's last step event is a
-  `step.completed` paused on a Question that is now answered, that step of `steps` with the
-  Question; else nil. It is how a step paused by a run that is gone (Symphony restarted while it
-  waited) resumes on its answer.
+  `step.completed` paused on a Question that is now answered, that step of `steps` with every
+  Question the run that paused it asked at it and nobody withdrew, oldest first: the answered ones,
+  and the ones still open, which the new run waits for before the step goes on; else nil. It is how
+  a step paused by a run that is gone (Symphony restarted while it waited, its runner was lost)
+  resumes on its answers.
   """
-  @spec resume_point([step()], ticket_reader()) :: {step(), Questions.question()} | nil
+  @spec resume_point([step()], ticket_reader()) :: {step(), [Questions.question()]} | nil
   def resume_point(steps, context) when is_list(steps) do
     with [_ | _] = events <- sink(context).step_events(context),
          [_ | _] = step_events <- Enum.filter(events, &(&1.type in ["step.started", "step.completed"])),
          %{type: "step.completed", payload: %{outcome: "paused", step_id: id, question_id: question_id}} <-
            Enum.max_by(step_events, &{DateTime.to_unix(&1.at, :microsecond), &1.seq}),
          %_{} = step <- Enum.find(steps, &(&1.id == id)),
-         %{state: :answered} = question <- Questions.find({:ticket, context.repo_key, context.issue_id}, question_id) do
-      {step, question}
+         ticket = {:ticket, context.repo_key, context.issue_id},
+         %{state: :answered} = question <- Questions.find(ticket, question_id) do
+      {step, step_questions(ticket, step.id, question)}
     else
       _none -> nil
     end
   end
+
+  # Every question the run that asked `question` asked at the step, answered or open, oldest first.
+  defp step_questions(ticket, step_id, %{asked_by: %{run_id: run_id}} = question) when is_binary(run_id) do
+    asked = for %{step: ^step_id, asked_by: %{run_id: ^run_id}} = asked <- Questions.answered(ticket) ++ Questions.open(ticket), do: asked
+    [question | asked] |> Enum.uniq_by(& &1.id) |> Enum.sort_by(& &1.asked_at, DateTime)
+  end
+
+  defp step_questions(_ticket, _step_id, question), do: [question]
 
   @typedoc """
   Where a run goes on after Symphony restarted mid-run (`restart_point/2`): the step, what a

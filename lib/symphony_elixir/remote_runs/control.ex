@@ -33,8 +33,20 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   alias SymphonyElixir.{PathUnlock, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
-  @typedoc "An answer as a run receives it: the person's words, the option they picked, and the question it answers."
-  @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil, question: String.t() | nil}
+  @typedoc """
+  An answer as a run receives it: the person's words, the option they picked, the question it
+  answers (its text and id), its delivery (`delivery_id/1`) and, for an answer given again after an
+  Undo, the one taken back (`was`).
+  """
+  @type answer :: %{
+          text: String.t(),
+          option: pos_integer() | nil,
+          label: String.t() | nil,
+          question: String.t() | nil,
+          question_id: String.t(),
+          delivery_id: String.t(),
+          was: String.t() | nil
+        }
 
   @typedoc "Whether a decline may succeed when sent again, or not until a person acts (and the agent that said so started when)."
   @type permanence :: :transient | {:permanent, agent_started_at :: String.t() | nil}
@@ -77,13 +89,18 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   @doc """
   Tells run `run_id`'s runner on `host_id` that its question `question_id` ended for `reason`
-  (withdrawn: nobody answers it now), so it stops waiting on it.
+  (withdrawn: nobody answers it now), so it stops waiting on it. Like an answer, it is sent again
+  from what is stored whenever the host's stream connects (`connect/3`: after Symphony's restart, or
+  the host's) until the host's agent acks it.
   """
   @spec send_question_ended(String.t(), String.t(), String.t(), String.t()) ::
           {:ok, pos_integer()} | {:error, :invalid_command}
   def send_question_ended(host_id, run_id, question_id, reason) when is_binary(host_id) and is_binary(question_id) and is_binary(reason) do
     CommandStream.send(host_id, %{type: "question.ended", run_id: run_id, question_id: question_id, reason: reason})
   end
+
+  # How an ended question's delivery is kept among the run's delivered answers, so it goes once.
+  defp ended_delivery(question_id), do: "ended:" <> question_id
 
   @doc """
   Sends the Conductor's `steer` to run `run_id` down its host's command stream, stored as pending
@@ -151,19 +168,53 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   @doc "The answer to `question` as a run receives it."
   @spec answer_of(map()) :: answer()
-  def answer_of(%{answer: answer} = question),
-    do: %{text: answer.text, option: Map.get(answer, :option), label: Questions.option_label(question), question: Map.get(question, :question)}
+  def answer_of(%{answer: answer} = question) do
+    %{
+      text: answer.text,
+      option: Map.get(answer, :option),
+      label: Questions.option_label(question),
+      question: Map.get(question, :question),
+      question_id: question.id,
+      delivery_id: delivery_id(question),
+      was: question |> Map.get(:taken_back) |> List.wrap() |> List.last()
+    }
+  end
+
+  @doc """
+  The changed answers `ticket` (a run spec's ticket) owes its next run: each question a run asked at
+  a step whose earlier answer reached a run (`question.answer_delivered`), taken back and given again
+  since (`delivery_id/1`), that no run's agent took yet (`question.answer_corrected`). The run's
+  agent opens its first turn with them and redoes what depended on the earlier answers.
+  """
+  @spec corrections(map()) :: [answer()]
+  def corrections(%{repo_key: repo_key, issue_id: issue_id}) when is_binary(repo_key) and is_binary(issue_id) do
+    events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["question.answer_delivered", "question.answer_corrected"], limit: :all), do: []
+    corrected = for %{type: "question.answer_corrected", payload: %{delivery_id: id}} <- events, do: id
+    delivered = for %{type: "question.answer_delivered", payload: payload} <- events, do: {payload.question_id, Map.get(payload, :delivery_id) || payload.question_id}
+
+    answered = Questions.answered({:ticket, repo_key, issue_id})
+
+    for %{step: step, asked_by: %{run_id: run_id}, taken_back: [_ | _]} = question <- answered,
+        is_binary(step) and is_binary(run_id),
+        current = delivery_id(question),
+        current not in corrected,
+        Enum.any?(delivered, fn {question_id, delivery} -> question_id == question.id and delivery != current end),
+        do: answer_of(question)
+  end
+
+  def corrections(_ticket), do: []
 
   @doc """
   Connects the calling process as `host_id`'s stream (`CommandStream.connect/3`): the commands not
   yet acked after `last_event_id`. The answers its runs' questions got that its agent never acked,
   and its runs' pending steers, are then sent down it, and a machine's settings change sent and not
-  settled (`HostVm.resend_settings/1`).
+  settled (`HostVm.resend_settings/1`). A store that cannot be read sends none of them and is logged:
+  the stream connects all the same. `opts[:run_store]` overrides the store the runs are read from.
   """
-  @spec connect(String.t(), integer() | nil) :: {:ok, [CommandStream.command()]}
-  def connect(host_id, last_event_id) when is_binary(host_id) do
+  @spec connect(String.t(), integer() | nil, keyword()) :: {:ok, [CommandStream.command()]}
+  def connect(host_id, last_event_id, opts \\ []) when is_binary(host_id) do
     {:ok, commands} = CommandStream.connect(host_id, last_event_id)
-    send_undelivered_answers(host_id)
+    send_undelivered_answers(host_id, Keyword.get(opts, :run_store, RunStore))
     HostVm.resend_settings(host_id)
     {:ok, commands}
   end
@@ -228,6 +279,9 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     :ok
   end
 
+  defp record_delivered(%{type: "question.ended", run_id: run_id, question_id: question_id}),
+    do: RunStore.put_answer_delivered(run_id, ended_delivery(question_id))
+
   defp record_delivered(%{type: "run.steer", run_id: run_id, steer_id: steer_id}) do
     case take_pending_steer(run_id, steer_id) do
       %{steer: steer} -> Steer.record(steer, run_id, %{how: "next_turn", at: DateTime.to_iso8601(DateTime.utc_now())})
@@ -258,28 +312,35 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   # A steer answered twice (sent again after a restart, or never stored) is recorded once, or not at all.
   defp take_pending_steer(run_id, steer_id), do: read("steer #{steer_id} of run #{run_id}", fn -> RunStore.take_pending_steer(run_id, steer_id) end)
 
-  defp send_undelivered_answers(host_id) do
-    case RunStore.list_run_specs() do
+  defp send_undelivered_answers(host_id, run_store) do
+    case run_store.list_run_specs() do
       {:error, reason} ->
         Logger.warning("Answers to the runs on host #{host_id} were not sent on its connect: the runs on hosts could not be read reason=#{inspect(reason)}")
 
       specs ->
-        send_undelivered_answers(host_id, specs)
+        send_to_runs(host_id, specs)
     end
 
     :ok
   end
 
-  defp send_undelivered_answers(host_id, specs) do
+  defp send_to_runs(host_id, specs) do
     send_pending_steers(host_id, specs)
 
     # An answer the ticket's Conductor still reads goes once that turn ended (`RunQuestions.release/1`).
-    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
+    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} = spec <- specs,
         not RunQuestions.held?(ticket),
         delivered = answers_delivered(run_id),
-        question <- answered(ticket, run_id),
+        question <- answered(spec),
         delivery_id(question) not in delivered do
       {:ok, _id} = send_answer(host_id, run_id, question)
+    end
+
+    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
+        delivered = answers_delivered(run_id),
+        question <- asked_at_steps(Questions.withdrawn(ticket_of(ticket)), run_id),
+        ended_delivery(question.id) not in delivered do
+      {:ok, _id} = send_question_ended(host_id, run_id, question.id, question.withdrawn.reason)
     end
 
     :ok
@@ -295,10 +356,14 @@ defmodule SymphonyElixir.RemoteRuns.Control do
     :ok
   end
 
-  # The questions run `run_id` asked at a step that the Director answered.
-  defp answered(%{repo_key: repo_key, issue_id: issue_id}, run_id) do
-    {:ticket, repo_key, issue_id}
-    |> Questions.answered()
-    |> Enum.filter(&(is_binary(&1.step) and match?(%{run_id: ^run_id}, &1.asked_by)))
-  end
+  # The questions run `run_id` asked at a step that the Director answered, and the ones a run gone
+  # before it asked that it went on from (`RunQuestions.goes_on_from?/2`).
+  defp answered(%{ticket: ticket, run_id: run_id} = spec),
+    do: ticket |> ticket_of() |> Questions.answered() |> Enum.filter(&(asked_at_step?(&1, run_id) or RunQuestions.goes_on_from?(spec, &1.id)))
+
+  defp asked_at_steps(questions, run_id), do: Enum.filter(questions, &asked_at_step?(&1, run_id))
+
+  defp asked_at_step?(question, run_id), do: is_binary(question.step) and match?(%{run_id: ^run_id}, question.asked_by)
+
+  defp ticket_of(%{repo_key: repo_key, issue_id: issue_id}), do: {:ticket, repo_key, issue_id}
 end

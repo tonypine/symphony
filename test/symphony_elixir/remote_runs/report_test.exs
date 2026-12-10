@@ -414,7 +414,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       end
 
       assert Report.reportable_types() ==
-               ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
+               ~w(step.started step.completed question.answer_corrected note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
     end
 
     test "validate/2 checks a runner's batch without applying it" do

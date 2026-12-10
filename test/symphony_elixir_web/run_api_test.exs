@@ -250,7 +250,17 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
       assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-1", question_id: ^question_id, answer: answer}}
-      assert answer == %{text: "Replace it now", option: 2, label: "Replace it now", question: question_body()["question"], path_unlocks: []}
+
+      assert answer == %{
+               text: "Replace it now",
+               option: 2,
+               label: "Replace it now",
+               question: question_body()["question"],
+               question_id: question_id,
+               delivery_id: question_id,
+               was: nil,
+               path_unlocks: []
+             }
     end
 
     test "an answer the host's agent did not ack is sent again when its stream connects after a restart, and once acked never again",
@@ -386,7 +396,16 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
 
-      answer = %{"text" => "Replace it now", "option" => 2, "label" => "Replace it now", "question" => question_body()["question"]}
+      answer = %{
+        "text" => "Replace it now",
+        "option" => 2,
+        "label" => "Replace it now",
+        "question" => question_body()["question"],
+        "question_id" => question_id,
+        "delivery_id" => question_id,
+        "was" => nil
+      }
+
       assert %{"question_id" => ^question_id, "answer" => ^answer} = post_json("/questions", question_body(), token) |> json_response(200)
       assert Questions.open({:ticket, repo_key, @issue_id}) == []
       refute Enum.any?(Inbox.rows(), &(&1.issue_id == @issue_id))
@@ -493,6 +512,89 @@ defmodule SymphonyElixirWeb.RunApiTest do
       # Both deliveries acked: a connect sends neither again.
       restart_command_stream()
       assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+      assert sent_again.answer.was == "Replace it now"
+    end
+
+    test "an answer changed after the run went on from it is owed to the next run until a run's agent takes it",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      record = %{repo_key: repo_key, issue_id: @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
+      assert_receive {CommandStream, :command, %{id: id, type: "answer"}}
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      assert Control.corrections(record) == []
+
+      # Taken back and given again after the run took the first answer; the run ends before its next turn.
+      {:ok, _reopened} = Questions.reopen(ticket, question_id)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Run both for a week")
+      :ok = RunStore.delete_run_spec("run-1")
+      delivery_id = "#{question_id}:1"
+      assert [%{question_id: ^question_id, delivery_id: ^delivery_id, was: "Replace it now", text: "Run both for a week"}] = Control.corrections(record)
+
+      # The next run's agent takes it: owed no more.
+      {:ok, _event} = TicketEvents.record(repo_key, @issue_id, "question.answer_corrected", %{question_id: question_id, run_id: "run-2", delivery_id: delivery_id}, run_id: "run-2")
+      assert Control.corrections(record) == []
+      assert Control.corrections(%{repo_key: nil}) == []
+    end
+
+    test "an answer to a question a lost run asked goes to the run that went on from its step and waits for it",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      # run-1 is lost; run-2 resumes its step and waits for the question.
+      spec = RunStore.get_run_spec("run-1")
+      :ok = RunStore.delete_run_spec("run-1")
+      :ok = RunStore.put_run_spec("run-2", %{spec | run_id: "run-2"} |> Map.put(:resume, %{entry_step: "code", answers: [], awaiting: [question_id]}))
+      {:ok, []} = Control.connect(host_id, nil)
+
+      {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-2", question_id: ^question_id}}
+
+      # Not acked: the host's next connect sends it to run-2 again.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-2", question_id: ^question_id}}
+
+      # A run that went on from it after it was answered takes a changed answer too.
+      assert RunQuestions.goes_on_from?(%{resume: %{answers: [%{question_id: question_id}]}}, question_id)
+      refute RunQuestions.goes_on_from?(%{resume: nil}, question_id)
+      :ok = RunStore.delete_run_spec("run-2")
+      assert RunQuestions.answering_run(Questions.find(ticket, question_id)) == nil
+      assert RunQuestions.answering_run(%{id: "q", asked_by: %{kind: :symphony}}) == nil
+    end
+
+    test "a withdrawn question's end goes to the run again at each connect until its host acks it", %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      {:ok, _withdrawn} = Questions.withdraw(ticket, question_id, "The ticket was cancelled.")
+      assert_receive {CommandStream, :command, %{type: "question.ended", question_id: ^question_id}}
+
+      # Symphony restarts before the host acks it: the host's connect sends it again, from the store.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{id: id, type: "question.ended", run_id: "run-1", question_id: ^question_id, reason: "The ticket was cancelled."}}
+
+      # Acked: never sent again.
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+    end
+
+    defmodule UnreadableRunStore do
+      @moduledoc false
+      def list_run_specs, do: {:error, :disk_unreadable}
+    end
+
+    test "a store that cannot be read sends nothing on a host's connect, logged, and the stream connects all the same", %{host_id: host_id} do
+      log = capture_log(fn -> assert {:ok, []} = Control.connect(host_id, nil, run_store: UnreadableRunStore) end)
+      assert log =~ "Answers to the runs on host #{host_id} were not sent on its connect"
+      assert log =~ ":disk_unreadable"
       refute_receive {CommandStream, :command, _command}
     end
 

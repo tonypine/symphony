@@ -489,6 +489,47 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert :ok = Task.await(task, 10_000)
   end
 
+  test "a run that is gone after asking two questions at a step leaves the next run to wait for the one still open, then resume on both", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+    asker = %{kind: :run, name: "The run", run_id: "run-gone"}
+    {:ok, layout} = Questions.ask(@ticket, layout_request(), asked_by: asker, step: "code", request: true)
+    colour_request = %{layout_request() | title: "Pick the accent colour", question: "Which accent colour: blue or green?"}
+    {:ok, colour} = Questions.ask(@ticket, colour_request, asked_by: asker, step: "code", request: true)
+    payload = %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "paused", question_id: colour.id}
+    {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, run_id: "run-gone")
+    {:ok, _answered} = Questions.answer(@ticket, colour.id, "1")
+
+    task = start_run(ctx, [], 5)
+    layout_id = layout.id
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, ^layout_id}}, 5_000
+    refute_received {:turn, 1, 1, _prompt}
+    {:ok, _answered} = Questions.answer(@ticket, layout.id, "2")
+    send(runner, {:run_step_turn, @issue_id})
+
+    assert_receive {:turn, 1, 1, resumed}, 5_000
+    assert resumed =~ "paused this step on 2 questions"
+    assert resumed =~ "Which layout should the settings page use"
+    assert resumed =~ "Which accent colour: blue or green?"
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  test "a run that is gone leaves the next run nothing to resume when a question it waits for is withdrawn", ctx do
+    ctx = Map.put(ctx, :orchestrator, self())
+    asker = %{kind: :run, name: "The run", run_id: "run-gone"}
+    {:ok, layout} = Questions.ask(@ticket, layout_request(), asked_by: asker, step: "code", request: true)
+    {:ok, colour} = Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour"}, asked_by: asker, step: "code", request: true)
+    payload = %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "paused", question_id: colour.id}
+    {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, run_id: "run-gone")
+    {:ok, _answered} = Questions.answer(@ticket, colour.id, "1")
+
+    task = start_run(ctx, [], 5)
+    layout_id = layout.id
+    assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, ^layout_id}}, 5_000
+    send(runner, {:run_step_question_ended, @issue_id})
+    assert :ok = Task.await(task, 10_000)
+    refute_received {:turn, 1, 1, _prompt}
+  end
+
   # The run `run-gone`, which Symphony's start ended because Symphony stopped while it worked (an update's restart).
   defp interrupted_by_restart!(step_events) do
     :ok =

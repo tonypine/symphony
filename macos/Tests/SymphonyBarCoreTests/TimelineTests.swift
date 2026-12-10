@@ -252,7 +252,7 @@ final class TimelineTests: XCTestCase {
             ("phase.entered", #"{"to": "Rework", "from": "Code Review"}"#, .sendBack),
             ("phase.entered", #"{"to": "Rework", "from": "In Progress"}"#, .phase),
             ("decision.requested", "{}", .questionAsked), ("question.reopened", "{}", .questionAsked),
-            ("decision.recorded", "{}", .questionAnswered), ("question.answer_delivered", "{}", .questionAnswered),
+            ("decision.recorded", "{}", .questionAnswered), ("question.answer_delivered", "{}", .questionAnswered), ("question.answer_corrected", "{}", .questionAnswered),
             ("question.withdrawn", "{}", .questionClosed), ("question.not_asked", "{}", .questionClosed),
             ("run.started", "{}", .runStarted),
             ("run.ended", #"{"exit": "failed"}"#, .runFailed), ("run.ended", #"{"exit": "stopped"}"#, .runStopped),

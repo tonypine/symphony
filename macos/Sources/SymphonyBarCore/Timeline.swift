@@ -873,7 +873,7 @@ public struct TimelineModel: Equatable {
         case "phase.entered", "ticket.moved", "ticket.cancelled", "drift.detected", "drift.reverted", "drift.revert_failed":
             return .phase
         case "question.asked", "decision.requested", "question.reopened": return .questionAsked
-        case "question.answered", "decision.recorded", "question.answer_delivered": return .questionAnswered
+        case "question.answered", "decision.recorded", "question.answer_delivered", "question.answer_corrected": return .questionAnswered
         case "question.withdrawn", "decision.withdrawn", "question.not_asked": return .questionClosed
         case "run.started": return .runStarted
         case "run.ended":

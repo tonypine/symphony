@@ -14,7 +14,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   Run API address the runner reports to (`api_url`) and what the walker reads of the ticket's past
   (`context`, `SymphonyElixir.RemoteRuns.TicketContext`), since the runner has none of Symphony's
   stores. It carries the ticket's grants of protected paths (`path_unlocks`,
-  `SymphonyElixir.PathUnlock.for_run/2`), so the run's agent may edit them as a run on this Mac does.
+  `SymphonyElixir.PathUnlock.for_run/2`), so the run's agent may edit them as a run on this Mac does,
+  and the changed answers a run before it never took (`corrections`,
+  `SymphonyElixir.RemoteRuns.Control.corrections/1`), which its agent's first turn opens with.
   A ticket's run whose last run is gone while its question waited goes on at the question's
   step with its answer (`resume`, `resume/3`), and asks nothing again. It carries the name and
   email the run's commits are made with (`commit_identity`, `commit_identity/2`): a sandbox has
@@ -60,6 +62,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   }
 
   @enforce_keys [:run_id, :subject, :ticket, :repo, :kind, :manifest, :steps, :limits, :image, :runner_tree]
+  # The spec is the one document a runner gets: each field is what it reads, sent as JSON.
+  # credo:disable-for-next-line Credo.Check.Warning.StructFieldAmount
   defstruct protocol: @protocol,
             run_id: nil,
             subject: nil,
@@ -85,6 +89,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             session: %{resume_id: nil},
             resume: nil,
             path_unlocks: [],
+            corrections: [],
             qa: nil,
             ci_failure: nil,
             host_id: nil,
@@ -134,6 +139,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           session: %{resume_id: String.t() | nil},
           resume: resume() | nil,
           path_unlocks: [PathUnlock.grant()],
+          corrections: [Control.answer()],
           qa: qa() | nil,
           ci_failure: map() | nil,
           host_id: String.t() | nil,
@@ -165,12 +171,20 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
         }
 
   @typedoc """
-  Where a ticket's run goes on from a question its run that is gone asked (`resume/3`): the step the
-  question paused (`entry_step`), the question's answer as a run receives it
-  (`SymphonyElixir.RemoteRuns.Control.answer_of/1`) and the agent session of the run that asked it
+  Where a ticket's run goes on from the questions its run that is gone asked (`resume/3`): the step
+  they paused (`entry_step`), the newest answer (`answer`, the one a machine step goes on by), the
+  answers of every one answered, oldest first (`answers`), each as a run receives it
+  (`SymphonyElixir.RemoteRuns.Control.answer_of/1`), the ids of the ones still open, which the run
+  waits for before the step goes on (`awaiting`), and the agent session of the run that asked them
   (`session_id`, nil when it reported none).
   """
-  @type resume :: %{entry_step: String.t(), answer: map(), session_id: String.t() | nil}
+  @type resume :: %{
+          entry_step: String.t(),
+          answer: map(),
+          answers: [map()],
+          awaiting: [String.t()],
+          session_id: String.t() | nil
+        }
 
   @doc "The protocol version this engine speaks and puts in a spec."
   @spec protocol() :: pos_integer()
@@ -247,6 +261,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           resume(subject, %{repo_key: repo_key, issue_id: issue_id}, steps)
         end),
       path_unlocks: Keyword.get_lazy(opts, :path_unlocks, fn -> PathUnlock.for_run(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, Keyword.fetch!(opts, :run_id)) end),
+      corrections: corrections(subject, %{repo_key: repo_key, issue_id: issue_id}),
       qa: Keyword.get(opts, :qa),
       ci_failure: Keyword.get(opts, :ci_failure),
       host_id: Keyword.get(opts, :host_id),
@@ -282,8 +297,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @doc """
   Where a run of the ticket `ticket` (`repo_key`, `issue_id`) walking `steps` goes on: when the
   ticket's newest step event is a step paused on a question that is answered now
-  (`SymphonyElixir.PhaseSteps.resume_point/2`), that step, the answer and the session of the run
-  that asked it (`t:resume/0`); else nil. The runner cannot read the question, so Symphony reads it
+  (`SymphonyElixir.PhaseSteps.resume_point/2`), that step, the answers of every question the run
+  asked at it, the ones still open and the session of the run that asked them (`t:resume/0`); else
+  nil. An answer to one still open goes to the new run
+  (`SymphonyElixir.RemoteRuns.RunQuestions.send_answer/1`). The runner cannot read the question, so Symphony reads it
   at dispatch: the run that asked it is gone (its runner was lost, or its host restarted), and the
   new run enters at the step with the answer instead of asking again. A pull request's run resumes
   nothing.
@@ -291,8 +308,19 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @spec resume(subject(), %{repo_key: String.t(), issue_id: String.t()}, [Step.t()]) :: resume() | nil
   def resume({:ticket, _issue_id}, %{repo_key: repo_key, issue_id: issue_id}, steps) do
     case PhaseSteps.resume_point(steps, %{repo_key: repo_key, issue_id: issue_id, sink: LocalSink}) do
-      {step, question} -> %{entry_step: step.id, answer: Control.answer_of(question), session_id: session_of(issue_id, question.asked_by)}
-      nil -> nil
+      {step, questions} ->
+        answered = Enum.filter(questions, &(&1.state == :answered))
+
+        %{
+          entry_step: step.id,
+          answer: Control.answer_of(List.last(answered)),
+          answers: Enum.map(answered, &Control.answer_of/1),
+          awaiting: for(%{state: :open, id: id} <- questions, do: id),
+          session_id: session_of(issue_id, hd(questions).asked_by)
+        }
+
+      nil ->
+        nil
     end
   end
 
@@ -311,6 +339,11 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   end
 
   defp session_of(_issue_id, _asker), do: nil
+
+  # The changed answers a ticket's run takes at its first turn (`Control.corrections/1`); a pull
+  # request's run has no ticket questions.
+  defp corrections({:ticket, _issue_id}, ticket), do: Control.corrections(ticket)
+  defp corrections({:pull_request, _pull_request}, _ticket), do: []
 
   # The services attached to the ticket's runs (`SymphonyElixir.TicketServices`); a pull request's run has none.
   defp services({:ticket, issue_id}, manifest), do: TicketServices.for_run(issue_id, manifest)

@@ -1403,7 +1403,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.resume_point(steps, context) == nil
 
       {:ok, _answered} = Questions.answer(ticket, question.id, "1")
-      assert {%Step{id: "code"}, %{id: id, state: :answered}} = PhaseSteps.resume_point(steps, context)
+      assert {%Step{id: "code"}, [%{id: id, state: :answered}]} = PhaseSteps.resume_point(steps, context)
       assert id == question.id
 
       # A list without the step resumes nothing, and neither does a step event after the pause.
