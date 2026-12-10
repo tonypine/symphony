@@ -2026,6 +2026,8 @@ MainActor.assumeIsolated {
         // queue, and Home on a Symphony without its read, at the laptop's and the desktop's widths.
         do {
             renderScreen(scheme, to: "home-queue") { window in homeQueue(window: window) }
+            // The first slot's ticket held by its repository's pause: no run works on it, and nothing on its card says one does.
+            renderScreen(scheme, to: "home-queue-paused") { window in homeQueue(window: window, fixture: "home-queue-paused") }
             renderScreen(scheme, to: "home-queue-filtered") { window in homeQueue(window: window, view: "view-hub") }
             renderScreen(scheme, to: "home-queue-strip") { window in homeQueueStrip(window: window) }
             // Recently done (TP-1644): on Week, folded, and on Today with nothing done today.

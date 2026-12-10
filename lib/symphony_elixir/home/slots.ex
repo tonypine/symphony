@@ -125,7 +125,7 @@ defmodule SymphonyElixir.Home.Slots do
   defp card(%{record: record, since: since}, records, live, opts) do
     situation = record |> Situation.read(live, records) |> Situation.payload()
     events = record.issue_id |> TicketEvents.query(limit: :all) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
-    %{lifecycle: lifecycle} = lifecycle(events, record, opts)
+    %{lifecycle: lifecycle} = lifecycle(events, record, situation, opts)
     plan = TicketPlan.current(events)
 
     %{
@@ -148,10 +148,10 @@ defmodule SymphonyElixir.Home.Slots do
     }
   end
 
-  defp lifecycle(events, record, opts) do
+  defp lifecycle(events, record, situation, opts) do
     running = opts |> Keyword.get(:runs, []) |> Enum.find(&(Map.get(&1, :issue_id) == record.issue_id))
     facts = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> Lifecycle.facts()
-    Lifecycle.compute(events, Map.merge(facts, %{running: running, held?: match?(%{pause: %{reasons: _}}, record)}))
+    Lifecycle.compute(events, Map.merge(facts, %{running: running, held?: Lifecycle.held?(record, situation)}))
   end
 
   defp checks(events) do

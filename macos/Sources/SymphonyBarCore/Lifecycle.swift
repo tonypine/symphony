@@ -205,12 +205,15 @@ public struct LifecycleModel: Equatable {
         public var line: String
         public var status: DesignTokens.Status
         public var accessibilityLabel: String
+        /// The glyph before its name when the stage it is in says the ticket's situation (a lock for Blocked, a pause for
+        /// Paused); nil draws its state's own.
+        public var symbol: String?
 
         /// A stage as said elsewhere than the ticket page: the Home queue's slot card says its stages with their word
         /// alone, without visits and time (TP-1608).
         public init(
             id: String, title: String, state: TicketLifecycle.StageState, word: String, line: String, status: DesignTokens.Status,
-            accessibilityLabel: String
+            accessibilityLabel: String, symbol: String? = nil
         ) {
             self.id = id
             self.title = title
@@ -219,6 +222,7 @@ public struct LifecycleModel: Equatable {
             self.line = line
             self.status = status
             self.accessibilityLabel = accessibilityLabel
+            self.symbol = symbol
         }
     }
 
@@ -277,9 +281,12 @@ public struct LifecycleModel: Equatable {
         _ lifecycle: TicketLifecycle, path: TicketPhasePath? = nil, situation: Situation? = nil, conductorTokens: Int = 0,
         hasSubTickets: Bool = false
     ) -> LifecycleModel {
-        let stages = lifecycle.stages.map(stage(of:))
         let current = lifecycle.stages.first { $0.id == lifecycle.current }
         let ended = ended(lifecycle, path: path, situation: situation)
+        let stages = lifecycle.stages.map { stage in
+            let holds = !ended && stage.id == lifecycle.current && (stage.state == .current || stage.state == .paused)
+            return Self.stage(of: stage, as: holds ? currentStage(situation?.kind, paused: stage.state == .paused) : nil)
+        }
         let agentSeconds = lifecycle.stages.reduce(0) { $0 + $1.agentTimeMs } / 1_000
         let runs = lifecycle.stages.reduce(0) { $0 + $1.runs }
         let summary: String
@@ -292,7 +299,7 @@ public struct LifecycleModel: Equatable {
         }
         return LifecycleModel(
             whereLine: whereLine(lifecycle, current: current, ended: ended, path: path, situation: situation), summary: summary,
-            live: current?.state == .current && !ended, stages: stages, tokens: tokenBar(lifecycle, ended: ended, conductorTokens: conductorTokens),
+            live: !ended && (situation.map { $0.kind.status == .working } ?? (current?.state == .current)), stages: stages, tokens: tokenBar(lifecycle, ended: ended, conductorTokens: conductorTokens),
             tokensOnly: bySubTickets(lifecycle, ended: ended, situation: situation, hasSubTickets: hasSubTickets)
         )
     }
@@ -371,16 +378,55 @@ public struct LifecycleModel: Equatable {
         return "\(n)\(suffix)"
     }
 
-    static func stage(of stage: TicketLifecycle.Stage) -> Stage {
-        let (word, status): (String, DesignTokens.Status) = switch stage.state {
-        case .current: ("Now", .working)
-        case .paused: ("Paused", .idle)
-        case .sentBack: ("Sent back", .you)
-        case .passed: ("Passed", .done)
-        case .skipped: ("Skipped", .idle)
-        case .notYet: ("Not yet", .idle)
+    /// How the stage a ticket is in reads: its state, its word, its status and its glyph.
+    public struct CurrentStage: Equatable {
+        public var state: TicketLifecycle.StageState
+        public var word: String
+        public var status: DesignTokens.Status
+        public var symbol: String
+
+        public init(state: TicketLifecycle.StageState, word: String, status: DesignTokens.Status, symbol: String) {
+            self.state = state
+            self.word = word
+            self.status = status
+            self.symbol = symbol
         }
-        let soFar = stage.state == .current ? " so far" : ""
+    }
+
+    /// The stage a ticket is in, as its situation `kind` says it (`paused`: the read holds the stage, a pause holds the
+    /// ticket): "Paused" with the pause glyph while a pause or a rule keeps every run off it; "Now" in the working colour
+    /// only while a run, CI or a build works on it; otherwise what it waits on, in that situation's colour and glyph, so
+    /// a stage no run works in never looks worked in. With no situation the read's state says it, as before.
+    public static func currentStage(_ kind: DesignTokens.SituationKind?, paused: Bool = false) -> CurrentStage {
+        if paused { return CurrentStage(state: .paused, word: "Paused", status: .idle, symbol: DesignTokens.SituationKind.paused.symbol) }
+        let word: String
+        switch kind {
+        case nil, .working?, .ci?, .build?:
+            return CurrentStage(state: .current, word: "Now", status: .working, symbol: DesignTokens.Status.working.symbol)
+        case let kind? where kind == .paused || kind == .provider:
+            return CurrentStage(state: .paused, word: "Paused", status: .idle, symbol: kind.symbol)
+        case .slot?, .subTickets?: word = "Waiting"
+        case let kind?: word = kind.word
+        }
+        let kind = kind ?? .unknown
+        return CurrentStage(state: .current, word: word, status: kind.status, symbol: kind.symbol)
+    }
+
+    static func stage(of stage: TicketLifecycle.Stage, as current: CurrentStage? = nil) -> Stage {
+        let (word, status): (String, DesignTokens.Status) = if let current {
+            (current.word, current.status)
+        } else {
+            switch stage.state {
+            case .current: ("Now", .working)
+            case .paused: ("Paused", .idle)
+            case .sentBack: ("Sent back", .you)
+            case .passed: ("Passed", .done)
+            case .skipped: ("Skipped", .idle)
+            case .notYet: ("Not yet", .idle)
+            }
+        }
+        let state = current?.state ?? stage.state
+        let soFar = state == .current ? " so far" : ""
         var parts = [word]
         if stage.visits > 1 { parts.append("\(stage.visits) times") }
         let seconds = stage.timeMs / 1_000
@@ -390,8 +436,8 @@ public struct LifecycleModel: Equatable {
         spoken.append(word.lowercased())
         if stage.timeMs > 0 { spoken.append(Overview.spokenDuration(seconds) + soFar) }
         return Stage(
-            id: stage.id, title: stage.name, state: stage.state, word: word, line: parts.map(unbroken).joined(separator: " · "), status: status,
-            accessibilityLabel: spoken.joined(separator: ", ")
+            id: stage.id, title: stage.name, state: state, word: word, line: parts.map(unbroken).joined(separator: " · "), status: status,
+            accessibilityLabel: spoken.joined(separator: ", "), symbol: current?.symbol
         )
     }
 
