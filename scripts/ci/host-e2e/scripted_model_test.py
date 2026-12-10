@@ -11,6 +11,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scripted_model  # noqa: E402
+import ticket_events  # noqa: E402
 
 SCRIPT = [
     [{"type": "text", "text": "writing"}, {"type": "tool_use", "name": "Bash", "input": {"command": "echo hi"}}],
@@ -124,6 +125,16 @@ class ScriptedModelTest(unittest.TestCase):
     def test_count_tokens_is_answered(self):
         _type, body = self.post({"messages": []}, path="/v1/messages/count_tokens")
         self.assertEqual(json.loads(body), {"input_tokens": 1})
+
+
+class TicketEventsTest(unittest.TestCase):
+    def test_every_page_is_read_from_the_start_until_one_comes_back_empty(self):
+        pages = {
+            "u?since=0&limit=200": {"events": [{"seq": 1}, {"seq": 2}], "next_since": 2},
+            "u?since=2&limit=200": {"events": [{"seq": 3}], "next_since": None},
+            "u?since=3&limit=200": {"events": [], "next_since": 3},
+        }
+        self.assertEqual(ticket_events.all_events("u", pages.__getitem__), [{"seq": 1}, {"seq": 2}, {"seq": 3}])
 
 
 if __name__ == "__main__":

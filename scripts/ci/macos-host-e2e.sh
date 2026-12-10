@@ -99,7 +99,7 @@ control() {
 fail() {
   log "FAILED: $*"
   echo "--- ticket" >&2; curl -fsS "$engine/api/v1/$ticket" >&2 2>/dev/null || true
-  echo "--- events" >&2; curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" >&2 2>/dev/null || true
+  echo "--- events" >&2; python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" >&2 2>/dev/null || true
   echo "--- agent log" >&2; sudo tail -80 /var/log/symphony-agent.log >&2 || true
   # The ticket's cancel ends its run and the agent, still up, removes the sandbox: a failed job
   # leaves the machine as a passing one does.
@@ -289,18 +289,19 @@ PLIST
   stage "its Seatbelt profile" "sudo find /var/run/symphony -name '*.sb' | grep -q ."
   sudo find /var/run/symphony -name '*.sb' -exec cp {} "$work/logs/" \; 2>/dev/null || true
   stage "its egress proxy listens" "sudo lsof -nP -iTCP:47200-47455 -sTCP:LISTEN | grep -q LISTEN"
-  events="$engine/api/v1/repos/$repo_key/tickets/$ticket/events"
+  # Every page of the ticket's events (the API answers 50 at a time; a run's later events are past it).
+  events="$repo/scripts/ci/host-e2e/ticket_events.py $engine/api/v1/repos/$repo_key/tickets/$ticket/events"
   stage "prepare ran: runtimes, Hex over the proxy, xcodegen" \
-    "curl -fsS $events | grep -q '\"run.prepared\"' && sudo test -d $sandbox_home/workspace/deps/jason && sudo test -d $sandbox_home/workspace/App/Hello.xcodeproj"
+    "python3 -I $events | grep -q '\"run.prepared\"' && sudo test -d $sandbox_home/workspace/deps/jason && sudo test -d $sandbox_home/workspace/App/Hello.xcodeproj"
   stage "the agent turn reached the model" "[ -s $work/logs/model-requests.jsonl ]"
   stage "the protected edit refused" "grep -q '\"reply\": 1, \"last_tool_error\": true' $work/logs/model-requests.jsonl"
-  stage "the step paused on its question" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"outcome\")==\"paused\" for e in json.load(sys.stdin)[\"events\"]))'"
-  question_id="$(curl -fsS "$events" | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
+  stage "the step paused on its question" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"outcome\")==\"paused\" for e in json.load(sys.stdin)[\"events\"]))'"
+  question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
   decide() {
     control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null || fail "the Director's answer was refused"
   }
   decide ""
-  stage "the run took the answer" "curl -fsS $events | grep -q '\"question.answer_delivered\"'"
+  stage "the run took the answer" "python3 -I $events | grep -q '\"question.answer_delivered\"'"
   stage "the resumed turn reached the model" "[ -f $work/signals/waiting-answer-changed ]"
   control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null || fail "Undo of the answer within its window"
   decide ',"text":"Allow it, and name the job greet."'
@@ -308,20 +309,20 @@ PLIST
   touch "$work/signals/answer-changed"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
   stage "run_tests ran" "grep -q '\"assistant_messages\": 5' $work/logs/model-requests.jsonl"
-  stage "the code step passed" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
+  stage "the code step passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
   tcc_left="$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
     "SELECT service || ' ' || client FROM access WHERE client LIKE 'test.symphony.e2e.%'")"
   [ -z "$tcc_left" ] || fail "TCC grants left for the fixture's test runner: $tcc_left"
-  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
+  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
 
   sudo test -d "$sandbox_home/.mix" -o -d "$sandbox_home/.hex" || fail "no MIX_HOME/HEX_HOME in the sandbox home"
   if sudo find /private/tmp -maxdepth 1 -user "$sandbox_user" -name 'claude-*' | grep -q .; then
     fail "Claude Code wrote under /tmp, not CLAUDE_CODE_TMPDIR"
   fi
   [ "$(shasum -a 256 /etc/ssl/cert.pem)" = "$(cat "$work/cert.pem.sha256")" ] || fail "/etc/ssl/cert.pem changed"
-  stage "the next turn opened with the changed answer" "curl -fsS $events | grep -q '\"question.answer_corrected\"'"
+  stage "the next turn opened with the changed answer" "python3 -I $events | grep -q '\"question.answer_corrected\"'"
   log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop grants"
 
   # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run

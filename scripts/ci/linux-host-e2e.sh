@@ -75,7 +75,8 @@ control() {
 }
 
 ticket_events() {
-  curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" 2>/dev/null || echo "(no events)"
+  # Every page: the API answers 50 events at a time, and a run's later events are past the first.
+  python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" 2>/dev/null || echo "(no events)"
 }
 
 # Waits until `jq_test` holds for [GET /api/v1/<ticket>, its events]; fails naming the stage, with
@@ -85,7 +86,7 @@ stage() {
   log "stage: $name"
   deadline=$(( $(date +%s) + stage_timeout ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    if { curl -fsS "$engine/api/v1/$ticket"; curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events"; } 2>/dev/null \
+    if { curl -fsS "$engine/api/v1/$ticket"; ticket_events; } 2>/dev/null \
       | jq -se "$jq_test" >/dev/null 2>&1; then
       log "stage passed: $name"; return 0
     fi
