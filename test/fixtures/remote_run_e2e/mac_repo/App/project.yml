@@ -1,0 +1,43 @@
+# The fixture's desktop suite: Hello (one window, one button) and HelloUITests, which clicks the
+# button and takes a screenshot of the window, so it needs Accessibility and Screen Recording.
+name: Hello
+options:
+  bundleIdPrefix: test.symphony.e2e
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  Hello:
+    type: application
+    platform: macOS
+    sources: [Hello]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: test.symphony.e2e.hello
+        GENERATE_INFOPLIST_FILE: YES
+  HelloUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [HelloUITests]
+    dependencies:
+      - target: Hello
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: test.symphony.e2e.hello-ui-tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Hello
+schemes:
+  HelloUITests:
+    build:
+      targets:
+        Hello: all
+        HelloUITests: [test]
+    test:
+      targets: [HelloUITests]
