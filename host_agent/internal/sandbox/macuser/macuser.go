@@ -541,7 +541,8 @@ func (d *Driver) proxyPort(ticket string) int {
 // reads. A tool that asks the Security framework for the roots instead needs securityd, which the
 // profile does not reach (the keychains): OTP's public_key:cacerts_get/0 runs `security` and finds
 // no certificate, so Mix and Hex cannot fetch. caBundleEnv names the file for what reads it from a
-// variable: Mix and Hex (HEX_CACERTS_PATH) and OpenSSL's tools (SSL_CERT_FILE). Node, Python's
+// variable: Mix and Hex (HEX_CACERTS_PATH), OpenSSL's tools and the runner itself, an OTP release,
+// for its calls to Symphony (SSL_CERT_FILE). Node, Python's
 // certifi and the system's curl carry or find their roots without securityd, so they need none.
 const caBundle = "/etc/ssl/cert.pem"
 
