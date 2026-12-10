@@ -5,9 +5,9 @@ defmodule SymphonyElixir.Runner.ControlSocketTest do
 
   alias SymphonyElixir.Runner.ControlSocket
 
-  # A Unix socket path is limited to about 100 bytes, so it lives in /tmp, not the test's temp dir.
+  # A Unix socket path is limited to about 100 bytes, so it sits at the top of the temp dir.
   setup do
-    path = "/tmp/symphony-control-#{System.unique_integer([:positive])}.sock"
+    path = Path.join(System.tmp_dir!(), "symphony-control-#{System.unique_integer([:positive])}.sock")
     on_exit(fn -> File.rm(path) end)
     test = self()
 

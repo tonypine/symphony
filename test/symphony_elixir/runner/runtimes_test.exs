@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
   alias SymphonyElixir.Runner.{ReportBuffer, Runtimes}
 
   setup do
-    root = Path.join("/tmp", "rt-#{System.unique_integer([:positive])}")
+    root = Path.join(System.tmp_dir!(), "rt-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
     on_exit(fn -> File.rm_rf(root) end)
     %{root: root, socket: Path.join(root, "agent.sock"), home: Path.join(root, "home"), workspace: root}

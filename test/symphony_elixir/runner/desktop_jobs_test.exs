@@ -22,7 +22,7 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
   end
 
   setup do
-    dir = Path.join("/tmp", "sy-desktop-#{System.unique_integer([:positive])}")
+    dir = Path.join(System.tmp_dir!(), "sy-desktop-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf(dir) end)
     %{dir: dir, control: Path.join(dir, "control.sock"), workspace: Path.join(dir, "workspace")}

@@ -60,7 +60,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     start_supervised!({Answers, name: names.answers}, id: names.answers)
     start_supervised!({Steers, name: names.steers}, id: names.steers)
-    control = "/tmp/symphony-walk-#{unique}.sock"
+    control = Path.join(System.tmp_dir!(), "symphony-walk-#{unique}.sock")
 
     start_supervised!(
       {ControlSocket,
