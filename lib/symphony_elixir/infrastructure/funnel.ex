@@ -11,7 +11,10 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
   paths Serve publishes to the tailnet are public while Funnel is on. `up/3` adds each path Funnel
   lacks with `tailscale funnel --bg --set-path` and reads the configuration back; `down/3` removes
   the paths Serve does not publish and has Serve publish its own again, which turns Funnel off on the
-  port; `on?/4` reads whether Funnel is on with every path. On a port other than 443, Serve publishes
+  port; `on?/4` reads whether Funnel is on with every path. Funnel makes public every route on its
+  port, so Symphony never turns it on for a port where Serve has a route it didn't add (one that
+  isn't a public path to Symphony's port, such as a tailnet-only `/` to another server):
+  `free_port/3` picks a port without one, and `up/4` refuses, naming the route. On a port other than 443, Serve publishes
   nothing of its own, so `down/4` only removes the paths. Tailscale must run on this Mac; Funnel
   also only serves ports 443, 8443 and 10000 (`ports/0`), and the tailnet's policy must allow it.
 
@@ -61,14 +64,33 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
   end
 
   @doc """
+  The first of `ports/0` Symphony can turn Funnel on for with `paths` to `port`: one where Funnel is
+  on already, or where Serve has no route Symphony didn't add. Refused, naming the routes, when there
+  is none.
+  """
+  @spec free_port(pos_integer(), [String.t()], runner()) :: {:ok, pos_integer()} | {:error, String.t()}
+  def free_port(port, paths, runner \\ cli_runner()) do
+    with {:ok, cli} <- cli(),
+         {:ok, dns} <- tailnet_name(cli, runner),
+         {:ok, config} <- config(cli, runner) do
+      case Enum.find(@ports, &(allowed?(config, {dns, &1}) or foreign(config, {dns, &1}, port, paths) == [])) do
+        nil -> {:error, "No Funnel port is free: " <> Enum.map_join(@ports, "; ", &routes_sentence(config, {dns, &1}, port, paths)) <> "."}
+        https_port -> {:ok, https_port}
+      end
+    end
+  end
+
+  @doc """
   Publishes each of `paths` on the tailnet name's `https_port` to the same path on `port`, with
-  Funnel on, then reads it back; answers the name.
+  Funnel on, then reads it back; answers the name. Refused while Funnel is off there and Serve has a
+  route there Symphony didn't add, which Funnel would make public.
   """
   @spec up(pos_integer(), [String.t()], runner(), pos_integer()) :: {:ok, String.t()} | {:error, String.t()}
   def up(port, paths, runner \\ cli_runner(), https_port \\ @https_port) do
     with {:ok, cli} <- cli(),
          {:ok, dns} <- tailnet_name(cli, runner),
          {:ok, config} <- config(cli, runner),
+         :ok <- no_foreign_route(config, {dns, https_port}, port, paths),
          :ok <- add_missing(cli, {dns, https_port}, port, paths, config, runner),
          {:ok, config} <- config(cli, runner) do
       if funnel_on?(config, {dns, https_port}, port, paths), do: {:ok, dns}, else: {:error, "Tailscale didn't turn Funnel on for every path."}
@@ -132,6 +154,27 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
       each(served, &["serve", "--bg", "--yes", "--set-path", &1, target(port, &1)], cli, runner)
     end
   end
+
+  # Routes on the port that are neither one of `paths` nor one Symphony has Serve publish
+  # (`AgentUrl.served_paths/0`), to the same path on Symphony's `port`.
+  defp foreign(config, at, port, paths) do
+    ours = paths ++ AgentUrl.served_paths()
+    for {mount, handler} <- Enum.sort(handlers(config, at)), not (mount in ours and handler == %{"Proxy" => target(port, mount)}), do: {mount, handler}
+  end
+
+  defp no_foreign_route(config, {_dns, https_port} = at, port, paths) do
+    if allowed?(config, at) or foreign(config, at, port, paths) == [],
+      do: :ok,
+      else: {:error, "Funnel stays off port #{https_port}: " <> routes_sentence(config, at, port, paths) <> ", which Funnel would make public."}
+  end
+
+  defp routes_sentence(config, {_dns, https_port} = at, port, paths) do
+    routes = Enum.map_join(foreign(config, at, port, paths), ", ", fn {mount, handler} -> "#{mount} (to #{handled_by(handler)})" end)
+    "Tailscale Serve publishes #{routes} on #{https_port}"
+  end
+
+  defp handled_by(%{"Proxy" => target}), do: target
+  defp handled_by(_handler), do: "Serve itself"
 
   defp add_missing(cli, {_dns, https_port} = at, port, paths, config, runner) do
     handlers = handlers(config, at)

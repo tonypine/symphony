@@ -281,6 +281,28 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert switch(cloudflare(ctx, "fourth"), ctx.deps) == {:error, "The API token may not read the tunnel (403)."}
   end
 
+  test "Tailscale goes on a Funnel port Serve has no route of its own on; with none, the choice says why", ctx do
+    runner = FakeTailscale.runner(ctx.tailscale)
+    {_output, 0} = runner.("tailscale", ["serve", "--bg", "--yes", "--set-path", "/", "http://127.0.0.1:8090"])
+
+    assert [%{via: "tailscale", hostname: hostname, reason: nil} | _cloudflare] = Address.choices(ctx.deps)
+    assert hostname == @dns <> ":8443"
+    # Symphony not listening yet: its name, and the choice is refused for that.
+    assert [%{hostname: @dns} | _cloudflare] = Address.choices(%{ctx.deps | port: fn -> nil end})
+    assert switch(tailscale(ctx), ctx.deps) == :ok
+    assert %{state: "active"} = by_hostname(hostname)
+    assert FakeTailscale.funnel?(ctx.tailscale, 8443)
+    # The tailnet-only server on 443 stays tailnet-only.
+    refute FakeTailscale.funnel?(ctx.tailscale)
+    assert Address.agent_url() == "https://#{@dns}:8443/agent"
+
+    # Taken down, then every port has a route of Serve's own: nothing to choose.
+    :ok = switch(cloudflare(ctx), ctx.deps)
+    for port <- [8443, 10_000], do: {_output, 0} = runner.("tailscale", ["serve", "--bg", "--yes", "--https=#{port}", "--set-path", "/x", "http://127.0.0.1:9000"])
+    assert [%{via: "tailscale", hostname: nil, reason: "No Funnel port is free: " <> _routes} | _cloudflare] = Address.choices(ctx.deps)
+    assert {:error, {:address_refused, "No Funnel port is free: " <> _routes}} = Address.choose(tailscale(ctx), ctx.deps)
+  end
+
   test "Funnel that can't come up, or a tailnet name that changed, fails the switch", ctx do
     FakeTailscale.fail(ctx.tailscale, ["funnel"], "Funnel not available; \"funnel\" node attribute not set.")
     assert switch(tailscale(ctx), ctx.deps) == {:error, "Funnel isn't allowed for #{@machine}: allow it in the tailnet's policy, in Tailscale's admin console."}

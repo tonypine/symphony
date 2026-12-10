@@ -336,7 +336,10 @@ the Mac app reads the view again on each notice. Nothing polls.
 
 - **Tailscale:** the name is this Mac's tailnet name, fixed. `Funnel` publishes only the public paths
   (`Address.public_paths/0`: the two webhooks, health, `/agent`, `/join`, `/run-api`) to `127.0.0.1:<port>`
-  on port 443; Funnel serves 443, 8443 and 10000 only, and Tailscale must run on the Mac. A Funnel turned
+  on the first of 443, 8443 and 10000 (the only ports Funnel serves) where Serve has no route Symphony
+  didn't add, since Funnel makes every route on its port public: a tailnet-only `/` to another server
+  keeps Funnel off 443. With no such port, the choice is refused, naming the routes (`Funnel.free_port/3`),
+  and `Funnel.up/4` refuses the same way. Tailscale must run on the Mac. A Funnel turned
   on by hand while Symphony keeps no address is adopted at start as the active address over every port it
   uses: the address is the first port serving the webhook paths (`machine.ts.net:8443` when it isn't 443),
   and the port each other public path is on is kept in its `paths` (`/agent` on 10000), so a switch takes

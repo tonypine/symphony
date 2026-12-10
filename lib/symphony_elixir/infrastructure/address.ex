@@ -315,10 +315,24 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   # This Mac's tailnet name, with the port of the Tailscale address Symphony keeps on it, if any (an
   # adopted Funnel on 8443), so choosing Tailscale again checks that address, never makes another.
+  # Else the first Funnel port where Serve has no route of its own Funnel would make public.
   defp tailnet_address(deps) do
     with {:ok, dns} <- Funnel.hostname(deps.tailscale) do
-      kept = Enum.find(Enum.reverse(records()), &(&1.via == "tailscale" and &1.state in @live and name(&1.hostname) == dns))
-      {:ok, if(kept, do: kept.hostname, else: dns)}
+      case Enum.find(Enum.reverse(records()), &(&1.via == "tailscale" and &1.state in @live and name(&1.hostname) == dns)) do
+        %{hostname: hostname} -> {:ok, hostname}
+        nil -> free_address(dns, deps)
+      end
+    end
+  end
+
+  # With Symphony not listening yet, the name: the choice is refused for that (`choose/2`).
+  defp free_address(dns, deps) do
+    with {:ok, port} <- port(deps),
+         {:ok, https_port} <- Funnel.free_port(port, @public_paths, deps.tailscale) do
+      {:ok, Funnel.address(dns, https_port)}
+    else
+      {:error, {:address_refused, _not_listening}} -> {:ok, dns}
+      {:error, sentence} -> {:error, sentence}
     end
   end
 
