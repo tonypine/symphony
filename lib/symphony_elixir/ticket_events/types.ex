@@ -1113,6 +1113,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [refs: {:list, :string}, watch: :map, blocks: :list] ++ @signal,
       idempotency: :writer
     },
+    # The services the ticket's runs start with, as the Conductor attached them
+    # (`SymphonyElixir.TicketServices`): the whole list, the newest one counts.
+    "services.attached" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [services: {:list, {:string, 100}, 8}],
+      optional: [junction: {:enum, @conductor_junctions}] ++ @signal,
+      idempotency: :writer
+    },
     "conductor.instructions" => %{
       writers: [:machine],
       run_kinds: [],

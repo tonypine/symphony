@@ -11,7 +11,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     pause.set pause.reason_added pause.reason_cleared pause.cleared
     question.asked question.answered question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
-    conductor.update conductor.instructions conductor.steer conductor.intervention
+    services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
     ask.recorded plan.written check.proved check.waived
     design.stored
     run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed

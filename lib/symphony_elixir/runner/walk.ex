@@ -32,9 +32,10 @@ defmodule SymphonyElixir.Runner.Walk do
   the evidence ids, whether an app started), and its clone is left as it is: a QA run commits and
   pushes nothing.
 
-  The services a QA run's products name (`app.services`) are started by the host agent beside the
-  sandbox before the walk (`SymphonyElixir.Runner.AppServices`); a host that could not start them
-  leaves the products that need them an environment fault. Any run's agent reads its services and
+  The services a QA run's products name (`app.services`), and the ones the Conductor attached to
+  the ticket's runs (`spec.services`), are started by the host agent beside the sandbox before the
+  walk (`SymphonyElixir.Runner.AppServices`); a host that could not start them leaves a QA run's
+  products that need them an environment fault. Any run's agent reads its services and
   starts the one its work needs with the runner's tools (`services`, `start_service`,
   `SymphonyElixir.Runner.RunServices`): no service starts in a code run unasked. A run's services
   are removed once it ends, stopped or not, and each run starts with its own list.
@@ -319,12 +320,15 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp start_ui_sessions(context), do: context
 
-  # A QA run's products' services are started before its walk; a code run starts with none. Either
-  # way the run's list of services is its own, never an earlier run's.
+  # A QA run's products' services and the ones attached to the ticket's runs are started before
+  # the walk; a code run with none attached starts with none. Either way the run's list of
+  # services is its own, never an earlier run's.
   defp start_services(context) do
-    services = if context.kind == "qa", do: AppServices.needed(context.manifest), else: []
-    fault = start_app_services(context, services)
-    RunServices.provisioned(if(fault, do: [], else: services), "manifest", context.run_services)
+    declared = if context.kind == "qa", do: AppServices.needed(context.manifest), else: []
+    attached = Enum.reject(RunServices.attached(context.spec), fn service -> Enum.any?(declared, &(&1.name == service.name)) end)
+    started = Enum.map(declared, &%{service: &1, by: "manifest"}) ++ Enum.map(attached, &%{service: &1, by: "conductor"})
+    fault = start_app_services(context, Enum.map(started, & &1.service))
+    RunServices.provisioned(if(fault, do: [], else: started), context.run_services)
     Map.put(context, :services_fault, fault)
   end
 

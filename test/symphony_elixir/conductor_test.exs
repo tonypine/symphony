@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.ConductorTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, TicketEvents, TicketState}
+  alias SymphonyElixir.{Conductor, TicketEvents, TicketServices, TicketState}
   alias SymphonyElixir.Conductor.{Answer, Facts, Steer}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Infrastructure.CommandStream
@@ -246,6 +246,27 @@ defmodule SymphonyElixir.ConductorTest do
   describe "run/3" do
     test "nil runs nothing" do
       assert Conductor.run(nil, %Issue{}, []) == :ok
+    end
+
+    test "attaches the services its answer names to the ticket's runs, and says which name is none", ctx do
+      reply = {:ok, [answer(%{"services" => ["redis", "sqlite"]})], 10}
+
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn(reply), facts: %{}) == :ok
+
+      assert TicketServices.attached(ctx.issue_id) == ["redis"]
+      assert [%{payload: %{services: ["redis"], junction: "after_coding"}, run_id: "conductor-" <> _id}] = events(ctx.issue_id, "services.attached")
+      assert Enum.any?(events(ctx.issue_id, "note"), &(&1.payload.text =~ "a service was not attached: sqlite is a file"))
+
+      # An answer that names none leaves them; a list the record refuses is logged.
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{})], 10}), facts: %{}) == :ok
+      assert TicketServices.attached(ctx.issue_id) == ["redis"]
+
+      log =
+        capture_log(fn ->
+          assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"services" => [String.duplicate("a", 80) <> "/" <> String.duplicate("b", 40)]})], 10}), facts: %{}) == :ok
+        end)
+
+      assert log =~ "Conductor's services were not attached"
     end
 
     test "records its run, its instructions and its update with the refs the facts carry", ctx do

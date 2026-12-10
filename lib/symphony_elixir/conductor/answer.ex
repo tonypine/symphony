@@ -105,6 +105,12 @@ defmodule SymphonyElixir.Conductor.Answer do
       `{"check_id": ..., "reason": ...}` (the reason cut to 1,000 characters); an entry that misses
       its shape is dropped and logged.
 
+    * `services` (every turn's): null or left out, which changes nothing, or the whole list of the
+      services the ticket's runs start with (`SymphonyElixir.TicketServices`), each a name (the
+      manifest's, a known one such as `redis`, or a Docker Hub image): the strings it holds,
+      trimmed, each once, at most #{8}. An empty list attaches none; anything but a list reads as
+      null.
+
     * `prove` (`prove: true`, every turn's): the open checks of the plan that a QA pass's
       own record already proves, each `{"check_id": ..., "evidence": ..., "details": ...}`: the id
       of the QA run's event it rests on (a step's `evidence` or `step.completed`) and, optionally,
@@ -147,6 +153,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.ReviewAgent
   alias SymphonyElixir.TicketPlan
+  alias SymphonyElixir.TicketServices
 
   @instructions_max 3_000
   @update_max 1_200
@@ -209,6 +216,7 @@ defmodule SymphonyElixir.Conductor.Answer do
           new_ticket: new_ticket() | nil,
           waive: [%{check_id: String.t(), reason: String.t()}],
           settle: [%{question_id: String.t(), reason: String.t()}],
+          services: [String.t()] | nil,
           prove: [proof()],
           hold: %{reason: String.t()} | nil,
           move: %{stage: String.t(), reason: String.t()} | nil,
@@ -353,9 +361,14 @@ defmodule SymphonyElixir.Conductor.Answer do
       waive: if(Keyword.get(opts, :waive, false), do: waivers(Map.get(answer, "waive")), else: []),
       settle: if(Keyword.get(opts, :settle, false), do: settlements(Map.get(answer, "settle")), else: []),
       prove: if(Keyword.get(opts, :prove, false), do: proofs(Map.get(answer, "prove")), else: []),
+      services: services(Map.get(answer, "services")),
       hold: if(Keyword.get(opts, :hold, false), do: hold(Map.get(answer, "hold")))
     }
   end
+
+  # The services the ticket's runs start with: the names of a list, nil for anything else.
+  defp services(services) when is_list(services), do: services |> names() |> Enum.take(TicketServices.max())
+  defp services(_none), do: nil
 
   # The merge the turn holds, with why; one that misses its shape is dropped.
   defp hold(nil), do: nil

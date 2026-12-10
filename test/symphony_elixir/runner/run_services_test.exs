@@ -96,22 +96,37 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
     assert RunServices.running(home) == []
     postgres = %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}, port: 5432}
 
-    assert RunServices.provisioned([postgres], "manifest", options) == :ok
+    assert RunServices.provisioned([%{service: postgres, by: "manifest"}], options) == :ok
     assert RunServices.running(home) == [%{service: postgres, by: "manifest"}]
     assert_received {:set_env, %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}}
     assert %{"declared" => true, "running" => true} = decode(RunServices.call("services", nil, "run-1", %{"service" => "postgres"}, options))
 
     # The next run has none: its list and its shell's variables are empty, and nothing is written twice.
-    assert RunServices.provisioned([], "manifest", options) == :ok
+    assert RunServices.provisioned([], options) == :ok
     assert RunServices.running(home) == []
     assert File.read!(Runtimes.env_file(home)) == ""
     list = Path.join(home, ".config/symphony/services.json")
     File.rm!(list)
-    assert RunServices.provisioned([], "manifest", options) == :ok
+    assert RunServices.provisioned([], options) == :ok
     refute File.exists?(list)
 
     File.write!(list, "not a list")
     assert RunServices.running(home) == []
+  end
+
+  test "the services a spec attaches to its run are read as the host agent takes them" do
+    spec = %{
+      "services" => [
+        %{"name" => "redis", "image" => "redis:7", "env" => %{}, "port" => 6379},
+        %{"name" => "queue", "image" => "acme/queue:1", "env" => "none"},
+        %{"name" => "nameless"},
+        "junk"
+      ]
+    }
+
+    redis = %{name: "redis", image: "redis:7", env: %{}, port: 6379}
+    assert RunServices.attached(spec) == [redis, %{name: "queue", image: "acme/queue:1", env: %{}}]
+    assert RunServices.attached(%{}) == []
   end
 
   test "a service that cannot start says why, each cause with its own code", %{options: options} do
