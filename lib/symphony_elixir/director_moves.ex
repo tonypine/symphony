@@ -172,6 +172,7 @@ defmodule SymphonyElixir.DirectorMoves do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.PrWatch.Competitors
+  alias SymphonyElixir.RemoteRuns.RunQuestions
 
   @undo_window_ms 10_000
   @in_progress_state "In Progress"
@@ -469,6 +470,14 @@ defmodule SymphonyElixir.DirectorMoves do
   # turn starts at once. A message that can't be recorded has the question asked again, so the
   # ticket never waits on a turn that will not come.
   defp to_conductor(issue, question, opts) do
+    conduct_answer(issue, question, opts)
+    with {:ok, result} <- finish(:decide, issue, nil, nil, opts), do: {:ok, Map.put(result, :conductor, true)}
+  end
+
+  # The answer is recorded as the person's message naming the question it answers, and the turn
+  # that reads it starts at once. When the message can't be recorded the ticket stops waiting on
+  # the turn: a held question is asked again, and a run's goes on with its answer.
+  defp conduct_answer(issue, question, opts) do
     send = Keyword.get(opts, :send_message, &Messages.send_message/4)
 
     case send.(issue.repo_key, issue.id, question.answer.text, answers: question.id) do
@@ -476,12 +485,17 @@ defmodule SymphonyElixir.DirectorMoves do
         ConductorMessage.start(%{issue_id: issue.id}, message, Keyword.get(opts, :conductor, []))
 
       {:error, reason} ->
-        Logger.warning("Couldn't give #{issue.identifier}'s answer to its Conductor, so its question is asked again: #{inspect(reason)}")
+        Logger.warning("Couldn't give #{issue.identifier}'s answer to its Conductor, which no longer reads it: #{inspect(reason)}")
         ConductorMessage.ask_again(issue.repo_key, issue.id, [question.id])
     end
-
-    with {:ok, result} <- finish(:decide, issue, nil, nil, opts), do: {:ok, Map.put(result, :conductor, true)}
   end
+
+  # The answer to a question a run asked (`ConductorMessage.run_question?/1`) goes to the ticket's
+  # Conductor when the ticket's messages are its own and the decision itself moves nothing: the
+  # ticket waits on that turn (`ConductorMessage.reading_reason/1`, written with the answer), so
+  # what the answer promises (a waiver, the plan written again) is carried out before the run goes
+  # on, and the same question is never asked twice.
+  defp read_by_conductor(question, conductor?), do: if(conductor? and ConductorMessage.run_question?(question), do: ConductorMessage.reading_reason(question))
 
   # The pause an answer that keeps the ticket held leaves, written with the answer itself
   # (`SymphonyElixir.Questions.answer/4`'s `then_pause`): nil for one that runs it or restarts it,
@@ -1041,7 +1055,8 @@ defmodule SymphonyElixir.DirectorMoves do
   defp release(ticket, held) do
     with :ok <- answer_held(ticket, held, unblock_label(held)),
          {:ok, _pause} <- Pauses.clear_reasons(ticket, & &1.releasable, by: Pauses.director()),
-         do: :ok
+         # An answer the Conductor was reading for a run on a host goes down to it now.
+         do: RunQuestions.release(ticket)
   end
 
   # A release that fails is reported: the hold still clears, and the watcher unlinks what it can on
@@ -1171,7 +1186,7 @@ defmodule SymphonyElixir.DirectorMoves do
     else
       picks = Enum.map(input.picks, &%{question: String.trim(&1.question), answer: String.trim(&1.answer), option: blank_to_nil(Map.get(&1, :option))})
 
-      with {:ok, question} <- answer_deciding(issue, input, deciding, picks) do
+      with {:ok, question} <- answer_deciding(issue, input, deciding, picks, directed, opts) do
         project_decision(issue, input, question, recorded_option(picks, question), directed, opts)
       end
     end
@@ -1209,9 +1224,15 @@ defmodule SymphonyElixir.DirectorMoves do
   # The Question the request asks, answered with the Director's picks: the one the Inbox row names
   # (`question_id`), else the one the row of the request comment names, else the one the ticket
   # waits on. A Question the record doesn't hold is refused, never answered as nothing.
-  defp answer_deciding(issue, input, deciding, picks) do
+  # The answer to a question a run asked then goes to the ticket's Conductor (`read_by_conductor/2`).
+  defp answer_deciding(issue, input, deciding, picks, directed, opts) do
     id = blank_to_nil(input[:question_id]) || row_question_id(issue, input[:request_comment_id]) || deciding.id
-    answer_decision(issue, id, Enum.map_join(picks, " / ", & &1.answer), picked_option(input.picks))
+    conductor? = is_nil(directed) and ConductorMessage.due?(issue.id, Keyword.get(opts, :conductor, []))
+
+    with {:ok, question} <- answer_decision(issue, id, Enum.map_join(picks, " / ", & &1.answer), picked_option(input.picks), conductor?) do
+      if read_by_conductor(question, conductor?), do: conduct_answer(issue, question, opts)
+      {:ok, question}
+    end
   end
 
   # The reply names the option the answered Question recorded (its label, whether the pick named it
@@ -1222,8 +1243,8 @@ defmodule SymphonyElixir.DirectorMoves do
   # The option one pick names beside its own words; nil for several picks or none named.
   defp picked_option(picks), do: if(match?([_pick], picks), do: blank_to_nil(Map.get(hd(picks), :option)))
 
-  defp answer_decision(issue, id, text, option) do
-    case Questions.answer({:ticket, issue.repo_key, issue.id}, id, text, by: Pauses.director(), option: option) do
+  defp answer_decision(issue, id, text, option, conductor?) do
+    case Questions.answer({:ticket, issue.repo_key, issue.id}, id, text, by: Pauses.director(), option: option, then_pause: &read_by_conductor(&1, conductor?)) do
       {:ok, question} -> {:ok, question}
       {:error, reason} -> answer_refused(issue, id, reason)
     end

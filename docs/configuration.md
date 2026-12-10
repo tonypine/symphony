@@ -1547,7 +1547,12 @@ playbooks, its agent's turns). The products'
 `app.services` (names of the manifest's `services`, such as `postgres` or `redis`) start as
 containers beside the run's sandbox on a Linux host, each reachable at its name and port:
 `postgres:5432` with no password, its image the service's `version` as a tag (`latest` when none).
-The host starts only the images the manifest names this way, whatever the run's code asks for.
+For a QA pass the host starts only the images the manifest names this way, whatever the run's code asks for.
+In a code run no service starts by itself: the manifest's `services` are the catalogue, and the
+run's agent reads it with the `services` tool and starts the one its work needs with
+`start_service` (a declared name, a known name such as `redis`, or a Docker Hub image). The
+service runs beside the sandbox until the run ends, its address is in the environment of the run's
+commands (`REDIS_URL`, `DATABASE_URL`, ...), and the ticket's record shows it (`service.started`).
 The services share half the run's CPU and memory, evenly, and a process limit each, each at
 least 0.1 CPU and 64 MB (a slot too small for them starts none); the sandbox keeps the other half
 while they run and gets its whole slot back after, even when a service never started. A missing
@@ -2900,7 +2905,10 @@ conductor:
   answer in their own words (no option picked) to the question a ticket is held on (a dispatch
   loop's, a park's, a spent budget's, a block report's) is such a message, naming
   the question: the ticket waits on the turn, which moves it, runs it again (`resume`), asks its own
-  question, or replies and has the question asked again. With
+  question, or replies and has the question asked again. The answer to a question a run asked
+  (an option picked, or words) is such a message too: the ticket waits on the turn, which carries
+  out what the answer promises (a waiver, the plan written again, a steer) before the run goes on
+  with it, and the question is never asked again. With
   `message` off, a groomed ticket's messages are read by its next run, as before plans, and an
   own-words answer to a held question keeps the ticket held. The Conductor has the same powers at
   every junction: its answer's `move`, `route`, `hold`, `waive`, `prove`, `plan`, sub-ticket

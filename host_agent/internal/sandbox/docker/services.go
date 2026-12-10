@@ -46,7 +46,7 @@ const (
 // services run they hold serviceShare of its CPUs and memory, split evenly between them, and the
 // sandbox is held to the rest (docker update); each service is also held to servicePIDs processes.
 // images are the ones the ticket's run may start: a request naming another is refused before
-// anything is pulled.
+// anything is pulled, unless it adds a service from Docker Hub (Add).
 type appServices struct {
 	ticket string
 	limits sandbox.Limits
@@ -86,6 +86,41 @@ func (s *serviceImages) check(services []uisession.Service) error {
 	return nil
 }
 
+// checkAdded refuses a service added while the run works whose image neither the run's spec names
+// nor Docker Hub holds. The run's agent may add what it needs, so any image of Docker Hub goes; a
+// name on another registry is refused, since the host's daemon would ask that registry for a name
+// the sandbox chose, past the run's egress fence.
+func (s *serviceImages) checkAdded(services []uisession.Service) error {
+	for _, service := range services {
+		if s != nil && s.names(service.Image) {
+			continue
+		}
+		if registry := imageRegistry(service.Image); registry != "" {
+			return uisession.ImageError{Err: fmt.Errorf("app service %s: image %s is on %s, and a run adds images from Docker Hub only: declare the service in the manifest's services to use it", service.Name, service.Image, registry)}
+		}
+	}
+	return nil
+}
+
+func (s *serviceImages) names(image string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.images[image]
+}
+
+// imageRegistry is the registry an image's name carries, "" for one of Docker Hub: a first path
+// segment with a dot or a port, or localhost, is a registry, as docker reads it.
+func imageRegistry(image string) string {
+	first, _, found := strings.Cut(image, "/")
+	if !found || !(strings.ContainsAny(first, ".:") || first == "localhost") {
+		return ""
+	}
+	if first == "docker.io" || first == "index.docker.io" || first == "registry-1.docker.io" {
+		return ""
+	}
+	return first
+}
+
 func serviceContainer(ticket, name string) string { return "symphony-svc-" + ticket + "-" + name }
 
 // Start removes the ticket's services, then starts these: a pass starts from fresh databases. A
@@ -102,34 +137,94 @@ func (s appServices) Start(ctx context.Context, services []uisession.Service) er
 	if err := s.Stop(ctx); err != nil {
 		return err
 	}
+	return s.startBeside(ctx, nil, services, services)
+}
+
+// Add starts the services that do not run yet beside the ticket's running ones, which keep
+// running with their data: the run's agent asks for a service while it works. A service that runs
+// already with the same image is left as it is; one whose name runs another image is an error.
+// An image must be one the run's spec names or one of Docker Hub (checkAdded). Every service, the
+// running ones too, is resized to an even part of the services' share of the slot, and Add returns
+// once every service asked for is ready, as Start does.
+func (s appServices) Add(ctx context.Context, services []uisession.Service) error {
+	if err := s.images.checkAdded(services); err != nil {
+		return err
+	}
+	running, err := s.running(ctx)
+	if err != nil {
+		return err
+	}
+	var fresh []uisession.Service
 	for _, service := range services {
+		image, runs := running[service.Name]
+		switch {
+		case !runs:
+			fresh = append(fresh, service)
+		case image != service.Image:
+			return fmt.Errorf("app service %s runs %s in this run already: give the one on %s another name", service.Name, image, service.Image)
+		}
+	}
+	names := make([]string, 0, len(running))
+	for name := range running {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return s.startBeside(ctx, names, fresh, services)
+}
+
+// startBeside pulls and runs fresh beside the running services named, each service holding an even
+// part of the services' share of the slot, and waits until every one of awaited is ready.
+func (s appServices) startBeside(ctx context.Context, running []string, fresh, awaited []uisession.Service) error {
+	for _, service := range fresh {
 		if strings.HasPrefix(service.Image, "-") {
 			return fmt.Errorf("%q is not an image", service.Image)
 		}
 	}
-	if err := pullImages(ctx, services); err != nil {
+	if err := pullImages(ctx, fresh); err != nil {
 		return err
 	}
-	share, err := s.serviceLimits(len(services))
-	if err != nil {
-		return err
-	}
-	if err := s.limitSandbox(ctx, sandbox.Limits{CPUs: s.limits.CPUs - share.CPUs*float64(len(services)), MemoryMB: s.limits.MemoryMB - share.MemoryMB*len(services)}); err != nil {
-		return err
-	}
-	for _, service := range services {
-		if _, err := run(ctx, nil, nil, s.runArgs(service, share)...); err != nil {
-			return fmt.Errorf("app service %s (%s): %w", service.Name, service.Image, err)
+	if count := len(running) + len(fresh); len(fresh) > 0 {
+		share, err := s.serviceLimits(count)
+		if err != nil {
+			return err
+		}
+		for _, name := range running {
+			if _, err := run(ctx, nil, nil, append([]string{"update"}, append(limitArgs(share), serviceContainer(s.ticket, name))...)...); err != nil {
+				return fmt.Errorf("sizing app service %s beside the new ones: %w", name, err)
+			}
+		}
+		if err := s.limitSandbox(ctx, sandbox.Limits{CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - share.MemoryMB*count}); err != nil {
+			return err
+		}
+		for _, service := range fresh {
+			if _, err := run(ctx, nil, nil, s.runArgs(service, share)...); err != nil {
+				return fmt.Errorf("app service %s (%s): %w", service.Name, service.Image, err)
+			}
 		}
 	}
 	ready, cancel := context.WithTimeout(ctx, serviceReadyTimeout)
 	defer cancel()
-	for _, service := range services {
+	for _, service := range awaited {
 		if err := s.awaitReady(ready, service); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// running are the ticket's service containers: each service's name and the image it runs.
+func (s appServices) running(ctx context.Context) (map[string]string, error) {
+	output, err := run(ctx, nil, nil, "ps", "--filter", "label=symphony.service", "--filter", "label=symphony.ticket="+s.ticket, "-a", "--format", `{{.Label "symphony.service"}} {{.Image}}`)
+	if err != nil {
+		return nil, fmt.Errorf("listing the app services: %w", err)
+	}
+	running := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		if name, image, found := strings.Cut(strings.TrimSpace(line), " "); found {
+			running[name] = image
+		}
+	}
+	return running, nil
 }
 
 // serviceLimits is each of count services' part of the slot: serviceShare of it, split evenly,
@@ -177,7 +272,8 @@ func (s appServices) runArgs(service uisession.Service, limits sandbox.Limits) [
 	return append(args, service.Image)
 }
 
-// pullImages pulls each image the host does not hold yet, all within servicePullTimeout.
+// pullImages pulls each image the host does not hold yet, all within servicePullTimeout. An image
+// that is not pulled is a uisession.ImageError.
 func pullImages(ctx context.Context, services []uisession.Service) error {
 	pulling, cancel := context.WithTimeout(ctx, servicePullTimeout)
 	defer cancel()
@@ -192,9 +288,9 @@ func pullImages(ctx context.Context, services []uisession.Service) error {
 		switch {
 		case err == nil:
 		case errors.Is(pulling.Err(), context.DeadlineExceeded):
-			return fmt.Errorf("app service %s (%s): the image was not pulled within %s", service.Name, service.Image, servicePullTimeout)
+			return uisession.ImageError{Err: fmt.Errorf("app service %s (%s): the image was not pulled within %s", service.Name, service.Image, servicePullTimeout)}
 		default:
-			return fmt.Errorf("app service %s (%s): %w", service.Name, service.Image, err)
+			return uisession.ImageError{Err: fmt.Errorf("app service %s (%s): %w", service.Name, service.Image, err)}
 		}
 	}
 	return nil

@@ -129,7 +129,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
           report_buffer: context.report_buffer,
           ui_sessions: context.ui_sessions,
           agent_socket: context.agent_socket,
-          workspace: context.workspace
+          workspace: context.workspace,
+          run_services: Keyword.put(context.run_services, :on_asked, context.services_asked)
         )
 
       session_options =

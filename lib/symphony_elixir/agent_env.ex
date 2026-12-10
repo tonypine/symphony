@@ -32,6 +32,10 @@ defmodule SymphonyElixir.AgentEnv do
   (`credentialed_proxy?/2`), so a credential never reaches an agent. A local agent that has none
   set sees no change.
 
+  A remote run's runner names more variables that pass through (`pass_through/1`): the addresses
+  of the services its run started (`SymphonyElixir.Runner.RunServices`), which it set in its own
+  environment. Symphony on the Mac names none.
+
   A local agent in a Gradle project also gets its own Gradle daemon registry in
   its workspace (see `gradle_env/1`).
   """
@@ -68,6 +72,17 @@ defmodule SymphonyElixir.AgentEnv do
   )
 
   @proxy_urls ~w(HTTPS_PROXY HTTP_PROXY https_proxy http_proxy)
+
+  @doc """
+  Lets the variables `names` of Symphony's own environment reach agent children too, beside the
+  ones that always do. For values Symphony set itself that hold no credential: a remote run's
+  runner names its services' addresses (`REDIS_URL`, `DATABASE_URL`).
+  """
+  @spec pass_through([String.t()]) :: :ok
+  def pass_through([]), do: :ok
+  def pass_through(names) when is_list(names), do: :persistent_term.put(__MODULE__, Enum.uniq(passed_through() ++ names))
+
+  defp passed_through, do: :persistent_term.get(__MODULE__, [])
 
   @doc """
   Whether `name` is a proxy URL variable whose `value` carries userinfo (`user[:password]@host`).
@@ -170,7 +185,7 @@ defmodule SymphonyElixir.AgentEnv do
           {charlist(), charlist() | false}
         ]
   def build(env_source, extra_env) when is_map(env_source) and is_map(extra_env) do
-    {pass, strip} = Map.split(env_source, @passthrough)
+    {pass, strip} = Map.split(env_source, @passthrough ++ passed_through())
     {credentialed, pass} = Map.split_with(pass, fn {name, value} -> credentialed_proxy?(name, value) end)
     strip = Map.merge(strip, credentialed)
     pass = Map.drop(pass, Map.keys(extra_env))

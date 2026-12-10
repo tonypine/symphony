@@ -14,6 +14,9 @@ defmodule SymphonyElixir.Runner.Runtimes do
   agent's commands, and the file puts them on the command's PATH (`mise env`). Neither mise's shims
   nor its global config serve: both are the image's, root's.
 
+  The same file exports the run's variables (`set_variables/2`): the addresses of the services
+  started for it (`SymphonyElixir.Runner.RunServices`), so each of the agent's commands has them.
+
   The answer tells the agent to declare the runtime in the manifest's toolchain in its change, so
   the next run of the repository has it from its start.
   """
@@ -56,19 +59,57 @@ defmodule SymphonyElixir.Runner.Runtimes do
     file = env_file(home)
     known = Path.rootname(file) <> ".json"
     all = Map.merge(read_runtimes(known), runtimes)
-    tools = all |> Enum.sort() |> Enum.map_join(" ", fn {tool, version} -> "#{tool}@#{version}" end)
 
     with :ok <- File.mkdir_p(Path.dirname(file)),
          :ok <- File.write(known, Jason.encode!(all)),
-         :ok <- File.write(file, ~s[eval "$(mise env -s bash #{tools} 2>/dev/null)"\n]) do
+         :ok <- write_env_file(file) do
       :ok
     else
       {:error, reason} -> {:error, "the agent's runtimes could not be written: #{:file.format_error(reason)}"}
     end
   end
 
-  defp read_runtimes(known) do
-    with {:ok, body} <- File.read(known), {:ok, %{} = runtimes} <- Jason.decode(body), do: runtimes, else: (_none -> %{})
+  @doc """
+  Sets the variables the agent's env file exports to each of its commands to `variables`, in place
+  of the ones set before: the run's own, such as its services' addresses. A value is exported as
+  it is, quoted.
+  """
+  @spec set_variables(%{optional(String.t()) => String.t()}, Path.t()) :: :ok | {:error, String.t()}
+  def set_variables(variables, home) do
+    file = env_file(home)
+
+    with :ok <- File.mkdir_p(Path.dirname(file)),
+         :ok <- File.write(variables_file(file), Jason.encode!(variables)),
+         :ok <- write_env_file(file) do
+      :ok
+    else
+      {:error, reason} -> {:error, "the agent's variables could not be written: #{:file.format_error(reason)}"}
+    end
+  end
+
+  @doc "The variables the agent's env file exports (`set_variables/2`)."
+  @spec variables(Path.t()) :: %{optional(String.t()) => String.t()}
+  def variables(home), do: home |> env_file() |> variables_file() |> read_map()
+
+  defp variables_file(file), do: Path.rootname(file) <> ".variables.json"
+
+  # The env file: the runtimes on the PATH, when there are any, then the variables.
+  defp write_env_file(file) do
+    tools = (Path.rootname(file) <> ".json") |> read_map() |> Enum.sort() |> Enum.map_join(" ", fn {tool, version} -> "#{tool}@#{version}" end)
+    runtimes = if tools == "", do: [], else: [~s[eval "$(mise env -s bash #{tools} 2>/dev/null)"\n]]
+
+    exports =
+      for {name, value} <- file |> variables_file() |> read_map() |> Enum.sort(), name =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/ do
+        "export #{name}='#{String.replace(to_string(value), "'", ~S('\''))}'\n"
+      end
+
+    File.write(file, runtimes ++ exports)
+  end
+
+  defp read_runtimes(known), do: read_map(known)
+
+  defp read_map(path) do
+    with {:ok, body} <- File.read(path), {:ok, %{} = map} <- Jason.decode(body), do: map, else: (_none -> %{})
   end
 
   @type command_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}

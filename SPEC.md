@@ -2354,8 +2354,22 @@ verdict's own reader (`QaAgent.Verdict.from_record/1`), every field kept, and ap
 stepped pass on the Mac (a pass that could not end is a block naming why). The
 products' `app.services` run as containers beside the sandbox, on its network, each reachable at
 its name, started before the walk and removed after it. The run's spec names their images
-(`app_service_images`), and the host agent starts no other image, whatever the sandbox asks for:
-the host's daemon pulls with the host's own internet access. A missing image is pulled first, within
+(`app_service_images`), and the host agent starts no other image for them, whatever the sandbox
+asks for: the host's daemon pulls with the host's own internet access. In a code run no service
+starts unasked: the manifest's `services` are the catalogue of what the repository knows, and the
+run's agent reads it and starts what its work needs with two tools the runner answers
+(`SymphonyElixir.Runner.RunServices`). `services` answers, for every service or the one named,
+whether the manifest declares it, whether it runs for this run, and its host, port and the
+variables its clients read (`REDIS_URL`, `DATABASE_URL`, `MONGODB_URL`, `AMQP_URL`, `NATS_URL`).
+`start_service` starts one (a name the manifest declares, as declared; a name the schema knows;
+or a Docker Hub image) beside the ones that run, which keep running with their data (a request
+with `add`), and answers the same details; one that runs already is left as it is. A service
+added this way is an image the spec names or one of Docker Hub: the host agent refuses a name on
+another registry (`422`, as for an image it could not pull), and a macOS host starts none (`501`).
+The variables of the running services are in the environment of the run's later commands (the
+agent's shell, machine steps, `run_tests`, `run_checks`), each start is recorded on the ticket
+(`service.started`: the service, its image, and `by`, `manifest` or `agent`), every service ends
+with its run, and each run starts with a list of its own. A missing image is pulled first, within
 10 minutes. The services hold half the run's slot between them, split evenly (`--cpus`,
 `--memory`, and `--pids-limit`), each at least 0.1 CPU and 64 MB (a slot too small for its
 services starts none, naming why), and the sandbox is held to the other half while they run. Once
@@ -5228,7 +5242,7 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}`
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
-  step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`,
+  step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `service.started`,
   `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
   report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
   (what it said and did: a session started, a message, a tool's call or result, each with its time,
@@ -7627,6 +7641,15 @@ Minimum endpoints:
     left paused with nothing running and nothing asked. When nobody reads the words (the Conductor
     or its `message` junction off, a ticket not groomed), they keep the ticket held ("You answered
     in your own words: …").
+  - The answer to a question a run of the ticket asked (its agent's request, or a step of a run on
+    a host; not the Conductor's own question, nor one whose decision moves the ticket), an option
+    picked or the person's own words, goes to the ticket's Conductor the same way when its messages
+    are the Conductor's: the answer is recorded as the person's message naming the question, and
+    the ticket waits on that turn before the run goes on, so the turn carries out what the answer
+    promises that only it can (a waiver of a check, the plan written again, a steer). A run on a
+    host is sent the answer only once the turn ended. The answer is final: whatever the turn did,
+    failed at or could not start for, the wait ends, the run goes on with the answer, and the
+    question is never asked again.
   - A missing `issue_identifier`, `reason` or `picks`, or a `decide` with neither `question_id` nor
     `request_comment_id`, answers `422`, an
     unknown ticket `404`, and a

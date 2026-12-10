@@ -621,6 +621,11 @@ public struct TicketEventsPayload: Equatable {
     }
 
     /// "passed", "failed", "approved", "sent back".
+    /// The exits a finished run's badge reads as its outcome.
+    static let exitOutcomes: [String: String] = [
+        "handoff": "handed off", "ended normally": "done", "normal": "done", "success": "done", "completed": "done",
+    ]
+
     static func verdictState(kind: String?, outcome: String) -> (TicketPage.Step.Result, String) {
         switch (kind, outcome) {
         case ("qa", "pass"): return (.done, "passed")
@@ -634,12 +639,14 @@ public struct TicketEventsPayload: Equatable {
         }
     }
 
-    /// How a run ended, in the run's own word: "handoff", "ended normally", "failed". A run that paused on a question
-    /// reads stopped, as its paused step does, never done (SY-3).
+    /// How a run ended, as its outcome reads: "handed off", "done", "failed". A run that paused on a question reads
+    /// stopped, as its paused step does, never done (SY-3).
     static func exitState(_ exit: String?) -> (TicketPage.Step.Result, String) {
         guard let exit = exit?.trimmedNonEmpty else { return (.done, "ended") }
         let word = exit.replacingOccurrences(of: "_", with: " ")
         let lower = word.lowercased()
+        // The exits that name a step or a mechanism ("handoff", "ended normally") read as the outcome they stand for.
+        if let outcome = exitOutcomes[lower] { return (.done, outcome) }
         if ["stopped", "canceled", "cancelled", "paused"].contains(where: lower.hasPrefix) { return (.stopped, word) }
         if lower.contains("fail") || lower.contains("error") || lower.contains("crash") { return (.failed, word) }
         return (.done, word)
