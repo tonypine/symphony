@@ -1255,6 +1255,10 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       kept_on_bad_branch = Dispatcher.dispatch(@ticket, :qa, run_id: "run-4", qa: %{head: head}, branch: "bad..branch")
       assert {:error, {:qa_head_unreachable, ^head, _output}} = kept_on_bad_branch
       assert RunStore.get_run_spec("run-2") == nil
+
+      # The run's end takes its branch out of the clone, which may be a person's own checkout.
+      assert Dispatcher.finish("run-qa") == :ok
+      assert {_missing, 128} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "refs/heads/qa/SY-1"], stderr_to_stdout: true)
     end
 
     test "reads its pull request's head into the clone, where the guards before it run, and names a branch it cannot read",

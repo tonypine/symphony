@@ -406,7 +406,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   def remove_pull_request_sandbox(_spec_without_host), do: :ok
 
   @doc """
-  Cleans up after run `run_id` once its `run.finished` was applied: revokes its token, forgets its
+  Cleans up after run `run_id` once its `run.finished` was applied: drops a QA run's branch from
+  Symphony's clone, revokes its token, forgets its
   spec (its host's slot is free) and how far its reports were applied, and records the steers its
   runner never took as undelivered (`Control.drop_pending_steers/2`). When it was the last run on a
   host VM whose machine waits to apply new settings, they are sent
@@ -415,7 +416,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   """
   @spec finish(String.t()) :: :ok
   def finish(run_id) when is_binary(run_id) do
-    host_id = finished_run_host(run_id)
+    spec = RunStore.get_run_spec(run_id)
+    host_id = finished_run_host(spec)
+    :ok = drop_qa_branch(spec)
     :ok = RunToken.revoke(run_id)
     :ok = RunStore.delete_run_spec(run_id)
     :ok = RunStore.delete_run_reports(run_id)
@@ -431,12 +434,20 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       :ok
   end
 
-  defp finished_run_host(run_id) do
-    case RunStore.get_run_spec(run_id) do
-      %{host_id: host_id} when is_binary(host_id) -> host_id
-      _none -> nil
+  defp finished_run_host(%{host_id: host_id}) when is_binary(host_id), do: host_id
+  defp finished_run_host(_spec), do: nil
+
+  # A QA run's branch (`qa/<identifier>`, `keep_qa_head/3`) is kept in the clone for that run alone,
+  # and the clone may be a person's own checkout (`workspace.repo`): it goes with the run.
+  defp drop_qa_branch(%{ticket: %{repo_key: repo_key}, repo: %{branch: "qa/" <> _identifier = branch}}) do
+    with {:ok, clone} <- RepoClone.path(repo_key) do
+      Workspace.safe_git(["-C", clone, "update-ref", "-d", "refs/heads/#{branch}"])
     end
+
+    :ok
   end
+
+  defp drop_qa_branch(_spec), do: :ok
 
   # The gate places a run by the base commit's manifest: it reads no branch.
   defp place(ticket, opts) do
