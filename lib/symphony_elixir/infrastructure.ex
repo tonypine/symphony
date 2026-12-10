@@ -205,6 +205,7 @@ defmodule SymphonyElixir.Infrastructure do
           secret_id: String.t(),
           expires_at: String.t(),
           user_data: String.t(),
+          agent_url: String.t(),
           ca_pem: String.t() | nil
         }
 
@@ -487,7 +488,8 @@ defmodule SymphonyElixir.Infrastructure do
   else the tailnet's (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`); with neither, the mint is
   refused (`:no_agent_url`). When the address is Symphony's own HTTPS listener's
   (`SymphonyElixir.Infrastructure.HostsListener`), the answer carries its authority's certificate
-  (`ca_pem`, nil for any other address), which the user-data writes beside the address. When a network account exists, its driver mints the key the machine
+  (`ca_pem`, nil for any other address), which the user-data writes beside the address. The answer
+  names the address too (`agent_url`), for an installer that writes the agent's files itself. When a network account exists, its driver mints the key the machine
   joins the tailnet with, valid as long as the token; a refused key refuses the mint.
   """
   @spec mint_enrolment_token(String.t(), keyword()) :: {:ok, enrolment_token()} | error()
@@ -513,7 +515,8 @@ defmodule SymphonyElixir.Infrastructure do
           do: macos_enrolment_script(token, enrolment),
           else: enrolment_user_data(token, enrolment)
 
-      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data, ca_pem: ca_pem}}
+      minted = %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}
+      {:ok, Map.merge(minted, %{agent_url: agent_url, ca_pem: ca_pem})}
     end
   end
 

@@ -497,8 +497,9 @@ defmodule SymphonyElixir.InfrastructureTest do
       ca_pem = HostsTls.ca_pem()
       assert ca_pem =~ "BEGIN CERTIFICATE"
 
-      assert {:ok, %{ca_pem: ^ca_pem, user_data: user_data}} =
-               Infrastructure.mint_enrolment_token("pac_owned", agent_url: "https://localhost:#{port}/agent")
+      agent_url = "https://localhost:#{port}/agent"
+      assert {:ok, minted} = Infrastructure.mint_enrolment_token("pac_owned", agent_url: agent_url)
+      assert %{ca_pem: ^ca_pem, agent_url: ^agent_url, user_data: user_data} = minted
 
       assert user_data =~ "  - path: /etc/symphony-agent/ca.pem\n    permissions: \"0644\"\n    content: #{Jason.encode!(ca_pem)}\n"
       assert user_data =~ "--retry-delay 5 --cacert /etc/symphony-agent/ca.pem -o /usr/local/bin/symphony-agent"
