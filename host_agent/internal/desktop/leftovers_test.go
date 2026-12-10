@@ -190,6 +190,10 @@ func TestUserProcessesNamesTheKernelsExecutableWhateverArgv0Says(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
+	// ps is setuid root on a Mac, which a Seatbelt sandbox (a Symphony run's) refuses to start.
+	if err := exec.Command("ps", "-p", "1", "-o", "pid=").Run(); err != nil {
+		t.Skipf("ps does not run here: %v", err)
+	}
 	folder, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

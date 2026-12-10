@@ -94,7 +94,7 @@ type daemon struct {
 func (d *daemon) listen(t *testing.T) string {
 	t.Helper()
 	// A Unix socket's path is short: macOS's temporary folders are too deep for one.
-	folder, err := os.MkdirTemp("/tmp", "dkr")
+	folder, err := os.MkdirTemp(shortTempRoot(), "dkr")
 	if err != nil {
 		t.Fatal(err)
 	}
