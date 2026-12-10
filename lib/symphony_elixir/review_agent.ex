@@ -699,6 +699,7 @@ defmodule SymphonyElixir.ReviewAgent do
     Review criteria. Review the code, not the ticket:
     - Correctness: bugs in the changed code, such as wrong conditions, unhandled cases, broken callers, races and resource leaks.
     - Tests: each new branch, error path and edge case the diff adds has a test that exercises it, and changed behaviour has its tests updated.
+    - The path: trace the path the change lives on: what feeds it, and what it feeds, through to where it runs and who sees the result. For each segment, check how it is tested with this diff and look for gaps: something the change breaks, or needs and doesn't have. Gaps are covered with automated tests: unit where the logic is, integration where parts meet, and a few long end-to-end scenarios that walk a user story through the real parts together, extending an existing end-to-end scenario rather than adding a new one. Request changes for each gap the diff and its tests leave uncovered: name the gap and the test that would cover it, citing the changed lines that open it.
     - Error handling: errors are handled or returned, not swallowed, and failures leave no half-done state.
     - The repo's code rules: read the repo's agent instructions (`AGENTS.md`, `CLAUDE.md`) for its rules, such as required specs, style and module patterns. Narrow scope is a code rule: flag unrelated refactors, stray debug code and dead code left in the diff.
 

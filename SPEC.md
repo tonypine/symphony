@@ -2305,7 +2305,9 @@ the cited range before anywhere else), moving the finding's line range to where 
 When no finding of a `request_changes` can be grounded, Symphony SHOULD give the same reviewer session one re-quote turn
 that shows the text actually at the cited lines. The reviewer prompt SHOULD tell the reviewer to
 review the diff by reading it and not to run the test suite, coverage or static analysis, which CI
-runs. It SHOULD tell the reviewer to read the whole change before giving a verdict and to list
+runs. It SHOULD tell the reviewer to trace the path the change lives on, from what feeds it to who
+sees the result, and to request changes for each gap on it (something the change breaks, or needs
+and does not have) that the diff and its tests leave uncovered. It SHOULD tell the reviewer to read the whole change before giving a verdict and to list
 every finding it would block on, each with its file and line range, in one verdict, with the most
 important one as its `reason`. A reviewer that runs out of time or turns before reading every
 changed file SHOULD name them in the verdict's `unread_files`; Symphony SHOULD treat such a verdict
