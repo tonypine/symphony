@@ -5,7 +5,7 @@ final class HelloUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         app.buttons["greet"].click()
-        XCTAssertEqual(app.staticTexts["greeting"].value as? String ?? app.staticTexts["greeting"].label, "Hello, world!")
+        XCTAssertEqual(app.staticTexts["greeting"].value as? String, "Hello, world!")
         let shot = app.windows.firstMatch.screenshot()
         XCTAssertGreaterThan(shot.pngRepresentation.count, 0)
     }

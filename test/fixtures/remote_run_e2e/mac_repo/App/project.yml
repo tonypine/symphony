@@ -1,4 +1,4 @@
-# The fixture's desktop suite: Hello (one window, one button) and HelloUITests, which clicks the
+# The fixture's desktop suite: Hello (AppKit: one window, one button) and HelloUITests, which clicks the
 # button and takes a screenshot of the window, so it needs Accessibility and Screen Recording.
 name: Hello
 options:

@@ -281,7 +281,7 @@ PLIST
   stage "the agent turn reached the model" "[ -s $work/logs/model-requests.jsonl ]"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
   stage "run_tests ran" "grep -q '\"assistant_messages\": 2' $work/logs/model-requests.jsonl"
-  stage "the code step passed" "curl -fsS $events | grep -q '\"step_id\": *\"code\"'"
+  stage "the code step passed" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" for e in json.load(sys.stdin)[\"events\"]))'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
 
