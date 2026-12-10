@@ -79,7 +79,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   Tells run `run_id`'s runner on `host_id` that its question `question_id` ended for `reason`
   (withdrawn: nobody answers it now), so it stops waiting on it.
   """
-  @spec send_question_ended(String.t(), String.t(), String.t(), String.t()) :: {:ok, pos_integer()} | {:error, :invalid_command}
+  @spec send_question_ended(String.t(), String.t(), String.t(), String.t()) ::
+          {:ok, pos_integer()} | {:error, :invalid_command}
   def send_question_ended(host_id, run_id, question_id, reason) when is_binary(host_id) and is_binary(question_id) and is_binary(reason) do
     CommandStream.send(host_id, %{type: "question.ended", run_id: run_id, question_id: question_id, reason: reason})
   end

@@ -303,7 +303,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     refute first =~ "backend-ci.yml"
 
     assert_receive {:question, _asked}, 5_000
-    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "Allow", option: 1, label: "Allow", path_unlocks: [workflow, ci]}})
+    answer = %{text: "Allow", option: 1, label: "Allow", path_unlocks: [workflow, ci]}
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: answer})
 
     assert_receive {:unlocked, ["WORKFLOW.md", ".github/workflows/backend-ci.yml"], resumed}, 5_000
     assert resumed =~ "- `.github/workflows/backend-ci.yml`, by a person's answer to a question on this ticket"

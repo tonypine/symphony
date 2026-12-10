@@ -422,10 +422,17 @@ defmodule SymphonyElixir.Runner.Walk do
     machine_context = Map.merge(context, %{changes: PhaseSteps.changes(context), on_step: &machine_notice(context, &1)})
 
     case PhaseSteps.run_machine_steps(steps, step, machine_context) do
-      {:turn, next_step, carry} -> walk(steps, next_step, carry, %{}, context)
-      {:paused, paused, question_id} -> with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), &2))
-      {:end, nil} -> {:done, :handed_off}
-      {:end, %{step: failed, output: output}} -> {:failed, failed.id, PhaseSteps.failure_reason(output)}
+      {:turn, next_step, carry} ->
+        walk(steps, next_step, carry, %{}, context)
+
+      {:paused, paused, question_id} ->
+        with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), &2))
+
+      {:end, nil} ->
+        {:done, :handed_off}
+
+      {:end, %{step: failed, output: output}} ->
+        {:failed, failed.id, PhaseSteps.failure_reason(output)}
     end
   end
 
@@ -635,7 +642,9 @@ defmodule SymphonyElixir.Runner.Walk do
   # The grants a spec or an answer carries (`SymphonyElixir.PathUnlock.for_run/2`), as
   # `SymphonyElixir.PathUnlock` reads them; nil (none sent) keeps none.
   defp path_unlocks(grants) when is_list(grants) do
-    for %{"path" => path} = grant <- grants, is_binary(path), do: %{id: grant["id"] || path, decision: grant["decision"] || "a decision", path: path, answer: grant["answer"] || ""}
+    for %{"path" => path} = grant <- grants, is_binary(path) do
+      %{id: grant["id"] || path, decision: grant["decision"] || "a decision", path: path, answer: grant["answer"] || ""}
+    end
   end
 
   defp path_unlocks(_none), do: []

@@ -454,6 +454,18 @@ defmodule SymphonyElixirWeb.RunApiTest do
       log = capture_log(fn -> {:ok, _withdrawn} = Questions.withdraw(ticket, other_id, "The ticket was cancelled.") end)
       assert log =~ "remote_runs.question_ended_unsent issue_id=#{@issue_id} run_id=run-1 question_id=#{other_id} reason=:no_host"
       refute_receive {CommandStream, :command, _command}
+
+      # A run Symphony holds no spec of is not a run on a host.
+      gone = %{id: "q-gone", step: "review", asked_by: %{kind: :run, run_id: "run-gone"}, withdrawn: %{reason: "Gone."}}
+      assert RunQuestions.send_ended(gone) == :not_remote
+    end
+
+    test "an answer to a run whose spec is gone carries no grant", %{host_id: host_id} do
+      {:ok, []} = Control.connect(host_id, nil)
+      answered = %{id: "q-gone", question: "Which?", answer: %{text: "A", option: 1}, taken_back: []}
+      assert {:ok, _command_id} = Control.send_answer(host_id, "run-gone", answered)
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-gone", answer: %{path_unlocks: []}}}
+      assert PathUnlock.for_run(%{repo_key: nil}, "run-gone") == []
     end
 
     test "an answer taken back (Undo) and given again goes to the run again, under a new delivery", %{token: token, repo_key: repo_key, host_id: host_id} do
@@ -462,13 +474,15 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
 
       {:ok, _answered} = Questions.answer(ticket, question_id, "Replace it now")
-      assert_receive {CommandStream, :command, %{id: id, type: "answer", question_id: ^question_id, delivery_id: ^question_id}}
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", question_id: ^question_id} = first}
+      assert first.delivery_id == question_id
       assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
 
       {:ok, _reopened} = Questions.reopen(ticket, question_id)
       {:ok, _answered} = Questions.answer(ticket, question_id, "Run both for a week")
       delivery_id = "#{question_id}:1"
-      assert_receive {CommandStream, :command, %{id: again, type: "answer", question_id: ^question_id, delivery_id: ^delivery_id, answer: %{option: 1}}}
+      assert_receive {CommandStream, :command, %{id: again, type: "answer", question_id: ^question_id} = sent_again}
+      assert %{delivery_id: ^delivery_id, answer: %{option: 1}} = sent_again
       assert {:ok, %{id: ^again}} = Control.acknowledge(host_id, again)
 
       # Each delivery is on the ticket's history.
@@ -540,7 +554,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"})
 
       # SY-31: the answer brings the run the grant, so its next turns may edit the path.
-      assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: %{path_unlocks: [%{path: ".github/workflows/ci.yml"}]}}}
+      assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: sent}}
+      assert [%{path: ".github/workflows/ci.yml"}] = sent.path_unlocks
 
       unprotected = [Map.put(run_both, "unlocks", ["lib/parser.ex"]), replace]
       refused = post_json("/questions", question_body(%{"options" => unprotected, "step_id" => "review"}), token)
