@@ -1154,7 +1154,8 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   # A pass the guard refuses to carry into Merging, because checks of the plan are still open (QA
-  # did not prove them, or a test or an attachment did not). The `before_merge` Conductor turn runs
+  # did not prove its `qa_step` and `design_match` ones, or a `test` or `removed` one is open).
+  # The `before_merge` Conductor turn runs
   # first (`Conductor.before_merge_held/3`, `opts[:merge_conductor]`): it may prove a check from the
   # pass's own record, move the ticket, or name what is missing. Then the guard is asked again:
   # nothing owed carries the pass into Merging; checks still open send the ticket to Rework on the

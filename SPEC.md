@@ -718,14 +718,14 @@ came `from`), `plan.written` (machine only: one version of a groomed ticket's pl
 it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `tests`, `tooling`,
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
-statement a version changed counts only the proofs and waivers recorded after that version), a `kind`, `outcome`, `qa` or `evidence`, a `statement` and its
-`proof`, `test`, `qa`, `design` or `attached`, its `size` and, for a split, its `sub_tickets`; the
+statement a version changed counts only the proofs and waivers recorded after that version), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
+`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), its `size` and, for a split, its `sub_tickets`; the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
-(any run's, or the machine's: a check of the current plan proved by a test, QA, the design or
-something attached, recorded once per check and head and refused for an id the plan does not hold),
+(any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
+something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
 `check.reopened` (machine only: a proved check whose proof Symphony found not to hold, with the
-`reason`, `skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed` or
-`nothing_attached`, and its `text`; only the proofs recorded after it count, so the check is open
+`reason`, `skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
+`nothing_attached` or `found_again`, and its `text`; only the proofs recorded after it count, so the check is open
 again until it is proved anew),
 `check.waived` (machine only: a check nobody has to prove any more, and why; an `outcome` check is
 waived only by the person's own decision, and a plan version may reword one only after a new ask
@@ -2476,7 +2476,7 @@ The QA agent:
   facts name every check still open; the `outcome` checks are the acceptance criteria; a
   `check.proved` with `by: test` is complete when recorded (**Walkthrough proofs** below), and QA records a
   `check.proved` (`by: qa` or `design`) for each check it saw pass. The ticket MUST NOT be handed
-  off to Code Review while a check a test or an attachment proves is open. A proof by a test or by
+  off to Code Review while a check a test or a search proves is open. A proof by a test or by
   an attached file of the repository is a run's claim, and the `plan_checks` step MUST judge it
   before the handoff from what Symphony itself saw, never from what a run wrote: a proof by a test
   counts only when the newest run that was given its test file (a test step of the step list, whose
@@ -3990,6 +3990,34 @@ Rules:
   approval. A plain comment that opens with `Decision:` or `Ruling:` MUST NOT be read as a
   decision; a ruling recorded before (keyed `ruling-<id>`) stays on the record. The agents' comment
   tools MUST still refuse a body that opens that way.
+- **A check has a type.** A check of a plan the Conductor writes MUST name its `type`, one of
+  `test`, `qa_step`, `design_match` and `removed`, and an answer whose check names another type, or
+  none, MUST be refused. The type fixes how the check is proved, inside the ticket's own runs: a
+  `test` check by a test of the pull request the coding run names; a `qa_step` check by QA walking
+  its `action` and what to `expect`; a `design_match` check by QA comparing the screen with its
+  design; a `removed` check by Symphony's own search of the run's checkout for the check's `search`
+  text, a literal line, under its `path` when it names one. The `plan_checks` step MUST run that
+  search itself, record the check as proved (`by: search`) when it finds nothing, and fail naming
+  the files that hold the text when it finds some; a proved `removed` check whose text the search
+  finds again MUST be reopened (`found_again`). A plan written before types MUST still read: each
+  check's type is derived from its stored `kind` and `proof` when the plan is read (`test`,
+  `design` and `qa` to `test`, `design_match` and `qa_step`), and a stored check that derives to
+  none of the types (one proved by something `attached`, or by the pull request's CI) is not a
+  check: it MUST be left out when the plan is read, so it is not listed, not owed by any step or
+  gate, and nobody is asked about it.
+- **Waiving a check by a pick.** An option of a question a run or the Conductor asks MAY carry
+  `waives`, the ids of checks of the ticket's plan picking it waives. Symphony MUST refuse the
+  question when an id is not an open check of the current plan, naming the open ones, and the
+  person's pick of that option MUST record each check as waived by the person, an outcome included,
+  whichever way the question is answered. When the Conductor's answer waives an outcome, Symphony
+  MUST record the waiver as the person's only when an answer the person gave on the ticket picked an
+  option that waives that check; otherwise it MUST refuse it.
+- **An answer Symphony refuses goes back to the Conductor.** When Symphony refuses a Conductor
+  turn's answer (it cannot be read, its plan is refused, or it waives an outcome that is the
+  person's to waive), it MUST ask the same turn once more, with the reason, before anything of the
+  answer is recorded or sent. When the second answer still waives such an outcome, the waiver MUST
+  be left out and the answer's update, instructions and steer MUST open by saying that the check is
+  not waived, so none tells the person or a run of a waiver that did not happen.
 - **Unlocking a protected path for the ticket.** A decision request's option MAY carry `unlocks`, the
   agent-protected paths picking it grants; `linear_request_human_action` MUST refuse a path outside
   the protected list, naming the list, and MUST keep refusing file names in labels, the question
@@ -5283,7 +5311,9 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
   what it `rests_on`). The runner judges them against the test runs of its own reports and its
   checkout; its `checks.refused` report names the attached files the checkout lost
-  (`missing_files`), and Symphony judges the proofs by a test again from its own record when it
+  (`missing_files`) and the proved `removed` checks whose text its search found again
+  (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
+  nothing, which Symphony records as proved, and Symphony judges the proofs by a test again from its own record when it
   applies the report.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
@@ -5683,7 +5713,7 @@ Scoped Linear tool extension contract:
 - `linear_update_issue_summary` is the only tool that writes the current issue's description.
   On a ticket with a plan, `linear_record_walkthrough_proofs` takes the id of a check of the plan as
   each proof's `step`, reads nothing from Linear, and MUST record one `check.proved` (`by: test`) per
-  proof; it MUST refuse a check the plan lacks or proves by QA (`proof: qa`, `proof: design`).
+  proof; it MUST refuse a check the plan lacks or proves by QA (a `qa_step` or `design_match` check).
   Otherwise `linear_record_walkthrough_proofs` accepts only `proofs`, a list of a step number and a test; it
   MUST read the description, check each proof against its `## User walkthrough`, and record one
   `evidence` event per step on the ticket's history with `proof` (the step and the test), leaving the

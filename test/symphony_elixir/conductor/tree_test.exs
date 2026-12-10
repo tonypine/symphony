@@ -929,7 +929,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
         "shape" => "split",
         "summary" => "The API, then the list.",
         "text" => "Approach: the API first.",
-        "checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The list is filtered.", "proof" => "test"}],
+        "checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The list is filtered.", "type" => "test"}],
         "size" => %{"tokens" => 1, "runs" => 2}
       }
     end
@@ -1721,7 +1721,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
         "layers" => ["api"],
         "summary" => "The API, then the list.",
         "text" => "Approach: the API first, then the list.",
-        "checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The list is filtered.", "proof" => "test"}],
+        "checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The list is filtered.", "type" => "test"}],
         "size" => %{"tokens" => 1, "runs" => 2}
       }
     end
@@ -1923,8 +1923,14 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert TicketPlan.current(ctx.issue_id).version == 1
 
       good = %{"update" => "Done.", "ask" => true, "plan" => plan_json("More."), "tree" => [%{"op" => "add", "title" => "The export", "ask" => "Export it.", "reason" => "Asked."}]}
+      # The refused answer went back once in the same turn, with why; refused again, the try is counted.
+      assert_received {:turn, "message", first}
+      assert_received {:turn, "message", given_back}
+      assert String.starts_with?(given_back, first)
+      assert given_back =~ "## Symphony refused your answer"
+      assert given_back =~ "nothing of it was recorded or sent: `plan.sub_tickets[2]` names no `identifier`"
+
       assert Conductor.message(ctx.parent, message, "default", [turn: turn_answering(good)] ++ opts) == :ok
-      assert_received {:turn, "message", _first}
       assert_received {:turn, "message", prompt}
       assert [%{"reason" => reason}] = facts_of(prompt)["earlier_tries"]
       assert reason =~ "`plan.sub_tickets[2]` names no `identifier`, so it would be a new sub-ticket"
@@ -1997,6 +2003,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
       capture_log(fn -> Conductor.tend(ctx.parent, "sub_ticket_ended", "default", [turn: turn_answering(%{"tree" => [], "update" => nil})] ++ ctx.opts) end)
       assert_received {:turn, "sub_ticket_ended", _first}
+      assert_received {:turn, "sub_ticket_ended", _given_back}
       assert_received {:turn, "sub_ticket_ended", prompt}
       assert [%{"reason" => reason}] = facts_of(prompt)["earlier_tries"]
       assert reason =~ "`move` must be null"

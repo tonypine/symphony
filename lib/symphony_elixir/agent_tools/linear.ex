@@ -924,6 +924,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
            "It may only name the protected paths: #{Enum.join(AgentSandboxConfig.workspace_protected_paths(), ", ")}, " <>
            "or one path inside #{Enum.join(AgentSandboxConfig.file_grant_folders(), ", ")}."
        end},
+      {fn -> Enum.all?(decision["options"], &valid_unlocks?(&1["waives"])) end, "Each option's `waives` must be a list of check ids, as strings."},
       {fn -> optional_string?(decision["recommendation_reason"]) end, "`decision.recommendation_reason` must be a string."},
       {fn -> optional_string?(unblocks) end, "`unblocks` must be a string."},
       {fn -> optional_string?(if_unanswered) end, "`if_unanswered` must be a string."}
@@ -963,11 +964,15 @@ defmodule SymphonyElixir.AgentTools.Linear do
       tradeoffs: for(tradeoff <- List.wrap(option["tradeoffs"]), do: %{kind: tradeoff["kind"], text: tradeoff["text"]})
     }
     |> put_option_unlocks(PathUnlock.protected(option["unlocks"]))
+    |> put_option_waives(List.wrap(option["waives"]))
     |> put_back_to_review(option["back_to_review"])
   end
 
   defp put_back_to_review(option, true), do: Map.put(option, :back_to_review, true)
   defp put_back_to_review(option, _none), do: option
+
+  defp put_option_waives(option, []), do: option
+  defp put_option_waives(option, ids), do: Map.put(option, :waives, ids)
 
   defp put_option_unlocks(option, []), do: option
   defp put_option_unlocks(option, unlocks), do: Map.put(option, :unlocks, unlocks)

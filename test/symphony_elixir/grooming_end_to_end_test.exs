@@ -124,11 +124,11 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
         "summary" => "The ticket list remembers its filter.",
         "text" => "Approach: store the filter with the view state.",
         "checks" => [
-          %{"kind" => "outcome", "statement" => "The filter is applied after a reload.", "proof" => "test"},
+          %{"kind" => "outcome", "statement" => "The filter is applied after a reload.", "type" => "test"},
           %{
-            "kind" => "qa",
+            "kind" => "evidence",
             "statement" => "The list is still filtered.",
-            "proof" => "qa",
+            "type" => "qa_step",
             "state" => "2 states",
             "action" => "Reload",
             "expect" => "Filtered",
@@ -203,7 +203,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert [%{payload: %{junction: "grooming", text: "I read this as one small change." <> _rest}} = update] = events(issue_id, "conductor.update")
     assert ask.seq < written.seq and written.seq < update.seq
     assert TicketPlan.groomed?(issue_id)
-    assert [%{id: "c1", kind: "outcome", state: :open}, %{id: "c2", kind: "qa", state: :open}] = TicketChecks.list(issue_id)
+    assert [%{id: "c1", kind: "outcome", state: :open}, %{id: "c2", kind: "evidence", type: "qa_step", state: :open}] = TicketChecks.list(issue_id)
 
     # The implementation run started in the same dispatch, after the Conductor's turn.
     assert run_kinds(issue_id) == ["conductor", "implementation"]

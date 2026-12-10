@@ -91,7 +91,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, CheckProof, ChecksHold, PromptSafety, Questions, TicketJourney}
+  alias SymphonyElixir.{Artifacts, CheckProof, CheckSearch, ChecksHold, PromptSafety, Questions, TicketJourney}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
@@ -399,7 +399,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   @doc """
   The built-in command of the step that guards the handoff of a groomed ticket (`symphony:checks`):
-  it fails, naming them, while a check of the plan that a test or an attachment proves is open
+  it fails, naming them, while a `test` or `removed` check of the plan is open
   (`SymphonyElixir.TicketJourney.unproved/1`), and passes at once for a ticket with no plan.
   Symphony runs it itself, not in a shell.
   """
@@ -711,18 +711,30 @@ defmodule SymphonyElixir.PhaseSteps do
   # A refusal is recorded, and the second run in a row that meets one asks the person
   # (`SymphonyElixir.ChecksHold`): a check nobody can prove must not send the ticket around for good.
   # A proved check counts only while what its proof rests on holds (`SymphonyElixir.CheckProof`):
-  # a test file Symphony ran, with no test skipped, or an attached file the checkout still holds.
+  # a test file Symphony ran, with no test skipped, an attached file the checkout still holds, or
+  # a search that still finds nothing. An open `removed` check is Symphony's own to prove here: it
+  # runs the check's search (`SymphonyElixir.CheckSearch`) and records the proof when the text is gone.
   defp read_checks(context) do
-    case sink(context).unproved_checks(context) ++ failed_proofs(context) do
-      [] -> {:ok, {"No check of the plan waits on a test or an attachment.\n", 0}}
+    case searched(sink(context).unproved_checks(context), context) ++ failed_proofs(context) do
+      [] -> {:ok, {"No check of the plan waits on the coding work.\n", 0}}
       checks -> refused_checks(checks, context, TicketJourney.unproved_message(checks) <> "\n")
     end
+  end
+
+  # The open checks without the `removed` ones whose text is gone, which are recorded as proved;
+  # one whose text is still there says where (`found`).
+  defp searched(open, context) do
+    {removed, others} = Enum.split_with(open, &(Map.get(&1, :type) == "removed"))
+    faults = Enum.map(removed, &{&1, CheckSearch.fault(context.workspace, &1)})
+    gone = for {check, nil} <- faults, do: check
+    if gone != [], do: sink(context).prove_searched(context, gone)
+    others ++ for({check, fault} <- faults, is_binary(fault), do: Map.put(check, :found, fault))
   end
 
   defp failed_proofs(context) do
     case sink(context).proof_claims(context) do
       [] -> []
-      claims -> CheckProof.unproved(claims, sink(context).step_events(context), &in_checkout?(context, &1))
+      claims -> CheckProof.unproved(claims, sink(context).step_events(context), &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1))
     end
   end
 

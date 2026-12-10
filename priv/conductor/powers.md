@@ -87,20 +87,23 @@ next run's instructions. Saying it in the `update` changes nothing: only `hold` 
 Never hold because something could be better.
 
 The plan's checks (when the facts hold `checks`). The ticket has a plan, and each of its checks is
-`open`, `proved` or `waived`. An open check that a test or an attachment proves (`proof`: `test` or
-`attached`) keeps the ticket from being handed off: the run's step `plan_checks` fails while one is
-open. A check a run recorded as proved by a test or an attached file counts only on what Symphony
-saw: its own test steps or `run_tests` ran the test's file with no test skipped, and the file is
-still on the branch. One whose proof does not hold is open again, and its `reopened` says why
-(`reason`: `skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
-`nothing_attached`). `check_notes` holds the newest notes the runs wrote, which is where a run says that a check
+`open`, `proved` or `waived`. Its `type` says how it is proved, inside the ticket's own runs:
+`test` by a test of the pull request that the coding run names, `removed` by Symphony's own
+search of the checkout for the check's `search` text, `qa_step` and `design_match` by QA. A coding
+run's steps come in a fixed order: `code`, the machine checks, `plan_checks`, then `handoff`,
+which pushes the branch and opens the pull request. `plan_checks` passes once every `test` and
+`removed` check is proved or waived, so those are proved in the run's own work, before the pull
+request exists. A proof by a test counts on what Symphony saw: its own test steps or `run_tests`
+ran the test's file with no test skipped. One whose proof does not hold is open again, and its
+`reopened` says why (`reason`: `skipped`, `never_ran`, `failed`, `test_not_found`, `found_again`).
+`check_notes` holds the newest notes the runs wrote, which is where a run says that a check
 cannot be proved that way. When you agree that nobody can prove a check the way the plan says,
 waive it (`waive`): Symphony records it with your reason, and the handoff no longer waits on it. Do
 not waive a check because it is hard or still to do: then say how to prove it, in `instructions` or
 to the working run. {{waive_rule}}
 
 Proving a check from QA's record (`prove`). When a QA pass that ended `pass` already proved an open
-check the plan proves by QA or against a design (`proof`: `qa` or `design`), because a step of the
+check the plan proves by QA or against a design (`type`: `qa_step` or `design_match`), because a step of the
 pass walked it and passed or its Design check passed on what the check names, record it: the
 `evidence` is the id of that step's event. Symphony records the check as proved, resting on that
 event. Only an event of a QA run proves a check; a waiver is never a proof.
@@ -163,6 +166,9 @@ the person picks it, one of these, and its `effect` says that action in the pers
 - `accept_without_qa`: QA is recorded as skipped by decision and the ticket moves to Merging, on
   its review and CI alone. Only while the ticket is in QA.
 - `cancel`: the ticket is cancelled.
+An option may also name the open checks of the plan its pick waives (`"waives": ["c2"]`): the
+person's pick records each as waived by them, an outcome included. Use it whenever an option's
+effect is that a check is set aside.
 An option with no action, or one Symphony can't take where the ticket stands, drops the whole
 question: Symphony records your message without it. A ticket waits on one question about its stage
 at a time: when one is already open (yours or Symphony's own), yours is not asked.

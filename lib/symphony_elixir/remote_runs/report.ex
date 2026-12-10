@@ -14,7 +14,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   its `run_checks` and `run_tests` tools record (`checks.ran`, `tests.ran`), which the runner runs
   in the sandbox; they pass the catalog and are recorded as the run's agent, of the kind of the spec
   Symphony kept for the run (`SymphonyElixir.RemoteRuns.RunSpec.stored/1`), so a run with no spec
-  cannot report them. Two reports are not ticket
+  cannot report them. Some reports are not ticket
   events but what the walker's sink does on the Mac, applied the same way here:
 
     * `checks.refused` (`check_ids`, the checks of the plan the run met open or with a proof that
@@ -22,7 +22,11 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       repository its checkout no longer holds): the refusal `SymphonyElixir.ChecksHold.refused/4`
       records, on the checks of those ids that are still open and on those whose proof Symphony
       finds not to hold (`SymphonyElixir.CheckProof.unproved/3`, the proofs by a test judged again
-      from its own record);
+      from its own record), with `found_again`, the ids of the proved `removed` checks whose
+      search finds their text in the checkout again;
+    * `checks.searched` (`check_ids`, the open `removed` checks of the plan whose search found
+      nothing in the run's checkout, and the `head`): each is recorded as proved by the search
+      (`SymphonyElixir.TicketJourney.prove_searched/4`);
     * `step.transcript` (`event_id`, the `step.completed` the agent recorded, and its `step_id`),
       with the transcript as its artifact: the artifact is kept and put on that event
       (`SymphonyElixir.TicketEvents.attach_artifacts/2`).
@@ -61,11 +65,11 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   # What the step walker records through its sink, the runner's own events and what the agent's
   # tools run in the sandbox record. Nothing else a machine may write to a ticket (a verdict, a
   # proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused step.transcript checks.ran tests.ran)
+  @reportable_types ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
   # The reportable types the run's agent records, through the tools the runner runs for it.
   @agent_types ~w(checks.ran tests.ran)
   # The reportable types that are not ticket events but what the walker's sink does on the Mac.
-  @sink_actions ~w(checks.refused step.transcript agent.usage agent.activity)
+  @sink_actions ~w(checks.refused checks.searched step.transcript agent.usage agent.activity)
   # The reportable types whose payload names the run: set from the path, never from the body.
   @run_types ~w(run.prepared run.setup_step runtime.added service.started agent.event run.finished)
   # The reportable types of the run's setup, which its waiting task follows (`HostRun.notify_setup/3`).
@@ -306,7 +310,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     claims = Enum.filter(TicketJourney.proof_claims(progress.issue_id), &(&1.id in payload.check_ids))
     # Reports are applied in order, so the record holds every test run the runner saw before it
     # refused: the proofs are judged here again, and only the checkout's files on the runner's word.
-    failing = CheckProof.unproved(claims, events, &(&1 not in payload.missing_files))
+    searched = fn claim -> if claim.id in payload.found_again, do: "the search for `#{claim.search}` finds it in the run's checkout again." end
+    failing = CheckProof.unproved(claims, events, &(&1 not in payload.missing_files), searched)
     open = Enum.filter(TicketJourney.unproved(progress.issue_id), &(&1.id in payload.check_ids))
 
     # What follows a refusal (`:retry` or `:ask`) the runner reads from `GET unproved_checks`.
@@ -316,6 +321,13 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     end
 
     :ok
+  end
+
+  # Only the `removed` checks that are open are proved: the runner's search is Symphony's own code,
+  # and its word covers nothing else.
+  defp keep(run_id, progress, %{type: "checks.searched", payload: payload}) do
+    open = for %{type: "removed"} = check <- TicketJourney.unproved(progress.issue_id), check.id in payload.check_ids, do: check
+    TicketJourney.prove_searched(progress.repo_key, progress.issue_id, open, run_id: run_id, head_sha: payload.head)
   end
 
   # The agent's token usage is not a ticket event: the run's waiting task hands it to the orchestrator
@@ -429,10 +441,19 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     head = Map.get(payload, "head")
 
     missing = Map.get(payload, "missing_files") || []
+    found_again = Map.get(payload, "found_again") || []
 
-    if Enum.all?(ids, &is_binary/1) and (is_nil(head) or (is_binary(head) and Regex.match?(@head_sha, head))) and is_list(missing) and Enum.all?(missing, &is_binary/1),
-      do: {:ok, %{check_ids: ids, head: head, missing_files: missing}},
-      else: {:error, ["payload needs check_ids as strings, head as 40 hex digits or nothing, and missing_files as strings or nothing"]}
+    if strings?(ids) and head?(head) and strings?(missing) and strings?(found_again),
+      do: {:ok, %{check_ids: ids, head: head, missing_files: missing, found_again: found_again}},
+      else: {:error, ["payload needs check_ids as strings, head as 40 hex digits or nothing, and missing_files and found_again as strings or nothing"]}
+  end
+
+  defp check_payload(_run_id, "checks.searched", %{"check_ids" => [_ | _] = ids} = payload, _actor) do
+    head = Map.get(payload, "head")
+
+    if strings?(ids) and head?(head),
+      do: {:ok, %{check_ids: ids, head: head}},
+      else: {:error, ["payload needs check_ids as strings and head as 40 hex digits or nothing"]}
   end
 
   defp check_payload(_run_id, "step.transcript", %{"event_id" => event_id, "step_id" => step_id}, _actor) when is_binary(event_id) and is_binary(step_id),
@@ -556,4 +577,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   end
 
   defp check_head_sha(_head_sha), do: {:error, ["head_sha must be 40 hex digits"]}
+
+  defp strings?(values), do: is_list(values) and Enum.all?(values, &is_binary/1)
+  defp head?(head), do: is_nil(head) or (is_binary(head) and Regex.match?(@head_sha, head))
 end

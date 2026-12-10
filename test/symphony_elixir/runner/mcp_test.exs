@@ -307,7 +307,7 @@ defmodule SymphonyElixir.Runner.McpTest do
         "recommendation_reason" => "Shorter",
         "options" => [
           %{"label" => "A", "effect" => "Uses A", "recommended" => true, "unlocks" => ["WORKFLOW.md"]},
-          %{"label" => "B", "effect" => "Uses B"}
+          %{"label" => "B", "effect" => "Uses B", "waives" => ["c2"]}
         ]
       }
     }
@@ -326,7 +326,7 @@ defmodule SymphonyElixir.Runner.McpTest do
              "recommendation_reason" => "Shorter",
              "options" => [
                %{"label" => "A", "effect" => "Uses A", "recommended" => true, "unlocks" => ["WORKFLOW.md"]},
-               %{"label" => "B", "effect" => "Uses B"}
+               %{"label" => "B", "effect" => "Uses B", "waives" => ["c2"]}
              ]
            }
   end

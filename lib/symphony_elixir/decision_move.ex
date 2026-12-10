@@ -17,6 +17,10 @@ defmodule SymphonyElixir.DecisionMove do
   it may carry waivers (`waive`): checks of the ticket's plan recorded as waived before the move,
   each with its reason (`SymphonyElixir.ChecksHold`'s "Waive them and pass it on").
 
+  An option may also waive checks and move nothing: a run's or the Conductor's question names the
+  checks an option's pick waives (`waives`), validated when it is asked (`with_waivers/2`), and the
+  person's pick records them as the person's (`waive_picked/3`), outcomes included.
+
   A move back to Code Review from Rework with the pull request as it is (`handoff`, an option's
   "back to review unchanged": the Conductor's `back_to_review` action, a run's question option with
   `back_to_review`) leaves the ticket as a finished rework leaves it: the handoff for the head is
@@ -62,6 +66,71 @@ defmodule SymphonyElixir.DecisionMove do
     if state == rework_state,
       do: {:ok, %{to: code_review_state, handoff: %{head: head}}},
       else: {:error, "sends the pull request back to review unchanged, but the ticket is in #{state}, not #{rework_state}"}
+  end
+
+  @doc """
+  `options` as a Question keeps them: an option that names checks of the plan of the ticket
+  `issue_id` its pick waives (`waives`, their ids) carries the waivers as data (`waive`, each with
+  the pick as its reason), so the person's pick records them (`waive_picked/4`). Every id must be an
+  open check of the current plan: `{:error, message}` names the ones that are not, and the open ones.
+  """
+  @spec with_waivers([map()], String.t() | nil) :: {:ok, [map()]} | {:error, String.t()}
+  def with_waivers(options, issue_id) when is_list(options) do
+    named = options |> Enum.flat_map(&List.wrap(Map.get(&1, :waives))) |> Enum.uniq()
+
+    cond do
+      named == [] ->
+        {:ok, options}
+
+      not Enum.all?(named, &is_binary/1) ->
+        {:error, "Each option's `waives` must be a list of check ids, as strings."}
+
+      true ->
+        open = if is_binary(issue_id), do: Enum.map(TicketChecks.open(issue_id), & &1.id), else: []
+
+        case named -- open do
+          [] -> {:ok, Enum.map(options, &waiving/1)}
+          unknown -> {:error, "`waives` names #{Enum.join(unknown, ", ")}, not open checks of the ticket's plan. The open checks: #{Enum.join(open, ", ")}."}
+        end
+    end
+  end
+
+  defp waiving(%{waives: [_id | _rest] = ids} = option) do
+    reason = "The person waived it: they picked “#{Map.get(option, :label)}”."
+    option |> Map.delete(:waives) |> Map.put(:waive, Enum.map(ids, &%{check_id: &1, reason: reason}))
+  end
+
+  defp waiving(option), do: Map.delete(option, :waives)
+
+  @doc """
+  Records the waivers the option the person picked carries (`question`'s answered option, by its
+  number), as the person's, on `repo_key`'s ticket `issue_id`. An option that carries none, or a
+  free-text answer, records nothing.
+  """
+  @spec waive_picked(String.t() | nil, String.t(), map()) :: :ok
+  def waive_picked(repo_key, issue_id, %{answer: %{option: number}, options: options}) when is_integer(number) do
+    record_waivers(repo_key, issue_id, options |> Enum.at(number - 1) |> picked_waivers())
+    :ok
+  end
+
+  def waive_picked(_repo_key, _issue_id, _question), do: :ok
+
+  defp picked_waivers(%{waive: waivers}) when is_list(waivers), do: for(%{check_id: id, reason: reason} <- waivers, do: %{check_id: id, reason: reason})
+  defp picked_waivers(_option), do: nil
+
+  @doc """
+  Whether the person's answer to a question on the ticket `ticket` waives the check `check_id`: an
+  answered question whose picked option carries that waiver.
+  """
+  @spec person_waives?([map()], String.t()) :: boolean()
+  def person_waives?(answered, check_id) when is_list(answered) do
+    Enum.any?(answered, fn
+      %{answer: %{option: number, by: %{kind: :person}}, options: options} when is_integer(number) ->
+        options |> Enum.at(number - 1) |> picked_waivers() |> List.wrap() |> Enum.any?(&(&1.check_id == check_id))
+
+      _question ->
+        false
+    end)
   end
 
   @doc "`option` carrying `move`: picking it makes the move."

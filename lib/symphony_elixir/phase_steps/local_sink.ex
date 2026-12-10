@@ -70,6 +70,9 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
   def proof_claims(context), do: TicketJourney.proof_claims(context.issue_id)
 
   @impl true
+  def prove_searched(context, checks), do: TicketJourney.prove_searched(context.repo_key, context.issue_id, checks, run_id: Map.get(context, :run_id), head_sha: head(context))
+
+  @impl true
   def refuse_checks(context, checks), do: ChecksHold.refused(context.repo_key, context.issue_id, checks, %{run_id: Map.get(context, :run_id)})
 
   @impl true
@@ -118,4 +121,7 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
 
   @impl true
   def handoff_state(context), do: TransitionGuard.target(:handoff, %{settings: Config.settings_for_repo!(context.repo_key)})
+
+  defp head(%{changes: %{head: head}}) when is_binary(head), do: head
+  defp head(_context), do: nil
 end

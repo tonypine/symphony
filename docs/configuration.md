@@ -1868,7 +1868,7 @@ whole check.
 
 A groomed ticket's plan can spare the `macos_app` pass a path match started. When the plan says
 nothing on screen changes (its layers hold neither `screen` nor `gallery`), holds no check QA
-proves (`proof: qa` or `design`, open or closed) and the pass is not asked live, a changed Swift
+proves (a `qa_step` or `design_match` check, open or closed) and the pass is not asked live, a changed Swift
 file alone does not start the pass: the decision is a skip, with the reason "the plan says nothing
 on screen changes and has no QA or design check, so there is nothing for QA to judge". A
 `qa:macos_app` label still runs it, a plan that says something is on screen still gets its pass,
@@ -3567,8 +3567,11 @@ words, goes to the `code` step, in its prompt. A later QA failure of the same cl
 
 The `plan_checks` step (`symphony:checks`) runs no shell command, while the run keeps its slot. It
 guards the handoff of a ticket with a plan: it fails back to the step's `on_fail`, naming them,
-while a check of the plan that a test or an attachment proves (`proof: test`, `proof: attached`) is
-open, and passes at once when none is, or when the ticket has no plan. A check a run recorded as
+while a check of the plan that the coding work proves (a `test` or `removed` check) is
+open, and passes at once when none is, or when the ticket has no plan. A `removed` check is the step's own to prove: it searches the checkout for the check's `search`
+text, as written, in tracked and untracked files, under the check's `path` when it names one,
+records the check as proved when it finds nothing, and names the files that hold the text when it
+finds some; a proved one whose text is found again is opened again. A check a run recorded as
 proved by a test, or by an attached file of the repository, counts only while what the proof rests
 on is something Symphony saw: the newest run that was given the test's file (a test step of the
 step list, or a `run_tests` call) passed it with no test skipped or excluded, and the attached

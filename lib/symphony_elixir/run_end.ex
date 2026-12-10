@@ -675,8 +675,8 @@ defmodule SymphonyElixir.RunEnd do
     end
   end
 
-  # A groomed ticket is not handed off while a check of its plan that a test or an attachment
-  # proves is open (`SymphonyElixir.TicketJourney.unproved/1`): a push is not gated by the step the
+  # A groomed ticket is not handed off while a `test` or `removed` check of its plan
+  # is open (`SymphonyElixir.TicketJourney.unproved/1`): a push is not gated by the step the
   # run is on, so the step list's `symphony:checks` guard alone would not hold it.
   defp hand_off_to_state(%Issue{id: issue_id} = issue, post_pr_state, reason, run_context) do
     case TicketJourney.unproved(issue_id) do

@@ -61,6 +61,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     "qa" => " by QA",
     "design" => " against the design",
     "attached" => " by an attachment",
+    "search" => " by a search that found nothing",
     "sub_tickets" => " by its sub-tickets"
   }
   @intervened %{

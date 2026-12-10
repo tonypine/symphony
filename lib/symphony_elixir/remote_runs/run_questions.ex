@@ -36,7 +36,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
 
   @step_id_max 200
   @request_fields ~w(title question why if_unanswered recommendation_reason)
-  @option_fields ~w(label effect recommended tradeoffs unlocks)
+  @option_fields ~w(label effect recommended tradeoffs unlocks waives)
   @tradeoff_fields ~w(kind text)
   @asker_name "The run"
 
@@ -161,13 +161,14 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   defp option?(%{"label" => label, "effect" => effect} = option) when is_binary(label) and is_binary(effect) do
     recommended = Map.get(option, "recommended")
     tradeoffs = Map.get(option, "tradeoffs")
-    unlocks = Map.get(option, "unlocks")
 
     (is_nil(recommended) or is_boolean(recommended)) and (is_nil(tradeoffs) or (is_list(tradeoffs) and Enum.all?(tradeoffs, &tradeoff?/1))) and
-      (is_nil(unlocks) or (is_list(unlocks) and Enum.all?(unlocks, &is_binary/1)))
+      texts_or_absent?(Map.get(option, "unlocks")) and texts_or_absent?(Map.get(option, "waives"))
   end
 
   defp option?(_option), do: false
+
+  defp texts_or_absent?(value), do: is_nil(value) or (is_list(value) and Enum.all?(value, &is_binary/1))
 
   defp tradeoff?(%{"kind" => kind, "text" => text}), do: is_binary(kind) and is_binary(text)
   defp tradeoff?(_tradeoff), do: false

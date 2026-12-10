@@ -2,13 +2,15 @@ defmodule SymphonyElixir.CheckProof do
   @moduledoc """
   Whether a recorded proof of a plan's check (`SymphonyElixir.TicketChecks`) still holds: a check
   proved `by: test` or `by: attached` is a claim of the run that recorded it, and it counts only
-  while what it rests on is something Symphony itself saw.
+  while what it rests on is something Symphony itself saw. A proved `removed` check
+  (`SymphonyElixir.CheckType`) rests on its search, whoever recorded the proof.
 
   `claims/2` reads what each such proof rests on (`rests_on`), from the ticket's whole ledger:
 
     * `%{test: file}`: the test file a `by: test` proof names, the path its `test` opens with
       (`test/x_test.exs: the test`, `test/x_test.exs:12`);
     * `%{file: path}`: the repository file a `by: attached` proof names as its `evidence`;
+    * `%{search: text}`: the text a `removed` check searches the repository for;
     * `%{unproved: reason}`: a proof that rests on nothing Symphony can look at, a `test` that
       names no file (`test_not_found`) or an attachment that names neither an event of the ticket
       nor a file (`nothing_attached`).
@@ -27,7 +29,9 @@ defmodule SymphonyElixir.CheckProof do
       skipped tests, so a skip in the run cannot be told from the test the proof names; a file no
       run was given is `never_ran`, with the reason of the step list's changed-tests step when the
       repository's manifest leaves it empty;
-    * a repository file counts while the checkout holds it (`file?`), else `attachment_removed`.
+    * a repository file counts while the checkout holds it (`file?`), else `attachment_removed`;
+    * a search counts while it finds nothing in the checkout (`searched` says why it does not:
+      `SymphonyElixir.CheckSearch.fault/2`), else `found_again`.
 
   Nothing is read from what an agent wrote in prose: the events and the checkout are the only
   sources.
@@ -35,7 +39,7 @@ defmodule SymphonyElixir.CheckProof do
 
   alias SymphonyElixir.TicketChecks
 
-  @reasons ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached)
+  @reasons ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached found_again)
   @claimed_by ["test", "attached"]
   @test_file ~r{^\s*((?:[\w.@+-]+/)*[\w.@+-]+\.\w+)(?::\d+)*(?::?\s|$)}u
   @changed_tests_step "tests_changed"
@@ -48,19 +52,22 @@ defmodule SymphonyElixir.CheckProof do
   def reasons, do: @reasons
 
   @doc """
-  The checks of `checks` (`SymphonyElixir.TicketChecks.list/1`) proved by a test or by an
-  attachment that names no event of the ticket (`events`, the whole ledger), each with what its
-  proof rests on (see the moduledoc).
+  The checks of `checks` (`SymphonyElixir.TicketChecks.list/1`) proved by a test, by an
+  attachment that names no event of the ticket (`events`, the whole ledger) or, for a `removed`
+  check, by its search, each with what its proof rests on (see the moduledoc).
   """
   @spec claims([TicketChecks.check()], [map()]) :: [claim()]
   def claims(checks, events) when is_list(checks) and is_list(events) do
     ids = MapSet.new(events, & &1.id)
 
     for %{state: :proved, proved_by: %{by: by} = proof} = check <- checks,
-        by in @claimed_by,
-        rests_on = rests_on(by, proof, ids),
+        rests_on = claim(check, by, proof, ids),
         do: Map.put(check, :rests_on, rests_on)
   end
+
+  defp claim(%{type: "removed", search: search}, _by, _proof, _ids), do: %{search: search}
+  defp claim(_check, by, proof, ids) when by in @claimed_by, do: rests_on(by, proof, ids)
+  defp claim(_check, _by, _proof, _ids), do: nil
 
   defp rests_on("test", proof, _ids) do
     case test_file(proof.test) do
@@ -96,16 +103,22 @@ defmodule SymphonyElixir.CheckProof do
   @doc """
   The claims of `claims` that do not hold, each with why (`unproved`: `reason` and `text`), judged
   against the ticket's `events` (oldest first) and the checkout: `file?` says whether it holds a
-  path. See the moduledoc.
+  path, and `searched` says why a `removed` check's search does not prove it (nil when its text
+  is gone). See the moduledoc.
   """
-  @spec unproved([claim()], [map()], (String.t() -> boolean())) :: [claim()]
-  def unproved(claims, events, file?) when is_list(claims) and is_list(events) and is_function(file?, 1) do
+  @spec unproved([claim()], [map()], (String.t() -> boolean()), (claim() -> String.t() | nil)) :: [claim()]
+  def unproved(claims, events, file?, searched \\ fn _claim -> nil end)
+      when is_list(claims) and is_list(events) and is_function(file?, 1) and is_function(searched, 1) do
     runs = Enum.flat_map(events, &test_run/1)
     empty = empty_reason(events)
 
     for %{rests_on: rests_on} = claim <- claims,
-        {reason, text} <- List.wrap(fault(rests_on, claim, runs, empty, file?)),
+        {reason, text} <- List.wrap(fault(rests_on, claim, runs, empty, {file?, searched})),
         do: Map.put(claim, :unproved, %{reason: reason, text: text})
+  end
+
+  defp fault(%{search: _text}, claim, _runs, _empty, {_file?, searched}) do
+    with text when is_binary(text) <- searched.(claim), do: {"found_again", text}
   end
 
   defp fault(%{unproved: "test_not_found"}, claim, _runs, _empty, _file?),
@@ -114,7 +127,7 @@ defmodule SymphonyElixir.CheckProof do
   defp fault(%{unproved: "nothing_attached"}, _claim, _runs, _empty, _file?),
     do: {"nothing_attached", "nothing is attached: the proof names neither an `evidence` event of this ticket nor a file of the repository."}
 
-  defp fault(%{file: path}, _claim, _runs, _empty, file?) do
+  defp fault(%{file: path}, _claim, _runs, _empty, {file?, _searched}) do
     if file?.(path), do: nil, else: {"attachment_removed", "the attached file `#{path}` is not on the branch any more."}
   end
 

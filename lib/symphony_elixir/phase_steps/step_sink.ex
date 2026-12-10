@@ -28,7 +28,7 @@ defmodule SymphonyElixir.PhaseSteps.StepSink do
   @doc "All the ticket's events like `step_events/1`, but an error when the ledger cannot be read, which the findings step reports."
   @callback read_ticket_events(context :: map()) :: {:ok, [map()]} | {:error, term()}
 
-  @doc "The checks of the ticket's plan that no test or attachment proves yet."
+  @doc "The open checks of the ticket's plan the coding work proves: by a test, by Symphony's search, or by an attachment."
   @callback unproved_checks(context :: map()) :: [map()]
 
   @doc """
@@ -36,6 +36,12 @@ defmodule SymphonyElixir.PhaseSteps.StepSink do
   with what it rests on (`SymphonyElixir.TicketJourney.proof_claims/1`).
   """
   @callback proof_claims(context :: map()) :: [map()]
+
+  @doc """
+  Records the `removed` checks of `checks` as proved by Symphony's search of the run's checkout,
+  which found nothing (`SymphonyElixir.CheckSearch`).
+  """
+  @callback prove_searched(context :: map(), checks :: [map()]) :: :ok
 
   @doc """
   Records that the run met `checks` nobody can prove, and answers what to do: `:retry` the first

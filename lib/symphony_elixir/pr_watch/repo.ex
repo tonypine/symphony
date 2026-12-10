@@ -1484,7 +1484,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # a step carries the ticket on to it: the code is behind the plan (a version written after the newest
   # coding run started) or the Conductor held it, else whether a check the next step owes is open. In
   # Merging, and in CI Fix on the way back to it, that is every open check;
-  # before it, a check a test or an attachment proves, as at the handoff (QA proves its own).
+  # before it, a `test` or `removed` check, as at the handoff (QA proves `qa_step` and `design_match`).
   defp merge_guard(%{phase: phase, issue: %{id: issue_id}, ticket: ticket}) when phase in @guarded_phases do
     case TicketJourney.outdated(issue_id) do
       nil -> if owed(issue_id, phase, ticket.origin) == [], do: :clear, else: :open_checks

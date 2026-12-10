@@ -1144,7 +1144,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
         [issue_part, context_part] = String.split(issue_part, "Review criteria.", parts: 2)
 
         assert issue_part =~ "Description:\n<linear_ticket_plan>\n## Ask\n\nMake the reviewer read the plan.\n\n## Plan\n\nHand the reviewer the plan."
-        assert issue_part =~ "- [c1] outcome, proof: test, open: The reviewer reads the plan.\n</linear_ticket_plan>"
+        assert issue_part =~ "- [c1] outcome, test, open: The reviewer reads the plan.\n</linear_ticket_plan>"
         assert context_part =~ "[c1] The reviewer reads the plan."
         refute prompt =~ "Reviewer findings need quoted evidence."
       after

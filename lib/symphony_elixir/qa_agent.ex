@@ -22,7 +22,7 @@ defmodule SymphonyElixir.QaAgent do
   require Logger
 
   alias SymphonyElixir.AgentSandboxConfig
-  alias SymphonyElixir.{AgentTelemetry, RunStore, TicketChecks, TicketPlan}
+  alias SymphonyElixir.{AgentTelemetry, CheckType, RunStore, TicketChecks, TicketPlan}
   alias SymphonyElixir.Decisions
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.Issue
@@ -971,7 +971,7 @@ defmodule SymphonyElixir.QaAgent do
     Plan:
     #{parent_plan(parent.plan)}
     Checks:
-    #{parent.checks |> Enum.map_join("\n", &"- [#{&1.id}] #{&1.kind}, proof: #{&1.proof}, #{&1.state}: #{&1.statement}") |> blank_or("(none)")}
+    #{parent.checks |> Enum.map_join("\n", &"- [#{&1.id}] #{&1.kind}, #{CheckType.of(&1)}, #{&1.state}: #{&1.statement}") |> blank_or("(none)")}
     """
   end
 
