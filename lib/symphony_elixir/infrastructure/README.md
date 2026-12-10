@@ -421,9 +421,14 @@ the Mac app reads the view again on each notice. Nothing polls.
   retry's wait starts over. Changes within 2 s are one, and one look follows
   another no sooner than 30 s after it, so a busy network never becomes a stream of Cloudflare writes.
   `NetworkWatch` reads the OS's monitor (`route -n monitor` on a Mac, so a Mac running Symphony without
-  the app has it, `ip monitor address route` on Linux) and counts only an address of its own interfaces
-  coming or going (not AirDrop's, a VPN's or the VMs' bridge's, nor a link-local one) and the default route
-  changing; on Linux the loss of an address or route there before Symphony started counts too: the Mac's routing socket also prints several `RTM_MISS` a
+  the app has it, `ip monitor address route` on Linux) and counts only an address of the machine's own
+  interfaces coming or going and the default route changing. Left out on a Mac: `awdl`, `llw`, `utun`, `ipsec`,
+  `bridge`, `anpi`, `ap`, `gif`, `stf`, `lo` (AirDrop, Continuity, VPNs, the VMs' bridge) and every IPv6 address
+  (`route` can't tell a daily-rotating privacy address from a lasting one; a new IPv6 network changes the IPv6
+  default route, which counts). Left out on Linux: `docker`, `br-`, `veth`, `virbr`, `tailscale`, `wg`, `tun`,
+  `cni`, `flannel`, `vxlan`, `lo` (containers, VMs, VPNs), link-local and `temporary` addresses; the loss of an
+  address or route there before Symphony started counts. The app compares only the Mac's physical interfaces
+  (Wi-Fi, wired, cellular, not the peer or virtual ones above) and the path's status: the Mac's routing socket also prints several `RTM_MISS` a
   second, which would make the trigger a poll. The monitor is killed when Symphony stops; on a Mac the app's `NWPathMonitor`
   (`NetworkChangeNotifier`) also sends `POST /api/v1/control/infrastructure/network_changed`, the same
   change, taken as one. The doubling wait below is only for a failure no new event follows.

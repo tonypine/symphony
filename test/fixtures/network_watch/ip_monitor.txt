@@ -1,15 +1,25 @@
-# `ip monitor address route` on Linux (iproute2's format): a DHCP lease, a container network, an IPv6
-# lifetime renewal, the lease lost, then Wi-Fi's address and default route, there before the watch started, gone.
+# `ip monitor address route` on Linux (iproute2's format): a DHCP lease, Docker's and a Compose network's
+# bridges and Tailscale's address (not counted), an IPv6 address, its lifetime renewal and a temporary
+# (privacy) address (not counted), the lease lost, then Wi-Fi's address and default route, there before the
+# watch started, gone, and the Compose network removed (not counted).
 2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global dynamic eth0
        valid_lft 86400sec preferred_lft 86400sec
 local 10.0.0.5 dev eth0 table local proto kernel scope host src 10.0.0.5
 broadcast 10.0.0.255 dev eth0 table local proto kernel scope link src 10.0.0.5
 10.0.0.0/24 dev eth0 proto kernel scope link src 10.0.0.5
 default via 10.0.0.1 dev eth0 proto dhcp src 10.0.0.5 metric 100
+4: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0
+       valid_lft forever preferred_lft forever
+5: br-1a2b3c4d5e6f    inet 172.18.0.1/16 brd 172.18.255.255 scope global br-1a2b3c4d5e6f
+       valid_lft forever preferred_lft forever
+6: tailscale0    inet 100.101.102.103/32 scope global tailscale0
+       valid_lft forever preferred_lft forever
 7: vethab12@if6    inet6 fe80::d0a1:2ff:fe3b:4c5d/64 scope link
        valid_lft forever preferred_lft forever
 172.18.0.0/16 dev br-1a2b proto kernel scope link src 172.18.0.1 linkdown
 2: eth0    inet6 2001:db8::5/64 scope global dynamic mngtmpaddr
+       valid_lft 86400sec preferred_lft 14400sec
+2: eth0    inet6 2001:db8::a1b2:c3d4:e5f6:1/64 scope global temporary dynamic
        valid_lft 86400sec preferred_lft 14400sec
 2: eth0    inet6 2001:db8::5/64 scope global dynamic mngtmpaddr
        valid_lft 86300sec preferred_lft 14300sec
@@ -19,3 +29,4 @@ Deleted 2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global dynamic eth0
 Deleted 10.0.0.0/24 dev eth0 proto kernel scope link src 10.0.0.5
 Deleted default via 192.168.1.1 dev wlan0 proto dhcp metric 600
 Deleted 3: wlan0    inet 192.168.1.9/24 brd 192.168.1.255 scope global dynamic wlan0
+Deleted 5: br-1a2b3c4d5e6f    inet 172.18.0.1/16 brd 172.18.255.255 scope global br-1a2b3c4d5e6f

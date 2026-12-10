@@ -12,12 +12,16 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
     the default route added, removed or changed (`RTM_ADD`, `RTM_DELETE`, `RTM_CHANGE` whose
     destination is `default`). Not an address of a peer or virtual interface (`awdl`, `llw`, `utun`,
     `ipsec`, `bridge`, `anpi`, `ap`, `gif`, `stf`, `lo`: AirDrop, Continuity, VPNs, the VMs'
-    bridge) nor a link-local one (`fe80::`). Not `RTM_IFINFO`: it names the interface by number
+    bridge) nor an IPv6 one (route prints no flag telling a temporary, privacy address, which
+    rotates daily, from a lasting one; a new IPv6 network changes the IPv6 default route, which
+    counts). Not `RTM_IFINFO`: it names the interface by number
     only, so a peer one can't be told apart, and a real interface going up or down also adds or
     removes its addresses and default route. The routing socket's other messages (`RTM_MISS`,
     several a second on a busy Mac; `RTM_GET`, `RTM_RESOLVE`, the host routes cloned per peer) are
     not changes;
-  - on Linux, a global address added or deleted (not a link-local or host-scope one, nor the same
+  - on Linux, a global address added or deleted (not a link-local or host-scope one, not a
+    `temporary` IPv6 privacy one, not one of a container's, VM's or VPN's interface: `docker`,
+    `br-`, `veth`, `virbr`, `tailscale`, `wg`, `tun`, `cni`, `flannel`, `vxlan`, `lo`; nor the same
     address told again when its lifetime is renewed) and a default route added or deleted (not the
     same route told again). A deletion always counts, of an address or route seen since the watch
     started or of one there before it.
@@ -40,6 +44,8 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
   @settle_ms 2_000
   @mac_address_messages ~w(RTM_NEWADDR RTM_DELADDR)
   @mac_peer_interfaces ~w(awdl llw utun ipsec bridge anpi ap gif stf lo)
+  @mac_link ~r/^([a-z]+)\d+:[0-9a-f.]*$/
+  @linux_virtual ~w(docker br- veth virbr tailscale wg tun cni flannel vxlan)
   @mac_route_messages ~w(RTM_ADD RTM_DELETE RTM_CHANGE)
 
   @typedoc """
@@ -100,13 +106,13 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
   end
 
   # " 255.255.255.0 en0:a4.83.e7.0.0.1 192.168.50.20 192.168.50.255": the interface is the link
-  # address's name ("en0:…"); a link-local address or a peer interface's is not this Mac's place on
-  # the network.
+  # address's name ("en0:…"); a peer interface's address is not this Mac's place on the network, nor
+  # an IPv6 one: route prints no flag to tell a temporary (privacy) address, which rotates daily,
+  # from a lasting one, and a new IPv6 network changes the IPv6 default route, which counts.
   defp own_address?(line) do
-    tokens = String.split(line)
-    interface = Enum.find_value(tokens, &(Regex.run(~r/^([a-z]+)\d+:[0-9a-f.]*$/, &1, capture: :all_but_first) || nil))
-    peer? = match?([_prefix], interface) and hd(interface) in @mac_peer_interfaces
-    not peer? and not Enum.any?(tokens, &String.starts_with?(&1, "fe80:"))
+    {links, addresses} = line |> String.split() |> Enum.split_with(&Regex.match?(@mac_link, &1))
+    peer? = Enum.any?(links, &(@mac_link |> Regex.run(&1, capture: :all_but_first) |> hd() |> Kernel.in(@mac_peer_interfaces)))
+    not peer? and not Enum.any?(addresses, &String.contains?(&1, ":"))
   end
 
   # A message's addresses come on the line after its "sockaddrs:" one.
@@ -124,7 +130,7 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
     cond do
       match = Regex.run(~r/^\d+:\s+(\S+)\s+inet6?\s+(\S+).*\bscope global\b/, line) ->
         [_line, interface, address] = match
-        "address #{interface} #{address}"
+        if own_interface?(interface) and not (line =~ ~r/\btemporary\b/), do: "address #{interface} #{address}"
 
       match = Regex.run(~r/^default\s+via\s+(\S+)\s+dev\s+(\S+)/, line) ->
         [_line, gateway, interface] = match
@@ -133,6 +139,12 @@ defmodule SymphonyElixir.Infrastructure.NetworkWatch do
       true ->
         nil
     end
+  end
+
+  # "br-1a2b@if6": a container's, a VM's or a VPN's interface is not this machine's place on the network.
+  defp own_interface?(interface) do
+    name = interface |> String.split("@") |> hd()
+    name != "lo" and not String.starts_with?(name, @linux_virtual)
   end
 
   defp mac?(os), do: os == {:unix, :darwin}

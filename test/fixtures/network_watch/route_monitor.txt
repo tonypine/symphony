@@ -1,7 +1,7 @@
 # `route -n monitor` on a Mac. The RTM_MISS blocks are as recorded (2026-12-10; the peer addresses replaced by
 # documentation ones): 94 in 20 s, and nothing else, on a quiet Mac. The others follow route(8)'s print format:
-# en0's address and the default route count; AirDrop's (awdl0), a VPN's (utun4), the VMs' bridge (bridge100), a
-# link-local address and RTM_IFINFO (an interface by number only) don't.
+# en0's IPv4 address and the default route count; AirDrop's (awdl0), a VPN's (utun4), the VMs' bridge (bridge100),
+# a link-local or a daily-rotating IPv6 address on en0, and RTM_IFINFO (an interface by number only) don't.
 got message of size 120 on Thu Dec 10 18:07:40 2026
 RTM_MISS: Lookup failed on this address: len 120, pid: 0, seq 0, errno 0, flags:<DONE>
 locks:  inits: 
@@ -68,6 +68,11 @@ got message of size 64 on Thu Dec 10 18:08:43 2026
 RTM_NEWADDR: address being added to iface: len 64, metric 0, flags:<UP>
 sockaddrs: <NETMASK,IFP,IFA>
  ffff:ffff:ffff:ffff:: en0:a4.83.e7.0.0.1 fe80::1c2b:3d4e:5f60:7182%en0
+
+got message of size 64 on Thu Dec 10 18:08:44 2026
+RTM_NEWADDR: address being added to iface: len 64, metric 0, flags:<UP>
+sockaddrs: <NETMASK,IFP,IFA>
+ ffff:ffff:ffff:ffff:: en0:a4.83.e7.0.0.1 2001:db8::a1b2:c3d4:e5f6:1
 
 got message of size 112 on Thu Dec 10 18:09:10 2026
 RTM_IFINFO: iface status change: len 112, if# 4, flags:<BROADCAST,SIMPLEX,MULTICAST>

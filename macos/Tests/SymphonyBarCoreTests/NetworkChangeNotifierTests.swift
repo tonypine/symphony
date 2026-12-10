@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import XCTest
 
 @testable import SymphonyBarCore
@@ -12,6 +13,25 @@ final class NetworkChangeNotifierTests: XCTestCase {
         XCTAssertTrue(changes.isChange(.init(status: "satisfied", interfaces: ["en0", "utun4"])))
         XCTAssertTrue(changes.isChange(.init(status: "unsatisfied", interfaces: [])))
         XCTAssertTrue(changes.isChange(wifi))
+    }
+
+    func testOnlyTheMacsOwnPhysicalInterfacesCount() {
+        let interfaces: [(name: String, type: NWInterface.InterfaceType)] = [
+            ("en0", .wifi), ("en5", .wiredEthernet), ("pdp_ip0", .cellular), ("utun4", .other),
+            ("bridge100", .wiredEthernet), ("anpi0", .wiredEthernet), ("awdl0", .other), ("llw0", .other),
+            ("lo0", .loopback), ("ap1", .wifi),
+        ]
+        XCTAssertEqual(NetworkChangeNotifier.Snapshot.own(interfaces), ["en0", "en5", "pdp_ip0"])
+
+        // A VM's bridge or a VPN coming up is no change; the status going down is.
+        var changes = NetworkChangeNotifier.Changes()
+        let wifi = NetworkChangeNotifier.Snapshot(status: "satisfied", interfaces: NetworkChangeNotifier.Snapshot.own([("en0", .wifi)]))
+        let withPeers = NetworkChangeNotifier.Snapshot(
+            status: "satisfied", interfaces: NetworkChangeNotifier.Snapshot.own([("en0", .wifi), ("bridge100", .wiredEthernet), ("utun4", .other)])
+        )
+        XCTAssertFalse(changes.isChange(wifi))
+        XCTAssertFalse(changes.isChange(withPeers))
+        XCTAssertTrue(changes.isChange(.init(status: "unsatisfied", interfaces: [])))
     }
 
     func testAChangeTellsSymphonyThroughTheControlAPI() async throws {
