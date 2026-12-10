@@ -34,7 +34,6 @@ defmodule SymphonyElixir.TestSupport do
 
       import SymphonyElixir.TestSupport,
         only: [
-          restore_app_env: 2,
           write_workflow_file!: 1,
           write_workflow_file!: 2,
           write_symphony_blocks!: 0,

@@ -28,7 +28,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     on_exit(fn ->
       RunStore.clear()
       File.rm_rf(dir)
-      restore_app_env(:host_agent, previous)
+      SymphonyElixir.TestSupport.restore_app_env(:host_agent, previous)
     end)
 
     empty = %{tunnels: %{}, records: %{}, ingress: %{}, healthy: true, next: 1, refuse: %{}}
