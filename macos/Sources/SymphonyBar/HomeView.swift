@@ -291,6 +291,8 @@ struct HomePageContent: View {
                 .onGeometryChange(for: Double.self) { $0.frame(in: .named(space)).minY } action: { listTop($0) }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(HomeView.viewportSpace)) } action: { listFrame($0) }
         }
+        // The window bar's sidebar toggle starts where the sections do (SY-46).
+        .pageContentEdge()
         .padding(.horizontal, DesignTokens.HomeQueue.gutter)
         .padding(.top, DesignTokens.HomeQueue.pageTop)
         .padding(.bottom, DesignTokens.HomeQueue.pageBottom)

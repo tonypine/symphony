@@ -1777,11 +1777,11 @@ button.rel-row:hover .rel-go { transform: translateX(2px); }
   align-items: center;
   gap: var(--space-2);
   height: 44px;
-  padding: 0 var(--space-4) 0 var(--space-3);
+  /* Transparent on the window's backdrop (SY-46); the leading padding puts the sidebar toggle's glyph at the page's
+     content edge (the pages' --space-8 less the glyph's inset in its 30 px button). */
+  padding: 0 var(--space-4) 0 calc(var(--space-8) - 5px);
   border-bottom: 1px solid var(--stroke-separator);
-  background: var(--material-glass);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
+  background: transparent;
 }
 .win-bar .nav-pair { display: inline-flex; gap: 2px; }
 .win-bar .sep,

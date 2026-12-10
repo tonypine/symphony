@@ -1423,21 +1423,28 @@ public enum DesignTokens {
         public static func summaryBeside(width: Double) -> Bool { width >= summaryBesideWidth }
     }
 
-    /// The window's own bar (`.win-bar`, TP-1496): glass over the page's top, a hairline under it.
+    /// The window's own bar (`.win-bar`, TP-1496, SY-46): transparent over the window's backdrop with a hairline under
+    /// it, above the page, which starts under the hairline.
     public enum WindowBar {
         /// `height: 44px`.
         public static let height: Double = 44
-        /// `padding: 0 var(--space-4) 0 var(--space-3)`.
-        public static let leadingPadding = Space.s3
+        /// `padding: 0 var(--space-4) 0 …`: the leading side follows the page's content edge.
         public static let trailingPadding = Space.s4
+        /// The page's content edge when the page names none: the pages' `--space-8` sides.
+        public static let defaultContentEdge = Space.s8
         /// The window's close, minimize and zoom buttons end 70 pt from its leading edge. With the sidebar hidden the
-        /// bar runs under them, so its first control starts `--space-2` after the zoom button instead.
+        /// bar runs under them, so its first control starts `--space-2` after the zoom button at the least.
         public static let windowButtonsEnd: Double = 70
+        /// The least leading padding beside the sidebar folded to its glyphs (TP-1498), narrower than the window's
+        /// buttons: clear of the zoom button by `--space-2`.
+        public static let foldedMinimum = windowButtonsEnd + Space.s2 - Sidebar.collapsedWidth
 
-        /// The bar's leading padding: the catalog's `--space-3` beside the sidebar; beside the sidebar folded to its glyphs
-        /// (TP-1498), which is narrower than the window's buttons, clear of the zoom button by `--space-2`.
-        public static func leading(sidebarShown: Bool) -> Double {
-            sidebarShown ? leadingPadding : max(leadingPadding, windowButtonsEnd + Space.s2 - Sidebar.collapsedWidth)
+        /// The bar's leading padding (SY-46): the sidebar toggle's glyph, `glyphInset` inside its button, starts at the
+        /// page's content edge, `contentEdge` from the bar's leading edge. Beside the folded sidebar, clearing the
+        /// window's buttons wins over the alignment.
+        public static func leading(sidebarShown: Bool, contentEdge: Double, glyphInset: Double) -> Double {
+            let aligned = max(0, contentEdge - glyphInset)
+            return sidebarShown ? aligned : max(aligned, foldedMinimum)
         }
         /// `gap: var(--space-2)` between its controls.
         public static let gap = Space.s2
@@ -1453,7 +1460,6 @@ public enum DesignTokens {
         /// `.with-count .count { top: -3px; right: -5px }`: the Inbox's count over its icon's corner.
         public static let countTop: Double = -3
         public static let countTrailing: Double = -5
-        public static let glass = Glass.glass
         public static let control = Control.medium
         public static let sidebarSymbol = "sidebar.left"
         public static let backSymbol = "chevron.left"

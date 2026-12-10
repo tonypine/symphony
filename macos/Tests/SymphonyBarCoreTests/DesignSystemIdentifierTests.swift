@@ -19,6 +19,7 @@ final class DesignSystemIdentifierTests: XCTestCase {
         "QueueEpicChevron": "hidden from accessibility",
         "SwitchFace": "hidden from accessibility; the switch around it is the element",
         "BarGlass": "a background with no element",
+        "WindowBarPage": "a layout of the window bar over the page, which name themselves",
         "ListCardFace": "the face drawn inside ListCard's button, which is the element",
         "MenuControlFace": "the face drawn inside a menu control's button, which is the element",
         "SegmentedFace": "the face drawn inside SegmentedControl, which is the element",

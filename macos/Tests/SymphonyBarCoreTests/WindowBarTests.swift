@@ -80,21 +80,29 @@ final class WindowBarTests: XCTestCase {
     func testTheBarIsTheCatalogs() {
         XCTAssertEqual(DesignTokens.WindowBar.height, 44)
         XCTAssertEqual(DesignTokens.WindowBar.searchWidth, 232)
-        XCTAssertEqual(DesignTokens.WindowBar.leadingPadding, DesignTokens.Space.s3)
         XCTAssertEqual(DesignTokens.WindowBar.trailingPadding, DesignTokens.Space.s4)
-        XCTAssertEqual(DesignTokens.WindowBar.glass, .glass)
+        XCTAssertEqual(DesignTokens.WindowBar.defaultContentEdge, DesignTokens.Space.s8)
         XCTAssertEqual(DesignTokens.Breadcrumb.gap, 6)
         XCTAssertEqual(DesignTokens.Breadcrumb.chevron, 10)
     }
 
+    func testBesideTheSidebarTheTogglesGlyphStartsAtThePagesContentEdge() {
+        let bar = DesignTokens.WindowBar.self
+        XCTAssertEqual(bar.leading(sidebarShown: true, contentEdge: 32, glyphInset: 5), 27)
+        // Home centred on a wide window: the glyph follows the column far into the page.
+        XCTAssertEqual(bar.leading(sidebarShown: true, contentEdge: 456, glyphInset: 5), 451)
+        // An edge nearer than the glyph's inset puts the button at the bar's edge, never outside it.
+        XCTAssertEqual(bar.leading(sidebarShown: true, contentEdge: 2, glyphInset: 5), 0)
+    }
+
     func testWithTheSidebarFoldedTheBarsFirstControlStartsAfterTheWindowsButtons() {
-        XCTAssertEqual(DesignTokens.WindowBar.leading(sidebarShown: true), DesignTokens.Space.s3)
+        let bar = DesignTokens.WindowBar.self
         // Close, minimize and zoom span 8 to 70 pt from the window's edge; beside the 60 pt folded sidebar, the sidebar
-        // toggle starts 8 pt past them.
-        XCTAssertEqual(DesignTokens.WindowBar.leading(sidebarShown: false), 18)
-        XCTAssertGreaterThan(
-            DesignTokens.Sidebar.collapsedWidth + DesignTokens.WindowBar.leading(sidebarShown: false), DesignTokens.WindowBar.windowButtonsEnd
-        )
+        // toggle starts 8 pt past them at the least: clearing them wins over the alignment.
+        XCTAssertEqual(bar.foldedMinimum, 18)
+        XCTAssertEqual(bar.leading(sidebarShown: false, contentEdge: 10, glyphInset: 5), 18)
+        XCTAssertEqual(bar.leading(sidebarShown: false, contentEdge: 32, glyphInset: 5), 27)
+        XCTAssertGreaterThan(DesignTokens.Sidebar.collapsedWidth + bar.foldedMinimum, bar.windowButtonsEnd)
     }
 
     // MARK: - A double-click on the bar

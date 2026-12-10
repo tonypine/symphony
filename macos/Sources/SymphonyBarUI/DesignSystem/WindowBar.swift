@@ -20,12 +20,16 @@ public struct WindowBarControls: Equatable {
     public var inboxShown: Bool
     /// The hint Find a ticket shows while it is empty: ⌘F, or ⌥⌘F on a page whose own search ⌘F reaches (TP-1497).
     public var findShortcut: String
+    /// Where the page under the bar starts its content, from the bar's leading edge (SY-46): the sidebar toggle's
+    /// glyph starts there.
+    public var contentEdge: Double
 
     public init(
         sidebarShown: Bool = true, canGoBack: Bool = false, canGoForward: Bool = false, breadcrumb: WindowBreadcrumb,
         inboxCount: Int = 0, inboxCountCurrent: Bool = true, inboxShown: Bool = false,
-        findShortcut: String = WindowBarText.findShortcut
+        findShortcut: String = WindowBarText.findShortcut, contentEdge: Double = DesignTokens.WindowBar.defaultContentEdge
     ) {
+        self.contentEdge = contentEdge
         self.sidebarShown = sidebarShown
         self.canGoBack = canGoBack
         self.canGoForward = canGoForward
@@ -64,7 +68,8 @@ public struct WindowBarActions {
     }
 }
 
-/// The window's bar: 44 pt of glass over the top of the page, which scrolls under it, with a hairline under it. Left to
+/// The window's bar: 44 pt over the top of the page, transparent on the window's backdrop, with a hairline under it
+/// where the page starts (SY-46); the sidebar toggle's glyph starts at the page's content edge. Left to
 /// right: show or hide the sidebar; Back and Forward, off with nowhere to go; a hairline; the breadcrumb; Work's switch
 /// when it is given; then at the right Find a ticket (the small search field, 232 pt), the Inbox with the count of what
 /// needs the Director, and Refresh. The window drags by it, and a double-click on it does what one on a title bar does.
@@ -125,11 +130,13 @@ public struct WindowBar<Switch: View, Results: View>: View {
             inbox
             IconButton(bar.refreshSymbol, help: WindowBarText.refresh, size: bar.control, action: actions.refresh)
         }
-        .padding(.leading, bar.leading(sidebarShown: controls.sidebarShown))
+        .padding(.leading, bar.leading(sidebarShown: controls.sidebarShown, contentEdge: controls.contentEdge, glyphInset: WindowBarGlyph.toggleInset))
         .padding(.trailing, bar.trailingPadding)
         .frame(maxWidth: .infinity)
         .frame(height: bar.height)
-        .background { BarGlass(DesignTokens.WindowBar.glass, dragsWindow: true) }
+        // No background of its own: the window's backdrop shows through. Its empty room is a title bar, under every
+        // appearance setting, Reduce Transparency included.
+        .background { WindowBarDragRoom() }
         .overlay(alignment: .bottom) { HairlineDivider().accessibilityHidden(true) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(WindowBarText.toolbarLabel)
@@ -165,23 +172,68 @@ public struct WindowBar<Switch: View, Results: View>: View {
                 .accessibilityHidden(true)
         }
     }
-
 }
 
 extension WindowBar: NamedComponent {}
 
-/// The window's glass bars' material (`--material-glass` with `--material-blur`): the window bar over the page's top
-/// and the status line under it (TP-1498). Solid under Reduce Transparency and offscreen, which draws no material.
-/// `dragsWindow` makes its empty room a title bar.
+/// The window bar's sidebar toggle glyph (SY-46).
+enum WindowBarGlyph {
+    /// How far inside its button the sidebar toggle's glyph's ink starts: the button is as wide as it is tall and
+    /// centres the symbol's image, drawn at the icon button's size and weight, whose ink starts past its side bearing.
+    static let toggleInset: Double = {
+        let control = DesignTokens.WindowBar.control
+        let pointSize = control.iconGlyphSize * DesignTokens.TypeStyle.textScale
+        let weight = NSFont.Weight(rawValue: CGFloat(DesignTokens.TypeStyle.label.systemWeight))
+        guard let glyph = NSImage(systemSymbolName: DesignTokens.WindowBar.sidebarSymbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: CGFloat(pointSize), weight: weight))
+        else { return max(0, (control.height - pointSize) / 2) }
+        return max(0, (control.height - Double(glyph.size.width)) / 2 + inkStart(of: glyph))
+    }()
+
+    /// Where `image`'s ink starts from its leading edge, in points: its first column with paint, drawn at 4×.
+    private static func inkStart(of image: NSImage) -> Double {
+        let scale = 4
+        let width = Int(image.size.width) * scale
+        let height = Int(image.size.height) * scale
+        guard width > 0, height > 0,
+              let bitmap = NSBitmapImageRep(
+                  bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                  isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+              ),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap)
+        else { return 0 }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+        NSGraphicsContext.restoreGraphicsState()
+        for x in 0..<width where (0..<height).contains(where: { (bitmap.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.3 }) {
+            return Double(x) / Double(scale)
+        }
+        return 0
+    }
+}
+
+/// The window bar's empty room as a title bar (SY-46): the drag area behind its controls, whatever the appearance
+/// settings. An offscreen render, which draws no AppKit view, leaves it out.
+struct WindowBarDragRoom: View {
+    @Environment(\.offscreenSnapshot) private var offscreenSnapshot
+
+    var body: some View {
+        if !offscreenSnapshot {
+            WindowDragArea().accessibilityHidden(true)
+        }
+    }
+}
+
+/// The window's glass bars' material (`--material-glass` with `--material-blur`): the status line under the page
+/// (TP-1498). Solid under Reduce Transparency and offscreen, which draws no material.
 public struct BarGlass: View {
     let glass: DesignTokens.Glass
-    let dragsWindow: Bool
     @Environment(\.offscreenSnapshot) private var offscreenSnapshot
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    public init(_ glass: DesignTokens.Glass = .glass, dragsWindow: Bool = false) {
+    public init(_ glass: DesignTokens.Glass = .glass) {
         self.glass = glass
-        self.dragsWindow = dragsWindow
     }
 
     public var body: some View {
@@ -190,10 +242,54 @@ public struct BarGlass: View {
         } else {
             Rectangle().fill(glass.fill.color)
                 .background(.ultraThinMaterial)
-                .overlay {
-                    if dragsWindow { WindowDragArea().accessibilityHidden(true) }
-                }
         }
+    }
+}
+
+/// The page column under the window bar (SY-46): the bar lies above the page, which starts under its hairline and
+/// clips there, so nothing scrolls behind the bar's controls. The page names its content edge with `pageContentEdge()`
+/// and `bar` gets it, from the column's leading edge, to start the sidebar toggle's glyph there; a page that names none
+/// gets the pages' `--space-8`. The bar is drawn over the page, so what hangs under it (Find a ticket's results) stays
+/// in front, and VoiceOver and the keyboard still reach it first.
+public struct WindowBarPage<Bar: View, Page: View>: View {
+    let bar: (Double) -> Bar
+    let page: Page
+
+    public init(@ViewBuilder bar: @escaping (Double) -> Bar, @ViewBuilder page: () -> Page) {
+        self.bar = bar
+        self.page = page()
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: DesignTokens.WindowBar.height).accessibilityHidden(true)
+            page.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+        }
+        .overlayPreferenceValue(PageContentEdgeKey.self, alignment: .top) { edge in
+            GeometryReader { proxy in
+                bar(edge.map { Double(proxy[$0].x) } ?? DesignTokens.WindowBar.defaultContentEdge)
+                    .frame(width: proxy.size.width, height: DesignTokens.WindowBar.height)
+            }
+            .frame(height: DesignTokens.WindowBar.height)
+            .accessibilitySortPriority(1)
+        }
+    }
+}
+
+/// Where a page's content starts, which the window bar lines its sidebar toggle up with (SY-46).
+struct PageContentEdgeKey: PreferenceKey {
+    static let defaultValue: Anchor<CGPoint>? = nil
+
+    static func reduce(value: inout Anchor<CGPoint>?, nextValue: () -> Anchor<CGPoint>?) {
+        value = value ?? nextValue()
+    }
+}
+
+extension View {
+    /// Names this view's leading edge as the page's content edge: the window bar's sidebar toggle starts its glyph
+    /// there (SY-46).
+    public func pageContentEdge() -> some View {
+        anchorPreference(key: PageContentEdgeKey.self, value: .leading) { $0 }
     }
 }
 

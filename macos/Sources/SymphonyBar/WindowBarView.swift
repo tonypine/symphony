@@ -16,11 +16,12 @@ extension SymphonyWindowModel {
 
     /// What the bar shows, with the sidebar `sidebarShown`; the Inbox's count marked not current while Symphony is
     /// late (TP-1562).
-    func windowBarControls(sidebarShown: Bool) -> WindowBarControls {
+    /// `contentEdge` is where the page's content starts, which the sidebar toggle's glyph lines up with (SY-46).
+    func windowBarControls(sidebarShown: Bool, contentEdge: Double = DesignTokens.WindowBar.defaultContentEdge) -> WindowBarControls {
         WindowBarControls(
             sidebarShown: sidebarShown, canGoBack: canGoBack, canGoForward: history.canGoForward, breadcrumb: breadcrumb,
             inboxCount: inboxBadge, inboxCountCurrent: state.countsCurrent, inboxShown: presentsInboxDrawer && inboxDrawerShown,
-            findShortcut: commandF.findTicketShortcut
+            findShortcut: commandF.findTicketShortcut, contentEdge: contentEdge
         )
     }
 
@@ -62,12 +63,14 @@ extension SymphonyWindowModel {
 struct DirectorWindowBar: View {
     @ObservedObject var model: SymphonyWindowModel
     let sidebarShown: Bool
+    /// Where the page's content starts, from the bar's leading edge (SY-46).
+    let contentEdge: Double
     let toggleSidebar: () -> Void
     @FocusState private var findFocused: Bool
 
     var body: some View {
         WindowBar(
-            model.windowBarControls(sidebarShown: sidebarShown),
+            model.windowBarControls(sidebarShown: sidebarShown, contentEdge: contentEdge),
             actions: WindowBarActions(
                 toggleSidebar: toggleSidebar, goBack: model.goBack, goForward: model.goForward, go: model.go,
                 find: { model.openFound(model.findQuery) }, inbox: model.windowBarInbox, refresh: model.refresh
@@ -79,8 +82,6 @@ struct DirectorWindowBar: View {
                 FindTicketResults(query: model.findQuery, tickets: model.allTickets, open: model.openFound)
             }
         }
-        // The list under Find a ticket is drawn over the page.
-        .zIndex(1)
     }
 
     private var workSwitch: SegmentedControl<SymphonyView> {

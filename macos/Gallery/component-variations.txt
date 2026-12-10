@@ -324,6 +324,7 @@ toggle-pressed
 token-line-three-stages
 token-line-two-stages
 window-bar-home
+window-bar-home-desktop-column
 window-bar-home-find-focused
 window-bar-ticket-page
 window-bar-ticket-page-find-focused

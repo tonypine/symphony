@@ -1,6 +1,8 @@
 // The window's own bar and its breadcrumb (TP-1496), as the catalog's Window section draws them (`winToolbar` in
 // `docs/design/catalog/stories.js`): the bar on Home, on Work with either tab, and on a ticket's page, with Find a
 // ticket at rest and with the keyboard; the breadcrumb in each of its forms. The gallery draws each in light and dark.
+// The bar is transparent on the window's backdrop, its sidebar toggle's glyph at the page's content edge (SY-46): the
+// pages' 32 pt, or Home's column centred in a desktop window.
 import SwiftUI
 import SymphonyBarCore
 import SymphonyBarUI
@@ -18,16 +20,21 @@ let ticketCrumbs = WindowBreadcrumb(place: .ticket("TP-1382"), shownFrom: .ticke
 let ticketNoEpicCrumbs = WindowBreadcrumb(place: .ticket("TP-1382"), shownFrom: .tickets)
 let pullRequestCrumbs = WindowBreadcrumb(place: .pullRequest(PullRequestPlace(repoKey: "symphony", number: 448)), shownFrom: .tickets)
 
+/// Home's content edge in a 2560 pt desktop window beside the sidebar: its 1480 pt column centred, then its gutter.
+let desktopHomeContentEdge = (2560 - DesignTokens.Layout.sidebarWidth - DesignTokens.Layout.homeMaxWidth) / 2 + DesignTokens.HomeQueue.gutter
+
 /// A bar story: the bar at `breadcrumb`, Work's switch on `workTab` when given, Find a ticket in `find`'s state, the
-/// Inbox's count in idle grey unless `countsCurrent` (a late Symphony's last answer, TP-1562).
+/// Inbox's count in idle grey unless `countsCurrent` (a late Symphony's last answer, TP-1562), the sidebar toggle's
+/// glyph at `contentEdge`, on the window's backdrop.
 @MainActor
 func windowBarStory(
     _ breadcrumb: WindowBreadcrumb, workTab: SymphonyView? = nil, canGoBack: Bool = false, inboxShown: Bool = false,
-    sidebarShown: Bool = true, find: DesignTokens.Field.State? = nil, countsCurrent: Bool = true
+    sidebarShown: Bool = true, find: DesignTokens.Field.State? = nil, countsCurrent: Bool = true,
+    contentEdge: Double = DesignTokens.WindowBar.defaultContentEdge
 ) -> AnyView {
     let controls = WindowBarControls(
         sidebarShown: sidebarShown, canGoBack: canGoBack, breadcrumb: breadcrumb, inboxCount: 2, inboxCountCurrent: countsCurrent,
-        inboxShown: inboxShown
+        inboxShown: inboxShown, contentEdge: contentEdge
     )
     let workSwitch = workTab.map { tab in
         SegmentedControl(
@@ -37,6 +44,7 @@ func windowBarStory(
     return AnyView(
         WindowBar(controls, actions: WindowBarActions(), findText: .constant(""), findDrawnAs: find, workSwitch: workSwitch) { EmptyView() }
             .frame(width: windowBarStoryWidth)
+            .windowBackdrop()
     )
 }
 
@@ -56,6 +64,7 @@ let windowStories: [ComponentStory] = {
     }
     return [
         bar("home") { windowBarStory(homeCrumbs) },
+        bar("home-desktop-column") { windowBarStory(homeCrumbs, contentEdge: desktopHomeContentEdge) },
         bar("home-find-focused") { windowBarStory(homeCrumbs, find: .focused) },
         bar("work-initiatives") { windowBarStory(WindowBreadcrumb(place: .view(.initiatives), shownFrom: .initiatives), workTab: .initiatives) },
         bar("work-tickets") { windowBarStory(workCrumbs, workTab: .tickets, canGoBack: true) },

@@ -1120,14 +1120,16 @@ struct SymphonyWindowView: View {
         HStack(spacing: 0) {
             SymphonySidebar(model: model, client: client)
             // The status line under the page, in the layout rather than an inset, so nothing on the page (the decision
-            // banner, the drawer) is drawn under it. The window bar over the page's top, which scrolls under its glass
-            // (TP-1496), from the window's top edge: the system draws no toolbar there.
+            // banner, the drawer) is drawn under it. The window bar above the page (TP-1496, SY-46), transparent from the
+            // window's top edge: the system draws no toolbar there, and the page starts under its hairline.
             VStack(spacing: 0) {
-                SymphonyDetail(model: model, client: client)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        DirectorWindowBar(model: model, sidebarShown: !model.sidebarCollapsed, toggleSidebar: model.toggleSidebar)
-                    }
+                WindowBarPage { contentEdge in
+                    DirectorWindowBar(
+                        model: model, sidebarShown: !model.sidebarCollapsed, contentEdge: contentEdge, toggleSidebar: model.toggleSidebar
+                    )
+                } page: {
+                    SymphonyDetail(model: model, client: client)
+                }
                 WindowStatusBar(model: model, client: client)
             }
             .modifier(StopRunSheetPresenter(model: model))
