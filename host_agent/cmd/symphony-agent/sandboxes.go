@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log"
 	"os"
 	"runtime"
@@ -20,40 +21,61 @@ import (
 
 func execAsUser(args []string) error { return macuser.ExecAsUser(args) }
 
-// ensureDesktopUser is `symphony-agent desktop-user`: the host VM's provisioning makes the desktop
-// user and its auto-login with it before the VM's first restart, so the user is at the desktop
-// from that boot on.
-func ensureDesktopUser() error {
+// ensureDesktopUser is `symphony-agent desktop-user [-config-dir dir] [-desktop-user name]`: the
+// host VM's provisioning makes the desktop user and its auto-login with it before the VM's first
+// restart, so the user is at the desktop from that boot on. With a desktop user named (the flag, or
+// <config dir>/desktop-user), it only checks that user, as the agent does.
+func ensureDesktopUser(args []string) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("desktop-user runs on macOS only")
 	}
+	flags := flag.NewFlagSet("desktop-user", flag.ContinueOnError)
+	configDir := flags.String("config-dir", "/etc/symphony-agent", "the agent's config folder, which may name the desktop user (desktop-user)")
+	named := flags.String("desktop-user", "", "a user already logged in at the desktop, used as it is")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
 	logger := log.New(os.Stderr, "", 0)
-	return logDesktopUser(logger, macuser.New(nil, nil, "", logger).EnsureDesktopUser)
+	driver := macuser.New(nil, nil, "", logger)
+	if name := desktopUserOption(*named, *configDir); name != "" {
+		driver.UseExistingDesktopUser(name)
+	}
+	return logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
 }
 
-// logDesktopUser ensures the desktop user and says what it found and did.
-func logDesktopUser(logger *log.Logger, ensure func(context.Context) (macuser.DesktopState, error)) error {
+// logDesktopUser ensures the desktop user name and says what it found and did.
+func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context) (macuser.DesktopState, error)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	state, err := ensure(ctx)
 	switch {
 	case err != nil:
-		logger.Printf("the desktop user %s: %v", macuser.DesktopUser, err)
+		logger.Printf("the desktop user %s: %v", name, err)
+	case state.NotDeveloper:
+		logger.Printf("the desktop user %s is not in _developer: xcodebuild test may ask for authorization", name)
+	}
+	switch {
+	case err != nil:
 	case state.AtDesktop:
-		logger.Printf("the desktop user %s is at the desktop", macuser.DesktopUser)
+		logger.Printf("the desktop user %s is at the desktop", name)
+	case state.Existing:
+		logger.Printf("the desktop user %s, used as it is, is not at the desktop: desktop jobs are refused until a person logs it in", name)
+	case state.NotOurs:
+		logger.Printf("the desktop user %s was not made by the agent: its password, keychain and the auto-login are left as they are, and desktop jobs are refused until a person logs it in", name)
 	default:
-		logger.Printf("the desktop user %s logs in at the host's next restart (made %t, auto-login set %t): until then desktop jobs are refused", macuser.DesktopUser, state.Made, state.AutoLoginSet)
+		logger.Printf("the desktop user %s logs in at the host's next restart (made %t, auto-login set %t): until then desktop jobs are refused", name, state.Made, state.AutoLoginSet)
 	}
 	return err
 }
 
 // sandboxes is the sandbox driver of the host's kind, with the runner cache it starts runners from:
 // Docker on Linux, a user per sandbox on macOS, none elsewhere.
-func sandboxes(proxy *egress.Proxy, logger *log.Logger) (sandbox.Driver, *runnerrelease.Cache) {
+func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) (sandbox.Driver, *runnerrelease.Cache) {
 	switch runtime.GOOS {
 	case "linux":
 		driver := docker.New(proxy)
 		driver.Log = logger
+		driver.CABundle = options.CABundle
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	case "darwin":
 		executable, err := os.Executable()
@@ -67,6 +89,10 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger) (sandbox.Driver, *runner
 			logger.Printf("the desktop lock file: %v", err)
 		}
 		driver := macuser.New(proxy, jobs, executable, logger)
+		driver.CABundle = options.CABundle
+		if options.DesktopUser != "" {
+			driver.UseExistingDesktopUser(options.DesktopUser)
+		}
 		// Startup is a trigger: a home a desktop job had open when the agent stopped is closed now,
 		// and an Android mark no session holds (none lives yet) is cleared before the first report.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -75,7 +101,7 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger) (sandbox.Driver, *runner
 		driver.SweepAndroidMarks(ctx)
 		// The desktop user desktop jobs and UI sessions run as, made and logged in automatically
 		// at boot: a person may have changed either since the last start.
-		logDesktopUser(logger, driver.EnsureDesktopUser)
+		_ = logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	}
 	return nil, nil

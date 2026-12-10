@@ -1,0 +1,31 @@
+defmodule SymphonyElixir.Runner.KnownFactsTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.Runner.KnownFacts
+
+  test "the branch, the pull request, the runtimes and the tests' tool, one line each" do
+    spec = %{"repo" => %{"branch" => "auto/SY-11", "base_branch" => "main"}}
+    toolchain = %Toolchain{host: "linux", runtimes: %{"erlang" => "28.1", "elixir" => "1.19.5"}}
+
+    assert KnownFacts.section(spec, toolchain, nil) ==
+             """
+             ## What Symphony already knows
+             - Branch: `auto/SY-11`, from `main`.
+             - Pull request: none yet; Symphony opens it at the handoff.
+             - Runtimes on every command's PATH: elixir 1.19.5, erlang 28.1. Add another with `runtime_add`.
+             - Tests run through the `run_tests` tool and checks through `run_checks`; their results are recorded on the ticket.\
+             """
+
+    with_pr = KnownFacts.section(spec, toolchain, %{url: "https://github.com/a/b/pull/1204", state: "open"})
+    assert with_pr =~ "- Pull request: #1204, open."
+  end
+
+  test "what the spec does not say is left out or said plainly" do
+    section = KnownFacts.section(%{}, nil, %{url: "https://example.com/odd", state: nil})
+    refute section =~ "Branch:"
+    assert section =~ "- Pull request: https://example.com/odd, open."
+    assert section =~ "- The manifest names no runtimes."
+    assert KnownFacts.section(%{"repo" => %{"branch" => "b"}}, %Toolchain{host: "linux", runtimes: %{}}, nil) =~ "- Branch: `b`, from `main`."
+  end
+end

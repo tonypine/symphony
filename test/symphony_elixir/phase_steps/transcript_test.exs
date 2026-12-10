@@ -51,7 +51,7 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
                %{kind: "tool", text: "Bash: sed -n 1,40p lib/app.ex", tool: "Bash"} = bash,
                %{kind: "result", text: "defmodule App do\n  def run, do: :ok\nend", duration_ms: 450},
                %{kind: "tool", text: "Edit: lib/app.ex", tool: "Edit", file: "lib/app.ex"},
-               %{kind: "result", text: "File has not been read yet.", failed: true, duration_ms: 200},
+               %{kind: "result", text: "File has not been read yet.", failed: true, reason: "The tool failed.", duration_ms: 200},
                %{kind: "tool", text: ~s(mcp__symphony__ticket_record: {"payload":{"step_id":"code"},"type":"step.completed"}), tool: "mcp__symphony__ticket_record"},
                %{kind: "result", text: "Recorded. [image]", duration_ms: 1_000},
                %{kind: "say", text: "The code step is done."}
@@ -112,12 +112,20 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
     end
 
     test "a call's input gives what it does in short and the file it reads, writes or edits" do
-      assert Transcript.tool_fields(%{"file_path" => "lib/x.ex", "content" => "x"}) == %{summary: "lib/x.ex", file: "lib/x.ex"}
-      assert Transcript.tool_fields(%{"notebook_path" => "a.ipynb"}) == %{summary: ~s({"notebook_path":"a.ipynb"}), file: "a.ipynb"}
-      assert Transcript.tool_fields(%{"pattern" => "x", "path" => "lib"}) == %{summary: "lib", file: "lib"}
-      assert Transcript.tool_fields(%{"command" => "mix  test\n--trace"}) == %{summary: "mix test --trace"}
-      assert Transcript.tool_fields("raw") == %{summary: "raw"}
-      assert Transcript.tool_fields(nil) == %{summary: ""}
+      assert Transcript.tool_fields("Write", %{"file_path" => "lib/x.ex", "content" => "x"}) ==
+               %{summary: "lib/x.ex", file: "lib/x.ex", phrase: "Wrote lib/x.ex · 1 line"}
+
+      assert Transcript.tool_fields("NotebookEdit", %{"notebook_path" => "a.ipynb"}) ==
+               %{summary: ~s({"notebook_path":"a.ipynb"}), file: "a.ipynb", phrase: "Edited a.ipynb"}
+
+      assert Transcript.tool_fields("Grep", %{"pattern" => "x", "path" => "lib"}) == %{summary: "lib", file: "lib", phrase: "Searched for “x”"}
+      assert Transcript.tool_fields("Bash", %{"command" => "mix  test\n--trace"}) == %{summary: "mix test --trace", phrase: "Ran mix test"}
+      assert Transcript.tool_fields("Odd", "raw") == %{summary: "raw", phrase: "Used a tool"}
+
+      assert Transcript.tool_fields("mcp__symphony__run_tests", nil) ==
+               %{summary: "", phrase: "Ran the tests", icon: "testtube.2", symphony: true}
+
+      assert Transcript.row_keys() == [:phrase, :icon, :symphony]
     end
 
     test "a result keeps its first lines, bounded" do
@@ -127,9 +135,38 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
           message: %{content: [%{type: "tool_result", tool_use_id: "t", is_error: true, content: "1 test, 1 failure  \r\n\n  left: :done\n" <> String.duplicate("b", 600)}]}
         })
 
-      assert [%{kind: "result", failed: true, text: result}] = Transcript.lines(text)
+      assert [%{kind: "result", failed: true, reason: "The tool failed.", text: result}] = Transcript.lines(text)
       assert String.starts_with?(result, "1 test, 1 failure\n  left: :done\nbbb")
       assert String.length(result) == 501 and String.ends_with?(result, "…")
+    end
+
+    @get_pull_request "mcp__symphony__github_get_pull_request"
+
+    test "a failed result says why in one sentence, read with the tool it answers" do
+      no_pr = Jason.encode!(%{"error" => %{"code" => ~s({:gh_failed, ["pr", "view"], 1, "no pull requests found for branch"}), "message" => "Dynamic tool execution failed."}})
+      no_pr_blocks = [%{type: "text", text: no_pr}]
+
+      text =
+        [
+          %{type: "assistant", message: %{content: [%{type: "tool_use", id: "b", name: "Bash", input: %{command: "which mix"}}]}},
+          %{type: "assistant", message: %{content: [%{type: "tool_use", id: "g", name: @get_pull_request, input: %{}}]}},
+          %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "g", is_error: true, content: no_pr_blocks}]}},
+          %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "b", is_error: true, content: "Exit code 1\nmix not found"}]}},
+          %{type: "assistant", message: %{content: [%{type: "tool_use", id: "t", name: "mcp__symphony__run_tests", input: %{}}]}},
+          %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "t", content: Jason.encode!(%{passed: 3, failed: 1, failures: [%{test: "test x"}]})}]}}
+        ]
+        |> Enum.map_join("\n", &Jason.encode!/1)
+
+      assert [
+               %{phrase: "Ran which mix"},
+               %{phrase: "Read the pull request", symphony: true},
+               %{reason: "No pull request for this branch yet.", text: raw},
+               %{reason: "mix not found", text: "Exit code 1\nmix not found"},
+               %{phrase: "Ran the tests", icon: "testtube.2"},
+               %{summary: "3 passed, 1 failed", details: ["test x"]}
+             ] = Transcript.lines(text)
+
+      assert raw =~ "gh_failed"
     end
 
     test "a step's artifact is one JSON object a line" do
@@ -159,6 +196,7 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
       stream =
         [
           update(:agent_text, %{msg: %{content: "From the step before"}}, before),
+          update(:tool_use, %{tool: "Read", summary: "lib/old.ex"}, before),
           %{event: :tool_use},
           update(:notification, %{}, later)
         ] ++
@@ -191,7 +229,8 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
         update(:tool_use, %{tool: "Write", summary: "lib/x.ex", file: "lib/x.ex"}, at),
         update(:tool_result, %{text: "1 failure\n\n  left: 1", failed: true}, at),
         update(:tool_use, %{tool: "Bash", summary: ""}, at),
-        update(:tool_result, %{text: nil}, at)
+        update(:tool_result, %{text: nil}, at),
+        update(:tool_result, %{text: "Exit code 2\nno such file", failed: true}, at)
       ]
 
       assert %{recent_lines: lines} = Transcript.run_now(@issue_id, @run_id, stream)
@@ -199,9 +238,10 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
       assert lines == [
                %{kind: "say", text: note, at: iso},
                %{kind: "tool", text: "Write: lib/x.ex", tool: "Write", file: "lib/x.ex", at: iso},
-               %{kind: "result", text: "1 failure\n  left: 1", failed: true, at: iso},
+               %{kind: "result", text: "1 failure\n  left: 1", failed: true, reason: "The tool failed.", at: iso},
                %{kind: "tool", text: "Bash", tool: "Bash", at: iso},
-               %{kind: "result", text: "", at: iso}
+               %{kind: "result", text: "", at: iso},
+               %{kind: "result", text: "Exit code 2\nno such file", failed: true, reason: "no such file", at: iso}
              ]
     end
 

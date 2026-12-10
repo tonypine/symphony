@@ -6,13 +6,14 @@ defmodule SymphonyElixir.PathsTest do
   @app :symphony_elixir
   @state_keys [:state_root_override, :state_root]
   @logs_keys [:logs_root_override, :logs_root, :log_file]
-  @release_keys [:running_as_release]
+  @release_keys [:running_as_release, :paths_platform]
   @release_root_env "SYMPHONY_RELEASE_ROOT"
 
   setup do
     previous_state_env = System.get_env("SYMPHONY_STATE_ROOT")
     previous_logs_env = System.get_env("SYMPHONY_LOGS_ROOT")
     previous_release_root_env = System.get_env(@release_root_env)
+    previous_xdg = Map.new(~w(XDG_DATA_HOME XDG_STATE_HOME), &{&1, System.get_env(&1)})
     previous_env = Map.new(@state_keys ++ @logs_keys ++ @release_keys, &{&1, Application.get_env(@app, &1)})
 
     System.delete_env("SYMPHONY_STATE_ROOT")
@@ -20,11 +21,13 @@ defmodule SymphonyElixir.PathsTest do
     System.delete_env(@release_root_env)
     Enum.each(@state_keys ++ @logs_keys ++ @release_keys, &Application.delete_env(@app, &1))
     Application.put_env(@app, :running_as_release, false)
+    Application.put_env(@app, :paths_platform, :darwin)
 
     on_exit(fn ->
       restore_env("SYMPHONY_STATE_ROOT", previous_state_env)
       restore_env("SYMPHONY_LOGS_ROOT", previous_logs_env)
       restore_env(@release_root_env, previous_release_root_env)
+      Enum.each(previous_xdg, fn {name, value} -> restore_env(name, value) end)
 
       Enum.each(previous_env, fn
         {key, nil} -> Application.delete_env(@app, key)
@@ -50,6 +53,41 @@ defmodule SymphonyElixir.PathsTest do
 
     Application.delete_env(@app, :state_root)
     assert Paths.state_root() == Path.join([System.user_home!(), "Library", "Application Support", "symphony"])
+  end
+
+  test "elsewhere than macOS the defaults are the XDG data and state homes" do
+    Application.put_env(@app, :paths_platform, :linux)
+    System.delete_env("XDG_DATA_HOME")
+    System.delete_env("XDG_STATE_HOME")
+
+    assert Paths.state_root() == Path.join([System.user_home!(), ".local", "share", "symphony"])
+    assert Paths.logs_root() == Path.join([System.user_home!(), ".local", "state", "symphony"])
+
+    System.put_env("XDG_DATA_HOME", "/srv/data")
+    System.put_env("XDG_STATE_HOME", "/srv/state")
+    assert Paths.state_root() == "/srv/data/symphony"
+    assert Paths.logs_root() == "/srv/state/symphony"
+
+    # A relative XDG path is ignored, as the specification says.
+    System.put_env("XDG_DATA_HOME", "relative/data")
+    assert Paths.state_root() == Path.join([System.user_home!(), ".local", "share", "symphony"])
+
+    Application.put_env(@app, :running_as_release, true)
+    assert Paths.state_root() == Path.join([System.user_home!(), ".local", "share", "symphony", "release"])
+    assert Paths.logs_root() == "/srv/state/symphony/release"
+  end
+
+  test "with no platform set, the defaults follow the machine's" do
+    Application.delete_env(@app, :paths_platform)
+    System.delete_env("XDG_DATA_HOME")
+
+    expected =
+      case :os.type() do
+        {:unix, :darwin} -> Path.join([System.user_home!(), "Library", "Application Support", "symphony"])
+        _other -> Path.join([System.user_home!(), ".local", "share", "symphony"])
+      end
+
+    assert Paths.state_root() == expected
   end
 
   test "release builds default state root to a release subdirectory" do

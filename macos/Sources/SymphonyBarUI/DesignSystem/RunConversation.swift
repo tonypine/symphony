@@ -3,8 +3,9 @@ import SymphonyBarCore
 
 // A step's lines as a conversation (`docs/design/prototypes/run-conversation/`, approved 2026-11-24): the agent's notes
 // at reading size across the column, what each note did folded into one line under it, a failure in its own row in the
-// problem treatment, and the minute above an entry when it changes. 12 pt between entries, 4 pt between a note and its
-// fold line. A click on a fold line unfolds its actions as the step's rows (`TranscriptLineRow`), monospace only there.
+// problem mark, one line, and the minute above an entry when it changes. 12 pt between entries, 4 pt between a note and
+// its fold line. A click on a fold line unfolds its actions, one designed line each (`ConversationActionRow`); what a
+// tool returned shows, in monospace, only behind a row's disclosure.
 
 // MARK: - The conversation
 
@@ -74,7 +75,7 @@ struct ConversationEntryView: View {
             case .actions:
                 fold
             case .failure:
-                if let failure = entry.failure { ConversationFailureRow(action: failure, repeats: entry.repeats) }
+                if let failure = entry.failure { ConversationActionRow(row: failure.row, repeats: entry.repeats) }
                 if entry.working { ConversationWorkingMark().padding(.top, RunConversationView.foldSpacing) }
             case .fact:
                 if let fact = entry.fact { ConversationFact(fact: fact) }
@@ -275,81 +276,166 @@ extension ConversationWorkingMark: NamedComponent {}
 
 // MARK: - Failure
 
-/// A failed command or a red test, never folded: "Failed", the tool and what it was asked, then the first lines of what
-/// came back, in the problem treatment. The same failure back to back is one row with its count ("×8").
-public struct ConversationFailureRow: View {
-    public var componentName = "conversation-failure-row"
+/// An action as one line (`ActionRow`), collapsed by default: its mark, what was done in words and what came back at a
+/// glance. One of Symphony's own tools wears its icon on an accent tile, "Symphony did this"; the agent's own tools a
+/// quiet glyph. A failure is the same line with the problem mark and why it failed, never a card: the agent's tools
+/// fail as a normal part of its work. The same failure back to back is one row with its count ("×8"). A click shows what
+/// came back, whole, in monospace.
+public struct ConversationActionRow: View {
+    public var componentName = "conversation-action-row"
 
-    let action: RunAction
+    let row: ActionRow
     let repeats: Int
+    @State private var open: Bool
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(action: RunAction, repeats: Int = 1) {
-        self.action = action
+    public init(row: ActionRow, repeats: Int = 1, open: Bool = false) {
+        self.row = row
         self.repeats = repeats
+        _open = State(initialValue: open)
     }
 
-    public var body: some View { componentBody.componentElement(named: componentName) }
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    private var expandable: Bool { !row.detail.isEmpty }
 
     @ViewBuilder private var componentBody: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
-            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-                Image(systemName: DesignTokens.Status.problem.symbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DesignTokens.Status.problem.tint)
-                Text(TranscriptLineRow.failedWord)
-                    .font(DesignTokens.TypeStyle.secondary.font.weight(.semibold))
-                    .foregroundStyle(DesignTokens.Status.problem.text)
-                if let call = action.call {
-                    (Text(call.toolName.map { $0 + "  " } ?? "").fontWeight(.semibold) + Text(call.body))
-                        .font(DesignTokens.TypeStyle.mono.font)
-                        .foregroundStyle(DesignTokens.TextColor.primary.color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Spacer(minLength: 0)
-                if repeats > 1 {
-                    Text(Self.count(repeats))
-                        .font(DesignTokens.TypeStyle.label.font)
-                        .foregroundStyle(DesignTokens.Status.problem.text)
-                        .monospacedDigit()
-                        .fixedSize()
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard expandable else { return }
+                withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { open.toggle() }
+            } label: {
+                line
             }
-            let shown = action.firstLines()
-            if !shown.isEmpty {
-                Text(shown.joined(separator: "\n"))
-                    .font(DesignTokens.TypeStyle.mono.font)
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .lineLimit(RunAction.shownLines)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityAddTraits(expandable ? .isButton : [])
+            .accessibilityHint(expandable ? (open ? "Hides what came back" : "Shows what came back") : "")
+            if open, expandable {
+                detail
+                    .padding(.top, DesignTokens.Space.s1)
+                    .padding(.bottom, DesignTokens.Space.s2)
+                    .transition(.opacity)
             }
         }
-        .padding(.horizontal, DesignTokens.Space.s3)
-        .padding(.vertical, DesignTokens.Space.s2)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
-                .fill(DesignTokens.Status.problem.tint.opacity(0.12))
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous)
-                .strokeBorder(DesignTokens.Status.problem.tint.opacity(0.45), lineWidth: 1)
+    }
+
+    /// What the row unfolds to, attached to it: a hairline leader dropping from the mark's centre, the content at the
+    /// phrase's start. Items read in the regular style; only a command's output is monospace.
+    private var detail: some View {
+        HStack(alignment: .top, spacing: Self.markWidth / 2 + DesignTokens.Space.s2 - HairlineDivider.thickness) {
+            HairlineDivider(.vertical)
+            Group {
+                switch row.detail {
+                case .none:
+                    EmptyView()
+                case let .items(items):
+                    VStack(alignment: .leading, spacing: Self.itemSpacing) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            Text(item)
+                                .font(DesignTokens.TypeStyle.secondary.font)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                case let .output(output):
+                    Text(output)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .lineLimit(Self.detailLines)
+                        .truncationMode(.tail)
+                        .lineSpacing(Self.itemSpacing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(.vertical, Self.itemSpacing)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
+        .padding(.leading, Self.markWidth / 2)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var line: some View {
+        HStack(alignment: .center, spacing: DesignTokens.Space.s2) {
+            mark
+            (Text(row.phrase).foregroundStyle(phraseColor) + outcomeText)
+                .font(DesignTokens.TypeStyle.secondary.font)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            if repeats > 1 {
+                Text(Self.count(repeats))
+                    .font(DesignTokens.TypeStyle.label.font)
+                    .foregroundStyle(DesignTokens.TextColor.tertiary.color)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+            if expandable {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(DesignTokens.TextColor.tertiary.color)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .opacity(hovered || open ? 1 : 0)
+            }
+        }
+        .frame(minHeight: Self.lineHeight)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var mark: some View {
+        let symbol = row.failed ? Self.failedSymbol : row.icon
+        let tint = row.failed ? DesignTokens.Status.problem.tint : (row.actor == .symphony ? DesignTokens.ColorToken.accentText.color : DesignTokens.TextColor.tertiary.color)
+        Image(systemName: symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: Self.markWidth, height: Self.markWidth)
+            .background {
+                if row.actor == .symphony {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(row.failed ? DesignTokens.Status.problem.tint.opacity(DesignTokens.Chip.tint) : DesignTokens.ColorToken.accentTint.color)
+                }
+            }
+    }
+
+    private var phraseColor: Color {
+        row.actor == .symphony ? DesignTokens.TextColor.primary.color : DesignTokens.TextColor.secondary.color
+    }
+
+    private var outcomeText: Text {
+        guard let outcome = row.outcome else { return Text("") }
+        // The agent's own command failing is a normal part of its work: only Symphony's tools say why in the problem tint.
+        let color = row.failed && row.actor == .symphony ? DesignTokens.Status.problem.text : DesignTokens.TextColor.tertiary.color
+        return Text(" · " + ActionRow.clause(outcome)).foregroundColor(color)
     }
 
     /// "×8".
     static func count(_ repeats: Int) -> String { "×\(repeats)" }
 
+    /// The mark's square, and the indent of what came back.
+    static let markWidth: CGFloat = 16
+    /// A row's line: its mark with room above and below.
+    static let lineHeight: CGFloat = 20
+    /// Between two rows.
+    public static let rowSpacing: CGFloat = DesignTokens.Space.s1
+    /// Between a row's items, tighter than between rows.
+    static let itemSpacing: CGFloat = 2
+    /// How many lines of what came back the disclosure shows.
+    static let detailLines = 14
+    static let failedSymbol = "xmark.circle.fill"
+
     private var accessibilityLabel: String {
-        let call = action.call.map { "\($0.text)" }
+        let who = row.actor == .symphony ? "Symphony" : "The agent"
         let times = repeats > 1 ? "\(repeats) times in a row" : nil
-        return ([TranscriptLineRow.failedWord, call, times].compactMap { $0 }.joined(separator: ", ")) + ": " + action.firstLines().joined(separator: " ")
+        return [who + ": " + row.text, row.failed ? "failed" : nil, times].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
-extension ConversationFailureRow: NamedComponent {}
+extension ConversationActionRow: NamedComponent {}
 
 // MARK: - Minute line
 
@@ -378,14 +464,14 @@ extension ConversationMinuteLine: NamedComponent {}
 
 // MARK: - Unfolded actions
 
-/// A group's actions unfolded: each call and what came back, as the step's rows (tool, short description, result).
+/// A group's actions unfolded: one line each (`ConversationActionRow`), reads and searches side by side as one.
 struct ConversationActionRows: View {
     let actions: [RunAction]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
-            ForEach(Array(actions.flatMap(\.lines).enumerated()), id: \.offset) { _, line in
-                TranscriptLineRow(line: line)
+        VStack(alignment: .leading, spacing: ConversationActionRow.rowSpacing) {
+            ForEach(Array(ActionRow.rows(actions).enumerated()), id: \.offset) { _, row in
+                ConversationActionRow(row: row)
             }
         }
         .padding(.leading, DesignTokens.Space.s4)
@@ -422,6 +508,8 @@ public struct ConversationFact: View {
                 .frame(minHeight: StepListMetrics.rowHeight)
         case let .changes(changes):
             ConversationChanges(changes: changes)
+        case let .conductor(message):
+            ConductorRunNote(message: message, showsTime: false)
         }
     }
 }

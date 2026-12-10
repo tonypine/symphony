@@ -352,16 +352,20 @@ defmodule SymphonyElixir.CiPoller do
   end
 
   defp discover_ci_check_record(%Issue{} = issue, run_store, repo_key, existing, now) do
-    with pr_url when is_binary(pr_url) <- first_pr_url(issue, repo_key),
-         %{workspace_path: workspace_path} = run when is_binary(workspace_path) <-
-           latest_run_for_issue(run_store, repo_key, issue.id) do
+    # The PR Symphony recorded is what is watched. A ticket whose runs all went to hosts has no
+    # workspace on this Mac: its PR is read by its URL alone.
+    with true <- in_repo?(issue, repo_key),
+         pr_url when is_binary(pr_url) <- first_pr_url(issue, repo_key),
+         run when is_map(run) or is_nil(run) <- latest_run_for_issue(run_store, repo_key, issue.id) do
+      run = run || %{}
+
       base = %{
         repo_key: Map.get(existing || %{}, :repo_key),
         issue_id: issue.id,
         issue_identifier: issue.identifier,
         issue_url: issue.url,
         pr_url: pr_url,
-        workspace_path: workspace_path,
+        workspace_path: Map.get(run, :workspace_path),
         worker_host: Map.get(run, :worker_host),
         status: Map.get(existing || %{}, :status, "watching"),
         inserted_at: Map.get(existing || %{}, :inserted_at, now),
@@ -370,7 +374,7 @@ defmodule SymphonyElixir.CiPoller do
 
       Map.merge(existing || %{}, base)
     else
-      nil ->
+      falsy when falsy in [nil, false] ->
         nil
 
       other ->
@@ -720,6 +724,10 @@ defmodule SymphonyElixir.CiPoller do
       {:failure, _checks} -> "FAILURE"
     end
   end
+
+  # The poll reads every repository's tickets in the watched phases; a repository's pass watches its own.
+  defp in_repo?(%Issue{repo_key: issue_repo}, repo_key) when is_binary(issue_repo), do: issue_repo == repo_key
+  defp in_repo?(_issue, _repo_key), do: true
 
   # The ticket's in-flight PR, from Symphony's record of it.
   defp first_pr_url(%Issue{} = issue, repo_key), do: TicketPullRequest.current_url(issue, repo_key)

@@ -373,6 +373,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
                      decision: {:optional, :string},
                      since_last_review: {:optional, {:enum, ~w(changed unchanged)}}
                    ]}
+  # A code review's statement of a plan check, as the review_verdict tool takes it.
+  @review_check {:map, [id: :string, proved: :boolean, evidence: :string]}
   # A QA verdict's step and finding, as the qa_verdict tool takes them (`SymphonyElixir.QaAgent.Verdict`).
   # `checklist` marked an epic's checklist row in a verdict stored before the epic review named its
   # plan's checks (`check`); it still loads.
@@ -754,6 +756,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           findings: {:list, @review_finding},
           comments: {:list, :string},
           unread_files: {:list, :string},
+          checks: {:list, @review_check},
           summary: :string,
           steps: {:list, @qa_step},
           qa_findings: {:list, @qa_finding},
@@ -893,6 +896,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           returns_to_title: {:string, 200},
           question_id: :string,
           reason: {:string, 300},
+          reason_detail: {:string, 4_000},
           duration_ms: :non_neg_integer,
           failed_files: {:list, {:string, 500}, 100},
           test_files: {:list, {:string, 500}, 100},

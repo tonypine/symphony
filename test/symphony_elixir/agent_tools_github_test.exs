@@ -155,7 +155,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       draft_off = put_in(%Schema{}.github.open_pull_requests_as_draft, false)
 
       # Explicit boolean always wins, regardless of config.
-      assert {:ok, %{"draft" => true, "head" => "auto/ACME-3051"}} =
+      assert {:ok, %{"draft" => true, "number" => 3051, "head" => "auto/ACME-3051"}} =
                GitHub.create_pull_request(scoped_context(workspace), "Title", "explicit true", true, base_opts)
 
       assert {:ok, %{"draft" => false, "head" => "auto/ACME-3051"}} =
@@ -1000,6 +1000,24 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
       assert {:error, :gh_failed} =
                GitHub.get_pull_request(scoped_context(workspace), git_runner: git_runner, gh_runner: gh_error_runner)
+
+      no_pr_runner = fn
+        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts ->
+          {"no pull requests found for branch \"auto/ACME-3051\"", 1}
+      end
+
+      other_gh_failure_runner = fn
+        ["pr", "view", "auto/ACME-3051", "--repo", "acme/symphony", "--json", _fields], _opts -> {"HTTP 502", 1}
+      end
+
+      assert {:ok, %{"pull_request" => nil, "message" => "No pull request for this branch yet."}} =
+               GitHub.get_pull_request(scoped_context(workspace), git_runner: git_runner, gh_runner: no_pr_runner)
+
+      assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} =
+               GitHub.get_pull_request(scoped_context(workspace),
+                 git_runner: git_runner,
+                 gh_runner: other_gh_failure_runner
+               )
     after
       File.rm_rf(workspace)
     end
@@ -1193,6 +1211,27 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       assert GitHub.ci_log(%{}, %{"run_id" => 1}) == {:error, :missing_github_origin_repo}
       assert GitHub.ci_log(scoped_context("/tmp"), %{}) == {:error, :missing_ci_log_target}
       assert GitHub.ci_log(scoped_context("/tmp"), %{"run_id" => 1, "failed_only" => "yes"}) == {:error, :invalid_failed_only}
+    end
+  end
+
+  test "the pull request's read tools answer none, without failing, on a branch with no pull request yet" do
+    workspace = tmp_workspace!("github-agent-no-pr-reads")
+
+    try do
+      no_pr = fn ["pr", "view" | _rest], _opts -> {"no pull requests found for branch \"auto/ACME-3051\"", 1} end
+      opts = [git_runner: branch_runner(workspace), gh_runner: no_pr]
+      none = %{"pull_request" => nil, "message" => "No pull request for this branch yet."}
+
+      assert GitHub.get_pr_checks(scoped_context(workspace), opts) == {:ok, Map.put(none, "checks", [])}
+      assert GitHub.list_pr_comments(scoped_context(workspace), opts) == {:ok, Map.put(none, "comments", [])}
+      assert GitHub.list_pr_review_comments(scoped_context(workspace), opts) == {:ok, Map.put(none, "comments", [])}
+      assert GitHub.list_pr_reviews(scoped_context(workspace), opts) == {:ok, Map.put(none, "reviews", [])}
+      assert GitHub.get_failed_run_log(scoped_context(workspace), opts) == {:ok, none |> Map.put("checks", []) |> Map.put("log", nil)}
+
+      down = fn ["pr", "view" | _rest], _opts -> {"HTTP 502", 1} end
+      assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} = GitHub.list_pr_reviews(scoped_context(workspace), Keyword.put(opts, :gh_runner, down))
+    after
+      File.rm_rf(workspace)
     end
   end
 

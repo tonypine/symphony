@@ -65,7 +65,7 @@ still uses an account) is the message.
 | `POST /api/v1/control/infrastructure/provider_accounts` | `kind`, `provider_id`, `name`, `default_region`, `credentials`, `zones`, `require_accepted_check` | `add_provider_account/2`, `add_domain_provider_account/2` |
 | `POST …/provider_accounts/:id/check` | `kind` | `check_provider_account/1`, `check_domain_provider_account/1` |
 | `POST …/provider_accounts/:id/remove` | `kind` | `remove_provider_account/1`, `remove_domain_provider_account/1` |
-| `POST …/hosts/enrolment_tokens` | `owner_id`, `agent_url` | `mint_enrolment_token/2` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/2`). The agent's address is `agent_url`, else `:host_agent` `url`, else this Mac's tailnet name (`agent_url.ex`); with none, `422` `no_agent_url`. With a Tailscale account, the `user_data` also carries a single-use auth key and joins the tailnet before it downloads the agent; a key Tailscale refuses is `422` `credential_refused` and no token is minted |
+| `POST …/hosts/enrolment_tokens` | `owner_id`, `agent_url` | `mint_enrolment_token/2` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/2`). The agent's address is `agent_url`, else `:host_agent` `url` (`SYMPHONY_AGENT_URL`), else this Mac's tailnet name, else Symphony's own HTTPS listener on the machine's network address (`agent_url.ex`, `hosts_listener.ex`); with none, `422` `no_agent_url`. An address on that listener answers its CA too (`ca_pem`, else null), and the `user_data` writes it to `/etc/symphony-agent/ca.pem`. With a Tailscale account, the `user_data` also carries a single-use auth key and joins the tailnet before it downloads the agent; a key Tailscale refuses is `422` `credential_refused` and no token is minted |
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
 | `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
 | `POST …/hosts/:id/recreate` | none | `recover_host_vm/3` (`:recreate`, by `director`): the host VM recreated from its image, the sandboxes it held recorded as lost, each run ended as `lost` |
@@ -172,9 +172,16 @@ Other pieces:
 
 ## A machine and its host VM
 
-A Windows PC joins as a **machine** from an onboarding page. It must be on the tailnet first: the person
+A Windows PC joins as a **machine** from an onboarding page. With Tailscale it must be on the tailnet first: the person
 installs Tailscale on it and signs in to the same tailnet as Symphony's Mac, since `/join` and `/agent`
-are published to the tailnet only and nothing installs Tailscale on the PC. A person then opens Symphony's `/join` on it
+are published to the tailnet only and nothing installs Tailscale on the PC. On the same network as a Symphony
+that serves hosts at its own HTTPS listener (`hosts_listener.ex`), the PC opens `/join` there: the browser warns
+(the certificate is Symphony's own authority's), the page shows that authority's SHA-256 and offers it
+(`GET /join/ca.pem`), and the installer carries it before the address (the PEM, its size as 4 big-endian bytes,
+`SYMPHONY-CA`): the installer's calls and its PowerShell trust it for themselves only (nothing goes into the
+machine's certificate stores), and the install writes it to `C:\ProgramData\Symphony\agent\ca.pem`, which the
+agent trusts from its first pairing on. An installer served for any other address carries none, and an install
+removes a `ca.pem` an earlier one left. A person then opens Symphony's `/join` on it
 (`SymphonyElixirWeb.OnboardingController`, tailnet only: Symphony publishes `/join` with Tailscale Serve at start) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
 built `symphony-agent-installer` with Symphony's address appended after it (the exe, the address, its size as
 4 big-endian bytes, `SYMPHONY-ADDRESS`), no secret. The installer is a native Win32 window

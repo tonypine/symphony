@@ -15,11 +15,27 @@ let runConversationStoryWidth: CGFloat = 640
 private func storyLine(_ kind: TranscriptLine.Kind, _ text: String, _ at: String, tool: String? = nil, file: String? = nil, failed: Bool = false, ms: Int? = nil)
     -> TranscriptLine
 {
-    TranscriptLine(kind: kind, text: text, at: "2026-11-24T" + at + "Z", durationMs: ms, failed: failed, tool: tool, file: file)
+    TranscriptLine(
+        kind: kind, text: text, at: "2026-11-24T" + at + "Z", durationMs: ms, failed: failed, tool: tool, file: file,
+        reason: failed ? "Exited with code 1." : nil
+    )
 }
 
+/// A call as Symphony gives it: its row's phrase as `ToolRows` designs it (`lib/symphony_elixir/phase_steps/tool_rows.ex`).
 private func storyCall(_ tool: String, _ summary: String, _ at: String, file: String? = nil) -> TranscriptLine {
-    storyLine(.tool, tool + ": " + summary, at, tool: tool, file: file)
+    var line = storyLine(.tool, tool + ": " + summary, at, tool: tool, file: file)
+    switch tool {
+    case "Read": line.phrase = "Read " + summary
+    case "Write": line.phrase = "Wrote " + summary
+    case "Edit": line.phrase = "Edited " + summary
+    case "Bash": line.phrase = "Ran " + summary.replacingOccurrences(of: "cd macos && ", with: "")
+    case "mcp__symphony__ticket_record":
+        line.phrase = "Recorded on the ticket"
+        line.icon = "list.bullet.rectangle"
+        line.symphony = true
+    default: break
+    }
+    return line
 }
 
 private let testsFile = "macos/Tests/SymphonyBarCoreTests/RecentlyDoneTests.swift"
@@ -124,11 +140,11 @@ let blockedStepStoryRun = RunGroupModel(
 
 /// A run's group at the step column's width, its saved session already read.
 @MainActor
-func runGroupStory(_ run: RunGroupModel, unfolded: Bool) -> AnyView {
+func runGroupStory(_ run: RunGroupModel, unfolded: Bool, unfoldedSteps: Set<String> = []) -> AnyView {
     let transcripts = StepTranscripts { _ in .unreachable }
     transcripts.keep(reviewStoryLines, for: reviewStoryTranscript.id)
     return AnyView(
-        RunGroup(run: run, transcripts: transcripts, unfolded: unfolded, unfoldedSteps: [])
+        RunGroup(run: run, transcripts: transcripts, unfolded: unfolded, unfoldedSteps: unfoldedSteps)
             .frame(width: runConversationStoryWidth, alignment: .topLeading)
     )
 }
@@ -151,6 +167,118 @@ func runConversationStory(_ lines: [TranscriptLine], live: Bool = false, open: I
     return AnyView(LiveConversation(entries: entries, folds: ConversationFolds(opened: opened, showsAll: showsAll)))
 }
 
+/// One action of each kind as its row: Symphony's tools and the agent's, passed and failed, reads grouped.
+let actionRowsStoryActions: [RunAction] = {
+    func call(_ tool: String, _ phrase: String, icon: String? = nil, symphony: Bool = false) -> TranscriptLine {
+        TranscriptLine(kind: .tool, text: tool, tool: tool, phrase: phrase, icon: icon, symphony: symphony)
+    }
+    func result(_ text: String, summary: String? = nil, reason: String? = nil) -> TranscriptLine {
+        TranscriptLine(kind: .result, text: text, failed: reason != nil, summary: summary, reason: reason)
+    }
+    return [
+        RunAction(call: call("mcp__symphony__run_tests", "Ran the tests", icon: "testtube.2", symphony: true),
+                  result: result(#"{"passed": 12, "failed": 0, "skipped": 0}"#, summary: "12 passed")),
+        RunAction(call: call("mcp__symphony__run_tests", "Ran the tests", icon: "testtube.2", symphony: true),
+                  result: {
+                      var line = result(#"{"passed": 10, "failed": 2}"#, summary: "10 passed, 2 failed")
+                      line.details = ["test a branch with no PR reads as none", "test a push names its branch"]
+                      return line
+                  }()),
+        RunAction(call: call("mcp__symphony__github_get_pull_request", "Read the pull request", icon: "arrow.triangle.pull", symphony: true),
+                  result: result(#"{"pull_request": null, "message": "No pull request for this branch yet."}"#, summary: "none yet")),
+        RunAction(call: call("mcp__symphony__github_sync_base", "Merged the base branch in", icon: "arrow.triangle.merge", symphony: true),
+                  result: result(#"{"error": {"code": "conflicts"}}"#, reason: "The merge has conflicts in 2 files.")),
+        RunAction(call: call("mcp__symphony__github_push_branch", "Pushed the branch", icon: "arrow.up.circle", symphony: true),
+                  result: result(#"{"branch": "auto/SY-11", "remote": "origin"}"#, summary: "auto/SY-11")),
+        RunAction(call: call("Read", "Read lib/symphony_elixir/error_sentence.ex"), result: result("defmodule SymphonyElixir.ErrorSentence do")),
+        RunAction(call: call("Read", "Read lib/symphony_elixir/tool_error_sentence.ex"), result: result("defmodule SymphonyElixir.ToolErrorSentence do")),
+        RunAction(call: call("Read", "Read test/symphony_elixir/error_sentence_test.exs"), result: result("defmodule SymphonyElixir.ErrorSentenceTest do")),
+        RunAction(call: call("Edit", "Edited lib/symphony_elixir/agent_tools/github.ex · +12 −3"), result: result("The file has been updated.")),
+        RunAction(call: call("Bash", "Check which runtimes are on the PATH"),
+                  result: result("Exit code 1\nmix not found\nelixir not found\n/usr/local/bin/mise", reason: "mix not found")),
+        RunAction(call: call("Bash", "Ran the build script"),
+                  result: result("Exit code 2\n" + String(repeating: "warning: unused variable in a long generated file name that runs on\n", count: 3), reason: "Exited with code 2.")),
+        RunAction(call: call("Bash", "Ran git status"), result: result("On branch auto/SY-11\nnothing to commit, working tree clean")),
+        RunAction(call: call("Grep", "Searched for “ToolRows”"), result: result("Found 2 files\nlib/a.ex\nlib/b.ex", summary: "2 files")),
+        RunAction(call: call("Grep", "Searched for “ErrorSentence”"), result: result("Found 9 files", summary: "9 files")),
+    ]
+}()
+
+@MainActor
+func actionRowsStory(open: Bool) -> some View {
+    VStack(alignment: .leading, spacing: ConversationActionRow.rowSpacing) {
+        ForEach(Array(ActionRow.rows(actionRowsStoryActions).enumerated()), id: \.offset) { _, row in
+            ConversationActionRow(row: row, open: open)
+        }
+    }
+}
+
+/// SY-17's scene: the Conductor looked at a running "Write the code" (05:47 to 05:49), steered it at 05:48, and spoke
+/// once between two steps. Each stands once, at its time: the steer inside the step, between the agent's lines, its
+/// guidance folded to two lines; the quiet note between the step rows; nothing after the steps.
+let conductorMidStepRun: RunGroupModel = {
+    func at(_ time: String) -> Date? { ISO8601DateFormatter().date(from: "2026-12-10T" + time + "Z") }
+    func line(_ kind: TranscriptLine.Kind, _ text: String, _ time: String, tool: String? = nil, phrase: String? = nil) -> TranscriptLine {
+        var line = TranscriptLine(kind: kind, text: text, at: "2026-12-10T" + time + "Z", tool: tool)
+        line.phrase = phrase
+        return line
+    }
+    var read = RunStep(id: "read", stepID: "read", title: "Read the ticket", state: .done)
+    read.durationSeconds = 40
+    var code = RunStep(id: "code", stepID: "code", title: "Write the code", state: .current)
+    code.liveLines = [
+        line(.say, "The audit test fails only alongside the others. Running it alone to see whether it is order-dependent.", "05:47:10"),
+        line(.tool, "Bash: mix test test/linear/audit_test.exs:416", "05:47:12", tool: "Bash", phrase: "Ran mix test test/linear/audit_test.exs:416"),
+        line(.result, "1 test, 0 failures", "05:47:40"),
+        line(.say, "It passes alone. Looking for shared state between the audit tests.", "05:49:02"),
+        line(.tool, "Grep: Application.put_env", "05:49:05", tool: "Grep", phrase: "Searched for “Application.put_env”"),
+        line(.result, "test/linear/audit_test.exs\ntest/linear/client_test.exs", "05:49:06"),
+    ]
+    let steer = ConductorMessage(
+        id: "steer", at: at("05:48:20"),
+        text: "The audit test **passes alone** and fails alongside the others, so the run is chasing shared state. I told it to "
+            + "look at the environment the tests set, not the code under test.",
+        runTitle: "Conductor #3", watch: ConductorWatch(runID: "run-3", trigger: "step_failed_twice", steered: true, when: "next_turn"),
+        steer: "The failing test passes alone: look for state another test leaves behind (Application env, ETS, a named process) "
+            + "before you change lib/. Start with the setup blocks that call Application.put_env."
+    )
+    code.facts = [RunFact(id: "steer", date: steer.at, kind: .conductor(steer))]
+    var run = RunGroupModel(
+        id: "run-3", title: "Rework run 3", state: .running, word: "Running", durationSeconds: 190, tokens: 640_000, model: "Claude Opus 5.5",
+        steps: [read, code]
+    )
+    let note = ConductorMessage(id: "note", at: at("05:46:58"), text: "Reading the ticket went fine; watching the code step.", runTitle: "Conductor #3",
+                                watch: ConductorWatch(runID: "run-3", trigger: "step_completed"))
+    run.conductorMessages = [RunConductorMessage(message: note, afterStep: 0)]
+    return run
+}()
+
+/// SY-17's failed tests step: its row reads what failed, from the runner's results, not the last line it printed; its
+/// report unfolds under it.
+let failedSentenceStepRun: RunGroupModel = {
+    var step = RunStep(
+        id: "tests_changed", stepID: "tests_changed", title: "Changed tests", state: .failed,
+        reason: "1 test failed: test/linear/audit_test.exs:416, passed when run alone", durationSeconds: 212
+    )
+    step.reasonDetail = step.reason
+    step.reasonOutput = """
+        412 passed, 1 failed, 0 skipped
+
+        Failed tests, read from the output above:
+        - test the audit keeps the actor's name (SymphonyElixir.Linear.AuditTest)
+            test/linear/audit_test.exs:416
+            Assertion with == failed
+            left:  nil
+            right: "Tony"
+        """
+    var coverage = RunStep(id: "coverage", stepID: "tests_wider", title: "Wider tests", state: .failed, reason: "MainWorkflows is below 100% coverage (99.58%)", durationSeconds: 340)
+    coverage.reasonDetail = coverage.reason
+    return RunGroupModel(
+        id: "run-17", title: "Rework run 2", state: .failed, word: "Failed", durationSeconds: 640, tokens: 910_000, model: "Claude Opus 5.5",
+        steps: [step, coverage]
+    )
+}()
+
 /// One component alone at the column's width.
 @MainActor
 private func alone(_ view: some View) -> AnyView {
@@ -171,8 +299,11 @@ let runConversationStories: [ComponentStory] = {
         story("fold-line-folded", height: 32) { alone(ConversationFoldLine(gist: notes[0].gist, open: false)) },
         story("fold-line-chips", height: 32) { alone(ConversationFoldLine(gist: written.gist, open: false)) },
         story("fold-line-working", height: 32) { alone(ConversationFoldLine(gist: ActionGist(notes[3].actions), open: false, working: true)) },
-        story("failure-row", height: 120) { alone(ConversationFailureRow(action: failure.failure ?? RunAction(), repeats: 1)) },
-        story("failure-row-repeated", height: 120) { alone(ConversationFailureRow(action: failure.failure ?? RunAction(), repeats: 8)) },
+        story("failure-row", height: 32) { alone(ConversationActionRow(row: (failure.failure ?? RunAction()).row)) },
+        story("failure-row-repeated", height: 32) { alone(ConversationActionRow(row: (failure.failure ?? RunAction()).row, repeats: 8)) },
+        story("failure-row-open", height: 140) { alone(ConversationActionRow(row: (failure.failure ?? RunAction()).row, open: true)) },
+        story("action-rows", height: 300) { alone(actionRowsStory(open: false)) },
+        story("action-rows-open", height: 560) { alone(actionRowsStory(open: true)) },
         story("minute-line", height: 24) { alone(ConversationMinuteLine(minute: "12:38")) },
         story("implementation", height: 520) { runConversationStory(implementationStoryLines) },
         story("implementation-group-open", height: 620) { runConversationStory(implementationStoryLines, open: 0) },
@@ -183,6 +314,14 @@ let runConversationStories: [ComponentStory] = {
         story("review-finished-folded", height: 72) { runGroupStory(reviewStoryRun(running: false), unfolded: false) },
         story("run-blocked", height: 72) { runGroupStory(blockedStoryRun, unfolded: false) },
         story("step-blocked", height: 140) { runGroupStory(blockedStepStoryRun, unfolded: true) },
+        story("step-failed-sentence", height: 360) { runGroupStory(failedSentenceStepRun, unfolded: true, unfoldedSteps: ["tests_changed"]) },
+        story("conductor-mid-step", height: 520) { runGroupStory(conductorMidStepRun, unfolded: true, unfoldedSteps: ["code"]) },
+        story("conductor-steer-open", height: 220) {
+            alone(ConductorRunNote(message: conductorMidStepRun.steps[1].facts.compactMap { fact -> ConductorMessage? in
+                if case let .conductor(message) = fact.kind { return message }
+                return nil
+            }[0], open: true))
+        },
     ] + runFactStories
 }()
 

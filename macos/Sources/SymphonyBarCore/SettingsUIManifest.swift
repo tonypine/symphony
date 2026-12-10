@@ -41,6 +41,7 @@ public enum SettingsUIManifest {
         "execution.harnesses",
         "execution.limits.tokens_per_day",
         "execution.limits.tokens_per_issue",
+        "execution.providers.anthropic.base_url",
         "execution.providers.anthropic.reserve",
         "execution.providers.opencode-go.reserve",
         "execution.timeouts.mcp_tool_ms",

@@ -674,6 +674,19 @@ mix symphony.cleanup --dry-run \
   --temp-root /path/to/tmp
 ```
 
+Symphony's own folders default to `~/Library/Application Support/symphony` (state) and
+`~/Library/Logs/symphony` (logs) on macOS. Elsewhere (a Linux server, CI) they follow the XDG base
+directories: state in `$XDG_DATA_HOME/symphony` (else `~/.local/share/symphony`), logs in
+`$XDG_STATE_HOME/symphony` (else `~/.local/state/symphony`). A release adds a `release` folder to
+each. `SYMPHONY_STATE_ROOT` and `SYMPHONY_LOGS_ROOT` override them.
+
+Where hosts reach Symphony (a Symphony started without the Mac app reads these at boot):
+`SYMPHONY_AGENT_URL` names the address of the agent channel (`https://<name>/agent`; a public name
+with a public certificate works as is). Without it and without Tailscale, hosts reach Symphony's
+own HTTPS listener on this machine's network address, port 4443 (`SYMPHONY_HOSTS_PORT`, `off` for
+none), under a certificate its own certificate authority (`<state root>/hosts-tls`) signs; an
+enrolment at that address hands the host the authority. See [Runs on hosts](../README.md).
+
 When `--temp-root` is omitted, Symphony scans the system temp directory and `/tmp` for known
 per-session Symphony temp patterns. The task does not delete files; `--apply` is rejected until
 explicit deletion controls exist.
@@ -705,6 +718,7 @@ execution:
   providers:
     anthropic:
       reserve:
+      base_url:
     opencode-go:
       reserve:
   prompts:
@@ -923,6 +937,16 @@ execution:
     read that fails (no key, a 401, a 403 for a key Go doesn't cover, no network) keeps the last
     windows, logs `Provider usage read failed; keeping the last windows provider=opencode-go
     reason=…` (no key only at debug level), and holds or fails no run.
+
+- `providers.anthropic.base_url` (default `null`, Claude's own endpoint; else an `http://` or
+  `https://` address, kept without a trailing slash): the endpoint claude reaches Anthropic at, a
+  gateway or a stand-in model. Every Claude run on Anthropic gets it as `ANTHROPIC_BASE_URL` with
+  its own sign-in, on this Mac and on hosts (the run spec's `agent.base_url`, which the runner gives
+  Claude Code). A run on another provider keeps that provider's own endpoint. Factory › Providers ›
+  Anthropic's Model endpoint sets it: written to the `symphony.yml` named in Settings once `symphony
+  check` passes, or, with none, sent to Symphony (`POST /api/v1/control/providers/anthropic/base_url`
+  with `base_url`, or null), which writes its own. Another provider's `base_url` is refused, naming
+  the key.
 
 **Project guides:**
 
@@ -1506,9 +1530,19 @@ checks locally (format, compile, lint, the tests for the changed code; Symphony'
 its `WORKFLOW.md`), and the full suite, coverage and Dialyzer run only in CI. An implementation run
 writes its code, runs its checks and pushes; no reviewer runs before the push.
 
+The reviewer's prompt carries the pull request's title and description, read once when the review
+starts, beside the ticket, its plan and the diff; it says so when the ticket has no open pull
+request, the description is empty or GitHub could not be read.
+
 The reviewer records its verdict with the `review_verdict` tool, whose input schema is the verdict
-contract (`approve`, `request_changes` or `block`, and findings with file, line range, quoted
-snippet, summary and suggested fix). A reviewer that ends its turn without calling it is read from
+contract (`approve`, `request_changes` or `block`, findings with file, line range, quoted snippet,
+summary and suggested fix, and `checks`: each check of the ticket's plan, by its id, stated proved or
+not with the evidence). The tool refuses an `approve` while a check of the plan is unstated or stated
+unproved, naming those checks, so a review cannot approve past a check it did not prove. The review
+answers for every check but the ones a person waived and the ones QA proves (`qa_step`,
+`design_match`). The same rule holds for a verdict read from the final message, and for a change
+request Symphony would turn into an approval because all its findings were against recorded
+decisions: with a check left open it stays a change request naming that check. A reviewer that ends its turn without calling it is read from
 the JSON in its final message instead. Both are read leniently (`Approved`, `changes_requested`, a
 line range `"12-15"`, a reversed pair), and a verdict Symphony still cannot read gets one repair
 turn in the same session, with the error, before the review counts as inconclusive. A finding

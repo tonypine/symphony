@@ -94,7 +94,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert spec.repo == %{git_url: "https://symphony.test/run-api/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main", merge_base: false}
       assert spec.api_url == "https://symphony.test/run-api/run-1"
       assert spec.commit_identity == RunSpec.commit_identity(clone)
-      assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
+      assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low", base_url: nil}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
       assert spec.claude_code_version == version
@@ -125,6 +125,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2", egress: ["only.example.com"]) == {:ok, "run-2"}
       assert RunStore.get_run_spec("run-2").egress == ["only.example.com"]
+    end
+
+    test "the model's endpoint, when the run's agent has one of its own, is in the run's egress" do
+      host!("linux", 4, 0)
+      model = %{harness: "claude", base_url: "https://model.example:8443"}
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", egress: ["only.example.com"], agent: model) == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").egress == ["only.example.com", "model.example:8443"]
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2", egress: [], agent: %{base_url: "https://model.example"}) == {:ok, "run-2"}
+      assert RunStore.get_run_spec("run-2").egress == ["model.example:443"]
+
+      not_an_address = %{base_url: "not an address"}
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-3", egress: ["a.example"], agent: not_an_address) == {:ok, "run-3"}
+      assert RunStore.get_run_spec("run-3").egress == ["a.example"]
     end
 
     test "a repository that sets no allowed domains, blocks the network or cannot be read sends none" do
@@ -748,6 +763,69 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert unnamed == {:error, :pull_request_head_unnamed}
       refute_received {CommandStream, :command, %{type: "run.start"}}
       assert RunStore.get_run_spec("pr-web-8-2") == nil
+    end
+
+    test "a pull request's head reaches a person's checkout through Symphony's own ref, never past their worktree or their commits",
+         %{root: root} do
+      host_id = host!("linux", 3, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      own = Path.join(root, "own")
+      git!(root, ["clone", "-q", Path.join([root, "remotes", "acme/web.git"]), own])
+      write_symphony!(root, "  - key: own\n    route: {projects: [own]}\n    workspace: {repo: #{own}}\n")
+      ledger = %{repo_key: "own", issue_id: "pr:own:7", identifier: "PR-7"}
+      head_sha = pull_request_head!(root, "fix-it")
+      subject = {:pull_request, %{repository: "acme/web", number: 7, head_sha: head_sha}}
+
+      # The person has the branch checked out in a worktree of their own: nothing is written into it.
+      git!(own, ["branch", "fix-it", "main"])
+      persons = Path.join(root, "persons-fix-it")
+      git!(own, ["worktree", "add", "-q", persons, "fix-it"])
+      base = rev_parse!(own, "refs/heads/fix-it")
+
+      assert {:error, {:pull_request_branch_checked_out, "fix-it", [_worktree]}} =
+               Dispatcher.dispatch(ledger, :implementation, run_id: "pr-1", subject: subject, branch: "fix-it")
+
+      assert rev_parse!(own, "refs/heads/fix-it") == base
+      assert rev_parse!(own, "refs/symphony/pull-heads/fix-it") == head_sha
+      assert git_output!(persons, ["branch", "--show-current"]) == "fix-it"
+
+      # Not checked out, and behind the head: it moves to it, and the run goes.
+      git!(own, ["worktree", "remove", "--force", persons])
+      assert Dispatcher.dispatch(ledger, :implementation, run_id: "pr-2", subject: subject, branch: "fix-it") == {:ok, "pr-2"}
+      assert rev_parse!(own, "refs/heads/fix-it") == head_sha
+
+      # A commit of the person's that GitHub's head does not hold is never dropped.
+      git!(own, ["update-ref", "refs/heads/fix-it", base])
+      seed = Path.join(root, "seed")
+      git!(seed, ["checkout", "-q", "-B", "mine", "main"])
+      File.write!(Path.join(seed, "mine.txt"), "mine\n")
+      git!(seed, ["add", "."])
+      git!(seed, ["commit", "-q", "-m", "mine"])
+      git!(seed, ["push", "-q", own, "HEAD:refs/heads/fix-it", "-f"])
+      git!(seed, ["checkout", "-q", "main"])
+      mine = rev_parse!(seed, "mine")
+
+      assert Dispatcher.dispatch(ledger, :implementation, run_id: "pr-3", subject: subject, branch: "fix-it") ==
+               {:error, {:pull_request_branch_apart, "fix-it", mine, head_sha}}
+
+      assert rev_parse!(own, "refs/heads/fix-it") == mine
+    end
+
+    test "a force-pushed pull request's head replaces its branch in Symphony's own clone", %{root: root, clone: clone} do
+      host_id = host!("linux", 3, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      ledger = %{repo_key: "web", issue_id: "pr:web:9", identifier: "PR-9"}
+      old = ticket_branch!(root, clone, "force", &File.write!(Path.join(&1, "old.txt"), "old\n"))
+      head_sha = pull_request_head!(root, "force")
+      subject = {:pull_request, %{repository: "acme/web", number: 9, head_sha: head_sha}}
+
+      assert Dispatcher.dispatch(ledger, :implementation, run_id: "pr-9", subject: subject, branch: "force") == {:ok, "pr-9"}
+      assert rev_parse!(clone, "refs/heads/force") == head_sha
+      refute old == head_sha
+
+      # A pull request whose head the caller did not read runs on the head GitHub has.
+      unread = {:pull_request, %{repository: "acme/web", number: 9, head_sha: nil}}
+      assert Dispatcher.dispatch(ledger, :implementation, run_id: "pr-10", subject: unread, branch: "force") == {:ok, "pr-10"}
     end
 
     test "a ticket's run starts from its branch as GitHub moved it past the clone, detaching the Mac's workspace of it",

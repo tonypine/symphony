@@ -251,6 +251,16 @@ defmodule SymphonyElixir.RepoManifestTest do
                RepoManifest.parse(v6([@mac <> ", e2e: {tool: xcuitest, run: x, needs: [desktop], grants: [camera]}}"]))
     end
 
+    test "a QA run of a macOS app goes to a macOS host with the desktop; one with no app environment needs none" do
+      start = "app: {start: {run: open Mac.app, source: start.sh}, ready: 'http://localhost:4000/'}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([@mac <> ", " <> start <> "}"]))
+      assert RepoManifest.placement(manifest, :qa) == [{:macos, %{"desktop" => true}}]
+      assert RepoManifest.placement(manifest, :implementation) == [{:linux, %{}}]
+
+      assert {:ok, web_only} = RepoManifest.parse(v6([@web <> ", " <> start <> "}", @mac <> "}"]))
+      assert RepoManifest.placement(web_only, :qa) == [{:linux, %{}}]
+    end
+
     test "a manifest with no Android product keeps its host kind for every run, QA included" do
       assert {:ok, manifest} = RepoManifest.parse(v6([@mac <> "}"]))
       assert RepoManifest.placement(manifest, :qa) == [{:linux, %{}}]

@@ -121,6 +121,16 @@ final class StepAnswerTests: XCTestCase {
         XCTAssertEqual(run.steps.first?.reason, "Symphony could not take its answer")
     }
 
+    /// SY-17: a failed test step's row reads the runner's sentence; its report unfolds under it, raw.
+    func testAFailedStepsSentenceIsItsRowAndItsReportUnfolds() throws {
+        let payload = #"{"step_id":"tests_changed","title":"Changed tests","outcome":"failed","reason":"1 test failed: test/linear/audit_test.exs:416, passed when run alone","reason_detail":"Failed tests:\n- test x\n"}"#
+        let page = #"{"timeline":[{"kind":"run","run_id":"r-1","run_kind":"implementation","status":"ended","events":[{"id":"e1","at":"2026-10-08T09:01:00Z","type":"step.completed","run_id":"r-1","payload":\#(payload),"artifacts":[],"children":[]}]}]}"#
+        let step = try XCTUnwrap(RunGroupModel.groups(try XCTUnwrap(TicketEventsPayload.decode(Data(page.utf8))), reference: reference).first?.steps.first)
+        XCTAssertEqual(step.reason, "1 test failed: test/linear/audit_test.exs:416, passed when run alone")
+        XCTAssertEqual(step.reasonOutput, "Failed tests:\n- test x")
+        XCTAssertTrue(step.canUnfold)
+    }
+
     // MARK: - On the step
 
     func testAStepThatCarriesAnAnswerCanUnfold() throws {

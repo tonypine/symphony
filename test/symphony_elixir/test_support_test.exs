@@ -86,7 +86,8 @@ defmodule SymphonyElixir.TestSupportTest do
 
       cleanup = Process.whereis(WorkspaceCleanup)
       assert :ok = WorkspaceCleanup.remove(%{id: "issue-1", identifier: "S-1", remove_reason: :terminal}, nil)
-      assert :ok = WorkspaceCleanup.remove(%{id: "issue-2", identifier: "S-2", remove_reason: :terminal}, nil)
+      # S-2 has no workspace: a restart's removal of it runs no hook (a terminal one would run it too).
+      assert :ok = WorkspaceCleanup.remove(%{id: "issue-2", identifier: "S-2", remove_reason: :restart}, nil)
       wait_until(fn -> File.exists?(hook_log) end)
 
       assert :ok = SymphonyElixir.TestSupport.stop_leftover_work()

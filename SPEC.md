@@ -2287,7 +2287,9 @@ are the `code_review` run kind's (`runs.code_review`, Section 5.4.8c).
 An implementation run writes its code, runs its checks and pushes, with no reviewer pass before
 the push.
 
-The reviewer SHOULD receive the issue context plus the pull request's committed diff, and the
+The reviewer SHOULD receive the issue context, the pull request's title and description (read once
+when the review starts; the prompt says so when the ticket has no open pull request, its description
+is empty or GitHub could not be read) plus the pull request's committed diff, and the
 validation evidence the ticket's runs recorded on Symphony's record (its `evidence`, `tests.ran` and
 `step.completed` events), not a Linear comment, SHOULD judge
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
@@ -2296,7 +2298,12 @@ structured verdict of `approve`, `request_changes`, or `block`. Reviewer
 sessions SHOULD expose only read-only scoped Linear/GitHub tools, plus the `review_verdict` tool
 through which the reviewer records its verdict: its input schema is the verdict contract (a
 `verdict` enum, `findings` with `file`, `line_range`, `quoted_snippet`, `summary` and
-`suggested_fix`, `comments` notes and a `reason`), it answers a verdict it cannot read with the
+`suggested_fix`, `comments` notes, a `reason`, and `checks`: each check of the ticket's plan, by
+its id, stated `proved` or not with its `evidence`), it MUST refuse an `approve` while a check of
+the plan is unstated or stated unproved, naming those checks (the checks a review answers for are
+the plan's checks but the ones a person waived and the ones QA proves, `qa_step` and
+`design_match`; a change request that Symphony turns into an approval because its findings were all
+against recorded decisions meets the same rule), it answers a verdict it cannot read with the
 parser's error so the reviewer can call it again in the same turn, and the last verdict a turn
 recorded wins over the turn's text, even when the turn then failed. A verdict scraped as JSON from
 the reviewer's final message is the fallback for a turn that recorded none. Both are read leniently
@@ -3033,7 +3040,10 @@ not require recognizing or validating extension fields unless that extension is 
     `ANTHROPIC_DEFAULT_OPUS_MODEL` set to `<model>`. A `claude` run whose provider is
     `opencode-go` starts with the same env shape on
     `ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic` and `ANTHROPIC_AUTH_TOKEN`
-    from `OPENCODE_API_KEY`.
+    from `OPENCODE_API_KEY`. A `claude` run on `anthropic` starts with `ANTHROPIC_BASE_URL` set to
+    `execution.providers.anthropic.base_url` when one is set, and no other change: it signs in as
+    it always does. A run on a host carries it in its spec's `agent.base_url`, and the runner starts
+    Claude Code with it the same way.
   - If the provider's key variable is unset or blank, the run fails before the agent starts with
     an error naming the run kind and the variable. The key MUST NOT be written to config, logs,
     the audit log, the run store, or transcripts.
@@ -3970,8 +3980,17 @@ Rules:
   `Todo`, a dependency whose fix merged into Symphony itself also waits until the running app
   includes its merge commit. A block report with no open dependency records an access hold. Beside a dependency or fix-ticket hold, the ticket's pause has one `ticket`
   reason per ticket the hold waits on ("Waiting for TP-12 to finish"), set by the same writer
-  whoever paused it, and each poll clears the reason of a ticket the hold no longer waits on, so the
-  pause clears with the last. A block report's dependency hold names its blockers until the last is
+  whoever paused it. A reason clears the moment the ticket it waits on no longer holds it: the write
+  of that ticket's phase (a cancel, a merge, a move to Done) lifts the reasons that wait on it in the
+  same call, and a write of a ticket's stored dependencies (one removed) lifts its own, each through
+  the pause's one writer with its event; the poll also clears, for every paused ticket of the repo
+  whether the poll read it or not, any reason a failed write left, so the pause clears with the
+  last. A fix ticket that ended other than Done (Canceled, Duplicate) merged nothing: its reason
+  clears at once, never waiting for an app update. The Director MAY release a fix-ticket reason with
+  `Unblock` from the ticket page; it is not listed in the Inbox, which lists only what needs a
+  person. A person's `Start now` clears the holds it overrides before the run starts (a fix-ticket
+  or dependency reason, and any reason `Unblock` releases), each with its event; a wait on competing
+  PRs stays. A block report's dependency hold names its blockers until the last is
   terminal, but its pause drops each blocker's reason as soon as that one is terminal (keeping the
   ones the hold waits on for an app update), and a reason self-heal or a block report set that no
   hold names any more is cleared on the next poll, as is any reason the retired hold on the
@@ -5198,7 +5217,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, which Connect Claude stores: Symphony runs Claude Code's own
   `claude setup-token` in a pseudo-terminal it owns, in the mode that opens no browser, hands the
   sign-in address to the person and types back the code they paste, and keeps the long-lived token
-  it prints, with an expiry a year after it is put. While there is no token, a run that would go to
+  it prints, with an expiry a year after it is put. A Symphony started without the Mac app takes
+  the token at start from `SYMPHONY_CLAUDE_TOKEN`, stored the same way (a token equal to the stored
+  one is left as it is), and removes the variable from its own environment. While there is no token, a run that would go to
   a host is held, not sent ("Claude not connected"); once it is past its expiry, held as "Claude
   connection expired". Neither hold is an error or counts toward the dispatch loop guard; a
   connection runs a dispatch cycle at once. Disconnect deletes the token. The value is never
@@ -5311,7 +5332,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 #### 10.0.1 The Run API
 
 A runner reaches Symphony only through the Run API, `/run-api/<run_id>/*`, at the address its
-spec names (`api_url`), with the run's bearer token (`Authorization: Bearer`). The token is minted
+spec names (`api_url`), always `https://`: Tailscale Serve's, a configured public name, or Symphony's
+own HTTPS listener for hosts, whose certificate authority the host received at enrolment and gives
+the runner as its CA bundle. With the run's bearer token (`Authorization: Bearer`). The token is minted
 when the run is dispatched, given to the sandbox's environment only, stored by Symphony as its
 SHA-256 digest alone, and revoked when the run ends; a token that does not open the run is `401`.
 The sandbox runs untrusted code, so nothing the runner sends names what it acts on: every call acts

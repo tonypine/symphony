@@ -85,6 +85,10 @@ public enum ControlAction: Equatable {
     /// server's own symphony.yml (`POST /api/v1/control/providers/:provider/reserve`, TP-1719): "Stop new runs at" when
     /// the app names no symphony.yml of its own. `name` is its name for a person, for the failure line.
     case providerReserve(String, name: String, percent: Int?)
+    /// Sets the endpoint claude reaches the provider `id` at (`execution.providers.<id>.base_url`, Anthropic's only), or
+    /// claude's own (nil), in the server's own symphony.yml (`POST /api/v1/control/providers/:provider/base_url`): the
+    /// Providers page's "Model endpoint" when the app names no symphony.yml of its own.
+    case providerBaseURL(String, name: String, url: String?)
     /// Marks that the Director looked at the ticket now (TP-1451), in the repository `repoKey` when known: its next
     /// page shows what came after as new. A view mark, not a move: Symphony records no history for it.
     case looked(String, repoKey: String?)
@@ -188,6 +192,8 @@ public enum ControlAction: Equatable {
             return "api/v1/control/providers/\(id)/resume"
         case let .providerReserve(id, _, _):
             return "api/v1/control/providers/\(id)/reserve"
+        case let .providerBaseURL(id, _, _):
+            return "api/v1/control/providers/\(id)/base_url"
         case .looked:
             return "api/v1/control/looked"
         case .saveView:
@@ -223,8 +229,8 @@ public enum ControlAction: Equatable {
         case .pause, .pauseWithReason, .pauseForUpdate, .resume, .resumeUpdate, .updateReady, .handover, .tryNow, .liftHold, .stop, .start,
              .queueMove, .slots,
              .message, .blocker,
-             .priority, .label, .decision, .pauseRepository, .resumeRepository, .pauseProvider, .resumeProvider, .providerReserve, .looked,
-             .saveView, .deleteView, .linearRequest:
+             .priority, .label, .decision, .pauseRepository, .resumeRepository, .pauseProvider, .resumeProvider, .providerReserve, .providerBaseURL,
+             .looked, .saveView, .deleteView, .linearRequest:
             return nil
         }
     }
@@ -249,6 +255,9 @@ public enum ControlAction: Equatable {
         case let .providerReserve(_, _, percent):
             // No reserve is an explicit null: a missing `percent` is refused.
             return ["percent": percent.map { $0 as Any } ?? NSNull()]
+        case let .providerBaseURL(_, _, url):
+            // Claude's own endpoint is an explicit null: a missing `base_url` is refused.
+            return ["base_url": url.map { $0 as Any } ?? NSNull()]
         case let .saveView(draft):
             return draft.body
         case let .tryNow(condition), let .liftHold(condition):
@@ -357,6 +366,8 @@ public enum ControlAction: Equatable {
             return "Couldn't resume \(name)"
         case let .providerReserve(_, name, percent):
             return percent.map { "Couldn't stop new runs on \(name) at \($0) %" } ?? "Couldn't remove \(name)'s reserve"
+        case let .providerBaseURL(_, name, url):
+            return url.map { "Couldn't point \(name) at \($0)" } ?? "Couldn't point \(name) back at its own endpoint"
         case let .looked(identifier, _):
             return "Couldn't mark \(identifier) as looked at"
         case let .saveView(draft):
@@ -492,6 +503,9 @@ public enum ControlAPI {
         if action == .handover, statusCode == 409 { return .failed(conductorRunning) }
         if case .providerReserve = action, statusCode == 404, errorMessage(data) == nil {
             return .failed("\(prefix): this Symphony is older than the app and can't take a reserve from it. Name its symphony.yml in Settings to change the reserve there.")
+        }
+        if case .providerBaseURL = action, statusCode == 404, errorMessage(data) == nil {
+            return .failed("\(prefix): this Symphony is older than the app and can't take an endpoint from it. Name its symphony.yml in Settings to change the endpoint there.")
         }
         switch statusCode {
         case 200:

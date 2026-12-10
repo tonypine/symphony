@@ -26,8 +26,13 @@ defmodule SymphonyElixir.TestRunner.Adapter do
           excluded: non_neg_integer()
         }
 
-  @typedoc "One failed test: its name, its `file:line` (nil when the results name none) and the lines that say why."
-  @type failure :: %{test: String.t(), location: String.t() | nil, lines: [String.t()]}
+  @typedoc "One failed test: its name, its `file:line` (nil when the results name none), the lines that say why, and `unsteady` when its command still passed."
+  @type failure :: %{
+          required(:test) => String.t(),
+          required(:location) => String.t() | nil,
+          required(:lines) => [String.t()],
+          optional(:unsteady) => true
+        }
 
   @typedoc "What a run's results say: the counts, every failure in order, and how long the tests took in milliseconds (nil when they don't say)."
   @type results :: {counts(), [failure()], non_neg_integer() | nil}

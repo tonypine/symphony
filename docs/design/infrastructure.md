@@ -39,6 +39,7 @@ so its first ticket (the scaffold) is already watched as continuous deployment.
 | D16 | The module ships a README at its boundary, not agent-protected: agents edit it as they change the module, and a Grooming check on every ticket touching the module keeps it true | Decided |
 | D17 | Cost in the plan preview: the provider row's dated prices ("list price on 2026-12-03"). No known Magalu pricing API; verify when the Magalu driver ticket is written | Open |
 | D19 | The agent channel reaches the Mac over the person's **tailnet**: Tailscale Serve publishes `/agent` to the tailnet only, never to the internet. Tailscale is a provider with `role` `network`, listed under Networks on Settings › Infrastructure; with its account (an OAuth client), each enrolment mints a single-use key the machine joins with. No domain is needed | Decided 2026-12-05 |
+| D20 | Tailscale is no longer required. With no configured address (`SYMPHONY_AGENT_URL`) and no tailnet name, hosts reach Symphony's own HTTPS listener (`HostsListener`, port 4443) on the machine's network address; it serves `/agent`, `/join` and `/run-api` only, under a server certificate Symphony's own CA signs (kept in its state, `hosts-tls/`). An enrolment at that address carries the CA, which the installer writes to `/etc/symphony-agent/ca.pem`; a public name with a public certificate (behind Cloudflare) carries none: the CA goes only with an address the listener's certificate names, on its port. A Windows installer from `/join` carries the CA before its address (`SYMPHONY-CA` block) and writes it to the agent's `ca.pem`; `/join` shows its SHA-256 and serves it (`/join/ca.pem`) | Decided 2026-12-10 |
 | D18 | Phase 7 of the roadmap: the host agent is the seed of the general daemon (option c there). Its "Elixir release in runner mode" line changes to Go for the host side | Open: confirm the roadmap edit |
 
 ## 3. The model
@@ -379,7 +380,13 @@ password and no shell, with a primary group of its own (its uid's number; never 
 another group holds makes no sandbox); its home (0700) is the workspace. The desktop user, `symphony-desktop` (a standard user, hidden, in
 `_developer`, holding no secrets, logged in by macOS at boot with a random password kept only in
 `/etc/kcpassword`; the agent makes it and its auto-login at every start and before any sandbox, and the
-host VM's provisioning has it made before the VM's first restart), has an
+host VM's provisioning has it made before the VM's first restart). A new password, and the removal of
+the login keychain the old one locked, happen only to a user the agent made (dscl `Comment` "made by
+symphony-agent", set as it makes the user; one made before that is known by its full name "Symphony
+desktop"): a person's user of that name is left as it is. The agent's `-desktop-user <name>` option
+(or `/etc/symphony-agent/desktop-user`) names instead a user already at the desktop, a CI VM's runner
+user say, used as it is: never made, its password, keychains and the auto-login never changed; the
+agent only checks it is there, in `_developer`, and at the desktop. The desktop user has an
 inherit-only ACL entry on it (what is made in the home carries its rights, the home itself gives it
 nothing, so nothing in the home is reached) and the home's own search right only while one of the
 sandbox's desktop jobs holds the desktop lock: the agent adds it when the job starts and takes it back
@@ -495,6 +502,15 @@ provision-and-deploy path against a tart VM without spending.
 4. The **agent** enrols over the tunnel, receives its own credential, and starts its loop: fetch the
    manifest, `docker compose up -d`, probe health, report. The host appears in the Hosts list with a
    heartbeat.
+   When Symphony serves hosts with its own certificate authority (no Tailscale Serve, no public
+   certificate), whatever installs the agent writes that CA's PEM to `/etc/symphony-agent/ca.pem`
+   beside `url`: every call the agent makes to Symphony (enrolment, pairing, the channel, the command
+   stream, the runner and agent downloads) then trusts the system's roots and that CA
+   (`host_agent/internal/trust`), and at start the agent writes the system's bundle followed by the CA
+   to `/etc/symphony-agent/ca-bundle.pem`, which every sandbox's runner trusts: `SSL_CERT_FILE`,
+   `HEX_CACERTS_PATH` and `NODE_EXTRA_CA_CERTS` name it (a Mac sandbox reads it under `/private/etc`;
+   a Linux one has it mounted read-only at `/opt/symphony/ca-bundle.pem`). With no `ca.pem` nothing
+   changes: the system's roots, and a Mac sandbox's `/etc/ssl/cert.pem`.
 5. An **environment change** is a new revision: Symphony renders a new manifest, the agent converges. A
    **deploy** is a manifest with new image digests. Both go through the one loop.
 6. Where OpenTofu stops: it never logs into a machine and never deploys. Where the agent stops: it never

@@ -430,6 +430,25 @@ defmodule SymphonyElixir.Pauses do
   @spec releasable?(subject()) :: boolean()
   def releasable?(subject), do: subject |> reasons() |> Enum.any?(& &1.releasable)
 
+  @doc """
+  Whether a person's Unblock releases `reason`: one set releasable, or the wait on a self-heal fix
+  ticket (`:fix_ticket`), which lifts on its own once the fix ticket ends and which the Director may
+  also release from the ticket page, so a self-heal hold is never one only a rule can end. The
+  Inbox lists only reasons set releasable (`SymphonyElixir.Inbox.Item.from_pause/2`): a self-heal
+  hold needs no person.
+  """
+  @spec person_releasable?(reason() | term()) :: boolean()
+  def person_releasable?(%{releasable: true}), do: true
+  def person_releasable?(reason), do: ticket_source(reason) == :fix_ticket
+
+  @doc """
+  Whether a person's Start now overrides `reason`, so the start clears it: what Unblock releases
+  (`person_releasable?/1`) and a run's wait on another ticket (`:dependency`). A wait on competing pull
+  requests is the PR watcher's and stays.
+  """
+  @spec overridden_by_start?(reason() | term()) :: boolean()
+  def overridden_by_start?(reason), do: person_releasable?(reason) or ticket_source(reason) == :dependency
+
   @doc "Who stops a ticket and releases its stop from the Director: the person setting the reason."
   @spec director() :: set_by()
   def director, do: @director

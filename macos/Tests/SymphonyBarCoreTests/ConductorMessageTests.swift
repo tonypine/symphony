@@ -143,12 +143,14 @@ final class ConductorMessageTests: XCTestCase {
     func testWhatItSaidWhileWatchingIsInsideTheRunAfterTheLastStepThatStartedBeforeIt() throws {
         let run = try XCTUnwrap(model().run("run-2"))
         XCTAssertEqual(run.steps.map(\.title), ["Read the open findings", "Write the code", "Build", "Write the code", "Build"])
-        XCTAssertEqual(run.conductorMessages.map(\.id), ["c2", "c3"])
-        // 09:02:45 comes after Build (the third step); 09:04:20 after the second Write the code (it started 09:03:00).
-        XCTAssertEqual(run.conductorMessages.map(\.afterStep), [2, 3])
+        // Each spoke between two steps: c2 (09:02:45) and the steer r8 no message sent (09:02:50) after Build, the third
+        // step; c3 (09:04:20) after the second Write the code (09:03:00 to 09:04:00).
+        XCTAssertEqual(run.conductorMessages.map(\.id), ["c2", "r8", "c3"])
+        XCTAssertEqual(run.conductorMessages.map(\.afterStep), [2, 2, 3])
         XCTAssertFalse(run.conductorMessages[0].message.actedOnRun)
-        XCTAssertTrue(run.conductorMessages[1].message.actedOnRun)
-        XCTAssertEqual(run.conductorMessages[1].message.watch?.timing, "at its next turn")
+        XCTAssertEqual(run.conductorMessages[1].message.steer, "Read the first build error before you change the code.")
+        XCTAssertTrue(run.conductorMessages[2].message.actedOnRun)
+        XCTAssertEqual(run.conductorMessages[2].message.watch?.timing, "at its next turn")
         XCTAssertEqual(run.conductorMessages[0].message.runTitle, "Conductor #1")
     }
 
@@ -171,9 +173,12 @@ final class ConductorMessageTests: XCTestCase {
         XCTAssertNil(RunGroupModel.afterStep(at("09:05:00"), steps: [], spans: [:]))
     }
 
-    func testASteerThatSaysTheMessagesWordsIsDroppedAndAnotherStaysItsOwnRow() throws {
+    func testASteerFoldsIntoTheMessageThatSentItAndAnotherIsAMessageOfItsOwn() throws {
         let run = try XCTUnwrap(model().run("run-2"))
-        XCTAssertEqual(run.steers.map(\.id), ["r8"], "r11 says what c3 says; its delivery is c3's chip")
+        let c3 = try XCTUnwrap(run.conductorMessages.first { $0.id == "c3" }?.message)
+        XCTAssertNil(c3.steer, "r11 says what c3 says: c3 alone")
+        XCTAssertEqual(run.conductorMessages.filter { $0.id == "r11" }, [], "the steer is not drawn a second time")
+        XCTAssertTrue(try XCTUnwrap(run.conductorMessages.first { $0.id == "r8" }).message.actedOnRun)
     }
 
     func testASteerWithNoMessageBesideItStays() throws {
@@ -181,7 +186,48 @@ final class ConductorMessageTests: XCTestCase {
         let run = try XCTUnwrap(history.runs["run-2"])
         let events = history.events.filter { $0.runID == "run-2" }
         let group = RunGroupModel.group(run, events: events, reference: reference)
-        XCTAssertEqual(group.steers.map(\.id), ["r8", "r11"])
-        XCTAssertEqual(group.conductorMessages, [])
+        XCTAssertEqual(group.conductorMessages.map(\.id), ["r8", "r11"])
+        XCTAssertEqual(group.conductorMessages.map { $0.message.steer != nil }, [true, true])
+    }
+
+    /// Tony saw the Conductor's card and its steer under a running "Write the code" step, though both came while it
+    /// ran: what it says during a step stands inside that step, among the agent's lines, once.
+    func testWhatTheConductorSaysDuringAStepStandsInsideItOnceInTimeOrder() throws {
+        let history = try XCTUnwrap(TicketEventsPayload.decode(Data(contentsOf: Self.fixture)))
+        let run = try XCTUnwrap(history.runs["run-2"])
+        let steer = try JSONDecoder().decode(TicketEventsPayload.Event.self, from: JSONSerialization.data(withJSONObject: [
+            "id": "mid", "seq": 99, "at": "2026-10-08T09:03:31Z", "type": "conductor.steer", "run_id": "run-2",
+            "payload": ["text": "Run the failing test alone first.", "when": "next_turn", "trigger": "step_failed"],
+            "artifacts": [], "children": [],
+        ] as [String: Any]))
+        let message = ConductorMessage(
+            id: "m1", at: ISO8601DateFormatter().date(from: "2026-10-08T09:03:30Z"), text: "The tests fail the same way twice.",
+            watch: ConductorWatch(runID: "run-2", steered: true, when: "next_turn")
+        )
+        let events = history.events.filter { $0.runID == "run-2" } + [steer]
+        let group = RunGroupModel.group(run, events: events, reference: reference, conductorMessages: [message])
+
+        let inside = group.steps[3].facts.compactMap { fact -> ConductorMessage? in
+            if case let .conductor(message) = fact.kind { return message }
+            return nil
+        }
+        XCTAssertEqual(inside.map(\.id), ["m1"], "the second Write the code ran 09:03:00 to 09:04:00")
+        XCTAssertEqual(inside.first?.steer, "Run the failing test alone first.")
+        XCTAssertEqual(inside.first?.gist, "Run the failing test alone first.")
+        XCTAssertFalse(group.conductorMessages.contains { $0.id == "m1" || $0.id == "mid" }, "nothing trails after the steps")
+
+        let entries = RunConversation.entries([
+            TranscriptLine(kind: .say, text: "Running the tests.", at: "2026-10-08T09:03:10Z"),
+            TranscriptLine(kind: .say, text: "Reading the failure.", at: "2026-10-08T09:03:50Z"),
+        ], facts: group.steps[3].facts)
+        XCTAssertEqual(entries.map(\.kind), [.note, .fact, .note], "between the agent's lines, at its time")
+    }
+
+    func testASteerFoldsOnlyIntoAMessageWrittenShortlyBeforeIt() {
+        let message = ConductorMessage(id: "m", at: nil, text: "Hi.", watch: ConductorWatch(steered: true))
+        XCTAssertEqual(RunGroupModel.steered([message], steers: []).map(\.id), ["m"])
+        let late = RunSteer(id: "s", at: Date(timeIntervalSince1970: 1_000), text: "Go.")
+        let early = ConductorMessage(id: "e", at: Date(timeIntervalSince1970: 1_000 - RunGroupModel.steerPairing - 1), text: "x", watch: ConductorWatch(steered: true))
+        XCTAssertEqual(RunGroupModel.steered([early], steers: [late]).map(\.id), ["e", "s"], "too long after: its own")
     }
 }

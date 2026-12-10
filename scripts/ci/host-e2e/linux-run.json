@@ -1,0 +1,74 @@
+[
+  [
+    {
+      "type": "text",
+      "text": "Greeting with a comma-free name, then recording the step."
+    },
+    {
+      "type": "tool_use",
+      "name": "Bash",
+      "input": {
+        "command": "printf '#!/bin/sh\\n# Greets the name given, or the world.\\necho \"Hello, ${1:-world}!\"\\n# e2e: changed by the scripted agent\\n' > greet.sh && git add greet.sh && git commit -qm 'feat: mark the greeting as changed by the scripted agent'"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__run_tests",
+      "input": {}
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ticket_record",
+      "input": {
+        "type": "step.completed",
+        "payload": {
+          "step_id": "code",
+          "mode": "delegated",
+          "title": "Write the code",
+          "outcome": "passed"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "type": "text",
+      "text": "The code step is recorded; Symphony runs the checks and pushes."
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__github_create_pull_request",
+      "input": {
+        "title": "Mark the greeting as changed",
+        "body": "The scripted agent of the remote-run end-to-end test changed greet.sh."
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ticket_record",
+      "input": {
+        "type": "step.completed",
+        "payload": {
+          "step_id": "handoff",
+          "mode": "delegated",
+          "title": "Hand off: push and open the pull request",
+          "outcome": "passed"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "type": "text",
+      "text": "The change is pushed and its pull request is open."
+    }
+  ]
+]

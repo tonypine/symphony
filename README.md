@@ -406,10 +406,24 @@ for linux", "Host full", "Claude not connected").
 
 Before a ticket can run:
 
-1. **Have Tailscale running on this Mac.** Hosts reach Symphony on `/agent/*` (and a run's
-   runner on `/run-api/*` at the same address), and a Windows PC opens its onboarding page at
-   `/join`. At every start Symphony has Tailscale Serve publish the three to your tailnet only, so
-   the address is `https` (`SymphonyElixir.Infrastructure.AgentUrl`), the same as:
+1. **Let hosts reach Symphony.** Hosts reach Symphony on `/agent/*` (and a run's runner on
+   `/run-api/*` at the same address), and a Windows PC opens its onboarding page at `/join`, always
+   over `https`. The address is, in this order (`SymphonyElixir.Infrastructure.AgentUrl`):
+
+   - `SYMPHONY_AGENT_URL`, when set: a public name with a public certificate (say, behind
+     Cloudflare), or this machine's own listener at an address you choose.
+   - Tailscale's, when this machine is on a tailnet (below).
+   - Symphony's own HTTPS listener, on this machine's network address: `https://<address>:4443/agent`
+     (`SymphonyElixir.Infrastructure.HostsListener`; `SYMPHONY_HOSTS_PORT` sets the port, `off`
+     turns it off). It serves those three paths and nothing else, under a certificate Symphony's
+     own certificate authority signs. The authority is made once and kept in Symphony's state
+     (`<state root>/hosts-tls`); an enrolment at this address carries it, and the user-data or
+     provisioning script writes it to the host's `/etc/symphony-agent/ca.pem`, which the host agent
+     and every sandbox's runner then trust. A host on the same network (a CI runner, a VM on this
+     machine) needs nothing else: Tailscale is not required.
+
+   With Tailscale, at every start Symphony has Tailscale Serve publish the three paths to your
+   tailnet only, the same as:
 
    ```bash
    tailscale serve --bg --set-path /agent http://127.0.0.1:4000/agent
@@ -428,6 +442,9 @@ Before a ticket can run:
    builds the runner a host needs itself, once per runner tree and platform
    (`scripts/build-runner.sh`); the ticket reads "Building the runner" meanwhile.
 3. **Connect Claude** on the Providers page: runs on hosts use Symphony's own Claude Code token.
+   A Symphony started without the Mac app (a Linux server, CI) takes that token at start from
+   `SYMPHONY_CLAUDE_TOKEN` (what `claude setup-token` prints) and stores it as Connect Claude
+   would; the variable is removed from Symphony's environment once read.
 4. **Add the run image's pull credential** under Run image in Settings › Infrastructure, for Linux
    hosts (the image is a private ghcr package).
 5. **Give each repository a manifest**, `.symphony/manifest.yml`: the commands Symphony's step list

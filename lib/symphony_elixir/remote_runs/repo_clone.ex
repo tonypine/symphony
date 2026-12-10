@@ -108,6 +108,13 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
   end
 
   @doc """
+  Whether `repo_key`'s clone is Symphony's own (`workspace.source`), which Symphony may rewrite
+  as it likes; a person's checkout (`workspace.repo`) is not.
+  """
+  @spec managed?(String.t()) :: boolean()
+  def managed?(repo_key) when is_binary(repo_key), do: match?({:ok, %SystemSchema.Repo{workspace: %{github: github}}} when is_binary(github), Config.repo(repo_key))
+
+  @doc """
   Frees `ref` (`refs/heads/<branch>`) of `clone` for Symphony to move: a worktree of the clone with
   it checked out (the Mac's Code Review or landing workspace of the ticket) makes git refuse to move
   it, or would leave that worktree's files behind its branch. Such a workspace only reads the head,

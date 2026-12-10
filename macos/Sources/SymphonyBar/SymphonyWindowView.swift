@@ -374,6 +374,11 @@ final class SymphonyWindowModel: ObservableObject {
     @Published var savedProviderReserves: [String: Int?] = [:]
     /// The provider whose reserve is being saved.
     @Published var savingProviderReserve: String?
+    /// Providers › Anthropic's Model endpoint: the text typed while it differs from the endpoint in force, the endpoints
+    /// saved until Symphony's state says the same, and the provider whose endpoint is being saved.
+    @Published var providerEndpointDrafts: [String: String] = [:]
+    @Published var savedProviderEndpoints: [String: String?] = [:]
+    @Published var savingProviderEndpoint: String?
     /// The `symphony.yml` path in Settings.
     var configPath: () -> String = { "" }
     /// Check Again with no fix, a Linear fix with one: `POST /api/v1/setup/refresh` or `/fixes`.

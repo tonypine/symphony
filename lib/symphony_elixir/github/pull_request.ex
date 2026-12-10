@@ -259,6 +259,18 @@ defmodule SymphonyElixir.GitHub.PullRequest do
     end
   end
 
+  @doc """
+  The title and description of the pull request at `pr_url` (`number`, `url`, `title`, `body`), in
+  one `gh pr view`: what a run reads of its pull request before it starts. A pull request GitHub
+  doesn't have is `{:error, :not_found}`.
+  """
+  @spec fetch_description(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def fetch_description(pr_url, opts \\ []) when is_binary(pr_url) and is_list(opts) do
+    with {:ok, summary, _pr, _checks} <- view_pull_request(pr_url, "number,url,title,body", opts) do
+      {:ok, Map.take(summary, [:number, :url, :title, :body])}
+    end
+  end
+
   defp view_pull_request(pr_url, fields, opts) do
     with {:ok, _host, _owner, _repo, _number} <- parse_github_pr_url(pr_url, opts),
          {:ok, output} <- run_gh(["pr", "view", pr_url, "--json", fields], opts),

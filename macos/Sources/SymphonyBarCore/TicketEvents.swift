@@ -146,6 +146,8 @@ public struct TicketEventsPayload: Equatable {
         public var title: String?
         /// Why a step was skipped.
         public var reason: String?
+        /// A failed test or checks step's report, which its one-line `reason` sums up (`reason_detail`).
+        public var reasonDetail: String?
         /// The step a failed step sends the run back to, and its title.
         public var returnsTo: String?
         public var returnsToTitle: String?
@@ -213,7 +215,7 @@ public struct TicketEventsPayload: Equatable {
         enum CodingKeys: String, CodingKey {
             case kind, outcome, exit, stepId, title, reason, returnsTo, returnsToTitle, questionId, model, effort, tokens, durationMs
             case to, from, action, rule, setBy, by, askedBy, description, text, signal, status, findingId, junction, watch, blocks
-            case messageId, version
+            case messageId, version, reasonDetail
         }
 
         public init(
@@ -280,6 +282,7 @@ public struct TicketEventsPayload: Equatable {
                 messageID: text(.messageId),
                 version: number(.version)
             )
+            reasonDetail = text(.reasonDetail)
             let fields = BlockFields(decoder)
             caption = fields?.text("caption")
             step = fields?.text("step")

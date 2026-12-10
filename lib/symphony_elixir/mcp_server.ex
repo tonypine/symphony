@@ -1227,11 +1227,12 @@ defmodule SymphonyElixir.McpServer do
       else: execute_tool(tool, arguments, Map.delete(context, :runner_tools))
   end
 
+  # A tool the session does not list (one its scope leaves out) is not a tool of the run.
   defp execute_tool(tool, arguments, %{forward_tool: forward} = context) do
     cond do
+      not Enum.any?(tool_specs_for_context(context), &(&1["name"] == tool)) -> not_a_tool(tool)
       tool in @local_tool_names -> execute_tool(tool, arguments, Map.delete(context, :forward_tool))
-      tool in forwarded_tool_names() -> forward.(tool, arguments)
-      true -> %{"success" => false, "output" => Jason.encode!(%{"error" => %{"code" => "tool_not_found", "message" => "#{tool} is not a tool of this run."}})}
+      true -> forward.(tool, arguments)
     end
   end
 
@@ -1241,6 +1242,8 @@ defmodule SymphonyElixir.McpServer do
       {:blocked, failure} -> failure
     end
   end
+
+  defp not_a_tool(tool), do: %{"success" => false, "output" => Jason.encode!(%{"error" => %{"code" => "tool_not_found", "message" => "#{tool} is not a tool of this run."}})}
 
   defp token do
     32

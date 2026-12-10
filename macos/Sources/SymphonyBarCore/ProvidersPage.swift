@@ -10,7 +10,8 @@ import Foundation
 /// whose usage Symphony reads (TP-1535, `ProviderReserve`) has "Stop new runs at" under its meters, saved to
 /// `symphony.yml`, and each meter draws its stop mark at that reserve; once a window reaches it the provider reads
 /// "At your reserve". Anthropic has a Claude block: Symphony's Claude connection (`ClaudeConnectionModel`), with
-/// Connect, the code field and Finish during the login, or Reconnect and Disconnect once connected.
+/// Connect, the code field and Finish during the login, or Reconnect and Disconnect once connected. Anthropic's Model
+/// endpoint block sets the address claude reaches it at (`ProviderBaseURL`), Claude's own when empty.
 public struct ProvidersPage: Equatable {
     /// The move the page's button makes.
     public enum Move: Equatable {
@@ -89,6 +90,14 @@ public struct ProvidersPage: Equatable {
         public var title: String { Self.title(percent) }
     }
 
+    /// "Model endpoint": the address claude reaches the provider at, as typed or as saved (empty for Claude's own),
+    /// whether Save has something to save, and whether a save is on its way.
+    public struct EndpointField: Equatable {
+        public let text: String
+        public let canSave: Bool
+        public let saving: Bool
+    }
+
     /// A fact of the Access block.
     public struct Fact: Equatable, Identifiable {
         public let label: String
@@ -131,6 +140,8 @@ public struct ProvidersPage: Equatable {
         public var reserve: ReserveControl? = nil
         /// Anthropic's Claude block; none for any other provider, or while the connection isn't read.
         public var claude: ClaudeAccountRow? = nil
+        /// Anthropic's Model endpoint block; none for any other provider.
+        public var endpoint: EndpointField? = nil
 
         /// The control the button sends.
         public var action: ControlAction? { move.map { ProvidersPage.action($0, provider: id, name: name) } }
@@ -150,6 +161,10 @@ public struct ProvidersPage: Equatable {
     public static let removeKeyTitle = "Remove Key"
     public static let reserveTitle = "Stop new runs at"
     public static let reserveRefusedTitle = "Could not save the reserve"
+    public static let endpointTitle = "Model endpoint"
+    public static let endpointPlaceholder = "Claude's own"
+    public static let endpointSaveTitle = "Save"
+    public static let endpointRefusedTitle = "Could not save the endpoint"
     public static let atReserveWord = "At your reserve"
     public static let keySet = "set"
     public static let keyNotSet = "not set"
@@ -198,13 +213,23 @@ public struct ProvidersPage: Equatable {
     public let savingReserve: String?
     /// Symphony's Claude connection as Anthropic's Claude block draws it; nil until read.
     public let claude: ClaudeAccountRow?
+    /// What the Model endpoint field holds while it differs from the endpoint in force, by provider id.
+    public let endpointDrafts: [String: String]
+    /// The endpoints saved since Symphony last said, by provider id (nil for Claude's own).
+    public let savedEndpoints: [String: String?]
+    /// The provider whose endpoint is being saved.
+    public let savingEndpoint: String?
 
     public init(
         providers: [StateSnapshot.Provider]?, now: Date = Date(), timeZone: TimeZone = .current, keys: ProviderKeys? = nil,
         keyEditor: ProviderKeyEditor = ProviderKeyEditor(), savedReserves: [String: Int?] = [:], savingReserve: String? = nil,
-        claude: ClaudeAccountRow? = nil
+        claude: ClaudeAccountRow? = nil, endpointDrafts: [String: String] = [:], savedEndpoints: [String: String?] = [:],
+        savingEndpoint: String? = nil
     ) {
         self.claude = claude
+        self.endpointDrafts = endpointDrafts
+        self.savedEndpoints = savedEndpoints
+        self.savingEndpoint = savingEndpoint
         self.providers = providers
         self.now = now
         self.timeZone = timeZone
@@ -247,8 +272,33 @@ public struct ProvidersPage: Equatable {
         let move: Move? = provider.paused ? .resume : provider.inUse ? .pause : nil
         return Detail(
             id: provider.id, name: provider.name, state: state(provider), move: move, usage: meters(provider), facts: facts(provider),
-            key: keyBlock(provider.id), reserve: reserveControl(provider), claude: provider.id == Self.claudeProvider ? claude : nil
+            key: keyBlock(provider.id), reserve: reserveControl(provider), claude: provider.id == Self.claudeProvider ? claude : nil,
+            endpoint: endpointField(provider)
         )
+    }
+
+    /// The endpoint of `provider` in force: one saved since Symphony last said, else Symphony's; nil for Claude's own.
+    public func endpoint(_ provider: StateSnapshot.Provider) -> String? {
+        if let saved = savedEndpoints[provider.id] { return saved }
+        return provider.baseURL
+    }
+
+    /// `saved` without each endpoint the state's `providers` now say the same of.
+    public static func settledEndpoints(_ saved: [String: String?], providers: [StateSnapshot.Provider]?) -> [String: String?] {
+        saved.filter { id, url in
+            guard let provider = providers?.first(where: { $0.id == id }) else { return true }
+            return provider.baseURL != url
+        }
+    }
+
+    /// "Model endpoint" for a provider whose endpoint a person sets: the draft while one is typed, else the endpoint in
+    /// force; Save while the draft differs from it.
+    func endpointField(_ provider: StateSnapshot.Provider) -> EndpointField? {
+        guard ProviderBaseURL.takesBaseURL(provider.id) else { return nil }
+        let current = endpoint(provider) ?? ""
+        let text = endpointDrafts[provider.id] ?? current
+        let saving = savingEndpoint == provider.id
+        return EndpointField(text: text, canSave: !saving && text.trimmingCharacters(in: .whitespaces) != current, saving: saving)
     }
 
     /// The reserve of `provider` as a whole percent: one saved since Symphony last said, else Symphony's; nil for none.

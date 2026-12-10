@@ -47,6 +47,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
           mcp_remote_shim_path: Path.t() | nil,
           run_profile: SymphonyElixir.Config.Runs.Run.t() | nil,
           extra_env: %{optional(String.t()) => String.t()},
+          endpoint_env: %{optional(String.t()) => String.t()},
           credential_variables: [String.t()],
           builtin_tools: boolean()
         }
@@ -85,6 +86,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
        Map.merge(session, %{
          run_profile: run_profile,
          extra_env: Keyword.get(opts, :extra_env, %{}),
+         endpoint_env: endpoint_env(settings, run_profile),
          credential_variables: Keyword.get(opts, :credential_variables, []),
          builtin_tools: Keyword.get(opts, :builtin_tools, true)
        })}
@@ -464,7 +466,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       timestamp: DateTime.utc_now(),
       payload: %{
         method: "item/tool/call",
-        params: Map.merge(%{tool: name}, Transcript.tool_fields(input))
+        params: Map.merge(%{tool: name}, Transcript.tool_fields(name, input))
       }
     }
   end
@@ -934,7 +936,12 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       base_args = command_args ++ claude_settings_args(session) ++ ["--exclude-dynamic-system-prompt-sections"] ++ Enum.flat_map(system_paths, &["--append-system-prompt-file", &1])
       args = base_args ++ claude_stream_json_args(base_args) ++ run_profile_args(session) ++ resume_args(session)
 
-      env = cli_env() |> Map.merge(Map.get(session, :extra_env, %{})) |> Map.merge(provider_env) |> Map.merge(credentials_env(session))
+      env =
+        cli_env()
+        |> Map.merge(Map.get(session, :extra_env, %{}))
+        |> Map.merge(Map.get(session, :endpoint_env, %{}))
+        |> Map.merge(provider_env)
+        |> Map.merge(credentials_env(session))
 
       case open_local_prompt_port(executable, args, prompt_path, workspace, env) do
         {:ok, port, priority} ->
@@ -1254,6 +1261,18 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
            "ANTHROPIC_DEFAULT_SONNET_MODEL" => model,
            "ANTHROPIC_DEFAULT_OPUS_MODEL" => model
          })}
+    end
+  end
+
+  # The endpoint a run on Anthropic's own provider reaches it at (`execution.providers.anthropic.base_url`,
+  # a gateway or a stand-in model): `ANTHROPIC_BASE_URL`, with the run's own sign-in. A run on another
+  # provider gets that provider's endpoint from `provider_env/1`, which wins.
+  defp endpoint_env(settings, run_profile) do
+    provider = if is_map(run_profile), do: Map.get(run_profile, :provider)
+
+    case provider in [nil, "anthropic"] && Execution.base_url(settings.execution, "anthropic") do
+      url when is_binary(url) -> %{"ANTHROPIC_BASE_URL" => url}
+      _none -> %{}
     end
   end
 

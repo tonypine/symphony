@@ -625,6 +625,18 @@ public struct InfrastructureEnrolmentSheetView: View {
                     }
                     .fixedSize(horizontal: true, vertical: false)
                 }
+                if let fingerprint = pairing.certificateFingerprint {
+                    SettingsRow(InfrastructureEnrolmentSheet.certificateLabel) {
+                        Text(fingerprint)
+                            .textStyle(.mono)
+                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(fingerprint)
+                            .qaName("infrastructure-certificate-fingerprint")
+                    }
+                }
                 SettingsRow(InfrastructureEnrolmentSheet.pairingLabel) {
                     HStack(spacing: DesignTokens.Space.s2) {
                         Text(pairing.code)

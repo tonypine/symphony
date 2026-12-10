@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/agent"
@@ -43,6 +44,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/status"
 	"github.com/tonypine/symphony/host_agent/internal/tart"
 	"github.com/tonypine/symphony/host_agent/internal/tray"
+	"github.com/tonypine/symphony/host_agent/internal/trust"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".
@@ -55,7 +57,7 @@ func main() {
 		os.Exit(126)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "desktop-user" {
-		if err := ensureDesktopUser(); err != nil {
+		if err := ensureDesktopUser(os.Args[2:]); err != nil {
 			os.Exit(1)
 		}
 		return
@@ -75,6 +77,7 @@ func main() {
 	vmDir := flag.String("vm-dir", windowsData(`agent\vm`), "a machine's host VM: on Windows its image, disks and cloud-init seed (locked down to SYSTEM and Administrators at every start); on a Mac its owner file and tart's log")
 	tartPath := flag.String("tart", "/opt/homebrew/bin/tart", "the tart a Mac's machine runs its host VM with")
 	vmImage := flag.String("vm-image", tart.Image, "the macOS image a Mac's host VM is cloned from")
+	desktopUser := flag.String("desktop-user", "", "macOS: a user already logged in at the desktop that desktop jobs run as, used as it is: never made, its password, keychains and the auto-login never changed (else <config dir>/desktop-user, else the agent's own symphony-desktop)")
 	logPath := flag.String("log", choose(windows, windowsLogPath(), ""), "a machine's log file (empty: standard error)")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -92,9 +95,16 @@ func main() {
 		}
 		logger := log.New(os.Stderr, "", 0)
 		executable, digest, onTrial := ownProgram(logger)
+		symphonyTrust, err := trust.Load(*configDir)
+		if err != nil {
+			return err
+		}
 		proxy := egress.New(logger)
 		defer proxy.Close()
-		driver, runners := sandboxes(proxy, logger)
+		driver, runners := sandboxes(proxy, logger, sandboxOptions{
+			DesktopUser: desktopUserOption(*desktopUser, *configDir),
+			CABundle:    caBundle(logger, symphonyTrust, *configDir),
+		})
 		a := &agent.Agent{
 			ConfigDir:       *configDir,
 			StateDir:        *stateDir,
@@ -112,12 +122,46 @@ func main() {
 			Executable:      executable,
 			Digest:          digest,
 			OnTrial:         onTrial,
+			Trust:           symphonyTrust,
 		}
 		return a.Run(ctx)
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// sandboxOptions are what the agent's options and config folder give the sandbox driver.
+type sandboxOptions struct {
+	// DesktopUser is a user already at the desktop that desktop jobs run as, as it is; empty for
+	// the agent's own (macuser.DesktopUser).
+	DesktopUser string
+	// CABundle is the system's roots and Symphony's own CA as one file; empty for none.
+	CABundle string
+}
+
+// desktopUserOption is the desktop user the agent is told to use as it is: the -desktop-user flag,
+// else <configDir>/desktop-user, else none.
+func desktopUserOption(flagged, configDir string) string {
+	if name := strings.TrimSpace(flagged); name != "" {
+		return name
+	}
+	data, err := os.ReadFile(filepath.Join(configDir, "desktop-user"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// caBundle writes, when Symphony serves hosts with its own CA, the bundle every sandbox trusts
+// (trust.BundleFile in the config folder) and answers its path; "" when there is no CA. One that
+// cannot be written is logged: the sandboxes then trust the system's roots only.
+func caBundle(logger *log.Logger, symphonyTrust *trust.Trust, configDir string) string {
+	path, err := symphonyTrust.WriteBundle(filepath.Join(configDir, trust.BundleFile), trust.SystemBundles)
+	if err != nil {
+		logger.Printf("the sandboxes' CA bundle: %v; a sandbox's runner cannot verify Symphony's certificate", err)
+	}
+	return path
 }
 
 // machineVM is the host VM a machine owns: in tart on a Mac, in Hyper-V elsewhere (Windows). The

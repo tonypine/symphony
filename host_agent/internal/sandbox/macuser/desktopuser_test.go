@@ -179,7 +179,7 @@ func TestASandboxOnAHostWithoutTheDesktopUserMakesItBeforeItsHome(t *testing.T) 
 		if strings.HasPrefix(line, "sysadminctl -addUser "+DesktopUser+" ") {
 			made = i
 		}
-		if strings.HasPrefix(line, "chmod +a "+desktopInherited) {
+		if strings.HasPrefix(line, "chmod +a "+f.driver.desktopInherited()) {
 			shared = i
 		}
 	}
@@ -218,5 +218,99 @@ func TestKcpasswordIsThePasswordXoredWithLoginwindowsKeyPaddedToTwelve(t *testin
 	}
 	if got := kcpassword("a")[0]; got != 'a'^0x7D {
 		t.Fatalf("%x", got)
+	}
+}
+
+func TestTheDesktopUserTheAgentMakesIsMarkedAsItsOwn(t *testing.T) {
+	f := bareHost(t)
+	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(f.argv(t), "dscl . -create /Users/symphony-desktop Comment "+madeByAgent) {
+		t.Fatalf("not marked:\n%s", strings.Join(f.argv(t), "\n"))
+	}
+}
+
+// The live defect: with the password file gone, the agent gave a user it never made a new password
+// and deleted its login keychain. A person's user of that name is now left as it is.
+func TestAPersonsDesktopUserLosesNoPasswordNoKeychainAndNoAutoLogin(t *testing.T) {
+	f := newFixture(t)
+	_ = os.Remove(filepath.Join(f.state, "users", DesktopUser+".RealName"))
+	_ = os.WriteFile(filepath.Join(f.state, "auto-login"), []byte("admin\n"), 0o644)
+	keychain := filepath.Join(f.driver.HomeRoot, DesktopUser, "Library", "Keychains", "login.keychain-db")
+	_ = os.MkdirAll(filepath.Dir(keychain), 0o700)
+	_ = os.WriteFile(keychain, []byte("a person's"), 0o600)
+
+	state, err := f.driver.EnsureDesktopUser(context.Background())
+	if err != nil || !state.NotOurs || state.AutoLoginSet || state.Made {
+		t.Fatalf("%+v %v", state, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "dscl-stdin")); !os.IsNotExist(err) {
+		t.Fatal("a password was set")
+	}
+	if _, err := os.Stat(keychain); err != nil {
+		t.Fatalf("the keychain went: %v", err)
+	}
+	if _, err := os.Stat(f.driver.KcpasswordFile); !os.IsNotExist(err) {
+		t.Fatal("a password file was written")
+	}
+	for _, line := range f.argv(t) {
+		if strings.HasPrefix(line, "defaults write") || strings.HasPrefix(line, "dscl . -create") || strings.HasPrefix(line, "dseditgroup -o edit") {
+			t.Fatalf("changed the person's user: %q", line)
+		}
+	}
+}
+
+// A desktop user the agent made before it marked what it makes is known by its full name, marked,
+// and its auto-login is mended as before.
+func TestADesktopUserTheAgentMadeBeforeTheMarkIsStillItsOwn(t *testing.T) {
+	f := newFixture(t)
+	_ = os.WriteFile(filepath.Join(f.state, "auto-login"), []byte("admin\n"), 0o644)
+	state, err := f.driver.EnsureDesktopUser(context.Background())
+	if err != nil || state.NotOurs || !state.AutoLoginSet {
+		t.Fatalf("%+v %v", state, err)
+	}
+	if !contains(f.argv(t), "dscl . -create /Users/symphony-desktop Comment "+madeByAgent) {
+		t.Fatalf("not marked:\n%s", strings.Join(f.argv(t), "\n"))
+	}
+}
+
+// -desktop-user: a user already at the desktop (a CI VM's runner user) is used as it is.
+func TestAnExistingDesktopUserIsUsedAsItIsAndNeverChanged(t *testing.T) {
+	f := newFixture(t)
+	f.driver.UseExistingDesktopUser("admin")
+	_ = os.WriteFile(filepath.Join(f.state, "console"), []byte("admin\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(f.state, "auto-login"), []byte("someone\n"), 0o644)
+
+	state, err := f.driver.EnsureDesktopUser(context.Background())
+	if err != nil || state != (DesktopState{Existing: true, NotDeveloper: true, AtDesktop: true}) {
+		t.Fatalf("%+v %v", state, err)
+	}
+	for _, line := range f.argv(t) {
+		for _, changing := range []string{"sysadminctl", "createhomedir", "defaults write", "dscl . -create", "dseditgroup -o edit"} {
+			if strings.HasPrefix(line, changing) {
+				t.Fatalf("changed the existing user: %q", line)
+			}
+		}
+	}
+	if _, err := os.Stat(f.driver.KcpasswordFile); !os.IsNotExist(err) {
+		t.Fatal("a password file was written")
+	}
+	if auto, _ := os.ReadFile(filepath.Join(f.state, "auto-login")); string(auto) != "someone\n" {
+		t.Fatalf("auto-login moved: %q", auto)
+	}
+	if f.driver.DesktopUserName() != "admin" || f.driver.desktopOpen() != "user:admin allow "+folderRights {
+		t.Fatalf("name %q, entry %q", f.driver.DesktopUserName(), f.driver.desktopOpen())
+	}
+
+	_ = os.WriteFile(filepath.Join(f.state, "developer-admin"), nil, 0o644)
+	if state, _ := f.driver.EnsureDesktopUser(context.Background()); state.NotDeveloper {
+		t.Fatal("a developer said not to be one")
+	}
+
+	g := newFixture(t)
+	g.driver.UseExistingDesktopUser("nobody-here")
+	if _, err := g.driver.EnsureDesktopUser(context.Background()); err == nil || !strings.Contains(err.Error(), "nobody-here named to the agent is not a user") {
+		t.Fatalf("%v", err)
 	}
 }

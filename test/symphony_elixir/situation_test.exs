@@ -164,8 +164,10 @@ defmodule SymphonyElixir.SituationTest do
     end
 
     # One case per pair: the kind listed first wins, whichever was arranged last.
+    # A live run reads as working over a wait on a ticket (its own test, below).
     for {first, index} <- Enum.with_index(Situation.kinds()),
-        second <- Enum.drop(Situation.kinds(), index + 1) do
+        second <- Enum.drop(Situation.kinds(), index + 1),
+        {first, second} != {"blocked_by_ticket", "working"} do
       test "#{first} goes before #{second}" do
         :ok = RunStore.put_ticket_state(%{repo_key: @repo, issue_id: @id, issue_identifier: "TP-1", phase: "In Progress"})
         low = arrange(unquote(second))
@@ -412,6 +414,19 @@ defmodule SymphonyElixir.SituationTest do
       situation = Situation.compute(record(%{pause: pause(@reasons)}), [], live(), [%{issue_identifier: "TP-1251", phase: "Code Review"}])
 
       assert %{word: "Blocked by TP-1251", cause: "It is in Code Review.", next: "Starts when TP-1251 lands.", since: @at, waits_on: %{ticket: "TP-1251"}, and_more: 0} = situation
+    end
+
+    test "a blocker that ended Canceled is never said to land" do
+      situation = Situation.compute(record(%{pause: pause(@reasons)}), [], live(), [%{issue_identifier: "TP-1251", phase: "Canceled"}])
+
+      assert %{cause: "It is in Canceled.", next: "Starts when the wait on TP-1251 lifts."} = situation
+    end
+
+    test "a ticket a run works on reads as working, whatever hold is still on it" do
+      blocker = [%{issue_identifier: "TP-1251", phase: "Canceled"}]
+      situation = Situation.compute(record(%{pause: pause(@reasons)}), [], live(arrange("working")), blocker)
+
+      assert situation.kind == "working"
     end
 
     test "falls back on the reason's line, never on a blocker link an older build observed" do

@@ -148,13 +148,16 @@ func (a *Agent) Pair(ctx context.Context, code string) error {
 	if err != nil {
 		return err
 	}
+	if err := a.loadTrust(); err != nil {
+		return err
+	}
 	name, err := a.Hostname()
 	if err != nil {
 		return err
 	}
 	figures := a.Machine.Read()
 	facts := channel.MachineFacts{Name: name, AgentVersion: a.Version, CPUCores: figures.VCPU, MemoryGB: figures.RAMGB, DiskFreeGB: figures.DiskFreeGB}
-	pairing, err := channel.New(url, "").Pair(ctx, code, facts)
+	pairing, err := a.channel(url, "").Pair(ctx, code, facts)
 	if err != nil {
 		return err
 	}

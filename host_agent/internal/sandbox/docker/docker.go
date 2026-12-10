@@ -77,6 +77,12 @@ type Driver struct {
 	// PullStall is how long a run image pull may go without progress before it is cancelled
 	// (download.StallTimeout when zero).
 	PullStall time.Duration
+	// CABundle is the system's roots and Symphony's own CA as one file (trust.Trust.WriteBundle),
+	// when Symphony serves hosts with its own CA: mounted read-only in every sandbox at
+	// sandboxCABundle and named in SSL_CERT_FILE, HEX_CACERTS_PATH, NODE_EXTRA_CA_CERTS and
+	// GIT_SSL_CAINFO (Debian's git, on GnuTLS, never reads SSL_CERT_FILE), so the runner's calls to
+	// Symphony and its clone and push over Symphony's git trust it. Empty: the run image's own bundle.
+	CABundle string
 
 	platformMu sync.Mutex
 	platform   string
@@ -334,6 +340,7 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		return err
 	}
 	args = append(args, d.runtimeMountArgs(runtimeCache)...)
+	args = append(args, d.caBundleArgs()...)
 	args = append(args, d.kvmArgs()...)
 	for _, lockfile := range spec.Caches {
 		hash := lockfile.SHA256
@@ -355,6 +362,21 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		"--pull", "never", "--workdir", workDir, "--entrypoint", "sleep", spec.Image, "infinity")
 	_, err := run(ctx, nil, nil, args...)
 	return err
+}
+
+// sandboxCABundle is where a sandbox reads CABundle.
+const sandboxCABundle = "/opt/symphony/ca-bundle.pem"
+
+// caBundleArgs mount CABundle and name it, when there is one.
+func (d *Driver) caBundleArgs() []string {
+	if d.CABundle == "" {
+		return nil
+	}
+	return []string{
+		"--mount", "type=bind,src=" + d.CABundle + ",dst=" + sandboxCABundle + ",readonly",
+		"-e", "SSL_CERT_FILE=" + sandboxCABundle, "-e", "HEX_CACERTS_PATH=" + sandboxCABundle, "-e", "NODE_EXTRA_CA_CERTS=" + sandboxCABundle,
+		"-e", "GIT_SSL_CAINFO=" + sandboxCABundle,
+	}
 }
 
 // loopbackHosts are the loopback's names, NO_PROXY's.

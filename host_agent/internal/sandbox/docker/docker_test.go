@@ -337,6 +337,33 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 	}
 }
 
+// A Symphony with its own CA: every sandbox reads the bundle of the system's roots and that CA, and
+// its runner's calls trust it. With none, the run image's bundle, as before.
+func TestCreateMountsSymphonysCABundleOnlyWhenThereIsOne(t *testing.T) {
+	f := setup(t)
+	if _, err := f.driver.Create(context.Background(), parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if create := f.linesStarting(t, "create ")[0]; strings.Contains(create, "ca-bundle") || strings.Contains(create, "SSL_CERT_FILE") {
+		t.Fatalf("a bundle with no CA: %s", create)
+	}
+
+	g := setup(t)
+	g.driver.CABundle = "/etc/symphony-agent/ca-bundle.pem"
+	if _, err := g.driver.Create(context.Background(), parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	create := g.linesStarting(t, "create ")[0] + " "
+	for _, want := range []string{
+		"--mount type=bind,src=/etc/symphony-agent/ca-bundle.pem,dst=/opt/symphony/ca-bundle.pem,readonly ",
+		"-e SSL_CERT_FILE=/opt/symphony/ca-bundle.pem -e HEX_CACERTS_PATH=/opt/symphony/ca-bundle.pem -e NODE_EXTRA_CA_CERTS=/opt/symphony/ca-bundle.pem -e GIT_SSL_CAINFO=/opt/symphony/ca-bundle.pem ",
+	} {
+		if !strings.Contains(create, want) {
+			t.Errorf("create lacks %q: %s", want, create)
+		}
+	}
+}
+
 func TestCreateDeclinesASandboxMadeBeforeTheRunnerCacheWasMounted(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()

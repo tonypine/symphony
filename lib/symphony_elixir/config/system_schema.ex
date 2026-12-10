@@ -110,6 +110,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     # `harnesses` is a map of harness to its `command` and `small_model`, one setting.
     # `providers` holds a section per provider; only a provider whose usage Symphony reads takes one
     # (`SymphonyElixir.Providers.usage_readable/0`), and its `reserve` is where new runs stop.
+    # Anthropic's also takes `base_url`, the endpoint claude reaches it at (`ANTHROPIC_BASE_URL`).
     "execution" => ~w(harnesses concurrency limits timeouts prompts permissions mcp usage_limit providers),
     "execution.concurrency" => ~w(max_total),
     "execution.limits" => ~w(max_turns retry_backoff_max_ms tokens_per_issue tokens_per_day max_consecutive_identical_tool_failures),
@@ -122,7 +123,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "execution.mcp" => ~w(inherit allowed_servers servers),
     "execution.usage_limit" => ~w(auto_pause resume_margin_seconds unknown_reset_retry_seconds sign_in_ask_after_seconds),
     "execution.providers" => ~w(anthropic opencode-go),
-    "execution.providers.anthropic" => ~w(reserve),
+    "execution.providers.anthropic" => ~w(reserve base_url),
     "execution.providers.opencode-go" => ~w(reserve),
     "workers" => ~w(ssh_hosts max_concurrent_agents_per_host),
     "code_review" => ~w(enabled),
@@ -1163,8 +1164,8 @@ defmodule SymphonyElixir.Config.SystemSchema do
 
   defp put_execution_provider(acc, provider, section) do
     case normalize_execution_provider(provider, section) do
-      {:ok, nil} -> {:cont, {:ok, acc}}
-      {:ok, reserve} -> {:cont, {:ok, Map.put(acc, provider, %{"reserve" => reserve})}}
+      {:ok, normalized} when normalized == %{} -> {:cont, {:ok, acc}}
+      {:ok, normalized} -> {:cont, {:ok, Map.put(acc, provider, normalized)}}
       error -> {:halt, error}
     end
   end
@@ -1181,11 +1182,30 @@ defmodule SymphonyElixir.Config.SystemSchema do
 
       true ->
         with {:ok, section} <- section_map(section, path),
-             :ok <- reject_unknown_section_keys(section, section_keys(path), path) do
-          provider_reserve(Map.get(section, "reserve"), path)
+             :ok <- reject_unknown_section_keys(section, section_keys(path), path),
+             {:ok, reserve} <- provider_reserve(Map.get(section, "reserve"), path),
+             {:ok, base_url} <- provider_base_url(Map.get(section, "base_url"), path) do
+          {:ok, %{"reserve" => reserve, "base_url" => base_url} |> Map.reject(fn {_key, value} -> is_nil(value) end)}
         end
     end
   end
+
+  # `base_url`: an `http://` or `https://` address with a host, kept without a trailing slash; null
+  # or blank is claude's own endpoint.
+  defp provider_base_url(nil, _path), do: {:ok, nil}
+
+  defp provider_base_url(url, path) when is_binary(url) do
+    url = url |> String.trim() |> String.trim_trailing("/")
+
+    case URI.new(url) do
+      _blank when url == "" -> {:ok, nil}
+      {:ok, %URI{scheme: scheme, host: host}} when scheme in ["http", "https"] and host not in [nil, ""] -> {:ok, url}
+      _not_an_address -> provider_base_url(:invalid, path)
+    end
+  end
+
+  defp provider_base_url(_url, path),
+    do: {:error, {:invalid_symphony_config, "`#{path}.base_url` must be an http:// or https:// address, such as https://llm-gateway.example.com"}}
 
   defp provider_reserve(nil, _path), do: {:ok, nil}
   defp provider_reserve(reserve, _path) when is_number(reserve) and reserve > 0 and reserve <= 1, do: {:ok, reserve / 1}

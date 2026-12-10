@@ -4,12 +4,20 @@ defmodule SymphonyElixirWeb.OnboardingController do
 
       GET /join                           -> the page: its steps and the installer's link
       GET /join/windows/installer.exe     -> the Windows installer, with Symphony's address after it
+      GET /join/ca.pem                    -> Symphony's own certificate authority, when hosts reach it under it
 
   The page holds no token and no code: the person types the pairing code Settings › Infrastructure's
   Add a machine… shows into the installer's own window, which sends it through the agent's setup
   page once the agent is installed. The installer is unsigned (Windows' SmartScreen asks: More info ›
   Run anyway), asks for administrator rights through UAC, and carries the agent channel's address
   (`SymphonyElixir.Infrastructure.AgentUrl`), which is no secret.
+
+  When hosts reach Symphony at its own HTTPS listener (`SymphonyElixir.Infrastructure.HostsListener`),
+  the browser opens this page under a certificate it does not trust, and warns. The installer then
+  carries Symphony's certificate authority beside the address (`AgentBinary.installer_with_address/3`),
+  so the installer and the agent trust Symphony with no change to the machine's own trust; the page
+  shows the authority's SHA-256 and offers it (`/join/ca.pem`) for a person who wants to compare it
+  with the certificate the browser was shown, or to trust it in the browser.
 
   The page follows the Mac app's design system: `docs/design/catalog/tokens.css`, embedded as it is,
   gives every colour, type, radius and space, and the page's own rules copy the catalog's Settings
@@ -19,7 +27,7 @@ defmodule SymphonyElixirWeb.OnboardingController do
   use Phoenix.Controller, formats: [:html]
 
   alias Plug.Conn
-  alias SymphonyElixir.Infrastructure.{AgentBinary, AgentUrl}
+  alias SymphonyElixir.Infrastructure.{AgentBinary, AgentUrl, HostsListener, HostsTls}
 
   @tokens_path Path.expand("../../../docs/design/catalog/tokens.css", __DIR__)
   @external_resource @tokens_path
@@ -41,6 +49,7 @@ defmodule SymphonyElixirWeb.OnboardingController do
   .btn { display: inline-flex; align-items: center; height: var(--control-md); padding: 0 var(--space-3); border-radius: var(--radius-control-md); font: var(--type-row-title); text-decoration: none; white-space: nowrap; }
   .btn-primary { color: var(--text-on-accent); background: var(--accent-fill); box-shadow: var(--accent-glow); }
   .btn-primary:hover { background: var(--accent-fill-hover); }
+  .fingerprint { font: var(--type-mono); color: var(--text-secondary); overflow-wrap: anywhere; }
   .btn:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
   """
 
@@ -58,6 +67,7 @@ defmodule SymphonyElixirWeb.OnboardingController do
   <div class="row"><span class="step">2</span><span class="label">Open it: More info › Run anyway, then Yes</span></div>
   <div class="row"><span class="step">3</span><span class="label">Type the code from Symphony's Add a machine…</span><span class="dot"></span></div>
   </div></section>
+  <!--certificate-->
   </main></body></html>
   """
 
@@ -69,7 +79,16 @@ defmodule SymphonyElixirWeb.OnboardingController do
   def show(conn, _params) do
     conn
     |> put_resp_content_type("text/html")
-    |> send_resp(200, @page)
+    |> send_resp(200, String.replace(@page, "<!--certificate-->", certificate_group(ca_pem())))
+  end
+
+  # Symphony's certificate authority, when hosts reach it under it: its SHA-256 and its download.
+  defp certificate_group(nil), do: ""
+
+  defp certificate_group(ca_pem) do
+    ~s(<section class="group"><h2>Symphony's certificate</h2><div class="card">) <>
+      ~s(<div class="row"><span class="label fingerprint">SHA-256 #{HostsTls.fingerprint(ca_pem)}</span>) <>
+      ~s(<a class="btn btn-primary" href="/join/ca.pem" download>Download</a></div></div></section>)
   end
 
   @spec windows_installer(Conn.t(), map()) :: Conn.t()
@@ -79,12 +98,28 @@ defmodule SymphonyElixirWeb.OnboardingController do
       conn
       |> put_resp_content_type("application/octet-stream", nil)
       |> put_resp_header("content-disposition", ~s(attachment; filename="symphony-agent-installer.exe"))
-      |> send_resp(200, AgentBinary.installer_with_address(path, agent_url))
+      |> send_resp(200, AgentBinary.installer_with_address(path, agent_url, HostsListener.ca_pem_for(agent_url)))
     else
       {:error, :not_built} -> refuse(conn, 404, "The installer is not built on this Symphony.")
-      nil -> refuse(conn, 503, "Symphony has no address a machine can reach it at: start Tailscale on this Mac.")
+      nil -> refuse(conn, 503, "Symphony has no address a machine can reach it at: start Tailscale on this Mac, or set SYMPHONY_AGENT_URL.")
     end
   end
+
+  @spec certificate_authority(Conn.t(), map()) :: Conn.t()
+  def certificate_authority(conn, _params) do
+    case ca_pem() do
+      nil ->
+        refuse(conn, 404, "Hosts reach this Symphony under a public certificate: there is no certificate authority of its own to trust.")
+
+      ca_pem ->
+        conn
+        |> put_resp_content_type("application/x-pem-file", nil)
+        |> put_resp_header("content-disposition", ~s(attachment; filename="symphony-ca.pem"))
+        |> send_resp(200, ca_pem)
+    end
+  end
+
+  defp ca_pem, do: HostsListener.ca_pem_for(AgentUrl.resolve())
 
   defp refuse(conn, status, message) do
     conn

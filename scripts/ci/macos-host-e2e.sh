@@ -1,0 +1,312 @@
+#!/bin/sh
+# The macos-host-e2e job (.github/workflows/macos-host-e2e.yml), inside ci-macos:
+#
+#   scripts/ci/macos-host-e2e.sh <work dir>             the run
+#   scripts/ci/macos-host-e2e.sh --teardown <work dir>  stops and removes what the run installed
+#
+# The path, as it is meant to run:
+#   1. build the PR's host agent (darwin-arm64), its runner release (scripts/build-runner.sh
+#      darwin-arm64) and bin/symphony;
+#   2. start the scripted model (scripts/ci/host-e2e/scripted_model.py) on the loopback;
+#   3. start a headless Symphony over the memory tracker with one repository (a fixture checkout
+#      whose manifest pins erlang, elixir and xcodegen, holds a mix.lock with one Hex package, a
+#      test command and a desktop e2e suite with grants [accessibility, screen-capture]);
+#   4. mint an enrolment token, write it and the agent channel's address into
+#      /etc/symphony-agent, install the agent as a launchd daemon and wait for its first report;
+#   5. file a ticket; the scripted agent writes a file, runs `run_tests`, and ends its step; the walk
+#      runs the manifest's test and e2e steps; the run is stopped before the handoff's push;
+#   6. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
+#      rendered Seatbelt profile and the proxy port while the run lives; prepare's runtimes from the
+#      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
+#      through the proxy with the CA store, MIX_HOME/HEX_HOME in the home; run_tests and the test
+#      step with the runtimes; Claude Code's files under CLAUDE_CODE_TMPDIR and none in /tmp; the
+#      desktop job ran with its grants;
+#   7. teardown (--teardown), then scripts/ci/macos-host-leftovers.sh fails on anything left.
+#
+# What it relies on:
+#   A. The desktop user: the agent takes -desktop-user <name> (or /etc/symphony-agent/desktop-user)
+#      and uses that user, already at the desktop, as it is: it never makes users, moves auto-login,
+#      resets a password or touches a keychain. The job names the runners' console user.
+#   B. The model's address: execution.providers.anthropic.base_url, set through
+#      POST /api/v1/control/providers/anthropic/base_url, reaches every run as ANTHROPIC_BASE_URL and
+#      its host:port the sandbox's egress. The scripted model serves TLS (--tls-cert/--tls-key) on
+#      the VM's address, under a certificate Symphony's own authority signs.
+#   C. Symphony over HTTPS: Symphony's own listener (SYMPHONY_HOSTS_PORT, 4443) under its own
+#      authority; the mint answers agent_url and ca_pem, written to /etc/symphony-agent/{url,ca.pem};
+#      the agent and every sandbox trust it (/etc/symphony-agent/ca-bundle.pem). /etc/ssl/cert.pem
+#      is never touched.
+#   D. Claude connected: SYMPHONY_CLAUDE_TOKEN at Symphony's start.
+# TCC: the desktop job's grants are written into the system TCC.db, which needs SIP off. The
+# cirruslabs macOS images ship with SIP off (their image build disables it from recovery mode,
+# unattended: macos-image-templates' disable-sip template), and a tart clone keeps it; no person
+# boots recovery. scripts/ci/macos-host-e2e-setup.sh checks it.
+set -eu
+
+repo="$(cd "$(dirname "$0")/../.." && pwd)"
+agent_label=com.tonypine.symphony.agent
+agent_plist="/Library/LaunchDaemons/$agent_label.plist"
+stage_timeout="${E2E_STAGE_TIMEOUT:-600}"
+repo_key=greet
+owner_repo=e2e/greet
+
+usage() {
+  echo "usage: scripts/ci/macos-host-e2e.sh [--teardown] <work dir>" >&2
+  exit 2
+}
+
+teardown() {
+  work="$1"
+  mkdir -p "$work/logs"
+  # The agent first: stopping it while a sandbox lives leaves the sandbox for the next start, so
+  # every ticket is removed before (the run's own cancel), and here only the daemon goes.
+  if [ -f "$agent_plist" ]; then
+    sudo launchctl bootout system "$agent_plist" 2>/dev/null || true
+    sudo rm -f "$agent_plist"
+  fi
+  [ -f /var/log/symphony-agent.log ] && sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
+  sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent
+  for pid_file in "$work"/*.pid; do
+    [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
+  done
+}
+
+log() { echo "macos-host-e2e: $*" >&2; }
+
+# Waits for the first line of `file` matching `pattern` (sed -n s///p), printing what it captured.
+wait_line() {
+  file="$1" pattern="$2" pid="$3"
+  for _ in $(seq 600); do
+    found="$(sed -n "$pattern" "$file" 2>/dev/null | head -1)"
+    [ -n "$found" ] && { printf '%s' "$found"; return 0; }
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  log "no ready line in $file:"; cat "$file" >&2; return 1
+}
+
+control() {
+  method="$1" path="$2"; shift 2
+  curl -fsS -X "$method" -H "Authorization: Bearer $(cat "$work/state/control_token")" \
+    -H 'content-type: application/json' "$engine/api/v1/control/$path" "$@"
+}
+
+# Fails naming what is missing, with the ticket, its events and the agent's log.
+fail() {
+  log "FAILED: $*"
+  echo "--- ticket" >&2; curl -fsS "$engine/api/v1/$ticket" >&2 2>/dev/null || true
+  echo "--- events" >&2; curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" >&2 2>/dev/null || true
+  echo "--- agent log" >&2; sudo tail -80 /var/log/symphony-agent.log >&2 || true
+  exit 1
+}
+
+# Waits until `check` (a shell command) holds; fails naming the stage.
+stage() {
+  name="$1" check="$2"
+  log "stage: $name"
+  deadline=$(( $(date +%s) + stage_timeout ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if sh -c "$check" >/dev/null 2>&1; then log "stage passed: $name"; return 0; fi
+    sleep 2
+  done
+  fail "$name (not reached in ${stage_timeout}s)"
+}
+
+run() {
+  work="$1"
+  mkdir -p "$work/logs" "$work/state" "$work/bin" "$work/origins" "$work/workspaces"
+
+  shasum -a 256 /etc/ssl/cert.pem >"$work/cert.pem.sha256"
+
+  # 1. The release (ERTS included), with the host agents and this tree's runner in priv/runner.
+  if [ -z "${E2E_RELEASE:-}" ]; then
+    "$repo/scripts/build-runner.sh" darwin-arm64 "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1
+    (cd "$repo" && MIX_ENV=prod make release >"$work/logs/release-build.log" 2>&1)
+    release="$repo/_build/prod/rel/symphony"
+    runners="$(echo "$release"/lib/symphony_elixir-*/priv)/runner"
+    mkdir -p "$runners"
+    cp "$work"/runner-dist/symphony-runner-*.tar.gz "$runners/"
+  else
+    release="$E2E_RELEASE"
+  fi
+
+  # 2. The edges: the fixture repository (a bare origin and Symphony's own clone of it), the GitHub
+  # stand-in behind the fake gh.
+  bare="$work/origins/greet.git"
+  git init -q --bare -b main "$bare"
+  git clone -q "$bare" "$work/checkout" 2>/dev/null
+  cp -R "$repo/test/fixtures/remote_run_e2e/mac_repo/." "$work/checkout/"
+  printf -- '---\n---\nThe macOS host end-to-end test'"'"'s fixture repository.\n' >"$work/checkout/WORKFLOW.md"
+  git -C "$work/checkout" add -A
+  git -C "$work/checkout" -c user.name=e2e -c user.email=e2e@example.test commit -qm "chore: the fixture repository"
+  git -C "$work/checkout" push -q origin HEAD:main
+  mkdir -p "$work/clones/e2e"
+  git clone -q --no-checkout "$bare" "$work/clones/$owner_repo"
+  python3 -B "$repo/test/support/stubs/github.py" --repo "$owner_repo=$bare" --port 0 \
+    --log "$work/logs/github-requests.jsonl" >"$work/logs/github.log" 2>&1 &
+  echo $! >"$work/github.pid"
+  gh_url="$(wait_line "$work/logs/github.log" 's/^github stub on \(http[^ ]*\).*/\1/p' "$(cat "$work/github.pid")")"
+  cp "$repo/test/support/stubs/fake-gh" "$work/bin/gh"
+
+  # 3. A headless Symphony, as scripts/ci/linux-host-e2e.sh starts it: its own HTTPS listener for
+  # hosts, Claude's token at start, no Tailscale, no SYMPHONY_AGENT_URL.
+  (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/state/control_token")
+  printf '{"issues": []}\n' >"$work/issues.json"
+  cat >"$work/symphony.yml" <<YAML
+issues:
+  provider: memory
+  poll_interval_ms: 1000
+  memory:
+    issues_file: $work/issues.json
+repositories:
+  - key: $repo_key
+    prefix: GR
+    workflow: WORKFLOW.md
+    route:
+      team: E2E
+    workspace:
+      source: $owner_repo
+workspaces:
+  root: $work/workspaces
+  clones_root: $work/clones
+pull_requests:
+  poll_interval_ms: 2000
+execution:
+  harnesses:
+    claude:
+      command: claude --dangerously-skip-permissions --verbose
+      small_model:
+        anthropic: claude-haiku-4-5
+runs:
+  default:
+    harness: claude
+    provider: anthropic
+    model: claude-opus-5-5
+YAML
+  port="${E2E_ENGINE_PORT:-4777}"
+  engine="http://127.0.0.1:$port"
+  (
+    cd "$work"
+    unset SYMPHONY_DISABLE_ORCHESTRATOR SYMPHONY_AGENT_RUNTIME
+    PATH="$work/bin:$PATH" \
+    SYMPHONY_QA_GH_URL="$gh_url" \
+    SYMPHONY_STATE_ROOT="$work/state" SYMPHONY_LOGS_ROOT="$work/logs/symphony" \
+    SYMPHONY_GITHUB_WEBHOOK_SECRET=e2e-github SYMPHONY_LINEAR_WEBHOOK_SECRET=e2e-linear \
+    SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
+    SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
+    SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
+      exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
+        >"$work/logs/engine.log" 2>&1
+  ) &
+  echo $! >"$work/engine.pid"
+  for _ in $(seq 300); do curl -fsS "$engine/api/v1/state" >/dev/null 2>&1 && break; sleep 0.2; done
+  curl -fsS "$engine/api/v1/state" >/dev/null || { log "Symphony did not start:"; tail -50 "$work/logs/engine.log" >&2; exit 1; }
+  log "Symphony up at $engine"
+
+  # The model over TLS on this machine's address, under a certificate Symphony's authority signs.
+  address="$(ipconfig getifaddr en0)"
+  tls="$work/state/hosts-tls"
+  openssl ecparam -name prime256v1 -genkey -noout -out "$work/model-key.pem"
+  openssl req -new -key "$work/model-key.pem" -subj "/CN=$address" -out "$work/model.csr"
+  printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$address" >"$work/model.ext"
+  openssl x509 -req -in "$work/model.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial \
+    -days 2 -extfile "$work/model.ext" -out "$work/model.pem" 2>/dev/null
+  python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/macos-run.json" \
+    --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
+    >"$work/logs/model.log" 2>&1 &
+  echo $! >"$work/model.pid"
+  model_url="$(wait_line "$work/logs/model.log" 's/^scripted model listening on //p' "$(cat "$work/model.pid")")"
+  control POST providers/anthropic/base_url -d "{\"base_url\":\"$model_url\"}" >/dev/null
+  log "model at $model_url"
+
+  # 4. The host: this Mac, enrolled at Symphony's own listener, the agent a launchd daemon whose
+  # desktop jobs run as the user already at the desktop.
+  enrolment="$(control POST infrastructure/hosts/enrolment_tokens -d '{"owner_id":"pac_owned"}')"
+  agent_url="$(printf "%s" "$enrolment" | jq -r .agent_url)"
+  case "$agent_url" in https://*) ;; *) log "the enrolment names no https address: $enrolment"; exit 1 ;; esac
+  sudo mkdir -p /etc/symphony-agent /opt/symphony
+  printf '%s' "$(printf "%s" "$enrolment" | jq -r .token)" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
+  sudo chmod 600 /etc/symphony-agent/enrolment-token
+  printf '%s' "$agent_url" | sudo tee /etc/symphony-agent/url >/dev/null
+  printf "%s" "$enrolment" | jq -er .ca_pem | sudo tee /etc/symphony-agent/ca.pem >/dev/null
+  desktop_user="${E2E_DESKTOP_USER:-$(stat -f %Su /dev/console)}"
+  printf '%s' "$desktop_user" | sudo tee /etc/symphony-agent/desktop-user >/dev/null
+  log "agent channel at $agent_url, desktop user $desktop_user"
+  sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
+  sudo chmod 0755 /opt/symphony/symphony-agent
+  # The job the enrolment's user data installs (Infrastructure's @macos_agent_job).
+  sudo tee "$agent_plist" >/dev/null <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$agent_label</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/symphony/symphony-agent</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/var/log/symphony-agent.log</string>
+</dict>
+</plist>
+PLIST
+  sudo launchctl bootstrap system "$agent_plist"
+  for _ in $(seq 120); do
+    curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.capacity? != null)] | length > 0' >/dev/null 2>&1 && break
+    sleep 1
+  done
+  curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.capacity? != null)] | length > 0' >/dev/null \
+    || { log "the host did not enrol:"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
+  log "host enrolled"
+
+  # 5. The ticket: the scripted agent writes a file and runs run_tests; the walk runs the test and
+  # End-to-end tests steps.
+  ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Leave a scripted change\",\"ask\":\"Write scripted-change.txt.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
+  log "filed $ticket"
+  agent_log=/var/log/symphony-agent.log
+  stage "a sandbox user runs it" "dscl . -list /Users | grep -q '^symphony-run-'"
+  sandbox_user="$(dscl . -list /Users | grep '^symphony-run-' | head -1)"
+  sandbox_home="/Users/$sandbox_user"
+  # 6. While the run lives: its Seatbelt profile, its egress proxy, then what the run left behind.
+  stage "its Seatbelt profile" "sudo find /var/run/symphony -name '*.sb' | grep -q ."
+  sudo find /var/run/symphony -name '*.sb' -exec cp {} "$work/logs/" \; 2>/dev/null || true
+  stage "its egress proxy listens" "sudo lsof -nP -iTCP:47200-47455 -sTCP:LISTEN | grep -q LISTEN"
+  events="$engine/api/v1/repos/$repo_key/tickets/$ticket/events"
+  stage "prepare ran: runtimes, Hex over the proxy, xcodegen" \
+    "curl -fsS $events | grep -q '\"run.prepared\"' && sudo test -d $sandbox_home/workspace/deps/jason && sudo test -d $sandbox_home/workspace/App/Hello.xcodeproj"
+  stage "the agent turn reached the model" "[ -s $work/logs/model-requests.jsonl ]"
+  stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
+  stage "run_tests ran" "grep -q '\"assistant_messages\": 2' $work/logs/model-requests.jsonl"
+  stage "the code step passed" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" for e in json.load(sys.stdin)[\"events\"]))'"
+  stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
+  stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
+  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
+
+  sudo test -d "$sandbox_home/.mix" -o -d "$sandbox_home/.hex" || fail "no MIX_HOME/HEX_HOME in the sandbox home"
+  if sudo find /private/tmp -maxdepth 1 -user "$sandbox_user" -name 'claude-*' | grep -q .; then
+    fail "Claude Code wrote under /tmp, not CLAUDE_CODE_TMPDIR"
+  fi
+  [ "$(shasum -a 256 /etc/ssl/cert.pem)" = "$(cat "$work/cert.pem.sha256")" ] || fail "/etc/ssl/cert.pem changed"
+  log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop grants"
+
+  # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run
+  # ends and the agent removes the sandbox, which teardown then finds gone.
+  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
+  stage "the sandbox is removed" "! dscl . -list /Users | grep -q '^symphony-run-'"
+}
+
+[ $# -ge 1 ] || usage
+case "$1" in
+  --teardown)
+    [ $# -eq 2 ] || usage
+    teardown "$2"
+    ;;
+  *)
+    [ $# -eq 1 ] || usage
+    run "$1"
+    ;;
+esac

@@ -43,6 +43,13 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     ] ++ extra
   end
 
+  test "the agent carries the endpoint Claude Code reaches Anthropic at", %{manifest: manifest} do
+    agent = %{harness: "claude", model: nil, effort: nil, base_url: "http://127.0.0.1:8099"}
+    spec = RunSpec.build(@ticket, :implementation, manifest, Keyword.put(options(), :agent, agent))
+
+    assert spec |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("agent") |> Map.fetch!("base_url") == "http://127.0.0.1:8099"
+  end
+
   test "an encoded spec round-trips through JSON, carries protocol 1 and no credential value", %{manifest: manifest} do
     spec = RunSpec.build(@ticket, :implementation, manifest, options())
     json = spec |> RunSpec.encode() |> Jason.encode!()
@@ -61,7 +68,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert decoded["host_id"] == "host-1"
     assert decoded["manifest"]["version"] == 6
     assert decoded["api_url"] == "https://symphony.test/run-api/run-1"
-    assert decoded["agent"] == %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high"}
+    assert decoded["agent"] == %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high", "base_url" => nil}
     assert %{"events" => events, "unproved_checks" => _checks, "interrupted_run" => _run, "artifacts" => %{}, "refused_checks_answer" => answer} = decoded["context"]
     assert is_list(events) and answer in ["retry", "ask"]
     refute json =~ @fake_token
@@ -108,7 +115,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     assert decoded["subject"] == %{"type" => "pull_request", "repository" => "acme/symphony", "number" => 7, "head_sha" => head}
     assert decoded["repo"]["branch"] == "fix-it"
-    assert %{"events" => [], "unproved_checks" => [], "interrupted_run" => nil, "answered_questions" => [], "handoff_state" => nil} = decoded["context"]
+    assert %{"events" => [], "unproved_checks" => [], "interrupted_run" => nil, "answered_questions" => [], "handoff_state" => nil, "pull_request" => nil} = decoded["context"]
     assert RunSpec.subject(encoded) == subject
 
     assert RunSpec.subject(@ticket |> RunSpec.build(:implementation, manifest, options()) |> RunSpec.encode()) == {:ticket, "issue-1"}
@@ -132,7 +139,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
     assert spec.session == %{resume_id: "sess-1"}
     assert spec.egress == [] and spec.credentials == [] and spec.caches == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil and spec.api_url == nil
-    assert spec.agent == %{harness: nil, model: nil, effort: nil}
+    assert spec.agent == %{harness: nil, model: nil, effort: nil, base_url: nil}
     assert spec.internet_access == "strict"
   end
 

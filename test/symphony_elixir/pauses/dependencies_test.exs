@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{Pauses, RunStore, TicketPullRequest, TicketState, UpdateHold, Workflow}
+  alias SymphonyElixir.{Pauses, RunStore, TicketPullRequest, TicketSignals, TicketState, UpdateHold, Workflow}
   alias SymphonyElixir.Pauses.Dependencies
 
   @repo_key "repo-a"
@@ -28,6 +28,7 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
 
   defmodule UnreadableStore do
     def get_ticket_state(_issue_id), do: {:error, :boom}
+    def list_all_ticket_states, do: {:error, :boom}
   end
 
   setup do
@@ -104,7 +105,26 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
         end)
 
       assert log =~ "Failed to read the record of issue_id=#{@issue_id}"
+      assert log =~ "Failed to read the ticket records to lift their pauses"
       refute Pauses.paused?(@ticket)
+    end
+
+    test "a polled Linear issue of a Symphony ticket is swept on the ticket's record" do
+      {:ok, _pause} = Pauses.set(@ticket, Pauses.ticket_reason(:dependency, "TP-1"), set_by: @retired)
+      :ok = RunStore.update_ticket_state(@issue_id, %{references: [%{system: :linear, id: "linear-1", key: "LIN-1"}]})
+
+      assert {1, _cache} = Dependencies.sweep([issue(%{id: "linear-1"})], @terminal, repo_key: @repo_key)
+      refute Pauses.paused?(@ticket)
+    end
+
+    test "a ticket the poll didn't read (Code Review) is swept from its record; one of another repo is left" do
+      {:ok, _pause} = Pauses.set(@ticket, Pauses.ticket_reason(:dependency, "TP-1"), set_by: @retired)
+      other = {:ticket, "repo-b", "issue-b"}
+      {:ok, _pause} = Pauses.set(other, Pauses.ticket_reason(:dependency, "TP-1"), set_by: @retired)
+
+      assert {1, _cache} = Dependencies.sweep([], @terminal, repo_key: @repo_key)
+      refute Pauses.paused?(@ticket)
+      assert Pauses.paused?(other)
     end
 
     test "names who sets each source's reasons" do
@@ -135,6 +155,20 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
 
       assert {1, _cache} = sweep(issue(%{state: "In Progress"}), build(), UpdateHold.empty_cache())
       refute_received :merge_commit_sha
+      refute Pauses.paused?(@ticket)
+    end
+
+    test "a removed dependency lifts the wait at once, with no poll" do
+      :ok = RunStore.remove_dependency(@issue_id, "blocker-TP-997")
+
+      assert Dependencies.lift_ticket(@issue_id, build: build()) == 1
+      refute Pauses.paused?(@ticket)
+      assert Dependencies.lift_ticket("no-such-ticket") == 0
+    end
+
+    test "the dependency's move to Done lifts the wait in the same call (`TicketSignals.record_phase/3`)" do
+      :ok = TicketSignals.record_phase(@repo_key, "blocker-TP-997", "Done")
+
       refute Pauses.paused?(@ticket)
     end
 
@@ -269,6 +303,28 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
       RunStore.delete_ticket_state("fix-id")
       assert {0, _cache} = sweep(issue(%{state: "QA"}), build(), UpdateHold.empty_cache())
       assert Pauses.why(@ticket) == [@fix_line]
+    end
+
+    test "a fix ticket cancelled has no merge: its hold lifts at once, with no update lookup, even on a merged PR" do
+      merged_fix()
+      put_read("fix-id", "TP-900", "Canceled")
+
+      assert {1, _cache} = sweep(issue(%{state: "Code Review"}), build(), UpdateHold.empty_cache())
+      refute_received :merge_commit_sha
+      refute Pauses.paused?(@ticket)
+    end
+
+    test "the fix ticket's cancel lifts its dependents' holds in the same call, with the event" do
+      put_read("fix-id", "TP-900", "In Progress")
+      assert Dependencies.lift_waiting_on("fix-id") == 0
+      assert Pauses.why(@ticket) == [@fix_line]
+
+      :ok = TicketSignals.record_phase(@repo_key, "fix-id", "Canceled")
+
+      refute Pauses.paused?(@ticket)
+      assert [_cleared] = RunStore.list_ticket_events(@issue_id, types: ["pause.cleared"])
+      assert %{fix_ticket: nil} = RunStore.get_ticket_state(@issue_id) |> TicketState.self_heal()
+      assert Dependencies.lift_waiting_on("no-such-ticket") == 0
     end
 
     test "a stale fix-ticket pointer that can't be dropped is logged, and the reason still lifts" do
