@@ -122,6 +122,16 @@ class ScriptedModelTest(unittest.TestCase):
         self.assertEqual(scripted_model.working_directory({"system": "Working directory: /tmp/x"}), "/tmp/x")
         self.assertIsNone(scripted_model.working_directory({}))
 
+    def test_cwd_is_read_from_a_message_or_kept_from_the_last_request_that_named_it(self):
+        script = [[{"type": "tool_use", "name": "Write", "input": {"file_path": "{{cwd}}/a.txt"}}]]
+        named = {"messages": [{"role": "user", "content": [{"type": "text", "text": "<env>Working directory: /work/resumed</env>"}]}]}
+        self.assertEqual(scripted_model.working_directory(named), "/work/resumed")
+        blocks, _index = scripted_model.content_for(dict(named, tools=TOOLS), script)
+        self.assertEqual(blocks[0]["input"]["file_path"], "/work/resumed/a.txt")
+        # A resumed session's request that names none writes where the last one named.
+        blocks, _index = scripted_model.content_for({"tools": TOOLS, "messages": []}, script)
+        self.assertEqual(blocks[0]["input"]["file_path"], "/work/resumed/a.txt")
+
     def test_count_tokens_is_answered(self):
         _type, body = self.post({"messages": []}, path="/v1/messages/count_tokens")
         self.assertEqual(json.loads(body), {"input_tokens": 1})

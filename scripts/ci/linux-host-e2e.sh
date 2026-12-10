@@ -289,12 +289,14 @@ YAML
       || { log "STAGE FAILED: the Director's answer was refused"; exit 1; }
   }
   decide ""
-  stage "the run took the answer" \
-    "[.. | objects | select(.type? == \"question.answer_delivered\" and .payload.delivery_id? == \"$question_id\")] | length > 0"
-  # The resumed turn is under way (the model holds its first reply): the answer is taken back
-  # within Undo's window and given again in other words.
-  for _ in $(seq 300); do [ -f "$work/signals/waiting-answer-changed" ] && break; sleep 0.2; done
-  [ -f "$work/signals/waiting-answer-changed" ] || { log "STAGE FAILED: the resumed turn reached the model"; exit 1; }
+  # Undo's window is 10 s from the Decide: the answer is taken back as soon as the run took it
+  # (polled at 0.2 s, not a stage's 2 s), and given again in other words. The model holds the
+  # resumed turn's Write until the changed answer is delivered.
+  log "stage: the run took the answer"
+  took="[.. | objects | select(.type? == \"question.answer_delivered\" and .payload.delivery_id? == \"$question_id\")] | length > 0"
+  for _ in $(seq 300); do ticket_events | jq -e "$took" >/dev/null 2>&1 && break; sleep 0.2; done
+  ticket_events | jq -e "$took" >/dev/null 2>&1 || { log "STAGE FAILED: the run took the answer"; ticket_events >&2; exit 1; }
+  log "stage passed: the run took the answer"
   control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null \
     || { log "STAGE FAILED: Undo of the answer within its window"; ticket_events >&2; exit 1; }
   decide ',"text":"Allow it, and name the job greet."'

@@ -5375,7 +5375,9 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
   the question already has comes back with it, and the step resumes on it at once. The host agent
-  keeps an `answer` or `question.ended` its runner refuses until the runner takes it; one given
+  keeps an `answer` or `question.ended` its runner refuses until the runner takes it, and
+  an answer that comes after a newer one to the same question (by its `delivery_id`) is dropped,
+  by the host agent and by the runner; one given
   before the run's spec is kept goes once it is; a question's end goes to the run its answers go to.
 - `POST tools/<name>`: a tool that needs Symphony's state or credentials (Linear, GitHub reads and
   comments, the ticket's ledger and repository), run on the run's own ticket with any argument

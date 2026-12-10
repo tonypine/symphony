@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -497,6 +498,11 @@ func (r *Runs) answer(ctx context.Context, command commands.Command) error {
 	if r.answered[delivery] {
 		return nil
 	}
+	// Each answer retries on its own, so one the person changed since can come after its
+	// replacement: the runner keeps the newest.
+	if r.newerAnswered(fields.QuestionID, delivery) {
+		return r.drop(delivery, command.RunID, "a newer answer to its question reached the runner")
+	}
 	key, ok := r.sandboxOf(command.RunID)
 	if !ok || r.latestRun(key) != command.RunID {
 		return r.drop(delivery, command.RunID, "no runner of the run on this host")
@@ -604,6 +610,34 @@ func (r *Runs) drop(delivery, runID, why string) error {
 	r.Log.Printf("answer %s for run %s dropped: %s", delivery, runID, why)
 	r.markAnswered(delivery)
 	return nil
+}
+
+// deliverySeq is the order of a delivery of question's answer: 0 for the first ("<question>"),
+// N for the one given after N were taken back ("<question>:N"); -1 for another question's.
+func deliverySeq(question, delivery string) int {
+	if delivery == question {
+		return 0
+	}
+	rest, ok := strings.CutPrefix(delivery, question+":")
+	if !ok {
+		return -1
+	}
+	n, err := strconv.Atoi(rest)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// newerAnswered reports whether an answer to question given after delivery reached its runner.
+func (r *Runs) newerAnswered(question, delivery string) bool {
+	seq := deliverySeq(question, delivery)
+	for answered := range r.answered {
+		if deliverySeq(question, answered) > seq {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runs) markAnswered(questionID string) {

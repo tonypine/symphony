@@ -66,13 +66,25 @@ def last_tool_error(request):
     return bool(results) and bool(results[-1].get("is_error"))
 
 
+def texts(value):
+    """Every text in a request's system prompt or messages: a string, a content block or a list of them."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [text for item in value for text in texts(item)]
+    if isinstance(value, dict):
+        return texts(value.get("text", "")) + texts(value.get("content", ""))
+    return []
+
+
 def working_directory(request):
-    """The agent's working directory, as Claude Code's system prompt names it; None when it names none."""
-    system = request.get("system") or ""
-    if isinstance(system, list):
-        system = "\n".join(block.get("text", "") for block in system if isinstance(block, dict))
-    found = re.search(r"[Ww]orking directory: (\S+)", system)
-    return found.group(1) if found else None
+    """The agent's working directory, as Claude Code names it in the system prompt or, in a resumed
+    session, in a message; None when the request names none."""
+    for text in texts(request.get("system")) + texts(request.get("messages")):
+        found = re.search(r"[Ww]orking directory: ([^\s<]+)", text)
+        if found:
+            return found.group(1)
+    return None
 
 
 def with_cwd(value, cwd):
@@ -102,6 +114,10 @@ def hold(blocks, signals):
     return kept
 
 
+# The working directory a request named last: a resumed session's requests may name none.
+last_cwd = {"value": None}
+
+
 def content_for(request, script):
     """The content blocks a request is answered with, and the script index it used (None for none)."""
     if is_side_request(request):
@@ -114,7 +130,9 @@ def content_for(request, script):
         block = dict(block)
         if block.get("type") == "tool_use":
             block.setdefault("id", "toolu_" + uuid.uuid4().hex[:24])
-            block["input"] = with_cwd(block.get("input", {}), working_directory(request))
+            cwd = working_directory(request) or last_cwd["value"]
+            last_cwd["value"] = cwd
+            block["input"] = with_cwd(block.get("input", {}), cwd)
         blocks.append(block)
     return blocks, index
 
@@ -213,6 +231,7 @@ def make_handler(script, log_path, signals=None):
                 "tools": sorted(tool.get("name", "") for tool in request.get("tools") or []),
                 "reply": index,
                 "last_tool_error": last_tool_error(request),
+                "cwd": working_directory(request),
             })
             blocks = hold(blocks, signals or ".")
             if not request.get("stream"):

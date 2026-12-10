@@ -75,18 +75,9 @@ defmodule SymphonyElixir.Runner.Answers do
   end
 
   def handle_call({:deliver, question_id, answer}, _from, state) do
-    {waiting, others} = Map.pop(state.waiting, question_id, [])
-    Enum.each(waiting, &GenServer.reply(&1, answer))
-    state = %{state | waiting: others, answers: Map.put(state.answers, question_id, answer)}
-
-    state =
-      cond do
-        waiting != [] -> take(state, question_id, answer)
-        changed?(Map.get(state.taken, question_id), answer) -> %{take(state, question_id, answer) | corrections: state.corrections ++ [answer]}
-        true -> state
-      end
-
-    {:reply, :ok, state}
+    if older?(answer, Map.get(state.answers, question_id)) or older?(answer, Map.get(state.taken, question_id)),
+      do: {:reply, :ok, state},
+      else: keep(question_id, answer, state)
   end
 
   def handle_call({:took, answers}, _from, state) do
@@ -102,6 +93,33 @@ defmodule SymphonyElixir.Runner.Answers do
     ids = for %{"question_id" => id} <- current, do: id
     state = Enum.reduce(current, state, fn answer, state -> take(state, question_id(answer), answer) end)
     {:reply, current, %{state | corrections: Enum.reject(state.corrections, &(&1["question_id"] in ids))}}
+  end
+
+  defp keep(question_id, answer, state) do
+    {waiting, others} = Map.pop(state.waiting, question_id, [])
+    Enum.each(waiting, &GenServer.reply(&1, answer))
+    state = %{state | waiting: others, answers: Map.put(state.answers, question_id, answer)}
+
+    state =
+      cond do
+        waiting != [] -> take(state, question_id, answer)
+        changed?(Map.get(state.taken, question_id), answer) -> %{take(state, question_id, answer) | corrections: state.corrections ++ [answer]}
+        true -> state
+      end
+
+    {:reply, :ok, state}
+  end
+
+  # Each answer comes down the host's stream on its own, so one the person changed since can come
+  # after its replacement: an answer given before the one kept (fewer taken back, by its
+  # `delivery_id`, "<question>" then "<question>:N") is dropped.
+  defp older?(%{"delivery_id" => delivered}, %{"delivery_id" => kept}) when is_binary(delivered) and is_binary(kept),
+    do: delivery_seq(delivered) < delivery_seq(kept)
+
+  defp older?(_answer, _kept), do: false
+
+  defp delivery_seq(delivery_id) do
+    with [_question, n] <- String.split(delivery_id, ":", parts: 2), {seq, ""} <- Integer.parse(n), do: seq, else: (_first -> 0)
   end
 
   defp question_id(%{"question_id" => id}), do: id

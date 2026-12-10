@@ -609,6 +609,32 @@ func TestAnAnswerTakenBackAndGivenAgainIsDeliveredAgain(t *testing.T) {
 	}
 }
 
+// Each answer retries on its own down the stream, so the first answer to a question, refused more
+// times, can come after the one the person gave once they took it back: the runner keeps the newest.
+func TestAnAnswerOlderThanOneDeliveredForItsQuestionIsDropped(t *testing.T) {
+	runs, driver, _, logs := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+
+	changed := command(t, map[string]any{"id": 4, "type": "answer", "run_id": "run-1", "question_id": "q-1", "delivery_id": "q-1:1", "answer": map[string]any{"text": "no"}})
+	first := command(t, map[string]any{"id": 2, "type": "answer", "run_id": "run-1", "question_id": "q-1", "answer": map[string]any{"text": "yes"}})
+	other := command(t, map[string]any{"id": 5, "type": "answer", "run_id": "run-1", "question_id": "q-10", "answer": map[string]any{"text": "yes"}})
+	for _, answer := range []commands.Command{changed, first, other} {
+		if err := runs.Handle(ctx, answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(driver.delivered) != 2 || string(driver.delivered[0].Answer) != `{"text":"no"}` || driver.delivered[1].QuestionID != "q-10" {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
+	if !strings.Contains(logs.String(), "answer q-1 for run run-1 dropped: a newer answer to its question reached the runner") {
+		t.Fatalf("logs %q", logs.String())
+	}
+	if deliverySeq("q-1", "q-1:x") != -1 {
+		t.Fatal("a delivery id with no number is ordered")
+	}
+}
+
 func TestAQuestionEndedReachesTheRunnerWithWhy(t *testing.T) {
 	ctx := context.Background()
 	ended := func(runID string) commands.Command {

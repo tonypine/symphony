@@ -1356,11 +1356,14 @@ defmodule SymphonyElixir.PhaseStepsTest do
       ticket = {:ticket, @repo_key, @issue_id}
 
       {:ok, _symphony} = Questions.ask(ticket, request("Symphony's own"), asked_by: %{kind: :symphony, name: "Symphony"})
-      {:ok, _earlier} = Questions.ask(ticket, request("An earlier one"), asked_by: %{kind: :run, name: "The run"}, at: DateTime.add(since, -60, :second))
+      {:ok, _earlier} = Questions.ask(ticket, request("An earlier one"), asked_by: %{kind: :run, name: "The run", run_id: context.run_id}, at: DateTime.add(since, -60, :second))
       assert PhaseSteps.asked_questions(context, since) == []
 
-      {:ok, asked} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run"})
-      {:ok, also} = Questions.ask(ticket, request("Pick a colour"), asked_by: %{kind: :run, name: "The run"})
+      this_run = %{kind: :run, name: "The run", run_id: context.run_id}
+      {:ok, asked} = Questions.ask(ticket, request("Pick a layout"), asked_by: this_run)
+      {:ok, _other} = Questions.ask(ticket, request("Another run's"), asked_by: %{kind: :run, name: "The run", run_id: "run-other"})
+      {:ok, also} = Questions.ask(ticket, request("Pick a colour"), asked_by: this_run)
+      # Only this run's: another run's question on the ticket is not one its step pauses on.
       assert PhaseSteps.asked_questions(context, since) == [asked.id, also.id]
 
       # One answered during the turn still counts: the step resumes on its answer at once.

@@ -1194,8 +1194,8 @@ defmodule SymphonyElixir.PhaseSteps do
   defp outcome(%{payload: %{outcome: "paused"} = payload}), do: {:paused, payload.question_id}
 
   @doc """
-  The ids of the Questions a run asked on `context`'s ticket since `since` (the question tool), open
-  or answered already, oldest first: the questions a step pauses on, all of which it waits for. One
+  The ids of the Questions the run of `context` (its `run_id`) asked on its ticket since `since`
+  (the question tool), open or answered already, oldest first: the questions a step pauses on, all of which it waits for. One
   answered during the turn resumes the step at once on its answer, which the turn never read.
   """
   @spec asked_questions(context(), DateTime.t()) :: [String.t()]
@@ -1203,10 +1203,13 @@ defmodule SymphonyElixir.PhaseSteps do
     ticket = {:ticket, context.repo_key, context.issue_id}
 
     (Questions.open(ticket) ++ Questions.answered(ticket))
-    |> Enum.filter(&(match?(%{asked_by: %{kind: :run}}, &1) and DateTime.compare(&1.asked_at, since) != :lt))
+    |> Enum.filter(&(asked_by_run?(&1, context.run_id) and DateTime.compare(&1.asked_at, since) != :lt))
     |> Enum.sort_by(& &1.asked_at, DateTime)
     |> Enum.map(& &1.id)
   end
+
+  defp asked_by_run?(%{asked_by: %{kind: :run} = asked_by}, run_id), do: Map.get(asked_by, :run_id) == run_id
+  defp asked_by_run?(_question, _run_id), do: false
 
   @doc """
   Where the agent of the orchestrated `step` writes its answer: a file named after the step in

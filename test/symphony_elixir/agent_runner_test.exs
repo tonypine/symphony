@@ -353,10 +353,13 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     Application.put_env(:symphony_elixir, :walk_agent_script, fn
       1, _prompt, _opts ->
-        {:ok, _layout} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run"}, request: true)
+        {:ok, _layout} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: @run_id}, request: true)
 
         {:ok, _colour} =
-          Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour", question: "Which accent colour: blue or green?"}, asked_by: %{kind: :run, name: "The run"}, request: true)
+          Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour", question: "Which accent colour: blue or green?"},
+            asked_by: %{kind: :run, name: "The run", run_id: @run_id},
+            request: true
+          )
 
       count, prompt, opts ->
         WalkAgent.record_step(count, prompt, opts)
@@ -499,7 +502,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     }
 
     Application.put_env(:symphony_elixir, :walk_agent_script, fn
-      1, _prompt, _opts -> {:ok, _question} = Questions.ask(@ticket, request, asked_by: %{kind: :run, name: "The run"}, request: true)
+      1, _prompt, _opts -> {:ok, _question} = Questions.ask(@ticket, request, asked_by: %{kind: :run, name: "The run", run_id: @run_id}, request: true)
       count, prompt, opts -> WalkAgent.record_step(count, prompt, opts)
     end)
 
@@ -519,7 +522,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
   test "a paused step whose question is withdrawn (Cancel), or that has no orchestrator to wait with, ends the run", ctx do
     Application.put_env(:symphony_elixir, :walk_agent_script, fn count, _prompt, _opts ->
-      {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run"}, request: true)
+      {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run", run_id: @run_id}, request: true)
     end)
 
     task = start_run(Map.put(ctx, :orchestrator, self()), [], 5)
@@ -536,7 +539,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     ctx = Map.put(ctx, :orchestrator, self())
 
     Application.put_env(:symphony_elixir, :walk_agent_script, fn count, _prompt, _opts ->
-      {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run"}, request: true)
+      {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run", run_id: @run_id}, request: true)
     end)
 
     task = start_run(ctx, [], 5)
@@ -560,7 +563,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
   test "a run that is gone by the answer leaves the next run to resume the step on it", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
-    {:ok, question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run"}, request: true)
+    {:ok, question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: "run-gone"}, request: true)
     payload = %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "paused", question_id: question.id}
     {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, run_id: "run-gone")
     {:ok, _answered} = Questions.answer(@ticket, question.id, "1")

@@ -47,6 +47,20 @@ defmodule SymphonyElixir.Runner.AnswersTest do
     assert Answers.await("q-6", server: server) == {:ok, "no"}
   end
 
+  test "an answer given before the one kept, come after it down the stream, is dropped", %{server: server} do
+    changed = %{"question_id" => "q-7", "delivery_id" => "q-7:1", "text" => "no"}
+    Answers.deliver("q-7", changed, server)
+    Answers.deliver("q-7", %{"question_id" => "q-7", "delivery_id" => "q-7", "text" => "yes"}, server)
+    assert Answers.await("q-7", server: server) == {:ok, changed}
+
+    # Taken by the walk, then its first answer comes late: no correction is owed for it.
+    Answers.deliver("q-8", %{"question_id" => "q-8", "delivery_id" => "q-8:2", "text" => "no"}, server)
+    {:ok, _taken} = Answers.await("q-8", server: server)
+    Answers.deliver("q-8", %{"question_id" => "q-8", "delivery_id" => "q-8:1", "text" => "maybe"}, server)
+    Answers.deliver("q-8", %{"question_id" => "q-8", "delivery_id" => "q-8:x", "text" => "odd"}, server)
+    assert Answers.corrections(server) == []
+  end
+
   test "a wait with a timeout gives up", %{server: server} do
     assert Answers.await("q-4", server: server, timeout: 20) == {:error, :timeout}
   end

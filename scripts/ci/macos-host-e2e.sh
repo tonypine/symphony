@@ -301,14 +301,20 @@ PLIST
     control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null || fail "the Director's answer was refused"
   }
   decide ""
-  stage "the run took the answer" "python3 -I $events | grep -q '\"question.answer_delivered\"'"
-  stage "the resumed turn reached the model" "[ -f $work/signals/waiting-answer-changed ]"
+  # Undo's window is 10 s from the Decide: the answer is taken back as soon as the run took it
+  # (polled at 0.2 s, not a stage's 2 s), and given again in other words. The model holds the
+  # resumed turn's Write until the changed answer is delivered.
+  log "stage: the run took the answer"
+  for _ in $(seq 300); do python3 -I $events | grep -q '"question.answer_delivered"' && break; sleep 0.2; done
+  python3 -I $events | grep -q '"question.answer_delivered"' || fail "the run took the answer"
+  log "stage passed: the run took the answer"
   control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null || fail "Undo of the answer within its window"
   decide ',"text":"Allow it, and name the job greet."'
   stage "the host agent delivered the changed answer to the runner" "sudo grep -q 'answer $question_id:1 delivered to run' $agent_log"
+  stage "the resumed turn reached the model" "[ -f $work/signals/waiting-answer-changed ]"
   touch "$work/signals/answer-changed"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
-  stage "run_tests ran" "grep -q '\"assistant_messages\": 5' $work/logs/model-requests.jsonl"
+  stage "run_tests ran" "grep -q '\"assistant_messages\": 6' $work/logs/model-requests.jsonl"
   stage "the code step passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
