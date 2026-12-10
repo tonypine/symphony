@@ -196,12 +196,8 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
     ProcessTree.terminate_port_descendants(port)
     if is_integer(os_pid), do: System.cmd("kill", ["-TERM", Integer.to_string(os_pid)], stderr_to_stdout: true)
 
-    try do
-      Port.close(port)
-    rescue
-      ArgumentError -> :ok
-    end
-
+    # Asked, not called: a port that already closed (its process gone) ignores it.
+    send(port, {self(), :close})
     :ok
   end
 end

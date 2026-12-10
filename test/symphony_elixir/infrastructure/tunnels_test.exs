@@ -116,6 +116,13 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
     assert Tunnels.running(name) == ["t1"]
   end
 
+  test "an exit of a port that runs no connector changes nothing" do
+    tunnels = start(nil)
+    port = Port.open({:spawn, "true"}, [:exit_status])
+    send(tunnels, {port, {:exit_status, 1}})
+    assert Tunnels.running(tunnels) == []
+  end
+
   test "the backoff doubles up to five minutes" do
     assert Enum.map([1, 2, 3, 10, 30], &Tunnels.backoff_ms/1) == [1_000, 2_000, 4_000, 300_000, 300_000]
   end
