@@ -1,0 +1,115 @@
+defmodule SymphonyElixir.TraceRecordTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.TraceRecord
+
+  defp segment(fields \\ %{}) do
+    Map.merge(
+      %{"id" => "s1", "name" => "The page", "where" => "web", "exists" => "yes", "evidence" => "web/page.ex:3", "owner" => "none needed", "tested_by" => "page_test"},
+      fields
+    )
+  end
+
+  defp gap(fields \\ %{}) do
+    Map.merge(
+      %{
+        "segment" => "s1",
+        "missing" => "the address",
+        "would_cause" => "nobody reaches it",
+        "suggested_fix" => "a check",
+        "severity" => "major",
+        "needs_director" => false
+      },
+      fields
+    )
+  end
+
+  defp answer(fields \\ %{}), do: Map.merge(%{"segments" => [segment()], "gaps" => [gap()]}, fields)
+
+  test "a trace reads with atom keys and the gap ids Symphony gives" do
+    assert {:ok, trace} = TraceRecord.parse(answer(%{"gaps" => [gap(%{"id" => "x9"}), gap(%{"severity" => "minor", "needs_director" => true})]}))
+
+    assert [%{id: "s1", name: "The page", where: "web", exists: "yes", evidence: "web/page.ex:3", owner: "none needed", tested_by: "page_test"}] = trace.segments
+    assert [%{id: "g1", segment: "s1", severity: "major", needs_director: false}, %{id: "g2", severity: "minor", needs_director: true}] = trace.gaps
+    assert trace.earlier == []
+  end
+
+  test "its gap ids go on from the number the caller gives" do
+    assert {:ok, %{gaps: [%{id: "g4"}]}} = TraceRecord.parse(answer(), first_gap: 4)
+  end
+
+  test "a parsed trace parses again to the same one, and fits the event fields" do
+    {:ok, trace} = TraceRecord.parse(answer(%{"earlier" => [%{"id" => "g7", "state" => "partly", "proof" => "c2"}]}))
+    assert {:ok, ^trace} = TraceRecord.parse(trace)
+    assert Keyword.keys(TraceRecord.event_fields()) |> Enum.sort() == trace |> Map.keys() |> Enum.sort()
+  end
+
+  describe "a segment nobody owns" do
+    test "is a major gap when it does not exist or only in part, whatever the reviewer called it" do
+      segments = [
+        segment(%{"id" => "s1", "exists" => "no", "owner" => nil}),
+        segment(%{"id" => "s2", "exists" => "partly", "owner" => "None needed."}),
+        segment(%{"id" => "s3", "exists" => "no", "owner" => "c2"}),
+        segment(%{"id" => "s4", "exists" => "yes", "owner" => nil})
+      ]
+
+      assert {:ok, trace} = TraceRecord.parse(answer(%{"segments" => segments, "gaps" => [gap(%{"segment" => "s1", "severity" => "minor"})]}))
+      assert [%{id: "g2", segment: "s1", missing: gone}, %{id: "g3", segment: "s2", missing: part}] = TraceRecord.majors(trace)
+      assert gone =~ "does not exist"
+      assert part =~ "only in part"
+    end
+
+    test "is not said twice when the reviewer found it" do
+      segments = [segment(%{"exists" => "no", "owner" => nil})]
+      assert {:ok, %{gaps: [%{id: "g1", missing: "the address"}]}} = TraceRecord.parse(answer(%{"segments" => segments}))
+    end
+  end
+
+  describe "earlier gaps" do
+    setup do
+      {:ok, %{gaps: gaps}} = TraceRecord.parse(answer(%{"gaps" => [gap(), gap(%{"missing" => "the certificate"}), gap(%{"missing" => "the test"})]}))
+      %{gaps: gaps}
+    end
+
+    test "each is marked, and one the answer leaves out stays open", %{gaps: gaps} do
+      marks = [%{"id" => "g1", "state" => "closed", "proof" => "c3"}, %{"id" => "g2", "state" => "partly", "proof" => "half"}, %{"id" => "g8", "state" => "open", "proof" => "?"}]
+      assert {:ok, trace} = TraceRecord.parse(answer(%{"gaps" => [], "earlier" => marks}), earlier: gaps)
+
+      assert [%{id: "g1", state: "closed", missing: "the address"}, %{id: "g2", state: "partly"}, %{id: "g3", state: "open", proof: "The trace did not say."}] = trace.earlier
+      assert ["g2", "g3"] = trace |> TraceRecord.open_majors() |> Enum.map(& &1.id)
+    end
+
+    test "an answer with the marks alone reads too", %{gaps: gaps} do
+      assert {:ok, [%{state: "open"}, _, _]} = TraceRecord.parse_earlier(%{}, gaps)
+      assert {:error, "the answer must be a JSON object"} = TraceRecord.parse_earlier("no", gaps)
+      assert %{"required" => ["earlier"]} = TraceRecord.earlier_schema()
+    end
+
+    test "a trace with none is clean when its own gaps are minor" do
+      {:ok, trace} = TraceRecord.parse(answer(%{"gaps" => [gap(%{"severity" => "minor"})]}))
+      assert TraceRecord.open_majors(trace) == []
+      assert TraceRecord.open_majors(%{"gaps" => [%{"severity" => "major"}]}) == [%{"severity" => "major"}]
+      assert TraceRecord.open_majors(%{}) == []
+    end
+  end
+
+  test "an answer that is no trace is refused, with what is wrong" do
+    assert {:error, "a trace must be a JSON object"} = TraceRecord.parse([])
+    assert {:error, "`segments` must hold at least one entry"} = TraceRecord.parse(%{})
+    assert {:error, "`gaps` must be a list"} = TraceRecord.parse(answer(%{"gaps" => "none"}))
+    assert {:error, "an entry of `gaps` must be an object"} = TraceRecord.parse(answer(%{"gaps" => ["none"]}))
+    assert {:error, "an entry of `segments` needs a non-empty `evidence`"} = TraceRecord.parse(answer(%{"segments" => [segment(%{"evidence" => " "})]}))
+    assert {:error, "an entry of `segments` needs `exists` to be one of yes, partly, no"} = TraceRecord.parse(answer(%{"segments" => [segment(%{"exists" => "maybe"})]}))
+    assert {:error, "an entry of `gaps` needs `severity` " <> _} = TraceRecord.parse(answer(%{"gaps" => [gap(%{"severity" => "huge"})]}))
+    assert {:error, "an entry of `earlier` needs `state` " <> _} = TraceRecord.parse(answer(%{"earlier" => [%{"id" => "g1", "proof" => "x"}]}))
+  end
+
+  test "a long string is cut, never refused" do
+    assert {:ok, %{gaps: [%{missing: missing}]}} = TraceRecord.parse(answer(%{"gaps" => [gap(%{"missing" => String.duplicate("a", 5_000)})]}))
+    assert String.length(missing) == 1_500
+  end
+
+  test "the schema asks for the fields the trace reads" do
+    assert %{"required" => ["segments", "gaps"], "properties" => %{"segments" => _, "gaps" => _, "earlier" => _}} = TraceRecord.schema()
+  end
+end
