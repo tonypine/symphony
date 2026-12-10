@@ -13,7 +13,15 @@
 # $SYMPHONY_RUNNER_BUILDER (Debian bookworm, the run image's base, so ERTS links against the
 # libraries the image holds), for the platform asked; macOS's builds natively, on an Apple silicon Mac, with the
 # Erlang and Elixir mise pins. The BEAM's JIT maps its code twice, which QEMU's emulation of
-# another architecture refuses (Erlang stops at boot with `nouser`): `+JMsingle true` maps it once. The out dir defaults to _build/runner-dist. Prints the tarball's path.
+# another architecture refuses (Erlang stops at boot with `nouser`): when Docker's own architecture
+# is not the platform's, `+JMsingle true` maps it once. The out dir defaults to _build/runner-dist.
+# Prints the tarball's path.
+#
+# $SYMPHONY_RUNNER_DEPS_CACHE, when set, names a folder that keeps a Linux build's Hex and rebar,
+# deps/ and compiled dependencies (_build/prod/lib without symphony_elixir) for the next build of the
+# same platform: the build starts from them and Mix fetches and recompiles only what changed, so a
+# tree that changes no dependency compiles only Symphony's own code. Without it, every build starts
+# from nothing.
 set -euo pipefail
 
 builder="${SYMPHONY_RUNNER_BUILDER:-hexpm/elixir:1.19.5-erlang-28.5.0.5-debian-bookworm-20260824-slim}"
@@ -49,22 +57,44 @@ echo "build-runner: runner tree $tree for $platform" >&2
 
 case "$platform" in
   linux-*)
+    arch="${platform#linux-}"
+    docker_args=(--rm -i --platform "linux/$arch")
+    case "$(docker info --format '{{.Architecture}}')" in
+      x86_64 | amd64) docker_arch=amd64 ;;
+      aarch64 | arm64) docker_arch=arm64 ;;
+      *) docker_arch=unknown ;;
+    esac
+    if [ "$docker_arch" != "$arch" ]; then docker_args+=(-e ERL_AFLAGS="+JMsingle true"); fi
+    if [ -n "${SYMPHONY_RUNNER_DEPS_CACHE:-}" ]; then
+      mkdir -p "$SYMPHONY_RUNNER_DEPS_CACHE"
+      docker_args+=(-v "$(cd "$SYMPHONY_RUNNER_DEPS_CACHE" && pwd -P):/cache" -e MIX_HOME=/cache/mix -e HEX_HOME=/cache/hex)
+    fi
     # The source goes in on stdin and the tarball comes out on stdout; the build's own output goes
     # to stderr.
     git -C "$repo" archive --format=tar HEAD |
-      docker run --rm -i --platform "linux/${platform#linux-}" \
+      docker run "${docker_args[@]}" \
         -e MIX_ENV=prod \
         -e SYMPHONY_RUNNER_TREE="$tree" \
         -e SYMPHONY_BUILD_NUMBER="${SYMPHONY_BUILD_NUMBER:-}" \
         -e LANG=C.UTF-8 \
-        -e ERL_AFLAGS="+JMsingle true" \
         "$builder" sh -ec '
           mkdir -p /build && cd /build && tar -xf -
           {
+            if [ -d /cache ]; then
+              mkdir -p /cache/deps /cache/lib deps _build/prod/lib
+              cp -a /cache/deps/. deps/
+              cp -a /cache/lib/. _build/prod/lib/
+            fi
             mix local.hex --force --if-missing
             mix local.rebar --force --if-missing
             mix deps.get --only prod
             mix release runner --overwrite
+            if [ -d /cache ]; then
+              rm -rf /cache/deps /cache/lib
+              cp -a deps /cache/deps
+              cp -a _build/prod/lib /cache/lib
+              rm -rf /cache/lib/symphony_elixir
+            fi
           } >&2
           tar -czf - -C _build/prod/rel/runner .
         ' > "$partial"
