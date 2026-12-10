@@ -771,7 +771,9 @@ and its `mode`: `machine` (a `command` Symphony runs), `orchestrated` (an agent 
 from a `prompt_ref`) or `delegated` (work the agent does and reports). Symphony records machine and
 orchestrated steps; an agent records only delegated ones. `step.completed` carries the `outcome`:
 `passed`; `failed`, which must name the step the run goes back to (`returns_to`, with its title in
-`returns_to_title`); `paused`, which must name the Question it waits on (`question_id`); `skipped`,
+`returns_to_title`); `paused`, which must name the Question it waits on (`question_id`), an open
+Question this run asked (any other id is refused: ask first, then end the step with the id the
+question tool returned); `skipped`,
 which must say why (`reason`); and `duration_ms`. Each of those fields is refused on any other
 outcome. A machine step's output is an artifact of kind `step_output` on its `step.completed`, served
 like any other artifact. An agent step's `step.completed` carries the step's slice of the session
@@ -3476,7 +3478,13 @@ does.
 Any step may pause on a Question. A delegated or orchestrated step whose agent asked one through the
 question tool during its turn (an open Question a run asked since the step started) ends `paused`
 with the Question's id before any other rule reads the turn; so does a machine step at its
-no-result limit. The run stops its agent session and tells the orchestrator, which marks its running
+no-result limit. The run waits on the Questions it knows it asked in the turn (the question tool's
+own results), never on an id the agent typed, and resumes once every one is answered, the resumed
+turn reading each Question with the option picked and the words written. A turn that ends `paused`
+having asked nothing fails the step with that cause. On a host, the answer carries the ticket's
+grants of protected paths (as the run spec does), a withdrawn Question ends the runner's wait with
+`question.ended`, an answer given again after Undo is delivered again, and the ticket reads "Waiting
+on the run to pick up your answer" until the step runs again. The run stops its agent session and tells the orchestrator, which marks its running
 entry on the step waiting for the `answer` (`question_id`), with no session, and with neither
 watchdog's clock; the ticket keeps its slot, since it waits on the person. The ticket's pause is the Question's own `question` reason, so the
 Director shows it waiting on the person and the Inbox lists the Question. The answer is the
