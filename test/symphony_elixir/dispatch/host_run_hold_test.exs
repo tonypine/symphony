@@ -26,6 +26,14 @@ defmodule SymphonyElixir.Dispatch.HostRunHoldTest do
     assert HostRunHold.reason(@issue_id) == {"its run works on host unknown", :host_run}
   end
 
+  test "the host a run lives on is named as a person reads it" do
+    {:ok, %{token: token}} = SymphonyElixir.Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = SymphonyElixir.Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.1.4"})
+    :ok = RunStore.put_run_spec("run-live", %{run_id: "run-live", host_id: host.id, ticket: %{repo_key: "default", issue_id: @issue_id}})
+
+    assert HostRunHold.reason(@issue_id) == {"its run works on host linux-vm", :host_run}
+  end
+
   test "a ticket whose run's end waits on GitHub waits on it until a decision closes the wait" do
     record(@issue_id, "run.dispatched", %{run_id: "run-1", host_id: "hst_1", kind: "implementation"})
     record(@issue_id, "run.finished", %{run_id: "run-1", outcome: "passed"})

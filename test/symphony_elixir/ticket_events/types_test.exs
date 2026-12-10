@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written check.proved check.waived
+    ask.recorded plan.written check.proved check.waived check.reopened
     design.stored
     run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
@@ -145,6 +145,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
                {:error, {:invalid_payload, [:output]}}
 
       assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
+      refute "tests.ran" in Types.agent_types("implementation")
       assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100)}"
     end
 
@@ -460,7 +461,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
   describe "agent_types/1" do
     test "a QA run and a Conductor turn also record findings, the runs that write the code a brief; every other run kind the same agent types; nothing else is an agent's" do
-      every = ~w(check.proved checklist.answered evidence finding.resolved note step.completed step.started tests.ran)
+      every = ~w(check.proved checklist.answered evidence finding.resolved note step.completed step.started)
       briefing = ~w(implementation rework review_feedback)
 
       assert Types.agent_types("qa") == Enum.sort(["finding.recorded" | every])

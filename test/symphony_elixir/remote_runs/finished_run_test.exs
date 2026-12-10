@@ -19,6 +19,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     TicketState
   }
 
+  alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Dispatch.HostRunHold
   alias SymphonyElixir.PrWatch.Attempts
   alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, Report}
@@ -199,9 +200,13 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       pr_head("sha-old")
       assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :awaiting
       assert [%{run_id: run_id}] = FinishedRun.awaiting()
+      # What the run's tools remembered of it is kept while its end waits, and forgotten once decided.
+      registry = CommentRegistry.for_run(run_id)
+      :ok = CommentRegistry.record(registry, "comment-1")
 
       FinishedRun.redecide_reported(%{head: "sha-other", pr_urls: []}, github: ProgressGitHub)
       refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      assert CommentRegistry.owned?(registry, "comment-1")
 
       pr_head("sha-new")
       FinishedRun.redecide_reported(%{head: "sha-new", pr_urls: []}, github: ProgressGitHub)
@@ -209,6 +214,20 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert {"run.decided", %{result: "decided", run_id: ^run_id}} = remote_decision()
       assert FinishedRun.awaiting() == []
+      refute CommentRegistry.owned?(registry, "comment-1")
+    end
+
+    test "is decided with no move once its registry says the run asked a person for a decision" do
+      pr_head("sha-old")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :awaiting
+      assert [%{run_id: run_id}] = FinishedRun.awaiting()
+      :ok = CommentRegistry.record_human_action_request(CommentRegistry.for_run(run_id))
+
+      pr_head("sha-new")
+      FinishedRun.redecide_reported(%{head: "sha-new", pr_urls: []}, github: ProgressGitHub)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      assert {"run.decided", %{result: "decided", run_id: ^run_id}} = remote_decision()
     end
 
     test "is decided again at startup" do

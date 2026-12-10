@@ -52,7 +52,8 @@ defmodule SymphonyElixir.Situation do
 
   `waiting_for_slot` is said only of a ticket that passed every dispatch condition but a free slot,
   on Symphony or, for a run that goes to a host's sandbox, on every host of its kind ("Host full").
-  Such a run whose repository has no manifest reads `paused_by_rule` "No manifest", and one no
+  Such a run whose repository has no manifest reads `paused_by_rule` "No manifest", one whose manifest on the base
+  branch Symphony refuses "Invalid manifest" with the loader's problems as its cause, and one no
   enrolled host takes `paused_by_rule` "No host for linux" (or "macos").
   A dispatch skip reads `paused_by_rule` only when the orchestrator names the rule behind it (its
   entry's `rule`); any other skip is told by the gate that closed (its entry's `gate`), never by the
@@ -815,7 +816,7 @@ defmodule SymphonyElixir.Situation do
   end
 
   # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
-  # clone, a clone not on this Mac or no manifest, a kind no host takes, a capability no host has,
+  # clone, a clone not on this Mac, no manifest or one Symphony refuses, a kind no host takes, a capability no host has,
   # every host of the kind full, a host that reports no platform, a runner tarball of the build
   # Symphony does not hold (building it, its build failed, or a release that carries none), a Claude Code
   # its host does not hold yet or whose checksum does not match, a private run image the host
@@ -830,6 +831,10 @@ defmodule SymphonyElixir.Situation do
 
   defp skipped(:no_manifest, skip, _ctx) do
     base("paused_by_rule", "No manifest", skip_cause(skip), "It starts once its repository has a .symphony/manifest.yml.", skip[:since])
+  end
+
+  defp skipped(:invalid_manifest, skip, _ctx) do
+    base("paused_by_rule", "Invalid manifest", skip_cause(skip), "It starts once a push to its repository's base branch brings a .symphony/manifest.yml Symphony takes.", skip[:since])
   end
 
   defp skipped(gate, skip, _ctx) when gate in [:no_linux_host, :no_macos_host] do

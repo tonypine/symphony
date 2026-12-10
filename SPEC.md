@@ -642,8 +642,8 @@ Director's free move into any phase, with its note, or the Conductor's own move 
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
 `failed`, both required, and optionally `skipped`, `duration_ms`, the test `files` that ran and the `failed_files` among them;
-the `run_tests` tool records it from its test framework's results, and a run that ran tests
-another way states the counts itself, never pasting output), `checks.ran` (one call of the
+the `run_tests` tool alone records it, from its test framework's results, so each one is a test run
+Symphony saw), `checks.ran` (one call of the
 `run_checks` tool, which alone records it: how many `findings` its static checks returned and how
 many files it `formatted`), `code.looked` (one lookup of a Conductor turn's `code_search` or
 `code_read` tool, which alone records it, at most five per turn: the `tool`, the `ref` it read, the
@@ -723,6 +723,10 @@ statement a version changed counts only the proofs and waivers recorded after th
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design or
 something attached, recorded once per check and head and refused for an id the plan does not hold),
+`check.reopened` (machine only: a proved check whose proof Symphony found not to hold, with the
+`reason`, `skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed` or
+`nothing_attached`, and its `text`; only the proofs recorded after it count, so the check is open
+again until it is proved anew),
 `check.waived` (machine only: a check nobody has to prove any more, and why; an `outcome` check is
 waived only by the person's own decision, and a plan version may reword one only after a new ask
 and remove one only after a new ask or when the Conductor writes it outside Grooming with a reason
@@ -2316,7 +2320,11 @@ state (`SymphonyElixir.QaVerification`, Section 7.6) and its epic review, both w
 settings below, which kept their keys.
 
 Every QA pass goes to a host (`SymphonyElixir.RemoteRuns.QaPass`); a repository with no manifest
-(`.symphony/manifest.yml`) holds it ("No manifest"). Its guards run in Symphony first, on
+(`.symphony/manifest.yml`) holds it ("No manifest"), and one whose manifest on the base branch
+Symphony's loader refuses holds it and its coding runs ("Invalid manifest", with the loader's
+problems) until a push to the base branch changes the manifest; a branch's push that changes the
+manifest into one the loader refuses is refused with the same problems, so no pull request
+carries one. Its guards run in Symphony first, on
 Symphony's clone of the repository at the PR
 head, fetched from the PR's branch, or from the PR's own head (`refs/pull/<number>/head`) when its
 branch is not known (`QaVerification.run_on_host/2`): the PR and CI checks, a carried pass, the
@@ -2468,7 +2476,17 @@ The QA agent:
   facts name every check still open; the `outcome` checks are the acceptance criteria; a
   `check.proved` with `by: test` is complete when recorded (**Walkthrough proofs** below), and QA records a
   `check.proved` (`by: qa` or `design`) for each check it saw pass. The ticket MUST NOT be handed
-  off to Code Review while a check a test or an attachment proves is open. A plan whose layers
+  off to Code Review while a check a test or an attachment proves is open. A proof by a test or by
+  an attached file of the repository is a run's claim, and the `plan_checks` step MUST judge it
+  before the handoff from what Symphony itself saw, never from what a run wrote: a proof by a test
+  counts only when the newest run that was given its test file (a test step of the step list, whose
+  `step.completed` names its `test_files` and `tests_skipped`, or a `run_tests` call's `tests.ran`)
+  passed that file with no test skipped or excluded; a file no such run was given never ran (a
+  manifest with no test runner runs none), and a `test` that names no file is not found. A proof by
+  an attachment counts when its `evidence` is an event of the ticket, or a file the checkout still
+  holds. A proof that does not hold MUST fail the step with its reason and MUST be recorded as a
+  `check.reopened`, so the check reads open. No test framework's reader names the skipped tests, so
+  a skip anywhere in the run that covered the file leaves the proof unproved. A plan whose layers
   hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. The Linear description of
   such a ticket is a projection Symphony writes and no run reads: `## Ask` (every ask, word for
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
@@ -5193,8 +5211,19 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   token and progress. A runner whose run ended while Symphony was down keeps its reports and stays
   up until Symphony takes or refuses them, with no timer of its own, so the run is recorded with its
   own end, not as lost. The host agent is heard meanwhile: a stop leaves the reports a bounded wait,
-  a cancel ends it. A run's end that no task waits on after a restart tells the orchestrator
-  itself, so the ticket's next run goes at once. An epic review's pass that ended while no review
+  a cancel ends it. Symphony's start is a trigger: the orchestrator takes back every ticket's run
+  whose spec it kept, before its first tick, and the run is the same running run after the start as
+  before it: it is listed among the running with its run id, its start, its kind, model and effort,
+  its session, turns, tokens and live lines as its row in the run list kept them, its host by name
+  and its setup as the ticket's record holds it; its row is not ended as the runs of the stopped
+  Symphony on this Mac are; its ticket keeps its slot; a task waits on it again, the same wait as
+  at its dispatch, so a Stop stops it on its host, a Start is refused as for any working ticket, and
+  its end is applied as any run's. A kept run its host reports gone, or does not have, is ended
+  `lost` at the same start, and that end comes through the run's task too. A run nothing takes back
+  (a pull request's run, an epic review's pass, a run with no row in the run list) keeps its ticket
+  from dispatch while its spec is kept, and a Start of that ticket is refused ("Its run is working
+  on a host."); its end tells the orchestrator itself, so the ticket's next run goes at once. An
+  epic review's pass that ended while no review
   waited is left undecided, and the review that starts again takes it (records it decided) rather
   than running the pass again; a QA run that is lost, like one stopped, applies nothing.
 - Symphony decides what comes next from the runner's `run.finished` report: it records
@@ -5251,7 +5280,11 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   that names another ticket, repository or branch dropped. A tool that reads or writes the
   workspace is not forwarded; the runner answers it in the sandbox.
 - `GET unproved_checks`: the plan's open checks, read from the ticket's ledger now, for the
-  `plan_checks` step.
+  `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
+  what it `rests_on`). The runner judges them against the test runs of its own reports and its
+  checkout; its `checks.refused` report names the attached files the checkout lost
+  (`missing_files`), and Symphony judges the proofs by a test again from its own record when it
+  applies the report.
 - `GET|POST git/*`: a smart-HTTP git server over Symphony's clone of the repository, so a sandbox
   holds no GitHub credential. Only the ref advertisement, a fetch and a push are served; a push MUST
   update only `refs/heads/<the spec's branch>`, never delete it, and MUST be a fast-forward. Symphony
@@ -5834,7 +5867,7 @@ Scoped GitHub tool extension contract:
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
-  `evidence`, `tests.ran`, `checklist.answered`, `check.proved` and `note` in any run; `brief.written` in an implementation, rework
+  `evidence`, `checklist.answered`, `check.proved` and `note` in any run; `brief.written` in an implementation, rework
   or review-feedback run), MUST refuse a `check.proved` naming no check of the current plan, naming
   the ids the plan holds, MUST fill the event's actor, run, phase
   and head itself, MUST take artifacts only from regular files under the workspace or the run's
@@ -7363,7 +7396,7 @@ Minimum endpoints:
     history: `model` and `effort` are the ones its run kind's entry resolved when it was dispatched (its
     `run.started`, else its `run.ended`; null when it resolved none), `status` is `ended` once its `run.ended` is written and `running` before that
     only while the orchestrator holds a run with its id or Symphony keeps a spec for it as a run on a
-    host (waiting on an answer or across a restart, it has no task; when the specs can't be read, no
+    host (waiting on an answer it has no task, and across a restart none until the orchestrator takes it back; when the specs can't be read, no
     run reads `ended` without its end), or the run started after the snapshot read was taken; a run with no `run.ended` the orchestrator doesn't hold reads `ended` too,
     with the `ended_at` of its own last activity (the later of its last step and the last agent event
     its row in the run list kept; a run with neither ends at the ticket's next `run.started` that is

@@ -1763,6 +1763,19 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
+  defp tool_error_payload({:manifest_invalid, problems}) do
+    %{
+      "error" => %{
+        "code" => "manifest_invalid",
+        "message" =>
+          "Push refused: this branch changes .symphony/manifest.yml into one Symphony does not take, and it would start no run of the " <>
+            "repository once it merged: #{Enum.join(problems, "; ")}. Fix each problem at its place, check the file with manifest_check, " <>
+            "commit, then call github_push_branch again.",
+        "problems" => problems
+      }
+    }
+  end
+
   defp tool_error_payload({:git_merge_failed, status, output}) do
     %{
       "error" => %{

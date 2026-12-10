@@ -43,7 +43,7 @@ defmodule SymphonyElixir.TicketMoves do
     :ruling,
     :backlog
   ]
-  @start_facts [:phase, :unmet_dependency, :symphony_pause, :repository_pause, :open_question?, :running?]
+  @start_facts [:phase, :unmet_dependency, :symphony_pause, :repository_pause, :open_question?, :running?, :host_run?]
   @untracked "The ticket is not one Symphony tracks."
   @no_run "No run is working."
   @backlog "backlog"
@@ -98,6 +98,7 @@ defmodule SymphonyElixir.TicketMoves do
   @type live :: %{
           optional(:dependents) => [String.t()],
           optional(:update_hold_cache) => UpdateHold.cache(),
+          optional(:host_run?) => boolean(),
           identifier: String.t() | nil,
           repo_key: String.t() | nil,
           symphony_pause: String.t() | nil,

@@ -243,7 +243,11 @@ Symphony's step list and what QA drives. It is the repository's, reviewed as a p
 `symphony.yml`'s. Symphony reads it from the base branch at each dispatch and validates it against
 `priv/manifest.schema.json` (version 6); a version 5 file is checked against
 `priv/manifest.v5.schema.json` and upgraded in memory. A repository with no manifest holds its
-coding runs and QA passes ("No manifest").
+coding runs and QA passes ("No manifest"), and so does one whose manifest on the base branch fails
+that validation ("Invalid manifest", with the problems), until a push to the base branch changes it:
+the dispatch is never tried again on the same commit. A branch never brings such a manifest to
+GitHub: a push that changes `.symphony/manifest.yml` since the base branch (`github_push_branch`, or
+a run's push on a host) is refused with the same problems while the file fails the validation.
 
 - `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands, and the
   boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by
@@ -3564,7 +3568,17 @@ words, goes to the `code` step, in its prompt. A later QA failure of the same cl
 The `plan_checks` step (`symphony:checks`) runs no shell command, while the run keeps its slot. It
 guards the handoff of a ticket with a plan: it fails back to the step's `on_fail`, naming them,
 while a check of the plan that a test or an attachment proves (`proof: test`, `proof: attached`) is
-open, and passes at once when none is, or when the ticket has no plan. The failure says how each
+open, and passes at once when none is, or when the ticket has no plan. A check a run recorded as
+proved by a test, or by an attached file of the repository, counts only while what the proof rests
+on is something Symphony saw: the newest run that was given the test's file (a test step of the
+step list, or a `run_tests` call) passed it with no test skipped or excluded, and the attached
+file is still in the checkout. A skipped test, a test no such run was given (a manifest with no
+test runner runs none), a `test` that names no file (`<test file>: <test name>` does) and a file
+that left the branch all leave the check unproved: the step fails with the reason (`skipped`,
+`never ran`, `failed`, `test not found`, the file that is gone), and Symphony records a
+`check.reopened`, so the check reads open on the ticket until it is proved anew. No test
+framework's reader names the tests it skipped, so a skip anywhere in the run that covered the file
+counts; running that file alone with `run_tests` settles it. The failure says how each
 check is proved, and that a check nothing can prove this way is the Conductor's to waive: its
 answer's `waive` (each a `check_id` and a `reason`) is read at every turn, a watch turn's too (a
 `plan_checks` step that fails again wakes one, `step_failed_twice`), and recorded as `check.waived`. Outcomes bind: Symphony refuses the

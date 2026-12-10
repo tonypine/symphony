@@ -676,8 +676,14 @@ test("install with a feed serves the update to the app's updater; relaunch follo
   await new Promise((resolve, reject) => execFile(standIn, ["/tmp/updated/QaFixture.app"], { env: {} }, (error) => (error ? reject(error) : resolve())));
   world.toolAnswers = { "/usr/bin/plutil": (args) => ({ CFBundleIdentifier: target.bundle_id, CFBundleShortVersionString: "2.0", CFBundleVersion: "2" })[args[1]] };
   world.alive = false;
+  // XCTest still holds the app that quit for running (4) at first: launched then, it would only be
+  // brought to the front, so the launch waits until XCTest holds it for not running (1).
+  const states = [4, 4, 1];
+  world.answers["macos: queryAppState"] = () => states.shift() ?? 1;
   assert.deepEqual(await driver.relaunch({ follow_update: true, wait_seconds: 2 }), { state: "running", app: "/tmp/updated/QaFixture.app", version: "2.0", build: "2" });
   assert.equal(world.executed.findLast(([method]) => method === "macos: launchApp")[1].path, "/tmp/updated/QaFixture.app");
+  const sinceQuit = world.executed.slice(world.executed.findLastIndex(([method]) => method === "macos: terminateApp")).map(([method, args]) => [method, args.path ?? args.bundleId]);
+  assert.deepEqual(sinceQuit, [["macos: terminateApp", target.bundle_id], ...Array(3).fill(["macos: queryAppState", "/tmp/updated/QaFixture.app"]), ["macos: launchApp", "/tmp/updated/QaFixture.app"]]);
 
   await driver.close();
   await assert.rejects(fetch(installed.feed.url), "the feed stops with the session");

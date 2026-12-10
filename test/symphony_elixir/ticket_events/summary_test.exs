@@ -169,6 +169,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"plan.written", %{version: 1, reason: "Grooming", summary: "The ticket page shows the plan."}, [], %{title: "Plan written", detail: "The ticket page shows the plan."}},
     {"check.proved", %{check_id: "c1", by: "test", test: "plan_test.exs › shows the plan"}, [], %{title: "Check proved by a test", detail: "c1 · plan_test.exs › shows the plan"}},
     {"check.waived", %{check_id: "c2", reason: "Nothing can test it."}, [], %{title: "Check waived", detail: "c2 · Nothing can test it."}},
+    {"check.reopened", %{check_id: "c1", reason: "skipped", text: "Its test was skipped."}, [], %{title: "Check not proved", detail: "c1 · Its test was skipped."}},
     {"conductor.intervention", %{action: "stopped", reason: "The plan changed.", by: "TP-1"}, [], %{title: "Run stopped by the Conductor of TP-1", detail: "The plan changed."}}
   ]
 
@@ -782,6 +783,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"plan.written", %{version: 2, reason: "A sub-ticket ended.", by: "recalibration", shape: "split", summary: "Two parts."}},
       {"check.proved", %{check_id: "c1", by: "attached", evidence: "evt_1"}},
       {"check.waived", %{check_id: "c1", reason: "Nothing can test it."}},
+      {"check.reopened", %{check_id: "c1", reason: "skipped", text: "Its test was skipped."}},
       {"conductor.intervention", %{action: "replanned", reason: "The ask changed.", by: "TP-1", target: "TP-2"}},
       {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "TP-1"}}
     ]

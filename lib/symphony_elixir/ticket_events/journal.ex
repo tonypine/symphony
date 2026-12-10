@@ -88,7 +88,8 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "ask.recorded" => "note",
     "plan.written" => "note",
     "check.proved" => "finding",
-    "check.waived" => "finding"
+    "check.waived" => "finding",
+    "check.reopened" => "finding"
   }
 
   @typedoc """

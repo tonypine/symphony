@@ -12,7 +12,11 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   kind, the repository of its ticket and the run's branch. An argument that names a ticket, a
   repository or a branch (`issue_id`, `ticket`, `repo_key`, `head`, ...) is dropped, so every call
   acts on the run's own ticket and branch; the tools refuse any other argument they do not take
-  (`SymphonyElixir.Codex.DynamicTool`). The session holds no workspace: a tool that reads a file,
+  (`SymphonyElixir.Codex.DynamicTool`). Each call is a session of its own, so what the run's tools
+  remember from one call to the next (the comments, sub-issues and documents it created, what it
+  asked a person, the heads it handed off) is the run's registry in the run store
+  (`SymphonyElixir.AgentTools.Linear.CommentRegistry.for_run/1`), kept until the run's end is
+  decided. The session holds no workspace: a tool that reads a file,
   fetches or pushes is not forwarded (`SymphonyElixir.McpServer.forwarded_tool_names/0`), the
   pull request tool opens the run's branch into its repository's base once it passes the dependency
   gate on that branch (`SymphonyElixir.RemoteRuns.PullRequestGate`), and the ledger tool
@@ -29,6 +33,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
 
   require Logger
 
+  alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.{Config, McpServer}
   alias SymphonyElixir.RemoteRuns.{PullRequestGate, RepoClone, RunSpec}
@@ -164,7 +169,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
       issue_id: ticket.issue_id,
       workspace: nil,
       agent_tmp_dir: nil,
-      comment_registry: nil,
+      comment_registry: CommentRegistry.for_run(run_id),
       command_security: Map.put(security, :base_branch, Config.base_branch(ticket.repo_key)),
       cwd: repository && clone(ticket.repo_key),
       tool_scope: nil,

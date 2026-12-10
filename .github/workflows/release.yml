@@ -83,9 +83,11 @@ jobs:
       smoke: true
       installer: true
 
-  # Every UI adapter's conformance against its fixture app (ui-adapters-ci.yml, all of them): no
-  # adapter image is published from a commit where one fails. Part of the release gate: its jobs are
-  # named `release gate / ui adapters / …`, so a red one files the gate's fix ticket
+  # The UI adapters' conformance against their fixture apps (ui-adapters-ci.yml): on a push to main,
+  # the adapters the pushed commit's paths feed, as on its pull request; on a tag or by hand, all of
+  # them. `ui-adapters-ci` is a required check and main is strict, so an adapter a commit changes
+  # already passed on that same tree. Part of the release gate: its jobs are named
+  # `release gate / ui adapters / …`, so a red one files the gate's fix ticket
   # (`SymphonyElixir.ReleaseBuild.gate_failure?/1`) like the Mac checks.
   ui-adapters:
     name: release gate / ui adapters
@@ -93,7 +95,7 @@ jobs:
     permissions:
       contents: read
     with:
-      all: true
+      all: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') }}
 
   # Each UI adapter's artifact (scripts/build-adapter.sh): its folder at /adapter in an image of
   # nothing else, pushed as ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>, <tree> being

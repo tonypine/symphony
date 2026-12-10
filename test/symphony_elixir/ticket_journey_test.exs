@@ -432,6 +432,23 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.unproved(@issue_id) == []
     end
 
+    test "proof_claims/1 are the proved checks whose proof is a run's claim, with what it rests on; a reopened check's message says why" do
+      assert TicketJourney.proof_claims(nil) == []
+      assert TicketJourney.proof_claims(issue()) == []
+
+      prove!(%{check_id: "c1", by: "test", test: "test/plan_test.exs: shows the plan"})
+      prove!(%{check_id: "c3", by: "attached", evidence: "docs/design.md"})
+
+      claims = TicketJourney.proof_claims(@issue_id)
+      assert [%{id: "c1", state: :proved, rests_on: on_test}, %{id: "c3", rests_on: on_file}] = claims
+      assert {on_test, on_file} == {%{test: "test/plan_test.exs"}, %{file: "docs/design.md"}}
+
+      {:ok, _reopened} = TicketChecks.reopen(@repo_key, @issue_id, "c1", %{reason: "never_ran", text: "never ran: nothing ran it."})
+      assert [%{id: "c3"}] = TicketJourney.proof_claims(@issue_id)
+      assert [%{id: "c1"}] = unproved = TicketJourney.unproved(@issue_id)
+      assert TicketJourney.unproved_message(unproved) =~ "- [c1] The page shows the plan. (proof: test). Its proof did not hold: never ran: nothing ran it."
+    end
+
     test "a stored check that still carries after_merge is an open check like any other" do
       marked = %{id: "c5", kind: "outcome", statement: "The release shows.", proof: "test"}
       walked = %{id: "c6", kind: "qa", statement: "The release opens.", proof: "qa", action: "Open it", expect: "It opens"}

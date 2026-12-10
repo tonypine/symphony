@@ -91,6 +91,32 @@ defmodule SymphonyElixir.RemoteRuns.SetupStepsTest do
            ]
   end
 
+  test "a run taken back after a restart has its setup as the ticket's record holds it" do
+    assert SetupSteps.resume(@ticket, "run-none", "hst_1") == SetupSteps.new(@ticket, "run-none", "hst_1")
+
+    setup = SetupSteps.new(@ticket, "run-back", "hst_1")
+    {setup, true} = SetupSteps.from_host(setup, [step("Pull the run image", "done", "t1", %{"ended_at" => "t2"}), step("Start the runner", "running", "t3")])
+
+    # The run is where its last recorded step left it: its runner starting, which the wait goes on with.
+    resumed = SetupSteps.resume(@ticket, "run-back", "hst_1")
+    assert resumed.steps == setup.steps
+    assert SetupSteps.view(resumed) == %{phase: "setting_up", step: "Start the runner", started_at: "t3"}
+    assert SetupSteps.awaiting_runner?(resumed)
+
+    # A step that ended leaves the run on none, and a prepared workspace has it running.
+    {_setup, true} = SetupSteps.runner_heard(setup)
+    assert SetupSteps.view(SetupSteps.resume(@ticket, "run-back", "hst_1")) == %{phase: "setting_up"}
+
+    {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.setup_step", %{run_id: "run-back", step: "Clone the repository", state: "running", started_at: "t4"}, run_id: "run-back")
+    assert %{step: "Clone the repository"} = SetupSteps.view(SetupSteps.resume(@ticket, "run-back", "hst_1"))
+    {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.prepared", %{run_id: "run-back"}, run_id: "run-back")
+    assert SetupSteps.view(SetupSteps.resume(@ticket, "run-back", "hst_1")) == %{phase: "running"}
+
+    # A record that cannot be read gives the setup of a run nothing was reported of.
+    unread = run_store_table_unreadable(:symphony_run_store_ticket_events, fn -> SetupSteps.resume(@ticket, "run-back", "hst_1") end)
+    assert unread == SetupSteps.new(@ticket, "run-back", "hst_1")
+  end
+
   test "a runner that never reached Symphony fails its start step once; with none starting, nothing fails" do
     setup = SetupSteps.new(@ticket, "run-5", "hst_1")
     refute SetupSteps.awaiting_runner?(setup)

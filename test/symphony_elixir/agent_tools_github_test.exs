@@ -251,6 +251,40 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
+  test "a workspace a host run's push left on no branch reads the pull request by the ticket's recorded branch" do
+    workspace = tmp_workspace!("github-agent-detached-workspace")
+    repo_key = Config.repo_key!()
+    :ok = put_ticket_record("issue-detached", repo_key)
+    on_exit(fn -> RunStore.delete_ticket_state("issue-detached") end)
+    test_pid = self()
+    no_branch = fn ["branch", "--show-current"], _opts -> {"\n", 0} end
+
+    gh_runner = fn args, _opts ->
+      send(test_pid, {:gh, args})
+      {:ok, Jason.encode!(%{"number" => 8, "url" => "https://github.com/acme/symphony/pull/8", "headRefName" => "auto/SY-1"})}
+    end
+
+    context = Map.put(scoped_context(workspace), :issue_id, "issue-detached")
+    opts = [git_runner: no_branch, gh_runner: gh_runner]
+
+    try do
+      # No pull request is recorded for the ticket yet: there is no branch to name.
+      assert {:error, :missing_current_branch} = GitHub.get_pull_request(context, opts)
+      refute_received {:gh, _args}
+
+      :ok = TicketPullRequest.record_created(repo_key, "issue-detached", "https://github.com/acme/symphony/pull/8", "auto/SY-1")
+
+      assert {:ok, %{"number" => 8}} = GitHub.get_pull_request(context, opts)
+      assert_received {:gh, ["pr", "view", "auto/SY-1", "--repo", "acme/symphony" | _rest]}
+
+      # A session that names no ticket has no record to read, and a push needs the branch checked out.
+      assert {:error, :missing_current_branch} = GitHub.get_pull_request(Map.delete(context, :issue_id), opts)
+      assert {:error, :missing_current_branch} = GitHub.push_branch(context, opts)
+    after
+      File.rm_rf(workspace)
+    end
+  end
+
   test "current branch detection rejects empty and detached heads" do
     workspace = tmp_workspace!("github-agent-branch-errors")
 
@@ -497,6 +531,48 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       assert File.read!(Path.join(fixture.workspace, "lib/app.ex")) =~ "|||||||"
 
       assert {:error, :merge_in_progress} = GitHub.sync_base(fixture.context)
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
+  test "push_branch refuses a branch that changes the manifest into one Symphony does not take" do
+    fixture = sync_fixture!("github-agent-push-manifest")
+    manifest = ".symphony/manifest.yml"
+    pushed? = fn -> match?({_output, 0}, System.cmd("git", ["rev-parse", "--verify", "--quiet", "refs/heads/auto/ACME-483"], cd: fixture.origin)) end
+
+    try do
+      commit_files!(fixture.workspace, %{manifest => "version: 6\nstatus: mapped\nservices: {}\napps: {}\n"}, "manifest")
+
+      assert {:error, {:manifest_invalid, problems}} = GitHub.push_branch(fixture.context)
+      assert "#/services: Type mismatch. Expected Array but got Object." in problems
+      assert "#/apps: Schema does not allow additional properties." in problems
+      refute pushed?.()
+
+      # The loader takes it: the push goes through.
+      commit_files!(fixture.workspace, %{manifest => "version: 6\nstatus: empty\n"}, "a manifest Symphony takes")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+      assert pushed?.()
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
+  test "push_branch leaves a refused manifest the branch did not change, or removes, to the base branch" do
+    fixture = sync_fixture!("github-agent-push-manifest-unchanged")
+    manifest = ".symphony/manifest.yml"
+
+    try do
+      commit_files!(fixture.upstream, %{manifest => "version: 6\nstatus: mapped\n"}, "a refused manifest on main")
+      git!(fixture.upstream, ["push", "origin", "main"])
+      git!(fixture.workspace, ["pull", "--quiet", "origin", "main"])
+
+      commit_files!(fixture.workspace, %{"lib/app.ex" => "app v2\n"}, "other work")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      git!(fixture.workspace, ["rm", "--quiet", manifest])
+      git!(fixture.workspace, ["commit", "--quiet", "-m", "no manifest"])
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
     after
       File.rm_rf(fixture.root)
     end

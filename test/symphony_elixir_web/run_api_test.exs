@@ -539,7 +539,14 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       read = fn run_id, run_token -> build_conn() |> put_req_header("authorization", "Bearer " <> run_token) |> get("/run-api/#{run_id}/unproved_checks") end
 
-      assert %{"unproved_checks" => [%{"id" => "c1", "statement" => "It works.", "state" => "open"}], "refused_checks_answer" => "retry"} =
+      assert %{"unproved_checks" => [%{"id" => "c1", "statement" => "It works.", "state" => "open"}], "refused_checks_answer" => "retry", "proof_claims" => []} =
+               read.("run-1", token) |> json_response(200)
+
+      # A proof by a test is a claim the runner's checks step judges: what it rests on rides along.
+      proof = %{check_id: "c1", by: "test", test: "test/it_test.exs: it works"}
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(repo_key, @issue_id, proof, actor: {:agent, "run-1", "implementation"})
+
+      assert %{"unproved_checks" => [], "proof_claims" => [%{"id" => "c1", "state" => "proved", "rests_on" => %{"test" => "test/it_test.exs"}}]} =
                read.("run-1", token) |> json_response(200)
 
       {unrecorded, _digest} = RunToken.mint("run-9")

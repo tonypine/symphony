@@ -26,7 +26,7 @@ defmodule SymphonyElixir.TicketJourney do
   hands in: nothing changes for it.
   """
 
-  alias SymphonyElixir.{PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
+  alias SymphonyElixir.{CheckProof, PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
   alias SymphonyElixir.QaAgent.PlanCheck
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.Event
@@ -396,6 +396,24 @@ defmodule SymphonyElixir.TicketJourney do
   end
 
   @doc """
+  The proved checks of a groomed ticket whose proof is a run's claim, by a test or by an attached
+  file of the repository, each with what the proof rests on (`rests_on`,
+  `SymphonyElixir.CheckProof.claims/2`): what the plan's checks step judges before the handoff
+  (`SymphonyElixir.CheckProof.unproved/3`). None for a ticket that is not groomed.
+  """
+  @spec proof_claims(ticket()) :: [map()]
+  def proof_claims(ticket) do
+    case id(ticket) do
+      nil ->
+        []
+
+      id ->
+        events = with {:error, _reason} <- RunStore.list_ticket_events(id, []), do: []
+        CheckProof.claims(TicketChecks.list(events), events)
+    end
+  end
+
+  @doc """
   The checks of a groomed ticket's plan a QA pass's Design check judges: every `proof: design`
   check that is not waived and that no test proves, in the plan's order. None for a ticket that is
   not groomed.
@@ -535,19 +553,29 @@ defmodule SymphonyElixir.TicketJourney do
 
   defp field(payload, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
 
-  @doc "Why a ticket with the `unproved/1` checks `checks` is not handed off, naming each and what proves it."
+  @doc """
+  Why a ticket with the `unproved/1` checks `checks` is not handed off, naming each and what proves
+  it. A check whose proof Symphony found not to hold (`unproved`, from
+  `SymphonyElixir.CheckProof.unproved/3`, or `reopened`) says why.
+  """
   @spec unproved_message([TicketChecks.check()]) :: String.t()
   def unproved_message(checks) do
     """
     The plan has #{length(checks)} open check(s) that a test or an attachment proves, so the ticket is not handed off yet:
-    #{Enum.map_join(checks, "\n", &"- [#{&1.id}] #{one_line(&1.statement)} (proof: #{&1.proof})")}
+    #{Enum.map_join(checks, "\n", &"- [#{&1.id}] #{one_line(&1.statement)} (proof: #{&1.proof})#{fault(&1)}")}
     Prove each one, then record it: a `proof: test` check with a test of this PR \
-    (`linear_record_walkthrough_proofs` with the check's id as `step` and the test), a `proof: attached` check with \
-    `ticket_record` (`check.proved`, `by: attached`, and the `evidence` event that holds the file).
+    (`linear_record_walkthrough_proofs` with the check's id as `step` and the test, named `<test file>: <test name>`), a `proof: attached` check with \
+    `ticket_record` (`check.proved`, `by: attached`, and as `evidence` the `evidence` event that holds the file, or the file's path in the repository).
+    A proof by a test counts only when Symphony ran the test's file (a test step of the step list, or `run_tests`) and \
+    the run passed with no test skipped; an attached file of the repository counts while it is on the branch.
     A check nothing can prove this way is waived by the Conductor after coding, with its reason: \
     say which one and why in a `note`, and end the turn.\
     """
   end
+
+  defp fault(%{unproved: %{text: text}}), do: ". Its proof does not hold: " <> text
+  defp fault(%{reopened: %{text: text}}), do: ". Its proof did not hold: " <> text
+  defp fault(_check), do: ""
 
   # -- a groomed ticket's checks as steps --------------------------------------------------
 

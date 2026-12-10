@@ -42,7 +42,14 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   and the snapshot shows the question the run waits on (`waiting_step/3`). Nothing of the run runs on
   this Mac: an update or a restart does not wait on it (the snapshot's entry carries `host_run`), and
   the run goes on through the restart, its reports applied once Symphony is back. The task ends with
-  Symphony, so whoever decides the run's end then finds no task waiting (`awaited?/1`).
+  Symphony, and Symphony's start is a trigger: the orchestrator takes back every ticket's run whose
+  spec is kept (`kept/0`) and a task waits on it again (`resume/3`), the same wait as before the
+  restart, so the run is among the running with its host, its setup as the ticket's record holds it
+  (`SymphonyElixir.RemoteRuns.SetupSteps.resume/3`) and whatever its agent reports from then on, and
+  its end comes through this wait as any run's. A run that is gone is ended lost from its host's
+  report (`SymphonyElixir.RemoteRuns.RunnerLoss`), which this wait hears too. Only a run nothing
+  takes back (a pull request's, an epic review's pass, whose review starts again) has no task
+  waiting, and whoever decides its end finds none (`awaited?/1`).
 
   A decision that never tells its end (its task killed, or not started) would leave the task
   waiting for good: every `end_check_ms` (five minutes by default) the task looks for its run, and a
@@ -119,20 +126,94 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
         Messages.record_read(ticket.repo_key, issue.id, messages, run_id)
         host_id = dispatched_host_id(run_id)
         tell_host(recipient, issue.id, run_id, host_id)
-        setup = SetupSteps.new(ticket, run_id, host_id)
-
-        timing = %{
-          check_ms: Keyword.get(opts, :end_check_ms, @end_check_ms),
-          runner_connect_timeout_ms: Keyword.get(opts, :runner_connect_timeout_ms, @runner_connect_timeout_ms)
-        }
-
-        await_end(run_id, host_id, recipient, issue.id, setup, timing)
+        await_end(run_id, host_id, recipient, issue.id, SetupSteps.new(ticket, run_id, host_id), timing(opts))
 
       {:held, reason} ->
         {:error, {:host_held, reason}}
 
       {:error, reason} ->
         {:error, {:host_dispatch_failed, reason}}
+    end
+  end
+
+  defp timing(opts) do
+    %{
+      check_ms: Keyword.get(opts, :end_check_ms, @end_check_ms),
+      runner_connect_timeout_ms: Keyword.get(opts, :runner_connect_timeout_ms, @runner_connect_timeout_ms)
+    }
+  end
+
+  @typedoc """
+  A ticket's run on a host that Symphony keeps the spec of (`kept/0`): its ticket, its kind, the
+  agent it started with, its host with the name a person reads, and its setup as the ticket's record holds it.
+  """
+  @type kept :: %{
+          run_id: String.t(),
+          ticket: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t() | nil},
+          kind: String.t() | nil,
+          agent: map(),
+          host_id: String.t() | nil,
+          host_name: String.t() | nil,
+          setup: SetupSteps.t()
+        }
+
+  @doc """
+  The tickets' runs on hosts whose specs Symphony keeps (`SymphonyElixir.RunStore.list_run_specs/0`):
+  the runs that have not finished, which a Symphony that starts takes back (`resume/3`). A pull
+  request's run and an epic review's pass are not among them (see the moduledoc). Specs that cannot
+  be read give none.
+  """
+  @spec kept() :: [kept()]
+  def kept do
+    for %{run_id: run_id, ticket: %{repo_key: repo_key, issue_id: issue_id} = ticket} = spec <- List.wrap(RunStore.list_run_specs()),
+        is_binary(run_id) and is_binary(repo_key) and is_binary(issue_id),
+        not match?(%{subject: %{type: "pull_request"}}, spec),
+        not match?(%{qa: %{epic_review: true}}, spec) do
+      host_id = Map.get(spec, :host_id)
+      ticket = %{repo_key: repo_key, issue_id: issue_id, identifier: Map.get(ticket, :identifier)}
+
+      %{
+        run_id: run_id,
+        ticket: ticket,
+        kind: Map.get(spec, :kind),
+        agent: Map.get(spec, :agent) || %{},
+        host_id: host_id,
+        host_name: host_name(host_id),
+        setup: SetupSteps.resume(ticket, run_id, host_id)
+      }
+    end
+  end
+
+  @doc """
+  Waits again on the kept run `kept` (`kept/0`) after Symphony's restart, as `run/3` waited on it
+  before: the same wait, with the run's setup where the ticket's record left it. `recipient` is the
+  orchestrator, which holds the run among the running already. A run whose spec is gone by the time
+  the task waits ended while Symphony started, its end decided with no task waiting: `:ok`. `opts`
+  are `run/3`'s `end_check_ms` and `runner_connect_timeout_ms`.
+  """
+  @spec resume(kept(), pid() | nil, keyword()) :: :ok | {:ok, map()} | {:error, term()}
+  def resume(%{run_id: run_id, ticket: %{issue_id: issue_id}, host_id: host_id, setup: setup}, recipient, opts \\ []) do
+    :ok = register_waiter(run_id)
+
+    case RunStore.get_run_spec(run_id) do
+      nil -> :ok
+      _kept_or_unread -> await_end(run_id, host_id, recipient, issue_id, setup, timing(opts))
+    end
+  end
+
+  # The wait a restarted orchestrator's task takes over may still be registered: the task of the
+  # orchestrator before it ends as that orchestrator goes down, and the registry forgets it then.
+  defp register_waiter(run_id) do
+    case Registry.register(@registry, run_id, nil) do
+      {:ok, _owner} ->
+        :ok
+
+      {:error, {:already_registered, waiter}} ->
+        monitor = Process.monitor(waiter)
+
+        receive do
+          {:DOWN, ^monitor, :process, _pid, _reason} -> register_waiter(run_id)
+        end
     end
   end
 
@@ -329,7 +410,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   defp await_end(run_id, host_id, recipient, issue_id, setup, timing) do
     monitor = if is_pid(recipient), do: Process.monitor(recipient)
     wait = %{run_id: run_id, host_id: host_id, recipient: recipient, issue_id: issue_id, setup: setup, runner_wait: nil}
-    await_end(Map.merge(wait, Map.put(timing, :monitor, monitor)), false)
+    # A run taken back while its runner starts has that step running already: the runner's wait is armed now.
+    await_end(wait |> Map.merge(Map.put(timing, :monitor, monitor)) |> wait_for_runner(), false)
   end
 
   defp await_end(%{run_id: run_id, monitor: monitor} = wait, orphaned_before?) do
