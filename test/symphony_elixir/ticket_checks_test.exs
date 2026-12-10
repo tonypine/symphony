@@ -9,7 +9,7 @@ defmodule SymphonyElixir.TicketChecksTest do
 
   @outcome %{id: "c1", kind: "outcome", statement: "The page shows the plan.", proof: "test"}
   @walk %{id: "c2", kind: "qa", statement: "The panel folds.", proof: "qa", state: "A groomed ticket", action: "Fold it", expect: "One line", size: "wide"}
-  @attached %{id: "c3", kind: "evidence", statement: "The design was compared.", proof: "attached"}
+  @attached %{id: "c3", kind: "evidence", statement: "The design was compared.", proof: "test"}
   @plan %{
     reason: "Grooming",
     by: "grooming",

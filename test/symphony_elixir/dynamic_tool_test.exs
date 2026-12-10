@@ -1455,6 +1455,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"maxItems" => 3, "items" => %{"required" => ["kind", "text"], "properties" => %{"kind" => %{"enum" => ["good", "cost", "risk"]}}}} = tradeoffs
       assert %{"type" => "array", "items" => %{"type" => "string"}, "description" => unlocks} = option["properties"]["unlocks"]
       assert unlocks =~ "picking it grants each one for this ticket only"
+      assert %{"type" => "array", "items" => %{"type" => "string"}, "description" => waives} = option["properties"]["waives"]
+      assert waives =~ "the person's pick records each one as waived by them, an outcome included"
       assert description =~ "To change an agent-protected file, ask with an option whose `unlocks` names it"
       assert description =~ "a request without options is refused"
       assert description =~ "The question stands alone"

@@ -349,6 +349,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
                       "description" =>
                         "True when picking this option sends the pull request back to Code Review as it is, with no change: the pick moves the ticket to Code Review itself and no rework run starts. Only on a ticket in Rework; elsewhere the request is refused."
                     },
+                    "waives" => %{
+                      "type" => "array",
+                      "items" => %{"type" => "string"},
+                      "description" =>
+                        "The ids of the open checks of the ticket's plan this option waives, e.g. `[\"c2\"]`: the person's pick records each one as waived by them, an outcome included, and the handoff stops waiting on it."
+                    },
                     "unlocks" => %{
                       "type" => "array",
                       "items" => %{"type" => "string"},

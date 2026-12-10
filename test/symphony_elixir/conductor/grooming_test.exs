@@ -85,11 +85,11 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
         "summary" => "The ticket list remembers its filter.",
         "text" => "Approach: store the filter with the view state.",
         "checks" => [
-          %{"kind" => "outcome", "statement" => "The filter is applied after a reload.", "proof" => "test"},
+          %{"kind" => "outcome", "statement" => "The filter is applied after a reload.", "type" => "test"},
           %{
-            "kind" => "qa",
+            "kind" => "evidence",
             "statement" => "The list is still filtered.",
-            "proof" => "qa",
+            "type" => "qa_step",
             "state" => "2 states",
             "action" => "Reload",
             "expect" => "Filtered",
@@ -216,7 +216,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert %{version: 1, by: "grooming", reason: "Grooming", shape: "single", layers: ["screen"]} = current
       assert current.size == %{tokens: 3_000_000, runs: 3}
       assert [%{run_id: ^run_id}] = events(ctx.issue_id, "plan.written")
-      assert [%{id: "c1", kind: "outcome", state: :open}, %{id: "c2", kind: "qa", needs: "2 states", state: :open}] = TicketChecks.list(ctx.issue_id)
+      assert [%{id: "c1", kind: "outcome", state: :open}, %{id: "c2", kind: "evidence", type: "qa_step", needs: "2 states", state: :open}] = TicketChecks.list(ctx.issue_id)
 
       # Where the QA check is walked and on what state, stored as data on the check.
       assert [_outcome, %{setting: setting, walked_on: walked_on}] = current.checks
@@ -478,7 +478,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
 
     test "the next try reads in its facts why the earlier answer was refused", ctx do
-      refused = answer(%{"plan" => written(%{"checks" => [%{"kind" => "evidence", "statement" => "A screenshot.", "proof" => "attached"}]})})
+      refused = answer(%{"plan" => written(%{"checks" => [%{"kind" => "evidence", "statement" => "A screenshot.", "type" => "test"}]})})
       capture_log(fn -> assert groom(ctx, {:ok, [refused], 7}) == :again end)
 
       test = self()

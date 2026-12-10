@@ -52,8 +52,10 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert [%{version: 1, reason: "Grooming"}, %{version: 2, reason: "A sub-ticket ended."}] = TicketPlan.versions(@issue_id)
 
       current = TicketPlan.current(@issue_id)
-      assert current == second.payload |> Map.merge(%{event_id: second.id, at: at(1)})
-      assert current.checks == [@check]
+      assert Map.delete(current, :checks) == second.payload |> Map.merge(%{event_id: second.id, at: at(1)}) |> Map.delete(:checks)
+      # A check stored without a type reads with the one its proof derives to.
+      assert second.payload.checks == [@check]
+      assert current.checks == [Map.put(@check, :type, "test")]
       assert current.size == %{tokens: 200_000, runs: 2}
 
       # The same reads from events a caller already holds.
@@ -203,7 +205,7 @@ defmodule SymphonyElixir.TicketPlanTest do
     defp with_qa(qa), do: %{@plan | checks: [@check, qa]}
 
     test "a plan from a Grooming answer keeps both on its QA check in the store, as data" do
-      answered = %{"kind" => "qa", "statement" => "The list is filtered.", "proof" => "qa", "action" => "Reload", "expect" => "Filtered"}
+      answered = %{"kind" => "evidence", "statement" => "The list is filtered.", "type" => "qa_step", "action" => "Reload", "expect" => "Filtered"}
 
       answered =
         Map.merge(answered, %{
@@ -211,7 +213,7 @@ defmodule SymphonyElixir.TicketPlanTest do
           "walked_on" => [%{"path" => "priv/qa_seed/symphony/issues.json", "holds" => "present"}]
         })
 
-      answer = Jason.encode!(%{"plan" => Map.put(stringify(@plan), "checks", [stringify(@check), answered])})
+      answer = Jason.encode!(%{"plan" => Map.put(stringify(@plan), "checks", [%{"kind" => "outcome", "statement" => "The page shows the plan.", "type" => "test"}, answered])})
       assert {:ok, %{plan: plan}} = Answer.parse(answer, plan: true, qa_setting: true)
       assert {:ok, _event} = TicketPlan.write(@repo_key, @issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
 
@@ -270,6 +272,47 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert %{version: 1, checks: [_c1, qa]} = TicketPlan.current(@issue_id)
       refute Map.has_key?(qa, :setting) or Map.has_key?(qa, :walked_on)
       assert [_c1, %{id: "c2", needs: "2 states", state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
+    end
+  end
+
+  describe "a check's type" do
+    test "a plan written before types reads each check with the type its kind and proof derive to, and without the ones that fit none" do
+      old = [
+        @check,
+        %{kind: "qa", statement: "The list is filtered.", proof: "qa", action: "Reload", expect: "Filtered"},
+        %{kind: "outcome", statement: "The page looks like the design.", proof: "design"},
+        %{kind: "qa", statement: "The page is attached.", proof: "attached", action: "Open it", expect: "It shows"},
+        %{kind: "evidence", statement: "A report is attached.", proof: "attached"}
+      ]
+
+      assert {:ok, _event} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: old})
+      assert Enum.map(TicketPlan.current(@issue_id).checks, &{&1.id, &1.type}) == [{"c1", "test"}, {"c2", "qa_step"}, {"c3", "design_match"}, {"c4", "qa_step"}]
+      assert Enum.map(SymphonyElixir.TicketChecks.list(@issue_id), & &1.id) == ~w(c1 c2 c3 c4)
+      assert [%{checks: [_c1, _c2, _c3, _c4]}] = TicketPlan.versions(@issue_id)
+
+      assert SymphonyElixir.CheckType.types() == ~w(design_match qa_step removed test)
+      assert Enum.map(SymphonyElixir.CheckType.types(), &SymphonyElixir.CheckType.proof/1) == ~w(design qa search test)
+    end
+
+    test "a typed check is stored with its type; a removed check names its search, and a qa_step what to do and expect" do
+      removed = %{kind: "outcome", statement: "The workpad is gone.", type: "removed", proof: "search", search: "workpad", path: "lib"}
+      step = %{kind: "evidence", statement: "The list is filtered.", type: "qa_step", proof: "qa", action: "Reload", expect: "Filtered"}
+      assert {:ok, _event} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [removed, step]})
+      assert [%{id: "c1", type: "removed", search: "workpad", path: "lib"}, step] = TicketPlan.current(@issue_id).checks
+      assert %{id: "c2", type: "qa_step", kind: "evidence"} = step
+
+      refused = %{@plan | checks: [removed |> Map.delete(:search) |> Map.put(:id, "c1"), step |> Map.delete(:expect) |> Map.put(:id, "c2")]}
+
+      assert TicketPlan.write(@repo_key, @issue_id, refused) ==
+               {:error, {:invalid_plan, ["QA check c2 has no expect", "check c1 is of type `removed` and names no `search`"]}}
+    end
+
+    test "a design check kept by its id keeps where it is drawn, as a walked check does" do
+      setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "light"}
+      design = %{kind: "evidence", statement: "The list matches its design.", type: "design_match", proof: "design"}
+      assert {:ok, _first} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, Map.put(design, :setting, setting)]})
+      assert {:ok, _second} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, Map.put(design, :id, "c2")]}, qa_setting: true)
+      assert [_c1, %{id: "c2", setting: ^setting}] = TicketPlan.current(@issue_id).checks
     end
   end
 

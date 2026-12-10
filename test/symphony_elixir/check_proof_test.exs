@@ -18,11 +18,23 @@ defmodule SymphonyElixir.CheckProofTest do
   defp faults(claims, events, file? \\ fn _path -> true end), do: Map.new(CheckProof.unproved(claims, events, file?), &{&1.id, &1.unproved.reason})
 
   test "the reasons a proof does not hold are the ones a check.reopened takes" do
-    assert CheckProof.reasons() == ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached)
+    assert CheckProof.reasons() == ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached found_again)
     reopened = %{check_id: "c1", reason: "skipped", text: "x"}
     assert {:ok, _payload} = Types.validate("check.reopened", reopened, :machine, nil)
     assert {:error, {:invalid_payload, [:reason]}} = Types.validate("check.reopened", %{reopened | reason: "odd"}, :machine, nil)
     assert {:error, {:not_allowed, _why}} = Types.validate("check.reopened", reopened, :agent, "implementation")
+  end
+
+  test "a proved removed check rests on its search, whoever recorded the proof, and holds while the search finds nothing" do
+    removed = fn id, by -> id |> check(%{by: by, test: nil, evidence: nil}) |> Map.merge(%{type: "removed", proof: "search", search: "workpad"}) end
+    claims = CheckProof.claims([removed.("c1", "search"), removed.("c2", "attached"), Map.put(removed.("c3", "search"), :state, :open)], [])
+    assert Enum.map(claims, &{&1.id, &1.rests_on}) == [{"c1", %{search: "workpad"}}, {"c2", %{search: "workpad"}}]
+
+    assert CheckProof.unproved(claims, [], fn _path -> true end) == []
+    searched = fn claim -> if claim.id == "c2", do: "the search for `workpad` still finds it in: lib/pad.ex." end
+
+    assert [%{id: "c2", unproved: %{reason: "found_again", text: "the search for `workpad` still finds it in: lib/pad.ex."}}] =
+             CheckProof.unproved(claims, [], fn _path -> true end, searched)
   end
 
   test "a proof's test file is the path its test opens with" do

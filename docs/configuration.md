@@ -3567,8 +3567,12 @@ words, goes to the `code` step, in its prompt. A later QA failure of the same cl
 
 The `plan_checks` step (`symphony:checks`) runs no shell command, while the run keeps its slot. It
 guards the handoff of a ticket with a plan: it fails back to the step's `on_fail`, naming them,
-while a check of the plan that a test or an attachment proves (`proof: test`, `proof: attached`) is
-open, and passes at once when none is, or when the ticket has no plan. A check a run recorded as
+while a check of the plan that the coding work proves (`proof: test`, `proof: search`) is
+open, and passes at once when none is, or when the ticket has no plan. A `removed` check
+(`proof: search`) is the step's own to prove: it searches the checkout for the check's `search`
+text, as written, in tracked and untracked files, under the check's `path` when it names one,
+records the check as proved when it finds nothing, and names the files that hold the text when it
+finds some; a proved one whose text is found again is opened again. A check a run recorded as
 proved by a test, or by an attached file of the repository, counts only while what the proof rests
 on is something Symphony saw: the newest run that was given the test's file (a test step of the
 step list, or a `run_tests` call) passed it with no test skipped or excluded, and the attached

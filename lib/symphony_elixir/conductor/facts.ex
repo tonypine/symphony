@@ -133,7 +133,7 @@ defmodule SymphonyElixir.Conductor.Facts do
                "merge can settle. What a person does with the app once the work shipped is not the ticket's business; " <>
                "when something is wrong later, they file a ticket."
   @waive "A check that is open and that nobody can prove the way the plan says (a `test` check for something no test can " <>
-           "reach, an `attached` check for a file that cannot exist) holds the handoff for good. When a run's notes or its " <>
+           "reach, a `removed` check for text that has to stay) holds the handoff for good. When a run's notes or its " <>
            "failed `plan_checks` step say so and you agree, waive it: " <>
            ~s(`waive: [{"check_id": ..., "reason": ...}]`, ) <>
            "with the reason in plain words. Never waive a check only because it is hard or still unproved. " <>
@@ -386,7 +386,10 @@ defmodule SymphonyElixir.Conductor.Facts do
         id: check.id,
         kind: check.kind,
         statement: check.statement,
+        type: Map.get(check, :type),
         proof: check.proof,
+        search: Map.get(check, :search),
+        path: Map.get(check, :path),
         # Where a QA check is walked and on what state, so a turn writing the checks again keeps them;
         # a page from a plan written before it, free text, is given as the data it reads as.
         setting: QaPages.started(Map.get(check, :setting)),

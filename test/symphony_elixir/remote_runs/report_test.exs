@@ -279,6 +279,22 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert [_skipped, %{payload: %{check_id: "c1", reason: "attachment_removed"}}] = events(["check.reopened"])
     end
 
+    test "a search that found nothing proves the open removed checks it names, and nothing else; one found again reopens the check" do
+      plan = %{shape: "single", layers: ["logic"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "The person asked.", by: "recalibration"}
+      removed = %{kind: "evidence", statement: "The workpad is gone.", type: "removed", proof: "search", search: "workpad"}
+      {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(plan, :checks, [%{id: "c1", kind: "outcome", statement: "It works.", proof: "test"}, removed]))
+
+      assert Report.apply(@run_id, [report(1), report(2, "checks.searched", %{"check_ids" => ["c1", "c2", "gone"], "head" => @sha})]) == {:ok, 2}
+      assert [%{id: "c1", state: :open}, %{id: "c2", state: :proved, proved_by: %{by: "search", head: @sha, run_id: @run_id}}] = SymphonyElixir.TicketChecks.list(@issue_id)
+
+      assert Report.apply(@run_id, [report(3, "checks.refused", %{"check_ids" => ["c2"], "found_again" => ["c2"]})]) == {:ok, 3}
+      assert [%{payload: %{check_id: "c2", reason: "found_again", text: "the search for `workpad` finds it in the run's checkout again."}}] = events(["check.reopened"])
+
+      assert {:error, {:invalid, [%{seq: 4}]}} = Report.apply(@run_id, [report(4, "checks.searched", %{"check_ids" => ["c2"], "head" => "main"})])
+      assert {:error, {:invalid, [%{seq: 4}]}} = Report.apply(@run_id, [report(4, "checks.searched", %{"check_ids" => []})])
+      assert {:error, {:invalid, [%{seq: 4}]}} = Report.apply(@run_id, [report(4, "checks.refused", %{"check_ids" => ["c2"], "found_again" => [2]})])
+    end
+
     test "naming no check the plan still holds open records nothing" do
       assert Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["gone"]})]) == {:ok, 1}
       assert events(["note"]) == []
@@ -397,7 +413,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       end
 
       assert Report.reportable_types() ==
-               ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused step.transcript checks.ran tests.ran)
+               ~w(step.started step.completed note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
     end
 
     test "the run id of a runner's event is the path's, whatever the body says" do

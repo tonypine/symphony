@@ -445,6 +445,27 @@ defmodule SymphonyElixirWeb.RunApiTest do
       refute_receive {CommandStream, :command, _command}
     end
 
+    test "an option's waives names the open checks of the plan the Director's pick waives, checked when it is asked",
+         %{token: token, repo_key: repo_key} do
+      checks = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}]
+      shape = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["tooling"]}
+      plan = Map.merge(shape, %{summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}})
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(repo_key, @issue_id, plan)
+      [run_both, replace] = question_body()["options"]
+
+      unknown = [Map.put(run_both, "waives", ["c9"]), replace]
+      assert %{"error" => %{"message" => message}} = post_json("/questions", question_body(%{"options" => unknown}), token) |> json_response(422)
+      assert message =~ "`waives` names c9, not open checks of the ticket's plan. The open checks: c1."
+
+      bad_shape = [Map.put(run_both, "waives", "c1"), replace]
+      assert post_json("/questions", question_body(%{"options" => bad_shape}), token).status == 422
+
+      options = [Map.put(run_both, "waives", ["c1"]), replace]
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(%{"options" => options}), token) |> json_response(200)
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week")
+      assert [%{id: "c1", state: :waived, waived: %{reason: "The person waived it: they picked “Run both for a week”."}}] = SymphonyElixir.TicketChecks.list(@issue_id)
+    end
+
     test "an option's unlocks names the protected paths the Director's pick grants the ticket, in plain words in the Why",
          %{token: token, repo_key: repo_key} do
       [run_both, replace] = question_body()["options"]

@@ -2,7 +2,8 @@ defmodule SymphonyElixir.TicketChecks do
   @moduledoc """
   The checks of a groomed ticket's plan (`SymphonyElixir.TicketPlan`) and where each stands.
 
-  The checks are the newest plan's: a check a newer version dropped is no longer listed, and one it
+  The checks are the newest plan's, as `SymphonyElixir.TicketPlan.current/1` reads them: a stored
+  check that fits none of the check types (`SymphonyElixir.CheckType`) is not one. A check a newer version dropped is no longer listed, and one it
   kept, by its `id` and with the same `statement`, keeps what was recorded for it. A check whose
   statement a version changed, or that a version put (back) on the plan, starts unproved there:
   only the proofs and waivers recorded after that version count for it. An id is never given to a
@@ -33,13 +34,9 @@ defmodule SymphonyElixir.TicketChecks do
   alias SymphonyElixir.TicketEvents.Event
 
   @types ["plan.written", "check.proved", "check.waived", "check.reopened"]
-  # A plan stored while a check could be proved by the pull request's own CI run (`proof: ci`) still
-  # holds such checks. That proof no longer exists: the merge waits on CI itself, so a stored check
-  # of it is never owed by any step (`open/2`), and still shows as stored in `list/1`.
-  @retired_proofs ["ci"]
 
   @typedoc """
-  A check of the plan (`id`, `kind`, `statement`, `proof`, and a `qa` check's `state`, `action`,
+  A check of the plan (`id`, `kind`, `statement`, `type` when one fits it (`SymphonyElixir.CheckType`), `proof`, a `removed` check's `search` and `path`, and a walked check's `state`, `action`,
   `expect`, `size` and `story`, which here sit under the keys the plan gives them but for `state`:
   the app state a `qa` check needs is `needs`), with where it stands (`state`), the newest proof
   (`proved_by`: how, the test, the evidence event, the details, and the proof's event, time, head
@@ -98,13 +95,12 @@ defmodule SymphonyElixir.TicketChecks do
 
   defp same?(statement, other), do: String.trim(to_string(statement)) == String.trim(to_string(other))
 
-  @doc "The checks that are still open. `opts[:proof]` keeps the ones proved in one of those ways (`test`, `qa`, `design`, `attached`)."
+  @doc "The checks that are still open. `opts[:proof]` keeps the ones proved in one of those ways (`test`, `qa`, `design`, `search`, `attached`)."
   @spec open(TicketPlan.ticket(), keyword()) :: [check()]
   def open(ticket, opts \\ []) do
     proofs = Keyword.get(opts, :proof)
 
     for %{state: :open} = check <- list(ticket),
-        check.proof not in @retired_proofs,
         is_nil(proofs) or check.proof in List.wrap(proofs),
         do: check
   end

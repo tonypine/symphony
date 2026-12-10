@@ -456,7 +456,7 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     test "a waived check is not one the review has to resolve" do
-      :ok = plan!([outcome("c1", "The settings window opens."), %{id: "c2", kind: "evidence", statement: "A file.", proof: "attached"}])
+      :ok = plan!([outcome("c1", "The settings window opens."), %{id: "c2", kind: "evidence", statement: "A file.", proof: "test"}])
       {:ok, _waiver} = TicketChecks.waive(@repo_key, @issue_id, "c2", "Not needed.")
 
       assert {:ok, checks} = EpicReview.checks(epic(), settings!())

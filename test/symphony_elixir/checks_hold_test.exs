@@ -9,7 +9,7 @@ defmodule SymphonyElixir.ChecksHoldTest do
     :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: issue_id, issue_identifier: "HOLD-#{n}", phase: "In Progress"})
 
     plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
-    checks = [%{id: "c1", kind: "outcome", statement: "The export\n matches.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "A file.", proof: "attached"}]
+    checks = [%{id: "c1", kind: "outcome", statement: "The export\n matches.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "A file.", proof: "test"}]
     {:ok, _plan} = TicketPlan.write("default", issue_id, Map.put(plan, :checks, checks))
     %{issue_id: issue_id, plan: Map.put(plan, :checks, checks)}
   end
@@ -90,7 +90,7 @@ defmodule SymphonyElixir.ChecksHoldTest do
     question = ChecksHold.question("HOLD-1", TicketChecks.open(ctx.issue_id), "Code Review")
 
     assert question.title == "HOLD-1: checks of its plan are still not proved"
-    assert question.question =~ "[c1] The export matches. (proof: test); [c2] A file. (proof: attached)"
+    assert question.question =~ "[c1] The export matches. (proof: test); [c2] A file. (proof: test)"
 
     assert [%{label: "Send it back for the checks", recommended: true} = back, %{label: "Waive them and pass it on", move: move}, %{label: "Cancel the ticket", move: %{to: "Canceled"}}] =
              question.options

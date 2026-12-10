@@ -279,8 +279,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   (at most 12,000), its `checks` (at most 30), its `size` (`tokens` and `runs`) and, for a split, its
   `sub_tickets` (at most 12). A check has an `id` that is its alone across versions (`c1`, `c2`; a new check gets one no
   version used, and a check whose `statement` changed starts unproved), a `kind`
-  (`outcome`, `qa`, `evidence`), a `statement` (at most 600) and how it is proved (`proof`: `test`,
-  `qa`, `design`, `attached`); a `qa` check also says the app `state` it needs, the `action` and
+  (`outcome` or `evidence`; `qa` in a plan written before checks had types), a `statement` (at most 600), its `type`
+  (`test`, `qa_step`, `design_match`, `removed`: `SymphonyElixir.CheckType`; none in a plan written before types) and how it is proved (`proof`: `test`,
+  `qa`, `design`, `search`, and `attached` in a plan written before types); a `removed` check also holds the text to `search` the repository for (at most 200) and optionally the `path` to search under; a `qa_step` check also says the app `state` it needs, the `action` and
   what to `expect` (at most 400 each), the `size` it is walked at (`normal`, `wide`) and the Gallery
   `story` a design proof compares, and, as data, where it is walked (`setting`: its `source`,
   `fixture` or `live`, the repo-relative `fixture` directory, the `page`, the `window` `width` and
@@ -291,13 +292,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
   not the parent's and the `identifier` Symphony fills once the ticket exists.
 
   `check.proved` is an agent's, in any run, or the machine's: a check of the current plan
-  (`check_id`) proved `by` a `test`, `qa`, the `design`, something `attached`
+  (`check_id`) proved `by` a `test`, `qa`, the `design`, something `attached`,
+  a `search` that found nothing (the machine's: `SymphonyElixir.CheckSearch`)
   or its `sub_tickets` (the machine's, when a split ticket's final check passed on them), with the `test`
   that proves it (at most 500), the event that is its `evidence` and `details` (at most 2,000). It
   is recorded once per check and head (`SymphonyElixir.TicketChecks`). `check.reopened` is
   machine-only: a proved check (`check_id`) whose proof Symphony found not to hold, with the
   `reason` (`skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
-  `nothing_attached`: `SymphonyElixir.CheckProof`) and its `text` (at most 600); the check is open
+  `nothing_attached`, `found_again`: `SymphonyElixir.CheckProof`) and its `text` (at most 600); the check is open
   again until a later proof names it. `check.waived` is
   machine-only: a check (`check_id`) nobody has to prove any more, and why (`reason`, at most
   1,000). `conductor.intervention` is machine-only: what the Conductor of the ticket `by` did to
@@ -479,9 +481,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens message)
 
   # How a check of a plan is proved (`SymphonyElixir.TicketChecks`).
-  @check_proofs ~w(test qa design attached)
-  # `SymphonyElixir.CheckProof.reasons/0`: why a proof by a test or an attachment does not hold.
-  @unproved_reasons ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached)
+  @check_proofs ~w(test qa design attached search)
+  # The types a check is written in (`SymphonyElixir.CheckType.types/0`).
+  @check_types ~w(test qa_step design_match removed)
+  # `SymphonyElixir.CheckProof.reasons/0`: why a proof by a test, an attachment or a search does not hold.
+  @unproved_reasons ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached found_again)
   # How a check was proved: as a plan says, or by the sub-tickets a split ticket finished through
   # (the machine's, when its final check passed on them).
   @proved_by_kinds @check_proofs ++ ~w(sub_tickets)
@@ -522,6 +526,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
      kind: {:enum, ~w(outcome qa evidence)},
      statement: {:string, 600},
      proof: {:enum, @check_proofs},
+     # Optional, so a plan written before checks had types still reads (`SymphonyElixir.CheckType.typed/1`).
+     type: {:optional, {:enum, @check_types}},
+     # What a `removed` check searches the repository for, and the path it searches under.
+     search: {:optional, {:string, 200}},
+     path: {:optional, {:string, 300}},
      state: {:optional, {:string, 400}},
      action: {:optional, {:string, 400}},
      expect: {:optional, {:string, 400}},
