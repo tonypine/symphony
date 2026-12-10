@@ -2210,12 +2210,6 @@ defmodule SymphonyElixir.Workspace do
     end
   end
 
-  defp run_before_remove_hook(command, workspace, issue_context, hooks) do
-    command
-    |> run_hook(workspace, issue_context, "before_remove", nil, hooks.timeout_ms, before_remove_hook_env(issue_context))
-    |> ignore_hook_failure()
-  end
-
   defp maybe_run_before_remove_hook(workspace, issue_context, worker_host) when is_binary(worker_host) do
     settings = settings_for_issue_context(issue_context)
     hooks = settings.hooks
@@ -2253,6 +2247,12 @@ defmodule SymphonyElixir.Workspace do
         end
         |> ignore_non_containment_hook_failure()
     end
+  end
+
+  defp run_before_remove_hook(command, workspace, issue_context, hooks) do
+    command
+    |> run_hook(workspace, issue_context, "before_remove", nil, hooks.timeout_ms, before_remove_hook_env(issue_context))
+    |> ignore_hook_failure()
   end
 
   defp handle_remote_before_remove_result({output, status}, workspace, issue_context, worker_host) do
