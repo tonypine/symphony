@@ -3,8 +3,10 @@
 # (symphony-run-*), its home, its private temp folder (/private/tmp/sy/*), its Seatbelt profiles and
 # control folder (/var/run/symphony), its state folder (/var/db/symphony-agent/sandboxes), a file in
 # /private/tmp of a user that no longer exists (Claude Code's /tmp/claude-<uid> among them), an
-# egress proxy listener on the agent's ports (47200-47455), a TCC grant the agent still lists
-# (grants.json), or a running symphony-agent.
+# egress proxy listener on the agent's ports (47200-47455), or a running symphony-agent.
+# /var/db/symphony-agent/grants.json is not one: it is the host's provisioning record of the grants
+# its desktop sessions hold (scripts/qa-vm/provision.sh), kept between jobs. A desktop job's own TCC
+# grants are checked by the job that made them (macos-host-e2e.sh).
 #
 # The macos-host-e2e job runs it before it starts (ci-macos persists between jobs: a leftover of an
 # earlier job fails this one loudly rather than hide in it) and after its teardown.
@@ -19,7 +21,6 @@ home_root="${LEFTOVERS_HOME_ROOT:-/Users}"
 temp_root="${LEFTOVERS_TEMP_ROOT:-/private/tmp/sy}"
 control_root="${LEFTOVERS_CONTROL_ROOT:-/var/run/symphony}"
 state_root="${LEFTOVERS_STATE_ROOT:-/var/db/symphony-agent/sandboxes}"
-grants_file="${LEFTOVERS_GRANTS_FILE:-/var/db/symphony-agent/grants.json}"
 tmp_root="${LEFTOVERS_TMP_ROOT:-/private/tmp}"
 list_users="${LEFTOVERS_LIST_USERS:-dscl . -list /Users}"
 list_listeners="${LEFTOVERS_LIST_LISTENERS:-lsof -nP -iTCP:47200-47455 -sTCP:LISTEN}"
@@ -47,9 +48,6 @@ if [ -d "$tmp_root" ]; then
     echo "leftover: a deleted user's file $path" >&2
     echo found
   done | grep -q found && found=1
-fi
-if [ -s "$grants_file" ] && [ "$(tr -d ' \n' <"$grants_file")" != "[]" ] && [ "$(tr -d ' \n' <"$grants_file")" != "{}" ]; then
-  leftover "TCC grants the agent still lists in $grants_file: $(cat "$grants_file")"
 fi
 listeners="$($list_listeners 2>/dev/null | tail -n +2)"
 [ -n "$listeners" ] && leftover "egress proxy listener(s): $listeners"
