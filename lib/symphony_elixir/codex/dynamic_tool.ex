@@ -5,7 +5,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{CodeLookup, GitHub, Linear, ManifestCheck, RunChecks, RunTests, TicketLedger}
+  alias SymphonyElixir.AgentTools.{
+    CodeLookup,
+    GitHub,
+    Linear,
+    ManifestCheck,
+    RunChecks,
+    RunTests,
+    Services,
+    TicketLedger
+  }
+
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
@@ -535,6 +545,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @code_lookup_schemas CodeLookup.tool_specs()
   @code_lookup_tools Enum.map(@code_lookup_schemas, & &1["name"])
 
+  # The Conductor's read of its ticket's services (`SymphonyElixir.AgentTools.Services`), listed and
+  # allowed only in the `:conductor` scope: a run on a host reads its own with the runner's tool.
+  @services_schema Services.tool_spec()
+  @services_tool @services_schema["name"]
+
   @tool_names Enum.map(@tool_schemas, & &1["name"])
   @invalid_tool_names Enum.reject(@tool_names, fn name -> Regex.match?(~r/^[a-zA-Z0-9_-]+$/, name) end)
 
@@ -583,6 +598,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   }
   @allowed_arguments Map.merge(@allowed_arguments, TicketLedger.tool_arguments())
   @allowed_arguments Map.merge(@allowed_arguments, CodeLookup.tool_arguments())
+  @allowed_arguments Map.merge(@allowed_arguments, Services.tool_arguments())
   @allowed_arguments Map.merge(@allowed_arguments, InfrastructureTools.tool_arguments())
   @legacy_tool_aliases %{
     "linear.update_state" => "linear_update_state",
@@ -673,7 +689,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   # A Conductor turn reads like the reviewer, records no verdict, and looks at the code through
   # Symphony (it has no file tool of its own).
-  def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas
+  def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas ++ [@services_schema]
 
   def tool_specs(:qa) do
     @tool_schemas
@@ -753,6 +769,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("manifest_check", context, args, _opts), do: ManifestCheck.run(context, args)
   defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)
   defp execute_tool("code_read", context, args, _opts), do: CodeLookup.read(context, args)
+  defp execute_tool(@services_tool, context, args, opts), do: Services.read(context, args, opts)
   defp execute_tool("review_verdict", _context, args, opts), do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink))
 
   defp execute_authorized_tool(tool, context, args, opts) do
@@ -776,7 +793,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     end
   end
 
-  defp authorize_tool_scope(tool, opts) when tool in @code_lookup_tools do
+  defp authorize_tool_scope(tool, opts) when tool in @code_lookup_tools or tool == @services_tool do
     case Keyword.get(opts, :tool_scope) do
       :conductor -> :ok
       scope -> {:error, {:tool_scope_rejected, scope, tool}}
@@ -1080,6 +1097,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp tool_error_payload({:run_checks, error}), do: %{"error" => error}
   defp tool_error_payload({:manifest_check, error}), do: %{"error" => error}
   defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
+  defp tool_error_payload({:services, error}), do: %{"error" => error}
   defp tool_error_payload({:infrastructure, error}), do: %{"error" => error}
 
   defp tool_error_payload(:invalid_arguments) do
@@ -1145,6 +1163,16 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "tool_scope_rejected",
         "message" => "qa_verdict records the QA agent's verdict; only a QA session may call it.",
         "tool" => "qa_verdict"
+      }
+    }
+  end
+
+  defp tool_error_payload({:tool_scope_rejected, _scope, @services_tool = tool}) do
+    %{
+      "error" => %{
+        "code" => "tool_scope_rejected",
+        "message" => "#{tool} is the Conductor's read of a ticket's services; a run on a host reads its own with its sandbox's `services` tool.",
+        "tool" => tool
       }
     }
   end

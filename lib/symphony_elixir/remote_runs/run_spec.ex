@@ -46,6 +46,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   alias SymphonyElixir.Runner.AppServices
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TicketEvents
+  alias SymphonyElixir.TicketServices
 
   @protocol 1
   @default_commit_identity %{name: "Symphony AI", email: "symphony-ai@users.noreply.github.com"}
@@ -77,6 +78,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             credentials: [],
             caches: [],
             app_service_images: [],
+            services: [],
             adapters: [],
             session: %{resume_id: nil},
             resume: nil,
@@ -113,6 +115,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           credentials: [String.t()],
           caches: [%{path: String.t(), sha256: String.t()}],
           app_service_images: [String.t()],
+          services: [AppServices.service()],
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
           session: %{resume_id: String.t() | nil},
           resume: resume() | nil,
@@ -183,13 +186,16 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   no ticket context. `app_service_images` are the images of the app services the manifest's
   products start (`SymphonyElixir.Runner.AppServices.needed/1`) and of the services it declares
   (`declared/1`), as they are named there: the host's agent starts no other image for a
-  pass, and adds no image of a registry other than Docker Hub that the spec does not name.
+  pass, and adds no image of a registry other than Docker Hub that the spec does not name. `services`
+  are the services attached to the ticket's runs (`SymphonyElixir.TicketServices.for_run/2`), which
+  the runner starts before the walk; their images are named too.
   """
   @spec build(map(), RunKind.t(), RepoManifest.t(), keyword()) :: t()
   def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
     runner_tree = Keyword.get_lazy(opts, :runner_tree, &BuildInfo.runner_tree/0)
     subject = Keyword.get(opts, :subject, {:ticket, issue_id})
     steps = steps(kind, manifest, opts)
+    services = services(subject, manifest)
 
     %__MODULE__{
       run_id: Keyword.fetch!(opts, :run_id),
@@ -210,7 +216,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       claude_code_version: Keyword.get_lazy(opts, :claude_code_version, &Release.version/0),
       credentials: Keyword.get(opts, :credentials, []),
       caches: Keyword.get(opts, :caches, []),
-      app_service_images: (AppServices.needed(manifest) ++ AppServices.declared(manifest)) |> Enum.map(& &1.image) |> Enum.uniq(),
+      app_service_images: (AppServices.needed(manifest) ++ AppServices.declared(manifest) ++ services) |> Enum.map(& &1.image) |> Enum.uniq(),
+      services: services,
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       resume:
@@ -281,6 +288,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   end
 
   defp session_of(_issue_id, _asker), do: nil
+
+  # The services attached to the ticket's runs (`SymphonyElixir.TicketServices`); a pull request's run has none.
+  defp services({:ticket, issue_id}, manifest), do: TicketServices.for_run(issue_id, manifest)
+  defp services({:pull_request, _pull_request}, _manifest), do: []
 
   defp steps(:qa, _manifest, opts) do
     case opts |> Keyword.get(:qa_steps, []) |> Enum.reject(&(&1.mode == "machine")) do

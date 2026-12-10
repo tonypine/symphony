@@ -82,6 +82,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "brief.written" => "note",
     "conductor.update" => "note",
     "conductor.instructions" => "note",
+    "services.attached" => "note",
     "conductor.steer" => "run",
     "conductor.intervention" => "note",
     "ask.recorded" => "note",

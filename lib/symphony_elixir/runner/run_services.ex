@@ -6,8 +6,10 @@ defmodule SymphonyElixir.Runner.RunServices do
   A service starts for a run only when it is asked for. The manifest's `services` are the
   catalogue of what the repository knows (each one's image, version and port): a name such as
   `redis` is resolved from it (`SymphonyElixir.Runner.AppServices.named/3`), and nothing of it
-  starts by itself in a code run. A QA run's products' services are started before its walk, as
-  before (`SymphonyElixir.Runner.Walk`).
+  starts by itself in a code run. Two kinds are started before the walk
+  (`SymphonyElixir.Runner.Walk`): a QA run's products' services, and the ones the Conductor
+  attached to the ticket's runs at planning (`spec.services`, `attached/1`,
+  `SymphonyElixir.TicketServices`), so the agent finds them running.
 
     * `services` answers, for every service or the one named, whether the manifest declares it,
       whether it runs for this run, and how the run reaches it: its host, its port and the
@@ -19,7 +21,7 @@ defmodule SymphonyElixir.Runner.RunServices do
 
   The services started for a run before its walk are made known with `provisioned/3`. Each service
   started is recorded on the ticket (`service.started`, with who asked for it: `manifest` for a QA
-  run's, `agent` for the tool's), and the runner keeps the run's list (`running/1`, a file beside
+  run's, `conductor` for an attached one, `agent` for the tool's), and the runner keeps the run's list (`running/1`, a file beside
   the agent's env file), which each run starts anew.
 
   The variables of the running services reach every command of the run: the agent's shell through
@@ -175,13 +177,26 @@ defmodule SymphonyElixir.Runner.RunServices do
   @doc """
   Makes the services started for a run before its walk known (see the moduledoc): they become the
   run's list, in place of an earlier run's, with their variables, and each is reported as
-  `service.started` by `by` (`"manifest"`: the repository's manifest names it for the run).
-  Options: `home`, `report_buffer` and `set_env`, as `call/5`'s.
+  `service.started` by who asked for it (`"manifest"`: the repository's manifest names it for a QA
+  pass; `"conductor"`: the Conductor attached it to the ticket's runs). Options: `home`,
+  `report_buffer` and `set_env`, as `call/5`'s.
   """
-  @spec provisioned([AppServices.service()], String.t(), keyword()) :: :ok
-  def provisioned(services, by, options) do
-    export(Enum.map(services, &%{service: &1, by: by}), options)
-    Enum.each(services, &report(&1, by, Keyword.get(options, :report_buffer)))
+  @spec provisioned([running()], keyword()) :: :ok
+  def provisioned(started, options) do
+    export(started, options)
+    Enum.each(started, &report(&1.service, &1.by, Keyword.get(options, :report_buffer)))
+  end
+
+  @doc """
+  The services a spec attaches to its run (`spec.services`), as the host agent takes them; an
+  entry that is not one is left out.
+  """
+  @spec attached(map()) :: [AppServices.service()]
+  def attached(spec) do
+    for %{"name" => name, "image" => image} = entry <- List.wrap(spec["services"]), is_binary(name), is_binary(image) do
+      service = %{name: name, image: image, env: if(is_map(entry["env"]), do: entry["env"], else: %{})}
+      if is_integer(entry["port"]), do: Map.put(service, :port, entry["port"]), else: service
+    end
   end
 
   @doc "The services running for the run whose sandbox user's home is `home`, in the order they started."

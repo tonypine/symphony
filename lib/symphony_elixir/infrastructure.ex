@@ -120,6 +120,8 @@ defmodule SymphonyElixir.Infrastructure do
   @enrolment_token_seconds 3_600
   # The longest reason a refusal of a host's runs keeps.
   @start_refusal_max 1_000
+  # The most of an ended runner's output a host's report keeps: the agent sends its last lines.
+  @runner_output_max 4_000
   # The host agent's systemd unit: it starts after Docker and the network, and again when it stops.
   @agent_unit """
   [Unit]
@@ -400,8 +402,9 @@ defmodule SymphonyElixir.Infrastructure do
   machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
   `address`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
   its run.start is still `starting`, and for each sandbox's latest started run whether its
-  `runner_gone`), which ends a run whose runner is gone, or that the host does not have, as lost
-  (`SymphonyElixir.RemoteRuns.RunnerLoss`).
+  `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
+  `status` and the end of its `output`), which ends a run whose runner is gone, or that the host
+  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`).
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
   services and the status, what Settings › Infrastructure shows, the capacity a valid one
@@ -1764,12 +1767,15 @@ defmodule SymphonyElixir.Infrastructure do
   defp capabilities(%{} = capabilities), do: for({name, value} <- capabilities, is_binary(value), into: %{}, do: {to_string(name), value})
   defp capabilities(_capabilities), do: %{}
 
-  # The runs the host holds, each saying whether it is starting and whether its runner is gone, and
-  # the setup steps of its start (`SetupSteps.read/1`); an entry that is not one is dropped. nil when
-  # the report has none: an agent before it says nothing of its runs.
+  # The runs the host holds, each saying whether it is starting and whether its runner is gone, how
+  # a runner its host saw end ended (`runner_end/1`), and the setup steps of its start
+  # (`SetupSteps.read/1`); an entry that is not one is dropped. nil when the report has none: an
+  # agent before it says nothing of its runs.
   defp runs(runs) when is_list(runs) do
     for %{} = run <- runs, run_id = attr(run, :run_id), filled?(run_id) do
-      reported = %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
+      reported =
+        %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
+        |> put_present("runner_end", runner_end(attr(run, :runner_end)))
 
       case SetupSteps.read(attr(run, :setup_steps)) do
         [_ | _] = steps -> Map.put(reported, "setup_steps", steps)
@@ -1779,6 +1785,22 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   defp runs(_runs), do: nil
+
+  # How a run's runner process ended, as its host saw it: its exit `status` ("exit status 1") and
+  # the end of what it printed (`output`, the agent's last lines of it, kept to
+  # `@runner_output_max` characters from its end). Text a sandbox wrote: data, never read as more.
+  defp runner_end(%{} = runner_end) do
+    case {attr(runner_end, :status), attr(runner_end, :output)} do
+      {status, output} when is_binary(status) and status != "" ->
+        output = if is_binary(output), do: output, else: ""
+        %{"status" => String.slice(status, 0, 100), "output" => String.slice(output, -@runner_output_max, @runner_output_max)}
+
+      _none ->
+        nil
+    end
+  end
+
+  defp runner_end(_none), do: nil
 
   # Each run's setup steps go to its waiting task, which records what is new (`SetupSteps`).
   defp notify_setup_steps(runs) when is_list(runs) do

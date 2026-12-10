@@ -589,6 +589,28 @@ defmodule SymphonyElixir.Runner.WalkTest do
              for(%{"type" => "service.started", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: {payload["service"], payload["image"], payload["by"]})
   end
 
+  test "a code run starts with the services attached to its ticket's runs: running before its agent, and recorded as the Conductor's", context do
+    Process.register(self(), :walk_test)
+    attached = [%{"name" => "redis", "image" => "redis:7", "env" => %{}, "port" => 6379}]
+
+    script = fn
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+
+      "code", _prompt, session, _turn_options ->
+        read = Jason.decode!(session.options[:runner_tools].call.("services", %{"service" => "redis"})["output"])
+        assert %{"service" => "redis", "image" => "redis:7", "running" => true, "env" => %{"REDIS_URL" => "redis://redis:6379"}} = read
+        record_step(session, "code", %{outcome: "passed"})
+    end
+
+    options = Keyword.merge(walk_options(context, script), app_services: FakeAppServices)
+    assert Walk.run(Map.put(context.spec, "services", attached), options) == {:done, :handed_off}
+    assert_received {:services_started, nil, [%{name: "redis", image: "redis:7", env: %{}, port: 6379}], "run-1"}
+    assert_received {:set_env, %{"REDIS_URL" => "redis://redis:6379"}}
+    assert_received {:services_stopped, nil, "run-1"}
+    assert [{"redis", "conductor"}] = for(%{"type" => "service.started", "payload" => p} <- ReportBuffer.journal(context.names.buffer), do: {p["service"], p["by"]})
+  end
+
   test "a QA run starts its products' app services before the walk, passes on the verdict it holds, and reports the pass", context do
     Process.register(self(), :walk_test)
     postgres = %{"name" => "postgres", "version" => "16", "source" => "compose.yml", "required_by" => [%{"stage" => "qa"}]}

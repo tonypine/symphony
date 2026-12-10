@@ -436,6 +436,46 @@ defmodule SymphonyElixir.RunnerTest do
     end
   end
 
+  # A macOS sandbox reaches no keychain: OTP finds no system certificate there, and every call to
+  # Symphony raised until the runner read the bundle the host agent names.
+  test "a runner trusts the CA bundle SSL_CERT_FILE names, through the proxy too", context do
+    bundle = Path.join(context.root, "cert.pem")
+    File.write!(bundle, "")
+    context = %{context | env: Map.merge(context.env, %{"https_proxy" => "http://127.0.0.1:3128", "SSL_CERT_FILE" => bundle})}
+    task = start_run(context)
+
+    assert %{req_options: req_options} = :sys.get_state(RunApiClient)
+    assert req_options[:connect_options] == [proxy: {:http, "127.0.0.1", 3128, []}, transport_opts: [cacertfile: bundle]]
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+
+    write_spec(context.spec)
+    context = %{context | env: context.env |> Map.delete("https_proxy") |> Map.put("SSL_CERT_FILE", bundle)}
+    task = start_run(context)
+
+    assert %{req_options: req_options} = :sys.get_state(RunApiClient)
+    assert req_options[:connect_options] == [transport_opts: [cacertfile: bundle]]
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+  end
+
+  test "a runner whose SSL_CERT_FILE names no file does not start, and one with an empty variable trusts what OTP finds", context do
+    missing = %{context | env: Map.put(context.env, "SSL_CERT_FILE", Path.join(context.root, "absent.pem"))}
+
+    assert {:error, "the CA bundle SSL_CERT_FILE names is not a file" <> _rest} = Runner.run(argv(missing), options(missing))
+    refute File.exists?(context.socket)
+
+    write_spec(context.spec)
+    task = start_run(%{context | env: Map.put(context.env, "SSL_CERT_FILE", "")})
+
+    assert %{req_options: [plug: _plug]} = :sys.get_state(RunApiClient)
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+  end
+
   test "without a proxy a runner calls Symphony directly, at whatever address it is given", context do
     write_spec(context.spec, %{"api_url" => "http://symphony.test/run-api/run-1"})
     task = start_run(context)

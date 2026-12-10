@@ -65,12 +65,22 @@ type Report struct {
 // (Starting: its sandbox being made, its image pulled, its runner started), and whether its runner
 // is gone (its sandbox runs no runner past the start's grace, so the run cannot report again). A
 // starting run's runner is never gone. A run whose start began on this agent says its setup steps
-// (SetupSteps), until a report carried them once its start ended.
+// (SetupSteps), until a report carried them once its start ended. A run whose runner the agent saw
+// end says how (RunnerEnd), and its runner is gone at once.
 type Run struct {
 	RunID      string      `json:"run_id"`
 	Starting   bool        `json:"starting"`
 	RunnerGone bool        `json:"runner_gone"`
+	RunnerEnd  *RunnerEnd  `json:"runner_end,omitempty"`
 	SetupSteps []SetupStep `json:"setup_steps,omitempty"`
+}
+
+// RunnerEnd is how a run's runner process ended: its exit status as the system says it ("exit
+// status 1") and the end of what it printed (sandbox.OutputTail). Symphony records it as why a run
+// that never reported its end ended.
+type RunnerEnd struct {
+	Status string `json:"status"`
+	Output string `json:"output,omitempty"`
 }
 
 // The states of a setup step.
