@@ -273,6 +273,43 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert reason =~ "waited on was withdrawn, so nobody answers it: The ticket was cancelled."
   end
 
+  # SY-31: a grant never reached a run on a host: its sessions denied the path and its prompt never named it.
+  test "the ticket's grants reach every turn's session and prompt, and a grant an answer brings reaches the turns after it", context do
+    workflow = %{"id" => "D1:WORKFLOW.md", "decision" => "D1", "path" => "WORKFLOW.md", "answer" => "Allow the workflow change"}
+    ci = %{"id" => "q-1:.github/workflows/backend-ci.yml", "decision" => "question", "path" => ".github/workflows/backend-ci.yml", "answer" => "Allow"}
+    test = self()
+
+    script = fn
+      "code", prompt, session, _turn_options ->
+        send(test, {:unlocked, session.options[:unlocked_paths], prompt})
+
+        if prompt =~ "Answer: Allow" do
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "change")
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          {:ok, %{}}
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(%{context | spec: Map.put(context.spec, "path_unlocks", [workflow])}, script)
+    assert_receive {:unlocked, ["WORKFLOW.md"], first}, 5_000
+    assert first =~ "Protected paths unlocked for this run:"
+    assert first =~ "- `WORKFLOW.md`, by decision D1"
+    refute first =~ "backend-ci.yml"
+
+    assert_receive {:question, _asked}, 5_000
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "Allow", option: 1, label: "Allow", path_unlocks: [workflow, ci]}})
+
+    assert_receive {:unlocked, ["WORKFLOW.md", ".github/workflows/backend-ci.yml"], resumed}, 5_000
+    assert resumed =~ "- `.github/workflows/backend-ci.yml`, by a person's answer to a question on this ticket"
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+  end
+
   test "a step the agent ends paused with no question asked in its turn fails with the plain cause, never waiting", context do
     script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "paused", question_id: "allow-backend-ci-edit"}) end
 

@@ -54,7 +54,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   require Logger
 
-  alias SymphonyElixir.AgentProcesses
+  alias SymphonyElixir.{AgentProcesses, PathUnlock}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.PhaseSteps
@@ -288,6 +288,7 @@ defmodule SymphonyElixir.Runner.Walk do
       session_options: Keyword.get(options, :session_options, []),
       run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
       prompt: spec["prompt"] || "",
+      path_unlocks: path_unlocks(spec["path_unlocks"]),
       session_id: get_in(spec, ["session", "resume_id"]),
       e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
       agent_socket: Keyword.get(options, :agent_socket),
@@ -422,7 +423,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     case PhaseSteps.run_machine_steps(steps, step, machine_context) do
       {:turn, next_step, carry} -> walk(steps, next_step, carry, %{}, context)
-      {:paused, paused, question_id} -> with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), context))
+      {:paused, paused, question_id} -> with_answers(paused, [question_id], context, &resume_machine(steps, paused, hd(&1), &2))
       {:end, nil} -> {:done, :handed_off}
       {:end, %{step: failed, output: output}} -> {:failed, failed.id, PhaseSteps.failure_reason(output)}
     end
@@ -570,7 +571,7 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp after_agent({:paused_on, question_ids}, steps, step, _notes, context),
-    do: with_answers(step, question_ids, context, &walk(steps, step, nil, %{resume: resume_note(step, &1)}, context))
+    do: with_answers(step, question_ids, context, &walk(steps, step, nil, %{resume: resume_note(step, &1)}, &2))
 
   defp after_agent(:none, steps, step, notes, context) when not is_map_key(notes, :reminder),
     do: walk(steps, step, nil, %{reminder: true}, context)
@@ -592,13 +593,14 @@ defmodule SymphonyElixir.Runner.Walk do
           agent_socket: context.agent_socket,
           workspace: context.workspace,
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
-          on_question: &send(owner, {__MODULE__, :asked, &1})
+          on_question: &send(owner, {__MODULE__, :asked, &1}),
+          path_unlocks: context.path_unlocks
         ),
         context.session_options
       )
 
     prompt =
-      steered(context) <> context.prompt <> "\n\n" <> known_facts(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+      steered(context) <> context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
       on_message = &on_message(&1, owner, context)
@@ -620,6 +622,23 @@ defmodule SymphonyElixir.Runner.Walk do
       end
     end
   end
+
+  # The protected paths a person's decision lets this ticket change (`SymphonyElixir.PathUnlock`), as
+  # a run on the Mac's prompt names them.
+  defp unlocked_words(context) do
+    case PathUnlock.prompt_section(context.path_unlocks) do
+      nil -> ""
+      section -> "\n\n" <> section
+    end
+  end
+
+  # The grants a spec or an answer carries (`SymphonyElixir.PathUnlock.for_run/2`), as
+  # `SymphonyElixir.PathUnlock` reads them; nil (none sent) keeps none.
+  defp path_unlocks(grants) when is_list(grants) do
+    for %{"path" => path} = grant <- grants, is_binary(path), do: %{id: grant["id"] || path, decision: grant["decision"] || "a decision", path: path, answer: grant["answer"] || ""}
+  end
+
+  defp path_unlocks(_none), do: []
 
   # What Symphony already knows of the workspace, so the agent never probes for it.
   defp known_facts(context),
@@ -700,7 +719,8 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  # The answers to every question `step` paused on, in turn, handed to `go_on`; a question withdrawn
+  # The answers to every question `step` paused on, in turn, handed to `go_on` with the context the
+  # last answer's grants of protected paths updated (a pick may unlock a path); a question withdrawn
   # meanwhile fails the step with why, since nobody answers it now.
   defp with_answers(step, question_ids, context, go_on) do
     question_ids
@@ -712,7 +732,14 @@ defmodule SymphonyElixir.Runner.Walk do
     end)
     |> case do
       {:ended, reason} -> {:failed, step.id, "The question the #{step.title} step waited on was withdrawn, so nobody answers it: #{reason}"}
-      answers -> go_on.(answers)
+      answers -> go_on.(answers, granted(context, answers))
+    end
+  end
+
+  defp granted(context, answers) do
+    case for(%{"path_unlocks" => grants} <- answers, is_list(grants), do: grants) do
+      [] -> context
+      sent -> %{context | path_unlocks: path_unlocks(List.last(sent))}
     end
   end
 

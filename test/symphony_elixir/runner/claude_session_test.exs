@@ -84,4 +84,29 @@ defmodule SymphonyElixir.Runner.ClaudeSessionTest do
 
     assert File.read!(Path.join(ctx.root, "launched.txt")) == "credential: given\nrun token: stripped\n"
   end
+
+  # SY-31: a host run's settings denied every protected path, so a grant never let its agent edit one.
+  test "the runner's Claude session lets the agent edit the protected paths the ticket's grants unlock, and no other", ctx do
+    File.mkdir_p!(Path.join(ctx.workspace, ".github/workflows"))
+    File.write!(Path.join(ctx.workspace, ".github/workflows/backend-ci.yml"), "on: push\n")
+    spec = %{"run_id" => "run-1", "kind" => "ci_fix", "ticket" => %{"issue_id" => "issue-1", "repo_key" => "symphony"}, "repo" => %{"base_branch" => "main"}}
+    grant = %{id: "q-1:.github/workflows/backend-ci.yml", decision: "D1", path: ".github/workflows/backend-ci.yml", answer: "Allow"}
+
+    denied = fn grants ->
+      options = Mcp.session_options(spec, "fix", report_buffer: ctx.buffer, path_unlocks: grants)
+      {:ok, session} = AppServer.start_session(ctx.workspace, options)
+
+      try do
+        session.settings_path |> File.read!() |> Jason.decode!() |> get_in(["permissions", "deny"]) |> Enum.join("\n")
+      after
+        AppServer.stop_session(session)
+      end
+    end
+
+    assert denied.([]) =~ "Edit(./.github)\n"
+    unlocked = denied.([grant])
+    refute unlocked =~ "Edit(./.github)\n"
+    refute unlocked =~ "backend-ci.yml"
+    assert unlocked =~ "Edit(./WORKFLOW.md)"
+  end
 end

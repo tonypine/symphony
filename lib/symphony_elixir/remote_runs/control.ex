@@ -30,7 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, CommandStream, HostVm}
-  alias SymphonyElixir.{Questions, RunStore, TicketEvents}
+  alias SymphonyElixir.{PathUnlock, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
   @typedoc "An answer as a run receives it: the person's words, the option they picked, and the question it answers."
@@ -44,11 +44,22 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   @doc """
   Sends the answer of run `run_id`'s answered `question` down `host_id`'s command stream
   (`answer_of/1`), named by its delivery (`delivery_id/1`): an answer the Director took back and
-  gave again is delivered again.
+  gave again is delivered again. The answer carries the ticket's grants of protected paths as they
+  stand now (`path_unlocks`, `SymphonyElixir.PathUnlock.for_run/2`), the pick's own among them.
   """
   @spec send_answer(String.t(), String.t(), map()) :: {:ok, pos_integer()} | {:error, :invalid_command}
   def send_answer(host_id, run_id, %{id: question_id} = question) when is_binary(host_id) and is_binary(question_id) do
-    CommandStream.send(host_id, %{type: "answer", run_id: run_id, question_id: question_id, delivery_id: delivery_id(question), answer: answer_of(question)})
+    answer = Map.put(answer_of(question), :path_unlocks, path_unlocks(run_id))
+    CommandStream.send(host_id, %{type: "answer", run_id: run_id, question_id: question_id, delivery_id: delivery_id(question), answer: answer})
+  end
+
+  # The ticket's grants as they stand once the answer is given, which the pick may have added to:
+  # the runner's next turns may edit those paths.
+  defp path_unlocks(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{ticket: ticket} -> PathUnlock.for_run(ticket, run_id)
+      _none -> []
+    end
   end
 
   @doc """

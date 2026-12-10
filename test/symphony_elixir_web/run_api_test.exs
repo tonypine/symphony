@@ -250,7 +250,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
       assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-1", question_id: ^question_id, answer: answer}}
-      assert answer == %{text: "Replace it now", option: 2, label: "Replace it now", question: question_body()["question"]}
+      assert answer == %{text: "Replace it now", option: 2, label: "Replace it now", question: question_body()["question"], path_unlocks: []}
     end
 
     test "an answer the host's agent did not ack is sent again when its stream connects after a restart, and once acked never again",
@@ -526,7 +526,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
     end
 
     test "an option's unlocks names the protected paths the Director's pick grants the ticket, in plain words in the Why",
-         %{token: token, repo_key: repo_key} do
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      {:ok, []} = Control.connect(host_id, nil)
       [run_both, replace] = question_body()["options"]
       options = [Map.put(run_both, "unlocks", [".github/workflows/ci.yml"]), replace]
 
@@ -537,6 +538,9 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week")
       assert [%{path: ".github/workflows/ci.yml"}] = PathUnlock.grants(%{id: @issue_id, identifier: "SY-1"})
+
+      # SY-31: the answer brings the run the grant, so its next turns may edit the path.
+      assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: %{path_unlocks: [%{path: ".github/workflows/ci.yml"}]}}}
 
       unprotected = [Map.put(run_both, "unlocks", ["lib/parser.ex"]), replace]
       refused = post_json("/questions", question_body(%{"options" => unprotected, "step_id" => "review"}), token)

@@ -30,7 +30,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   """
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{PathSafety, RepoManifest, Workspace}
+  alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace}
   alias SymphonyElixir.Runner.{Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
 
   @question_tool "linear_request_human_action"
@@ -75,7 +75,9 @@ defmodule SymphonyElixir.Runner.Mcp do
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
   `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services`, `tmp_dir` (the
   sandbox's temp folder, `System.tmp_dir/0` by default), `on_question` (called with the id of each
-  question the agent asked that has no answer yet: the one its step pauses on) and `run_command` (runs a shell command as
+  question the agent asked that has no answer yet: the one its step pauses on), `path_unlocks` (the
+  ticket's grants of protected paths, `SymphonyElixir.PathUnlock`: the session's `unlocked_paths`)
+  and `run_command` (runs a shell command as
   `SymphonyElixir.Workspace.run_step_command/5`, its default; for tests).
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
@@ -104,6 +106,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       settings: harness_settings(spec),
       run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"]),
+      # The protected paths a person's decision lets the ticket change: neither its settings nor its tools deny them.
+      unlocked_paths: options |> Keyword.get(:path_unlocks, []) |> PathUnlock.paths(),
       extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
     ] ++ workspace_command_runners(spec, options) ++ runner_tools(options, spec, forwarding.report_buffer)
   end

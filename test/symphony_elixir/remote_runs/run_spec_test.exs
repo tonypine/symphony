@@ -173,6 +173,31 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert RunSpec.build(@ticket, :implementation, manifest, options(subject: pull_request)).resume == nil
   end
 
+  # SY-31: a run on a host never had the ticket's grants, so its agent could not edit a path a person allowed.
+  test "a ticket's run carries the ticket's grants of protected paths; a pull request's run has none", %{manifest: manifest} do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    :ok = SymphonyElixir.TestSupport.put_ticket_record(@ticket.issue_id, @ticket.repo_key)
+    ticket = {:ticket, @ticket.repo_key, @ticket.issue_id}
+
+    request = %{
+      title: "Change the checks",
+      question: "May the run change the backend checks file?",
+      why: "The fix needs it.",
+      if_unanswered: "The step waits.",
+      recommendation_reason: "It is the fix.",
+      options: [%{label: "Allow", effect: "It changes it.", recommended: true, unlocks: [".github/workflows/backend-ci.yml"]}, %{label: "Leave it", effect: "It does not."}]
+    }
+
+    assert RunSpec.build(@ticket, :ci_fix, manifest, options()).path_unlocks == []
+
+    {:ok, question} = Questions.ask(ticket, request, asked_by: %{kind: :run, name: "The run", run_id: "run-0"}, step: "fix")
+    {:ok, _answered} = Questions.answer(ticket, question.id, "1")
+
+    decoded = @ticket |> RunSpec.build(:ci_fix, manifest, options()) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()
+    assert [%{"path" => ".github/workflows/backend-ci.yml", "answer" => "1"}] = decoded["path_unlocks"]
+  end
+
   test "a spec runs the runner tree of this build, in this build's run image", %{manifest: manifest} do
     spec = RunSpec.build(@ticket, :implementation, manifest, Keyword.drop(options(), [:image, :runner_tree]))
 

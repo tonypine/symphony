@@ -13,7 +13,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   such as the answer to its question (`SymphonyElixir.RemoteRuns.RunQuestions`). It carries the
   Run API address the runner reports to (`api_url`) and what the walker reads of the ticket's past
   (`context`, `SymphonyElixir.RemoteRuns.TicketContext`), since the runner has none of Symphony's
-  stores. A ticket's run whose last run is gone while its question waited goes on at the question's
+  stores. It carries the ticket's grants of protected paths (`path_unlocks`,
+  `SymphonyElixir.PathUnlock.for_run/2`), so the run's agent may edit them as a run on this Mac does.
+  A ticket's run whose last run is gone while its question waited goes on at the question's
   step with its answer (`resume`, `resume/3`), and asks nothing again. It carries the name and
   email the run's commits are made with (`commit_identity`, `commit_identity/2`): a sandbox has
   no git identity of its own, and its runner writes this one into the clone's config.
@@ -38,7 +40,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   this one and the one before it (`accepted_protocols/0`).
   """
 
-  alias SymphonyElixir.{BuildInfo, GitConfigCommands, PhaseSteps, RepoManifest, RunKind, RunStore, StepList}
+  alias SymphonyElixir.{BuildInfo, GitConfigCommands, PathUnlock, PhaseSteps, RepoManifest, RunKind, RunStore, StepList}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.PhaseSteps.LocalSink
@@ -82,6 +84,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             adapters: [],
             session: %{resume_id: nil},
             resume: nil,
+            path_unlocks: [],
             qa: nil,
             ci_failure: nil,
             host_id: nil,
@@ -130,6 +133,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
           session: %{resume_id: String.t() | nil},
           resume: resume() | nil,
+          path_unlocks: [PathUnlock.grant()],
           qa: qa() | nil,
           ci_failure: map() | nil,
           host_id: String.t() | nil,
@@ -242,6 +246,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
         Keyword.get_lazy(opts, :resume, fn ->
           resume(subject, %{repo_key: repo_key, issue_id: issue_id}, steps)
         end),
+      path_unlocks: Keyword.get_lazy(opts, :path_unlocks, fn -> PathUnlock.for_run(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, Keyword.fetch!(opts, :run_id)) end),
       qa: Keyword.get(opts, :qa),
       ci_failure: Keyword.get(opts, :ci_failure),
       host_id: Keyword.get(opts, :host_id),

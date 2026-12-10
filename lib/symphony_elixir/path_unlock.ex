@@ -312,6 +312,17 @@ defmodule SymphonyElixir.PathUnlock do
     end
   end
 
+  @doc """
+  The grants of the ticket a remote run works on (a run spec's `ticket`), claimed for run `run_id`
+  (`claim/3`): what its spec and each answer sent to it carry, so its sessions and prompt get them
+  as a run on this Mac does. A pull request's run has no ticket record, and no grant.
+  """
+  @spec for_run(map(), String.t() | nil) :: [grant()]
+  def for_run(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, run_id),
+    do: claim(%{id: issue_id, identifier: identifier}, repo_key, run_id: run_id)
+
+  def for_run(_ticket, _run_id), do: []
+
   @doc "The paths `grants` unlock, each once."
   @spec paths([grant()]) :: [String.t()]
   def paths(grants), do: grants |> Enum.map(& &1.path) |> Enum.uniq()
