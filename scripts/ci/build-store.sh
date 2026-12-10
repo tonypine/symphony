@@ -42,14 +42,16 @@
 #                                               $SYMPHONY_CI_IN_USE_MINUTES (180) (the other runner may be copying it),
 #                                               and trims this runner's own work area: states saves put
 #                                               aside, another Xcode's folders, and the branch states and
-#                                               active folders not used in $SYMPHONY_CI_STALE_HOURS (24).
-#                                               While the disk has less than $SYMPHONY_CI_MIN_FREE_GB (20) free,
-#                                               it drops idle pieces and this runner's branch states, oldest
-#                                               first; then its warm states too (main's, the job's branch's,
-#                                               the active folders), so the next build starts from nothing
+#                                               active folders and another Xcode's folders not used in
+#                                               $SYMPHONY_CI_STALE_HOURS (24). While the disk has less than
+#                                               $SYMPHONY_CI_MIN_FREE_GB (20) free, it drops idle pieces and this
+#                                               runner's branch states, oldest first
 #   build-store.sh space [<path>...]            reports the disk's free space against that floor, and the
 #                                               size of the store, each runner's work area and each <path>
-#   build-store.sh room [<path>...]             prune, then space; exit 1 when the floor is still not met,
+#   build-store.sh room [<path>...]             prune, then, still under the floor, this runner's warm
+#                                               states too (main's, the job's branch's, the active folders,
+#                                               another Xcode's), oldest first, so the build starts from
+#                                               nothing; then space; exit 1 when the floor is still not met,
 #                                               naming those sizes, so a full disk is named before a build fails on it
 #
 # The key lists (APP_INPUTS, SERVER_INPUTS) are the whole contract: a path that feeds a piece and
@@ -129,9 +131,10 @@ stale() { [ "$(age_seconds "$1")" -ge $((STALE_HOURS * 3600)) ]; }
 # A runner runs one job at a time, so nothing in its own area is in use while its job prunes, and
 # its prune needs no IN_USE_MINUTES wait there. The first runner to build or prune in an area
 # claims it (atomically: noclobber), and every later job of it renews the claim (the file's time).
-# A job of another runner in an area whose owner had a job in the last STALE_HOURS means two
-# runners share it, which breaks both runners' builds, so the job stops here naming both. An owner
-# with no job for that long is gone (a runner removed or renamed): the area passes to this runner.
+# A job of another runner in an area whose owner is alive means two runners share it, which breaks
+# both runners' builds, so the job stops here naming both. An owner is gone, and the area passes to
+# this runner, when no runner of this machine has its name (a runner renamed or removed: each
+# runner's ~/runner*/.runner names it) or it had no job in STALE_HOURS.
 # Exit 1, with nothing claimed, for a job with no RUNNER_NAME (a run by hand, the test's): it keeps the wait.
 claim_work() {
   [ -n "${RUNNER_NAME:-}" ] && [ -n "$WORK" ] || return 1
@@ -140,7 +143,9 @@ claim_work() {
   (set -C; echo "$RUNNER_NAME" > "$owner_file") 2>/dev/null || true
   owner=$(cat "$owner_file" 2>/dev/null || true)
   if [ "$owner" != "$RUNNER_NAME" ]; then
-    if stale "$owner_file"; then
+    if ! runner_here "$owner"; then
+      note "work: $WORK belonged to runner $owner, which is no runner of this machine now; it is $RUNNER_NAME's now"
+    elif stale "$owner_file"; then
       note "work: $WORK belonged to runner $owner, which has had no job in $STALE_HOURS hours; it is $RUNNER_NAME's now"
     else
       echo "::error::Two runners share the work area $WORK: runner $owner owns it (its last job was $(( $(age_seconds "$owner_file") / 60 )) minutes ago) and runner $RUNNER_NAME's job uses it too. Give $RUNNER_NAME a work area of its own: SYMPHONY_CI_WORK in its .env." >&2
@@ -150,8 +155,27 @@ claim_work() {
   echo "$RUNNER_NAME" > "$owner_file"   # renews the claim
 }
 
-# Removes a folder of the cache, with the active folder's .ref and .fresh beside it.
-drop() { local path=${1%/}; rm -rf "$path" "$path.ref" "$path.fresh"; }
+# Whether a runner of this machine is named <name>: each runner's folder (~/runner, ~/runner-2)
+# holds a .runner file with its agentName. With no .runner file at all it can't tell, so yes.
+runner_here() {
+  local runner_files=("$HOME"/runner*/.runner)
+  [ -e "${runner_files[0]}" ] || return 0
+  grep -qF "\"agentName\": \"$1\"" "${runner_files[@]}" 2>/dev/null
+}
+
+# Removes a folder of the cache, with the active folder's .ref and .fresh beside it. The .ref goes
+# first and the folder is renamed out of its place before it is deleted, so a job stopped half-way
+# never leaves a half-deleted folder where the next job would build on it; `prune` clears what is
+# left of one (clear_leftovers).
+drop() {
+  local path=${1%/} trash
+  rm -f "$path.ref" "$path.fresh"
+  [ -e "$path" ] || return 0
+  trash="$(dirname "$path")/.dropping.$(basename "$path").$$"
+  if mv "$path" "$trash" && rm -rf "$trash" 2>/dev/null; then return 0; fi
+  note "prune: could not remove all of $path; the next prune tries again"
+}
+clear_leftovers() { local dir; for dir in "$@"; do rm -rf "${dir%/}"/.dropping.* 2>/dev/null || true; done; }
 
 # A compiler's folder cannot be copied to another path and reused: Swift's module cache refuses
 # files compiled under another path. So every build runs in one fixed place, <work>/<toolchain>/active/<flavour>,
@@ -338,6 +362,7 @@ cmd_server() {
   if [ -n "$key" ]; then cmd_put server "$key" "$dest" "$(mode_of)"; fi
 }
 
+# prune [--for-room]: --for-room (from `room`, before a job builds) may drop the warm states too.
 cmd_prune() {
   enabled || return 0
   local kind dir n
@@ -350,9 +375,10 @@ cmd_prune() {
       if [ "$n" -gt "$KEEP_PIECES" ] && idle "$dir"; then note "prune: $dir"; rm -rf "$dir"; fi
     done < <(ls -1dt "$kind"*/ 2>/dev/null)
     for dir in "$kind".put.*; do if [ -e "$dir" ] && idle "$dir"; then rm -rf "$dir"; fi; done
+    clear_leftovers "$kind"
   done
   if claim_work; then prune_own_work; else prune_shared_work; fi
-  prune_for_room
+  prune_for_room "${1:-}"
 }
 
 # A prune outside a runner's job (no RUNNER_NAME): a runner's job may be using the area, so only
@@ -376,21 +402,25 @@ prune_shared_work() {
 }
 
 # This runner's own work area: no other job uses it, so the wait is not needed. What the job
-# builds on stays warm: main's state, its branch's, and every folder used in the last STALE_HOURS.
+# builds on stays warm: main's state, its branch's, and every folder used in the last STALE_HOURS,
+# another Xcode's too (a branch that moves .xcode-version and main take turns on the runner).
 prune_own_work() {
   local kind dir n name current
   current=$(safe_ref "${SYMPHONY_CI_REF:-main}")
+  clear_leftovers "$WORK"
   for kind in "$WORK"/*/; do
     [ -d "$kind" ] || continue
     if [ "$(basename "$kind")" != "$(toolchain)" ]; then
-      note "prune: $kind (another Xcode)"; rm -rf "$kind"; continue
+      if stale "$kind"; then note "prune: $kind (another Xcode, not used in $STALE_HOURS hours)"; drop "$kind"; fi
+      continue
     fi
+    clear_leftovers "$kind" "$kind"refs "$kind"active
     n=0
     while IFS= read -r dir; do
       name=$(basename "$dir")
       if [ "$name" = main ] || [ "$name" = "$current" ]; then continue; fi
       n=$((n + 1))
-      if [ "$n" -gt "$KEEP_REFS" ] || stale "$dir"; then note "prune: $dir"; rm -rf "$dir"; fi
+      if [ "$n" -gt "$KEEP_REFS" ] || stale "$dir"; then note "prune: $dir"; drop "$dir"; fi
     done < <(ls -1dt "$kind"refs/*/ 2>/dev/null)
     # Each save puts the state it replaced aside; a copy that could read it ran in this runner's
     # own job, which is over.
@@ -416,10 +446,13 @@ gb() { awk -v kb="$1" 'BEGIN { printf "%.1f", kb / 1048576 }'; }
 
 # Below the floor: every idle piece and every branch state of this Xcode but main's, oldest first,
 # one at a time until the floor is met (in a work area this runner does not own, only idle ones).
-# Never the active folders, main's state or anything used in the last IN_USE_MINUTES. Then, in this
-# runner's own area only, its warm states: the job's branch's, main's and the active folders,
-# oldest first; the next build starts from nothing, which is slower but needs no person.
+# Never the active folders, main's state or anything used in the last IN_USE_MINUTES. Then, with
+# --for-room (`room`, before the job builds) and in this runner's own area only, its warm states:
+# the job's branch's, main's, the active folders and another Xcode's folders, oldest first; the
+# next build starts from nothing, which is slower but needs no person. The end of a job never
+# drops them: the job's own files and the other runner's build still fill the disk then.
 prune_for_room() {
+  local for_room=${1:-}
   short_of_room || return 0
   note "prune: $(gb "$(free_kb)") GB free, under the floor of $MIN_FREE_GB GB: dropping idle pieces and branch states, oldest first"
   local owned="" current dir
@@ -436,13 +469,19 @@ prune_for_room() {
       if [ -n "$owned" ] || idle "$dir"; then echo "$(stat -f %m "$dir") $dir"; fi
     done
   ) && return 0
-  if [ -n "$owned" ]; then
+  if [ -n "$owned" ] && [ "$for_room" = --for-room ]; then
     note "prune: $(gb "$(free_kb)") GB free, still under the floor: dropping this runner's warm build states, oldest first"
     drop_oldest_first < <(
       for dir in "$WORK/$(toolchain)"/refs/*/ "$WORK/$(toolchain)"/active/*/; do
         if [ -d "$dir" ]; then echo "$(stat -f %m "$dir") $dir"; fi
       done
+      for dir in "$WORK"/*/; do
+        if [ -d "$dir" ] && [ "$(basename "$dir")" != "$(toolchain)" ]; then echo "$(stat -f %m "$dir") $dir"; fi
+      done
     ) && return 0
+  elif [ -n "$owned" ]; then
+    note "prune: $(gb "$(free_kb)") GB free; the warm build states stay, the next job's room step drops them if it needs to"
+    return 0
   fi
   note "prune: nothing more may go, and $(gb "$(free_kb)") GB is free"
 }
@@ -475,7 +514,7 @@ cmd_space() {
 }
 
 cmd_room() {
-  cmd_prune
+  cmd_prune --for-room
   cmd_space "$@"
   if short_of_room; then
     echo "::error::The runner's disk has $(gb "$(free_kb)") GB free after pruning the build cache, under the $MIN_FREE_GB GB a job needs. What is left: $(sizes "$@" | paste -sd ';' - | sed 's/;/; /g'). Space outside these folders is not the build cache's."
@@ -502,5 +541,5 @@ case "$command" in
   prune) cmd_prune;;
   space) cmd_space "$@";;
   room) cmd_room "$@";;
-  *) sed -n '2,55p' "$0" >&2; exit 2;;
+  *) sed -n '2,59p' "$0" >&2; exit 2;;
 esac

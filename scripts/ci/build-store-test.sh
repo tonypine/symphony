@@ -174,7 +174,11 @@ unset SYMPHONY_CI_FREE_KB_COMMAND SYMPHONY_CI_MIN_FREE_GB
 # A runner's own work area: the first runner to use it claims it, and only its own jobs prune it
 # without waiting, since a runner runs one job at a time. The other runner's area is never touched.
 export SYMPHONY_CI_CACHE="$tmp/own"
-as() { local runner=$1; shift; RUNNER_NAME="$runner" $store "$@"; }   # build-store.sh in a job of <runner>
+# The machine's runners, each named in its folder's .runner, as the GitHub runner writes it.
+mkdir -p "$tmp/home/runner" "$tmp/home/runner-2"
+echo '{ "agentId": 1, "agentName": "ci-a", "poolId": 1 }' > "$tmp/home/runner/.runner"
+echo '{ "agentId": 2, "agentName": "ci-b", "poolId": 1 }' > "$tmp/home/runner-2/.runner"
+as() { local runner=$1; shift; HOME="${RUNNERS_HOME:-$tmp/home}" RUNNER_NAME="$runner" $store "$@"; }   # build-store.sh in a job of <runner>
 for ref in main pr-cur pr-recent pr-stale; do
   mb "$(as ci-a work "$ref" release --fresh 2>/dev/null)/state"; as ci-a save "$ref" release 2>/dev/null
 done
@@ -182,7 +186,7 @@ as ci-a save pr-stale release 2>/dev/null   # puts pr-stale's previous state asi
 mb "$(as ci-a work pr-cur sandbox --fresh 2>/dev/null)/state"
 mb "$(as ci-a work pr-cur release 2>/dev/null)/state2"
 own="$SYMPHONY_CI_CACHE/work"; base=$(echo "$own"/*/)
-mkdir -p "$own/Xcode-1.0-Build-old/active"
+mkdir -p "$own/Xcode-1.0-Build-old/active" "$own/Xcode-0.9-Build-older/active"
 check "the first runner to build in a work area claims it" ci-a "$(cat "$own/.owner")"
 # The other runner's work area, with a state its job just put aside.
 other="$SYMPHONY_CI_CACHE/work-ci-b"
@@ -190,6 +194,8 @@ mkdir -p "$other/$(basename "$base")/old/pr-b.release.x"; echo ci-b > "$other/.o
 # pr-recent was used an hour ago; pr-stale, pr-cur and the sandbox folder over a day ago.
 age "$base/refs/pr-recent" 3600; age "$base/refs/pr-stale" 90000; age "$base/refs/pr-cur" 90000
 age "$base/active/sandbox.ref" 90000
+# Xcode 1.0's folder was used an hour ago (a branch that moves .xcode-version), 0.9's over a day ago.
+age "$own/Xcode-1.0-Build-old" 3600; age "$own/Xcode-0.9-Build-older" 90000
 listing() { echo "$(ls "$base/refs" | tr '\n' ' ')| $(ls "$base/active" | tr '\n' ' ')| $(ls -A "$base/old" | wc -l | tr -d ' ')"; }
 # Another runner's job in it (its SYMPHONY_CI_WORK lost, say) stops at once, naming both runners.
 shared=$(SYMPHONY_CI_WORK="$own" as ci-b room 2>&1; echo "exit $?")
@@ -200,16 +206,40 @@ check "never claiming the area" ci-a "$(cat "$own/.owner")"
 check "nor dropping anything in it" "main pr-cur pr-recent pr-stale | release release.ref sandbox sandbox.fresh sandbox.ref | 1" "$(listing)"
 SYMPHONY_CI_REF=pr-cur as ci-a prune 2>/dev/null
 check "its owner's prune drops stale branches, unused active folders and states put aside at once" "main pr-cur pr-recent | release release.ref | 0" "$(listing)"
-check "and another Xcode's folders" no "$([ -d "$own/Xcode-1.0-Build-old" ] && echo yes || echo no)"
+check "and another Xcode's folders not used in a day" no "$([ -d "$own/Xcode-0.9-Build-older" ] && echo yes || echo no)"
+check "but keeps another Xcode's used since" yes "$([ -d "$own/Xcode-1.0-Build-old" ] && echo yes || echo no)"
 check "and never the other runner's work area" yes "$([ -d "$other/$(basename "$base")/old/pr-b.release.x" ] && echo yes || echo no)"
 mkdir -p "$base/old/pr-recent.release.y"
 check "a job with no runner name (a run by hand) keeps the wait" yes "$($store prune 2>/dev/null; [ -d "$base/old/pr-recent.release.y" ] && echo yes || echo no)"
 # An owner with no job for a day is gone (removed or renamed): its area passes to the runner using it.
 age "$own/.owner" 90000
 check "an area whose owner had no job for a day passes to the runner using it" "ok ci-b" "$(SYMPHONY_CI_WORK="$own" as ci-b prune 2>/dev/null && echo ok) $(cat "$own/.owner")"
+# An owner no runner of this machine is named (renamed or re-registered) is gone at once.
+renamed="$SYMPHONY_CI_CACHE/work-renamed"; mkdir -p "$renamed"; echo ci-old > "$renamed/.owner"
+taken=$(SYMPHONY_CI_WORK="$renamed" as ci-b prune 2>&1; echo "exit $?")
+check "an area whose owner is no runner here passes to the runner using it" "exit 0 ci-b" "$(echo "$taken" | tail -1) $(cat "$renamed/.owner")"
+check "with a note naming the old owner" yes "$(echo "$taken" | grep -q "belonged to runner ci-old, which is no runner of this machine now" && echo yes || echo no)"
+echo ci-a > "$renamed/.owner"
+check "while a live other runner's area still fails the job" "exit 3" "$(SYMPHONY_CI_WORK="$renamed" as ci-b prune >/dev/null 2>&1; echo "exit $?")"
+check "and so it does when no runner's file says which runners there are" "exit 3" "$(SYMPHONY_CI_WORK="$renamed" RUNNERS_HOME="$tmp/no-runners" as ci-b prune >/dev/null 2>&1; echo "exit $?")"
 
-# Still short of room after the idle ones: the owner's warm states go too, oldest first, and the
-# job fails only when nothing more may go, naming what is left.
+# A drop stopped half-way (here: a file it can't delete) never leaves a half-deleted folder in
+# place: the .ref goes first and the folder leaves its place before it is deleted.
+cut="$SYMPHONY_CI_CACHE/work-cut"
+mb "$(SYMPHONY_CI_WORK="$cut" as ci-a work pr-c sandbox --fresh 2>/dev/null)/state"
+cbase=$(echo "$cut"/*/); mkdir -p "$cbase/active/sandbox/locked"; touch "$cbase/active/sandbox/locked/f"; chmod 555 "$cbase/active/sandbox/locked"
+age "$cbase/active/sandbox.ref" 90000
+SYMPHONY_CI_WORK="$cut" as ci-a prune 2>/dev/null
+check "a drop stopped half-way leaves neither the folder nor its .ref in place" "" "$(ls "$cbase/active")"
+check "only a hidden leftover" yes "$(leftovers=("$cbase"/active/.dropping.sandbox.*); [ -e "${leftovers[0]}" ] && echo yes || echo no)"
+check "so the next build of that branch does not build on it" "" "$(ls "$(SYMPHONY_CI_WORK="$cut" as ci-a work pr-c sandbox 2>/dev/null)")"
+chmod -R u+w "$cbase/active"
+SYMPHONY_CI_WORK="$cut" as ci-a prune 2>/dev/null
+check "and the next prune clears the leftover" no "$(leftovers=("$cbase"/active/.dropping.*); [ -e "${leftovers[0]}" ] && echo yes || echo no)"
+
+# Still short of room after the idle ones: before the job builds (`room`), the owner's warm states
+# go too, oldest first, and the job fails only when nothing more may go, naming what is left. The
+# end of a job (`prune`) never drops them.
 export SYMPHONY_CI_MIN_FREE_GB=1
 rm -rf "$SYMPHONY_CI_CACHE"; mkdir -p "$SYMPHONY_CI_CACHE"
 for n in 1 2; do mb "$tmp/piece"; $store put app "p$n" "$tmp/piece" incremental 2>/dev/null; done
@@ -217,12 +247,16 @@ for ref in main pr-x pr-cur; do mb "$(as ci-a work "$ref" release --fresh 2>/dev
 base=$(echo "$SYMPHONY_CI_CACHE"/work/*/); rstore="$SYMPHONY_CI_CACHE/store/app"
 # p2 was used 10 minutes ago: the other runner may be copying it.
 age "$rstore/p1" 36000; age "$rstore/p2" 600; age "$base/refs/pr-x" 28800
+mb "$(mkdir -p "$SYMPHONY_CI_CACHE/work/Xcode-1.0-Build-old/active" && echo "$SYMPHONY_CI_CACHE/work/Xcode-1.0-Build-old/active")/state"
+age "$SYMPHONY_CI_CACHE/work/Xcode-1.0-Build-old" 21600
 age "$base/refs/main" 18000; age "$base/refs/pr-cur" 10800; age "$base/active/release" 3600
 warm() { echo "$(ls "$rstore" | tr '\n' ' ')| $(ls "$base/refs" | tr '\n' ' ')| $(ls "$base/active" | tr '\n' ' ' | sed 's/ $//')"; }
-# Two megabytes and a half short: p1 and pr-x are idle, the oldest warm state (main's) goes next.
+xcode_old() { [ -d "$SYMPHONY_CI_CACHE/work/Xcode-1.0-Build-old" ] && echo kept || echo dropped; }
+# Two megabytes and a half short: p1 and pr-x are idle; the oldest warm folder (Xcode 1.0's) is next.
 roomy $(( 1048576 + $(used_kb) - 2560 ))
 SYMPHONY_CI_REF=pr-cur as ci-a prune 2>/dev/null
-check "short of room after the idle ones, the oldest warm state goes" "p2 | pr-cur | release release.fresh release.ref" "$(warm)"
+check "short of room at the end of a job, only the idle ones go" "p2 | main pr-cur | release release.fresh release.ref kept" "$(warm) $(xcode_old)"
+check "before a job builds, the oldest warm folder goes too, and room is met" "0 p2 | main pr-cur | release release.fresh release.ref dropped" "$(SYMPHONY_CI_REF=pr-cur as ci-a room >/dev/null 2>&1; echo $?) $(warm) $(xcode_old)"
 roomy $(( $(used_kb) + 1024 ))
 check "when nothing more may go, room fails" 1 "$(SYMPHONY_CI_REF=pr-cur as ci-a room >/dev/null 2>&1; echo $?)"
 check "having dropped every warm state, never a piece the other runner may use" "p2 | | " "$(warm)"
