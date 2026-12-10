@@ -140,14 +140,17 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
       assert String.length(result) == 501 and String.ends_with?(result, "…")
     end
 
+    @get_pull_request "mcp__symphony__github_get_pull_request"
+
     test "a failed result says why in one sentence, read with the tool it answers" do
       no_pr = Jason.encode!(%{"error" => %{"code" => ~s({:gh_failed, ["pr", "view"], 1, "no pull requests found for branch"}), "message" => "Dynamic tool execution failed."}})
+      no_pr_blocks = [%{type: "text", text: no_pr}]
 
       text =
         [
           %{type: "assistant", message: %{content: [%{type: "tool_use", id: "b", name: "Bash", input: %{command: "which mix"}}]}},
-          %{type: "assistant", message: %{content: [%{type: "tool_use", id: "g", name: "mcp__symphony__github_get_pull_request"} |> Map.put(:input, %{})]}},
-          %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "g", is_error: true, content: [%{type: "text", text: no_pr}]}]}},
+          %{type: "assistant", message: %{content: [%{type: "tool_use", id: "g", name: @get_pull_request, input: %{}}]}},
+          %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "g", is_error: true, content: no_pr_blocks}]}},
           %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "b", is_error: true, content: "Exit code 1\nmix not found"}]}},
           %{type: "assistant", message: %{content: [%{type: "tool_use", id: "t", name: "mcp__symphony__run_tests", input: %{}}]}},
           %{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "t", content: Jason.encode!(%{passed: 3, failed: 1, failures: [%{test: "test x"}]})}]}}
@@ -193,6 +196,7 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
       stream =
         [
           update(:agent_text, %{msg: %{content: "From the step before"}}, before),
+          update(:tool_use, %{tool: "Read", summary: "lib/old.ex"}, before),
           %{event: :tool_use},
           update(:notification, %{}, later)
         ] ++

@@ -66,8 +66,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   defp pull_request_number(url), do: with([_whole, number] <- Regex.run(~r{/pull/(\d+)}, url), do: String.to_integer(number))
 
   # What `gh pr view` says of a branch with no pull request.
-  defp no_pull_request?(output) when is_binary(output), do: output =~ "no pull requests found"
-  defp no_pull_request?(_output), do: false
+  defp no_pull_request?(output), do: is_binary(output) and output =~ "no pull requests found"
 
   @spec fetch_origin(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def fetch_origin(context, opts \\ []) do
