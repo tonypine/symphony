@@ -366,15 +366,25 @@ the Mac app reads the view again on each notice. Nothing polls.
   public names (name and port) is sent `agent.address` with the new `/agent`; a host on Symphony's own
   listener on its network stays there. The agent stores it as its `config/url`, acks, and reconnects there
   at once (`host_agent/internal/agent/address.go`); the `Host` header its stream comes with
-  (`Address.host_reached/3`) confirms it. A host silent for 10 minutes isn't sent it, and one whose agent
-  declines is not waited for: both are named (`skipped`) and reconnect through their network address or
-  enrol again. The hosts are `moving` until every other one has connected at the new name; one that
-  hasn't within 3 minutes is named on the address it keeps up, and still moves when it connects later.
+  (`Address.host_reached/3`) confirms it. No host is left on a dead address, and none needs a hand: the
+  old address stays up for every host still waiting. A host offline during the switch reconnects at the
+  old name when it comes back, and is sent `agent.address` again then. A host whose agent declines it (an
+  agent too old to know the command) is brought up to date at once through the agent update path
+  (`AgentUpdate.after_report/1`, the same `agent.update` as any build change, sent when it holds no run);
+  the updated agent reconnects at the old name and is sent it again. Only a host silent for 7 days no
+  longer holds the old address up: it is named (`skipped`, `gone`) and enrols again. The hosts are
+  `moving` until every other one has connected at the new name; those that haven't within 3 minutes are
+  named on the address, looked at again every 3 minutes, and still move when they connect.
   Then the old address is taken down, unless a consumer didn't move: it stays `retiring` and choosing the
   new address again retries. A failure moves nothing: the record is `failed` with the cause (`No DNS
   record yet`, `DNS points elsewhere`, `TLS refused`, `Health answered 502`, `Tunnel not connected`,
   `Funnel off`), and what the switch made (`created`: the tunnel, the DNS record, or the content a CNAME
   it changed had) is deleted or put back; what couldn't be is named in `left_behind` and deleted later.
+- **A network change is a trigger:** when this machine's network changes, every address is brought
+  back at once and the retry's wait starts over. On a Mac the app's `NWPathMonitor`
+  (`NetworkChangeNotifier`) sends `POST /api/v1/control/infrastructure/network_changed`; on Linux
+  `NetworkWatch` reads `ip monitor address route` (lines within 2 s are one change). The doubling wait
+  below is only for a failure no new event follows.
 - **At start, and until up:** a switch cut short is `failed`; the active and retiring addresses come up
   again on the port Symphony listens on (Funnel again, or the connector run from the stored token and then
   the ingress put again), and the hosts the active address waits for are sent `agent.address` again.

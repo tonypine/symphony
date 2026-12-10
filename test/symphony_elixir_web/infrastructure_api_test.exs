@@ -639,5 +639,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       body = %{via: "cloudflare", account_id: cloudflare["id"], zone: "mayor.com.br", subdomain: "other"}
       assert %{"error" => %{"code" => "switch_running", "message" => "Symphony is still switching its address: wait for it to finish."}} = "/address" |> control(body) |> json_response(409)
     end
+
+    test "the Mac app's network monitor tells Symphony the network changed; the address is brought back" do
+      assert %{"ok" => true} = ok!("/network_changed", %{})
+      assert build_conn() |> post("/api/v1/control/infrastructure/network_changed", %{}) |> json_response(401)
+    end
   end
 end

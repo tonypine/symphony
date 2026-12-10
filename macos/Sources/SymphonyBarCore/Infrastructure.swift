@@ -458,6 +458,8 @@ public enum InfrastructureControl: Equatable {
     /// Switches Symphony's public address: Tailscale Funnel on a network account, or a Cloudflare tunnel under
     /// `subdomain`.`zone`. Symphony answers at once with the address coming up and goes on in the background.
     case switchAddress(via: String, accountID: String, zone: String?, subdomain: String?)
+    /// Tells Symphony this Mac's network changed (`NetworkChangeNotifier`): it brings its address back at once.
+    case networkChanged
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -477,6 +479,7 @@ public enum InfrastructureControl: Equatable {
         case let .submitClaudeLoginCode(loginID, _): Self.prefix + "claude/login/\(loginID)/code"
         case .disconnectClaude: Self.prefix + "claude/disconnect"
         case .switchAddress: Self.prefix + "address"
+        case .networkChanged: Self.prefix + "network_changed"
         }
     }
 
@@ -496,7 +499,7 @@ public enum InfrastructureControl: Equatable {
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
         case let .saveEnvironment(save):
             return save.draft.body(savedBy: save.savedBy)
-        case .restartHost, .recreateHost, .startClaudeLogin, .disconnectClaude:
+        case .restartHost, .recreateHost, .startClaudeLogin, .disconnectClaude, .networkChanged:
             return [:]
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]
@@ -544,6 +547,7 @@ public enum InfrastructureControl: Equatable {
         case .submitClaudeLoginCode: "Couldn't finish connecting Claude"
         case .disconnectClaude: "Couldn't disconnect Claude"
         case .switchAddress: "Couldn't switch Symphony's address"
+        case .networkChanged: "Couldn't tell Symphony the network changed"
         }
     }
 }

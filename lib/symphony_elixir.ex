@@ -152,6 +152,8 @@ defmodule SymphonyElixir.Application do
              # then the address, which brings its addresses up again at start.
              {Tunnels, on_stop: &Address.tunnel_stopped/2},
              Address,
+             # After the address: a change of this machine's network brings its addresses back.
+             network_watch_child_spec(),
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.
              this_mac_child_spec(),
              # After the HTTP server: a relay forwards to the port it listens on.
@@ -277,6 +279,13 @@ defmodule SymphonyElixir.Application do
   # tests start it on a fake checkout.
   defp runner_build_child_spec do
     if Application.get_env(:symphony_elixir, :runner_build, true), do: SymphonyElixir.Infrastructure.RunnerBuild
+  end
+
+  # Off in tests (`config/config.exs`): it would watch the network of the machine the tests run on.
+  # Off on a Mac too, where the app watches the network and tells Symphony.
+  defp network_watch_child_spec do
+    if Application.get_env(:symphony_elixir, :network_watch, true) and :os.type() != {:unix, :darwin},
+      do: SymphonyElixir.Infrastructure.NetworkWatch
   end
 
   # Off in tests (`config/config.exs`): it would enrol the Mac the tests run on and load its

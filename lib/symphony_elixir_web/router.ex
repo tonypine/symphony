@@ -151,6 +151,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/claude/login/:id/code", InfrastructureController, :submit_claude_login_code, log: false)
     post("/infrastructure/claude/disconnect", InfrastructureController, :disconnect_claude, log: false)
     post("/infrastructure/address", InfrastructureController, :switch_address, log: false)
+    post("/infrastructure/network_changed", InfrastructureController, :network_changed)
   end
 
   # The onboarding page a machine opens to join (`SymphonyElixirWeb.OnboardingController`): the steps

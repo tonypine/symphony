@@ -55,7 +55,7 @@ let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
     var hostsSkipped = tunnelAddress(state: .active, checks: connected)
     hostsSkipped.consumers = [
         "github": .init(result: "moved"), "linear": .init(result: "moved"),
-        "hosts": .init(result: "moved", skipped: [.init(name: "tp-linux-2", why: "silent"), .init(name: "tp-windows", why: "declined: unknown command type")]),
+        "hosts": .init(result: "moved", skipped: [.init(name: "tp-linux-2", why: "gone")]),
     ]
     var runsGoing = hostsMoving
     runsGoing.consumers["hosts"] = .init(result: "moved")

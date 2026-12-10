@@ -93,10 +93,11 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   Only a host whose command stream reached Symphony through one of its public names (name and port)
   is moved: a host on the same network keeps Symphony's own listener there
-  (`SymphonyElixir.Infrastructure.HostsListener`), and so does this Mac's own host VM. A host silent
-  for 10 minutes isn't waited for, nor one whose agent declines `agent.address` (an agent too old to
-  know it): each is named on the address's hosts (`skipped`), and reconnects through its network
-  address or enrols again. A remote run reports to Symphony at the address its host reaches it at
+  (`SymphonyElixir.Infrastructure.HostsListener`), and so does this Mac's own host VM. The old
+  address stays up for every host still waiting: one offline reconnects at the old name and is sent
+  the address again (`tell_again/3`); one whose agent declines `agent.address` (too old to know it)
+  has its agent brought up to date (`AgentUpdate`), then reconnects and is sent it again. Only a host
+  silent for 7 days no longer holds it up: it is named (`skipped`, `gone`). A remote run reports to Symphony at the address its host reaches it at
   (`run_api_base/2`), so a run on a host on the same network never goes out through Cloudflare.
 
   Linear's webhooks move only when they are Symphony's: those at one of its addresses, or those it
@@ -112,6 +113,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   alias SymphonyElixir.Infrastructure
 
   alias SymphonyElixir.Infrastructure.{
+    AgentUpdate,
     Cloudflared,
     CommandStream,
     DomainProvider,
@@ -141,7 +143,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @attempts 36
   @wait_ms 5_000
   @host_wait_ms 180_000
-  @silent_ms 600_000
+  # How long a host may be silent before it no longer holds an old address up: it is gone.
+  @gone_ms 7 * 24 * 3_600_000
   @retry_ms 1_000
   @max_retry_ms 300_000
   @delete_attempts 5
@@ -159,8 +162,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
   `command` (`fn host_id, command -> _ end`, which sends a host's agent a command), `reached` (`fn ->
   %{host_id => address} end`, the name and port each host's command stream last connected at),
   `instance` (`fn -> id end`, this Symphony's, which names its tunnel), `host_wait_ms` (how long the
-  hosts have to connect at the new name), `silent_ms` (how long a host is silent before it isn't
-  waited for), `retry_ms` (the first wait before coming back again), `attempts`, `wait_ms` and
+  hosts have to connect at the new name before they are named, and how often they are looked at
+  again), `gone_ms` (how long a host is silent before it no longer holds the old address up),
+  `update` (`fn host_id -> _ end`, which brings a host's agent up to date), `retry_ms` (the first wait before coming back again), `attempts`, `wait_ms` and
   `sleep`.
   """
   @type deps :: %{required(atom()) => term()}
@@ -357,6 +361,14 @@ defmodule SymphonyElixir.Infrastructure.Address do
   def host_reached(host_id, hostname, server \\ __MODULE__) when is_binary(host_id) and is_binary(hostname),
     do: GenServer.cast(server, {:host_reached, host_id, hostname})
 
+  @doc """
+  This machine's network changed (`SymphonyElixir.Infrastructure.NetworkWatch` on Linux, the Mac
+  app's network monitor through the control API): every address is brought back at once, and the
+  wait before a retry starts over.
+  """
+  @spec network_changed(GenServer.server()) :: :ok
+  def network_changed(server \\ __MODULE__), do: GenServer.cast(server, :network_changed)
+
   @doc "A host's agent declined `agent.address`, saying `why`: the active address names it."
   @spec host_declined(String.t(), String.t(), GenServer.server()) :: :ok
   def host_declined(host_id, why, server \\ __MODULE__) when is_binary(host_id) and is_binary(why),
@@ -428,7 +440,13 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @impl true
   def handle_cast({:host_reached, host_id, hostname}, state) do
     state = put_in(state.reached[host_id], hostname)
-    if host_moved(host_id, hostname), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
+
+    if host_moved(host_id, hostname), do: {:noreply, retire_when_free(state)}, else: {:noreply, tell_again(state, host_id, hostname)}
+  end
+
+  def handle_cast(:network_changed, state) do
+    if state.again, do: Process.cancel_timer(state.again)
+    {:noreply, come_back_now(%{state | retries: 0, again: nil})}
   end
 
   def handle_cast({:run_ended, run_id}, state) do
@@ -436,7 +454,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   def handle_cast({:host_declined, host_id, why}, state) do
-    if host_refused(host_id, why), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
+    host_refused(host_id, why, deps(state.opts))
+    {:noreply, state}
   end
 
   def handle_cast({:tunnel_stopped, tunnel_id, sentence}, state) do
@@ -458,8 +477,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   end
 
   def handle_info({:hosts_deadline, address_id}, state) do
-    :ok = hosts_late(address_id)
-    {:noreply, state}
+    if hosts_late(address_id, deps(state.opts)), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{tunnels_ref: ref} = state) do
@@ -536,7 +554,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
       reached: Keyword.get(opts, :reached, fn -> reached(server) end),
       instance: Keyword.get(opts, :instance, &instance_id/0),
       host_wait_ms: Keyword.get(opts, :host_wait_ms, @host_wait_ms),
-      silent_ms: Keyword.get(opts, :silent_ms, @silent_ms),
+      gone_ms: Keyword.get(opts, :gone_ms, @gone_ms),
+      update: Keyword.get(opts, :update, &AgentUpdate.after_report/1),
       retry_ms: Keyword.get(opts, :retry_ms, @retry_ms),
       attempts: Keyword.get(opts, :attempts, @attempts),
       wait_ms: Keyword.get(opts, :wait_ms, @wait_ms),
@@ -993,17 +1012,17 @@ defmodule SymphonyElixir.Infrastructure.Address do
   defp api_address(%URI{host: host, port: port}), do: if(port in [nil, 443], do: host, else: Funnel.address(host, port))
 
   # The enrolled hosts that reached Symphony through another of its public names are sent the new
-  # agent channel, and are `moving` until each connects at the new address. A host on Symphony's own
-  # listener on its network stays there. A host silent for `silent_ms` isn't waited for: it is named
-  # in `skipped`, as is one whose agent declines.
+  # agent channel, and are `moving` until each connects at the new address; the old address stays up
+  # for them meanwhile. A host on Symphony's own listener on its network stays there. A host offline
+  # now is waited for too: it comes back at the old address and is sent the new one then
+  # (`tell_again/3`). Only a host silent for `gone_ms` (7 days) isn't: it is named in `skipped`.
   defp move_hosts(record, deps) do
     hosts = Store.read(fn -> Enum.filter(Store.all(Host), & &1.agent_credential_hash) end)
     reached = deps.reached.()
-    others = for %{state: state} = other <- records(), state in ["active", "retiring"], other.id != record.id, name <- names(other), do: name
-    others = others -- names(record)
+    others = old_names(record)
     on_others = Enum.filter(hosts, &(reached[&1.id] in others))
-    {silent, waiting} = Enum.split_with(on_others, &silent?(&1, deps))
-    skipped = for host <- silent, do: %{"id" => host.id, "name" => host.name, "why" => "silent"}
+    {gone, waiting} = Enum.split_with(on_others, &gone?(&1, deps))
+    skipped = for host <- gone, do: %{"id" => host.id, "name" => host.name, "why" => "gone"}
     waiting = for host <- waiting, do: %{"id" => host.id, "name" => host.name}
 
     cond do
@@ -1022,17 +1041,39 @@ defmodule SymphonyElixir.Infrastructure.Address do
   defp with_skipped(entry, []), do: entry
   defp with_skipped(entry, skipped), do: Map.put(entry, "skipped", skipped)
 
-  defp silent?(host, deps) do
+  # The names of the other live addresses, the ones a host is moved off.
+  defp old_names(record) do
+    others = for %{state: state} = other <- records(), state in ["active", "retiring"], other.id != record.id, name <- names(other), do: name
+    others -- names(record)
+  end
+
+  defp gone?(host, deps) do
     case host.last_reported_at && DateTime.from_iso8601(host.last_reported_at) do
-      {:ok, at, _offset} -> DateTime.diff(DateTime.utc_now(), at, :millisecond) > deps.silent_ms
-      _never -> true
+      {:ok, at, _offset} -> DateTime.diff(DateTime.utc_now(), at, :millisecond) > deps.gone_ms
+      _never -> false
     end
   end
 
   defp send_address(waiting, record, deps) do
+    tell(waiting, record, deps)
+    Process.send_after(deps.server, {:hosts_deadline, record.id}, deps.host_wait_ms)
+  end
+
+  defp tell(waiting, record, deps) do
     command = %{type: "agent.address", url: url_for(record, "/agent")}
     Enum.each(waiting, &deps.command.(&1["id"], Map.put(command, :host_id, &1["id"])))
-    Process.send_after(deps.server, {:hosts_deadline, record.id}, deps.host_wait_ms)
+  end
+
+  # A host the active address waits for connected at an old name: it was offline, or its agent was
+  # updated to one that knows `agent.address`. It is sent the address again.
+  defp tell_again(state, host_id, hostname) do
+    with %{consumers: %{"hosts" => %{"waiting" => waiting}}} = record <- active(),
+         %{} = host <- Enum.find(waiting, &(&1["id"] == host_id)),
+         true <- hostname in old_names(record) do
+      tell([host], record, deps(state.opts))
+    end
+
+    state
   end
 
   defp operator_url? do
@@ -1047,13 +1088,12 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # `id` (a host, or a run) of `consumer` no longer holds the old address up: true once the active
   # address waits for nothing more, every consumer moved. A host counts only at one of the active
   # address's names (`reached`); a run, whenever it ends (nil).
-  defp waited_for_left?(consumer, id, reached, skipped \\ nil) do
+  defp waited_for_left?(consumer, id, reached) do
     with %{consumers: %{^consumer => %{"waiting" => waiting} = entry} = consumers} = record <- active(),
          true <- reached == nil or reached in names(record),
-         %{} = left_host <- Enum.find(waiting, &(&1["id"] == id)) do
+         true <- Enum.any?(waiting, &(&1["id"] == id)) do
       left = Enum.reject(waiting, &(&1["id"] == id))
       entry = if left == [], do: entry |> Map.delete("waiting") |> Map.delete("reason") |> Map.put("result", "moved"), else: still_waiting(entry, left)
-      entry = if skipped, do: Map.update(entry, "skipped", [Map.put(left_host, "why", skipped)], &(&1 ++ [Map.put(left_host, "why", skipped)])), else: entry
       consumers = %{consumers | consumer => entry}
       {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
       Enum.all?(consumers, fn {_consumer, %{"result" => result}} -> result in ["moved", "none"] end)
@@ -1066,27 +1106,52 @@ defmodule SymphonyElixir.Infrastructure.Address do
   defp still_waiting(%{"reason" => _reason} = entry, left), do: %{entry | "waiting" => left, "reason" => not_moved(Enum.map(left, & &1["name"]))}
   defp still_waiting(entry, left), do: %{entry | "waiting" => left}
 
-  # A host whose agent declined `agent.address` (one too old to know it) isn't waited for: it is
-  # named, and reconnects through its network address or enrols again.
-  defp host_refused(host_id, why), do: waited_for_left?("hosts", host_id, nil, "declined: " <> why)
+  # A host whose agent declined `agent.address` (one too old to know it) is still waited for, with
+  # the old address up: its agent is brought up to date (`AgentUpdate`, at once rather than at its
+  # next report), and the updated agent, connecting at the old name, is sent the address again.
+  defp host_refused(host_id, why, deps) do
+    with %{consumers: %{"hosts" => %{"waiting" => waiting} = entry} = consumers} = record <- active(),
+         true <- Enum.any?(waiting, &(&1["id"] == host_id)) do
+      waiting = Enum.map(waiting, &if(&1["id"] == host_id, do: Map.put(&1, "why", "declined: " <> why), else: &1))
+      consumers = %{consumers | "hosts" => %{entry | "waiting" => waiting}}
+      {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
+      deps.update.(host_id)
+    end
 
-  defp hosts_late(address_id) do
+    :ok
+  end
+
+  # The hosts still waited for are named, and checked again each `host_wait_ms`: one gone (silent
+  # for `gone_ms`) no longer holds the old address up. True once nothing is waited for.
+  defp hosts_late(address_id, deps) do
     case Store.read(fn -> Store.get(PublicAddress, address_id) end) do
-      %{state: "active", consumers: %{"hosts" => %{"result" => "moving", "waiting" => waiting}}} = record ->
-        hosts_failed(record, not_moved(Enum.map(waiting, & &1["name"])))
+      %{state: "active", consumers: %{"hosts" => %{"waiting" => waiting}}} = record ->
+        hosts = Store.read(fn -> Store.all(Host) end)
+        gone = for %{"id" => id} = host <- waiting, Enum.any?(hosts, &(&1.id == id and gone?(&1, deps))), do: host
+        left = waiting -- gone
+        if left != [], do: Process.send_after(deps.server, {:hosts_deadline, address_id}, deps.host_wait_ms)
+        hosts_failed(record, left, gone)
 
       _moved_or_gone ->
-        :ok
+        false
     end
   end
 
   defp not_moved([name]), do: "#{name} hasn't moved"
   defp not_moved(names), do: "#{Enum.join(names, ", ")} haven't moved"
 
-  defp hosts_failed(record, reason) do
-    consumers = Map.update!(record.consumers, "hosts", &Map.merge(&1, %{"result" => "failed", "reason" => reason}))
-    {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
-    :ok
+  defp hosts_failed(record, left, gone) do
+    entry = record.consumers["hosts"]
+    skipped = Map.get(entry, "skipped", []) ++ Enum.map(gone, &Map.put(Map.delete(&1, "why"), "why", "gone"))
+    entry = if left == [], do: %{"result" => "moved"}, else: Map.merge(entry, %{"result" => "failed", "reason" => not_moved(Enum.map(left, & &1["name"])), "waiting" => left})
+    entry = with_skipped(entry, skipped)
+
+    if entry != record.consumers["hosts"] do
+      consumers = %{record.consumers | "hosts" => entry}
+      {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
+    end
+
+    left == [] and Enum.all?(record.consumers, fn {consumer, %{"result" => result}} -> consumer == "hosts" or result in ["moved", "none"] end)
   end
 
   defp consumer_result(:ok), do: %{"result" => "moved"}

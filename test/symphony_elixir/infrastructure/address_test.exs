@@ -309,7 +309,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
 
     {:ok, record} = Address.choose(tailscale(ctx), ctx.deps)
     other = FakeTailscale.start("renamed.tail1234.ts.net")
-    assert Address.run(record.id, %{ctx.deps | tailscale: FakeTailscale.runner(other)}) == {:error, "This Mac's tailnet name is renamed.tail1234.ts.net now: choose Tailscale again."}
+    assert Address.run(record.id, %{ctx.deps | tailscale: FakeTailscale.runner(other)}) == {:error, "#{machine()}'s tailnet name is renamed.tail1234.ts.net now: choose Tailscale again."}
 
     # Funnel came up, then went off before the check: the check says so.
     {:ok, record} = Address.choose(tailscale(ctx), ctx.deps)
@@ -530,7 +530,9 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       server = Module.concat(__MODULE__, "Server#{System.unique_integer([:positive])}")
       # The names the hosts reached, as the owner keeps them (the default reads the app's owner).
       reached = Address.deps(name: server).reached
-      deps = %{ctx.deps | command: fn host_id, command -> send(test, {:command, host_id, command}) end, reached: reached, host_wait_ms: 60_000, server: server}
+      command = fn host_id, command -> send(test, {:command, host_id, command}) end
+      update = fn host_id -> send(test, {:update, host_id}) end
+      deps = %{ctx.deps | command: command, update: update, reached: reached, host_wait_ms: 60_000, server: server}
       start_supervised!({Address, Keyword.merge(Map.to_list(deps), name: server, boot: false)})
 
       hosts =
@@ -564,13 +566,14 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
       assert wait_until(fn -> match?(%{consumers: %{"hosts" => %{"result" => "moving"}}}, by_hostname("symphony.tp.dev.br")) end)
 
-      # The hosts that came through the Tailscale name; never one on Symphony's LAN listener (this
-      # Mac's own VM is one), one not enrolled, or one silent for 10 minutes, which is named.
+      # The hosts that came through the Tailscale name, an offline one too; never one on Symphony's
+      # LAN listener (this Mac's own VM is one), one not enrolled, or one gone (silent 7 days), which
+      # is named.
       %{consumers: %{"hosts" => %{"waiting" => waiting, "skipped" => skipped}}} = by_hostname("symphony.tp.dev.br")
-      assert Enum.sort(Enum.map(waiting, & &1["name"])) == ["tp-linux-1", "tp-windows"]
-      assert Enum.sort_by(skipped, & &1["name"]) == [%{"id" => ctx.hosts.never.id, "name" => "tp-never", "why" => "silent"}, %{"id" => quiet.id, "name" => "tp-quiet", "why" => "silent"}]
+      assert Enum.sort(Enum.map(waiting, & &1["name"])) == ["tp-linux-1", "tp-never", "tp-windows"]
+      assert skipped == [%{"id" => quiet.id, "name" => "tp-quiet", "why" => "gone"}]
 
-      for host <- [linux, windows] do
+      for host <- [linux, windows, ctx.hosts.never] do
         assert_receive {:command, host_id, %{type: "agent.address", host_id: host_id, url: "https://symphony.tp.dev.br/agent"}} when host_id == host.id
       end
 
@@ -581,13 +584,23 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       :ok = Address.host_reached(linux.id, @dns, ctx.server)
       :ok = Address.host_reached(lan.id, "symphony.tp.dev.br", ctx.server)
       :ok = Address.host_reached(linux.id, "symphony.tp.dev.br", ctx.server)
-      assert wait_until(fn -> match?(%{"waiting" => [%{"name" => "tp-windows"}]}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      assert wait_until(fn -> length(by_hostname("symphony.tp.dev.br").consumers["hosts"]["waiting"]) == 2 end)
       assert %{state: "retiring"} = by_hostname(@dns)
       assert FakeTailscale.funnel?(ctx.tailscale)
 
       :ok = Address.host_reached(windows.id, "symphony.tp.dev.br", ctx.server)
+      assert wait_until(fn -> match?(%{"waiting" => [%{"name" => "tp-never"}]}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      assert %{state: "retiring"} = by_hostname(@dns)
+
+      # The offline host comes back at the old address, which is still up: it is sent the new one,
+      # and moves.
+      flush_commands()
+      never = ctx.hosts.never.id
+      :ok = Address.host_reached(never, @dns, ctx.server)
+      assert_receive {:command, ^never, %{type: "agent.address", url: "https://symphony.tp.dev.br/agent"}}
+      :ok = Address.host_reached(never, "symphony.tp.dev.br", ctx.server)
       assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
-      assert %{"result" => "moved", "skipped" => [_never, _quiet]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
+      assert %{"result" => "moved", "skipped" => [%{"name" => "tp-quiet"}]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
       refute FakeTailscale.funnel?(ctx.tailscale)
     end
 
@@ -615,7 +628,7 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       assert by_hostname("symphony.tp.dev.br").consumers["hosts"] == %{"result" => "moved"}
     end
 
-    test "several late hosts are named together; one that declines isn't waited for, and is named with why", ctx do
+    test "several late hosts are named together; one that declines has its agent updated, then moves", ctx do
       :ok = switch(tailscale(ctx), ctx.deps)
       for host <- [ctx.hosts.linux, ctx.hosts.windows], do: Address.host_reached(host.id, @dns, ctx.server)
       assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
@@ -626,20 +639,50 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
       send(ctx.server, {:hosts_deadline, address_id})
       assert wait_until(fn -> to_string(by_hostname("symphony.tp.dev.br").consumers["hosts"]["reason"]) =~ "haven't moved" end)
 
-      :ok = Address.host_declined(ctx.hosts.linux.id, "agent.address carries no http(s) address of the agent channel", ctx.server)
-      why = "declined: agent.address carries no http(s) address of the agent channel"
-      assert wait_until(fn -> match?(%{"reason" => "tp-windows hasn't moved", "skipped" => [%{"name" => "tp-linux-1", "why" => ^why}]}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      # An agent too old to know agent.address: still waited for, the old address up, its agent
+      # brought up to date at once.
+      linux = ctx.hosts.linux.id
+      :ok = Address.host_declined(linux, "unknown command type", ctx.server)
+      assert_receive {:update, ^linux}
+      assert %{"waiting" => waiting} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
+      assert %{"id" => linux, "name" => "tp-linux-1", "why" => "declined: unknown command type"} in waiting
+      assert %{state: "retiring"} = by_hostname(@dns)
 
       # A host it doesn't wait for declining changes nothing.
       :ok = Address.host_declined(ctx.hosts.this_mac.id, "no", ctx.server)
       :ok = Address.host_declined(ctx.hosts.unenrolled.id, "no", ctx.server)
-      assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
-      assert %{"waiting" => [%{"name" => "tp-windows"}]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
+      refute_receive {:update, _host_id}
 
-      # The last one declining too: nothing is waited for, and the old address goes down.
-      :ok = Address.host_declined(ctx.hosts.windows.id, "no", ctx.server)
+      # The updated agent connects at the old name: it is sent the address again, and moves.
+      flush_commands()
+      :ok = Address.host_reached(linux, @dns, ctx.server)
+      assert_receive {:command, ^linux, %{type: "agent.address"}}
+      :ok = Address.host_reached(linux, "symphony.tp.dev.br", ctx.server)
+      :ok = Address.host_reached(ctx.hosts.windows.id, "symphony.tp.dev.br", ctx.server)
       assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
-      assert %{"result" => "moved", "skipped" => [_linux, %{"name" => "tp-windows", "why" => "declined: no"}]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
+    end
+
+    test "a host silent for 7 days no longer holds the old address up; until then it does", ctx do
+      :ok = switch(tailscale(ctx), ctx.deps)
+      :ok = Address.host_reached(ctx.hosts.linux.id, @dns, ctx.server)
+      assert {:ok, _view} = Address.switch(cloudflare(ctx), ctx.server)
+      assert wait_until(fn -> match?(%{"result" => "moving"}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      assert wait_until(fn -> :sys.get_state(ctx.server).task == nil end)
+      %{id: address_id} = by_hostname("symphony.tp.dev.br")
+
+      # Each look again names it, writing once.
+      send(ctx.server, {:hosts_deadline, address_id})
+      assert wait_until(fn -> match?(%{"result" => "failed", "reason" => "tp-linux-1 hasn't moved"}, by_hostname("symphony.tp.dev.br").consumers["hosts"]) end)
+      written = length(event_types())
+      send(ctx.server, {:hosts_deadline, address_id})
+      _state = :sys.get_state(ctx.server)
+      assert length(event_types()) == written
+      assert %{state: "retiring"} = by_hostname(@dns)
+
+      {:ok, {:ok, _host}, []} = Store.write(fn -> {:ok, Store.update(Host, ctx.hosts.linux.id, %{last_reported_at: "2026-01-01T00:00:00Z"}, DateTime.utc_now()), []} end)
+      send(ctx.server, {:hosts_deadline, address_id})
+      assert wait_until(fn -> match?(%{state: "retired"}, by_hostname(@dns)) end)
+      assert %{"result" => "moved", "skipped" => [%{"name" => "tp-linux-1", "why" => "gone"}]} = by_hostname("symphony.tp.dev.br").consumers["hosts"]
     end
 
     test "the last host moving while a switch runs takes the old address down once the switch ends", ctx do
@@ -925,6 +968,32 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert wait_until(fn -> :sys.get_state(server).retries == 0 end)
   end
 
+  test "a network change brings the address back at once, not at the end of the retry's wait", ctx do
+    :ok = switch(cloudflare(ctx), ctx.deps)
+    server = Module.concat(__MODULE__, "Server#{System.unique_integer([:positive])}")
+    # A retry's wait far longer than the test: only the change can bring it back.
+    deps = %{ctx.deps | retry_ms: 3_600_000, server: server}
+    start_supervised!({Address, Keyword.merge(Map.to_list(deps), name: server, boot: false)})
+
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{{"PUT", @api <> "/accounts/a1/cfd_tunnel/tun1/configurations"} => 403}})
+    :ok = Address.network_changed(server)
+    assert wait_until(fn -> :sys.get_state(server).retries == 1 end)
+    assert %{reason: "The API token may not configure the tunnel (403)."} = by_hostname("symphony.tp.dev.br")
+    waiting = :sys.get_state(server).again
+    assert is_reference(waiting)
+
+    # The network changes again with Cloudflare answering: back at once, the wait cancelled.
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: %{}})
+    :ok = Address.network_changed(server)
+    assert wait_until(fn -> match?(%{reason: nil}, by_hostname("symphony.tp.dev.br")) end)
+    assert wait_until(fn -> match?(%{retries: 0, task: nil}, :sys.get_state(server)) end)
+    assert Process.read_timer(waiting) == false
+
+    # With no wait running, a change brings it back all the same.
+    :ok = Address.network_changed(server)
+    assert wait_until(fn -> :sys.get_state(server).task == nil end)
+  end
+
   test "a run reports at the address its host reached Symphony at, unless that is a public name", ctx do
     :ok = switch(tailscale(ctx), ctx.deps)
     server = Module.concat(__MODULE__, "Server#{System.unique_integer([:positive])}")
@@ -968,6 +1037,9 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
 
     host
   end
+
+  # "This Mac" on a Mac, "This machine" elsewhere (CI runs on Linux).
+  defp machine, do: if(:os.type() == {:unix, :darwin}, do: "This Mac", else: "This machine")
 
   defp flush_commands do
     receive do

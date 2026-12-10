@@ -95,6 +95,8 @@ if config_env() == :test do
     runner_build: false,
     # This Mac's own machine (`SymphonyElixir.Infrastructure.ThisMac`) would enrol the Mac the tests
     # run on and load its agent's launchd job; off here. Its own tests call it with fakes.
+    # No test watches the network of the machine it runs on (`SymphonyElixir.Infrastructure.NetworkWatch`).
+    network_watch: false,
     this_mac: false,
     # The orchestrator's check of CI on an epic's base branch before dispatch
     # (`SymphonyElixir.EpicReview.MainCi`) would read the checkout's GitHub repository with `gh`; in

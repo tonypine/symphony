@@ -43,7 +43,7 @@ final class SymphonyAddressTests: XCTestCase {
     func testASwitchNamesItsStepAndAFailureWhatItLeftForSymphonyToDelete() throws {
         let json = #"""
         {"active":{"id":"pad_1","via":"cloudflare","hostname":"symphony.tp.dev.br","state":"active",
-          "consumers":{"hosts":{"result":"moved","skipped":[{"id":"hst_1","name":"tp-linux","why":"silent"},
+          "consumers":{"hosts":{"result":"moved","skipped":[{"id":"hst_1","name":"tp-linux","why":"gone"},
                                                           {"id":"hst_2","name":"tp-windows","why":"declined: unknown command"}]}}},
          "pending":{"id":"pad_2","via":"cloudflare","hostname":"s.tp.dev.br","state":"bringing_up","step":"Creating the tunnel",
           "left_behind":[]}}
@@ -71,7 +71,7 @@ final class SymphonyAddressTests: XCTestCase {
         let block = SymphonyAddressBlock(read: read, draft: SymphonyAddressDraft())
         XCTAssertEqual(
             block.consumerRows,
-            [.init(id: "skipped", label: "Hosts not moved", reason: "tp-linux (silent 10 minutes), tp-windows (declined: unknown command)")]
+            [.init(id: "skipped", label: "Hosts not moved", reason: "tp-linux (silent 7 days), tp-windows (declined: unknown command)")]
         )
     }
 

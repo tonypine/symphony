@@ -12,8 +12,7 @@ public struct SymphonyAddress: Equatable, Identifiable {
     /// A consumer moved to it, or not: GitHub's webhooks, Linear's, the hosts (`moving` while Symphony waits for
     /// each enrolled host to connect at the new name, the names it waits for in `waiting`), and the runs going that
     /// report to an old name (`moving` until each ends, their tickets in `waiting`).
-    /// The hosts Symphony doesn't wait for are in `skipped`, each with why: silent for 10 minutes, or its agent
-    /// declined.
+    /// The hosts Symphony no longer waits for are in `skipped`, each with why: `gone`, silent for 7 days.
     public struct Consumer: Equatable {
         public struct Skipped: Equatable {
             public var name: String
@@ -369,9 +368,9 @@ public struct SymphonyAddressBlock: Equatable {
         return rows + [ConsumerRow(id: "skipped", label: "Hosts not moved", reason: names)]
     }
 
-    /// "silent" reads "silent 10 minutes"; a decline reads as the agent's own words.
+    /// "gone" reads "silent 7 days"; anything else as it is.
     static func skippedWords(_ why: String) -> String {
-        why == "silent" ? "silent 10 minutes" : why
+        why == "gone" ? "silent 7 days" : why
     }
 
     static func stateRow(_ address: SymphonyAddress, consumers: [String: SymphonyAddress.Consumer] = [:]) -> StateRow {

@@ -26,6 +26,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/claude/login/:id/code        {code} -> the Claude connection once its token is stored; a dispatch cycle runs at once
       POST /api/v1/control/infrastructure/claude/disconnect            {} -> the Claude connection, not connected: the token is deleted
       POST /api/v1/control/infrastructure/address                      {via, account_id, zone?, subdomain?} -> the address view, the new one bringing_up: the switch goes on in the background and each step is an infrastructure event; 409 while a switch runs
+      POST /api/v1/control/infrastructure/network_changed               -> {"ok"}: this machine's network changed (the Mac app's network monitor); Symphony's address is brought back at once (`Address.network_changed/1`)
 
   `kind` is `host` (an account at a host provider: Magalu, Locaweb, Owned) or `domain` (an account at a
   domain provider: Cloudflare). The reads need no token; the writes need the control token, as every
@@ -264,6 +265,12 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec switch_address(Conn.t(), map()) :: Conn.t()
   def switch_address(conn, params), do: params |> Map.take(~w(via account_id zone subdomain)) |> Address.switch() |> answer(conn)
+
+  @spec network_changed(Conn.t(), map()) :: Conn.t()
+  def network_changed(conn, _params) do
+    :ok = Address.network_changed()
+    json(conn, %{ok: true})
+  end
 
   defp kind(params) do
     case Map.fetch(@kinds, params["kind"]) do
