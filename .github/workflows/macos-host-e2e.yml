@@ -5,29 +5,44 @@ name: macos-host-e2e
 # headless Symphony (bin/symphony, no Mac app) beside it; a ticket's coding run is dispatched to it,
 # the real runner and the real Claude Code run in the sandbox, and only the model is faked
 # (scripts/ci/host-e2e/scripted_model.py). It asserts what is Mac-specific only (the Linux job proves
-# dispatch, push, pull request and review), and the scripted run stops before the push.
+# dispatch, push, pull request and review), and the ticket is cancelled once its End-to-end tests
+# step passed.
 #
 # One at a time across the whole repository: ci-macos has two runners, and two host agents cannot
 # share a machine. The runner user needs sudo without a password: scripts/ci/macos-host-e2e-setup.sh,
 # run from the Mac that holds the VM, makes sure of it through tart exec.
 #
-# NOT YET A GATE: manual dispatch only, until its stages 3-6 are written and green (see
-# scripts/ci/macos-host-e2e.sh). The triggers it gets then are below.
+# On pull requests and on main, for what it covers: the remote-run engine, the runner, the host
+# agent, and its own scripts and fixtures.
 on:
+  pull_request:
+    paths:
+      - "lib/symphony_elixir/remote_runs/**"
+      - "lib/symphony_elixir/runner/**"
+      - "lib/symphony_elixir/runner.ex"
+      - "host_agent/**"
+      - ".symphony/manifest.yml"
+      - "test/fixtures/remote_run_e2e/**"
+      - "test/support/stubs/github.py"
+      - "scripts/ci/host-e2e/**"
+      - "scripts/ci/macos-host-e2e*.sh"
+      - "scripts/ci/macos-host-leftovers*.sh"
+      - ".github/workflows/macos-host-e2e.yml"
+  push:
+    branches: [main]
+    paths:
+      - "lib/symphony_elixir/remote_runs/**"
+      - "lib/symphony_elixir/runner/**"
+      - "lib/symphony_elixir/runner.ex"
+      - "host_agent/**"
+      - ".symphony/manifest.yml"
+      - "test/fixtures/remote_run_e2e/**"
+      - "test/support/stubs/github.py"
+      - "scripts/ci/host-e2e/**"
+      - "scripts/ci/macos-host-e2e*.sh"
+      - "scripts/ci/macos-host-leftovers*.sh"
+      - ".github/workflows/macos-host-e2e.yml"
   workflow_dispatch:
-  # pull_request:
-  #   paths:
-  #     - host_agent/internal/sandbox/**
-  #     - lib/symphony_elixir/runner/runtimes.ex
-  #     - lib/symphony_elixir/runner/prepare.ex
-  #     - lib/symphony_elixir/runner/tool_homes.ex
-  #     - .symphony/manifest.yml
-  #     - scripts/ci/macos-host-e2e*.sh
-  #     - scripts/ci/macos-host-leftovers*.sh
-  #     - scripts/ci/host-e2e/**
-  #     - .github/workflows/macos-host-e2e.yml
-  # release:
-  #   types: [published]
 
 concurrency:
   group: macos-host-e2e
@@ -45,6 +60,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # Erlang, Elixir and Go from mise.toml, for the release, the runner and the host agent the job
+      # builds. ci-macos keeps mise's installs between jobs, so no cache.
+      - name: Set up mise tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+          cache: false
 
       - name: Sudo without a password
         run: |
@@ -69,6 +92,12 @@ jobs:
       - name: Nothing left behind
         if: always()
         run: scripts/ci/macos-host-leftovers.sh
+
+      # A failed job removes what it left, so the next job starts on a clean machine; this job stays
+      # red and the step names each leftover.
+      - name: Remove what a failed job left
+        if: failure()
+        run: scripts/ci/macos-host-leftovers.sh --remove || true
 
       - name: Logs
         if: always()

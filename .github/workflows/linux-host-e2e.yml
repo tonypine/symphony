@@ -7,27 +7,36 @@ name: linux-host-e2e
 # and GitHub (a bare repo as origin, test/support/stubs/github.py behind the fake gh) are stand-ins.
 # Each stage is asserted from the control API; scripts/ci/linux-host-e2e.sh says how.
 #
-# Manual until a run of it is green end to end: the engine now has what it needs (the model's
-# endpoint as a setting, Symphony's own HTTPS listener and authority, Claude's token at start).
-# Then switch on the triggers below (and release.yml's `remote-run-e2e` gate):
-#
-# on:
-#   pull_request:
-#     paths:
-#       - "lib/symphony_elixir/remote_runs/**"
-#       - "lib/symphony_elixir/runner/**"
-#       - "lib/symphony_elixir/runner.ex"
-#       - "lib/symphony_elixir/dispatch/**"
-#       - "host_agent/**"
-#       - ".symphony/manifest.yml"
-#       - "test/fixtures/remote_run_e2e/**"
-#       - "test/support/stubs/github.py"
-#       - "scripts/ci/linux-host-e2e.sh"
-#       - "scripts/ci/host-e2e/**"
-#       - ".github/workflows/linux-host-e2e.yml"
-#   workflow_call:
-
+# On pull requests and on main, for what it covers: the remote-run engine, the runner, the host
+# agent, and its own scripts and fixtures.
 on:
+  pull_request:
+    paths:
+      - "lib/symphony_elixir/remote_runs/**"
+      - "lib/symphony_elixir/runner/**"
+      - "lib/symphony_elixir/runner.ex"
+      - "host_agent/**"
+      - ".symphony/manifest.yml"
+      - "test/fixtures/remote_run_e2e/**"
+      - "test/support/stubs/github.py"
+      - "scripts/ci/host-e2e/**"
+      - "images/run/**"
+      - "scripts/ci/linux-host-e2e.sh"
+      - ".github/workflows/linux-host-e2e.yml"
+  push:
+    branches: [main]
+    paths:
+      - "lib/symphony_elixir/remote_runs/**"
+      - "lib/symphony_elixir/runner/**"
+      - "lib/symphony_elixir/runner.ex"
+      - "host_agent/**"
+      - ".symphony/manifest.yml"
+      - "test/fixtures/remote_run_e2e/**"
+      - "test/support/stubs/github.py"
+      - "scripts/ci/host-e2e/**"
+      - "images/run/**"
+      - "scripts/ci/linux-host-e2e.sh"
+      - ".github/workflows/linux-host-e2e.yml"
   workflow_dispatch:
 
 permissions:
