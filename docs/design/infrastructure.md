@@ -379,7 +379,13 @@ password and no shell, with a primary group of its own (its uid's number; never 
 another group holds makes no sandbox); its home (0700) is the workspace. The desktop user, `symphony-desktop` (a standard user, hidden, in
 `_developer`, holding no secrets, logged in by macOS at boot with a random password kept only in
 `/etc/kcpassword`; the agent makes it and its auto-login at every start and before any sandbox, and the
-host VM's provisioning has it made before the VM's first restart), has an
+host VM's provisioning has it made before the VM's first restart). A new password, and the removal of
+the login keychain the old one locked, happen only to a user the agent made (dscl `Comment` "made by
+symphony-agent", set as it makes the user; one made before that is known by its full name "Symphony
+desktop"): a person's user of that name is left as it is. The agent's `-desktop-user <name>` option
+(or `/etc/symphony-agent/desktop-user`) names instead a user already at the desktop, a CI VM's runner
+user say, used as it is: never made, its password, keychains and the auto-login never changed; the
+agent only checks it is there, in `_developer`, and at the desktop. The desktop user has an
 inherit-only ACL entry on it (what is made in the home carries its rights, the home itself gives it
 nothing, so nothing in the home is reached) and the home's own search right only while one of the
 sandbox's desktop jobs holds the desktop lock: the agent adds it when the job starts and takes it back
