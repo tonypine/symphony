@@ -57,6 +57,14 @@ defmodule SymphonyElixir.PromptSafety do
   @spec ticket_plan_body(String.t()) :: String.t()
   def ticket_plan_body(value), do: copyable_block(value, "linear_ticket_plan", @ticket_plan_limit)
 
+  @doc "Wraps a pull request's title as untrusted text."
+  @spec github_pr_title(String.t()) :: String.t()
+  def github_pr_title(value), do: copyable_block(value, "github_pr_title", @title_limit)
+
+  @doc "Wraps a pull request's description as untrusted text."
+  @spec github_pr_body(String.t()) :: String.t()
+  def github_pr_body(value), do: copyable_block(value, "github_pr_body", @description_limit)
+
   @spec linear_issue_comment_body(String.t()) :: String.t()
   def linear_issue_comment_body(value), do: copyable_block(value, "linear_issue_comment_body", @comment_limit)
 

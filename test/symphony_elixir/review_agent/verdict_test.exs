@@ -138,6 +138,67 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     end
   end
 
+  describe "the plan's checks" do
+    defp check(id, proved), do: %{"id" => id, "proved" => proved, "evidence" => "Read #{id}."}
+
+    @plan [plan_checks: ["c1", "c2", "c3"]]
+
+    test "approve is refused while a check of the plan is unstated or stated unproved, naming the open ids" do
+      assert {:error, {:unproved_checks, ["c1", "c2", "c3"]}} = Verdict.from_map(%{"verdict" => "approve"}, @plan)
+
+      checks = [check("c1", true), check("C2", true), check("c3", false)]
+      assert {:error, {:unproved_checks, ["c3"]}} = Verdict.from_map(%{"verdict" => "approve", "checks" => checks}, @plan)
+
+      checks = [check("c1", true), check("c2", true)]
+      assert {:error, {:unproved_checks, ["c3"]}} = Verdict.from_map(%{"verdict" => "approve", "checks" => checks}, @plan)
+    end
+
+    test "approve with every check proved records each statement" do
+      checks = [check("c1", true), check("c2", true), check("c3", true)]
+
+      assert {:ok, %{verdict: :approve, checks: [%{id: "c1", proved: true, evidence: "Read c1."} | _rest]}} =
+               Verdict.from_map(%{"verdict" => "approve", "checks" => checks}, @plan)
+    end
+
+    test "request_changes may state a check unproved, and needs no statement of the others" do
+      verdict = %{"verdict" => "request_changes", "comments" => ["c3 is not met."], "checks" => [check("c3", false)]}
+
+      assert {:ok, %{verdict: :request_changes, checks: [%{id: "c3", proved: false}]}} = Verdict.from_map(verdict, @plan)
+      assert {:ok, %{verdict: :request_changes} = result} = Verdict.from_map(Map.delete(verdict, "checks"), @plan)
+      refute Map.has_key?(result, :checks)
+    end
+
+    test "a check the plan does not hold, or one not in the shape, is refused" do
+      assert {:error, {:unknown_checks, ["c9"]}} = Verdict.from_map(%{"verdict" => "approve", "checks" => [check("c9", true)]}, @plan)
+
+      for checks <- [
+            "c1",
+            ["c1"],
+            [%{"id" => "c1", "proved" => "yes", "evidence" => "x"}],
+            [%{"id" => "c1", "proved" => true}],
+            [%{"id" => " ", "proved" => true, "evidence" => "x"}],
+            [%{"id" => "c1", "proved" => true, "evidence" => " "}],
+            [Map.put(check("c1", true), "severity", "high")]
+          ] do
+        assert {:error, :invalid_checks} = Verdict.from_map(%{"verdict" => "request_changes", "comments" => ["x"], "checks" => checks}, @plan)
+      end
+    end
+
+    test "a ticket with no plan asks for no checks, so an approve without any stands" do
+      assert {:ok, %{verdict: :approve} = result} = Verdict.from_map(%{"verdict" => "approve"})
+      refute Map.has_key?(result, :checks)
+      assert Verdict.plan_checks("issue-with-no-plan-#{System.unique_integer([:positive])}") == []
+      assert Verdict.plan_checks(nil) == []
+    end
+
+    test "the tool refuses the approve and records nothing" do
+      assert {:error, {:invalid_review_verdict, {:unproved_checks, ["c1", "c2", "c3"]}}} =
+               Verdict.record(%{"verdict" => "approve"}, self(), @plan)
+
+      refute_received {:review_verdict, _result}
+    end
+  end
+
   describe "record/2" do
     test "sends a readable verdict to the reviewer process and tells the model to end its turn" do
       assert {:ok, %{"recorded" => true, "verdict" => "request_changes", "next" => next}} =
@@ -168,7 +229,10 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     finding_schema = get_in(spec, ["inputSchema", "properties", "findings", "items"])
     assert finding_schema["required"] == ["summary", "file", "line_range", "quoted_snippet", "suggested_fix"]
     assert get_in(finding_schema, ["properties", "line_range", "minItems"]) == 2
-    assert Enum.sort(Verdict.tool_arguments()) == ["comments", "findings", "reason", "unread_files", "verdict"]
+    assert Enum.sort(Verdict.tool_arguments()) == ["checks", "comments", "findings", "reason", "unread_files", "verdict"]
+
+    check_schema = get_in(spec, ["inputSchema", "properties", "checks", "items"])
+    assert check_schema["required"] == ["id", "proved", "evidence"]
   end
 
   test "describe_error/1 names what to fix for every parser error" do
@@ -193,6 +257,14 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
           {:unknown_field, "the verdict names a field the tool does not take; use only the fields of the valid shape."},
           {:invalid_finding_field, "a finding names a field the tool does not take; a finding takes summary, file, line_range, quoted_snippet, suggested_fix and decision."},
           {:invalid_finding_decision, "a finding's `decision` must be a recorded decision's id, such as D2."},
+          {:invalid_checks, "`checks` must be a list of objects, each with a plan check's `id`, `proved` (true or false) and a non-empty `evidence`."},
+          {{:unknown_checks, ["c9"]}, "`checks` names c9, which the ticket's plan does not hold; name only the plan's checks."},
+          {{:unproved_checks, ["c3"]},
+           "approve needs every check of the plan stated as proved in `checks`, and c3 is not. " <>
+             "Prove each from the diff, its tests and the pull request's title and description, or request changes naming the check the change does not meet."},
+          {{:unproved_checks, ["c1", "c3"]},
+           "approve needs every check of the plan stated as proved in `checks`, and c1, c3 are not. " <>
+             "Prove each from the diff, its tests and the pull request's title and description, or request changes naming the check the change does not meet."},
           {:something_else, ":something_else."}
         ] do
       assert Verdict.describe_error(reason) == text

@@ -10,10 +10,12 @@ defmodule SymphonyElixir.ReviewAgent do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Decisions
   alias SymphonyElixir.EscalationRules
+  alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.ReviewAgent.{Context, Verdict}
   alias SymphonyElixir.TicketJourney
+  alias SymphonyElixir.TicketPullRequest
 
   @max_diff_prompt_bytes 120_000
   @self_check_max_iterations 4
@@ -41,6 +43,7 @@ defmodule SymphonyElixir.ReviewAgent do
           optional(:findings) => [finding()],
           optional(:reason) => String.t(),
           optional(:unread_files) => [String.t()],
+          optional(:checks) => [%{id: String.t(), proved: boolean(), evidence: String.t()}],
           optional(:source) => map(),
           optional(:escalation_reasons) => [EscalationRules.reason()]
         }
@@ -77,15 +80,23 @@ defmodule SymphonyElixir.ReviewAgent do
     end
   end
 
+  @doc """
+  Reads the verdict from the reviewer's final message, the fallback for a reviewer without the
+  `review_verdict` tool. `opts[:plan_checks]` holds it to the plan's checks as the tool does
+  (`Verdict.from_map/2`).
+  """
   @spec parse_response(String.t() | nil) :: {:ok, result()} | {:error, term()}
-  def parse_response(nil), do: {:error, {:malformed_review_agent_response, :empty_response}}
-  def parse_response(""), do: {:error, {:malformed_review_agent_response, :empty_response}}
+  def parse_response(text), do: parse_response(text, [])
 
-  def parse_response(text) when is_binary(text) do
+  @spec parse_response(String.t() | nil, keyword()) :: {:ok, result()} | {:error, term()}
+  def parse_response(nil, _opts), do: {:error, {:malformed_review_agent_response, :empty_response}}
+  def parse_response("", _opts), do: {:error, {:malformed_review_agent_response, :empty_response}}
+
+  def parse_response(text, opts) when is_binary(text) do
     with :ok <- reject_runtime_error_response(text),
          {:ok, json} <- isolate_json_object(text),
          {:ok, decoded} <- Jason.decode(json),
-         {:ok, result} <- Verdict.from_map(decoded) do
+         {:ok, result} <- Verdict.from_map(decoded, opts) do
       {:ok, result}
     else
       {:error, {:review_agent_runtime_error, _raw} = reason} -> {:error, reason}
@@ -383,7 +394,7 @@ defmodule SymphonyElixir.ReviewAgent do
       # The person's messages no run was given yet open the review's prompt, as they open every run's.
       prompt =
         issue
-        |> reviewer_prompt(source, decision_opts, reasons)
+        |> reviewer_prompt(source, decision_opts, reasons, pull_request(issue, opts))
         |> Messages.prepend_unread(Keyword.get(opts, :repo_key), issue.id, Keyword.get(opts, :run_id))
 
       message_collector = Keyword.get(opts, :review_agent_message_collector, self())
@@ -451,7 +462,7 @@ defmodule SymphonyElixir.ReviewAgent do
       {nil, {:ok, result}} ->
         result
         |> response_texts(messages)
-        |> pick_review_response()
+        |> pick_review_response(plan_checks: Verdict.plan_checks(issue.id))
         |> classify_review_turn_result()
 
       {nil, {:error, {:model_api_unreachable, _info} = reason}} ->
@@ -652,7 +663,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   defp review_json(result) do
     result
-    |> Map.take([:verdict, :findings, :reason])
+    |> Map.take([:verdict, :findings, :reason, :checks])
     |> Map.update!(:verdict, &Atom.to_string/1)
     |> Map.update(:findings, [], fn findings ->
       Enum.map(findings, fn finding -> %{finding | line_range: Tuple.to_list(finding.line_range)} end)
@@ -685,7 +696,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   # Code Review judges the pull request's diff for bugs and code quality, and against the ticket's
   # acceptance criteria, scope and intent.
-  defp reviewer_prompt(issue, source, decision_opts, reasons) do
+  defp reviewer_prompt(issue, source, decision_opts, reasons, pull_request) do
     """
     You are the reviewer agent in Symphony's Code Review of a pull request.
 
@@ -695,6 +706,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
     Issue (context for what the diff is for):
     #{present_issue(issue)}#{SymphonyElixir.Conductor.prompt_section(issue.id)}
+    #{present_pull_request(pull_request)}
     #{decisions_rule(issue, decision_opts)}
     Review criteria. Review the code, not the ticket:
     - Correctness: bugs in the changed code, such as wrong conditions, unhandled cases, broken callers, races and resource leaks.
@@ -705,7 +717,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
     #{ticket_judgment()}
     #{completeness_rule()}
-    #{rule_findings(reasons)}
+    #{checks_rule(Verdict.plan_checks(issue.id))}#{rule_findings(reasons)}
     Diff context:
     #{truncate(source.diff, @max_diff_prompt_bytes)}
 
@@ -736,6 +748,13 @@ defmodule SymphonyElixir.ReviewAgent do
           "suggested_fix": "<concrete fix>"
         }
       ],
+      "checks": [
+        {
+          "id": "<a check of the plan, e.g. c1>",
+          "proved": true,
+          "evidence": "<the test, the lines or the part of the pull request's description that proves it, or what is missing>"
+        }
+      ],
       "reason": "<the most important problem; required for block>",
       "unread_files": ["<only when you could not read the whole change: each changed file you did not read>"]
     }\
@@ -745,6 +764,17 @@ defmodule SymphonyElixir.ReviewAgent do
   defp ticket_judgment do
     "This is the pull request's Code Review, so also judge the change against the ticket: check that the diff meets each of the ticket's acceptance criteria " <>
       "and stays within its scope and intent. Request changes for an unmet criterion or for work outside the ticket, naming the criterion or the out-of-scope change."
+  end
+
+  # The plan's checks are what the change must prove. The reviewer states each one, proved or not,
+  # and the `review_verdict` tool refuses an approve that leaves one unproved (`Verdict.from_map/2`).
+  # Nothing for a ticket with no plan.
+  defp checks_rule([]), do: ""
+
+  defp checks_rule(check_ids) do
+    """
+    The plan's checks. State each check of the plan in your verdict's `checks`, by its id (#{Enum.join(check_ids, ", ")}): `proved` true when the diff, its tests and the pull request's title and description prove it, false when they do not, with the `evidence` you read. Approve only when every check is proved: the `review_verdict` tool refuses an approve that leaves a check unproved or unstated. Request changes for a check the change does not meet, naming it.
+    """
   end
 
   # One review reports everything it finds (TP-1516): a reviewer that stops at the first problem
@@ -773,6 +803,45 @@ defmodule SymphonyElixir.ReviewAgent do
         """
     end
   end
+
+  # The pull request's title and description, read once when the review starts: what the change says
+  # about itself is part of what the review judges (a plan check can ask for it), so the prompt
+  # carries it rather than leaving it to a tool call the reviewer may skip. The ticket's open pull
+  # request (`TicketPullRequest.current_url/2`; a pull request run's own).
+  defp pull_request(issue, opts) do
+    case TicketPullRequest.current_url(issue, Keyword.get(opts, :repo_key)) do
+      nil -> :none
+      pr_url -> PullRequest.fetch_description(pr_url, Keyword.take(opts, [:gh_runner]))
+    end
+  end
+
+  defp present_pull_request({:ok, pr}) do
+    """
+    Pull request (its title and description are part of the change: judge them as you judge the code):
+    URL: #{pr.url}
+    Title: #{pull_request_field(pr.title, &PromptSafety.github_pr_title/1, "(no title)")}
+    Description:
+    #{pull_request_field(pr.body, &PromptSafety.github_pr_body/1, "(empty: the pull request has no description)")}
+    """
+  end
+
+  defp present_pull_request(:none) do
+    """
+    Pull request: the ticket has no open pull request, so there is no title or description to read.
+    """
+  end
+
+  defp present_pull_request({:error, reason}) do
+    """
+    Pull request: Symphony could not read its title and description (#{inspect(reason)}). Read them with the `github_get_pull_request` tool before you judge them or a check about them.
+    """
+  end
+
+  defp pull_request_field(value, wrap, blank) when is_binary(value) do
+    if String.trim(value) == "", do: blank, else: wrap.(value)
+  end
+
+  defp pull_request_field(_value, _wrap, blank), do: blank
 
   defp present_issue(%Issue{} = issue) do
     """
@@ -850,20 +919,24 @@ defmodule SymphonyElixir.ReviewAgent do
     %{primary: primary, messages: message_output, combined: combined}
   end
 
-  defp pick_review_response(%{primary: primary, messages: messages, combined: combined}) do
+  defp pick_review_response(%{primary: primary, messages: messages, combined: combined}, parse_opts) do
     [primary, messages, combined]
     |> Enum.uniq()
     |> Enum.reject(&(&1 == ""))
-    |> parse_first_review_response(nil)
+    |> parse_first_review_response(nil, parse_opts)
   end
 
-  defp parse_first_review_response([], nil), do: parse_response("")
-  defp parse_first_review_response([], fallback), do: fallback
+  defp parse_first_review_response([], nil, _parse_opts), do: parse_response("")
+  defp parse_first_review_response([], fallback, _parse_opts), do: fallback
 
-  defp parse_first_review_response([text | rest], fallback) do
-    case parse_response(text) do
-      {:ok, _result} = ok -> ok
-      {:error, reason} -> parse_first_review_response(rest, preferred_parse_error(fallback, {:error, reason}))
+  defp parse_first_review_response([text | rest], fallback, parse_opts) do
+    case parse_response(text, parse_opts) do
+      {:ok, _result} = ok ->
+        ok
+
+      {:error, reason} ->
+        fallback = preferred_parse_error(fallback, {:error, reason})
+        parse_first_review_response(rest, fallback, parse_opts)
     end
   end
 

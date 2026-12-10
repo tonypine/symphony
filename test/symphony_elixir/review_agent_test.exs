@@ -57,7 +57,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
       {:ok, %{workspace: workspace, opts: opts}}
     end
 
-    def run_turn(_session, prompt, _issue, opts) do
+    def run_turn(_session, prompt, issue, opts) do
       parent = Application.fetch_env!(:symphony_elixir, :review_agent_sequence_parent)
       count = Application.get_env(:symphony_elixir, :review_agent_sequence_count, 0) + 1
       Application.put_env(:symphony_elixir, :review_agent_sequence_count, count)
@@ -66,7 +66,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
       responses = Application.fetch_env!(:symphony_elixir, :review_agent_sequence_responses)
 
       case Enum.at(responses, count - 1) do
-        {:tool_calls, calls, final} -> call_review_verdict(parent, count, calls, final, opts)
+        {:tool_calls, calls, final} -> call_review_verdict(parent, count, calls, final, [issue: issue] ++ opts)
         {:error, reason} -> {:error, reason}
         response when is_binary(response) -> {:ok, %{result: response}}
       end
@@ -76,7 +76,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     # with `final`: its text, or a turn error.
     defp call_review_verdict(parent, count, calls, final, opts) do
       for args <- calls do
-        response = DynamicTool.execute("review_verdict", args, Keyword.take(opts, [:tool_scope, :review_verdict_sink]))
+        response = DynamicTool.execute("review_verdict", args, Keyword.take(opts, [:issue, :tool_scope, :review_verdict_sink]))
         send(parent, {:review_agent_tool_response, count, Jason.decode!(response["output"])})
       end
 
@@ -1135,7 +1135,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
         {:ok, _ask} = SymphonyElixir.TicketPlan.record_ask("default", groomed.id, "Make the reviewer read the plan.")
         {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", groomed.id, plan)
         repo = git_repo_with_change!(test_root)
-        put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+        put_sequence_responses!([~s({"verdict":"approve","comments":[],"checks":[{"id":"c1","proved":true,"evidence":"The prompt test."}]})])
         write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
         opts = [review_agent_module: SequenceReviewer]
@@ -1153,6 +1153,127 @@ defmodule SymphonyElixir.ReviewAgentTest do
         clear_sequence_responses!()
         File.rm_rf(test_root)
       end
+    end
+  end
+
+  # SY-17: a review approved without reading the pull request's description, which a check of the
+  # plan was about. The prompt carries the title and description, and an approve answers for every
+  # check of the plan.
+  describe "the pull request's description and the plan's checks" do
+    @pr_url "https://github.com/acme/repo/pull/1236"
+
+    setup do
+      test_root = unique_tmp("symphony-elixir-review-agent-pr-description")
+      repo = git_repo_with_change!(test_root)
+      groomed = %{issue() | id: "issue-review-pr-#{System.unique_integer([:positive])}"}
+
+      plan = %{
+        reason: "Grooming",
+        by: "grooming",
+        shape: "single",
+        layers: ["engine"],
+        summary: "Stop the random failures.",
+        text: "Pin the Go setup and explain each failure in the PR.",
+        checks: [
+          %{id: "c1", kind: "outcome", statement: "The audit test passes on Windows.", proof: "test"},
+          %{id: "c2", kind: "outcome", statement: "The PR description explains why each failure was random.", proof: "test"}
+        ],
+        size: %{tokens: 100_000, runs: 1}
+      }
+
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", groomed.id, plan)
+      write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
+
+      on_exit(fn ->
+        clear_sequence_responses!()
+        SymphonyElixir.RunStore.delete_ticket_state(groomed.id)
+        File.rm_rf(test_root)
+      end)
+
+      %{repo: repo, issue: groomed}
+    end
+
+    defp pull_request_reads(title, body) do
+      fn ["pr", "view", @pr_url, "--json", "number,url,title,body"], _opts ->
+        {Jason.encode!(%{"number" => 1236, "url" => @pr_url, "title" => title, "body" => body}), 0}
+      end
+    end
+
+    defp review_opts(issue, gh_runner) do
+      :ok = SymphonyElixir.TicketPullRequest.put("default", issue.id, %{pr_url: @pr_url})
+      [review_agent_module: SequenceReviewer, repo_key: "default", gh_runner: gh_runner]
+    end
+
+    defp proved(id), do: %{"id" => id, "proved" => true, "evidence" => "Read #{id}."}
+
+    defp approve_with_checks, do: Jason.encode!(%{"verdict" => "approve", "checks" => [proved("c1"), proved("c2")]})
+
+    test "the prompt carries the title and description, and the tool refuses an approve until every check is proved", %{repo: repo, issue: issue} do
+      body = "## This PR\n\nEach failure was random because the runner image changed."
+      calls = [%{"verdict" => "approve"}, %{"verdict" => "approve", "checks" => [proved("c1"), %{"id" => "c2", "proved" => false, "evidence" => "Not said."}]}]
+      put_sequence_responses!([{:tool_calls, calls ++ [%{"verdict" => "approve", "checks" => [proved("c1"), proved("c2")]}], ""}])
+
+      assert {:ok, %{verdict: :approve, checks: [%{id: "c1", proved: true}, %{id: "c2", proved: true, evidence: "Read c2."}]}} =
+               ReviewAgent.evaluate(issue, repo, Config.settings!(), review_opts(issue, pull_request_reads("SY-17: random failures", body)))
+
+      assert_received {:review_agent_sequence_call, 1, prompt, _opts}
+      assert prompt =~ "Pull request (its title and description are part of the change: judge them as you judge the code):\nURL: #{@pr_url}"
+      assert prompt =~ "Title: <github_pr_title>\nSY-17: random failures\n</github_pr_title>"
+      assert prompt =~ "Description:\n<github_pr_body>\n" <> body <> "\n</github_pr_body>"
+      assert prompt =~ "State each check of the plan in your verdict's `checks`, by its id (c1, c2)"
+      assert prompt =~ "the `review_verdict` tool refuses an approve that leaves a check unproved or unstated"
+      assert prompt =~ ~s("checks": [)
+
+      assert_received {:review_agent_tool_response, 1, %{"error" => %{"code" => "invalid_review_verdict", "message" => unstated}}}
+      assert unstated =~ "approve needs every check of the plan stated as proved in `checks`, and c1, c2 are not."
+      assert_received {:review_agent_tool_response, 1, %{"error" => %{"message" => unproved}}}
+      assert unproved =~ "and c2 is not."
+      assert_received {:review_agent_tool_response, 1, %{"recorded" => true}}
+    end
+
+    test "an approve in the final message is held to the checks too, and the nudge names the open ones", %{repo: repo, issue: issue} do
+      checks = Jason.encode!([proved("c1"), proved("c2")])
+      put_sequence_responses!([~s({"verdict":"approve"}), ~s({"verdict":"approve","checks":#{checks}})])
+
+      assert {:ok, %{verdict: :approve, checks: [_c1, _c2]}} =
+               ReviewAgent.evaluate(issue, repo, Config.settings!(), review_opts(issue, pull_request_reads("A title", "A body")))
+
+      assert_received {:review_agent_sequence_call, 2, nudge, _opts}
+      assert nudge =~ "Symphony could not read your verdict: approve needs every check of the plan stated as proved in `checks`, and c1, c2 are not."
+    end
+
+    test "an empty title and description are said to be empty", %{repo: repo, issue: issue} do
+      put_sequence_responses!([approve_with_checks()])
+
+      opts = review_opts(issue, pull_request_reads(" ", nil))
+      assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(issue, repo, Config.settings!(), opts)
+
+      assert_received {:review_agent_sequence_call, 1, prompt, _opts}
+      assert prompt =~ "Title: (no title)\nDescription:\n(empty: the pull request has no description)"
+      refute prompt =~ "<github_pr_body>"
+    end
+
+    test "a pull request GitHub cannot read is said so, with the tool to read it", %{repo: repo, issue: issue} do
+      put_sequence_responses!([approve_with_checks()])
+      refused = fn _args, _opts -> {"HTTP 502", 1} end
+
+      opts = review_opts(issue, refused)
+      assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(issue, repo, Config.settings!(), opts)
+
+      assert_received {:review_agent_sequence_call, 1, prompt, _opts}
+      assert prompt =~ "Pull request: Symphony could not read its title and description ({:gh_failed"
+      assert prompt =~ "Read them with the `github_get_pull_request` tool"
+    end
+
+    test "a ticket with no open pull request is said to have none, and GitHub is not asked", %{repo: repo, issue: issue} do
+      put_sequence_responses!([approve_with_checks()])
+      unexpected = fn args, _opts -> flunk("GitHub was asked #{inspect(args)}") end
+      opts = [review_agent_module: SequenceReviewer, repo_key: "default", gh_runner: unexpected]
+
+      assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(issue, repo, Config.settings!(), opts)
+
+      assert_received {:review_agent_sequence_call, 1, prompt, _opts}
+      assert prompt =~ "Pull request: the ticket has no open pull request, so there is no title or description to read."
     end
   end
 

@@ -2274,7 +2274,9 @@ are the `code_review` run kind's (`runs.code_review`, Section 5.4.8c).
 An implementation run writes its code, runs its checks and pushes, with no reviewer pass before
 the push.
 
-The reviewer SHOULD receive the issue context plus the pull request's committed diff, and the
+The reviewer SHOULD receive the issue context, the pull request's title and description (read once
+when the review starts; the prompt says so when the ticket has no open pull request, its description
+is empty or GitHub could not be read) plus the pull request's committed diff, and the
 validation evidence the ticket's runs recorded on Symphony's record (its `evidence`, `tests.ran` and
 `step.completed` events), not a Linear comment, SHOULD judge
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
@@ -2283,7 +2285,9 @@ structured verdict of `approve`, `request_changes`, or `block`. Reviewer
 sessions SHOULD expose only read-only scoped Linear/GitHub tools, plus the `review_verdict` tool
 through which the reviewer records its verdict: its input schema is the verdict contract (a
 `verdict` enum, `findings` with `file`, `line_range`, `quoted_snippet`, `summary` and
-`suggested_fix`, `comments` notes and a `reason`), it answers a verdict it cannot read with the
+`suggested_fix`, `comments` notes, a `reason`, and `checks`: each check of the ticket's plan, by
+its id, stated `proved` or not with its `evidence`), it MUST refuse an `approve` while a check of
+the plan that a person did not waive is unstated or stated unproved, naming those checks, it answers a verdict it cannot read with the
 parser's error so the reviewer can call it again in the same turn, and the last verdict a turn
 recorded wins over the turn's text, even when the turn then failed. A verdict scraped as JSON from
 the reviewer's final message is the fallback for a turn that recorded none. Both are read leniently
