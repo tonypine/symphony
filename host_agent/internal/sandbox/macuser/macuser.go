@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -114,6 +115,9 @@ type Driver struct {
 	ControlRoot string
 	// StateRoot holds a folder per ticket, root's alone: the proxy's port and the runner's log.
 	StateRoot string
+	// TempRoot holds a folder per ticket, the user's alone, its runner's and its desktop jobs'
+	// TMPDIR (temporary): short, so the Unix sockets made in it keep under sun_path's 104 bytes.
+	TempRoot string
 	// ProxyPorts are the loopback ports the sandboxes' egress listeners take theirs from: every
 	// sandbox's profile refuses the rest of them, the other sandboxes' (listen).
 	ProxyPorts PortRange
@@ -194,6 +198,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		HomeRoot:    "/Users",
 		ControlRoot: "/var/run/symphony",
 		StateRoot:   "/var/db/symphony-agent/sandboxes",
+		TempRoot:    "/private/tmp/sy",
 		ProxyPorts:  DefaultProxyPorts,
 		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  "/usr/local/share/mise",
@@ -239,6 +244,13 @@ func userName(ticket string) string             { return userPrefix + ticket }
 func (d *Driver) home(ticket string) string     { return filepath.Join(d.HomeRoot, userName(ticket)) }
 func (d *Driver) control(ticket string) string  { return filepath.Join(d.ControlRoot, ticket) }
 func (d *Driver) stateDir(ticket string) string { return filepath.Join(d.StateRoot, ticket) }
+
+// temporary is the ticket's folder of TempRoot: a short hash of its name, so a long ticket name
+// never makes its sockets' paths long.
+func (d *Driver) temporary(ticket string) string {
+	sum := sha256.Sum256([]byte(ticket))
+	return filepath.Join(d.TempRoot, hex.EncodeToString(sum[:4]))
+}
 
 // profile is the path of one of the ticket's profiles: the runner's (kind "") or a desktop job's
 // ("@desktop-<user>": "@" is in no ticket name, so one ticket's names never match another's).
@@ -300,6 +312,12 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if _, err := d.ownedDir(ctx, filepath.Join(home, ".tmp"), user); err != nil {
 		return box, err
 	}
+	if err := rootOwnedDir(d.TempRoot); err != nil {
+		return box, err
+	}
+	if _, err := d.ownedDir(ctx, d.temporary(ticket), user); err != nil {
+		return box, err
+	}
 	if err := rootDir(d.ControlRoot, 0o755); err != nil {
 		return box, err
 	}
@@ -316,11 +334,12 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	if err != nil {
 		return box, err
 	}
-	control := resolve(d.control(ticket))
+	control, temporary := resolve(d.control(ticket)), resolve(d.temporary(ticket))
 	profile, err := Render(Profile{
 		Home:          resolve(home),
-		Reads:         append(d.sandboxReads(), resolve("/var/folders"), control),
-		Writes:        []string{resolve("/var/folders"), control},
+		Reads:         append(d.sandboxReads(), resolve("/var/folders"), control, temporary),
+		Writes:        []string{resolve("/var/folders"), control, temporary},
+		Sockets:       []string{temporary},
 		Services:      runnerServices,
 		ControlDir:    control,
 		DesktopSocket: filepath.Join(control, desktopSocket),
@@ -525,6 +544,23 @@ func writeProfile(path, text string) error {
 	return file.Close()
 }
 
+// rootOwnedDir makes dir (0755) when it is not there; one there must be a folder of root's, not a
+// link: dir may be in a folder anyone writes (/private/tmp), where another user could have made it
+// first.
+func rootOwnedDir(dir string) error {
+	if err := os.Mkdir(dir, 0o755); err != nil && !os.IsExist(err) {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); !info.IsDir() || !ok || int(stat.Uid) != os.Geteuid() {
+		return fmt.Errorf("%s is not a folder of the agent's own: move it away", dir)
+	}
+	return os.Chmod(dir, 0o755)
+}
+
 func rootDir(dir string, mode os.FileMode) error {
 	if err := os.MkdirAll(dir, mode); err != nil {
 		return err
@@ -618,10 +654,17 @@ func caBundleEnv() []string {
 	return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
 }
 
+// proxyEnv sends what goes out of the machine to the sandbox's proxy, and what goes to the loopback
+// (the sandbox's own servers: a QA app, a test's) straight there: the proxy serves only CONNECT to
+// its allowlist.
 func proxyEnv(port int) []string {
 	proxy := "http://127.0.0.1:" + strconv.Itoa(port)
-	return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "HTTP_PROXY=" + proxy, "http_proxy=" + proxy}
+	return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "HTTP_PROXY=" + proxy, "http_proxy=" + proxy,
+		"NO_PROXY=" + loopbackHosts, "no_proxy=" + loopbackHosts}
 }
+
+// loopbackHosts are the loopback's names, NO_PROXY's.
+const loopbackHosts = "localhost,127.0.0.1,::1"
 
 // serveDesktop has the agent listen on the sandbox's desktop socket, once, and gives the socket to
 // the user: its folder is the user's alone, so no other sandbox reaches it.
@@ -817,9 +860,13 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			return desktop.Job{}, fmt.Errorf("the desktop belongs to %q, not %s: desktop jobs run only as %s", console.name, DesktopUser, DesktopUser)
 		}
 		port := d.proxyPort(ticket)
-		consoleHome := filepath.Join(d.HomeRoot, console.name)
 		// Nothing of the desktop user's home: the job's derived data and packages are the sandbox's
-		// own (desktopCommand), so no ticket reads another's outputs or seeds its build.
+		// own (desktopCommand), so no ticket reads another's outputs or seeds its build. Its HOME is
+		// the one Foundation takes (CFFIXED_USER_HOME), so a tool that reads $HOME itself (git,
+		// SwiftPM) finds a folder the profile allows, and its TMPDIR the home's .tmp, which the desktop
+		// user reaches while the job runs (openHome); the sandbox's own temporary folder is the
+		// sandbox user's alone.
+		jobHome := filepath.Join(home, desktopState, desktopLibraryHome)
 		profile, err := Render(Profile{
 			Home:      home,
 			Reads:     append(d.sandboxReads(), resolve("/var/folders")),
@@ -838,9 +885,10 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		argv := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
 		argv = append(argv, console.uid, console.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
 		env := append([]string{
-			"HOME=" + consoleHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
-			"CFFIXED_USER_HOME=" + filepath.Join(home, desktopState, desktopLibraryHome),
+			"HOME=" + jobHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
+			"CFFIXED_USER_HOME=" + jobHome, "TMPDIR=" + filepath.Join(home, ".tmp"),
 		}, proxyEnv(port)...)
+		env = append(env, caBundleEnv()...)
 		return desktop.Job{Argv: append(argv, command...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration(), Open: d.openHome(ticket, home)}, nil
 	}
 }
@@ -908,7 +956,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		"--control", filepath.Join(d.control(ticket), controlSocket))
 	env := append([]string{
 		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + runnerBin + ":" + claudeBin + ":" + searchPath,
-		"TMPDIR=" + home + "/.tmp", "LANG=en_US.UTF-8",
+		"TMPDIR=" + d.temporary(ticket), "LANG=en_US.UTF-8",
 		// The version is Symphony's pin: Claude Code's own updater stays off.
 		"DISABLE_AUTOUPDATER=1",
 	}, proxyEnv(d.proxyPort(ticket))...)
@@ -1075,7 +1123,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		}
 	}
 	profiles, _ := filepath.Glob(d.profile(ticket, "@*"))
-	paths := []string{d.home(ticket), d.control(ticket), d.stateDir(ticket), d.profile(ticket, "")}
+	paths := []string{d.home(ticket), d.control(ticket), d.stateDir(ticket), d.temporary(ticket), d.profile(ticket, "")}
 	if d.EvidenceRoot != "" {
 		paths = append(paths, filepath.Join(d.EvidenceRoot, ticket))
 	}

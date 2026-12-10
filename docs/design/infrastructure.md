@@ -387,13 +387,17 @@ when the job ends, and at its own start takes it back from every sandbox's home.
 `as-user` helper drops to the user), under `taskpolicy -c utility` and a Seatbelt profile
 (`sandbox-exec -f`, `macuser/seatbelt.sb.tmpl`, root's, beside the control folders). The profile
 denies by default: it starts processes only from what it reads, reaches a short list of Mach services
-(directory, logging, preferences read, certificate trust, the temporary folder), so no launchd job
+(directory, logging, preferences read, certificate trust, the temporary folder, the process list
+pgrep and pkill read), so no launchd job
 (`launchctl submit`), no LaunchServices (`open`), no Apple Events (`osascript`) and no securityd (the
 keychains), and it reads
 nothing outside the home, the system and developer tools (`/usr`, `/System`, `/Library/Apple`,
 `/Library/Developer`, the Xcode bundle `xcode-select` points into, Homebrew), the runner's release,
-mise's shared installs and the runtime cache's store, writes nothing outside the home and the user's own temporary folders under
-`/var/folders` (0700 each, xcrun's cache), reaches nothing off the machine but through its own
+mise's shared installs and the runtime cache's store, writes nothing outside the home, the user's own temporary folders under
+`/var/folders` (0700 each, xcrun's cache) and its own short temporary folder, `/private/tmp/sy/<8 hex>` (the
+user's, 0700, in a folder of root's; its `TMPDIR`, short so the unix sockets made in it fit `sun_path`'s
+104 bytes; the rest of `/tmp` is neither read nor written), binds and connects to unix sockets only
+under its home and that folder, reaches nothing off the machine but through its own
 egress proxy listener on `127.0.0.1` (one listener per sandbox, with the sandbox's allowlist: every
 sandbox connects from the loopback), and listens in its control folder and on the loopback, where its
 own servers run (Mix's build lock, test and dev servers). It does not reach the host's own services on

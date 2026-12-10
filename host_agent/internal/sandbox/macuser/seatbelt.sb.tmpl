@@ -42,6 +42,10 @@
 {{- if .HostPorts}}
 (deny network-outbound{{range .HostPorts}} (remote ip "localhost:{{.}}"){{end}})
 {{- end}}
+;; Unix sockets: its own, under its home and temporary folder (a test's server, ssh-agent), where
+;; it listens and connects. One filter per folder: unix-socket reads only its first path.
+(allow network-bind network-inbound{{range .Sockets}} (local unix-socket (subpath {{q .}})){{end}})
+(allow network-outbound{{range .Sockets}} (remote unix-socket (subpath {{q .}})){{end}})
 {{- if .ControlDir}}
 ;; And the runner's control socket, where it listens.
 (allow network-bind network-inbound (local unix-socket (subpath {{q .ControlDir}})))

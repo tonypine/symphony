@@ -178,6 +178,7 @@ func newFixture(t *testing.T) *fixture {
 		HomeRoot:    filepath.Join(root, "Users"),
 		ControlRoot: filepath.Join(root, "run"),
 		StateRoot:   filepath.Join(root, "db"),
+		TempRoot:    filepath.Join(root, "tmp"),
 		ProxyPorts:  freePorts(t),
 		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  filepath.Join(root, "mise"),
@@ -278,6 +279,8 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"chmod +a user:symphony-desktop allow " + homeRights + ",only_inherit " + home,
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"),
+		// A short temporary folder of its own: its TMPDIR, where its Unix sockets fit sun_path.
+		"chown -h 501:501 " + f.driver.temporary(ticket),
 	} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
@@ -297,6 +300,12 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock")); err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(f.driver.temporary(ticket)); err != nil || info.Mode().Perm() != 0o700 || len(filepath.Base(f.driver.temporary(ticket))) != 8 {
+		t.Fatalf("temporary folder %v %v", info, err)
+	}
+	if info, err := os.Stat(f.driver.TempRoot); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("temporary root %v %v", info, err)
 	}
 
 	// Its own egress listener on the loopback, with the spec's allowlist.
@@ -408,6 +417,7 @@ func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 	text, err := Render(Profile{
 		Home: "/Users/symphony-run-x", ControlDir: "/private/var/run/symphony/x", DesktopSocket: "/private/var/run/symphony/x/desktop.sock",
 		ProxyPort: 41001, HostPorts: []int{22, 41000, 41001, 41002}, Reads: []string{"/usr", "/opt/symphony/runner"}, Services: []string{"com.apple.logd"},
+		Sockets: []string{"/private/tmp/sy/0a1b2c3d"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -422,6 +432,8 @@ func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 		`(deny network-outbound (remote ip "localhost:22") (remote ip "localhost:41000") (remote ip "localhost:41002"))`,
 		`(allow network-bind network-inbound (local unix-socket (subpath "/private/var/run/symphony/x")))`,
 		`(allow network-outbound (remote unix-socket (path-literal "/private/var/run/symphony/x/desktop.sock")))`,
+		`(allow network-bind network-inbound (local unix-socket (subpath "/Users/symphony-run-x")) (local unix-socket (subpath "/private/tmp/sy/0a1b2c3d")))`,
+		`(allow network-outbound (remote unix-socket (subpath "/Users/symphony-run-x")) (remote unix-socket (subpath "/private/tmp/sy/0a1b2c3d")))`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("no %s in\n%s", want, text)
@@ -562,9 +574,11 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 			t.Fatalf("a value on a command line: %q", line)
 		}
 	}
-	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + home + "/.tmp",
+	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + f.driver.temporary(ticket),
 		// The roots by file: the profile does not reach securityd.
-		"HEX_CACERTS_PATH=/etc/ssl/cert.pem", "SSL_CERT_FILE=/etc/ssl/cert.pem"} {
+		"HEX_CACERTS_PATH=/etc/ssl/cert.pem", "SSL_CERT_FILE=/etc/ssl/cert.pem",
+		// The loopback is reached straight, not through the proxy.
+		"NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"} {
 		if !strings.Contains(env, want+"\n") {
 			t.Fatalf("no %s in\n%s", want, env)
 		}
@@ -817,9 +831,13 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 		}
 	}
 	env, _ := os.ReadFile(filepath.Join(f.state, "env"))
-	if !strings.Contains(string(env), "\nHOME="+desktopHome+"\n") || !strings.Contains(string(env), "USER=symphony-desktop\n") ||
-		!strings.Contains(string(env), "CFFIXED_USER_HOME="+filepath.Join(state, "home")+"\n") {
-		t.Fatalf("env %s", env)
+	// A HOME the profile allows, the one Foundation takes; a TMPDIR the desktop user reaches while
+	// the job runs; the roots by file and the loopback straight, as the runner's.
+	for _, want := range []string{"\nHOME=" + filepath.Join(state, "home"), "USER=symphony-desktop", "CFFIXED_USER_HOME=" + filepath.Join(state, "home"),
+		"TMPDIR=" + filepath.Join(filepath.Dir(state), ".tmp"), "SSL_CERT_FILE=/etc/ssl/cert.pem", "HEX_CACERTS_PATH=/etc/ssl/cert.pem", "NO_PROXY=localhost,127.0.0.1,::1"} {
+		if !strings.Contains(string(env), want+"\n") {
+			t.Fatalf("no %s in env %s", want, env)
+		}
 	}
 	// xcodebuild test on a project in the sandbox's repo, by name or path, with the options a window
 	// test passes; the project by a path from the job's folder or from the root.
@@ -1104,5 +1122,22 @@ func TestARunnerThatEndedSaysItsExitStatusAndTheEndOfWhatItPrinted(t *testing.T)
 	launch(`echo "handed off"`)
 	if got := ended(); got != (sandbox.RunnerEnd{Status: "exit status 0", Output: "handed off"}) {
 		t.Fatalf("second end %+v", got)
+	}
+}
+
+func TestTheTemporaryRootIsRefusedWhenItIsNotTheAgentsOwnFolder(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootOwnedDir(link); err == nil {
+		t.Fatal("a link was taken for the temporary root")
+	}
+	if err := rootOwnedDir(filepath.Join(root, "missing", "sy")); err == nil {
+		t.Fatal("a folder was made under a missing one")
+	}
+	if err := rootOwnedDir(filepath.Join(root, "sy")); err != nil {
+		t.Fatal(err)
 	}
 }

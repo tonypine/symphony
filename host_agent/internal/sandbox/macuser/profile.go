@@ -21,11 +21,13 @@ var profileText = template.Must(template.New("seatbelt").Funcs(template.FuncMap{
 // read (and started from) and written, the Mach services reached, the proxy's port on the loopback,
 // the loopback ports of the host's own services, which the sandbox does not reach (HostPorts: the
 // rest of the loopback is the sandbox's own servers'), and, for the runner, its control folder
-// (where it listens) and the desktop jobs' socket.
+// (where it listens) and the desktop jobs' socket. Its Unix sockets are its own under the home and
+// Sockets: it listens and connects there.
 type Profile struct {
 	Home          string
 	Reads         []string
 	Writes        []string
+	Sockets       []string
 	Services      []string
 	ControlDir    string
 	DesktopSocket string
@@ -64,6 +66,8 @@ var runnerServices = []string{
 	"com.apple.trustd",
 	"com.apple.trustd.agent",
 	"com.apple.bsd.dirhelper",
+	// The process list pgrep and pkill read (libsysmon): the system's tools have no other way to it.
+	"com.apple.sysmond",
 }
 
 // desktopServices are what a desktop job reaches besides: the simulators, the test manager that
@@ -84,7 +88,8 @@ var desktopServices = []string{
 func Render(profile Profile) (string, error) {
 	profile.Reads = append([]string{profile.Home}, profile.Reads...)
 	profile.Writes = append([]string{profile.Home}, profile.Writes...)
-	paths := append(append(append([]string{profile.ControlDir, profile.DesktopSocket}, profile.Reads...), profile.Writes...), profile.Services...)
+	profile.Sockets = append([]string{profile.Home}, profile.Sockets...)
+	paths := append(append(append(append([]string{profile.ControlDir, profile.DesktopSocket}, profile.Reads...), profile.Writes...), profile.Sockets...), profile.Services...)
 	for _, path := range paths {
 		if strings.ContainsAny(path, "\"\\\n\r") {
 			return "", errors.New("a sandbox path holds a quote, a backslash or a line break")
