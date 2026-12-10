@@ -67,6 +67,22 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
   end
 
   @doc """
+  The tailnet name Funnel makes public on port 443, however it was turned on (by Symphony, or by
+  hand); `:none` when Funnel is off there or Tailscale can't say.
+  """
+  @spec public_name(runner()) :: {:ok, String.t()} | :none
+  def public_name(runner) do
+    with {:ok, cli} <- cli(),
+         {:ok, dns} <- tailnet_name(cli, runner),
+         {:ok, config} <- config(cli, runner),
+         true <- allowed?(config, dns) do
+      {:ok, dns}
+    else
+      _off -> :none
+    end
+  end
+
+  @doc """
   Takes Funnel off: removes each of `paths` Serve does not publish (`AgentUrl.served_paths/0`) and
   has Serve publish its own paths to `port` again, which keeps them on the tailnet only.
   """

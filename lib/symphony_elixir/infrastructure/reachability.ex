@@ -6,8 +6,9 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   address public DNS gave, the name sent for TLS and as the `Host`, so the answer comes the way
   GitHub's and Linear's deliveries come. It must answer 200 with `{"ok": true}`.
 
-  `check/2` answers `:ok` or a sentence that says what failed (no public DNS record, no connection,
-  another answer). Tests set `config :symphony_elixir, :address, reachability: [resolve: fun, nameserver:
+  `check/1` answers `:ok` or the cause the check found, short enough for one line: `No DNS record
+  yet`, `DNS points elsewhere` (something other than Symphony answers there), `TLS refused`,
+  `Connection refused`, `Timed out`, `Health answered 502`. Tests set `config :symphony_elixir, :address, reachability: [resolve: fun, nameserver:
   {ip, port}, req_options: [plug: ...]]`.
   """
 
@@ -28,7 +29,7 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
 
     case resolve.(hostname) do
       [address | _rest] -> ask(hostname, address, Keyword.get(config, :req_options, []))
-      [] -> {:error, "Public DNS has no address for #{hostname} yet."}
+      [] -> {:error, "No DNS record yet"}
     end
   end
 
@@ -52,12 +53,20 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
     ]
     |> Keyword.merge(req_options)
     |> Req.request()
-    |> case do
-      {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
-      {:ok, %Req.Response{status: status}} -> {:error, "#{hostname} answered from outside with #{status}, not Symphony's health."}
-      {:error, _exception} -> {:error, "#{hostname} couldn't be reached from outside."}
-    end
+    |> answer()
   rescue
-    _exception -> {:error, "#{hostname} couldn't be reached from outside."}
+    exception -> {:error, cause(exception)}
   end
+
+  defp answer({:ok, %Req.Response{status: 200, body: %{"ok" => true}}}), do: :ok
+  # Another server: a page that isn't Symphony's health, or one that has no such path.
+  defp answer({:ok, %Req.Response{status: status}}) when status in [200, 404, 421], do: {:error, "DNS points elsewhere"}
+  defp answer({:ok, %Req.Response{status: status}}), do: {:error, "Health answered #{status}"}
+  defp answer({:error, exception}), do: {:error, cause(exception)}
+
+  defp cause(%{reason: {:tls_alert, _alert}}), do: "TLS refused"
+  defp cause(%{reason: :econnrefused}), do: "Connection refused"
+  defp cause(%{reason: reason}) when reason in [:timeout, :etimedout], do: "Timed out"
+  defp cause(%{reason: reason}) when reason in [:closed, :econnreset], do: "TLS refused"
+  defp cause(_exception), do: "Not reachable from outside"
 end

@@ -40,19 +40,19 @@ final class SymphonyAddressTests: XCTestCase {
         XCTAssertEqual(SymphonyAddressRead.decode(Data(unknown.utf8)), SymphonyAddressRead(funnelPorts: []))
     }
 
-    func testTheStateRowsSayWhatIsUpInOneLineAndFailuresInSymphonysWords() {
+    func testTheStateRowsSayWhatIsUpInOneLineAndAFailureItsCauseInItsPlace() {
         let up = SymphonyAddressBlock.stateRow(active())
         XCTAssertEqual(up.value, "Funnel on · reachable from outside")
         XCTAssertEqual(up.status, .done)
-        XCTAssertNil(up.error)
+        XCTAssertFalse(up.isProblem)
 
         let tunnel = SymphonyAddressBlock.stateRow(active("symphony.tp.dev.br", via: "cloudflare"))
         XCTAssertEqual(tunnel.value, "Tunnel connected · DNS record set · reachable from outside")
 
-        let down = SymphonyAddressBlock.stateRow(active(reason: "Funnel isn't on."))
-        XCTAssertEqual(down.value, "Not reachable")
+        let down = SymphonyAddressBlock.stateRow(active(reason: "Funnel off"))
+        XCTAssertEqual(down.value, "Funnel off")
         XCTAssertEqual(down.status, .problem)
-        XCTAssertEqual(down.error, "Funnel isn't on.")
+        XCTAssertTrue(down.isProblem)
 
         var coming = active("symphony.tp.dev.br", via: "cloudflare")
         coming.state = .bringingUp
@@ -64,15 +64,20 @@ final class SymphonyAddressTests: XCTestCase {
 
         var failed = coming
         failed.state = .failed
-        failed.reason = "symphony.tp.dev.br couldn't be reached from outside."
+        failed.reason = "DNS points elsewhere"
+        XCTAssertEqual(SymphonyAddressBlock.stateRow(failed).value, "DNS points elsewhere")
+        XCTAssertTrue(SymphonyAddressBlock.stateRow(failed).isProblem)
+        failed.reason = nil
         XCTAssertEqual(SymphonyAddressBlock.stateRow(failed).value, "Failed")
-        XCTAssertEqual(SymphonyAddressBlock.stateRow(failed).error, failed.reason)
+        failed.reason = "DNS points elsewhere"
 
         var retiring = active()
         retiring.state = .retiring
         XCTAssertEqual(SymphonyAddressBlock.stateRow(retiring).status, .idle)
-        retiring.reason = "Symphony couldn't take it down: Tailscale refused to change Funnel."
+        XCTAssertEqual(SymphonyAddressBlock.stateRow(retiring).value, "Still up")
+        retiring.reason = "Not taken down: Tailscale refused to change Funnel."
         XCTAssertEqual(SymphonyAddressBlock.stateRow(retiring).status, .problem)
+        XCTAssertEqual(SymphonyAddressBlock.stateRow(retiring).value, "Not taken down: Tailscale refused to change Funnel.")
         retiring.state = .retired
         XCTAssertEqual(SymphonyAddressBlock.stateRow(retiring).value, "Taken down")
 
@@ -89,8 +94,33 @@ final class SymphonyAddressTests: XCTestCase {
         ]
         let block = SymphonyAddressBlock(read: SymphonyAddressRead(active: address), draft: SymphonyAddressDraft())
         XCTAssertEqual(block.consumerRows.map(\.label), ["Linear webhooks", "Hosts"])
-        XCTAssertEqual(block.consumerRows.map(\.error), ["Linear refused to move its webhook.", "Symphony couldn't move them."])
+        XCTAssertEqual(block.consumerRows.map(\.reason), ["Linear refused to move its webhook.", "Not moved"])
         XCTAssertEqual(SymphonyAddressBlock(read: SymphonyAddressRead(), draft: SymphonyAddressDraft()).consumerRows, [])
+    }
+
+    func testTheOldAddressNamesTheHostsThatKeepItUp() {
+        var address = active("symphony.tp.dev.br", via: "cloudflare")
+        var old = active()
+        old.state = .retiring
+        address.consumers = ["hosts": .init(result: "moving", waiting: ["tp-linux-1", "tp-windows"])]
+        var block = SymphonyAddressBlock(read: SymphonyAddressRead(active: address, retiring: [old]), draft: SymphonyAddressDraft())
+        XCTAssertEqual(block.stateRows.last?.value, "Up until tp-linux-1, tp-windows moves")
+        XCTAssertEqual(block.stateRows.last?.status, .working)
+
+        address.consumers = ["hosts": .init(result: "failed", reason: "tp-linux-1 hasn't moved", waiting: ["tp-linux-1"])]
+        block = SymphonyAddressBlock(read: SymphonyAddressRead(active: address, retiring: [old]), draft: SymphonyAddressDraft())
+        XCTAssertEqual(block.stateRows.last?.value, "Kept up: tp-linux-1 hasn't moved")
+        XCTAssertTrue(block.stateRows.last?.isProblem ?? false)
+        // Named on the address it keeps up, not again as a consumer.
+        XCTAssertEqual(block.consumerRows, [])
+
+        address.consumers = ["hosts": .init(result: "failed", waiting: ["tp-linux-1"])]
+        block = SymphonyAddressBlock(read: SymphonyAddressRead(active: address, retiring: [old]), draft: SymphonyAddressDraft())
+        XCTAssertEqual(block.stateRows.last?.value, "Kept up: tp-linux-1")
+
+        let decoded = SymphonyAddressRead.decode(
+            Data(#"{"active":{"id":"pad_1","via":"cloudflare","hostname":"s.tp.dev.br","state":"active","consumers":{"hosts":{"result":"moving","waiting":[{"id":"hst_1","name":"tp-linux-1"}]}}}}"#.utf8))
+        XCTAssertEqual(decoded?.active?.consumers["hosts"], .init(result: "moving", waiting: ["tp-linux-1"]))
     }
 
     func testTheFieldsMakeTheNameAndTheButtonSaysWhatItDoes() {
@@ -109,7 +139,7 @@ final class SymphonyAddressTests: XCTestCase {
         let read = SymphonyAddressRead(active: active(), choices: choices)
         block = SymphonyAddressBlock(read: read, draft: SymphonyAddressDraft.from(read.active, choices: choices))
         XCTAssertNil(block.actionTitle)
-        block.read.active = active(reason: "Funnel isn't on.")
+        block.read.active = active(reason: "Funnel off")
         XCTAssertEqual(block.actionTitle, "Check again")
 
         // Cloudflare: the subdomain under the zone, lowercased; a name Cloudflare won't take says why.
@@ -121,7 +151,7 @@ final class SymphonyAddressTests: XCTestCase {
         block.draft.subdomain = "a.b"
         XCTAssertEqual(block.nameError, "Use letters, digits and hyphens, without a dot.")
         XCTAssertNil(block.control)
-        XCTAssertEqual(block.actionWaitReason, "Choose a zone and type a subdomain")
+        XCTAssertEqual(block.actionWaitReason, "Choose a domain and type a subdomain")
         block.draft.subdomain = "-x"
         XCTAssertNotNil(block.nameError)
         block.draft.subdomain = String(repeating: "a", count: 64)

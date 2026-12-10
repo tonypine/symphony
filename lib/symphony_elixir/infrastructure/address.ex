@@ -31,20 +31,32 @@ defmodule SymphonyElixir.Infrastructure.Address do
      connector settle; a check that fails marks it `failed` with why, and nothing moves;
   3. make it the `active` address, the old one `retiring`;
   4. move the consumers to it: GitHub's webhooks (`SymphonyElixir.GitHub.WebhookSetup.move_to/2`),
-     Linear's (`SymphonyElixir.Linear.WebhookAddress.move_to/2`), and the hosts: the address's agent
+     Linear's (`SymphonyElixir.Linear.WebhookAddress.move_to/2`), and the hosts. The address's agent
      channel becomes the `:host_agent` `url` that `SymphonyElixir.Infrastructure.AgentUrl` gives a
      host at enrolment (`hand_to_hosts/1`), unless the operator set that address
-     (`SYMPHONY_AGENT_URL`);
-  5. take the old address down, once every consumer moved: a consumer that didn't keeps it up, and
-     choosing the address again retries.
+     (`SYMPHONY_AGENT_URL`: the hosts then stay where the operator put them). Every enrolled host
+     that reaches Symphony through another of its addresses, or that hasn't connected since
+     Symphony started (this Mac's own machine aside, which uses the loopback), is sent
+     `agent.address` with the new agent channel on its command stream
+     (`SymphonyElixir.Infrastructure.CommandStream`); the hosts wait until each one's command
+     stream connects at the new name (`host_reached/3`, from the `Host` its stream came with).
+     A host that declines it, or that hasn't connected there within a few minutes, is named, and
+     still moves when it connects later;
+  5. take the old address down, once every consumer moved, every host included: a consumer that
+     didn't keeps it up, and choosing the address again retries.
 
   Choosing the address that is active again runs the same steps on it: it is checked, the consumers
   move, and any address still retiring goes down.
 
   At start the active and retiring addresses come up again: Funnel's paths and the tunnel's ingress
-  point at the port Symphony listens on now, and each connector runs. A switch a restart cut short is
-  `failed`. A connector that stops is written on its address at once, and the address is checked
-  again.
+  point at the port Symphony listens on now, each connector runs, and the hosts the active address
+  still waits for are sent `agent.address` again (the command stream keeps commands in memory). A
+  switch a restart cut short is `failed`. A Funnel someone turned on by hand while Symphony had no
+  address is adopted at start as the active address, so a switch takes it down. A connector that
+  stops is written on its address at once, and the address is checked again.
+
+  Each failure is a short cause, one line in the app: `No DNS record yet`, `DNS points elsewhere`,
+  `TLS refused`, `Health answered 502`, `Funnel off`, `Tunnel not connected`.
   """
 
   use GenServer
@@ -56,10 +68,12 @@ defmodule SymphonyElixir.Infrastructure.Address do
   alias SymphonyElixir.Infrastructure
 
   alias SymphonyElixir.Infrastructure.{
+    CommandStream,
     DomainProvider,
     DomainProviderAccount,
     Entity,
     Funnel,
+    Host,
     Provider,
     ProviderAccount,
     PublicAddress,
@@ -81,6 +95,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @subdomain ~r/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
   @attempts 36
   @wait_ms 5_000
+  @host_wait_ms 180_000
 
   @typedoc "An address as the read API shows it."
   @type view :: %{required(atom()) => term()}
@@ -90,7 +105,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
   port), `tailscale` (the CLI runner `Funnel` uses), `reachable` (`fn hostname -> :ok | {:error,
   sentence} end`), `tunnels` (the `Tunnels` server), `install` (`fn -> {:ok, path} | {:error,
   sentence} end`), `github` and `linear` (`fn url -> :ok | :none | {:error, sentence} end`),
-  `attempts`, `wait_ms` and `sleep`.
+  `command` (`fn host_id, command -> _ end`, which sends a host's agent a command), `reached` (`fn ->
+  %{host_id => hostname} end`, the name each host's command stream last connected at),
+  `host_wait_ms` (how long the hosts have to connect at the new name), `attempts`, `wait_ms` and
+  `sleep`.
   """
   @type deps :: %{required(atom()) => term()}
 
@@ -239,6 +257,19 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @spec switch(map(), GenServer.server()) :: {:ok, view()} | {:error, term()}
   def switch(params, server \\ __MODULE__) when is_map(params), do: GenServer.call(server, {:switch, params}, 30_000)
 
+  @doc """
+  A host's command stream connected at `hostname` (the `Host` it came with): a host the active
+  address waits for has moved once it connects at that address's name.
+  """
+  @spec host_reached(String.t(), String.t(), GenServer.server()) :: :ok
+  def host_reached(host_id, hostname, server \\ __MODULE__) when is_binary(host_id) and is_binary(hostname),
+    do: GenServer.cast(server, {:host_reached, host_id, hostname})
+
+  @doc "A host's agent declined `agent.address`, saying `why`: the active address names it."
+  @spec host_declined(String.t(), String.t(), GenServer.server()) :: :ok
+  def host_declined(host_id, why, server \\ __MODULE__) when is_binary(host_id) and is_binary(why),
+    do: GenServer.cast(server, {:host_declined, host_id, why})
+
   @doc "A connector stopped (`Tunnels`' `on_stop`): its addresses say so, and are checked again."
   @spec tunnel_stopped(GenServer.server(), String.t(), String.t()) :: :ok
   def tunnel_stopped(server \\ __MODULE__, tunnel_id, sentence), do: GenServer.cast(server, {:tunnel_stopped, tunnel_id, sentence})
@@ -252,7 +283,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   @impl true
   def init(opts) do
-    state = %{opts: opts, task: nil}
+    state = %{opts: opts, task: nil, reached: %{}, retire_after_task: false}
     if Keyword.get(opts, :boot, true), do: {:ok, state, {:continue, :boot}}, else: {:ok, state}
   end
 
@@ -271,7 +302,19 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
   end
 
+  def handle_call(:reached, _from, state), do: {:reply, state.reached, state}
+
   @impl true
+  def handle_cast({:host_reached, host_id, hostname}, state) do
+    state = put_in(state.reached[host_id], hostname)
+    if host_moved(host_id, hostname), do: {:noreply, retire_when_free(state)}, else: {:noreply, state}
+  end
+
+  def handle_cast({:host_declined, host_id, why}, state) do
+    :ok = host_refused(host_id, why)
+    {:noreply, state}
+  end
+
   def handle_cast({:tunnel_stopped, tunnel_id, sentence}, state) do
     stopped = record_stopped(tunnel_id, sentence)
     # A switch under way checks the address itself.
@@ -281,16 +324,33 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @impl true
   def handle_info({ref, _result}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    {:noreply, %{state | task: nil}}
+    {:noreply, after_task(state)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = state) do
     Logger.error("address.switch_crashed reason=#{inspect(reason)}")
-    fail_unfinished("Symphony's switch stopped before it finished.", deps(state.opts))
-    {:noreply, %{state | task: nil}}
+    fail_unfinished("Switch stopped: choose it again", deps(state.opts))
+    {:noreply, after_task(state)}
+  end
+
+  def handle_info({:hosts_deadline, address_id}, state) do
+    :ok = hosts_late(address_id)
+    {:noreply, state}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  # The last host moved while a task ran: the old addresses go down once it ends.
+  defp after_task(%{retire_after_task: true} = state), do: retire_when_free(%{state | task: nil, retire_after_task: false})
+  defp after_task(state), do: %{state | task: nil}
+
+  defp retire_when_free(%{task: %Task{}} = state), do: %{state | retire_after_task: true}
+
+  # Only a host the active address waits for gets here: there is an active address.
+  defp retire_when_free(state) do
+    active = active()
+    start_task(state, fn deps -> retire_when_moved(active.consumers, active, deps) end)
+  end
 
   defp start_task(state, fun) do
     deps = deps(state.opts)
@@ -310,11 +370,21 @@ defmodule SymphonyElixir.Infrastructure.Address do
       install: Keyword.get(opts, :install, &Tunnels.install/0),
       github: Keyword.get(opts, :github, &WebhookSetup.move_to/1),
       linear: Keyword.get(opts, :linear, &Linear.WebhookAddress.move_to/1),
+      command: Keyword.get(opts, :command, &CommandStream.send/2),
+      reached: Keyword.get(opts, :reached, fn -> reached(server) end),
+      host_wait_ms: Keyword.get(opts, :host_wait_ms, @host_wait_ms),
       attempts: Keyword.get(opts, :attempts, @attempts),
       wait_ms: Keyword.get(opts, :wait_ms, @wait_ms),
       sleep: Keyword.get(opts, :sleep, &Process.sleep/1),
       server: server
     }
+  end
+
+  # The name each host's command stream last connected at, since the owner started.
+  defp reached(server) do
+    GenServer.call(server, :reached)
+  catch
+    :exit, _not_running -> %{}
   end
 
   # The port Symphony listens on, else the one symphony.yml pins.
@@ -436,9 +506,9 @@ defmodule SymphonyElixir.Infrastructure.Address do
     end
   end
 
-  # The old addresses go down only once every consumer moved off them.
+  # The old addresses go down only once every consumer moved off them, every host included.
   defp retire_when_moved(consumers, record, deps) do
-    if Enum.all?(consumers, fn {_consumer, %{"result" => result}} -> result != "failed" end), do: retire_others(record, deps)
+    if Enum.all?(consumers || %{}, fn {_consumer, %{"result" => result}} -> result in ["moved", "none"] end), do: retire_others(record, deps)
     :ok
   end
 
@@ -541,8 +611,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp checks(%{via: "tailscale"} = record, deps) do
     funnel = Funnel.on?(record.port, @public_paths, deps.tailscale)
-    reachable = if funnel, do: deps.reachable.(record.hostname), else: {:error, "Funnel isn't on."}
-    {%{"funnel" => funnel, "reachable" => reachable == :ok}, first_failure([{funnel, "Funnel isn't on."}, reachable])}
+    reachable = if funnel, do: deps.reachable.(record.hostname), else: {:error, "Funnel off"}
+    {%{"funnel" => funnel, "reachable" => reachable == :ok}, first_failure([{funnel, "Funnel off"}, reachable])}
   end
 
   defp checks(%{via: "cloudflare"} = record, deps) do
@@ -551,15 +621,15 @@ defmodule SymphonyElixir.Infrastructure.Address do
            {:ok, "healthy"} <- Cloudflare.tunnel_status(input, record.cloudflare_account_id, record.tunnel_id) do
         :ok
       else
-        {:ok, _status} -> {:error, "The tunnel isn't connected: cloudflared hasn't reached Cloudflare."}
+        {:ok, _status} -> {:error, "Tunnel not connected"}
         {:refused, sentence} -> {:error, sentence}
         {:error, sentence} -> {:error, sentence}
       end
 
-    reachable = if connected == :ok, do: deps.reachable.(record.hostname), else: {:error, "The tunnel isn't connected."}
+    reachable = if connected == :ok, do: deps.reachable.(record.hostname), else: {:error, "Tunnel not connected"}
     dns = record.dns_record_id != nil
     checks = %{"tunnel" => connected == :ok, "dns" => dns, "reachable" => reachable == :ok}
-    {checks, first_failure([connected, {dns, "The DNS record isn't set."}, reachable])}
+    {checks, first_failure([connected, {dns, "No DNS record yet"}, reachable])}
   end
 
   defp first_failure(results) do
@@ -603,24 +673,107 @@ defmodule SymphonyElixir.Infrastructure.Address do
     consumers = %{
       "github" => consumer_result(deps.github.(url)),
       "linear" => consumer_result(deps.linear.(url)),
-      # The hosts got the address in step 3 (`hand_to_hosts/1`).
-      "hosts" => %{"result" => "moved"}
+      # New hosts get the address at enrolment from step 3 (`hand_to_hosts/1`); enrolled ones move here.
+      "hosts" => move_hosts(record, deps)
     }
 
-    payload =
-      put_reason(
-        %{
-          address_id: record.id,
-          hostname: record.hostname,
-          github: consumers["github"]["result"],
-          linear: consumers["linear"]["result"],
-          hosts: consumers["hosts"]["result"]
-        },
-        consumers
-      )
-
-    {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", payload}])
+    {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
     consumers
+  end
+
+  defp consumers_payload(record, consumers) do
+    put_reason(
+      %{
+        address_id: record.id,
+        hostname: record.hostname,
+        github: consumers["github"]["result"],
+        linear: consumers["linear"]["result"],
+        hosts: consumers["hosts"]["result"]
+      },
+      consumers
+    )
+  end
+
+  # The enrolled hosts on another of Symphony's addresses (or not heard from since start) are sent
+  # the new agent channel; the hosts are `moving` until each connects at the new name.
+  defp move_hosts(record, deps) do
+    hosts = Store.read(fn -> Enum.filter(Store.all(Host), & &1.agent_credential_hash) end)
+
+    cond do
+      operator_url?() or hosts == [] ->
+        %{"result" => "none"}
+
+      waiting = hosts_to_move(hosts, record, deps) ->
+        send_address(waiting, record, deps)
+        %{"result" => "moving", "waiting" => waiting}
+
+      true ->
+        %{"result" => "moved"}
+    end
+  end
+
+  defp hosts_to_move(hosts, record, deps) do
+    reached = deps.reached.()
+    others = for %{state: state, hostname: hostname} <- records(), state in ["active", "retiring"], do: hostname
+    waiting = for host <- hosts, moves?(host, reached[host.id], record.hostname, others), do: %{"id" => host.id, "name" => host.name}
+    if waiting != [], do: waiting
+  end
+
+  defp moves?(_host, hostname, hostname, _others), do: false
+  defp moves?(host, nil, _hostname, _others), do: host.machine_identity == nil
+  defp moves?(_host, reached, _hostname, others), do: reached in others
+
+  defp send_address(waiting, record, deps) do
+    command = %{type: "agent.address", url: "https://" <> record.hostname <> "/agent"}
+    Enum.each(waiting, &deps.command.(&1["id"], Map.put(command, :host_id, &1["id"])))
+    Process.send_after(deps.server, {:hosts_deadline, record.id}, deps.host_wait_ms)
+  end
+
+  defp operator_url? do
+    config = Application.get_env(:symphony_elixir, :host_agent, [])
+    is_binary(config[:url]) and config[:url] != "" and not Keyword.get(config, :url_from_address, false)
+  end
+
+  # A host the active address waits for connected at its name: true once no host is left to wait for.
+  defp host_moved(host_id, hostname) do
+    with %{hostname: ^hostname, consumers: %{"hosts" => %{"waiting" => waiting} = hosts} = consumers} = record <- active(),
+         true <- Enum.any?(waiting, &(&1["id"] == host_id)) do
+      left = Enum.reject(waiting, &(&1["id"] == host_id))
+      hosts = if left == [], do: %{"result" => "moved"}, else: %{hosts | "waiting" => left}
+      consumers = %{consumers | "hosts" => hosts}
+      {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
+      left == []
+    else
+      _not_waited_for -> false
+    end
+  end
+
+  defp host_refused(host_id, why) do
+    with %{consumers: %{"hosts" => %{"waiting" => waiting}}} = record <- active(),
+         %{"name" => name} <- Enum.find(waiting, &(&1["id"] == host_id)) do
+      hosts_failed(record, "#{name} declined: #{why}")
+    else
+      _not_waited_for -> :ok
+    end
+  end
+
+  defp hosts_late(address_id) do
+    case Store.read(fn -> Store.get(PublicAddress, address_id) end) do
+      %{state: "active", consumers: %{"hosts" => %{"result" => "moving", "waiting" => waiting}}} = record ->
+        hosts_failed(record, not_moved(Enum.map(waiting, & &1["name"])))
+
+      _moved_or_gone ->
+        :ok
+    end
+  end
+
+  defp not_moved([name]), do: "#{name} hasn't moved"
+  defp not_moved(names), do: "#{Enum.join(names, ", ")} haven't moved"
+
+  defp hosts_failed(record, reason) do
+    consumers = Map.update!(record.consumers, "hosts", &Map.merge(&1, %{"result" => "failed", "reason" => reason}))
+    {:ok, _record} = update(record.id, %{consumers: consumers}, [{"infrastructure.address_consumers_moved", consumers_payload(record, consumers)}])
+    :ok
   end
 
   defp consumer_result(:ok), do: %{"result" => "moved"}
@@ -659,7 +812,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp retired({:error, sentence}, old) do
     payload = %{address_id: old.id, hostname: old.hostname, result: "failed", reason: sentence}
-    update(old.id, %{reason: "Symphony couldn't take it down: " <> sentence}, [{"infrastructure.address_checked", payload}])
+    update(old.id, %{reason: "Not taken down: " <> sentence}, [{"infrastructure.address_checked", payload}])
   end
 
   # Inside the write: the tunnel's token goes from the secret store's index with its event.
@@ -728,12 +881,55 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @doc false
   @spec boot(deps()) :: :ok
   def boot(deps) do
-    fail_unfinished("Symphony restarted before the switch finished: choose the address again.", deps)
+    fail_unfinished("Restarted mid-switch: choose it again", deps)
+    adopt_funnel(deps)
 
     if active = active(), do: hand_to_hosts("https://" <> active.hostname <> "/agent")
 
     for %{state: state} = record <- records(), state in ["active", "retiring"] do
       record |> come_back(deps) |> came_back(record)
+    end
+
+    resend_to_waiting_hosts(deps)
+  end
+
+  # A Funnel turned on by hand before Symphony had an address is the address: kept as the active
+  # one, so a switch takes it down.
+  defp adopt_funnel(deps) do
+    with [] <- for(%{state: state} = record <- records(), state in @live, do: record),
+         {:ok, hostname} <- Funnel.public_name(deps.tailscale),
+         {:ok, port} <- port(deps) do
+      now = DateTime.utc_now()
+
+      {:ok, _record, _events} =
+        Store.write(fn ->
+          account = network_account_id()
+          attrs = %{via: "tailscale", account_id: account, hostname: hostname, state: "active", port: port}
+          attrs = Map.merge(attrs, %{checks: %{"funnel" => true}, consumers: %{}})
+          record = Entity.new(PublicAddress, attrs, now)
+          :ok = Store.insert(PublicAddress, record)
+          payload = %{address_id: record.id, hostname: hostname, previous_address_ids: [], adopted: true}
+          {:ok, record, [event("infrastructure.address_activated", payload, now)]}
+        end)
+
+      Logger.info("address.funnel_adopted hostname=#{hostname}")
+    end
+
+    :ok
+  end
+
+  # Inside a transaction: the first Tailscale network account, which the adopted Funnel comes through.
+  defp network_account_id do
+    providers = for %{role: "network", driver: "tailscale"} = provider <- Store.all(Provider), into: MapSet.new(), do: provider.id
+    Enum.find_value(Store.all(ProviderAccount), &(MapSet.member?(providers, &1.provider_id) && &1.id))
+  end
+
+  # The command stream keeps commands in memory: the hosts the active address still waits for get
+  # theirs again.
+  defp resend_to_waiting_hosts(deps) do
+    case active() do
+      %{consumers: %{"hosts" => %{"waiting" => [_ | _] = waiting}}} = active -> send_address(waiting, active, deps)
+      _none -> :ok
     end
 
     :ok

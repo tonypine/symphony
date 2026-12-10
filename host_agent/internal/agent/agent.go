@@ -201,7 +201,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
 	a.commandStream.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
-	a.commandStream.Answered = a.restartAfterUpdate
+	a.commandStream.Answered = a.commandAnswered
 	a.commandStream.Connected = a.commandStreamHeard
 	downloadClaudeCode := a.DownloadClaudeCode
 	if downloadClaudeCode == nil {

@@ -1275,7 +1275,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [address_id: :string, hostname: :string],
-      optional: [previous_address_ids: {:list, :string}] ++ @signal,
+      optional: [previous_address_ids: {:list, :string}, adopted: :boolean] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.address_consumers_moved" => %{
@@ -1286,7 +1286,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         hostname: :string,
         github: {:enum, ~w(moved none failed)},
         linear: {:enum, ~w(moved none failed)},
-        hosts: {:enum, ~w(moved none failed)}
+        hosts: {:enum, ~w(moved moving none failed)}
       ],
       optional: [reason: :string] ++ @signal,
       idempotency: :writer

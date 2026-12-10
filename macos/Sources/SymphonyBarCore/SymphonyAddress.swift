@@ -9,14 +9,17 @@ import Foundation
 
 /// One of Symphony's addresses, as the read answers it.
 public struct SymphonyAddress: Equatable, Identifiable {
-    /// A consumer moved to it, or not: GitHub's webhooks, Linear's, the hosts.
+    /// A consumer moved to it, or not: GitHub's webhooks, Linear's, the hosts (`moving` while Symphony waits for
+    /// each enrolled host to connect at the new name, the names it waits for in `waiting`).
     public struct Consumer: Equatable {
         public var result: String
         public var reason: String?
+        public var waiting: [String]
 
-        public init(result: String, reason: String? = nil) {
+        public init(result: String, reason: String? = nil, waiting: [String] = []) {
             self.result = result
             self.reason = reason
+            self.waiting = waiting
         }
     }
 
@@ -111,9 +114,14 @@ public struct SymphonyAddressRead: Equatable {
     }
 
     public static func decode(_ data: Data) -> SymphonyAddressRead? {
+        struct Host: Decodable {
+            let name: String
+        }
+
         struct Consumer: Decodable {
             let result: String
             let reason: String?
+            let waiting: [Host]?
         }
 
         struct Address: Decodable {
@@ -134,7 +142,9 @@ public struct SymphonyAddressRead: Equatable {
                     SymphonyAddress(
                         id: id, via: via, accountID: accountId, hostname: hostname, url: url, zone: zone, subdomain: subdomain, state: state,
                         reason: reason, checks: checks ?? [:],
-                        consumers: (consumers ?? [:]).mapValues { SymphonyAddress.Consumer(result: $0.result, reason: $0.reason) }
+                        consumers: (consumers ?? [:]).mapValues {
+                            SymphonyAddress.Consumer(result: $0.result, reason: $0.reason, waiting: ($0.waiting ?? []).map(\.name))
+                        }
                     )
                 }
             }
@@ -171,7 +181,8 @@ public struct SymphonyAddressRead: Equatable {
     public var publicURL: String? { active?.url }
 }
 
-/// What the block's fields hold: the account picked, and for Cloudflare the zone and the subdomain typed.
+/// What the block's fields hold: the account picked, and for Cloudflare the domain (Cloudflare's zone) and the
+/// subdomain typed.
 public struct SymphonyAddressDraft: Equatable {
     public var choiceID: String?
     public var zone: String?
@@ -199,7 +210,7 @@ public struct SymphonyAddressBlock: Equatable {
     public static let throughLabel = "Reach Symphony through"
     public static let addAccountTitle = "Add one in Infrastructure"
     public static let nameLabel = "Name"
-    public static let zoneLabel = "Zone"
+    public static let domainLabel = "Domain"
     public static let subdomainLabel = "Subdomain"
     public static let limitsLabel = "Limits"
     public static let subdomainPlaceholder = "symphony"
@@ -213,23 +224,25 @@ public struct SymphonyAddressBlock: Equatable {
         return (1...63).contains(text.count) && text.allSatisfy(allowed.contains) && text.first != "-" && text.last != "-"
     }
 
-    /// One address's state row: its name, a dot and a word, and the line under it.
+    /// One address's state row, one line: its name, a dot and its state, or the cause of a failure in the problem
+    /// colour ("No DNS record yet", "TLS refused", "Health answered 502").
     public struct StateRow: Equatable, Identifiable {
         public var id: String
         public var hostname: String
         public var status: DesignTokens.Status
         public var live: Bool
-        /// "Funnel on · reachable from outside", "Bringing it up", "Failed".
+        /// "Funnel on · reachable from outside", "Bringing it up", "DNS points elsewhere".
         public var value: String
-        /// Why it isn't up, in Symphony's words.
-        public var error: String?
+
+        /// The value says what failed.
+        public var isProblem: Bool { status == .problem }
     }
 
-    /// A consumer that didn't move to the active address, and why.
+    /// A consumer that didn't move to the active address, one line: what it is, and why.
     public struct ConsumerRow: Equatable, Identifiable {
         public var id: String
         public var label: String
-        public var error: String
+        public var reason: String
     }
 
     public var read: SymphonyAddressRead
@@ -296,35 +309,50 @@ public struct SymphonyAddressBlock: Equatable {
     /// Why the button is off: a switch under way, or a name the fields don't make yet.
     public var actionWaitReason: String? {
         if switching { return "Symphony is switching its address" }
-        if control == nil { return choice?.isTailscale == false ? "Choose a zone and type a subdomain" : "Choose how to reach Symphony" }
+        if control == nil { return choice?.isTailscale == false ? "Choose a domain and type a subdomain" : "Choose how to reach Symphony" }
         return nil
     }
 
     /// The addresses' state rows: the active one, the one a switch brings up or that failed, then those still being
-    /// taken down.
+    /// taken down, each naming the hosts that keep it up.
     public var stateRows: [StateRow] {
-        [read.active, read.pending].compactMap { $0 }.map(Self.stateRow) + read.retiring.map(Self.stateRow)
+        let hosts = read.active?.consumers["hosts"]
+        return [read.active, read.pending].compactMap { $0 }.map { Self.stateRow($0) } + read.retiring.map { Self.stateRow($0, hosts: hosts) }
     }
 
-    /// The consumers that didn't move to the active address.
+    /// The consumers that didn't move to the active address. The hosts are named on the address they keep up, when
+    /// there is one.
     public var consumerRows: [ConsumerRow] {
         guard let active = read.active else { return [] }
         return [("github", "GitHub webhooks"), ("linear", "Linear webhooks"), ("hosts", "Hosts")].compactMap { key, label in
             guard let consumer = active.consumers[key], consumer.result == "failed" else { return nil }
-            return ConsumerRow(id: key, label: label, error: consumer.reason ?? "Symphony couldn't move them.")
+            if key == "hosts", !read.retiring.isEmpty { return nil }
+            return ConsumerRow(id: key, label: label, reason: consumer.reason ?? "Not moved")
         }
     }
 
-    static func stateRow(_ address: SymphonyAddress) -> StateRow {
+    static func stateRow(_ address: SymphonyAddress, hosts: SymphonyAddress.Consumer? = nil) -> StateRow {
         let row = { (status: DesignTokens.Status, live: Bool, value: String) in
-            StateRow(id: address.id, hostname: address.hostname, status: status, live: live, value: value, error: address.reason)
+            StateRow(id: address.id, hostname: address.hostname, status: status, live: live, value: value)
         }
         switch address.state {
         case .bringingUp: return row(.working, true, bringingUpLine(address))
-        case .failed: return row(.problem, false, "Failed")
-        case .retiring: return row(address.reason == nil ? .idle : .problem, false, "Still up")
+        case .failed: return row(.problem, false, address.reason ?? "Failed")
+        case .retiring:
+            if let reason = address.reason { return row(.problem, false, reason) }
+            return keptUpRow(hosts, row: row)
         case .retired: return row(.idle, false, "Taken down")
-        case .active: return row(address.reason == nil ? .done : .problem, false, address.reason == nil ? upLine(address) : "Not reachable")
+        case .active: return address.reason.map { row(.problem, false, $0) } ?? row(.done, false, upLine(address))
+        }
+    }
+
+    /// A retiring address kept up for the hosts: those still on their way to the new one, or those that didn't make it.
+    static func keptUpRow(_ hosts: SymphonyAddress.Consumer?, row: (DesignTokens.Status, Bool, String) -> StateRow) -> StateRow {
+        guard let hosts, !hosts.waiting.isEmpty else { return row(.idle, false, "Still up") }
+        let names = hosts.waiting.joined(separator: ", ")
+        switch hosts.result {
+        case "moving": return row(.working, true, "Up until \(names) moves")
+        default: return row(.problem, false, "Kept up: \(hosts.reason ?? names)")
         }
     }
 

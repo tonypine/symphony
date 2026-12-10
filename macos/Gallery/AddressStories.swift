@@ -4,8 +4,9 @@ import SymphonyBarUI
 
 // Settings › Symphony › Address: Symphony's public address, as the block draws it. Tailscale up; Cloudflare picked
 // while Tailscale is up (Switch); a switch bringing a Cloudflare name up; that name failing its check from outside, the
-// Tailscale address still up; Cloudflare up with Linear's webhook not moved and the old address still up; the active
-// address down (Check again); no network or domain account yet. Then the rows the GitHub and Linear blocks and the
+// Tailscale address still up; Cloudflare up with the old address kept up while two hosts move, then for one that
+// didn't; Cloudflare up with Linear's webhook not moved; the active address down (Check again); no network or domain
+// account yet. Then the rows the GitHub and Linear blocks and the
 // Infrastructure page draw from it.
 
 private let addressTailnet = SymphonyAddressChoice(
@@ -39,8 +40,14 @@ let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
     var notMoved = tunnelAddress(state: .active, checks: connected)
     notMoved.consumers = [
         "github": .init(result: "moved"), "hosts": .init(result: "moved"),
-        "linear": .init(result: "failed", reason: "Linear refused to move its webhook: Symphony's API key needs a workspace admin's access."),
+        "linear": .init(result: "failed", reason: "Linear's API key needs a workspace admin"),
     ]
+    var hostsMoving = tunnelAddress(state: .active, checks: connected)
+    hostsMoving.consumers = [
+        "github": .init(result: "moved"), "linear": .init(result: "moved"), "hosts": .init(result: "moving", waiting: ["tp-linux-1", "tp-windows"]),
+    ]
+    var hostLate = hostsMoving
+    hostLate.consumers["hosts"] = .init(result: "failed", reason: "tp-windows hasn't moved", waiting: ["tp-windows"])
     return [
         ("tailscale-up", SymphonyAddressBlock(read: SymphonyAddressRead(active: funnelAddress(), choices: addressChoices), draft: tailnetDraft)),
         ("cloudflare-picked", SymphonyAddressBlock(read: SymphonyAddressRead(active: funnelAddress(), choices: addressChoices), draft: cloudflareDraft)),
@@ -60,7 +67,7 @@ let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
                     active: funnelAddress(),
                     pending: tunnelAddress(
                         state: .failed, checks: ["tunnel": true, "dns": true, "reachable": false],
-                        reason: "symphony.tp.dev.br couldn't be reached from outside."
+                        reason: "DNS points elsewhere"
                     ),
                     choices: addressChoices
                 ),
@@ -68,16 +75,28 @@ let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
             )
         ),
         (
+            "hosts-moving",
+            SymphonyAddressBlock(
+                read: SymphonyAddressRead(active: hostsMoving, retiring: [funnelAddress(state: .retiring)], choices: addressChoices), draft: cloudflareDraft
+            )
+        ),
+        (
+            "host-not-moved",
+            SymphonyAddressBlock(
+                read: SymphonyAddressRead(active: hostLate, retiring: [funnelAddress(state: .retiring)], choices: addressChoices), draft: cloudflareDraft
+            )
+        ),
+        (
             "webhook-not-moved",
             SymphonyAddressBlock(
-                read: SymphonyAddressRead(active: notMoved, retiring: [funnelAddress(state: .retiring)], choices: addressChoices), draft: cloudflareDraft
+                read: SymphonyAddressRead(active: notMoved, choices: addressChoices), draft: cloudflareDraft
             )
         ),
         (
             "down",
             SymphonyAddressBlock(
                 read: SymphonyAddressRead(
-                    active: funnelAddress(reason: "Funnel isn't allowed for this Mac: allow it in the tailnet's policy, in Tailscale's admin console."),
+                    active: funnelAddress(reason: "Funnel off"),
                     choices: addressChoices
                 ),
                 draft: tailnetDraft

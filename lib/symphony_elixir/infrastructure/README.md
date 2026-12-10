@@ -330,7 +330,7 @@ the view again on each notice. Nothing polls.
 - **Tailscale:** the name is this Mac's tailnet name, fixed. `Funnel` publishes only the public paths
   (`Address.public_paths/0`: the two webhooks, health, `/agent`, `/join`, `/run-api`) to `127.0.0.1:<port>`
   on port 443; Funnel serves 443, 8443 and 10000 only, and Tailscale must run on the Mac.
-- **Cloudflare:** a zone of the account and a subdomain. One named tunnel per account (`symphony`,
+- **Cloudflare:** a domain of the account (Cloudflare's zone) and a subdomain. One named tunnel per account (`symphony`,
   `config_src: cloudflare`), its ingress put through the API (each live name, the public paths only, then
   `http_status:404`), a proxied CNAME to `<tunnel>.cfargotunnel.com` found and updated, never duplicated (a
   record of another type is refused with a sentence). The tunnel token is a secret
@@ -340,14 +340,24 @@ the view again on each notice. Nothing polls.
 - **The switch:** bring the new address up, then check it from outside (`Reachability`: the name resolved
   at 1.1.1.1, `GET https://<ip>/api/v1/health` with SNI, 36 tries 5 s apart). Only then: it becomes
   active, GitHub's hooks move (`WebhookSetup.move_to/2`), Linear's webhooks move
-  (`Linear.WebhookAddress.move_to/2`), and hosts get its `/agent` as `:host_agent` `url` (unless the
-  operator set one). Then the old address is taken down, unless a consumer didn't move: it stays
-  `retiring` and choosing the new address again retries. A failed check moves nothing: the record is
-  `failed` with the sentence, the connector stops, the tunnel and DNS record stay for the next try.
+  (`Linear.WebhookAddress.move_to/2`), new hosts enrol at its `/agent` (`:host_agent` `url`, unless the
+  operator set one, which keeps the hosts where the operator put them), and the enrolled hosts move: each
+  host whose command stream came through another of Symphony's names, or that hasn't connected since start
+  (this Mac's own machine aside), is sent `agent.address` with the new `/agent`. The agent stores it as its
+  `config/url`, acks, and reconnects there at once (`host_agent/internal/agent/address.go`); the `Host` its
+  stream comes with (`Address.host_reached/3`) confirms it. The hosts are `moving` until every one has
+  connected at the new name; one that declines, or hasn't connected within 3 minutes, is named on the
+  address it keeps up, and still moves when it connects later. Then the old address is taken down, unless
+  a consumer didn't move: it stays `retiring` and choosing the new address again retries. A failed check
+  moves nothing: the record is `failed` with the cause (`No DNS record yet`, `DNS points elsewhere`,
+  `TLS refused`, `Health answered 502`, `Tunnel not connected`, `Funnel off`), the connector stops, the
+  tunnel and DNS record stay for the next try.
 - **At start:** a switch cut short is `failed`; the active and retiring addresses come up again on the
-  port Symphony listens on (Funnel again, or the ingress put again and the connector run).
-- Hosts enrolled before a switch keep the address they enrolled with; a Funnel set by hand, with no
-  record, is not taken down.
+  port Symphony listens on (Funnel again, or the ingress put again and the connector run), and the hosts
+  the active address waits for are sent `agent.address` again. A Funnel turned on by hand while Symphony
+  keeps no address is adopted as the active address, so a switch takes it down.
+- A run started before a switch keeps the Run API address it started with: once the old address is
+  down, its reports go nowhere until it ends.
 
 ## Invariants
 

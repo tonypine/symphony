@@ -439,3 +439,38 @@ func TestAnsweredIsToldOfEachCommandOnceSymphonyHasTheAnswer(t *testing.T) {
 		t.Fatalf("answered %v", answered)
 	}
 }
+
+func TestMoveEndsTheSessionAndTheNextConnectsAtTheNewAddressResumingAfterTheLastCommand(t *testing.T) {
+	old := &symphony{serve: func(_ int, w http.ResponseWriter) bool {
+		_, _ = fmt.Fprint(w, event(5, "agent.address"))
+		return true
+	}}
+	moved := &symphony{serve: func(_ int, w http.ResponseWriter) bool { return true }}
+	oldServer, newServer := httptest.NewServer(old), httptest.NewServer(moved)
+	t.Cleanup(oldServer.Close)
+	t.Cleanup(newServer.Close)
+	var logs bytes.Buffer
+	stream := New(oldServer.URL+"/agent", "agc_1.secret", log.New(&logs, "", 0))
+	// A long backoff: the move must not wait for it.
+	stream.MinBackoff, stream.MaxBackoff = time.Hour, time.Hour
+	stream.Answered = func(command Command, outcome error) {
+		if command.Type == "agent.address" && outcome == nil {
+			stream.Move(newServer.URL + "/agent/")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	handler := &recorder{}
+	go func() { done <- stream.Run(ctx, handler.handle) }()
+	waitFor(t, func() bool { connections, _ := moved.seen(); return len(connections) == 1 })
+	cancel()
+	<-done
+	connections, _ := moved.seen()
+	_, oldAcks := old.seen()
+	if fmt.Sprint(connections) != "[5]" || fmt.Sprint(oldAcks) != "[5]" || fmt.Sprint(handler.ids()) != "[5]" {
+		t.Fatalf("new connections %v, old acks %v, handled %v", connections, oldAcks, handler.ids())
+	}
+	if !strings.Contains(logs.String(), "moved to "+newServer.URL+"/agent") {
+		t.Fatalf("logs %q", logs.String())
+	}
+}

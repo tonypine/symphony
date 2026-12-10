@@ -26,7 +26,7 @@ final class SymphonyAddressBlockViewTests: XCTestCase {
         let domain = height(
             block(SymphonyAddressRead(choices: [tailnet, cloudflare]), SymphonyAddressDraft(choiceID: cloudflare.id, zone: "tp.dev.br", subdomain: "symphony"))
         )
-        XCTAssertGreaterThan(domain, tailscale, "Zone and Subdomain take the Limits row's place, and one more")
+        XCTAssertGreaterThan(domain, tailscale, "Domain and Subdomain take the Limits row's place, and one more")
 
         let up = SymphonyAddress(id: "pad_1", via: "tailscale", accountID: "pac_t", hostname: "mac.tail1234.ts.net", state: .active, checks: ["funnel": true, "reachable": true])
         var down = up

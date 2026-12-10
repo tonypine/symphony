@@ -1,7 +1,7 @@
 import SwiftUI
 import SymphonyBarCore
 
-/// What the Address block does: pick the account, the zone, type the subdomain, switch, and open Infrastructure when
+/// What the Address block does: pick the account, the domain, type the subdomain, switch, and open Infrastructure when
 /// there is no account to pick.
 public struct SymphonyAddressActions {
     public var choose: (String) -> Void
@@ -25,8 +25,9 @@ public struct SymphonyAddressActions {
 }
 
 /// Settings › Symphony › Address: "Reach Symphony through" (a Tailscale network or a Cloudflare account); for Tailscale
-/// this Mac's fixed name and Funnel's limits, for Cloudflare the zone and the subdomain; the name with Turn on, Switch
-/// or Check again; then each address's state on one row, the consumers that didn't move, and a refused switch.
+/// this Mac's fixed name and Funnel's limits, for Cloudflare the domain and the subdomain; the name with Turn on, Switch
+/// or Check again; then each address's state on one row (a failure's cause in its place), the consumers that didn't
+/// move, and a refused switch.
 public struct SymphonyAddressBlockView: View {
     let block: SymphonyAddressBlock
     let actions: SymphonyAddressActions
@@ -46,10 +47,10 @@ public struct SymphonyAddressBlockView: View {
                 if choice.isTailscale {
                     SettingsRow(SymphonyAddressBlock.limitsLabel) { value(block.limits) }
                 } else {
-                    SettingsRow(SymphonyAddressBlock.zoneLabel) {
+                    SettingsRow(SymphonyAddressBlock.domainLabel) {
                         PopUp(
                             nil, selection: Binding(get: { block.draft.zone ?? "" }, set: actions.chooseZone),
-                            choices: choice.zones.map { PopUpChoice($0, $0) }, accessibilityLabel: SymphonyAddressBlock.zoneLabel
+                            choices: choice.zones.map { PopUpChoice($0, $0) }, accessibilityLabel: SymphonyAddressBlock.domainLabel
                         )
                         .fixedSize()
                     }
@@ -66,10 +67,10 @@ public struct SymphonyAddressBlockView: View {
             }
             ForEach(block.stateRows) { row in
                 // The state takes its width first; a long name gives way.
-                SettingsRow(row.hostname, error: row.error, labelMinWidth: Self.nameMinWidth) {
+                SettingsRow(row.hostname, labelMinWidth: Self.nameMinWidth) {
                     HStack(spacing: DesignTokens.Space.s2) {
                         StatusDot(row.status, live: row.live)
-                        value(row.value)
+                        value(row.value, problem: row.isProblem)
                     }
                     .fixedSize()
                     .accessibilityElement(children: .combine)
@@ -77,11 +78,12 @@ public struct SymphonyAddressBlockView: View {
                 }
             }
             ForEach(block.consumerRows) { row in
-                SettingsRow(row.label, error: row.error) {
+                SettingsRow(row.label) {
                     HStack(spacing: DesignTokens.Space.s2) {
                         StatusDot(.problem)
-                        value("Not moved")
+                        value(row.reason, problem: true)
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
             if let refusal = block.refusal {
@@ -131,10 +133,10 @@ public struct SymphonyAddressBlockView: View {
         }
     }
 
-    private func value(_ text: String) -> some View {
+    private func value(_ text: String, problem: Bool = false) -> some View {
         Text(text)
             .textStyle(.body)
-            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            .foregroundStyle((problem ? DesignTokens.ColorToken.statusProblemText : DesignTokens.TextColor.secondary).color)
             .lineLimit(1)
     }
 }
