@@ -96,6 +96,10 @@ fail() {
   echo "--- ticket" >&2; curl -fsS "$engine/api/v1/$ticket" >&2 2>/dev/null || true
   echo "--- events" >&2; curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" >&2 2>/dev/null || true
   echo "--- agent log" >&2; sudo tail -80 /var/log/symphony-agent.log >&2 || true
+  # The ticket's cancel ends its run and the agent, still up, removes the sandbox: a failed job
+  # leaves the machine as a passing one does.
+  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null 2>&1 || true
+  for _ in $(seq 120); do dscl . -list /Users | grep -q '^symphony-run-' || break; sleep 1; done
   exit 1
 }
 
@@ -131,7 +135,10 @@ run() {
 
   # 2. The edges: the fixture repository (a bare origin and Symphony's own clone of it), the GitHub
   # stand-in behind the fake gh.
-  bare="$work/origins/greet.git"
+  # The bare origin sits where Symphony's clone URL for e2e/greet points (managed_clone_url_base,
+  # set below), so the clone's origin is the URL Symphony expects and the run's push goes to it.
+  bare="$work/origins/$owner_repo.git"
+  mkdir -p "$(dirname "$bare")"
   git init -q --bare -b main "$bare"
   git clone -q "$bare" "$work/checkout" 2>/dev/null
   cp -R "$repo/test/fixtures/remote_run_e2e/mac_repo/." "$work/checkout/"
@@ -140,7 +147,7 @@ run() {
   git -C "$work/checkout" -c user.name=e2e -c user.email=e2e@example.test commit -qm "chore: the fixture repository"
   git -C "$work/checkout" push -q origin HEAD:main
   mkdir -p "$work/clones/e2e"
-  git clone -q --no-checkout "$bare" "$work/clones/$owner_repo"
+  git clone -q --no-checkout "file://$bare" "$work/clones/$owner_repo"
   python3 -B "$repo/test/support/stubs/github.py" --repo "$owner_repo=$bare" --port 0 \
     --log "$work/logs/github-requests.jsonl" >"$work/logs/github.log" 2>&1 &
   echo $! >"$work/github.pid"
@@ -194,6 +201,7 @@ YAML
     SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
     SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
     SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
+    ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>'" \
       exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
         >"$work/logs/engine.log" 2>&1
   ) &
@@ -284,6 +292,9 @@ PLIST
   stage "the code step passed" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" for e in json.load(sys.stdin)[\"events\"]))'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
+  tcc_left="$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
+    "SELECT service || ' ' || client FROM access WHERE client LIKE 'test.symphony.e2e.%'")"
+  [ -z "$tcc_left" ] || fail "TCC grants left for the fixture's test runner: $tcc_left"
   stage "the End-to-end tests step passed (XCUITest as the desktop user)" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
 
   sudo test -d "$sandbox_home/.mix" -o -d "$sandbox_home/.hex" || fail "no MIX_HOME/HEX_HOME in the sandbox home"
