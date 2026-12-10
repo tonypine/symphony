@@ -31,7 +31,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
   `merge_guard` says whether the ticket's plan lets its pull request go on to the merge (`:clear`,
   the default). `:open_checks`: a check of the current plan the next step owes is open (in Merging,
   or in CI Fix on the way back to it, any check; before
-  it, a check a test or an attachment proves). `:rewritten`: a plan version was written after the newest
+  it, a `test` or `removed` check). `:rewritten`: a plan version was written after the newest
   coding run started, no steer delivered that version to the run, and it changed a check the code step
   owes (not one only QA proves), so the code and any approval of
   it are for an older plan. `:held`: the

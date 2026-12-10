@@ -387,7 +387,6 @@ defmodule SymphonyElixir.Conductor.Facts do
         kind: check.kind,
         statement: check.statement,
         type: Map.get(check, :type),
-        proof: check.proof,
         search: Map.get(check, :search),
         path: Map.get(check, :path),
         # Where a QA check is walked and on what state, so a turn writing the checks again keeps them;
@@ -474,7 +473,7 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # Before the merge of a groomed ticket's own pull request, the checks nobody proved or waived.
   defp put_open_checks(facts, junction) when junction in ["before_merge", "before_park"] do
-    case for(%{state: "open"} = check <- Map.get(facts, :checks, []), do: Map.take(check, [:id, :kind, :statement, :proof])) do
+    case for(%{state: "open"} = check <- Map.get(facts, :checks, []), do: Map.take(check, [:id, :kind, :statement, :type])) do
       [] -> facts
       open -> Map.put(facts, :open_checks, %{rule: @open_checks, checks: open})
     end

@@ -50,6 +50,10 @@ defmodule SymphonyElixir.CheckType do
   defp derived("qa", _proof), do: "qa_step"
   defp derived(_kind, _proof), do: nil
 
+  @doc "The type of `check`, in the word a run, the Conductor and a person read: the one it holds, else the one its `kind` and `proof` derive to."
+  @spec of(map()) :: String.t() | nil
+  def of(%{} = check), do: field(check, :type) || derived(field(check, :kind), field(check, :proof))
+
   @doc "Whether QA walks `check` as a step: a `qa_step`, or a `qa` check of a plan written before types."
   @spec walked?(map()) :: boolean()
   def walked?(%{} = check), do: field(check, :type) == "qa_step" or field(check, :kind) == "qa"

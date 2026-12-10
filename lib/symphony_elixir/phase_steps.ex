@@ -399,7 +399,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   @doc """
   The built-in command of the step that guards the handoff of a groomed ticket (`symphony:checks`):
-  it fails, naming them, while a check of the plan that a test or an attachment proves is open
+  it fails, naming them, while a `test` or `removed` check of the plan is open
   (`SymphonyElixir.TicketJourney.unproved/1`), and passes at once for a ticket with no plan.
   Symphony runs it itself, not in a shell.
   """

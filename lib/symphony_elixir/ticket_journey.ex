@@ -26,7 +26,7 @@ defmodule SymphonyElixir.TicketJourney do
   hands in: nothing changes for it.
   """
 
-  alias SymphonyElixir.{CheckProof, PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
+  alias SymphonyElixir.{CheckProof, CheckType, PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
   alias SymphonyElixir.QaAgent.PlanCheck
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.Event
@@ -37,14 +37,14 @@ defmodule SymphonyElixir.TicketJourney do
   # The proofs QA gives: a test of the PR never stands in for them.
   @qa_proofs ["qa", "design"]
   # What of a check the code step owes a rewrite changes: who proves it, and what it asks.
-  # What a coding run does for an open check, by how the check is proved.
+  # What a coding run does for an open check, by the check's type.
   @how_proved [
     {"test",
-     "A `proof: test` check: write the test in this PR, then record it (`linear_record_walkthrough_proofs` with the check's id as `step` " <>
+     "A `test` check: write the test in this PR, then record it (`linear_record_walkthrough_proofs` with the check's id as `step` " <>
        "and the test, named `<test file>: <test name>`); it counts once Symphony ran the test's file (a test step of the step list, or " <>
        "`run_tests`) and the run passed with no test skipped."},
-    {"search",
-     "A `proof: search` check: Symphony searches the checkout for the check's text at this step and proves the check itself once the " <>
+    {"removed",
+     "A `removed` check: Symphony searches the checkout for the check's text at this step and proves the check itself once the " <>
        "text is gone, so remove what the search still finds; you record nothing."}
   ]
   @code_check_fields [:id, :kind, :statement, :proof, :expect, :search, :path]
@@ -303,7 +303,7 @@ defmodule SymphonyElixir.TicketJourney do
         invalid("`#{id}` is not a check of this ticket's plan. Its checks are: #{Enum.map_join(checks, ", ", & &1.id)}")
 
       %{proof: proof} when proof in @qa_proofs ->
-        invalid("check #{id} is proved by QA (`proof: #{proof}` in the plan): leave it for QA")
+        invalid("check #{id} is proved by QA (a `#{CheckType.of(%{proof: proof})}` check in the plan): leave it for QA")
 
       _check ->
         if test == "" or String.contains?(test, ["`", "\n"]),
@@ -586,12 +586,12 @@ defmodule SymphonyElixir.TicketJourney do
   """
   @spec unproved_message([TicketChecks.check()]) :: String.t()
   def unproved_message(checks) do
-    how = for {proof, text} <- @how_proved, Enum.any?(checks, &(&1.proof == proof)), do: text
+    how = for {type, text} <- @how_proved, Enum.any?(checks, &(CheckType.of(&1) == type)), do: text
 
     """
     The plan has #{length(checks)} open check(s) that the coding work proves, so the ticket is not handed off yet:
-    #{Enum.map_join(checks, "\n", &"- [#{&1.id}] #{one_line(&1.statement)} (proof: #{&1.proof})#{fault(&1)}")}
-    #{Enum.join(["Prove each one the way its proof says." | how], " ")}
+    #{Enum.map_join(checks, "\n", &"- [#{&1.id}] #{one_line(&1.statement)} (#{CheckType.of(&1)})#{fault(&1)}")}
+    #{Enum.join(["Prove each one the way its type says." | how], " ")}
     A check nothing can prove this way is waived by the Conductor after coding, with its reason: \
     say which one and why in a `note`, and end the turn.\
     """
@@ -692,7 +692,7 @@ defmodule SymphonyElixir.TicketJourney do
 
   defp check_line(check) do
     parts = for {label, key} <- [{"State", :needs}, {"Action", :action}, {"Expect", :expect}], value = Map.get(check, key), do: "  #{label}: #{one_line(value)}"
-    Enum.join(["- [#{check.id}] #{check.kind}, proof: #{check.proof}, #{standing(check)}: #{one_line(check.statement)}#{searched(check)}" | parts], "\n")
+    Enum.join(["- [#{check.id}] #{check.kind}, #{CheckType.of(check)}, #{standing(check)}: #{one_line(check.statement)}#{searched(check)}" | parts], "\n")
   end
 
   defp searched(%{search: search} = check), do: " (Symphony searches #{Map.get(check, :path) || "the repository"} for `#{search}`)"

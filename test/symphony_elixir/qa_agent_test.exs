@@ -588,7 +588,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ ~r/<linear_issue_title>\s*Parent\s*<\/linear_issue_title>/
       assert prompt =~ ~r/What the person asked for:\n<linear_ticket_plan>\s*Ship the check command\.\s*<\/linear_ticket_plan>/
       assert prompt =~ ~r/Plan:\n<linear_ticket_plan>\s*One command\.\n\nAdd the command and its help\.\s*<\/linear_ticket_plan>/
-      assert prompt =~ "Checks:\n- [c1] outcome, proof: test, open: The command prints the checks."
+      assert prompt =~ "Checks:\n- [c1] outcome, test, open: The command prints the checks."
       assert prompt =~ "### Playbook: cli"
       assert prompt =~ @sha
       assert prompt =~ ~s("verdict": "pass" | "fail" | "blocked")

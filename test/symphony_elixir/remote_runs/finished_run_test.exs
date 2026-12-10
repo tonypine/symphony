@@ -1270,7 +1270,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert error =~ "checks_unproved"
       refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert [%{payload: %{text: note}}] = TicketEvents.query("issue-progress", types: ["note"])
-      assert note =~ "- [c1] The handoff waits. (proof: test)"
+      assert note =~ "- [c1] The handoff waits. (test)"
 
       proof = %{check_id: "c1", by: "test", test: "test/handoff_test.exs"}
       {:ok, _proved} = SymphonyElixir.TicketChecks.prove("default", "issue-progress", proof, actor: {:agent, "run-1", "rework"})

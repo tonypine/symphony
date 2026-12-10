@@ -268,7 +268,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert [%{payload: %{check_id: "c1", reason: "skipped"}}] = events(["check.reopened"])
       assert [%{state: :open, reopened: %{reason: "skipped"}}] = SymphonyElixir.TicketChecks.list(@issue_id)
       assert [%{payload: %{text: text}}] = events(["note"])
-      assert text =~ "[c1] It works. (proof: test). Its proof does not hold: skipped:"
+      assert text =~ "[c1] It works. (test). Its proof does not hold: skipped:"
 
       # The same file run with nothing skipped, and proved again: a refusal that names it finds it proved.
       {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "attached", evidence: "docs/it.md"}, actor: agent)

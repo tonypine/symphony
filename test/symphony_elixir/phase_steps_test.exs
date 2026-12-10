@@ -649,8 +649,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:turn, %Step{id: "code"}, %{step: %Step{id: "plan_checks"}, output: output}} = run_guard(ctx)
 
       assert output =~ "The plan has 2 open check(s) that the coding work proves, so the ticket is not handed off yet:"
-      assert output =~ "- [c1] The guard fails. (proof: test)"
-      assert output =~ "- [c3] The design is attached. (proof: test)"
+      assert output =~ "- [c1] The guard fails. (test)"
+      assert output =~ "- [c3] The design is attached. (test)"
       refute output =~ "[c2]"
       assert output =~ "is waived by the Conductor after coding"
       refute_received {:ran, _command, _env, _timeout}
@@ -724,14 +724,14 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert {:turn, %Step{id: "code"}, %{step: %Step{id: "plan_checks"}, output: output}} = run_guard(ctx)
 
-      assert output =~ "- [c1] The guard fails. (proof: test). Its proof does not hold: skipped: the `run_tests` call that ran `test/guard_test.exs` skipped 3 test(s)"
+      assert output =~ "- [c1] The guard fails. (test). Its proof does not hold: skipped: the `run_tests` call that ran `test/guard_test.exs` skipped 3 test(s)"
       assert [%{payload: %{check_id: "c1", reason: "skipped"}}] = events("check.reopened")
       assert %{"c1" => :open} = guard_states()
       assert [%{payload: %{step_id: "plan_checks", outcome: "failed", returns_to: "code"}}] = events("step.completed")
 
       # The check is open on the record now, so the next refusal names it as any open check, with why.
       assert {:turn, %Step{id: "code"}, %{output: again}} = run_guard(ctx)
-      assert again =~ "- [c1] The guard fails. (proof: test). Its proof did not hold: skipped:"
+      assert again =~ "- [c1] The guard fails. (test). Its proof did not hold: skipped:"
       assert [_one] = events("check.reopened")
 
       # Run again with what it needs, and proved again, it passes.
@@ -764,7 +764,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       File.rm!(Path.join(ctx.workspace, ".github/workflows/ci.yml"))
       assert {:turn, %Step{id: "code"}, %{output: output}} = run_guard(ctx)
 
-      assert output =~ "- [c3] The design is attached. (proof: test). Its proof does not hold: the attached file `.github/workflows/ci.yml` is not on the branch any more."
+      assert output =~ "- [c3] The design is attached. (test). Its proof does not hold: the attached file `.github/workflows/ci.yml` is not on the branch any more."
       assert [%{payload: %{check_id: "c3", reason: "attachment_removed"}}] = events("check.reopened")
       assert %{"c3" => :open} = guard_states()
     end
@@ -797,9 +797,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @removed_plan)
 
       assert {:turn, %Step{id: "code"}, %{step: %Step{id: "plan_checks"}, output: output}} = run_search(ctx)
-      assert output =~ "- [c1] The workpad is gone. (proof: search). Not proved yet: the search for `workpad` still finds it in: lib/pad.ex."
-      assert output =~ "A `proof: search` check: Symphony searches the checkout"
-      refute output =~ "proof: attached` check"
+      assert output =~ "- [c1] The workpad is gone. (removed). Not proved yet: the search for `workpad` still finds it in: lib/pad.ex."
+      assert output =~ "A `removed` check: Symphony searches the checkout"
+      refute output =~ "attached` check"
       assert %{state: :open} = removed_check()
 
       File.write!(Path.join(ctx.workspace, "lib/pad.ex"), "nothing of it")
@@ -809,7 +809,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       # The proof rests on the search: the text coming back opens the check again.
       File.write!(Path.join(ctx.workspace, "lib/again.ex"), "a workpad once more")
       assert {:turn, %Step{id: "code"}, %{output: again}} = run_search(ctx)
-      assert again =~ "(proof: search). Its proof does not hold: the search for `workpad` still finds it in: lib/again.ex."
+      assert again =~ "(removed). Its proof does not hold: the search for `workpad` still finds it in: lib/again.ex."
       assert [%{payload: %{check_id: "c1", reason: "found_again"}}] = events("check.reopened")
       assert %{state: :open} = removed_check()
     end
@@ -818,7 +818,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @removed_plan)
 
       assert {:turn, %Step{id: "code"}, %{output: output}} = run_search(ctx)
-      assert output =~ "(proof: search). Not proved yet: the search could not run:"
+      assert output =~ "(removed). Not proved yet: the search could not run:"
       assert %{state: :open} = removed_check()
     end
   end
