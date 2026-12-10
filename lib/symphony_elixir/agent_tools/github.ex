@@ -45,10 +45,37 @@ defmodule SymphonyElixir.AgentTools.GitHub do
           optional(atom()) => term()
         }
 
+  @no_pull_request_message "No pull request for this branch yet."
+
+  @doc """
+  The pull request of the session's branch. A branch with no pull request yet is no failure: the
+  answer says so (`"pull_request" => nil`), so an agent asking whether one exists reads its answer.
+  """
   @spec get_pull_request(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_pull_request(context, opts \\ []) do
-    view_current_pull_request(context, opts)
+    context |> view_current_pull_request(opts) |> or_no_pull_request(%{})
   end
+
+  # A branch with no pull request yet answers `none`, with `"pull_request" => nil`, instead of failing.
+  defp or_no_pull_request({:error, {:gh_failed, _args, _status, output}} = error, none) do
+    if no_pull_request?(output), do: {:ok, Map.merge(%{"pull_request" => nil, "message" => @no_pull_request_message}, none)}, else: error
+  end
+
+  defp or_no_pull_request(result, _none), do: result
+
+  # Reads the branch's pull request at its URL with `read`; a branch with none yet answers `none`.
+  defp read_pull_request(context, opts, none, read) do
+    case current_pull_request_url(context, opts) do
+      {:ok, pr_url} -> read.(pr_url)
+      error -> or_no_pull_request(error, none)
+    end
+  end
+
+  # The number at the end of a pull request's URL; nil for a URL that names none.
+  defp pull_request_number(url), do: with([_whole, number] <- Regex.run(~r{/pull/(\d+)}, url), do: String.to_integer(number))
+
+  # What `gh pr view` says of a branch with no pull request.
+  defp no_pull_request?(output), do: is_binary(output) and output =~ "no pull requests found"
 
   @spec fetch_origin(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def fetch_origin(context, opts \\ []) do
@@ -116,7 +143,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
       with :ok <- record_opened(context, pr_url, branch),
            :ok <- record_handoff(context, opts, %{branch: branch, pr_url: pr_url}) do
-        {:ok, %{"url" => pr_url, "repo" => origin_repo, "head" => branch, "draft" => draft?}}
+        {:ok, %{"url" => pr_url, "number" => pull_request_number(pr_url), "repo" => origin_repo, "head" => branch, "draft" => draft?}}
       end
     end
   end
@@ -238,38 +265,43 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   @spec get_pr_checks(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_pr_checks(context, opts \\ []) do
-    with {:ok, pr_url} <- current_pull_request_url(context, opts) do
-      PullRequest.fetch_ci_status(pr_url, github_opts(context, opts))
-    end
+    read_pull_request(context, opts, %{"checks" => []}, &PullRequest.fetch_ci_status(&1, github_opts(context, opts)))
   end
 
   @spec list_pr_comments(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def list_pr_comments(context, opts \\ []) do
-    with {:ok, pr_url} <- current_pull_request_url(context, opts),
-         {:ok, comments} <- PullRequest.fetch_pr_comments(pr_url, github_opts(context, opts)) do
-      {:ok, %{"pr_url" => pr_url, "comments" => comments}}
-    end
+    read_pull_request(context, opts, %{"comments" => []}, fn pr_url ->
+      with {:ok, comments} <- PullRequest.fetch_pr_comments(pr_url, github_opts(context, opts)),
+           do: {:ok, %{"pr_url" => pr_url, "comments" => comments}}
+    end)
   end
 
   @spec list_pr_review_comments(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def list_pr_review_comments(context, opts \\ []) do
-    with {:ok, pr_url} <- current_pull_request_url(context, opts),
-         {:ok, comments} <- PullRequest.fetch_pr_review_comments(pr_url, github_opts(context, opts)) do
-      {:ok, %{"pr_url" => pr_url, "comments" => comments}}
-    end
+    read_pull_request(context, opts, %{"comments" => []}, fn pr_url ->
+      with {:ok, comments} <- PullRequest.fetch_pr_review_comments(pr_url, github_opts(context, opts)),
+           do: {:ok, %{"pr_url" => pr_url, "comments" => comments}}
+    end)
   end
 
   @spec list_pr_reviews(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def list_pr_reviews(context, opts \\ []) do
-    with {:ok, pr_url} <- current_pull_request_url(context, opts),
-         {:ok, reviews} <- PullRequest.fetch_pr_reviews(pr_url, github_opts(context, opts)) do
-      {:ok, %{"pr_url" => pr_url, "reviews" => reviews}}
-    end
+    read_pull_request(context, opts, %{"reviews" => []}, fn pr_url ->
+      with {:ok, reviews} <- PullRequest.fetch_pr_reviews(pr_url, github_opts(context, opts)),
+           do: {:ok, %{"pr_url" => pr_url, "reviews" => reviews}}
+    end)
   end
 
   @spec get_failed_run_log(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_failed_run_log(context, opts \\ []) do
-    with {:ok, status} <- get_pr_checks(context, opts),
+    case get_pr_checks(context, opts) do
+      {:ok, %{"pull_request" => nil} = none} -> {:ok, Map.put(none, "log", nil)}
+      checks -> failed_run_log(checks, context, opts)
+    end
+  end
+
+  defp failed_run_log(checks, context, opts) do
+    with {:ok, status} <- checks,
          {:ok, check, run_id} <- status |> status_checks() |> latest_failed_check(),
          {:ok, max_bytes} <- failed_run_log_max_bytes(opts),
          {:ok, log} <- PullRequest.fetch_failed_log(run_id, github_opts(context, opts)),

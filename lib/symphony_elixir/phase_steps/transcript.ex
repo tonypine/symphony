@@ -13,7 +13,9 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
 
   What the agent said is a note, kept whole: never cut, its line breaks kept, so the app renders its
   Markdown. A tool call names its tool (`tool`) and the file it names (`file`) as fields of its line,
-  so the app counts and names what a step did from data, never from the line's text. A result keeps
+  so the app counts and names what a step did from data, never from the line's text. A call to one of
+  Symphony's own tools also carries its row's `icon` and `phrase`, and its result a `summary` read
+  from the tool's answer (`SymphonyElixir.PhaseSteps.ToolRows`). A result keeps
   its first lines, so a failure shows what came back.
 
   A line is rendered from one transcript entry at a time and a slice is cut only at a whole entry, so
@@ -22,8 +24,10 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   """
 
   alias SymphonyElixir.Artifacts.Transcript, as: SessionFile
+  alias SymphonyElixir.PhaseSteps.ToolRows
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.TicketEvents.Event
+  alias SymphonyElixir.ToolErrorSentence
 
   @args_chars 300
   @result_chars 500
@@ -31,12 +35,15 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   @summary_keys ~w(command file_path path pattern query url description prompt)
   # The input fields that name the file a call reads, writes or edits, in the order they are tried.
   @file_keys ~w(file_path notebook_path path)
+  # The fields of a call's row (`ToolRows.row/2`).
+  @row_keys [:phrase, :icon, :symphony]
 
   @typedoc """
   One line: its `kind` (`say`, `tool` or `result`), its `text` and when it happened (`at`, absent when
   the source gave no time). A tool call also names its tool (`tool`) and, when its input names one,
   its file (`file`). A result also says how long its tool took (`duration_ms`, read from the
-  transcript) and `failed: true` when the tool failed.
+  transcript) and `failed: true` when the tool failed, with why in one sentence (`reason`,
+  `SymphonyElixir.ToolErrorSentence`): the app shows the sentence and keeps the text behind it.
   """
   @type line :: %{
           required(:kind) => String.t(),
@@ -44,8 +51,14 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
           optional(:at) => String.t(),
           optional(:tool) => String.t(),
           optional(:file) => String.t(),
+          optional(:icon) => String.t(),
+          optional(:phrase) => String.t(),
+          optional(:symphony) => true,
+          optional(:summary) => String.t(),
+          optional(:details) => [String.t()],
           optional(:duration_ms) => non_neg_integer(),
-          optional(:failed) => true
+          optional(:failed) => true,
+          optional(:reason) => String.t()
         }
 
   @typedoc "How far each session's transcript was read, in bytes, by session id."
@@ -100,17 +113,19 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   end
 
   defp block_lines("assistant", %{"type" => "tool_use", "name" => name, "input" => input} = block, open_tools, at) do
-    {[tool_line(name, tool_fields(input), at)], Map.put(open_tools, Map.get(block, "id"), at)}
+    {[tool_line(name, tool_fields(name, input), at)], Map.put(open_tools, Map.get(block, "id"), {at, name})}
   end
 
   defp block_lines("user", %{"type" => "tool_result"} = block, open_tools, at) do
-    {started, open_tools} = Map.pop(open_tools, Map.get(block, "tool_use_id"))
+    {{started, tool}, open_tools} = Map.pop(open_tools, Map.get(block, "tool_use_id"), {nil, nil})
+    failed = Map.get(block, "is_error") == true
 
     line =
-      "result"
-      |> line(block |> Map.get("content") |> result_text() |> result_summary(), at)
+      block
+      |> Map.get("content")
+      |> result_text()
+      |> result_line(tool, failed, at)
       |> put_present(:duration_ms, elapsed_ms(started, at))
-      |> put_present(:failed, if(Map.get(block, "is_error") == true, do: true))
 
     {[line], open_tools}
   end
@@ -118,6 +133,22 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
   defp block_lines(_type, _block, open_tools, _at), do: {[], open_tools}
 
   defp line(kind, text, at), do: put_present(%{kind: kind, text: text}, :at, at)
+
+  # What came back: its first lines, and when the tool failed, why in one sentence (`reason`).
+  defp result_line(text, tool, failed, at) do
+    line = line("result", result_summary(text), at)
+    output = result_string(text)
+
+    if failed,
+      do: line |> Map.put(:failed, true) |> put_present(:reason, ToolErrorSentence.describe(tool, output)),
+      else: line |> put_present(:summary, ToolRows.summary(tool, output)) |> put_details(ToolRows.details(tool, output))
+  end
+
+  defp put_details(line, []), do: line
+  defp put_details(line, details), do: Map.put(line, :details, details)
+
+  defp result_string(text) when is_binary(text), do: text
+  defp result_string(_other), do: nil
 
   # A note, whole: trimmed, its line breaks kept; one that says nothing is no line.
   defp say_lines(text, at) when is_binary(text) do
@@ -133,20 +164,37 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
     summary = Map.get(fields, :summary, "")
     text = if summary == "", do: name, else: name <> ": " <> summary
 
-    "tool" |> line(text, at) |> Map.put(:tool, name) |> put_present(:file, Map.get(fields, :file))
+    "tool"
+    |> line(text, at)
+    |> Map.put(:tool, name)
+    |> put_present(:file, Map.get(fields, :file))
+    |> Map.merge(Map.take(fields, @row_keys))
   end
 
   @doc """
-  What a tool call's `input` says as the fields of its line: what it does in short (`summary`, from
-  the first of its command, file, path, pattern, query, url, description or prompt, else the input
-  itself) and the file it reads, writes or edits (`file`, absent when it names none).
+  What a call to `tool` with `input` says as the fields of its line: what it does in short
+  (`summary`, from the first of its command, file, path, pattern, query, url, description or prompt,
+  else the input itself), the file it reads, writes or edits (`file`, absent when it names none), and
+  its row (`phrase`, and for Symphony's tools `icon` and `symphony`, `ToolRows.row/2`).
   """
-  @spec tool_fields(term()) :: %{required(:summary) => String.t(), optional(:file) => String.t()}
-  def tool_fields(input) when is_map(input) do
-    put_present(%{summary: summary(input, @args_chars)}, :file, first_text(input, @file_keys))
+  @spec tool_fields(String.t(), term()) :: %{
+          required(:summary) => String.t(),
+          required(:phrase) => String.t(),
+          optional(:file) => String.t(),
+          optional(:icon) => String.t(),
+          optional(:symphony) => true
+        }
+  def tool_fields(tool, input) when is_map(input) do
+    %{summary: summary(input, @args_chars)}
+    |> put_present(:file, first_text(input, @file_keys))
+    |> Map.merge(ToolRows.row(tool, input))
   end
 
-  def tool_fields(input), do: %{summary: summary(input, @args_chars)}
+  def tool_fields(tool, input), do: Map.merge(%{summary: summary(input, @args_chars)}, ToolRows.row(tool, input))
+
+  @doc "The fields of a tool call's row, as `tool_fields/2` gives them."
+  @spec row_keys() :: [atom()]
+  def row_keys, do: @row_keys
 
   defp put_present(line, _key, nil), do: line
   defp put_present(line, key, value), do: Map.put(line, key, value)
@@ -241,23 +289,30 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
 
   defp last_step_event(_issue_id, _run_id), do: nil
 
-  defp recent_lines(stream, since), do: Enum.flat_map(stream, &stream_line(&1, since))
-
-  defp stream_line(%{timestamp: %DateTime{} = at} = update, since) do
-    if since && DateTime.compare(at, since) == :lt, do: [], else: stream_lines(update, DateTime.to_iso8601(at))
+  # The stream's lines, each result read with the tool called last before it, which names its reason.
+  defp recent_lines(stream, since) do
+    {lines, _tool} = Enum.flat_map_reduce(stream, nil, &stream_line(&1, &2, since))
+    lines
   end
 
-  defp stream_line(_update, _since), do: []
-
-  defp stream_lines(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}}, at), do: say_lines(text, at)
-
-  defp stream_lines(%{event: :tool_use, payload: %{params: %{tool: name} = params}}, at) when is_binary(name),
-    do: [tool_line(name, Map.take(params, [:summary, :file]), at)]
-
-  defp stream_lines(%{event: :tool_result, payload: %{params: %{text: text} = params}}, at) do
-    failed = if Map.get(params, :failed) == true, do: true
-    [put_present(line("result", result_summary(text), at), :failed, failed)]
+  defp stream_line(%{timestamp: %DateTime{} = at} = update, tool, since) do
+    if since && DateTime.compare(at, since) == :lt,
+      do: {[], last_tool(update, tool)},
+      else: stream_lines(update, tool, DateTime.to_iso8601(at))
   end
 
-  defp stream_lines(_update, _at), do: []
+  defp stream_line(_update, tool, _since), do: {[], tool}
+
+  defp last_tool(%{event: :tool_use, payload: %{params: %{tool: name}}}, _tool) when is_binary(name), do: name
+  defp last_tool(_update, tool), do: tool
+
+  defp stream_lines(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}}, tool, at), do: {say_lines(text, at), tool}
+
+  defp stream_lines(%{event: :tool_use, payload: %{params: %{tool: name} = params}}, _tool, at) when is_binary(name),
+    do: {[tool_line(name, params, at)], name}
+
+  defp stream_lines(%{event: :tool_result, payload: %{params: %{text: text} = params}}, tool, at),
+    do: {[result_line(text, tool, Map.get(params, :failed) == true, at)], tool}
+
+  defp stream_lines(_update, tool, _at), do: {[], tool}
 end

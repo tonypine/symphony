@@ -281,6 +281,11 @@ and the same words. The older `start` field is `moves.start`, with the same shap
 | `ruling` | `/decision` | no record, or removed in Linear | Symphony doesn't track TP-1, so it can't record a decision on it. |
 | `backlog` | `/backlog` | closed, already in Backlog, or no record | TP-1 is already in Backlog |
 
+A `start` clears the holds it overrides before the run starts (a self-heal fix ticket's wait, a
+block report's wait on another ticket, and any reason `unblock` releases), each with its pause
+event; a wait on competing pull requests stays. `unblock` also releases a self-heal fix ticket's
+wait, which otherwise lifts by itself the moment the fix ticket ends.
+
 A closed ticket's reason names its phase: `The ticket is done.`, `The ticket is cancelled.`
 
 What the read and the call each answer for:

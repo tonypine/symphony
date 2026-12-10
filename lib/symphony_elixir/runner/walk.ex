@@ -58,11 +58,11 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.PhaseSteps
-  alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink}
+  alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{QaSteps, RunServices, Steers, UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{KnownFacts, QaSteps, RunServices, Steers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.UsageLimit
 
@@ -495,6 +495,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
     case run_turn(step, carry, notes, context) do
       {:ok, context} ->
+        context = with_turn_lines(context, step)
         outcome = step |> PhaseSteps.agent_outcome(context, started_at) |> with_qa_verdict(context)
         :ok = PhaseSteps.keep_agent_transcript(step, context, started_at)
         after_agent(outcome, steps, step, notes, context)
@@ -503,6 +504,15 @@ defmodule SymphonyElixir.Runner.Walk do
         tell_usage_limit(reason, context)
         {:failed, step.id, "The agent's turn failed: #{inspect(reason)}"}
     end
+  end
+
+  # What the turn said joins its step's lines (a retry of the step adds to them), read from the
+  # session's transcript in the sandbox as the Mac reads its own (`AgentRunner`): the agent's
+  # `step.completed` carries them once the turn is over (`PhaseSteps.keep_agent_transcript/3`).
+  defp with_turn_lines(context, step) do
+    earlier = if Map.get(context, :transcript_step) == step.id, do: Map.get(context, :transcript_lines, []), else: []
+    {lines, offsets} = Transcript.read_session(context.workspace, context.session_id, Map.get(context, :transcript_offsets, %{}))
+    Map.merge(context, %{transcript_lines: earlier ++ lines, transcript_offsets: offsets, transcript_step: step.id})
   end
 
   @doc """
@@ -567,7 +577,9 @@ defmodule SymphonyElixir.Runner.Walk do
         context.session_options
       )
 
-    prompt = steered(context) <> context.prompt <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+    prompt =
+      steered(context) <> context.prompt <> "\n\n" <> known_facts(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+
     owner = self()
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
@@ -590,6 +602,10 @@ defmodule SymphonyElixir.Runner.Walk do
       end
     end
   end
+
+  # What Symphony already knows of the workspace, so the agent never probes for it.
+  defp known_facts(context),
+    do: KnownFacts.section(context.spec, Prepare.toolchain(context.spec["manifest"]), context.ticket_context[:pull_request])
 
   # The steers that came since the last agent turn open this one's prompt.
   defp steered(context) do
@@ -623,7 +639,7 @@ defmodule SymphonyElixir.Runner.Walk do
     do: report_activity(update, %{text: bound(text, @activity_text_max)}, context)
 
   defp report_update(%{event: :tool_use, payload: %{params: %{tool: tool} = params}} = update, _owner, context) when is_binary(tool),
-    do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file])), context)
+    do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file | Transcript.row_keys()])), context)
 
   defp report_update(%{event: :tool_result, payload: %{params: %{text: text} = params}} = update, _owner, context) when is_binary(text) do
     fields = %{text: bound(text, @activity_text_max)}

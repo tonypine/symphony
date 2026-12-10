@@ -40,6 +40,18 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     assert TicketContext.decode(nil) == TicketContext.empty()
   end
 
+  test "the ticket's pull request rides along, so the agent is told it up front", %{issue_id: issue_id, ticket: ticket} do
+    :ok = SymphonyElixir.TicketPullRequest.put(@repo_key, issue_id, %{pr_url: "https://github.com/a/b/pull/7", branch: "auto/SY-9", state: "open", source: "created"})
+
+    assert %{pull_request: %{url: "https://github.com/a/b/pull/7", state: "open"}} =
+             round_trip(TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress"))
+  end
+
+  test "a repository whose settings Symphony reads names the state a handoff moves the ticket to", %{issue_id: issue_id} do
+    assert %{handoff_state: state} = TicketContext.gather(%{repo_key: "default", issue_id: issue_id}, :implementation, run_id: "run-new", phase: "In Progress")
+    assert is_binary(state)
+  end
+
   test "the largest artifact Symphony keeps rides along, so the runner sets aside what it would refuse" do
     assert TicketContext.empty().artifact_max_bytes == 26_214_400
     assert round_trip(%{TicketContext.empty() | artifact_max_bytes: 1_000}).artifact_max_bytes == 1_000

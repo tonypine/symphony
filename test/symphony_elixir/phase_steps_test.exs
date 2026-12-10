@@ -492,8 +492,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert output =~ "  gofmt: not run: not installed on this host (exit status 127)\n"
       assert output =~ "\n(exit status 1)\n"
 
-      assert [%{payload: %{outcome: "failed", returns_to: "code", reason: reason}}] = events("step.completed")
-      assert reason =~ "exited 1"
+      # Its reason is what the checks found, in a sentence; the report goes with it for the person who opens the step.
+      assert [%{payload: %{outcome: "failed", returns_to: "code", reason: "1 file not formatted", reason_detail: detail}}] = events("step.completed")
+      assert detail =~ "  mix format: lib/a.ex: not formatted\n"
     end
 
     test "with no finding, a check that did not run ends the step with no result, not a failure of the code", ctx do
@@ -558,7 +559,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert run_box(context, "tests_last_failures") == :skipped
       assert {:failed, _output} = run_box(context, "tests_changed")
-      assert [%{payload: %{step_id: "tests_changed", failed_files: ["test/a_test.exs"]}} | _rest] = Enum.reverse(events("step.completed"))
+      assert [%{payload: %{step_id: "tests_changed", failed_files: ["test/a_test.exs"], reason: "1 test failed: unit"} = failed} | _rest] = Enum.reverse(events("step.completed"))
+      assert failed.reason_detail =~ "Failed tests, read from the output above:\n- unit\n    boom\n"
 
       assert run_box(context, "tests_last_failures") == :passed
       assert Enum.map(box_runs(), &elem(&1, 0)) == ["run-tests test/a_test.exs", "run-tests test/a_test.exs"]

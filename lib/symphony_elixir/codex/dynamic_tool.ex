@@ -17,6 +17,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   }
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
+  alias SymphonyElixir.ErrorSentence
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.ReviewAgent.Verdict
@@ -400,7 +401,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     },
     %{
       "name" => "github_get_pull_request",
-      "description" => "Read the pull request for the current workspace branch in the configured origin repo.",
+      "description" => "Read the pull request for the current workspace branch in the configured origin repo. A branch with no pull request yet answers `pull_request: null`.",
       "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
     },
     %{
@@ -1098,11 +1099,21 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp maybe_put_body_length(compact, _comment), do: compact
 
+  # A tool's answer can carry output that is not valid UTF-8 (a test's failure lines): its bad bytes read as U+FFFD
+  # rather than failing the call.
   defp encode_payload(payload) when is_map(payload) or is_list(payload) do
-    Jason.encode!(payload, pretty: true)
+    case Jason.encode(payload, pretty: true) do
+      {:ok, json} -> json
+      {:error, _invalid} -> payload |> valid_utf8() |> Jason.encode!(pretty: true)
+    end
   end
 
   defp encode_payload(payload), do: inspect(payload)
+
+  defp valid_utf8(text) when is_binary(text), do: String.replace_invalid(text)
+  defp valid_utf8(list) when is_list(list), do: Enum.map(list, &valid_utf8/1)
+  defp valid_utf8(map) when is_map(map) and not is_struct(map), do: Map.new(map, fn {key, value} -> {valid_utf8(key), valid_utf8(value)} end)
+  defp valid_utf8(other), do: other
 
   defp tool_error_payload({:ticket_ledger, error}), do: %{"error" => error}
   defp tool_error_payload({:run_tests, error}), do: %{"error" => error}
@@ -2103,7 +2114,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => inspect(reason),
-        "message" => "Dynamic tool execution failed.",
+        "message" => ErrorSentence.describe(reason),
         "reason" => inspect(reason)
       }
     }

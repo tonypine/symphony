@@ -343,6 +343,19 @@ defmodule SymphonyElixir.StartIssueTest do
       assert_received {:start_issue_call, %Issue{state: "In Progress", id: "todo-1"}, "green light"}
     end
 
+    test "a person's start clears the holds it overrides, with their events, and leaves the PR watcher's", %{server: server} do
+      tracked([issue("held-1", "MT-H1", "Code Review")])
+      ticket = {:ticket, @repo, "held-1"}
+      {:ok, _pause} = Pauses.set(ticket, Pauses.ticket_reason(:fix_ticket, "MT-26"), set_by: %{kind: :rule, name: "Self-heal"})
+      {:ok, _pause} = Pauses.add_reason(ticket, Pauses.ticket_reason(:dependency, "MT-27"), set_by: %{kind: :run, name: "The run"})
+      {:ok, _pause} = Pauses.add_reason(ticket, Pauses.ticket_reason(:landing, "MT-28"))
+
+      assert {:ok, %{started: true}} = Orchestrator.start_issue(server, "MT-H1", nil)
+
+      assert Pauses.why(ticket) == ["Waiting for MT-28 to land: it changes the same files"]
+      assert [_fix, _dependency] = ticket_events(@repo, "held-1", "pause.reason_cleared")
+    end
+
     test "answers with the claim's failure when Linear refuses the move", %{server: server} do
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
       tracked([issue("todo-1", "MT-T1", "Todo")])

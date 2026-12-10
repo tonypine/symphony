@@ -10,9 +10,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   `SymphonyElixir.RepoManifest`); they run as the manifest's `changed` tier. A file whose last run passed runs once per round of the run's
   `code` step (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of
   the step `code` this run recorded, else at the run's `run.started`. A file whose last run in the
-  round failed may run again, #{@reruns_after_failure} more times, so the fix can be checked; the
-  call is refused for any file that passed or has spent its reruns, naming it: the step list runs
-  the tests again once the step ends. The record is the only source: the files a call ran are
+  round failed may run again, #{@reruns_after_failure} more times, so the fix can be checked. A call
+  runs the files that may run and answers, with them, the files that already passed this round
+  (`passed_before`) and those that spent their reruns (`not_run`), running neither; it is refused
+  only when every file spent its reruns: the step list runs the tests again once the step ends. The record is the only source: the files a call ran are
   recorded on its `tests.ran`, with the counts and the `failed_files` (the files of its failures;
   a call with one file ran fails that file when it has any failure, and a file in a failed call
   with no failure of its own counts as passed), on the ticket.
@@ -42,6 +43,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       "name" => "run_tests",
       "description" =>
         "Run the repo's tests in the given test files. A file runs once per round of the code step, unless its last run in the round failed: then you may run it again, up to #{@reruns_after_failure} more times, to check your fix. " <>
+          "A file that already passed in the round is not run again: the answer names it in `passed_before`. " <>
           "Returns the counts and the failures only (test, file:line and the lines that say why), never the full output, " <>
           "and records the result on the ticket as `tests.ran`. The step list runs the build, the checks and the full test and coverage pass after the step ends.",
       "inputSchema" => %{
@@ -73,10 +75,36 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          {:ok, toolchain} <- toolchain(context),
          :ok <- in_workspace(files, workspace),
          :ok <- test_files(toolchain, files),
-         :ok <- not_run_this_round(context, ticket, files),
-         {:ok, outcome} <- run_changed(toolchain, files, workspace, context, opts) do
-      {:ok, response(outcome, record(outcome, ticket, context, workspace))}
+         {:ok, round} <- round_plan(context, ticket, files) do
+      run_round(round, toolchain, workspace, ticket, context, opts)
     end
+  end
+
+  defp run_round(%{run: [], passed: passed} = round, _toolchain, _workspace, _ticket, _context, _opts) do
+    {:ok,
+     %{"ran" => [], "message" => "Nothing ran again: #{Enum.join(passed, ", ")} already passed in this round of the code step."}
+     |> with_round(round)}
+  end
+
+  defp run_round(round, toolchain, workspace, ticket, context, opts) do
+    with {:ok, outcome} <- run_changed(toolchain, round.run, workspace, context, opts) do
+      {:ok, outcome |> response(record(outcome, ticket, context, workspace)) |> with_round(round)}
+    end
+  end
+
+  # The files the call did not run, and why: they passed already, or spent their reruns.
+  defp with_round(answer, round) do
+    answer
+    |> put_when(round.passed != [], "passed_before", round.passed)
+    |> put_when(
+      round.spent != [],
+      "not_run",
+      %{
+        "files" => round.spent,
+        "message" =>
+          "#{Enum.join(round.spent, ", ")} failed #{@reruns_after_failure + 1} times in this round of the code step, the first run and #{@reruns_after_failure} reruns. Commit your work and end the turn: the step list runs the tests again."
+      }
+    )
   end
 
   defp run_changed(toolchain, files, workspace, context, opts) do
@@ -176,32 +204,20 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end)
   end
 
-  defp not_run_this_round(context, ticket, files) do
+  # The files this call runs, and those it does not: passed already this round, or out of reruns. Refused only when
+  # every file is out of reruns.
+  defp round_plan(context, ticket, files) do
     runs = CodeStep.round_events(context, ticket, "tests.ran")
-    verdicts = Enum.map(files, &{&1, rerun_verdict(&1, runs)})
-    passed = for {file, :passed} <- verdicts, do: file
-    spent = for {file, :spent} <- verdicts, do: file
+    verdicts = Enum.group_by(files, &rerun_verdict(&1, runs))
+    round = %{run: Map.get(verdicts, :ok, []), passed: Map.get(verdicts, :passed, []), spent: Map.get(verdicts, :spent, [])}
 
-    case {passed, spent} do
-      {[], []} ->
-        :ok
-
-      _refused ->
-        message =
-          Enum.join(
-            Enum.reject(
-              [
-                passed != [] &&
-                  "#{Enum.join(passed, ", ")} already ran in this round of the code step and passed. A file whose last run failed may run again, a file that passed runs once per round.",
-                spent != [] &&
-                  "#{Enum.join(spent, ", ")} failed #{@reruns_after_failure + 1} times in this round of the code step, the first run and #{@reruns_after_failure} reruns. Commit your work and end the turn: the step list runs the tests again."
-              ],
-              &(&1 == false)
-            ),
-            " "
-          )
-
-        refusal(if(passed == [], do: "reruns_spent", else: "already_ran"), message)
+    if round.run == [] and round.passed == [] do
+      refusal(
+        "reruns_spent",
+        "#{Enum.join(round.spent, ", ")} failed #{@reruns_after_failure + 1} times in this round of the code step, the first run and #{@reruns_after_failure} reruns. Commit your work and end the turn: the step list runs the tests again."
+      )
+    else
+      {:ok, round}
     end
   end
 

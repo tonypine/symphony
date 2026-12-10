@@ -7,6 +7,11 @@ struct StepAnswerView: View {
     var answer = StepAnswer()
     /// Why the step failed, whole, when the row cuts it short.
     var reason: String?
+    /// What its runners reported, raw: the failing tests, the findings.
+    var output: String?
+
+    /// The report is cut at this many lines.
+    static let outputLines = 24
 
     /// A value of a step's answer is cut at this many lines.
     static let valueLines = 8
@@ -20,6 +25,16 @@ struct StepAnswerView: View {
                 Text(reason)
                     .font(DesignTokens.TypeStyle.body.font)
                     .foregroundStyle(DesignTokens.Status.problem.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            if let output {
+                Text(output)
+                    .font(DesignTokens.TypeStyle.mono.font)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .lineLimit(Self.outputLines)
+                    .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)

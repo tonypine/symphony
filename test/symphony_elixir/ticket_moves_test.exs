@@ -6,6 +6,7 @@ defmodule SymphonyElixir.TicketMovesTest do
     DirectorMoves,
     IdlePark,
     Pauses,
+    Pauses,
     Questions,
     StartNow,
     SubIssueWait,
@@ -114,6 +115,11 @@ defmodule SymphonyElixir.TicketMovesTest do
   test "unblock needs something to release" do
     allowed(:unblock, %{unblockable?: true})
     refused(:unblock, %{}, "MT-1 has nothing a person can unblock")
+  end
+
+  test "a self-heal fix ticket's wait is one Unblock releases; a blocker's is not" do
+    assert TicketMoves.unblockable?([Pauses.ticket_reason(:fix_ticket, "MT-26")], false)
+    refute TicketMoves.unblockable?([Pauses.ticket_reason(:dependency, "MT-26")], false)
   end
 
   test "note needs a record; it takes one removed in Linear" do

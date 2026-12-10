@@ -83,15 +83,26 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert %{passed: 1, failed: 1, skipped: 1, duration_ms: 200, files: ["test/a_test.exs"], failed_files: ["test/a_test.exs"]} = payload
   end
 
+  test "output that is not valid UTF-8 reaches the agent with its bad bytes replaced, not as a failed call", ctx do
+    Process.put(:test_output, "  1) test bytes (AppTest)\n     test/a_test.exs:4\n     got <<0xFF>> " <> <<0xFF, 0xFE>> <> "\n\n3 tests, 1 failure\n")
+    assert {true, %{"failures" => [%{"lines" => lines}]}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+    assert Enum.any?(lines, &String.contains?(&1, "\uFFFD"))
+  end
+
   describe "a file runs once per round of the code step, and again after a failure" do
-    test "a file that passed is refused; another run's round is its own; a new round resets", ctx do
+    test "a file that passed is not run again but answered as passed; another run's round is its own; a new round resets", ctx do
       Process.put(:test_output, "3 tests, 0 failures\n")
       machine_event!("run.started", %{run_id: "run-1", run_kind: "implementation"})
       assert {true, %{"failed" => 0}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
 
-      assert {false, %{"error" => %{"reason" => "already_ran", "message" => message}}} = call(%{"files" => ["test/b_test.exs", "test/a_test.exs"]}, session(ctx))
-      assert message =~ "test/a_test.exs already ran in this round of the code step and passed"
-      refute message =~ "test/b_test.exs"
+      assert {true, %{"ran" => ["test/b_test.exs"], "passed_before" => ["test/a_test.exs"]} = answer} =
+               call(%{"files" => ["test/b_test.exs", "test/a_test.exs"]}, session(ctx))
+
+      refute Map.has_key?(answer, "not_run")
+
+      assert {true, %{"ran" => [], "passed_before" => ["test/a_test.exs"], "message" => message}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+      assert message == "Nothing ran again: test/a_test.exs already passed in this round of the code step."
+      assert length(RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])) == 2
 
       assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, run_id: "run-2"))
 
@@ -116,16 +127,17 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
       Process.put(:test_output, "3 tests, 0 failures\n")
       assert {true, %{"failed" => 0}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
-      assert {false, %{"error" => %{"reason" => "already_ran"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+      assert {true, %{"ran" => [], "passed_before" => ["test/a_test.exs"]}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
     end
 
-    test "a call with files that passed and files whose reruns are spent names each in one refusal", ctx do
+    test "a call with files that passed and files whose reruns are spent runs neither and names each", ctx do
       for _run <- 1..4, do: assert({true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx)))
       Process.put(:test_output, "3 tests, 0 failures\n")
       assert {true, _result} = call(%{"files" => ["test/b_test.exs"]}, session(ctx))
 
-      assert {false, %{"error" => %{"reason" => "already_ran", "message" => message}}} = call(%{"files" => ["test/a_test.exs", "test/b_test.exs"]}, session(ctx))
-      assert message =~ "test/b_test.exs already ran in this round of the code step and passed"
+      assert {true, %{"ran" => [], "passed_before" => ["test/b_test.exs"], "not_run" => %{"files" => ["test/a_test.exs"], "message" => message}}} =
+               call(%{"files" => ["test/a_test.exs", "test/b_test.exs"]}, session(ctx))
+
       assert message =~ "test/a_test.exs failed 4 times"
     end
 
@@ -230,7 +242,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert [%{"type" => "tests.ran", "payload" => %{"passed" => 3, "files" => ["test/a_test.exs"]}}] = ReportBuffer.journal(ctx.buffer)
       assert RunStore.list_ticket_events("issue-remote", types: ["tests.ran"]) == []
 
-      assert {false, %{"error" => %{"reason" => "already_ran"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+      assert {true, %{"ran" => [], "passed_before" => ["test/a_test.exs"]}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
 
       ReportBuffer.append("step.started", %{step_id: "code", title: "Code", mode: "delegated"}, nil, server: ctx.buffer)
       assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))

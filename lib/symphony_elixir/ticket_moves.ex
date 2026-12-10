@@ -18,6 +18,7 @@ defmodule SymphonyElixir.TicketMoves do
     Config,
     DirectorMoves,
     IdlePark,
+    Pauses,
     Questions,
     StartNow,
     TicketState,
@@ -158,10 +159,10 @@ defmodule SymphonyElixir.TicketMoves do
     }
   end
 
-  @doc "Whether Unblock has something to release: a held question, a wait on competing pull requests, or a reason the Director may release."
+  @doc "Whether Unblock has something to release: a held question, a wait on competing pull requests, or a reason the Director may release (`SymphonyElixir.Pauses.person_releasable?/1`)."
   @spec unblockable?([map()], boolean()) :: boolean()
   def unblockable?(reasons, held?) when is_list(reasons) and is_boolean(held?) do
-    held? or Enum.any?(reasons, &(&1.releasable == true or Competitors.landing_reason?(&1)))
+    held? or Enum.any?(reasons, &(Pauses.person_releasable?(&1) or Competitors.landing_reason?(&1)))
   end
 
   @doc "The `moves` of the ticket read: each move with whether it is allowed and, when it is not, why."
