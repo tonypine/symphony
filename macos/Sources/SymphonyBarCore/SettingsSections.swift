@@ -5,7 +5,7 @@ import Foundation
 
 /// One block of the Settings form, as the old Settings window drew it: a grouped section with its own header.
 public enum SettingsBlock: String, CaseIterable, Equatable, Hashable {
-    case symphony, notifications, developmentMode, updates, agents, tickets, boardStates, codeReview, riskRules,
+    case symphony, address, notifications, developmentMode, updates, agents, tickets, boardStates, codeReview, riskRules,
          phases, timeouts, gitHubUpdates, linearWebhooks, dispatchLoops, dispatch, ledger, reports, conductor,
          macAppQA, environment
 
@@ -13,6 +13,7 @@ public enum SettingsBlock: String, CaseIterable, Equatable, Hashable {
     public var title: String {
         switch self {
         case .symphony: "Symphony"
+        case .address: "Address"
         case .notifications: "Notifications"
         case .developmentMode: "Development mode"
         case .updates: "Updates"
@@ -87,7 +88,7 @@ public enum SettingsSection: String, CaseIterable, Equatable, Hashable, Identifi
     /// Its blocks, in the order it shows them.
     public var blocks: [SettingsBlock] {
         switch self {
-        case .symphony: [.symphony, .developmentMode]
+        case .symphony: [.symphony, .address, .developmentMode]
         case .notifications: [.notifications]
         case .updates: [.updates]
         case .agents: [.agents, .timeouts, .conductor]

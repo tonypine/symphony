@@ -68,9 +68,6 @@ final class FakeGitHubUpdates {
             if case let .refuse(message)? = turnOn { return .failed(message) }
             section.mode = .settingUp
             section.enabled = true
-            section.relay.kind = params["relay"] ?? "gh_webhook_forward"
-            section.relay.runsInSymphony = section.relay.kind == "gh_webhook_forward"
-            section.relay.url = params["url"]
         case .runStep:
             let step = params["step"] ?? ""
             var queue = runs[step] ?? []
@@ -96,7 +93,7 @@ final class FakeGitHubUpdates {
             let key = params["repo"] ?? ""
             set("repo:\(key)", .pending)
             set("test:\(key)", .pending)
-        case .restartRelay, .recreateSecret, .changeRelay, .turnOff:
+        case .restartRelay, .recreateSecret, .turnOff:
             break
         }
         return .updated(section)
@@ -129,6 +126,7 @@ final class FakeGitHubUpdates {
     }
 
     /// The section of a Mac with three repos (acme/web-shop, acme/api, acme/docs), every step to do, Symphony on 4123.
+    /// `relay` is `gh_webhook_forward`, or `address` for a Symphony at https://symphony.example.com.
     static func section(mode: GitHubUpdatesSection.Mode = .off, relay: String = "gh_webhook_forward", done: Set<String> = []) -> GitHubUpdatesSection {
         let repos = [("web-shop", "acme/web-shop"), ("api", "acme/api"), ("docs", "acme/docs")]
         let ids = ["relay", "gh_ready", "secret", "port"] + repos.map { "repo:\($0.0)" } + repos.map { "test:\($0.0)" }
@@ -141,7 +139,9 @@ final class FakeGitHubUpdates {
         return GitHubUpdatesSection(
             mode: mode,
             relay: GitHubUpdatesSection.Relay(
-                kind: relay, label: GitHubUpdatesSheet.relayLabel(relay), runsInSymphony: relay == "gh_webhook_forward",
+                kind: relay, label: GitHubUpdatesSection.Relay.label(relay), runsInSymphony: relay == "gh_webhook_forward",
+                url: relay == "address" ? "https://symphony.example.com" : nil,
+                payloadURL: relay == "address" ? "https://symphony.example.com/api/v1/github/webhook" : nil,
                 localURL: "http://127.0.0.1:4123/api/v1/github/webhook"
             ),
             secret: GitHubUpdatesSection.Secret(present: done.contains("secret"), item: WebhookSecret.item),
@@ -207,57 +207,44 @@ final class GitHubUpdatesSetupTests: XCTestCase {
         return controller
     }
 
-    // MARK: S2: the relay
+    // MARK: S2: turning on
 
-    func testTurnOnOpensOnStepOneWithGitHubCLIForwardingPickedAndRecommended() throws {
+    func testTurnOnOpensOnStepOneThatSaysHowGitHubReachesSymphony() throws {
         let setup = controller(FakeGitHubUpdates(FakeGitHubUpdates.section())).setup
 
-        XCTAssertEqual(setup.page, .relay)
+        XCTAssertEqual(setup.page, .start)
         XCTAssertEqual(setup.stepLabel, "Step 1 of 5")
-        XCTAssertEqual(setup.page.title, "Choose how GitHub reaches this Mac")
-        XCTAssertEqual(setup.relay, "gh_webhook_forward")
-        XCTAssertEqual(setup.option?.label, "GitHub CLI forwarding")
-        XCTAssertEqual(setup.relayOptions.filter(\.recommended).map(\.id), ["gh_webhook_forward"])
-        XCTAssertEqual(setup.relayOptions.map(\.label), ["GitHub CLI forwarding", "smee.io", "Cloudflare Tunnel", "Tailscale Funnel"])
-        XCTAssertEqual(setup.relayOptions.prefix(2).map(setup.accessibilityLabel), [
-            "Option 1 of 4, GitHub CLI forwarding, Recommended. Symphony runs it with your GitHub CLI; no account to create.",
-            "Option 2 of 4, smee.io. Free, no account. Anyone with the channel URL can read the updates.",
-        ])
+        XCTAssertEqual(setup.page.title, "Turn on instant updates")
+        XCTAssertEqual(setup.page.shortName, "Start")
         XCTAssertTrue(setup.explanation.contains("every 30 s"), setup.explanation)
+        XCTAssertTrue(setup.explanation.hasSuffix("Symphony forwards them to this Mac with the GitHub CLI."), setup.explanation)
         XCTAssertTrue(setup.rows.isEmpty)
         XCTAssertTrue(setup.canContinue)
         XCTAssertEqual(setup.continueTitle, "Continue")
         XCTAssertFalse(setup.canGoBack)
-        XCTAssertEqual(setup.turnOnParams, ["relay": "gh_webhook_forward"])
         XCTAssertEqual(setup.donePages, [])
+
+        let atAddress = controller(FakeGitHubUpdates(FakeGitHubUpdates.section(relay: "address"))).setup
+        XCTAssertTrue(atAddress.explanation.hasSuffix("GitHub sends them to Symphony's address, symphony.example.com."), atAddress.explanation)
     }
 
-    func testAURLRelayNeedsItsPublicURLBeforeContinue() {
-        let controller = controller(FakeGitHubUpdates(FakeGitHubUpdates.section()))
-        controller.pick(relay: "smee")
-
-        XCTAssertTrue(controller.setup.needsURL)
-        XCTAssertEqual(controller.setup.continueProblem, "Paste the relay's public URL.")
-        controller.setURL("  https://smee.io/abc ")
-        XCTAssertTrue(controller.setup.canContinue)
-        XCTAssertEqual(controller.setup.turnOnParams, ["relay": "smee", "url": "https://smee.io/abc"])
-    }
-
-    func testTurningOnThatFailsStaysOnTheRelayPageWithTheReason() async {
+    func testTurningOnThatFailsStaysOnTheFirstPageWithTheReason() async {
         let fake = FakeGitHubUpdates(FakeGitHubUpdates.section())
         fake.turnOn = .refuse("Couldn't turn on instant updates: symphony.yml can't be written.")
         let controller = controller(fake)
 
         await controller.goForward()
 
-        XCTAssertEqual(controller.setup.page, .relay)
+        XCTAssertEqual(controller.setup.page, .start)
         XCTAssertEqual(controller.setup.turnOnError, "Couldn't turn on instant updates: symphony.yml can't be written.")
         XCTAssertTrue(controller.setup.canContinue, "Continue tries again")
-        XCTAssertEqual(fake.calls, ["turn_on relay=gh_webhook_forward"])
+        XCTAssertEqual(fake.calls, ["turn_on"])
 
-        // Picking another relay clears the reason.
-        controller.pick(relay: "tailscale_funnel")
+        // Continue again clears the reason while it tries.
+        fake.turnOn = nil
+        await controller.goForward()
         XCTAssertNil(controller.setup.turnOnError)
+        XCTAssertEqual(controller.setup.page, .gitHubCLI)
     }
 
     // MARK: S3: the GitHub CLI
@@ -272,7 +259,7 @@ final class GitHubUpdatesSetupTests: XCTestCase {
         await controller.goForward()
 
         let setup = controller.setup
-        XCTAssertEqual(fake.calls, ["turn_on relay=gh_webhook_forward", "run_step step=relay", "run_step step=gh_ready"])
+        XCTAssertEqual(fake.calls, ["turn_on", "run_step step=relay", "run_step step=gh_ready"])
         XCTAssertEqual(setup.stepLabel, "Step 2 of 5")
         XCTAssertEqual(setup.page.title, "Check the GitHub CLI")
         let relay = try row(setup, "relay")
@@ -308,7 +295,7 @@ final class GitHubUpdatesSetupTests: XCTestCase {
         XCTAssertEqual([permission.word, permission.detail], ["Done", "The GitHub CLI can add webhooks to your repos."])
         XCTAssertTrue(controller.setup.awaiting.isEmpty)
         XCTAssertTrue(controller.setup.canContinue)
-        XCTAssertEqual(controller.setup.donePages, [.relay, .gitHubCLI])
+        XCTAssertEqual(controller.setup.donePages, [.start, .gitHubCLI])
     }
 
     func testComingBackToTheAppChecksAtOnceAndTheTimerStops() async throws {
@@ -431,17 +418,16 @@ final class GitHubUpdatesSetupTests: XCTestCase {
         XCTAssertEqual(try row(controller.setup, "relay").word, "Done")
     }
 
-    func testAURLRelayShowsItsAddressAndHooksInPlaceOfForwarding() async throws {
-        let fake = FakeGitHubUpdates(FakeGitHubUpdates.section())
+    func testAtSymphonysAddressTheRelayRowShowsItAndReposGetHooksInPlaceOfForwarding() async throws {
+        let fake = FakeGitHubUpdates(FakeGitHubUpdates.section(relay: "address"))
+        fake.runs["relay"] = [.status(.done, detail: "At symphony.example.com")]
         let controller = controller(fake)
-        controller.pick(relay: "smee")
-        controller.setURL("https://smee.io/abc")
         await controller.goForward()
 
-        XCTAssertEqual(fake.calls.first, "turn_on relay=smee url=https://smee.io/abc")
+        XCTAssertEqual(fake.calls.first, "turn_on")
         let relay = try row(controller.setup, "relay")
-        XCTAssertEqual([relay.title, relay.detail], ["Relay address", "Updates reach this Mac through https://smee.io/abc."])
-        XCTAssertTrue(controller.setup.explanation.contains("pointing at your relay's address"))
+        XCTAssertEqual([relay.title, relay.detail], ["Symphony's address", "At symphony.example.com"])
+        XCTAssertTrue(controller.setup.explanation.contains("pointing at Symphony's address"))
 
         await controller.goForward()
         await controller.goForward()
@@ -655,18 +641,15 @@ final class GitHubUpdatesSetupTests: XCTestCase {
 
     // MARK: Finish Setup, Back and Cancel
 
-    func testFinishSetupKeepsTheRelayAndTicksAndSkipsWhatIsDone() async throws {
-        var section = FakeGitHubUpdates.section(mode: .needsSetup, relay: "smee", done: ["relay", "gh_ready", "port"])
-        section.relay.url = "https://smee.io/abc"
+    func testFinishSetupTicksAndSkipsWhatIsDone() async throws {
+        let section = FakeGitHubUpdates.section(mode: .needsSetup, relay: "address", done: ["relay", "gh_ready", "port"])
         let fake = FakeGitHubUpdates(section)
         let controller = controller(fake, purpose: .finishSetup)
 
-        XCTAssertEqual(controller.setup.relay, "smee")
-        XCTAssertEqual(controller.setup.url, "https://smee.io/abc")
-        XCTAssertEqual(controller.setup.donePages, [.gitHubCLI], "turning on is what is left of the relay on a new Mac")
+        XCTAssertEqual(controller.setup.donePages, [.gitHubCLI], "turning on is what is left of the first page on a new Mac")
 
         await controller.goForward()
-        XCTAssertEqual(fake.calls, ["turn_on relay=smee url=https://smee.io/abc"], "done steps don't run again")
+        XCTAssertEqual(fake.calls, ["turn_on"], "done steps don't run again")
         XCTAssertTrue(controller.setup.rows.allSatisfy(\.isDone))
 
         await controller.goForward()
@@ -680,10 +663,10 @@ final class GitHubUpdatesSetupTests: XCTestCase {
         controller.goBack()
         XCTAssertEqual(controller.setup.page, .gitHubCLI)
         controller.goBack()
-        XCTAssertEqual(controller.setup.page, .relay)
+        XCTAssertEqual(controller.setup.page, .start)
         XCTAssertFalse(controller.setup.canGoBack)
         controller.goBack()
-        XCTAssertEqual(controller.setup.page, .relay)
+        XCTAssertEqual(controller.setup.page, .start)
         XCTAssertEqual(fake.calls, [])
     }
 
@@ -806,14 +789,13 @@ final class GitHubUpdatesWalkthroughTests: XCTestCase {
             sleep: { _ in }
         )
 
-        // 1. Setup's card offers Turn On Instant Updates…, which opens step 1 of 5 with the recommended relay picked.
+        // 1. Setup's card offers Turn On Instant Updates…, which opens step 1 of 5: GitHub CLI forwarding, as Symphony has no address.
         XCTAssertEqual(GitHubUpdatesCard(section: state, now: now).primary, .turnOn)
         XCTAssertEqual(GitHubUpdatesCard.Action.turnOn.title, "Turn On Instant Updates…")
         let controller = GitHubUpdatesSetupController(purpose: .turnOn, section: state, services: services)
-        XCTAssertEqual(controller.setup.page.title, "Choose how GitHub reaches this Mac")
+        XCTAssertEqual(controller.setup.page.title, "Turn on instant updates")
         XCTAssertEqual(controller.setup.stepLabel, "Step 1 of 5")
-        XCTAssertEqual(controller.setup.option?.label, "GitHub CLI forwarding")
-        XCTAssertTrue(controller.setup.option?.recommended == true)
+        XCTAssertTrue(controller.setup.forwards)
 
         // 2. Continue: the GitHub CLI and the forwarding extension check out; the permission is missing.
         await controller.goForward()
@@ -859,7 +841,7 @@ final class GitHubUpdatesWalkthroughTests: XCTestCase {
         XCTAssertEqual(card.repos.map(\.word), ["Instant", "Instant", "Polling only"])
 
         XCTAssertEqual(try requests(fixtures), [
-            "turn_on relay=gh_webhook_forward",
+            "turn_on",
             "run_step step=relay", "run_step step=gh_ready", "run_step step=gh_ready",
             "run_step step=secret",
             "run_step step=repo:web-shop", "run_step step=repo:api", "run_step step=repo:docs",

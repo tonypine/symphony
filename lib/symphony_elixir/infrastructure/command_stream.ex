@@ -10,7 +10,8 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   with the `host_id` of its host VM and the `reason`, or `vm.reconfigure` with the VM's new
   `cpu_cores`, `memory_gb` and `disk_gb` (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
   agent, `agent.update` with its own `host_id`, the `arch` and the `sha256` of the build to run
-  (`SymphonyElixir.Infrastructure.AgentUpdate`). `send/3` gives it an id, keeps it, and hands it
+  (`SymphonyElixir.Infrastructure.AgentUpdate`), or `agent.address` with its own `host_id` and the
+  `url` of the agent channel at Symphony's new address (`SymphonyElixir.Infrastructure.Address`). `send/3` gives it an id, keeps it, and hands it
   to the host's stream at once when one is connected. `connect/3` makes the calling process the
   host's stream: it returns the commands not yet acked, in order, after the `Last-Event-ID` the
   agent resumes from, and from then on the process receives `{CommandStream, :command, command}`
@@ -29,7 +30,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   import Kernel, except: [send: 2]
 
   @run_types ~w(run.start run.stop run.remove run.steer answer)
-  @host_types ~w(vm.restart vm.recreate vm.reconfigure agent.update)
+  @host_types ~w(vm.restart vm.recreate vm.reconfigure agent.update agent.address)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
   @type command :: %{

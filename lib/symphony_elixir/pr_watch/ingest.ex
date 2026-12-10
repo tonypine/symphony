@@ -260,8 +260,8 @@ defmodule SymphonyElixir.PrWatch.Ingest do
 
   @doc """
   GitHub's updates as the dashboard shows them, summed over the watched repositories: whether
-  webhooks are on and through which relay, the last delivery, how many came and failed their
-  signature (24 hours), and how many CI results came through deliveries and how many by polling;
+  webhooks are on, the last delivery, how many came and failed their signature (24 hours), and how
+  many CI results came through deliveries and how many by polling;
   with each repository's health (`SymphonyElixir.PrWatch.Health.status/3`) and the app
   repository's newest release. `opts`: `:repo_keys`, `:settings`, `:run_store`, `:now`.
   """
@@ -275,7 +275,6 @@ defmodule SymphonyElixir.PrWatch.Ingest do
 
     %{
       enabled: webhooks.enabled,
-      relay: webhooks.relay,
       last_event_at: statuses |> Enum.map(& &1.last_delivery_at) |> Enum.reject(&is_nil/1) |> Enum.max(DateTime, fn -> nil end),
       events_received: sum(statuses, :deliveries),
       rejected: sum(statuses, :signature_failures_24h),

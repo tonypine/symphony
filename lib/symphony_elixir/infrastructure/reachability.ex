@@ -1,0 +1,72 @@
+defmodule SymphonyElixir.Infrastructure.Reachability do
+  @moduledoc """
+  Whether Symphony answers at a public name from outside: the name is resolved through public DNS
+  (Cloudflare's resolver, 1.1.1.1), never this Mac's own resolver, which answers a tailnet name with
+  its tailnet address, and Symphony's health path (`/api/v1/health`) is asked over HTTPS at the
+  address public DNS gave, the name sent for TLS and as the `Host`, so the answer comes the way
+  GitHub's and Linear's deliveries come. It must answer 200 with `{"ok": true}`.
+
+  `check/1` answers `:ok` or the cause the check found, short enough for one line: `No DNS record
+  yet`, `DNS points elsewhere` (something other than Symphony answers there), `TLS refused`,
+  `Connection refused`, `Timed out`, `Health answered 502`. Tests set `config :symphony_elixir, :address, reachability: [resolve: fun, nameserver:
+  {ip, port}, req_options: [plug: ...]]`.
+  """
+
+  @nameserver {{1, 1, 1, 1}, 53}
+  @health_path "/api/v1/health"
+  @timeout_ms 10_000
+
+  @doc "The path asked."
+  @spec health_path() :: String.t()
+  def health_path, do: @health_path
+
+  @doc "Whether Symphony answers at `hostname` from outside, as the moduledoc says."
+  @spec check(String.t()) :: :ok | {:error, String.t()}
+  def check(hostname) when is_binary(hostname) do
+    config = Application.get_env(:symphony_elixir, :address, [])[:reachability] || []
+    nameserver = Keyword.get(config, :nameserver, @nameserver)
+    resolve = Keyword.get(config, :resolve, &resolve(&1, nameserver))
+
+    case resolve.(hostname) do
+      [address | _rest] -> ask(hostname, address, Keyword.get(config, :req_options, []))
+      [] -> {:error, "No DNS record yet"}
+    end
+  end
+
+  @doc "The IPv4 addresses `nameserver` (public DNS: 1.1.1.1) gives `hostname`, as strings."
+  @spec resolve(String.t(), {:inet.ip_address(), :inet.port_number()}) :: [String.t()]
+  def resolve(hostname, nameserver) do
+    hostname
+    |> String.to_charlist()
+    |> :inet_res.lookup(:in, :a, nameservers: [nameserver], timeout: @timeout_ms)
+    |> Enum.map(&(&1 |> :inet.ntoa() |> to_string()))
+  end
+
+  defp ask(hostname, address, req_options) do
+    [
+      method: :get,
+      url: "https://#{address}#{@health_path}",
+      connect_options: [hostname: hostname, timeout: @timeout_ms],
+      receive_timeout: @timeout_ms,
+      retry: false,
+      redirect: false
+    ]
+    |> Keyword.merge(req_options)
+    |> Req.request()
+    |> answer()
+  rescue
+    exception -> {:error, cause(exception)}
+  end
+
+  defp answer({:ok, %Req.Response{status: 200, body: %{"ok" => true}}}), do: :ok
+  # Another server: a page that isn't Symphony's health, or one that has no such path.
+  defp answer({:ok, %Req.Response{status: status}}) when status in [200, 404, 421], do: {:error, "DNS points elsewhere"}
+  defp answer({:ok, %Req.Response{status: status}}), do: {:error, "Health answered #{status}"}
+  defp answer({:error, exception}), do: {:error, cause(exception)}
+
+  defp cause(%{reason: {:tls_alert, _alert}}), do: "TLS refused"
+  defp cause(%{reason: :econnrefused}), do: "Connection refused"
+  defp cause(%{reason: reason}) when reason in [:timeout, :etimedout], do: "Timed out"
+  defp cause(%{reason: reason}) when reason in [:closed, :econnreset], do: "TLS refused"
+  defp cause(_exception), do: "Not reachable from outside"
+end

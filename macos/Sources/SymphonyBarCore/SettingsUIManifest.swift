@@ -49,7 +49,6 @@ public enum SettingsUIManifest {
         "github.webhooks.enabled",
         "github.webhooks.events",
         "github.webhooks.fallback_poll_interval_ms",
-        "github.webhooks.relay",
         "github.webhooks.secret",
         "github.webhooks.silence_alert_minutes",
         "issues.states.ci_fix",
@@ -111,12 +110,11 @@ public enum SettingsUIManifest {
     ]
 
     /// The keys of `keyPaths` the app changes through Symphony rather than a line editor: Setup's GitHub updates card
-    /// asks Symphony (`POST /api/v1/setup/github_updates/<action>`), which writes them as it sets the relay, the
+    /// asks Symphony (`POST /api/v1/setup/github_updates/<action>`), which writes them as it turns updates on, sets the
     /// secret and the hooks up, and lists the events it asks GitHub for.
     public static let writtenBySymphony: Set<String> = [
         "github.webhooks.enabled",
         "github.webhooks.events",
-        "github.webhooks.relay",
         "github.webhooks.secret",
     ]
 }

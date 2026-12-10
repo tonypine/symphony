@@ -1,0 +1,72 @@
+defmodule SymphonyElixir.Infrastructure.ReachabilityTest do
+  # The resolver and the request's plug are in the app's environment.
+  use ExUnit.Case, async: false
+
+  alias SymphonyElixir.Infrastructure.Reachability
+
+  setup do
+    previous = Application.get_env(:symphony_elixir, :address)
+    on_exit(fn -> SymphonyElixir.TestSupport.restore_app_env(:address, previous) end)
+    :ok
+  end
+
+  defp answer(resolved, plug) do
+    test = self()
+
+    resolve = fn hostname ->
+      send(test, {:resolved, hostname})
+      resolved
+    end
+
+    Application.put_env(:symphony_elixir, :address, reachability: [resolve: resolve, req_options: [plug: plug]])
+  end
+
+  test "Symphony's health, asked at the address public DNS gives, with the name for TLS and the Host" do
+    test = self()
+
+    answer(["203.0.113.7"], fn conn ->
+      send(test, {:asked, conn.host, conn.request_path})
+      Req.Test.json(conn, %{ok: true})
+    end)
+
+    assert Reachability.check("symphony.tp.dev.br") == :ok
+    assert_received {:resolved, "symphony.tp.dev.br"}
+    assert_received {:asked, "203.0.113.7", "/api/v1/health"}
+    assert Reachability.health_path() == "/api/v1/health"
+  end
+
+  test "each failure is the cause the check found, short enough for one line" do
+    answer([], fn conn -> Req.Test.json(conn, %{ok: true}) end)
+    assert Reachability.check("s.tp.dev.br") == {:error, "No DNS record yet"}
+
+    answer(["203.0.113.7"], fn conn -> conn |> Plug.Conn.put_status(502) |> Req.Test.text("bad gateway") end)
+    assert Reachability.check("s.tp.dev.br") == {:error, "Health answered 502"}
+
+    answer(["203.0.113.7"], fn conn -> Req.Test.json(conn, %{ok: false}) end)
+    assert Reachability.check("s.tp.dev.br") == {:error, "DNS points elsewhere"}
+
+    answer(["203.0.113.7"], fn conn -> conn |> Plug.Conn.put_status(404) |> Req.Test.text("not found") end)
+    assert Reachability.check("s.tp.dev.br") == {:error, "DNS points elsewhere"}
+
+    for {reason, cause} <- [
+          econnrefused: "Connection refused",
+          timeout: "Timed out",
+          closed: "TLS refused",
+          tls_alert: "TLS refused",
+          nxdomain: "Not reachable from outside"
+        ] do
+      reason = if reason == :tls_alert, do: {:tls_alert, {:handshake_failure, ~c"refused"}}, else: reason
+      answer(["203.0.113.7"], &Req.Test.transport_error(&1, reason))
+      assert Reachability.check("s.tp.dev.br") == {:error, cause}
+    end
+
+    answer(["203.0.113.7"], fn _conn -> raise "boom" end)
+    assert Reachability.check("s.tp.dev.br") == {:error, "Not reachable from outside"}
+  end
+
+  test "a resolver that doesn't answer gives no address" do
+    assert Reachability.resolve("symphony.tp.dev.br", {{127, 0, 0, 1}, 9}) == []
+    Application.put_env(:symphony_elixir, :address, reachability: [nameserver: {{127, 0, 0, 1}, 9}])
+    assert Reachability.check("symphony.tp.dev.br") == {:error, "No DNS record yet"}
+  end
+end

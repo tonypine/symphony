@@ -748,6 +748,18 @@ enrolled, an environment saved as a new revision, a secret put) on a stream of i
 which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
 a secret's value.
 
+Symphony's public address (where GitHub's and Linear's webhooks arrive and hosts enrol) is state the
+infrastructure module keeps, never a `symphony.yml` key: Tailscale Funnel on the Mac, or a Cloudflare
+named tunnel and proxied CNAME Symphony makes through the API and runs `cloudflared` for. A switch
+brings the new address up and checks it from outside before it moves the webhooks and the hosts and
+takes the old one down; a failed check moves nothing and says the cause it found. Enrolled hosts are
+sent the new agent channel (`agent.address` on their command stream) and the old address stays up
+until each has connected at the new name, and every remote run that reports to it has ended; a host
+that doesn't move is named on it. A Funnel turned on by
+hand before Symphony kept an address is adopted at start as the active one. Each step is an
+`infrastructure.address_*` event. `GET /api/v1/infrastructure/address` reads it and
+`POST /api/v1/control/infrastructure/address` switches it (the module's README, "Symphony's address").
+
 Its secrets are kept in one encrypted file whose key is in the macOS Keychain on a Mac and in a 0600
 file beside it on any other machine; `SYMPHONY_SECRETS_KEY_SOURCE` (`keychain` or `file`) overrides
 the choice at boot. A key is made only while no secrets file exists: a file whose key is gone is never
@@ -1699,9 +1711,10 @@ Fields:
     draft directive (which a compacted bootstrap prompt would not).
 - `webhooks` (object)
   - `enabled` (boolean, default `false`): accept GitHub deliveries at `POST /api/v1/github/webhook`.
-  - `relay` (string, default `smee`): `smee`, `cloudflare_tunnel`, `tailscale_funnel` or
-    `gh_webhook_forward`; shown on the dashboard. With `gh_webhook_forward` Symphony runs the relay
-    itself once its setup connected a repository.
+  - Where GitHub delivers is not a setting: Symphony's address (`Address.public_url/0`, section
+    on Symphony's address below) when set, with hooks at `<address>/api/v1/github/webhook`; else a
+    URL pasted in an earlier release; else `gh webhook forward`, which Symphony runs itself once its
+    setup connected a repository. Releases before 0.0.1.1256 had `relay`; the migration removes it.
   - `secret` (string, `$VAR` allowed): the hook's shared secret. When unset, Symphony reads
     `<state-root>/github_webhook_secret`. A delivery whose `X-Hub-Signature-256` does not verify
     gets `401` and is logged without its payload.
@@ -7080,11 +7093,12 @@ Minimum endpoints:
     do in plain words, next to the problems as they were; nothing is half created. Same-origin like
     Check Now.
 - `POST /api/v1/setup/github_updates/<action>`
-  - `turn_on` (`relay`, `url`), `run_step` (`step`, and `url` for a URL relay's `relay` step),
-    `test` (`repo` optional), `leave_on_polling` (`repo`), `restart_relay`, `recreate_secret`,
-    `change_relay` (`relay`, `url`) and `turn_off`; each answers with the section as it leaves it. Same-origin like Check Now: a
+  - `turn_on`, `run_step` (`step`), `test` (`repo` optional), `leave_on_polling` (`repo`),
+    `restart_relay`, `recreate_secret` and `turn_off`; each answers with the section as it leaves it. Same-origin like Check Now: a
     client that sends no `Origin` may call it. `404` for an unknown action or step, `422` for bad
     params or a `symphony.yml` it can't edit, `409` while updates are off or nothing is connected.
+  - `WebhookSetup.move_to/2` moves the hooks Symphony created, and forwarded repositories, to a
+    new address; the address switch calls it.
   - Turning off stops the relays, deletes only the hooks Symphony created (their ids are kept per
     Mac in the run store) and keeps the secret. `leave_on_polling` does the same for one
     repository and forgets its steps and test, so the setup finishes without it. Polling never

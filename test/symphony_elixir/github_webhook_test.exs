@@ -11,7 +11,7 @@ defmodule SymphonyElixir.GitHubWebhookTest do
   describe "config" do
     test "webhooks are off by default, listen to every CI, push and release event, and poll every 5 minutes while healthy" do
       webhooks = Config.settings!().github.webhooks
-      assert %Webhooks{enabled: false, relay: "smee", secret: nil, events: @events} = webhooks
+      assert %Webhooks{enabled: false, secret: nil, events: @events} = webhooks
       assert %Webhooks{fallback_poll_interval_ms: 300_000, silence_alert_minutes: 10} = webhooks
     end
 
@@ -31,27 +31,24 @@ defmodule SymphonyElixir.GitHubWebhookTest do
       on_exit(fn -> System.delete_env("SYMPHONY_TEST_WEBHOOK_SECRET") end)
 
       write_workflow_file!(Workflow.workflow_file_path(),
-        github: %{webhooks: %{enabled: true, relay: "cloudflare_tunnel", secret: "$SYMPHONY_TEST_WEBHOOK_SECRET", events: ["check_suite"]}}
+        github: %{webhooks: %{enabled: true, secret: "$SYMPHONY_TEST_WEBHOOK_SECRET", events: ["check_suite"]}}
       )
 
       webhooks = Config.settings!().github.webhooks
 
-      assert %Webhooks{enabled: true, relay: "cloudflare_tunnel", events: ["check_suite"]} = webhooks
+      assert %Webhooks{enabled: true, events: ["check_suite"]} = webhooks
       assert Secret.unwrap(webhooks.secret) == "s3cret"
       refute inspect(webhooks) =~ "s3cret"
       assert Webhook.settings() == webhooks
     end
 
-    test "an unknown relay or event is a config error" do
-      write_workflow_file!(Workflow.workflow_file_path(), github: %{webhooks: %{relay: "ngrok"}})
-      assert {:error, _reason} = Config.settings()
-
+    test "an unknown event is a config error" do
       write_workflow_file!(Workflow.workflow_file_path(), github: %{webhooks: %{events: ["issues"]}})
       assert {:error, _reason} = Config.settings()
     end
 
     test "settings fall back to webhooks off when the config can't be read" do
-      write_workflow_file!(Workflow.workflow_file_path(), github: %{webhooks: %{relay: "ngrok"}})
+      write_workflow_file!(Workflow.workflow_file_path(), github: %{webhooks: %{events: ["issues"]}})
 
       assert %Webhooks{enabled: false} = Webhook.settings()
     end

@@ -1,0 +1,59 @@
+{
+  "active": {
+    "id": "pad_01M8X9A",
+    "via": "tailscale",
+    "account_id": "pac_01M8X7T",
+    "hostname": "tonys-mac.tail1234.ts.net",
+    "url": "https://tonys-mac.tail1234.ts.net",
+    "zone": null,
+    "subdomain": null,
+    "state": "active",
+    "reason": null,
+    "checks": {
+      "funnel": true,
+      "reachable": true
+    },
+    "consumers": {
+      "github": {
+        "result": "moved"
+      },
+      "hosts": {
+        "result": "moved"
+      },
+      "linear": {
+        "result": "moved"
+      }
+    },
+    "updated_at": "2026-12-03T06:20:00Z"
+  },
+  "pending": null,
+  "retiring": [],
+  "choices": [
+    {
+      "id": "tailscale:pac_01M8X7T",
+      "via": "tailscale",
+      "account_id": "pac_01M8X7T",
+      "label": "Tailscale · Tailnet · tonypine",
+      "hostname": "tonys-mac.tail1234.ts.net",
+      "reason": null,
+      "zones": []
+    },
+    {
+      "id": "cloudflare:dpa_01M8X6E",
+      "via": "cloudflare",
+      "account_id": "dpa_01M8X6E",
+      "label": "Cloudflare · Cloudflare · tonypine",
+      "hostname": null,
+      "reason": null,
+      "zones": [
+        "mayor.com.br",
+        "cycle.app"
+      ]
+    }
+  ],
+  "funnel_ports": [
+    443,
+    8443,
+    10000
+  ]
+}

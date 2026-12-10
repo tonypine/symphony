@@ -1,7 +1,7 @@
 // Package commands is the agent's side of the host's command stream on Symphony's agent channel:
 // GET /agent/commands, a server-sent events stream of what Symphony sends the runs placed on this
 // host (run.start, run.stop, run.remove, run.steer, answer), a machine's host VM (vm.restart,
-// vm.recreate, vm.reconfigure) and the agent itself (agent.update), POST /agent/commands/<id>/ack once a
+// vm.recreate, vm.reconfigure) and the agent itself (agent.update, agent.address), POST /agent/commands/<id>/ack once a
 // command was accepted, and POST /agent/commands/<id>/decline with the reason once the handler
 // declined it (Decline: no runner on the host will take it), whether the decline is permanent
 // (DeclinePermanently: the command cannot succeed on this host until a person acts), and when the
@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -67,6 +68,28 @@ type Stream struct {
 	// Symphony does not have the answer to yet, in the order they came.
 	lastEventID int64
 	queue       []*queuedCommand
+
+	// mu guards BaseURL once the stream runs, and endSession, which ends the session held open
+	// (Move).
+	mu         sync.Mutex
+	endSession context.CancelFunc
+}
+
+// Move roots the stream at baseURL: the session held open ends, and the next connects there,
+// resuming after the last command the agent took.
+func (s *Stream) Move(baseURL string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.BaseURL = strings.TrimRight(baseURL, "/")
+	if s.endSession != nil {
+		s.endSession()
+	}
+}
+
+func (s *Stream) base() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.BaseURL
 }
 
 // queuedCommand is a command taken from the stream that Symphony does not have the answer to yet:
@@ -137,6 +160,12 @@ func (s *Stream) Run(ctx context.Context, handler func(Command) error) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if errors.Is(err, context.Canceled) {
+			// Moved (Move): the next session connects at the new address at once.
+			s.Log.Printf("command stream: moved to %s", s.base())
+			backoff = s.MinBackoff
+			continue
+		}
 		if connected {
 			backoff = s.MinBackoff
 		}
@@ -156,7 +185,11 @@ func (s *Stream) Run(ctx context.Context, handler func(Command) error) error {
 func (s *Stream) session(ctx context.Context, handler func(Command) error) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.BaseURL+"/commands", nil)
+	s.mu.Lock()
+	s.endSession = cancel
+	base := s.BaseURL
+	s.mu.Unlock()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/commands", nil)
 	if err != nil {
 		return false, err
 	}
@@ -373,7 +406,7 @@ func (s *Stream) answer(ctx context.Context, id int64, outcome error) error {
 		}
 		body = bytes.NewReader(reason)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL+path, body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base()+path, body)
 	if err != nil {
 		return err
 	}
