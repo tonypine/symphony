@@ -46,6 +46,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Erlang, Elixir and Go from mise.toml, for the release, the runner and the host agent the job
+      # builds. ci-macos keeps mise's installs between jobs, so no cache.
+      - name: Set up mise tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+          cache: false
+
       - name: Sudo without a password
         run: |
           sudo -n true 2>/dev/null || {
