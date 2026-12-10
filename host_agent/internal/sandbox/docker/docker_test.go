@@ -202,7 +202,7 @@ func setup(t *testing.T) fixture {
 	state := t.TempDir()
 	t.Setenv("FAKE_DOCKER_STATE", state)
 	// A Unix socket's path is short: macOS's temporary folders are too deep for one.
-	control, err := os.MkdirTemp("/tmp", "sbx")
+	control, err := os.MkdirTemp(shortTempRoot(), "sbx")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +297,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
 		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
 		"-e HTTPS_PROXY=http://127.0.0.1:",
+		"-e NO_PROXY=localhost,127.0.0.1,::1 -e no_proxy=localhost,127.0.0.1,::1 ",
 		"-e TMPDIR=/tmp ",
 		"--pull never ",
 		"ghcr.io/tonypine/symphony-run:abc infinity",
@@ -764,4 +765,13 @@ func TestCreateRefusesASpecWithoutAnImageOrWithAFlagForOne(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
 		t.Fatalf("docker ran: %v", f.commandLines(t))
 	}
+}
+
+// shortTempRoot is where a test makes a folder for Unix sockets: $TMPDIR when it is short (a
+// sandbox's), else /tmp, since a Mac's own TMPDIR leaves too little of sun_path's 104 bytes.
+func shortTempRoot() string {
+	if root := os.TempDir(); len(root) <= 32 {
+		return root
+	}
+	return "/tmp"
 }

@@ -18,7 +18,9 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   `TMPDIR`, `LANG`, `LC_*`, the CA bundle the host agent names (`SSL_CERT_FILE`, `HEX_CACERTS_PATH`:
   a macOS sandbox cannot read the system's roots any other way), and the proxy variables `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their
   lowercase forms: in the sandbox the only way out is the host agent's proxy, and they hold no
-  credential; one whose URL carries userinfo is dropped), the product's `app.env`, the step's own `env`, and the secrets named
+  credential; one whose URL carries userinfo is dropped), the tools' homes the runner set
+  (`SymphonyElixir.Runner.ToolHomes`: `MIX_HOME`, `GOPATH`, ...; without them mise points them into
+  the host's read-only runtime cache), the product's `app.env`, the step's own `env`, and the secrets named
   in `app.secrets`, read through the run's secret reader. Nothing else of the runner's environment
   (its run token, the model's credentials) reaches the app. What leaves this module of the app's
   output (`log_lines/2`, `log_contents/2`, error messages) has the secrets' values redacted.
@@ -32,7 +34,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   alias SymphonyElixir.AgentEnv
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
-  alias SymphonyElixir.Runner.Prepare
+  alias SymphonyElixir.Runner.{Prepare, ToolHomes}
 
   @kept_variables ~w(PATH HOME TMPDIR LANG SSL_CERT_FILE HEX_CACERTS_PATH HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
   @ready_timeout_ms 120_000
@@ -173,7 +175,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   end
 
   defp kept?(name, value) do
-    (name in @kept_variables or String.starts_with?(name, "LC_")) and not AgentEnv.credentialed_proxy?(name, value)
+    (name in @kept_variables or name in ToolHomes.names() or String.starts_with?(name, "LC_")) and not AgentEnv.credentialed_proxy?(name, value)
   end
 
   defp run_steps([], _label, _started, _options), do: :ok

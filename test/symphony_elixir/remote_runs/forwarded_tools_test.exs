@@ -272,6 +272,22 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     end
   end
 
+  test "a QA pass's tools keep the QA scope they have on the Mac: no pull request tool, the ticket's tools still", %{repo_key: repo_key} do
+    test_pid = self()
+    spec = RunStore.get_run_spec("run-1")
+    :ok = RunStore.put_run_spec("run-qa", %{spec | run_id: "run-qa", kind: "qa", repo: %{spec.repo | branch: "qa/SY-1"}})
+    gh_runner = fn args, _opts -> send(test_pid, {:gh, args}) && {:ok, "{}"} end
+
+    for {name, arguments} <- [{"github_merge_pull_request", %{}}, {"github_add_pr_comment", %{"body" => "x"}}] do
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-qa", name, arguments, gh_runner: gh_runner)
+      assert %{"error" => %{"code" => "tool_scope_rejected", "scope" => "qa", "tool" => ^name}} = output(result)
+    end
+
+    refute_received {:gh, _args}
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-qa", "ticket_repo", %{})
+    assert %{"key" => ^repo_key} = output(result)
+  end
+
   test "a pull request of a run whose branch Symphony has no clone of is refused, and nothing is opened" do
     test_pid = self()
     gh_runner = fn args, _opts -> send(test_pid, {:gh, args}) && {:ok, "https://github.com/acme/app/pull/8"} end
@@ -438,6 +454,28 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
       assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
       assert %{"error" => %{"code" => "run_branch_unavailable"}} = output(result)
       refute_received {:gh, _args, _cwd}
+    end
+
+    # A repository configured from a person's own checkout (`workspace.repo`, no `workspace.source`)
+    # has no `path` of its own: its run's push lands in that checkout, and the gate reads it there.
+    test "of a repository configured from a local checkout gates the branch pushed to that checkout and opens it",
+         %{root: root, gh_runner: gh_runner} do
+      checkout = Path.join(root, "checkout")
+      git!(root, ["clone", "-q", Path.join([root, "remotes", "acme/web.git"]), checkout])
+      git!(checkout, ["remote", "set-url", "origin", "https://github.com/acme/web.git"])
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        repos: [%{"key" => "web", "workflow" => Workflow.workflow_file_path(), "team" => "Test", "workspace" => %{"repo" => checkout}}]
+      )
+
+      assert {:ok, %{path: nil}} = Config.repo("web")
+      head = push_branch!(root, checkout, %{"README.md" => "the parser is fixed\n"})
+      arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser."}
+
+      assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
+      assert %{"url" => "https://github.com/acme/web/pull/8", "head" => "auto/SY-1"} = output(result)
+      assert_received {:gh, ["pr", "create", "--repo", "acme/web", "--head", "auto/SY-1" | _rest], ^checkout}
+      assert Handoff.emitted?("web", @issue_id, head)
     end
 
     defp git!(dir, args) do

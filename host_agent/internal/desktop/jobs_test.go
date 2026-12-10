@@ -296,3 +296,95 @@ func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
 		t.Fatal("a job whose folders could not be opened ran")
 	}
 }
+
+// A job's build runs before the job waits for the lock, with its own environment, while another
+// holds the desktop: only the command waits. Its output comes first, and the command gets what is
+// left of the timeout.
+func TestAJobsBuildRunsOutsideTheLockBeforeItsCommand(t *testing.T) {
+	jobs, dir := newJobs(t)
+	release, err := jobs.Lock.Take(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := filepath.Join(dir, "built")
+	answered := make(chan Result, 1)
+	go func() {
+		result, err := jobs.Run(context.Background(), Job{
+			Build:    []string{"/bin/sh", "-c", `echo "build $PHASE"; touch "$1"`, "sh", built},
+			BuildEnv: []string{"PHASE=b"},
+			Argv:     []string{"/bin/sh", "-c", `echo "test $PHASE"`},
+			Env:      []string{"PHASE=t"},
+			Timeout:  10 * time.Second,
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		answered <- result
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(built); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the build waited for the lock")
+		}
+	}
+	select {
+	case result := <-answered:
+		t.Fatalf("the command ran while the lock was held: %+v", result)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	if result := <-answered; result.Status != 0 || result.Output != "build b\ntest t\n" {
+		t.Fatalf("result %+v", result)
+	}
+}
+
+// A build that fails, or uses the whole timeout, is the job's result: the command never runs, and
+// the lock is never taken.
+func TestAJobWhoseBuildFailsOrRunsPastTheTimeoutRunsNoCommand(t *testing.T) {
+	jobs, dir := newJobs(t)
+	ran := filepath.Join(dir, "ran")
+	release, err := jobs.Lock.Take(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	command := []string{"/usr/bin/touch", ran}
+	for _, c := range []struct {
+		build    string
+		timeout  time.Duration
+		status   int
+		timedOut bool
+	}{
+		{"echo broken; exit 65", 10 * time.Second, 65, false},
+		{"sleep 5", 200 * time.Millisecond, 124, true},
+	} {
+		result, err := jobs.Run(context.Background(), Job{Build: []string{"/bin/sh", "-c", c.build}, Argv: command, Timeout: c.timeout})
+		if err != nil || result.Status != c.status || result.TimedOut != c.timedOut {
+			t.Fatalf("%s: %+v %v", c.build, result, err)
+		}
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("the command ran")
+	}
+}
+
+// What the build made completes the command before it runs; a build that made nothing to run fails
+// the job with why, and the command never runs.
+func TestAJobsCommandIsCompletedByWhatItsBuildMade(t *testing.T) {
+	jobs, _ := newJobs(t)
+	job := Job{
+		Build:   []string{"/bin/sh", "-c", "echo built"},
+		Argv:    []string{"/bin/echo", "run"},
+		Built:   func(argv []string) ([]string, error) { return append(argv, "made"), nil },
+		Timeout: 10 * time.Second,
+	}
+	if result, err := jobs.Run(context.Background(), job); err != nil || result.Status != 0 || result.Output != "built\nrun made\n" {
+		t.Fatalf("%+v %v", result, err)
+	}
+	job.Built = func([]string) ([]string, error) { return nil, errors.New("no run file") }
+	if result, err := jobs.Run(context.Background(), job); err != nil || result.Status != 1 || result.Output != "built\n\nthe build made nothing to run: no run file\n" {
+		t.Fatalf("%+v %v", result, err)
+	}
+}

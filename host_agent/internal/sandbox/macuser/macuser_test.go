@@ -117,6 +117,25 @@ launchctl)
     done
     exit 0 ;;
   esac
+  case "$*" in *" build-for-testing "*)
+    # A desktop job's build: it makes a run file named for its scheme in its derived data.
+    derived=""; scheme=""; previous=""
+    for argument; do
+      [ "$previous" = -derivedDataPath ] && derived="$argument"
+      [ "$previous" = -scheme ] && scheme="$argument"
+      previous="$argument"
+    done
+    [ -f "$state/build-fails" ] && { echo "build failed"; exit 65; }
+    mkdir -p "$derived/Build/Products" && [ ! -e "$state/no-run" ] && touch "$derived/Build/Products/${scheme:-W}_macosx27.0-arm64.xctestrun"
+    # Its UI test runner app, named in runner-id (else com.example.W.xctrunner).
+    runner="$derived/Build/Products/Debug/W-Runner.app/Contents"
+    mkdir -p "$runner"
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string></dict></plist>\n' \
+      "$(cat "$state/runner-id" 2>/dev/null || echo com.example.W.xctrunner)" > "$runner/Info.plist"
+    env | sort > "$state/build-env"
+    echo "desktop build: $*"
+    exit 0 ;;
+  esac
   env | sort > "$state/env"
   case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
@@ -168,6 +187,9 @@ func newFixture(t *testing.T) *fixture {
 		}
 		*field = path
 	}
+	// The TCC database is the test's, written by the system's sqlite3; plutil reads the fake
+	// build's runner app.
+	tools.Sqlite3, tools.Plutil = "/usr/bin/sqlite3", "/usr/bin/plutil"
 	proxy := egress.New(log.New(io.Discard, "", 0))
 	t.Cleanup(proxy.Close)
 	driver := &Driver{
@@ -178,6 +200,8 @@ func newFixture(t *testing.T) *fixture {
 		HomeRoot:    filepath.Join(root, "Users"),
 		ControlRoot: filepath.Join(root, "run"),
 		StateRoot:   filepath.Join(root, "db"),
+		TempRoot:    filepath.Join(root, "tmp"),
+		ProxyPorts:  freePorts(t),
 		RunnerRoot:  "/opt/symphony/runners",
 		MiseShared:  filepath.Join(root, "mise"),
 		// The runtime cache's folders are the test's.
@@ -188,6 +212,7 @@ func newFixture(t *testing.T) *fixture {
 		AdapterRegistry: "http://127.0.0.1:1",
 		EvidenceRoot:    filepath.Join(root, "evidence"),
 		GrantsFile:      filepath.Join(root, "grants.json"),
+		TCCDatabase:     filepath.Join(root, "TCC.db"),
 		// loginwindow's preferences and the auto-login's password file are the test's.
 		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
 		KcpasswordFile:         filepath.Join(root, "kcpassword"),
@@ -195,6 +220,22 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}
+}
+
+// freePorts are 8 loopback ports from one that was free: the test's proxy listeners take theirs
+// there, never the agent's own range (an agent may run on the Mac).
+func freePorts(t *testing.T) PortRange {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	if first > 65527 {
+		first = 65527
+	}
+	return PortRange{First: first, Last: first + 7}
 }
 
 func (f *fixture) argv(t *testing.T) []string {
@@ -261,6 +302,8 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"chmod +a user:symphony-desktop allow " + homeRights + ",only_inherit " + home,
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"),
+		// A short temporary folder of its own: its TMPDIR, where its Unix sockets fit sun_path.
+		"chown -h 501:501 " + f.driver.temporary(ticket),
 	} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
@@ -280,6 +323,12 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock")); err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(f.driver.temporary(ticket)); err != nil || info.Mode().Perm() != 0o700 || len(filepath.Base(f.driver.temporary(ticket))) != 8 {
+		t.Fatalf("temporary folder %v %v", info, err)
+	}
+	if info, err := os.Stat(f.driver.TempRoot); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("temporary root %v %v", info, err)
 	}
 
 	// Its own egress listener on the loopback, with the spec's allowlist.
@@ -306,7 +355,15 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		t.Fatalf("port mode %v %v", info.Mode(), err)
 	}
 	profile, err := os.ReadFile(filepath.Join(f.driver.ControlRoot, ticket+".sb"))
-	if err != nil || !strings.Contains(string(profile), `(remote tcp "localhost:`+strings.TrimSpace(string(port))+`")`) {
+	// The proxy's port is of the driver's range; the profile refuses the range's other ports (the
+	// other sandboxes' proxies), never its own.
+	own, _ := strconv.Atoi(strings.TrimSpace(string(port)))
+	other := f.driver.ProxyPorts.First
+	if other == own {
+		other++
+	}
+	if err != nil || !f.driver.ProxyPorts.holds(own) || strings.Contains(string(profile), `"localhost:`+strconv.Itoa(own)+`"`) ||
+		!strings.Contains(string(profile), `(remote ip "localhost:`+strconv.Itoa(other)+`")`) {
 		t.Fatalf("profile %s %v", profile, err)
 	}
 	// The toolchains: Xcode's license acceptance and the frameworks Apple installs apart
@@ -334,10 +391,56 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 	}
 }
 
+// Each sandbox's proxy takes a port of the range of its own: not one another sandbox's state names
+// (even before the agent, restarted, listens on it again), and not one from before the range.
+func TestEachSandboxsProxyTakesAPortOfTheRangeNoOtherSandboxHolds(t *testing.T) {
+	f := newFixture(t)
+	writePort := func(key string, port int) {
+		_ = os.MkdirAll(f.driver.stateDir(key), 0o700)
+		_ = os.WriteFile(filepath.Join(f.driver.stateDir(key), proxyPortFile), []byte(strconv.Itoa(port)+"\n"), 0o600)
+	}
+	// Another sandbox's state names the range's first port; nothing listens on it yet.
+	writePort("other-SY-2", f.driver.ProxyPorts.First)
+	// This one's port is from before the range, its listener still open.
+	legacyPort := f.driver.ProxyPorts.Last + 1
+	legacy, err := f.proxy.ListenAllowing("127.0.0.1:"+strconv.Itoa(legacyPort), []string{"github.com"})
+	if err != nil {
+		t.Skip("the port after the range is taken: ", err)
+	}
+	writePort("mine-SY-1", legacyPort)
+	port, err := f.driver.listen("mine-SY-1", []string{"github.com"})
+	if err != nil || port == f.driver.ProxyPorts.First || !f.driver.ProxyPorts.holds(port) || f.driver.proxyPort("mine-SY-1") != port {
+		t.Fatalf("port %d %v", port, err)
+	}
+	if f.proxy.ListenerAllows(legacy, "github.com:443") {
+		t.Fatal("the listener from before the range is still open")
+	}
+	// Again: the same port. A third sandbox: another.
+	if again, err := f.driver.listen("mine-SY-1", []string{"github.com"}); err != nil || again != port {
+		t.Fatalf("again %d %v", again, err)
+	}
+	_ = os.MkdirAll(f.driver.stateDir("third-SY-3"), 0o700)
+	third, err := f.driver.listen("third-SY-3", []string{"github.com"})
+	if err != nil || third == port || third == f.driver.ProxyPorts.First || !f.driver.ProxyPorts.holds(third) {
+		t.Fatalf("third %d %v", third, err)
+	}
+	// The other sandboxes' proxies are among the ports the profile refuses, its own is not.
+	refused := f.driver.hostPorts(port)
+	if !slices.Contains(refused, third) || !slices.Contains(refused, f.driver.ProxyPorts.First) || slices.Contains(refused, port) ||
+		!slices.Contains(refused, 47100) || !slices.Contains(refused, 22) {
+		t.Fatalf("refused %v", refused)
+	}
+	// A driver with no range takes no port.
+	if _, err := (&Driver{Proxy: f.proxy, StateRoot: f.driver.StateRoot}).listen("mine-SY-1", nil); err == nil {
+		t.Fatal("a port with no range")
+	}
+}
+
 func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 	text, err := Render(Profile{
 		Home: "/Users/symphony-run-x", ControlDir: "/private/var/run/symphony/x", DesktopSocket: "/private/var/run/symphony/x/desktop.sock",
-		ProxyPort: 41001, Reads: []string{"/usr", "/opt/symphony/runner"}, Services: []string{"com.apple.logd"},
+		ProxyPort: 41001, HostPorts: []int{22, 41000, 41001, 41002}, Reads: []string{"/usr", "/opt/symphony/runner"}, Services: []string{"com.apple.logd"},
+		Sockets: []string{"/private/tmp/sy/0a1b2c3d"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -347,15 +450,19 @@ func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 		`(allow process-exec (literal "/") (subpath "/Users/symphony-run-x") (subpath "/usr") (subpath "/opt/symphony/runner"))`,
 		`(allow file-write* (subpath "/Users/symphony-run-x"))`,
 		`(allow mach-lookup (global-name "com.apple.logd"))`,
-		`(allow network-outbound (remote tcp "localhost:41001") (literal "/private/var/run/syslog"))`,
+		`(allow network-bind network-inbound (local ip "localhost:*"))`,
+		`(allow network-outbound (remote ip "localhost:*") (literal "/private/var/run/syslog"))`,
+		`(deny network-outbound (remote ip "localhost:22") (remote ip "localhost:41000") (remote ip "localhost:41002"))`,
 		`(allow network-bind network-inbound (local unix-socket (subpath "/private/var/run/symphony/x")))`,
 		`(allow network-outbound (remote unix-socket (path-literal "/private/var/run/symphony/x/desktop.sock")))`,
+		`(allow network-bind network-inbound (local unix-socket (subpath "/Users/symphony-run-x")) (local unix-socket (subpath "/private/tmp/sy/0a1b2c3d")))`,
+		`(allow network-outbound (remote unix-socket (subpath "/Users/symphony-run-x")) (remote unix-socket (subpath "/private/tmp/sy/0a1b2c3d")))`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("no %s in\n%s", want, text)
 		}
 	}
-	for _, refused := range []string{`(subpath "/Users")`, `"/Users/admin`, `localhost:*`, "(allow default)", "(allow job-creation", "(allow lsopen", "(allow appleevent"} {
+	for _, refused := range []string{`(subpath "/Users")`, `"/Users/admin`, `"localhost:41001"`, `"*:`, "(allow default)", "(allow job-creation", "(allow lsopen", "(allow appleevent"} {
 		if strings.Contains(text, refused) {
 			t.Fatalf("%s in\n%s", refused, text)
 		}
@@ -366,7 +473,8 @@ func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 }
 
 // On a Mac the profile is checked by Seatbelt itself: a file in the home reads, one beside it does
-// not, and only the proxy's port is reachable.
+// not; the sandbox's own servers listen on the loopback and are reached there, the host's own
+// services there are not, and nothing off the machine is.
 func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Seatbelt is macOS's")
@@ -380,9 +488,16 @@ func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 	_ = os.MkdirAll(beside, 0o700)
 	_ = os.WriteFile(filepath.Join(home, "mine"), []byte("mine\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(beside, "sentinel"), []byte("not yours\n"), 0o600)
+	// A service of the host's on the loopback (another sandbox's proxy, the agent's status page).
+	hostService, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostService.Close()
+	hostPort := hostService.Addr().(*net.TCPAddr).Port
 	// The runner's profile, and a desktop job's, with its services.
 	for kind, services := range map[string][]string{"runner": runnerServices, "desktop job": append(slices.Clone(runnerServices), desktopServices...)} {
-		text, err := Render(Profile{Home: home, ProxyPort: 41001, Reads: systemReads("/nowhere", "/nowhere"), Services: services})
+		text, err := Render(Profile{Home: home, ProxyPort: 41001, HostPorts: []int{22, hostPort}, Reads: systemReads("/nowhere", "/nowhere"), Services: services})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,6 +522,21 @@ func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 		}
 		if output, err := run("/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", "22"); err == nil {
 			t.Fatalf("%s: the loopback's port 22 was reached: %q", kind, output)
+		}
+		if output, err := run("/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", strconv.Itoa(hostPort)); err == nil {
+			t.Fatalf("%s: the host's service on the loopback was reached: %q", kind, output)
+		}
+		if output, err := run("/usr/bin/nc", "-z", "-w", "2", "1.1.1.1", "443"); err == nil {
+			t.Fatalf("%s: a host off the machine was reached: %q", kind, output)
+		}
+		// A server of the sandbox's own listens on the loopback, IPv4 and IPv6, and is reached there
+		// (Mix's build lock, a test or dev server).
+		for _, address := range []string{"127.0.0.1", "::1"} {
+			port := strconv.Itoa(freePorts(t).First)
+			serve := "/usr/bin/nc -l " + address + " " + port + " & sleep 0.5; echo own | /usr/bin/nc -w 2 " + address + " " + port + "; wait"
+			if output, err := run("/bin/sh", "-c", serve); err != nil || !strings.Contains(output, "own") {
+				t.Fatalf("%s: a server of its own on %s: %q %v", kind, address, output, err)
+			}
 		}
 		// Nothing starts outside the profile: no launchd job, no app, no Apple Event, no keychain.
 		label := "com.symphony.sandbox-test." + strconv.Itoa(os.Getpid())
@@ -467,9 +597,11 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 			t.Fatalf("a value on a command line: %q", line)
 		}
 	}
-	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + home + "/.tmp",
+	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + f.driver.temporary(ticket),
 		// The roots by file: the profile does not reach securityd.
-		"HEX_CACERTS_PATH=/etc/ssl/cert.pem", "SSL_CERT_FILE=/etc/ssl/cert.pem"} {
+		"HEX_CACERTS_PATH=/etc/ssl/cert.pem", "SSL_CERT_FILE=/etc/ssl/cert.pem",
+		// The loopback is reached straight, not through the proxy.
+		"NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"} {
 		if !strings.Contains(env, want+"\n") {
 			t.Fatalf("no %s in\n%s", want, env)
 		}
@@ -587,8 +719,8 @@ func TestRemoveCancelsTheRunnerAndDeletesTheUserAndItsHome(t *testing.T) {
 	address := "127.0.0.1:" + strings.TrimSpace(string(port))
 	lines := listen(t, f)
 	// A desktop job's profile goes with it; other tickets' profiles, whose names start alike, stay.
-	desktopProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb")
-	others := []string{filepath.Join(f.driver.ControlRoot, ticket+"0.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x@desktop-symphony-desktop.sb")}
+	desktopProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-build.sb")
+	others := []string{filepath.Join(f.driver.ControlRoot, ticket+"0.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x.sb"), filepath.Join(f.driver.ControlRoot, ticket+".x@desktop-build.sb")}
 	for _, path := range append([]string{desktopProfile}, others...) {
 		if err := os.WriteFile(path, []byte("(version 1)"), 0o644); err != nil {
 			t.Fatal(err)
@@ -689,17 +821,22 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	job := func(argv string) string { return `{"argv":` + argv + `,"cwd":"` + macos + `","timeout":60}` }
 	status, result := post(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-only-testing:W/QaKeyTests"]`))
 	state := filepath.Join(resolve(home), ".symphony-desktop")
-	want := "desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- " + f.driver.Tools.SandboxExec + " -f " +
-		filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb") + " /usr/bin/xcodebuild test" +
-		" -derivedDataPath " + state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages" +
-		" -packageCachePath " + state + "/PackageCache -project UITests/W.xcodeproj -scheme W -only-testing:W/QaKeyTests\n"
+	folders := " -derivedDataPath " + state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages" +
+		" -packageCachePath " + state + "/PackageCache"
+	buildProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-build.sb")
+	// The build as the sandbox's user under its profile, then the tests on the run file it made as
+	// symphony-desktop, under no profile.
+	want := "desktop build: asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + f.driver.Tools.SandboxExec + " -f " + buildProfile +
+		" /usr/bin/xcodebuild build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W\n" +
+		"desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- /usr/bin/xcodebuild test-without-building" + folders +
+		" -only-testing:W/QaKeyTests -xctestrun " + state + "/DerivedData/Build/Products/W_macosx27.0-arm64.xctestrun\n"
 	if status != http.StatusOK || result.Output != want || result.Status != 0 {
 		t.Fatalf("%d %+v\nwant %q", status, result, want)
 	}
 	// Nothing of the desktop user's home is read or written (derived data and packages are the
 	// sandbox's own), no other loopback port than the sandbox's proxy, and the simulators' and test
 	// manager's services besides the runner's.
-	profile, err := os.ReadFile(filepath.Join(f.driver.ControlRoot, ticket+"@desktop-symphony-desktop.sb"))
+	profile, err := os.ReadFile(buildProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,37 +846,75 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 		`(global-name "com.apple.CoreSimulator.CoreSimulatorService")`,
 		`(global-name "com.apple.PowerManagement.control")`,
 		"(allow pseudo-tty)",
+		`(remote ip "localhost:47100")`,
 	} {
 		if !strings.Contains(string(profile), want) {
 			t.Fatalf("no %s in\n%s", want, profile)
 		}
 	}
 	desktopHome := filepath.Join(f.driver.HomeRoot, "symphony-desktop")
-	for _, refused := range []string{desktopHome + "/", desktopHome + `"`, `"/Library"`, `"/Applications"`, "localhost:*"} {
+	for _, refused := range []string{desktopHome + "/", desktopHome + `"`, `"/Library"`, `"/Applications"`, `"*:`} {
 		if strings.Contains(string(profile), refused) {
 			t.Fatalf("%s in\n%s", refused, profile)
 		}
 	}
-	env, _ := os.ReadFile(filepath.Join(f.state, "env"))
-	if !strings.Contains(string(env), "\nHOME="+desktopHome+"\n") || !strings.Contains(string(env), "USER=symphony-desktop\n") ||
-		!strings.Contains(string(env), "CFFIXED_USER_HOME="+filepath.Join(state, "home")+"\n") {
-		t.Fatalf("env %s", env)
+	// A HOME the profile allows, the one Foundation takes; a TMPDIR beside it, both made with the
+	// home; the roots by file and the loopback straight, as the runner's. The build's user is the
+	// sandbox's, the tests' symphony-desktop.
+	for file, user := range map[string]string{"build-env": "symphony-run-formbricks-SY-1", "env": "symphony-desktop"} {
+		env, _ := os.ReadFile(filepath.Join(f.state, file))
+		for _, want := range []string{"\nHOME=" + filepath.Join(state, "home"), "USER=" + user, "CFFIXED_USER_HOME=" + filepath.Join(state, "home"),
+			"TMPDIR=" + filepath.Join(state, "tmp"), "SSL_CERT_FILE=/etc/ssl/cert.pem", "HEX_CACERTS_PATH=/etc/ssl/cert.pem", "NO_PROXY=localhost,127.0.0.1,::1"} {
+			if !strings.Contains(string(env), want+"\n") {
+				t.Fatalf("no %s in %s %s", want, file, env)
+			}
+		}
+	}
+	for _, dir := range []string{"home", "tmp"} {
+		if info, err := os.Stat(filepath.Join(state, dir)); err != nil || !info.IsDir() {
+			t.Fatalf("no %s folder: %v", dir, err)
+		}
 	}
 	// xcodebuild test on a project in the sandbox's repo, by name or path, with the options a window
-	// test passes; the project by a path from the job's folder or from the root.
-	for argv, ran := range map[string]string{
-		`["/usr/bin/xcodebuild","test","-project","` + project + `","-scheme","W","-destination","platform=macOS","-quiet"]`: "/usr/bin/xcodebuild test -derivedDataPath " +
-			state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages -packageCachePath " + state + "/PackageCache -project " +
-			project + " -scheme W -destination platform=macOS -quiet",
-		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeDragTests","-configuration","Debug"]`: "/usr/bin/xcodebuild test -derivedDataPath " +
-			state + "/DerivedData -clonedSourcePackagesDirPath " + state + "/SourcePackages -packageCachePath " + state + "/PackageCache -project " +
-			"UITests/W.xcodeproj -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -configuration Debug",
+	// test passes, each to the part that takes it; the project by a path from the job's folder or
+	// from the root; the run file of the scheme and test plan.
+	products := filepath.Join(state, "DerivedData", "Build", "Products")
+	_ = os.WriteFile(filepath.Join(products, "W_Plan_macosx27.0-arm64.xctestrun"), nil, 0o644)
+	for argv, ran := range map[string][2]string{
+		`["/usr/bin/xcodebuild","test","-project","` + project + `","-scheme","W","-destination","platform=macOS","-quiet"]`: {
+			"build-for-testing" + folders + " -project " + project + " -scheme W -destination platform=macOS -quiet",
+			"test-without-building" + folders + " -destination platform=macOS -quiet -xctestrun " + products + "/W_macosx27.0-arm64.xctestrun"},
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-testPlan","Plan"]`: {
+			"build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -testPlan Plan",
+			"test-without-building" + folders + " -xctestrun " + products + "/W_Plan_macosx27.0-arm64.xctestrun"},
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeDragTests","-configuration","Debug"]`: {
+			"build-for-testing" + folders + " -project UITests/W.xcodeproj -configuration Debug",
+			"test-without-building" + folders + " -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -xctestrun " + products + "/W_"},
 	} {
 		status, result := post(job(argv))
-		if status != http.StatusOK || !strings.HasSuffix(result.Output, ".sb "+ran+"\n") {
+		lines := strings.Split(strings.TrimSuffix(result.Output, "\n"), "\n")
+		if status != http.StatusOK || len(lines) != 2 || !strings.HasSuffix(lines[0], ".sb /usr/bin/xcodebuild "+ran[0]) ||
+			!strings.Contains(lines[1], " -- /usr/bin/xcodebuild "+ran[1]) {
 			t.Fatalf("%s: %d %+v\nwant %s", argv, status, result, ran)
 		}
 	}
+	// A build that fails is the job's result; one that made no run file of the scheme fails it too.
+	_ = os.WriteFile(filepath.Join(f.state, "build-fails"), nil, 0o644)
+	if status, result := post(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W"]`)); status != http.StatusOK || result.Status != 65 || result.Output != "build failed\n" {
+		t.Fatalf("%d %+v", status, result)
+	}
+	_ = os.Remove(filepath.Join(f.state, "build-fails"))
+	_ = os.RemoveAll(products)
+	_ = os.MkdirAll(products, 0o755)
+	_ = os.Symlink(filepath.Join(f.driver.HomeRoot, "admin.xctestrun"), filepath.Join(products, "Out_x.xctestrun"))
+	_ = os.WriteFile(filepath.Join(f.state, "no-run"), nil, 0o644)
+	for _, scheme := range []string{"Out", "W"} {
+		status, result := post(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","` + scheme + `"]`))
+		if status != http.StatusOK || result.Status != 1 || !strings.Contains(result.Output, "the build made nothing to run") {
+			t.Fatalf("%s: %d %+v", scheme, status, result)
+		}
+	}
+
 	// No shell or interpreter, no other tool or xcodebuild action, no project outside the sandbox's
 	// repo (by its path, by climbing out of the folder, or by a link in the home), no workspace or
 	// prebuilt test run in its place, no option a window test does not pass, and no line that sets
@@ -856,13 +1031,16 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 			order = append(order, "open")
 		case line == "chmod -a "+desktopOpen+" "+home:
 			order = append(order, "close")
+		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
+			order = append(order, "build")
 		case strings.HasPrefix(line, "launchctl asuser"):
 			order = append(order, "job")
 		case strings.HasPrefix(line, "chmod"):
 			t.Fatalf("another grant: %q", line)
 		}
 	}
-	if strings.Join(order, " ") != "open job close" {
+	// The build runs before the home is opened: the desktop user never holds it while it builds.
+	if strings.Join(order, " ") != "build open job close" {
 		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
 	}
 
@@ -1008,5 +1186,22 @@ func TestARunnerThatEndedSaysItsExitStatusAndTheEndOfWhatItPrinted(t *testing.T)
 	launch(`echo "handed off"`)
 	if got := ended(); got != (sandbox.RunnerEnd{Status: "exit status 0", Output: "handed off"}) {
 		t.Fatalf("second end %+v", got)
+	}
+}
+
+func TestTheTemporaryRootIsRefusedWhenItIsNotTheAgentsOwnFolder(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootOwnedDir(link); err == nil {
+		t.Fatal("a link was taken for the temporary root")
+	}
+	if err := rootOwnedDir(filepath.Join(root, "missing", "sy")); err == nil {
+		t.Fatal("a folder was made under a missing one")
+	}
+	if err := rootOwnedDir(filepath.Join(root, "sy")); err != nil {
+		t.Fatal(err)
 	}
 }

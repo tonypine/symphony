@@ -206,7 +206,8 @@ func TestListenIsOncePerAddress(t *testing.T) {
 func TestTheBaseAllowlistAndTheRuntimesRegistries(t *testing.T) {
 	hosts := Allowlist("https://symphony.tail.ts.net/api/v1/runs/run-1", []string{"node", "elixir"}, []string{"cdn.example.com"})
 	want := []string{
-		"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com",
+		"api.anthropic.com", "statsig.anthropic.com", "github.com", "api.github.com", "objects.githubusercontent.com",
+		"release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com",
 		"symphony.tail.ts.net:443",
 		"registry.npmjs.org", "hex.pm", "repo.hex.pm", "builds.hex.pm",
 		"cdn.example.com",
@@ -214,7 +215,7 @@ func TestTheBaseAllowlistAndTheRuntimesRegistries(t *testing.T) {
 	if !reflect.DeepEqual(hosts, want) {
 		t.Fatalf("allowlist %v", hosts)
 	}
-	if hosts := Allowlist("http://symphony:4000/api", []string{"go"}, nil); !reflect.DeepEqual(hosts[4:], []string{"symphony:4000", "proxy.golang.org", "sum.golang.org"}) {
+	if hosts := Allowlist("http://symphony:4000/api", []string{"go"}, nil); !reflect.DeepEqual(hosts[len(Base):], []string{"symphony:4000", "proxy.golang.org", "sum.golang.org"}) {
 		t.Fatalf("allowlist %v", hosts)
 	}
 }

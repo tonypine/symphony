@@ -25,9 +25,11 @@
 // macOS as an unprivileged account under a Seatbelt profile. The cache only asks it to install
 // into a fresh folder, and publishes what it installed only once the install succeeded: moved into
 // the shared installs (Linked false: the helper saw the fresh folder at the shared folder's own
-// path), or kept where it was installed and linked from the shared installs (Linked true: a host
+// path), or kept where it was installed and cloned into the shared installs (Linked true: a host
 // that cannot mount the fresh folder at the shared path keeps the paths mise wrote into a runtime
-// true by never moving it).
+// true by never moving it). A clone, not a link: mise takes a version folder that is a link for an
+// alias of another version (its 24 -> ./24.23.0) and gives it no bin paths of its own, so a
+// runtime whose programs are not in <version>/bin (an aqua package's) would not be on the PATH.
 //
 // A fill runs, for the tool asked, the versions asked of it before too (Filled), so the version list
 // it publishes resolves each of them to a version that is installed. Fills of one tool run one at a
@@ -103,12 +105,15 @@ type Cache struct {
 	Filled string
 	// Filling holds the fills' fresh folders: each is removed once its fill ends, unless Linked.
 	Filling string
-	// Linked keeps a fill's folder in Filling, readable by every sandbox, and links the shared
-	// installs to its runtimes; else they are moved into the shared installs.
+	// Linked keeps a fill's folder in Filling, readable by every sandbox, and clones its runtimes
+	// into the shared installs; else they are moved into the shared installs.
 	Linked bool
 
 	mu    sync.Mutex
 	locks map[string]chan struct{}
+	// repaired says the shared installs' version links of an earlier agent are clones now
+	// (repairLinks).
+	repaired bool
 }
 
 // Installs is mise's shared installs.
@@ -134,6 +139,9 @@ func (c *Cache) Prepare() error {
 		return err
 	}
 	if err := os.MkdirAll(c.Filling, filling); err != nil {
+		return err
+	}
+	if err := c.repairLinks(); err != nil {
 		return err
 	}
 	configFile := filepath.Join(c.Config, "config.toml")
@@ -445,10 +453,62 @@ func OutputTail(output []byte, err error) string {
 	return tail
 }
 
+// repairLinks replaces, once per agent, each entry of a Linked cache's shared installs that an
+// earlier agent linked to a fill's kept folder with a clone of what it links to (merge), so mise
+// gives that version its own bin paths. A link of mise's own (24 -> ./24.23.0) is kept.
+func (c *Cache) repairLinks() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.Linked || c.repaired {
+		return nil
+	}
+	filling := filepath.Clean(c.Filling) + string(filepath.Separator)
+	tools, err := os.ReadDir(c.Installs())
+	if err != nil {
+		return err
+	}
+	for _, tool := range tools {
+		folder := filepath.Join(c.Installs(), tool.Name())
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			link := filepath.Join(folder, entry.Name())
+			target, err := os.Readlink(link)
+			if err != nil || !strings.HasPrefix(filepath.Clean(target), filling) {
+				continue
+			}
+			if err := replaceWithClone(target, link); err != nil {
+				return fmt.Errorf("replacing the link %s with a clone of %s: %w", link, target, err)
+			}
+		}
+	}
+	c.repaired = true
+	return nil
+}
+
+// replaceWithClone puts a clone of target in place of link: made beside it first, so the version
+// is missing only between the link's removal and the clone's rename.
+func replaceWithClone(target, link string) error {
+	beside := filepath.Join(filepath.Dir(link), ".clone-"+filepath.Base(link))
+	if err := os.RemoveAll(beside); err != nil {
+		return err
+	}
+	if err := cloneTree(target, beside); err != nil {
+		return err
+	}
+	if err := os.Remove(link); err != nil {
+		os.RemoveAll(beside)
+		return err
+	}
+	return os.Rename(beside, link)
+}
+
 // merge puts each tool's entries of a fill's installs (source) into the shared installs, and
 // answers how many runtimes it placed: a version folder or file the shared installs have already
 // is kept; a link (mise's 24 -> ./24.23.0) is moved, replacing the one there, as the fill resolved
-// it last; any other entry is moved, or linked to where it is when Linked.
+// it last; any other entry is moved, or cloned from where it is when Linked.
 func (c *Cache) merge(source string) (int, error) {
 	tools, err := os.ReadDir(source)
 	if errors.Is(err, os.ErrNotExist) {
@@ -483,7 +543,7 @@ func (c *Cache) merge(source string) (int, error) {
 			}
 			place := os.Rename
 			if c.Linked {
-				place = os.Symlink
+				place = cloneTree
 			}
 			if err := place(from, to); err != nil {
 				return placed, err

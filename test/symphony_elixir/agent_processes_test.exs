@@ -306,7 +306,11 @@ defmodule SymphonyElixir.AgentProcessesTest do
     assert {:error, {:ps_failed, 1, "ps: denied"}} = AgentProcesses.process_start_time(42, fn _ps, _args, _opts -> {"ps: denied\n", 1} end)
     assert {:error, {:ps_failed, 2, "usage"}} = AgentProcesses.process_start_time(42, fn _ps, _args, _opts -> {"usage", 2} end)
     assert {:error, "boom"} = AgentProcesses.process_start_time(42, fn _ps, _args, _opts -> raise "boom" end)
+  end
 
+  # A sandbox that refuses to start the setuid `/bin/ps` (a Mac run's Seatbelt profile) runs no real `ps`.
+  @tag :process_table
+  test "reads this VM's own start time from the real ps" do
     # Sandboxed test runs may hide other processes from `ps`; either way it's never a crash.
     assert match?({:ok, _started}, AgentProcesses.process_start_time(String.to_integer(System.pid()))) or
              AgentProcesses.process_start_time(String.to_integer(System.pid())) == :not_found

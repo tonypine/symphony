@@ -125,7 +125,7 @@ func (f *fakeFetcher) Fetch(_ context.Context, adapter, tree string) (string, er
 // deep for one).
 func listen(t *testing.T, server *Server) string {
 	t.Helper()
-	folder, err := os.MkdirTemp("/tmp", "uis")
+	folder, err := os.MkdirTemp(shortTempRoot(), "uis")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,4 +473,13 @@ func get(t *testing.T, socket, path string) (int, string) {
 	defer response.Body.Close()
 	body, _ := io.ReadAll(response.Body)
 	return response.StatusCode, string(body)
+}
+
+// shortTempRoot is where a test makes a folder for Unix sockets: $TMPDIR when it is short (a
+// sandbox's), else /tmp, since a Mac's own TMPDIR leaves too little of sun_path's 104 bytes.
+func shortTempRoot() string {
+	if root := os.TempDir(); len(root) <= 32 {
+		return root
+	}
+	return "/tmp"
 }

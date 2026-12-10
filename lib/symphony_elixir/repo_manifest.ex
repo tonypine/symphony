@@ -288,12 +288,32 @@ defmodule SymphonyElixir.RepoManifest do
   (`SymphonyElixir.RemoteRuns.Placement.pick_in_order/3`). A run that drives an Android emulator
   (a QA run of a manifest with an Android product, or a coding run of one whose end-to-end suite
   needs the emulator) goes to KVM on the Windows host VM, then on OrbStack, then to a Mac's
-  Hypervisor.framework. Any other run needs nothing beyond its host kind (`host_kind/1`): no
-  emulator or grant ever holds work that does not drive one.
+  Hypervisor.framework. A coding run of one whose end-to-end suite needs the desktop
+  (`needs: [desktop]`) goes to a macOS host while its desktop user is at the desktop (`desktop`),
+  and, when the suite names grants (`e2e.grants`), to one that can give them (`tcc-grants`). Any
+  other run needs nothing beyond its host kind (`host_kind/1`): no emulator, desktop or grant ever
+  holds work that does not drive one.
   """
   @spec placement(t, RunKind.t()) :: [placement_entry()]
   def placement(%__MODULE__{} = manifest, kind) do
-    if drives_android_emulator?(manifest, kind), do: @android_emulator_order, else: [{host_kind(manifest), %{}}]
+    desktop = desktop_requirements(manifest)
+
+    cond do
+      drives_android_emulator?(manifest, kind) -> @android_emulator_order
+      kind in RunKind.coding_kinds() and desktop != %{} -> [{:macos, desktop}]
+      true -> [{host_kind(manifest), %{}}]
+    end
+  end
+
+  # What a host gives the manifest's desktop suites: the desktop, and grants when a suite names any.
+  defp desktop_requirements(%__MODULE__{products: products}) do
+    suites = for %Product{e2e: %Product.E2e{needs: needs} = e2e} <- products, :desktop in needs, do: e2e
+
+    cond do
+      suites == [] -> %{}
+      Enum.any?(suites, &(&1.grants != [])) -> %{"desktop" => true, "tcc-grants" => true}
+      true -> %{"desktop" => true}
+    end
   end
 
   defp drives_android_emulator?(%__MODULE__{products: products}, :qa), do: Enum.any?(products, &(&1.platform == :android))

@@ -112,6 +112,11 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     refute File.read!(Path.join(workspace, ".git/config")) =~ @run_token
   end
 
+  test "the clone's config resets the machine's credential helpers", %{spec: spec, workspace: workspace, server: server} do
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
+    assert workspace |> git!(["config", "--local", "--get-all", "credential.helper"]) == "\n"
+  end
+
   test "the clone commits with the spec's identity, a spec without one leaves the clone's config as it is",
        %{spec: spec, workspace: workspace, server: server} do
     options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
@@ -141,6 +146,47 @@ defmodule SymphonyElixir.Runner.PrepareTest do
 
     assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
     assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == pushed
+  end
+
+  test "a branch behind the base is merged with the base commit when the spec says so, and left as it was when the merge conflicts",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "change.txt"), "change\n")
+    commit!(seed, "change")
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    branch_head = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    git!(seed, ["checkout", "-q", "main"])
+    File.write!(Path.join(seed, "base.txt"), "base moved\n")
+    commit!(seed, "base moved")
+    git!(seed, ["push", "-q", origin, "main"])
+    base_commit = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    identity = %{"name" => "Pat Example", "email" => "pat@example.com"}
+    repo = Map.merge(spec["repo"], %{"base_commit" => base_commit, "base_branch" => "main", "merge_base" => true})
+    spec = %{spec | "repo" => repo} |> Map.put("commit_identity", identity)
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["log", "-1", "--format=%P %s"]) |> String.trim() == "#{branch_head} #{base_commit} Merge main into tp-1-change"
+    assert File.read!(Path.join(workspace, "base.txt")) == "base moved\n"
+
+    # Up to date already: no second merge.
+    merged = workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == merged
+
+    # A base that conflicts with the branch: the merge is aborted and the branch stays as it was.
+    conflicting = Path.join(Path.dirname(workspace), "conflicting")
+    File.write!(Path.join(seed, "change.txt"), "the base's own\n")
+    commit!(seed, "conflict")
+    git!(seed, ["push", "-q", origin, "main"])
+    conflict_base = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    spec = put_in(spec, ["repo", "base_commit"], conflict_base)
+
+    assert Prepare.run(spec, Keyword.put(options, :workspace, conflicting)) == :ok
+    assert conflicting |> git!(["rev-parse", "HEAD"]) |> String.trim() == branch_head
+    assert conflicting |> git!(["status", "--porcelain"]) == ""
   end
 
   test "a QA run's branch is set to the head its pass verifies, whatever the sandbox held", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
@@ -260,6 +306,27 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Prepare.run(Map.put(spec, "manifest", nil), workspace: workspace, report_buffer: server, command_runner: recording_runner(ran)) == :ok
     assert Prepare.run(Map.put(spec, "manifest", %{"version" => 4}), workspace: workspace, report_buffer: server, command_runner: recording_runner(ran)) == :ok
     assert Agent.get(ran, & &1) == []
+  end
+
+  test "the run's command runner runs a command in its directory with the manifest's runtimes and its own env, as a setup step's" do
+    test = self()
+
+    run = fn command, directory, worker_host, env, timeout_ms ->
+      send(test, {:ran, command, directory, worker_host, env, timeout_ms})
+      {:ok, {"", 0}}
+    end
+
+    toolchain = Prepare.toolchain(manifest(install: [], prepare: [], runtimes: %{"elixir" => "1.19", "erlang" => "28"}))
+
+    assert Prepare.command_runner(toolchain, run).("mix test 'a b'", "/workspace/app", %{"A" => "1"}, 10) == {:ok, {"", 0}}
+    assert_received {:ran, "mise exec elixir@1.19 erlang@28 -- sh -c 'mix test '\\''a b'\\'''", "/workspace/app", nil, %{"A" => "1"}, 10}
+
+    assert Prepare.command_runner(nil, run).("make", "/workspace", %{}, 10) == {:ok, {"", 0}}
+    assert_received {:ran, "make", "/workspace", nil, %{}, 10}
+  end
+
+  test "with no runner given, the run's command runner runs the command with the agent's environment and its own env", %{root: root} do
+    assert {:ok, {"value", 0}} = Prepare.command_runner(nil).(~s(printf %s "$PREPARE_TEST_VARIABLE"), root, %{"PREPARE_TEST_VARIABLE" => "value"}, 10_000)
   end
 
   test "the default workspace is in the home folder" do

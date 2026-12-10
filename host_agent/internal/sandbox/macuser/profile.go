@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 )
@@ -18,15 +19,34 @@ var profileText = template.Must(template.New("seatbelt").Funcs(template.FuncMap{
 
 // Profile is what a sandbox's Seatbelt profile says: the home (read and written), the other paths
 // read (and started from) and written, the Mach services reached, the proxy's port on the loopback,
-// and, for the runner, its control folder (where it listens) and the desktop jobs' socket.
+// the loopback ports of the host's own services, which the sandbox does not reach (HostPorts: the
+// rest of the loopback is the sandbox's own servers'), and, for the runner, its control folder
+// (where it listens) and the desktop jobs' socket. Its Unix sockets are its own under the home and
+// Sockets: it listens and connects there.
 type Profile struct {
 	Home          string
 	Reads         []string
 	Writes        []string
+	Sockets       []string
 	Services      []string
 	ControlDir    string
 	DesktopSocket string
 	ProxyPort     int
+	HostPorts     []int
+}
+
+// systemLoopbackPorts are the macOS services a Mac may serve on the loopback, which no sandbox
+// reaches: ssh, Kerberos, Apple Remote Desktop, screen sharing, and the Android emulators' adb server,
+// consoles and adb ports (emulator.go).
+var systemLoopbackPorts = append([]int{22, 88, 3283, 5900, 5037}, portsFrom(5554, 5585)...)
+
+// portsFrom is first to last.
+func portsFrom(first, last int) []int {
+	ports := make([]int, 0, last-first+1)
+	for port := first; port <= last; port++ {
+		ports = append(ports, port)
+	}
+	return ports
 }
 
 // runnerServices are the Mach services a runner and the tools it starts reach: users and groups,
@@ -46,13 +66,15 @@ var runnerServices = []string{
 	"com.apple.trustd",
 	"com.apple.trustd.agent",
 	"com.apple.bsd.dirhelper",
+	// The process list pgrep and pkill read (libsysmon): the system's tools have no other way to it.
+	"com.apple.sysmond",
 }
 
-// desktopServices are what a desktop job reaches besides: the simulators, the test manager that
-// launches a UI test's runner and the app under test (outside the job's profile), the file type
-// map xcodebuild reads (lsd.mapdb: read only; opening and launching go through
-// launchservicesd and lsd.modifydb, still denied), file events, and the power assertion
-// xcodebuild takes so the Mac does not sleep during a test.
+// desktopServices are what a desktop job's build (xcodebuild build-for-testing) reaches besides:
+// the simulators and the test manager (destinations), the file type map xcodebuild reads
+// (lsd.mapdb: read only; opening and launching go through launchservicesd and lsd.modifydb, still
+// denied), file events, and the power assertion xcodebuild takes. The job's tests run outside any
+// profile (windowTest): xcodebuild launches the test runner through LaunchServices.
 var desktopServices = []string{
 	"com.apple.CoreSimulator.CoreSimulatorService",
 	"com.apple.testmanagerd",
@@ -66,7 +88,8 @@ var desktopServices = []string{
 func Render(profile Profile) (string, error) {
 	profile.Reads = append([]string{profile.Home}, profile.Reads...)
 	profile.Writes = append([]string{profile.Home}, profile.Writes...)
-	paths := append(append(append([]string{profile.ControlDir, profile.DesktopSocket}, profile.Reads...), profile.Writes...), profile.Services...)
+	profile.Sockets = append([]string{profile.Home}, profile.Sockets...)
+	paths := append(append(append(append([]string{profile.ControlDir, profile.DesktopSocket}, profile.Reads...), profile.Writes...), profile.Sockets...), profile.Services...)
 	for _, path := range paths {
 		if strings.ContainsAny(path, "\"\\\n\r") {
 			return "", errors.New("a sandbox path holds a quote, a backslash or a line break")
@@ -75,6 +98,8 @@ func Render(profile Profile) (string, error) {
 	if profile.Home == "" || profile.ProxyPort <= 0 {
 		return "", errors.New("a sandbox profile needs a home and a proxy port")
 	}
+	// The sandbox's own proxy is never among the ports refused.
+	profile.HostPorts = slices.DeleteFunc(slices.Clone(profile.HostPorts), func(port int) bool { return port == profile.ProxyPort })
 	var text strings.Builder
 	if err := profileText.Execute(&text, profile); err != nil {
 		return "", err
