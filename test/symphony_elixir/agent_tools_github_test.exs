@@ -1214,6 +1214,27 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
+  test "the pull request's read tools answer none, without failing, on a branch with no pull request yet" do
+    workspace = tmp_workspace!("github-agent-no-pr-reads")
+
+    try do
+      no_pr = fn ["pr", "view" | _rest], _opts -> {"no pull requests found for branch \"auto/ACME-3051\"", 1} end
+      opts = [git_runner: branch_runner(workspace), gh_runner: no_pr]
+      none = %{"pull_request" => nil, "message" => "No pull request for this branch yet."}
+
+      assert GitHub.get_pr_checks(scoped_context(workspace), opts) == {:ok, Map.put(none, "checks", [])}
+      assert GitHub.list_pr_comments(scoped_context(workspace), opts) == {:ok, Map.put(none, "comments", [])}
+      assert GitHub.list_pr_review_comments(scoped_context(workspace), opts) == {:ok, Map.put(none, "comments", [])}
+      assert GitHub.list_pr_reviews(scoped_context(workspace), opts) == {:ok, Map.put(none, "reviews", [])}
+      assert GitHub.get_failed_run_log(scoped_context(workspace), opts) == {:ok, none |> Map.put("checks", []) |> Map.put("log", nil)}
+
+      down = fn ["pr", "view" | _rest], _opts -> {"HTTP 502", 1} end
+      assert {:error, {:gh_failed, _args, 1, "HTTP 502"}} = GitHub.list_pr_reviews(scoped_context(workspace), Keyword.put(opts, :gh_runner, down))
+    after
+      File.rm_rf(workspace)
+    end
+  end
+
   test "get_failed_run_log selects a failed check and clamps log output" do
     workspace = tmp_workspace!("github-agent-failed-run-log")
 

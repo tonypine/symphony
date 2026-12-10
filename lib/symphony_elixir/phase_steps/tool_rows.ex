@@ -290,6 +290,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   end
 
   defp fields_summary("run_tests", %{"ran" => false}), do: "no test reached a result"
+  defp fields_summary("run_tests", %{"ran" => [], "passed_before" => files}) when is_list(files), do: "already passed in this round"
 
   defp fields_summary("run_tests", %{"passed" => passed, "failed" => failed}) when is_integer(passed) and is_integer(failed),
     do: if(failed > 0, do: "#{passed} passed, #{failed} failed", else: "#{passed} passed")
@@ -302,6 +303,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   end
 
   defp fields_summary("github_get_pull_request", %{"pull_request" => nil}), do: "none yet"
+  defp fields_summary("github_" <> _read, %{"pull_request" => nil}), do: "no pull request yet"
 
   defp fields_summary(name, %{"number" => number} = fields) when name in ["github_get_pull_request", "github_create_pull_request"] and is_integer(number),
     do: Enum.join(["##{number}" | List.wrap(state(fields))], " · ")

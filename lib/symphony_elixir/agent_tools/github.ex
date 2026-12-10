@@ -53,12 +53,21 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   """
   @spec get_pull_request(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_pull_request(context, opts \\ []) do
-    case view_current_pull_request(context, opts) do
-      {:error, {:gh_failed, _args, _status, output}} = error ->
-        if no_pull_request?(output), do: {:ok, %{"pull_request" => nil, "message" => @no_pull_request_message}}, else: error
+    context |> view_current_pull_request(opts) |> or_no_pull_request(%{})
+  end
 
-      result ->
-        result
+  # A branch with no pull request yet answers `none`, with `"pull_request" => nil`, instead of failing.
+  defp or_no_pull_request({:error, {:gh_failed, _args, _status, output}} = error, none) do
+    if no_pull_request?(output), do: {:ok, Map.merge(%{"pull_request" => nil, "message" => @no_pull_request_message}, none)}, else: error
+  end
+
+  defp or_no_pull_request(result, _none), do: result
+
+  # Reads the branch's pull request at its URL with `read`; a branch with none yet answers `none`.
+  defp read_pull_request(context, opts, none, read) do
+    case current_pull_request_url(context, opts) do
+      {:ok, pr_url} -> read.(pr_url)
+      error -> or_no_pull_request(error, none)
     end
   end
 
@@ -256,38 +265,43 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   @spec get_pr_checks(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_pr_checks(context, opts \\ []) do
-    with {:ok, pr_url} <- current_pull_request_url(context, opts) do
-      PullRequest.fetch_ci_status(pr_url, github_opts(context, opts))
-    end
+    read_pull_request(context, opts, %{"checks" => []}, &PullRequest.fetch_ci_status(&1, github_opts(context, opts)))
   end
 
   @spec list_pr_comments(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def list_pr_comments(context, opts \\ []) do
-    with {:ok, pr_url} <- current_pull_request_url(context, opts),
-         {:ok, comments} <- PullRequest.fetch_pr_comments(pr_url, github_opts(context, opts)) do
-      {:ok, %{"pr_url" => pr_url, "comments" => comments}}
-    end
+    read_pull_request(context, opts, %{"comments" => []}, fn pr_url ->
+      with {:ok, comments} <- PullRequest.fetch_pr_comments(pr_url, github_opts(context, opts)),
+           do: {:ok, %{"pr_url" => pr_url, "comments" => comments}}
+    end)
   end
 
   @spec list_pr_review_comments(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def list_pr_review_comments(context, opts \\ []) do
-    with {:ok, pr_url} <- current_pull_request_url(context, opts),
-         {:ok, comments} <- PullRequest.fetch_pr_review_comments(pr_url, github_opts(context, opts)) do
-      {:ok, %{"pr_url" => pr_url, "comments" => comments}}
-    end
+    read_pull_request(context, opts, %{"comments" => []}, fn pr_url ->
+      with {:ok, comments} <- PullRequest.fetch_pr_review_comments(pr_url, github_opts(context, opts)),
+           do: {:ok, %{"pr_url" => pr_url, "comments" => comments}}
+    end)
   end
 
   @spec list_pr_reviews(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def list_pr_reviews(context, opts \\ []) do
-    with {:ok, pr_url} <- current_pull_request_url(context, opts),
-         {:ok, reviews} <- PullRequest.fetch_pr_reviews(pr_url, github_opts(context, opts)) do
-      {:ok, %{"pr_url" => pr_url, "reviews" => reviews}}
-    end
+    read_pull_request(context, opts, %{"reviews" => []}, fn pr_url ->
+      with {:ok, reviews} <- PullRequest.fetch_pr_reviews(pr_url, github_opts(context, opts)),
+           do: {:ok, %{"pr_url" => pr_url, "reviews" => reviews}}
+    end)
   end
 
   @spec get_failed_run_log(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_failed_run_log(context, opts \\ []) do
-    with {:ok, status} <- get_pr_checks(context, opts),
+    case get_pr_checks(context, opts) do
+      {:ok, %{"pull_request" => nil} = none} -> {:ok, Map.put(none, "log", nil)}
+      checks -> failed_run_log(checks, context, opts)
+    end
+  end
+
+  defp failed_run_log(checks, context, opts) do
+    with {:ok, status} <- checks,
          {:ok, check, run_id} <- status |> status_checks() |> latest_failed_check(),
          {:ok, max_bytes} <- failed_run_log_max_bytes(opts),
          {:ok, log} <- PullRequest.fetch_failed_log(run_id, github_opts(context, opts)),

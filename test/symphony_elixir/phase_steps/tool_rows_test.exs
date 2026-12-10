@@ -99,6 +99,8 @@ defmodule SymphonyElixir.PhaseSteps.ToolRowsTest do
     assert ToolRows.summary("run_checks", json.(%{"checks" => [%{"result" => "findings"}]})) == "1 check with findings"
     assert ToolRows.summary("run_checks", json.(%{"checks" => [%{"result" => "findings"}, %{"result" => "findings"}]})) == "2 checks with findings"
     assert ToolRows.summary("github_get_pull_request", json.(%{"pull_request" => nil})) == "none yet"
+    assert ToolRows.summary("run_tests", json.(%{"ran" => [], "passed_before" => ["test/a_test.exs"]})) == "already passed in this round"
+    assert ToolRows.summary("github_list_pr_reviews", json.(%{"pull_request" => nil, "reviews" => []})) == "no pull request yet"
     assert ToolRows.summary("github_get_pull_request", json.(%{"number" => 1204, "state" => "OPEN"})) == "#1204 · open"
     assert ToolRows.summary("github_create_pull_request", json.(%{"number" => 7, "draft" => true})) == "#7 · draft"
     assert ToolRows.summary("github_create_pull_request", json.(%{"number" => 7, "draft" => false})) == "#7"

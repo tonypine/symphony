@@ -199,7 +199,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     Event.normalize(%{record | at: at})
   end
 
-  # A repository Symphony cannot read the settings of names no state.
+  # The ticket's pull request as Symphony recorded it; nil before it opens one.
   defp pull_request(repo_key, issue_id) do
     case TicketPullRequest.get(repo_key, issue_id) do
       %{pr_url: url, state: state} when is_binary(url) -> %{url: url, state: state}
@@ -207,6 +207,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     end
   end
 
+  # A repository Symphony cannot read the settings of names no state.
   defp handoff_state(repo_key) do
     case Config.settings_for_repo(repo_key) do
       {:ok, settings} -> TransitionGuard.target(:handoff, %{settings: settings})
