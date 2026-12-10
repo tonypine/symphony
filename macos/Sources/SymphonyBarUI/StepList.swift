@@ -130,7 +130,7 @@ public struct StepList: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: StepListMetrics.rowSpacing) {
             conductorNotes(after: nil)
             ForEach(StepListItem.items(steps)) { item in
                 switch item {
@@ -539,3 +539,10 @@ struct StateMark: View {
     }
 }
 
+/// A step list's row metrics, which the rows under a step (the checks it proved) keep too.
+public enum StepListMetrics {
+    /// Between two step rows.
+    public static let rowSpacing: CGFloat = 2
+    /// A one-line step row: its mark and the room around it.
+    public static let rowHeight: CGFloat = TimelineMark.stepSize + DesignTokens.Space.s1
+}
