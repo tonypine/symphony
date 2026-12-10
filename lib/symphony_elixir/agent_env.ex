@@ -22,7 +22,11 @@ defmodule SymphonyElixir.AgentEnv do
 
   `SSL_CERT_FILE` and `HEX_CACERTS_PATH` pass through too: a remote run's macOS sandbox cannot
   reach securityd, so OTP's `:public_key.cacerts_get/0` finds no root certificate there, and the
-  host agent names the system's bundle in them for Mix, Hex and OpenSSL's tools.
+  host agent names the system's bundle in them for Mix, Hex and OpenSSL's tools. `GIT_SSL_CAINFO`
+  passes through for the agent's own git: when Symphony serves hosts under its own authority, the
+  host agent names that bundle in it, the only file Apple's git reads roots from. And
+  `NODE_EXTRA_CA_CERTS` for the agent's CLI, a Node program: the model's endpoint may be served
+  under that authority too.
 
   The proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, and their lowercase forms) pass
   through too. In a remote run's sandbox the only way out is the host agent's CONNECT proxy
@@ -60,6 +64,8 @@ defmodule SymphonyElixir.AgentEnv do
     TZ
     SSL_CERT_FILE
     HEX_CACERTS_PATH
+    GIT_SSL_CAINFO
+    NODE_EXTRA_CA_CERTS
     MIX_HOME
     MIX_ARCHIVES
     HEX_HOME

@@ -356,7 +356,7 @@ func TestCreateMountsSymphonysCABundleOnlyWhenThereIsOne(t *testing.T) {
 	create := g.linesStarting(t, "create ")[0] + " "
 	for _, want := range []string{
 		"--mount type=bind,src=/etc/symphony-agent/ca-bundle.pem,dst=/opt/symphony/ca-bundle.pem,readonly ",
-		"-e SSL_CERT_FILE=/opt/symphony/ca-bundle.pem -e HEX_CACERTS_PATH=/opt/symphony/ca-bundle.pem -e NODE_EXTRA_CA_CERTS=/opt/symphony/ca-bundle.pem ",
+		"-e SSL_CERT_FILE=/opt/symphony/ca-bundle.pem -e HEX_CACERTS_PATH=/opt/symphony/ca-bundle.pem -e NODE_EXTRA_CA_CERTS=/opt/symphony/ca-bundle.pem -e GIT_SSL_CAINFO=/opt/symphony/ca-bundle.pem ",
 	} {
 		if !strings.Contains(create, want) {
 			t.Errorf("create lacks %q: %s", want, create)

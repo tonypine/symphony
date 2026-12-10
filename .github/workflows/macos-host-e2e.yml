@@ -9,7 +9,7 @@ name: macos-host-e2e
 #
 # One at a time across the whole repository: ci-macos has two runners, and two host agents cannot
 # share a machine. The runner user needs sudo without a password: scripts/ci/macos-host-e2e-setup.sh,
-# run once inside the VM by a person.
+# run from the Mac that holds the VM, makes sure of it through tart exec.
 #
 # NOT YET A GATE: manual dispatch only, until its stages 3-6 are written and green (see
 # scripts/ci/macos-host-e2e.sh). The triggers it gets then are below.
@@ -49,7 +49,7 @@ jobs:
       - name: Sudo without a password
         run: |
           sudo -n true 2>/dev/null || {
-            echo "::error::The runner user needs sudo without a password: a person runs scripts/ci/macos-host-e2e-setup.sh once inside ci-macos."
+            echo "::error::The runner user needs sudo without a password: run scripts/ci/macos-host-e2e-setup.sh on the Mac that holds ci-macos."
             exit 1
           }
 

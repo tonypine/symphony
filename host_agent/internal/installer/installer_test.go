@@ -56,7 +56,7 @@ func TestAnInstallerWithoutAnAddressIsRefused(t *testing.T) {
 }
 
 func TestTheScriptInstallsTheAgentForThePairingAndHoldsNoSecret(t *testing.T) {
-	script, err := Script("https://tony-mac.tailnet.ts.net/agent")
+	script, err := Script("https://tony-mac.tailnet.ts.net/agent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,11 +91,11 @@ func TestTheScriptInstallsTheAgentForThePairingAndHoldsNoSecret(t *testing.T) {
 			t.Fatalf("%q in\n%s", absent, script)
 		}
 	}
-	quoted, _ := Script("https://o'brien.example/agent")
+	quoted, _ := Script("https://o'brien.example/agent", nil)
 	if !strings.Contains(quoted, "$AgentUrl = 'https://o''brien.example/agent'") {
 		t.Fatalf("a quote is doubled:\n%s", quoted)
 	}
-	if _, err := Script("not a url"); !errors.Is(err, ErrNoAddress) {
+	if _, err := Script("not a url", nil); !errors.Is(err, ErrNoAddress) {
 		t.Fatalf("err = %v", err)
 	}
 	if SetupURL != "http://127.0.0.1:47100/setup" {
@@ -121,7 +121,7 @@ func TestEncodedCommandIsUTF16LittleEndianInBase64(t *testing.T) {
 // serves; a mismatch fails the install (the window shows why on the agent's step) and leaves the
 // installed agent as it was, its service not even stopped.
 func TestTheScriptInstallsOnlyTheBuildSymphonyServes(t *testing.T) {
-	script, err := Script("https://tony-mac.tailnet.ts.net/agent")
+	script, err := Script("https://tony-mac.tailnet.ts.net/agent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestTheScriptInstallsOnlyTheBuildSymphonyServes(t *testing.T) {
 // the old file aside, reports truthfully what the restore did, registers the aside file's removal
 // outside the rollback, and leaves no .download behind.
 func TestTheScriptReplacesARunningAgentAndRestoresItOnFailure(t *testing.T) {
-	script, err := Script("https://tony-mac.tailnet.ts.net/agent")
+	script, err := Script("https://tony-mac.tailnet.ts.net/agent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,5 +191,103 @@ func TestTheScriptReplacesARunningAgentAndRestoresItOnFailure(t *testing.T) {
 	}
 	if strings.Count(script, "Remove-Item -Force -ErrorAction SilentlyContinue $Download") < 2 {
 		t.Fatalf("the .download file is not removed on every failure:\n%s", script)
+	}
+}
+
+// testCA is a certificate's PEM, as Symphony's own CA's.
+const testCA = "-----BEGIN CERTIFICATE-----\nMIIBgzCCASmgAwIBAgIRAN/1bA+VXORSFC8yIslB0FEwCgYIKoZIzj0EAwIwLzER\n-----END CERTIFICATE-----\n"
+
+// servedWithCA is the installer as Symphony serves it under its own CA: the CA's block, then the
+// address's.
+func servedWithCA(t *testing.T, program, ca, address string) string {
+	t.Helper()
+	data := append([]byte(program), ca...)
+	data = binary.BigEndian.AppendUint32(data, uint32(len(ca)))
+	data = append(data, CAMarker...)
+	data = append(data, address...)
+	data = binary.BigEndian.AppendUint32(data, uint32(len(address)))
+	data = append(data, AddressMarker...)
+	path := filepath.Join(t.TempDir(), "symphony-agent-installer.exe")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTheCAComesBeforeTheAddress(t *testing.T) {
+	path := servedWithCA(t, "MZ\x90\x00program", testCA, "https://192.168.1.5:4443/agent/")
+	if address, err := ReadAddress(path); err != nil || address != "https://192.168.1.5:4443/agent" {
+		t.Fatalf("address %q, %v", address, err)
+	}
+	if ca, err := ReadCA(path); err != nil || string(ca) != testCA {
+		t.Fatalf("ca %q, %v", ca, err)
+	}
+	// An installer served with no CA (Tailscale's address, a public name) carries none.
+	if ca, err := ReadCA(served(t, "MZ program", "https://tony-mac.tailnet.ts.net/agent")); err != nil || ca != nil {
+		t.Fatalf("ca %q, %v", ca, err)
+	}
+	if _, err := ReadCA(filepath.Join(t.TempDir(), "missing.exe")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing: %v", err)
+	}
+	bare := filepath.Join(t.TempDir(), "bare.exe")
+	_ = os.WriteFile(bare, []byte("MZ"), 0o644)
+	if _, err := ReadCA(bare); !errors.Is(err, ErrNoAddress) {
+		t.Fatalf("bare: %v", err)
+	}
+}
+
+func TestACABlockThatIsNoCertificateIsRefused(t *testing.T) {
+	for _, path := range []string{
+		servedWithCA(t, "MZ", "not a certificate", "https://symphony/agent"),
+		servedWithCA(t, "MZ", "", "https://symphony/agent"),
+		servedWithCA(t, "", "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n", "https://symphony/agent"),
+	} {
+		if _, err := ReadCA(path); !errors.Is(err, ErrUnreadableCA) {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	// A length past the file's start.
+	data := binary.BigEndian.AppendUint32([]byte("MZ"), 4000)
+	data = append(data, CAMarker...)
+	data = append(data, "https://symphony/agent"...)
+	data = binary.BigEndian.AppendUint32(data, uint32(len("https://symphony/agent")))
+	data = append(data, AddressMarker...)
+	path := filepath.Join(t.TempDir(), "long.exe")
+	_ = os.WriteFile(path, data, 0o644)
+	if _, err := ReadCA(path); !errors.Is(err, ErrUnreadableCA) {
+		t.Fatalf("long: %v", err)
+	}
+}
+
+func TestTheScriptTrustsTheCAItCarriesAndWritesItForTheAgent(t *testing.T) {
+	script, err := Script("https://192.168.1.5:4443/agent", []byte(testCA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"$SymphonyCA = '" + testCA + "'",
+		"[SymphonyTrust]::Pin($SymphonyCA)",
+		"Thumbprint == authority.Thumbprint",
+		"Set-Content -Path (Join-Path $DataDir 'ca.pem') -Value $SymphonyCA -NoNewline -Encoding Ascii",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("the script lacks %q", want)
+		}
+	}
+	if strings.Contains(script, "Cert:\\") || strings.Contains(script, "Import-Certificate") {
+		t.Fatal("the script touches the machine's certificate stores")
+	}
+	// The pin comes before the first call to Symphony, and ca.pem before the agent starts.
+	if strings.Index(script, "[SymphonyTrust]::Pin") > strings.Index(script, "Invoke-WebRequest") ||
+		strings.Index(script, "'ca.pem'") > strings.Index(script, "Start-Service -Name 'symphony-agent'\n  $Up") {
+		t.Fatal("the CA is trusted or written too late")
+	}
+
+	none, err := Script("https://tony-mac.tailnet.ts.net/agent", nil)
+	if err != nil || !strings.Contains(none, "$SymphonyCA = ''") || !strings.Contains(none, "Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $DataDir 'ca.pem')") {
+		t.Fatalf("no CA: %v", err)
+	}
+	if _, err := Script("https://symphony/agent", []byte("not a certificate")); !errors.Is(err, ErrUnreadableCA) {
+		t.Fatalf("bad CA: %v", err)
 	}
 }

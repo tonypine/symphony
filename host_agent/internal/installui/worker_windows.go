@@ -93,7 +93,11 @@ func InstallAsAdministrator(ctx context.Context, self, address string, events *E
 			return fail(fmt.Errorf("copying the installer: %w", err))
 		}
 	}
-	script, err := installer.Script(address)
+	ca, err := installer.ReadCA(self)
+	if err != nil {
+		return fail(err)
+	}
+	script, err := installer.Script(address, ca)
 	if err != nil {
 		return fail(err)
 	}

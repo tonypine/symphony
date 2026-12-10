@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
-  alias SymphonyElixir.Infrastructure.{Secret, Store}
+  alias SymphonyElixir.Infrastructure.{HostsListener, HostsTls, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -229,14 +229,28 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     end
 
     test "Add a machine… mints a pairing code, answered once with the onboarding page's address" do
-      assert %{"code" => code, "expires_at" => _at, "join_url" => "https://symphony.test/join"} = ok!("/pairing_codes", %{owner_id: "pac_owned"})
+      assert %{"code" => code, "expires_at" => _at, "join_url" => "https://symphony.test/join", "ca_sha256" => nil} =
+               ok!("/pairing_codes", %{owner_id: "pac_owned"})
+
       assert code =~ ~r/^[A-Z2-9]{4}-[A-Z2-9]{4}$/
       refute inspect(Infrastructure.events()) =~ code
 
       previous = Application.get_env(:symphony_elixir, :host_agent)
       on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
       Application.put_env(:symphony_elixir, :host_agent, url: nil, tailscale_cli: "/nonexistent/tailscale")
-      assert %{"join_url" => nil} = ok!("/pairing_codes", %{owner_id: "pac_owned"})
+      assert %{"join_url" => nil, "ca_sha256" => nil} = ok!("/pairing_codes", %{owner_id: "pac_owned"})
+    end
+
+    test "a join address on Symphony's own HTTPS listener comes with its authority's SHA-256" do
+      start_supervised!({HostsListener, port: 0, ip: {127, 0, 0, 1}})
+      port = HostsListener.port()
+      previous = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+      Application.put_env(:symphony_elixir, :host_agent, url: "https://localhost:#{port}/agent")
+
+      fingerprint = HostsTls.fingerprint(HostsTls.ca_pem())
+      assert %{"join_url" => join_url, "ca_sha256" => ^fingerprint} = ok!("/pairing_codes", %{owner_id: "pac_owned"})
+      assert join_url == "https://localhost:#{port}/join"
 
       assert %{"error" => %{"code" => "unknown_owner"}} = "/pairing_codes" |> control(%{owner_id: "pac_nothing"}) |> json_response(404)
     end

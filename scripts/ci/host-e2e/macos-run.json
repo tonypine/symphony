@@ -1,12 +1,43 @@
 [
   [
-    {"type": "text", "text": "Writing the change and leaving a mark of where Claude Code keeps its temp files."},
-    {"type": "tool_use", "name": "Bash", "input": {"command": "echo scripted > scripted-change.txt && test -n \"$CLAUDE_CODE_TMPDIR\" && touch \"$CLAUDE_CODE_TMPDIR/scripted-mark\" && command -v elixir && command -v xcodegen"}}
+    {
+      "type": "text",
+      "text": "Writing the change and leaving a mark of where Claude Code keeps its temp files."
+    },
+    {
+      "type": "tool_use",
+      "name": "Bash",
+      "input": {
+        "command": "echo scripted > scripted-change.txt && git add scripted-change.txt && git commit -qm 'chore: a scripted change' && test -n \"$CLAUDE_CODE_TMPDIR\" && touch \"$CLAUDE_CODE_TMPDIR/scripted-mark\" && command -v elixir && command -v xcodegen"
+      }
+    }
   ],
   [
-    {"type": "tool_use", "name": "mcp__symphony__run_tests", "input": {}}
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__run_tests",
+      "input": {}
+    }
   ],
   [
-    {"type": "text", "text": "The change is written and its tests ran."}
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__ticket_record",
+      "input": {
+        "type": "step.completed",
+        "payload": {
+          "step_id": "code",
+          "mode": "delegated",
+          "title": "Write the code",
+          "outcome": "passed"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "type": "text",
+      "text": "The change is written and its tests ran."
+    }
   ]
 ]

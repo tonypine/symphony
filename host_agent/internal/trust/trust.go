@@ -51,14 +51,28 @@ func Load(configDir string) (*Trust, error) {
 	if err != nil {
 		return nil, err
 	}
+	trust, err := FromPEM(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s holds no certificate", path)
+	}
+	trust.CAPath = path
+	return trust, nil
+}
+
+// FromPEM is a Trust of the system's roots and the CA in data (a Windows installer carries it after
+// its program); empty data is the system's roots only, and data that holds no certificate an error.
+func FromPEM(data []byte) (*Trust, error) {
+	if len(data) == 0 {
+		return &Trust{}, nil
+	}
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
 	}
 	if !pool.AppendCertsFromPEM(data) {
-		return nil, fmt.Errorf("%s holds no certificate", path)
+		return nil, errors.New("the CA holds no certificate")
 	}
-	return &Trust{CA: data, CAPath: path, pool: pool}, nil
+	return &Trust{CA: data, pool: pool}, nil
 }
 
 // HasCA says whether Symphony's own CA is trusted besides the system's roots.

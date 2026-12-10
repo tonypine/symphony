@@ -79,8 +79,9 @@ type Driver struct {
 	PullStall time.Duration
 	// CABundle is the system's roots and Symphony's own CA as one file (trust.Trust.WriteBundle),
 	// when Symphony serves hosts with its own CA: mounted read-only in every sandbox at
-	// sandboxCABundle and named in SSL_CERT_FILE, HEX_CACERTS_PATH and NODE_EXTRA_CA_CERTS, so the
-	// runner's calls to Symphony trust it. Empty: the run image's own bundle.
+	// sandboxCABundle and named in SSL_CERT_FILE, HEX_CACERTS_PATH, NODE_EXTRA_CA_CERTS and
+	// GIT_SSL_CAINFO (Debian's git, on GnuTLS, never reads SSL_CERT_FILE), so the runner's calls to
+	// Symphony and its clone and push over Symphony's git trust it. Empty: the run image's own bundle.
 	CABundle string
 
 	platformMu sync.Mutex
@@ -374,6 +375,7 @@ func (d *Driver) caBundleArgs() []string {
 	return []string{
 		"--mount", "type=bind,src=" + d.CABundle + ",dst=" + sandboxCABundle + ",readonly",
 		"-e", "SSL_CERT_FILE=" + sandboxCABundle, "-e", "HEX_CACERTS_PATH=" + sandboxCABundle, "-e", "NODE_EXTRA_CA_CERTS=" + sandboxCABundle,
+		"-e", "GIT_SSL_CAINFO=" + sandboxCABundle,
 	}
 }
 

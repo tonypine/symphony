@@ -676,15 +676,18 @@ func (d *Driver) proxyPort(ticket string) int {
 // certifi and the system's curl carry or find their roots without securityd, so they need none.
 //
 // When Symphony serves hosts with its own CA, CABundle is the system's roots and that CA as one file
-// (trust.Trust.WriteBundle, under /private/etc too), named in its place, and to Node as well
-// (NODE_EXTRA_CA_CERTS): the runner's calls to Symphony trust it.
+// (trust.Trust.WriteBundle, under /private/etc too), named in its place, and to Node and git as well
+// (NODE_EXTRA_CA_CERTS, GIT_SSL_CAINFO): the runner's calls to Symphony trust it, and so does its
+// clone and push over Symphony's git (/run-api/<run>/git). Apple's git reads its roots from the
+// Security framework unless GIT_SSL_CAINFO names a file: it never reads SSL_CERT_FILE.
 const caBundle = "/etc/ssl/cert.pem"
 
 func (d *Driver) caBundleEnv() []string {
 	if d.CABundle == "" {
 		return []string{"HEX_CACERTS_PATH=" + caBundle, "SSL_CERT_FILE=" + caBundle}
 	}
-	return []string{"HEX_CACERTS_PATH=" + d.CABundle, "SSL_CERT_FILE=" + d.CABundle, "NODE_EXTRA_CA_CERTS=" + d.CABundle}
+	return []string{"HEX_CACERTS_PATH=" + d.CABundle, "SSL_CERT_FILE=" + d.CABundle, "NODE_EXTRA_CA_CERTS=" + d.CABundle,
+		"GIT_SSL_CAINFO=" + d.CABundle}
 }
 
 // proxyEnv sends what goes out of the machine to the sandbox's proxy, and what goes to the loopback
@@ -823,6 +826,7 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 	command.build, command.test = append(command.build, folders...), append(command.test, folders...)
 	var projects []string
 	var scheme, plan string
+	destination := false
 	for i := 2; i < len(argv); i++ {
 		name, value, joined := optionWord(argv[i])
 		option := slices.IndexFunc(xcodebuildOptions, func(o xcodebuildOption) bool { return o.name == name })
@@ -856,7 +860,15 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 			scheme = value
 		case "-testPlan":
 			plan = value
+		case "-destination":
+			destination = true
 		}
+	}
+	// A window test runs on this Mac: test-without-building on a run file refuses to start without a
+	// destination, which xcodebuild test would have taken from the scheme.
+	if !destination {
+		command.build = append(command.build, "-destination", "platform=macOS")
+		command.test = append(command.test, "-destination", "platform=macOS")
 	}
 	switch len(projects) {
 	case 0:

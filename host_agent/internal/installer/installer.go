@@ -9,6 +9,7 @@ package installer
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,15 @@ import (
 
 // AddressMarker ends the installer Symphony serves.
 const AddressMarker = "SYMPHONY-ADDRESS"
+
+// CAMarker ends the block Symphony puts before the address when it serves hosts under its own
+// certificate authority: the CA's PEM, its length in 4 bytes, big endian, and this marker. An
+// installer served with no such block (Tailscale's address, a public name) trusts the system's
+// roots only.
+const CAMarker = "SYMPHONY-CA"
+
+// maxCA is the longest CA the installer takes.
+const maxCA = 64 << 10
 
 // SetupURL is the agent's setup page, opened once the agent runs.
 const SetupURL = "http://" + status.Address + "/setup"
@@ -65,6 +75,62 @@ func ReadAddress(path string) (string, error) {
 	return checkAddress(string(address))
 }
 
+// ReadCA is Symphony's certificate authority (PEM) the installer at path carries before its
+// address, or nil when it carries none. A block that is not a certificate is an error.
+func ReadCA(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	addressLength, err := readTrailer(file, info.Size(), AddressMarker)
+	if err != nil {
+		return nil, ErrNoAddress
+	}
+	// The CA's block ends where the address begins.
+	end := info.Size() - int64(4+len(AddressMarker)) - addressLength
+	caLength, err := readTrailer(file, end, CAMarker)
+	if err != nil {
+		return nil, nil
+	}
+	start := end - int64(4+len(CAMarker)) - caLength
+	if caLength == 0 || caLength > maxCA || start < 0 {
+		return nil, ErrUnreadableCA
+	}
+	ca := make([]byte, caLength)
+	if _, err := file.ReadAt(ca, start); err != nil {
+		return nil, err
+	}
+	if block, _ := pem.Decode(ca); block == nil || block.Type != "CERTIFICATE" {
+		return nil, ErrUnreadableCA
+	}
+	return ca, nil
+}
+
+// ErrUnreadableCA is an installer whose CA block holds no certificate.
+var ErrUnreadableCA = errors.New("this installer's certificate authority is unreadable: download it again from Symphony's /join page")
+
+// readTrailer is the length the trailer that ends at end holds (4 bytes, big endian, then marker),
+// or an error when the bytes before end are not that trailer.
+func readTrailer(file *os.File, end int64, marker string) (int64, error) {
+	size := int64(4 + len(marker))
+	if end < size {
+		return 0, ErrNoAddress
+	}
+	data := make([]byte, size)
+	if _, err := file.ReadAt(data, end-size); err != nil {
+		return 0, err
+	}
+	if string(data[4:]) != marker {
+		return 0, ErrNoAddress
+	}
+	return int64(binary.BigEndian.Uint32(data[:4])), nil
+}
+
 // checkAddress is address when it is an http(s) URL with a host.
 func checkAddress(address string) (string, error) {
 	parsed, err := url.Parse(address)
@@ -83,12 +149,24 @@ func checkAddress(address string) (string, error) {
 // SetupProgram, starts the agent and waits for its page. It prints its progress as the window's
 // event lines ("::doing <what>", "::restart", "::failed <why>"; installui.Event) and asks nothing:
 // no one sees its window.
-func Script(agentURL string) (string, error) {
+//
+// caPEM is Symphony's own certificate authority the installer carries (ReadCA), nil for none. With
+// one, the script's calls to Symphony trust it (beside Windows' roots, for this script only; the
+// machine's certificate stores are left alone) and it writes it to the data folder's ca.pem, which
+// the agent trusts (trust.Load); with none, it removes a ca.pem an earlier install left.
+func Script(agentURL string, caPEM []byte) (string, error) {
 	address, err := checkAddress(agentURL)
 	if err != nil {
 		return "", err
 	}
+	if len(caPEM) > 0 {
+		if block, _ := pem.Decode(caPEM); block == nil || block.Type != "CERTIFICATE" {
+			return "", ErrUnreadableCA
+		}
+	}
+	// A PEM holds base64 and its BEGIN and END lines: no quote to escape.
 	text := strings.Replace(script, "{{ADDRESS}}", "'"+strings.ReplaceAll(address, "'", "''")+"'", 1)
+	text = strings.Replace(text, "{{CA}}", "'"+strings.ReplaceAll(string(caPEM), "'", "''")+"'", 1)
 	text = strings.Replace(text, "{{SETUP}}", SetupProgram, 1)
 	return strings.Replace(text, "{{SHORTCUT}}", ShortcutName, 1), nil
 }
@@ -114,6 +192,8 @@ func EncodedCommand(script string) string {
 const script = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $AgentUrl = {{ADDRESS}}
+# Symphony's own certificate authority, or '' when Symphony's certificate is a public one.
+$SymphonyCA = {{CA}}
 # The window reads these lines: what the install does now, a restart Hyper-V needs, why it failed.
 function Say([string]$Kind, [string]$Text) { [Console]::Out.WriteLine("::$Kind $Text"); [Console]::Out.Flush() }
 try {
@@ -131,6 +211,35 @@ try {
   # every start.
   icacls $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'icacls could not lock down the agent''s data folder.' }
+
+  if ($SymphonyCA) {
+    # This script's calls to Symphony trust its CA beside Windows' roots: a certificate whose chain
+    # ends at that CA, for the address's own name. Nothing is added to the machine's stores.
+    Add-Type -ReferencedAssemblies System -TypeDefinition @'
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+public static class SymphonyTrust {
+  static X509Certificate2 authority;
+  public static void Pin(string pem) {
+    authority = new X509Certificate2(System.Text.Encoding.ASCII.GetBytes(pem));
+    ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | SecurityProtocolType.Tls12;
+    ServicePointManager.ServerCertificateValidationCallback = Check;
+  }
+  static bool Check(object sender, X509Certificate certificate, X509Chain given, SslPolicyErrors errors) {
+    if (errors == SslPolicyErrors.None) return true;
+    if (errors != SslPolicyErrors.RemoteCertificateChainErrors) return false;
+    X509Chain chain = new X509Chain();
+    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+    chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+    chain.ChainPolicy.ExtraStore.Add(authority);
+    if (!chain.Build(new X509Certificate2(certificate))) return false;
+    return chain.ChainElements[chain.ChainElements.Count - 1].Certificate.Thumbprint == authority.Thumbprint;
+  }
+}
+'@
+    [SymphonyTrust]::Pin($SymphonyCA)
+  }
 
   Say doing 'Turning on Hyper-V'
   if ((Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All).State -ne 'Enabled') {
@@ -217,6 +326,11 @@ try {
     } catch { }
   }
   Set-Content -Path (Join-Path $DataDir 'url') -Value $AgentUrl -NoNewline
+  if ($SymphonyCA) {
+    Set-Content -Path (Join-Path $DataDir 'ca.pem') -Value $SymphonyCA -NoNewline -Encoding Ascii
+  } else {
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $DataDir 'ca.pem')
+  }
 
   Say doing 'Starting the agent'
   if (-not $Service) {

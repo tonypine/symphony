@@ -88,6 +88,22 @@ defmodule SymphonyElixir.Infrastructure.HostsTls do
   end
 
   @doc """
+  The SHA-256 of the certificate in `pem` (its DER), as browsers and `openssl x509 -fingerprint
+  -sha256` show it: upper-case hex bytes joined by colons.
+  """
+  @spec fingerprint(String.t()) :: String.t()
+  def fingerprint(pem) do
+    [{:Certificate, der, :not_encrypted} | _rest] = :public_key.pem_decode(pem)
+
+    :sha256
+    |> :crypto.hash(der)
+    |> Base.encode16()
+    |> String.graphemes()
+    |> Enum.chunk_every(2)
+    |> Enum.map_join(":", &Enum.join/1)
+  end
+
+  @doc """
   The names this machine is reached at on its networks: its host name, `<host name>.local`,
   `localhost`, and every IPv4 and IPv6 address of its interfaces (loopback included, IPv6 link-local
   left out: no URL names one without its interface), in that order, without repeats. `interfaces` is `:inet.getifaddrs/0`'s answer; `hostname` the host name.
