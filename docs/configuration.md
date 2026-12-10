@@ -243,7 +243,11 @@ Symphony's step list and what QA drives. It is the repository's, reviewed as a p
 `symphony.yml`'s. Symphony reads it from the base branch at each dispatch and validates it against
 `priv/manifest.schema.json` (version 6); a version 5 file is checked against
 `priv/manifest.v5.schema.json` and upgraded in memory. A repository with no manifest holds its
-coding runs and QA passes ("No manifest").
+coding runs and QA passes ("No manifest"), and so does one whose manifest on the base branch fails
+that validation ("Invalid manifest", with the problems), until a push to the base branch changes it:
+the dispatch is never tried again on the same commit. A branch never brings such a manifest to
+GitHub: a push that changes `.symphony/manifest.yml` since the base branch (`github_push_branch`, or
+a run's push on a host) is refused with the same problems while the file fails the validation.
 
 - `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands, and the
   boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by

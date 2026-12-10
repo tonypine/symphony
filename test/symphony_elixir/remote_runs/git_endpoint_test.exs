@@ -226,6 +226,30 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert reason == "Push refused: .github/workflows/x.yml is protected"
     end
 
+    test "a push that changes the manifest into one Symphony does not take is refused with the loader's problems", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      File.mkdir_p!(Path.join(work, ".symphony"))
+      File.write!(Path.join(work, ".symphony/manifest.yml"), "version: 6\nstatus: mapped\nservices: {}\n")
+      git!(work, ["add", ".symphony"])
+      git!(work, ["commit", "-q", "-m", "manifest"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "Symphony does not take its .symphony/manifest.yml"
+        assert output =~ "#/services: Type mismatch. Expected Array but got Object."
+        assert output =~ "check with manifest_check"
+      end)
+
+      refute_received {:github_push, _args, _cd}
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+      assert [%{payload: %{error: error, reason: reason}}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
+      assert error =~ "manifest_invalid"
+      assert reason =~ "Push refused: Symphony does not take its .symphony/manifest.yml"
+      assert reason =~ "#/services: Type mismatch. Expected Array but got Object."
+    end
+
     test "a protected path the run's question unlocks, once the Director picks it, lets the push through", %{root: root, url: url, token: token, clone: clone} do
       work = clone_and_commit!(root, url, token)
       File.mkdir_p!(Path.join(work, ".github/workflows"))

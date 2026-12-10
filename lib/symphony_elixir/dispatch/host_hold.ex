@@ -4,7 +4,9 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   a ticket whose next run is of a kind Symphony sends to a host (`SymphonyElixir.RunKind.host_kinds/0`)
   is held while its repository's settings name no clone for Symphony to serve it from (`:no_clone`,
   `SymphonyElixir.RemoteRuns.RepoClone`) or the clone they name is not on this Mac
-  (`:clone_missing`), while it has no manifest (`:no_manifest`), while no enrolled host takes the
+  (`:clone_missing`), while it has no manifest (`:no_manifest`) or the manifest on its base branch
+  is one Symphony's loader refuses (`:invalid_manifest`, with the loader's problems in the reason,
+  until a push to the base branch changes it), while no enrolled host takes the
   manifest's kind (`:no_linux_host`, `:no_macos_host`), while no host has a capability the run
   needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
   full (`:no_free_slot`), while the only hosts that would take it refuse runs since their agent
@@ -23,7 +25,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   replaces it), and while Symphony's configured address for hosts is not `https://` (`:symphony_not_https`:
   a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS), and while Symphony has
   no Claude token to hand to the run (`:claude_not_connected`) or only an expired one
-  (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest",
+  (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest", "Invalid manifest",
   "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No host platform", "Building the runner", "Runner build
   failed", "No runner in this build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
@@ -40,6 +42,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           :no_clone
           | :clone_missing
           | :no_manifest
+          | :invalid_manifest
           | :no_linux_host
           | :no_macos_host
           | :no_capable_host
@@ -93,6 +96,10 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:clone_missing, folder, why}), do: {"its repository's clone #{folder} is not on this Mac: #{why}", :clone_missing}
 
   defp line(:no_manifest), do: {"its repository has no .symphony/manifest.yml", :no_manifest}
+
+  defp line({:invalid_manifest, problems}),
+    do: {"Symphony does not take the .symphony/manifest.yml on its repository's base branch: #{Enum.join(problems, "; ")}", :invalid_manifest}
+
   defp line({:no_host, :linux}), do: {"no enrolled host takes linux runs", :no_linux_host}
   defp line({:no_host, :macos}), do: {"no enrolled host takes macos runs", :no_macos_host}
   defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}

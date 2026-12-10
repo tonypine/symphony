@@ -703,6 +703,8 @@ defmodule SymphonyElixir.SituationTest do
       {:no_clone, "its repository names no clone on this Mac for runs on hosts (workspace.source or workspace.repo)", "paused_by_rule", "No clone"},
       {:clone_missing, "its repository's clone /Users/me/web is not on this Mac: it is not a git checkout", "paused_by_rule", "Clone missing"},
       {:no_manifest, "its repository has no .symphony/manifest.yml", "paused_by_rule", "No manifest"},
+      {:invalid_manifest, "Symphony does not take the .symphony/manifest.yml on its repository's base branch: #/apps: Schema does not allow additional properties.", "paused_by_rule",
+       "Invalid manifest"},
       {:start_refused, "host linux-vm refuses its runs: this host has no runner cache", "paused_by_rule", "Host refuses runs"},
       {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
       {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
