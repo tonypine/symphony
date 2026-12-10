@@ -291,7 +291,7 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	}
 	// The step ends when Symphony hears the runner: the agent reports it begun, and Symphony ends it.
 	_ = sandbox.BeginStep(ctx, sandbox.StepStartRunner)
-	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env, RunnerTree: spec.RunnerTree, ClaudeCodeVersion: spec.ClaudeCodeVersion}); err != nil {
+	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env, RunnerTree: spec.RunnerTree, ClaudeCodeVersion: spec.ClaudeCodeVersion, Ended: r.Changed}); err != nil {
 		return fmt.Errorf("runner of %s: %w", spec.RunID, err)
 	}
 	if err := r.markStarted(spec.RunID); err != nil {
@@ -600,7 +600,8 @@ func (r *Runs) SlotsUsed() int {
 
 // Reported is what the host reports of its runs at now: the runs whose run.start is being carried
 // out (starting), then each sandbox's latest run that was started, and whether its runner is gone:
-// the sandbox's health is not running, past the start's grace (RunnerStartGrace). A health the
+// the driver saw it end (sandbox.RunnerEnds: reported at once, with how it ended), or the sandbox's
+// health is not running, past the start's grace (RunnerStartGrace). A health the
 // driver cannot read says nothing: the runner is not gone. It reads Dir without waiting for a
 // command being carried out, as SlotsUsed does.
 func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
@@ -620,12 +621,19 @@ func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 		if runID == "" || err != nil || listed[runID] {
 			continue
 		}
-		gone := false
-		if now.Sub(started.ModTime()) >= RunnerStartGrace {
-			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key.Name()})
-			gone = err == nil && state != sandbox.StateRunning
+		box := sandbox.Sandbox{Key: key.Name()}
+		run := manifest.Run{RunID: runID, SetupSteps: r.setupSteps(runID)}
+		// A runner the agent saw end is gone now, whatever the grace, and says how it ended.
+		if ends, ok := r.Sandboxes.(sandbox.RunnerEnds); ok {
+			if end, ended := ends.RunnerEnd(box); ended {
+				run.RunnerGone, run.RunnerEnd = true, &manifest.RunnerEnd{Status: end.Status, Output: end.Output}
+			}
 		}
-		reported = append(reported, manifest.Run{RunID: runID, RunnerGone: gone, SetupSteps: r.setupSteps(runID)})
+		if !run.RunnerGone && now.Sub(started.ModTime()) >= RunnerStartGrace {
+			state, err := r.Sandboxes.Health(ctx, box)
+			run.RunnerGone = err == nil && state != sandbox.StateRunning
+		}
+		reported = append(reported, run)
 	}
 	return reported
 }

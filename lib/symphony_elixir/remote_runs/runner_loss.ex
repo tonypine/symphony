@@ -15,7 +15,10 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   after it) when:
 
     * the host reports its runner gone: a runner that ended without delivering its end, a sandbox
-      the host's restart stopped, a runner killed in its sandbox;
+      the host's restart stopped, a runner killed in its sandbox. A host that saw the runner's
+      process end reports it at once, with how it ended (`runner_end`: its exit status and the end
+      of what it printed), and the loss's reason says so: "The runner of run … ended (exit status
+      1) without reporting the run's end. Its last output: …";
     * the host does not list it, its `run.start` no longer waits in the host's command stream
       (`SymphonyElixir.Infrastructure.CommandStream.pending?/4`) and it was dispatched longer than
       the start's grace before the report (`@start_grace_seconds`): the host has no such run, as
@@ -310,6 +313,22 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     end
 
     :ok
+  end
+
+  # A runner its host saw end says how: its exit status and the end of what it printed are the
+  # loss's reason, the output cut from its start so the reason fits a run's error.
+  defp loss(spec, %{"runner_gone" => true, "runner_end" => %{"status" => status} = runner_end}, host, _reported_at) do
+    ended = "The runner of run #{spec.run_id} on host #{host_name(host)} ended (#{status}) without reporting the run's end."
+
+    case String.trim(Map.get(runner_end, "output") || "") do
+      "" ->
+        ended <> " It printed nothing."
+
+      output ->
+        said = ended <> " Its last output:\n"
+        room = @reason_max - String.length(said)
+        said <> String.slice(output, -room, room)
+    end
   end
 
   defp loss(spec, %{"runner_gone" => true}, host, _reported_at),

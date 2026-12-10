@@ -962,3 +962,51 @@ func TestTheSelectedXcodeIsTheBundleTheXcodeSelectLinkIsIn(t *testing.T) {
 		t.Fatalf("none: %q", got)
 	}
 }
+
+func TestARunnerThatEndedSaysItsExitStatusAndTheEndOfWhatItPrinted(t *testing.T) {
+	f := newFixture(t)
+	box, err := f.driver.Create(context.Background(), spec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ended := f.driver.RunnerEnd(box); ended {
+		t.Fatal("a sandbox with no runner yet says one ended")
+	}
+	told := make(chan struct{}, 1)
+	launch := func(script string) {
+		t.Helper()
+		if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		start := sandbox.RunStart{Spec: []byte(`{"run_id":"run-1"}`), Env: map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value-secret"}, RunnerTree: strings.Repeat("a", 40), ClaudeCodeVersion: "2.1.337",
+			Ended: func() { told <- struct{}{} }}
+		if err := f.driver.StartRunner(context.Background(), box, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The driver tells the end once it holds it.
+	ended := func() sandbox.RunnerEnd {
+		t.Helper()
+		select {
+		case <-told:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the runner's end was not told")
+		}
+		end, ended := f.driver.RunnerEnd(box)
+		if !ended {
+			t.Fatal("the runner's end is not known")
+		}
+		return end
+	}
+
+	launch(`echo "default CA trust store not available"; echo "token rt-value-secret" >&2; exit 1`)
+	want := sandbox.RunnerEnd{Status: "exit status 1", Output: "default CA trust store not available\ntoken [SYMPHONY_RUN_TOKEN]"}
+	if got := ended(); got != want {
+		t.Fatalf("end %+v", got)
+	}
+	// The ticket's next runner: the end is its own, and only what it printed.
+	launch(`echo "handed off"`)
+	if got := ended(); got != (sandbox.RunnerEnd{Status: "exit status 0", Output: "handed off"}) {
+		t.Fatalf("second end %+v", got)
+	}
+}
