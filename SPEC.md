@@ -3503,11 +3503,13 @@ Question until the new answer resumes it, which opens with what to redo. On a ho
 down as an answer delivery (`<question>:<N>:back`, ordered between the answer it takes back and the
 next one, so a late one is dropped; sent again at each connect until acked), and the notice is no
 answer the run took. An answer taken back while the step waited on another Question of the same
-pause is waited on again: the step resumes only on answers as they stand. The grant of a protected
+pause is waited on again, as is one a run's spec resumes with: the step resumes only on answers as
+they stand. The grant of a protected
 path the taken-back answer gave is withdrawn at once: the ticket's grants and the push gate leave it
 out while its Question is open again, until a new answer gives it; a session already running keeps
 the settings it started with, and is told at its next turn, which reads the grants as it starts (a
-turn an answer resumes reads them before the run records it took the answer). The ticket reads
+turn an answer resumes reads them, and the corrections owed to it, before the run records it took
+the answer, so an Undo once Symphony heard it reaches the turn after it). The ticket reads
 "Waiting on the run to pick up your answer" only once every Question of the pause is answered, and
 says the run got it once it took each. On this Mac the same holds,
 through the same record; a Question names the run that asked it on both. The run stops its agent session and tells the orchestrator, which marks its running
