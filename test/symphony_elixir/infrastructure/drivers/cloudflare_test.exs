@@ -116,6 +116,21 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
     assert length(zones) == 20
   end
 
+  test "with no api_url on the row, the app configuration's is the address the check calls" do
+    previous = Application.get_env(:symphony_elixir, :cloudflare)
+    Application.put_env(:symphony_elixir, :cloudflare, api_url: "https://stand-in.test/client/v4")
+    on_exit(fn -> SymphonyElixir.TestSupport.restore_app_env(:cloudflare, previous) end)
+    test = self()
+
+    Req.Test.stub(Driver, fn conn ->
+      send(test, {:host, conn.host})
+      Plug.Conn.send_resp(conn, 401, "{}")
+    end)
+
+    assert Cloudflare.check(input()) == {:refused, "The API token was refused (401)."}
+    assert_received {:host, "stand-in.test"}
+  end
+
   test "a provider row's api_url is the address the check calls" do
     answer(%{"/v4/user/tokens/verify" => {401, fixture("verify_refused.json")}})
     assert Cloudflare.check(%{input() | provider: %{driver: "cloudflare", api_url: "https://cloudflare.test/v4"}}) == {:refused, "The API token was refused (401)."}

@@ -357,6 +357,11 @@ the Mac app reads the view again on each notice. Nothing polls.
   in `<state>/tools/cloudflared-<version>/`. A tunnel is deleted after its connections are cleared. Adding
   a Cloudflare account checks the token may edit tunnels on each account and DNS on each zone (a write
   Cloudflare refuses as invalid), naming what it lacks.
+- **End to end:** `scripts/ci/linux-host-e2e.sh` switches the address through Cloudflare with its API,
+  DNS and edge stood in (`test/support/stubs/cloudflare.py`) and the real pinned `cloudflared`, kept off
+  Cloudflare by `TUNNEL_EDGE`. The stand-in reaches Symphony only as app configuration at start
+  (`:cloudflare` `api_url`; the outside check's `nameserver` and CA file), never through the API or the
+  app.
 - **The switch:** bring the new address up, each step named on its row (`step`), then check it from
   outside (`Reachability`: the name resolved at 1.1.1.1, `GET https://<ip>/api/v1/health` with SNI, 36
   tries 5 s apart; a `degraded` tunnel passes when this does). A name whose CNAME pointed elsewhere

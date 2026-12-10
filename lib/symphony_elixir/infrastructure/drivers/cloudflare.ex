@@ -12,8 +12,9 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   /accounts/<id>/cfd_tunnel`): an account the token may not is refused, naming it. `DNS Edit` on each
   zone (`POST /zones/<id>/dns_records`): a zone the token may not write is left out of the zones, and
   a token that may write none is refused, naming them. The API's
-  address is the provider row's `api_url`, `https://api.cloudflare.com/client/v4` when the row has
-  none.
+  address is the provider row's `api_url`, else the app configuration's (`:cloudflare` `api_url`, set
+  at start only, never through the API or the app: the end-to-end test points it at a stand-in), else
+  `https://api.cloudflare.com/client/v4`.
 
   Symphony's public address through Cloudflare (`SymphonyElixir.Infrastructure.Address`) is a named
   tunnel whose configuration Cloudflare keeps, and a proxied CNAME to it. Each call below is one step
@@ -44,9 +45,14 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   @comment "Symphony's public address"
   @max_pages 20
 
+  # A provider row's own, else the one this build was started with (`config :symphony_elixir,
+  # :cloudflare, api_url: ...`, read from the app's configuration only: the end-to-end test's
+  # stand-in), else Cloudflare's.
+  defp api_url(provider), do: Map.get(provider, :api_url) || Application.get_env(:symphony_elixir, :cloudflare, [])[:api_url] || @api_url
+
   @impl true
   def check(%{credentials: credentials, provider: provider}) do
-    api_url = Map.get(provider, :api_url) || @api_url
+    api_url = api_url(provider)
     headers = [{"authorization", "Bearer " <> Map.get(credentials, "api_token", "")}]
 
     case Driver.request(method: :get, url: api_url <> "/user/tokens/verify", headers: headers) do
@@ -329,7 +335,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   # other status, `{:error, :unreachable}` when none came back, `{:error, :unreadable}` for a 2xx
   # answer without its `result`.
   defp call(%{credentials: credentials, provider: provider}, method, path, options \\ []) do
-    api_url = Map.get(provider, :api_url) || @api_url
+    api_url = api_url(provider)
     headers = [{"authorization", "Bearer " <> Map.get(credentials, "api_token", "")}]
 
     case Driver.request([method: method, url: api_url <> path, headers: headers] ++ options) do

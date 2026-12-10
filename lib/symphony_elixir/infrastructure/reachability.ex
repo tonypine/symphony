@@ -10,7 +10,9 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   `check/1` answers `:ok` or the cause the check found, short enough for one line: `No DNS record
   yet`, `DNS points elsewhere` (something other than Symphony answers there), `TLS refused`,
   `Connection refused`, `Timed out`, `Health answered 502`. Tests set `config :symphony_elixir, :address, reachability: [resolve: fun, nameserver:
-  {ip, port}, req_options: [plug: ...]]`.
+  {ip, port}, req_options: [plug: ...]]`; the end-to-end test sets the nameserver and a CA file
+  (`req_options: [connect_options: [transport_opts: [cacertfile: path]]]`, added to the name the
+  check asks for) at start. It is the app's configuration only, never set through the API or the app.
   """
 
   @nameserver {{1, 1, 1, 1}, 53}
@@ -53,10 +55,12 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   end
 
   defp ask(hostname, address, req_options) do
+    {connect_options, req_options} = Keyword.pop(req_options, :connect_options, [])
+
     [
       method: :get,
       url: "https://#{address}#{@health_path}",
-      connect_options: [hostname: hostname, timeout: @timeout_ms],
+      connect_options: Keyword.merge([hostname: hostname, timeout: @timeout_ms], connect_options),
       receive_timeout: @timeout_ms,
       retry: false,
       redirect: false
