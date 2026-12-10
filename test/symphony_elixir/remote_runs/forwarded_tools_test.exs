@@ -440,6 +440,28 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
       refute_received {:gh, _args, _cwd}
     end
 
+    # A repository configured from a person's own checkout (`workspace.repo`, no `workspace.source`)
+    # has no `path` of its own: its run's push lands in that checkout, and the gate reads it there.
+    test "of a repository configured from a local checkout gates the branch pushed to that checkout and opens it",
+         %{root: root, gh_runner: gh_runner} do
+      checkout = Path.join(root, "checkout")
+      git!(root, ["clone", "-q", Path.join([root, "remotes", "acme/web.git"]), checkout])
+      git!(checkout, ["remote", "set-url", "origin", "https://github.com/acme/web.git"])
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        repos: [%{"key" => "web", "workflow" => Workflow.workflow_file_path(), "team" => "Test", "workspace" => %{"repo" => checkout}}]
+      )
+
+      assert {:ok, %{path: nil}} = Config.repo("web")
+      head = push_branch!(root, checkout, %{"README.md" => "the parser is fixed\n"})
+      arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser."}
+
+      assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
+      assert %{"url" => "https://github.com/acme/web/pull/8", "head" => "auto/SY-1"} = output(result)
+      assert_received {:gh, ["pr", "create", "--repo", "acme/web", "--head", "auto/SY-1" | _rest], ^checkout}
+      assert Handoff.emitted?("web", @issue_id, head)
+    end
+
     defp git!(dir, args) do
       {output, 0} = System.cmd("git", ["-C", dir | args], env: @git_env, stderr_to_stdout: true)
       output
