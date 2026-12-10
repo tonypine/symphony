@@ -90,6 +90,8 @@ const MENU_WAIT_MS = 2_000;
 const LINE_POINTS = 16;
 const FOLLOW_WAIT_SECONDS = 60;
 const QUIT_WAIT_MS = 10_000;
+// XCUIApplication.State.notRunning; unknown is 0, the running states are above it.
+const XCTEST_NOT_RUNNING = 1;
 const CLIPPING_TYPES = new Set(["ScrollView", "Table", "Outline", "CollectionView"]);
 
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -387,9 +389,22 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     newView();
   }
 
-  async function relaunchApp() {
+  // Ends the app for XCTest too, before a launch. XCTest starts an app only while it holds it for
+  // not running: one it holds for running is brought to the front instead, and nothing starts. It
+  // learns that an app quit on its own (its updater's quit) a moment after the process ended, so
+  // the launch waits until XCTest itself says the app is not running.
+  async function endForLaunch() {
     await bounded(session().execute("macos: terminateApp", { bundleId: target.bundle_id })).catch(() => {});
     endApp();
+    const until = Date.now() + QUIT_WAIT_MS;
+    while ((await bounded(session().execute("macos: queryAppState", whichApp()))) > XCTEST_NOT_RUNNING) {
+      if (Date.now() >= until) throw new AdapterError("app_crashed", `XCTest still holds ${target.bundle_id} for running ${QUIT_WAIT_MS / 1000} s after it ended, so it cannot start it`);
+      await pause(SETTLE_MS / 3);
+    }
+  }
+
+  async function relaunchApp() {
+    await endForLaunch();
     await launch();
     return { state: "running" };
   }
@@ -403,8 +418,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     if (info.bundleId !== target.bundle_id) throw new AdapterError("not_found", `the update helper asked to start ${app}, which is not ${target.bundle_id}`);
     const until = Date.now() + QUIT_WAIT_MS;
     while (pid && host.alive(pid) && Date.now() < until) await pause(SETTLE_MS);
-    endApp();
     installedApp = app;
+    await endForLaunch();
     await launch();
     return { state: "running", app, version: info.version, build: info.build };
   }
