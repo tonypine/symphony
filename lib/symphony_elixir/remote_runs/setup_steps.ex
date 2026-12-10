@@ -58,6 +58,33 @@ defmodule SymphonyElixir.RemoteRuns.SetupSteps do
     do: %{ticket: Map.take(ticket, [:repo_key, :issue_id]), run_id: run_id, host_id: host_id, steps: %{}, current: nil, phase: "setting_up"}
 
   @doc """
+  The setup of run `run_id` of `ticket` on host `host_id` as the ticket's record holds it
+  (`run.setup_step`, `run.prepared`), for a run Symphony takes back after its restart
+  (`SymphonyElixir.RemoteRuns.HostRun.resume/3`): each step with its last recorded state, the step
+  it is on, and `running` once its runner prepared the workspace. A record that cannot be read gives
+  the setup of a run nothing was reported of.
+  """
+  @spec resume(ticket(), String.t(), String.t() | nil) :: t()
+  def resume(%{issue_id: issue_id} = ticket, run_id, host_id) when is_binary(run_id) do
+    events =
+      case TicketEvents.query(issue_id, types: ["run.setup_step", "run.prepared"], run_id: run_id, limit: :all) do
+        events when is_list(events) -> Enum.sort_by(events, & &1.seq)
+        {:error, _reason} -> []
+      end
+
+    setup = Enum.reduce(events, new(ticket, run_id, host_id), &recorded/2)
+    if setup.phase == "running", do: %{setup | current: nil}, else: setup
+  end
+
+  defp recorded(%{type: "run.prepared"}, setup), do: %{setup | phase: "running"}
+
+  defp recorded(%{type: "run.setup_step", payload: payload}, setup) do
+    step = %{"step" => field(payload, :step), "state" => field(payload, :state), "started_at" => field(payload, :started_at)}
+    setup = %{setup | steps: Map.put(setup.steps, key(step), step["state"])}
+    %{setup | current: if(step["state"] == "running", do: current(step))}
+  end
+
+  @doc """
   The setup steps of a host report's run, kept when each is one (a name, a known state, a start
   time); nil when the run says none.
   """

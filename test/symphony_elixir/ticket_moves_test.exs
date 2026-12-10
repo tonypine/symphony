@@ -68,6 +68,7 @@ defmodule SymphonyElixir.TicketMovesTest do
   test "start answers as Start now does, and needs a repository" do
     allowed(:start, %{})
     refused(:start, %{running?: true}, "A run is already working on it.")
+    refused(:start, %{host_run?: true}, "Its run is working on a host.")
     refused(:start, %{open_question?: true}, "It waits on your answer first.")
     refused(:start, %{phase: "Done"}, "The ticket is done.")
     refused(:start, %{symphony_pause: "dispatch is paused by the operator"}, "dispatch is paused by the operator")

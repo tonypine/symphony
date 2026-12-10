@@ -359,14 +359,20 @@ defmodule SymphonyElixir.RunStore do
   def restart_interrupted?(%{status: "failure", error: @restart_error}), do: true
   def restart_interrupted?(_record), do: false
 
-  @spec interrupt_running_runs(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def interrupt_running_runs(repo_key, error) when is_binary(error) do
+  @doc """
+  Ends as failed, with `error`, every run of `repo_key` still `running`: the runs Symphony was
+  working on when it stopped. The runs whose ids `keep` names are left as they are: a run on a host
+  goes on through Symphony's restart, and the orchestrator takes it back
+  (`SymphonyElixir.RemoteRuns.HostRun.kept/0`). Answers how many it ended.
+  """
+  @spec interrupt_running_runs(String.t(), String.t(), [String.t()]) :: {:ok, non_neg_integer()} | {:error, term()}
+  def interrupt_running_runs(repo_key, error, keep) when is_binary(error) and is_list(keep) do
     now = DateTime.utc_now()
 
     with {:ok, repo_key} <- normalize_repo_key(repo_key),
          :ok <- ensure_started() do
       durable_transaction(fn ->
-        {:ok, interrupt_running_records(repo_key, error, now)}
+        {:ok, interrupt_running_records(repo_key, error, now, keep)}
       end)
       |> unwrap_nested_error()
       |> index_interrupted_runs()
@@ -374,7 +380,11 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
-  def interrupt_running_runs(_repo_key, _error), do: {:error, :invalid_error}
+  def interrupt_running_runs(_repo_key, _error, _keep), do: {:error, :invalid_error}
+
+  @doc "`interrupt_running_runs/3`, keeping none."
+  @spec interrupt_running_runs(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def interrupt_running_runs(repo_key, error), do: interrupt_running_runs(repo_key, error, [])
 
   @spec interrupt_running_runs(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def interrupt_running_runs(error) when is_binary(error), do: {:error, :missing_repo_key}
@@ -4177,9 +4187,10 @@ defmodule SymphonyElixir.RunStore do
 
   defp limit_eval_logs(records, _limit), do: records
 
-  defp interrupt_running_records(repo_key, error, now) do
+  defp interrupt_running_records(repo_key, error, now, keep) do
     @runs_table
     |> scoped_records(repo_key)
+    |> Enum.reject(&(Map.get(&1, :run_id) in keep))
     |> Enum.reduce([], &interrupt_running_record(&1, error, now, &2))
   end
 

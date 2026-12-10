@@ -183,6 +183,17 @@ defmodule SymphonyElixirWeb.TicketMovesReadTest do
       assert payload.start == payload.moves.start
     end
 
+    test "a ticket whose run lives on a host with no task waiting on it can't be started" do
+      ticket!("In Progress", [])
+      skipped = %{issue_id: @id, identifier: @identifier, repo_key: @repo, state: "In Progress", gate: :host_run}
+      skipped = Map.merge(skipped, %{reason: "its run works on host linux-vm", since: DateTime.utc_now()})
+
+      assert {:ok, payload} = Presenter.issue_payload(@identifier, orchestrator(%{dispatch_skipped: [skipped]}), 1_000)
+
+      assert payload.moves.start == %{allowed: false, reason: "Its run is working on a host."}
+      assert payload.moves.stop == %{allowed: false, reason: "No run is working."}
+    end
+
     test "a ticket no run works on can be started and has nothing to stop" do
       ticket!("In Progress", [])
 

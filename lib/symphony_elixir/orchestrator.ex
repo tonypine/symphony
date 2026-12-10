@@ -83,7 +83,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
-  alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss}
+  alias SymphonyElixir.RemoteRuns.{CloneFailures, Control, Dispatcher, FinishedRun, HostRun, RunnerLoss, SetupSteps}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -359,13 +359,18 @@ defmodule SymphonyElixir.Orchestrator do
     clear_installed_update_pause(BuildInfo.current().version)
     sync_usage_limit_reasons(state)
 
-    mark_interrupted_runs_for_configured_repos(repo_key)
+    # Symphony's start is a trigger: the runs on hosts whose specs it kept outlived its stop, so they
+    # are not ended as the runs it worked on here are, and are among the running again before the
+    # first tick (`take_back_host_runs/3`).
+    kept_host_runs = HostRun.kept()
+    mark_interrupted_runs_for_configured_repos(repo_key, Enum.map(kept_host_runs, & &1.run_id))
     # Once, before anything reads a ticket's events: the messages an older Symphony recorded from
     # Linear descriptions are deleted (`SymphonyElixir.TicketEvents.EchoCleanup`).
     _ = EchoCleanup.run()
     # Before the first tick, while it holds no run: a run the last Symphony held when it quit (to
     # install an update, say) never got its `run.ended`, and is closed in the ticket's record now.
     RunEnds.close_at_boot()
+    state = take_back_host_runs(state, kept_host_runs, self())
     TicketPullRequest.Backfill.run(configured_repo_keys(repo_key))
     # Once, before the first tick: each ticket's note for the next run becomes a message, so the
     # first run dispatched is given it (`SymphonyElixir.Messages.migrate/1`).
@@ -401,6 +406,7 @@ defmodule SymphonyElixir.Orchestrator do
     :ok = Control.resend_pending_steers()
     # Once per boot: a run on a host whose runner its host last reported gone, or that its host
     # does not have, is ended lost, so the ticket's next run goes on (`SymphonyElixir.RemoteRuns.RunnerLoss`).
+    # A run taken back above hears that end through its task, as a run lost at any other time does.
     RunnerLoss.start_reconcile()
     tick_token = make_ref()
     send(self(), {:tick, tick_token})
@@ -5143,7 +5149,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   # The facts `SymphonyElixir.StartNow.check/1` judges a start on: the ticket's phase, the refusal of
   # its first unmet stored dependency, the lines of the pauses that stop it, whether a Question is
-  # open on it and whether a run works on it. Both checks judge a `:released` dependency with the
+  # open on it, whether a run works on it and whether a run of it lives on a host. Both checks
+  # judge a `:released` dependency with the
   # running build and the update hold's cache, as the dispatch gate does: the caller's with the
   # cache the orchestrator published, the orchestrator's with its own.
   defp start_facts(%Issue{} = issue, running?, unmet_dependency) do
@@ -5153,7 +5160,8 @@ defmodule SymphonyElixir.Orchestrator do
       symphony_pause: Pauses.dispatch_skip_reason(symphony_pause()),
       repository_pause: repository_pause_reason(issue),
       open_question?: start_open_question?(issue),
-      running?: running?
+      running?: running?,
+      host_run?: match?({_reason, :host_run}, HostRunHold.reason(issue.id))
     }
   end
 
@@ -6085,61 +6093,17 @@ defmodule SymphonyElixir.Orchestrator do
         if is_nil(conductor), do: record_started.()
 
         running_entry =
-          %{
-            pid: pid,
-            ref: ref,
+          issue
+          |> new_running_entry(pid, ref, %{
             run_id: run_id,
             repo_key: repo_key,
-            identifier: issue.identifier,
-            issue: issue,
             worker_host: worker_host,
             run_profile: run_profile,
             reviewer_run_profile: reviewer_run_profile,
             verification: verification,
-            workspace_path: nil,
-            session_id: nil,
-            transcript_path: nil,
-            transcript_buffer: :queue.new(),
-            transcript_buffer_size: 0,
-            last_codex_message: nil,
-            last_codex_timestamp: nil,
-            last_codex_event: nil,
-            last_event_at: started_at,
-            codex_app_server_pid: nil,
-            agent_module: nil,
-            agent_session: nil,
-            uncached_input_tokens: 0,
-            cached_input_tokens: 0,
-            cache_creation_input_tokens: 0,
-            output_tokens: 0,
-            total_tokens: 0,
-            reviewer_uncached_input_tokens: 0,
-            reviewer_cached_input_tokens: 0,
-            reviewer_cache_creation_input_tokens: 0,
-            reviewer_output_tokens: 0,
-            reviewer_total_tokens: 0,
-            codex_input_tokens: 0,
-            codex_cached_input_tokens: 0,
-            codex_cache_creation_input_tokens: 0,
-            codex_output_tokens: 0,
-            codex_total_tokens: 0,
-            reviewer_input_tokens: 0,
-            review_agent_enabled: review_agent_enabled_for_repo(repo_key, issue),
-            state_reconcile_grace_until_ms: state_reconcile_grace_until_ms(),
-            last_reported_uncached_input_tokens: 0,
-            last_reported_cached_input_tokens: 0,
-            last_reported_cache_creation_input_tokens: 0,
-            last_reported_output_tokens: 0,
-            last_reported_total_tokens: 0,
-            codex_last_reported_input_tokens: 0,
-            codex_last_reported_cached_input_tokens: 0,
-            codex_last_reported_cache_creation_input_tokens: 0,
-            codex_last_reported_output_tokens: 0,
-            codex_last_reported_total_tokens: 0,
-            turn_count: 0,
-            retry_attempt: normalize_retry_attempt(attempt),
+            attempt: attempt,
             started_at: started_at
-          }
+          })
           |> Map.merge(running_attrs)
           |> Map.put(:conductor_turn, conductor != nil)
 
@@ -6171,6 +6135,66 @@ defmodule SymphonyElixir.Orchestrator do
           worker_host: worker_host
         })
     end
+  end
+
+  # A run's entry among the running as it starts, before anything of it was heard: `run` names the
+  # run (its id, repository, worker host, profiles, verification, attempt and start).
+  defp new_running_entry(%Issue{} = issue, pid, ref, run) do
+    %{
+      pid: pid,
+      ref: ref,
+      run_id: run.run_id,
+      repo_key: run.repo_key,
+      identifier: issue.identifier,
+      issue: issue,
+      worker_host: run.worker_host,
+      run_profile: run.run_profile,
+      reviewer_run_profile: run.reviewer_run_profile,
+      verification: run.verification,
+      workspace_path: nil,
+      session_id: nil,
+      transcript_path: nil,
+      transcript_buffer: :queue.new(),
+      transcript_buffer_size: 0,
+      last_codex_message: nil,
+      last_codex_timestamp: nil,
+      last_codex_event: nil,
+      last_event_at: run.started_at,
+      codex_app_server_pid: nil,
+      agent_module: nil,
+      agent_session: nil,
+      uncached_input_tokens: 0,
+      cached_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      reviewer_uncached_input_tokens: 0,
+      reviewer_cached_input_tokens: 0,
+      reviewer_cache_creation_input_tokens: 0,
+      reviewer_output_tokens: 0,
+      reviewer_total_tokens: 0,
+      codex_input_tokens: 0,
+      codex_cached_input_tokens: 0,
+      codex_cache_creation_input_tokens: 0,
+      codex_output_tokens: 0,
+      codex_total_tokens: 0,
+      reviewer_input_tokens: 0,
+      review_agent_enabled: review_agent_enabled_for_repo(run.repo_key, issue),
+      state_reconcile_grace_until_ms: state_reconcile_grace_until_ms(),
+      last_reported_uncached_input_tokens: 0,
+      last_reported_cached_input_tokens: 0,
+      last_reported_cache_creation_input_tokens: 0,
+      last_reported_output_tokens: 0,
+      last_reported_total_tokens: 0,
+      codex_last_reported_input_tokens: 0,
+      codex_last_reported_cached_input_tokens: 0,
+      codex_last_reported_cache_creation_input_tokens: 0,
+      codex_last_reported_output_tokens: 0,
+      codex_last_reported_total_tokens: 0,
+      turn_count: 0,
+      retry_attempt: normalize_retry_attempt(run.attempt),
+      started_at: run.started_at
+    }
   end
 
   # The Conductor's turn at a junction of the ticket's life (`SymphonyElixir.Conductor`), planned as
@@ -8534,10 +8558,136 @@ defmodule SymphonyElixir.Orchestrator do
   defp retry_attempt(attempt) when is_integer(attempt) and attempt > 0, do: attempt
   defp retry_attempt(_attempt), do: 1
 
-  defp mark_interrupted_runs_for_configured_repos(default_repo_key) do
+  # Symphony's start is a trigger: a ticket's run on a host whose spec Symphony kept
+  # (`SymphonyElixir.RemoteRuns.HostRun.kept/0`) went on while Symphony was stopped, and is the same
+  # running run after the start as before it. Each one is among the running again, with what its
+  # row in the run list kept of it (its start, kind, model, session, turns, tokens and live lines),
+  # its host and its setup, and a task waits on it again (`SymphonyElixir.AgentRunner.resume_on_host/4`),
+  # so its end, a Stop, the watch and the snapshot find it as they find any run. Its ticket keeps
+  # its slot and its claim. A run with no row, or of no known kind, is left to the dispatch gate
+  # (`SymphonyElixir.Dispatch.HostRunHold`), which a Start does not pass either.
+  defp take_back_host_runs(%State{} = state, kept_runs, recipient), do: Enum.reduce(kept_runs, state, &take_back_host_run(&2, &1, recipient))
+
+  @doc false
+  @spec take_back_host_runs_for_test(term(), [HostRun.kept()], pid() | nil) :: term()
+  def take_back_host_runs_for_test(%State{} = state, kept_runs, recipient), do: take_back_host_runs(state, kept_runs, recipient)
+
+  defp take_back_host_run(%State{} = state, %{run_id: run_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} = kept, recipient) do
+    with %{} = record <- kept_run_record(repo_key, issue_id, run_id),
+         %{} = run_profile <- kept_run_profile(record, kept),
+         issue = kept_run_issue(record, kept),
+         wait = fn -> AgentRunner.resume_on_host(issue, recipient, kept) end,
+         {:ok, pid} <- Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, wait) do
+      ref = Process.monitor(pid)
+      Logger.info("Taking back the run on a host: #{issue_context(issue)} run_id=#{run_id} host_id=#{kept.host_id} pid=#{inspect(pid)}")
+      if Map.get(record, :status) != "running", do: repo_key |> RunStore.update_run(run_id, %{status: "running", ended_at: nil, error: nil}) |> log_run_store_error("reopen the run taken back")
+
+      running_entry =
+        issue
+        |> new_running_entry(pid, ref, %{
+          run_id: run_id,
+          repo_key: repo_key,
+          worker_host: nil,
+          run_profile: run_profile,
+          reviewer_run_profile: nil,
+          verification: nil,
+          attempt: Map.get(record, :attempt),
+          started_at: Map.get(record, :started_at) || DateTime.utc_now()
+        })
+        |> Map.merge(kept_run_progress(record))
+        |> Map.put(:host_run, %{host_id: kept.host_id, host_name: kept.host_name, setup: SetupSteps.view(kept.setup)})
+        |> Map.put(:conductor_turn, false)
+
+      state = state |> delete_persisted_retry(issue_id, repo_key) |> take_slot(issue, repo_key)
+
+      %{
+        state
+        | running: Map.put(state.running, issue_id, running_entry),
+          watching: Map.delete(state.watching, issue_id),
+          claimed: MapSet.put(state.claimed, issue_id),
+          retry_attempts: Map.delete(state.retry_attempts, issue_id)
+      }
+    else
+      not_taken ->
+        Logger.warning("The run on a host was not taken back: issue_id=#{issue_id} run_id=#{run_id} host_id=#{kept.host_id} reason=#{inspect(not_taken)}")
+        state
+    end
+  end
+
+  # The run's row in the run list, whatever its status: a Symphony before this one ended the row of
+  # a run that lived on its host ("failure", the restart's error).
+  defp kept_run_record(repo_key, issue_id, run_id) do
+    case RunStore.list_issue_runs(repo_key, issue_id) do
+      runs when is_list(runs) -> Enum.find(runs, :no_run_record, &(Map.get(&1, :run_id) == run_id))
+      {:error, reason} -> {:run_records_unread, reason}
+    end
+  end
+
+  # What the run started with, as its row and its spec say: the configuration may have changed since.
+  defp kept_run_profile(record, kept) do
+    name = Map.get(record, :run_kind) || kept.kind
+    agent = kept.agent
+
+    case Enum.find(RunKind.kinds(), &(Atom.to_string(&1) == name)) do
+      nil -> {:unknown_run_kind, name}
+      kind -> %{kind: kind, model: Map.get(record, :model) || agent[:model], effort: Map.get(record, :effort) || agent[:effort], provider: Map.get(record, :provider), harness: agent[:harness]}
+    end
+  end
+
+  # The ticket as the run's row holds it; the next poll reads it again from the tracker.
+  defp kept_run_issue(record, %{ticket: ticket}) do
+    %Issue{
+      id: ticket.issue_id,
+      identifier: Map.get(record, :issue_identifier) || ticket.identifier,
+      title: Map.get(record, :title),
+      state: Map.get(record, :state),
+      repo_key: ticket.repo_key
+    }
+  end
+
+  # What the run's row kept of the run while it worked.
+  defp kept_run_progress(record) do
+    lines = record |> Map.get(:transcript_buffer) |> List.wrap()
+
+    %{
+      session_id: Map.get(record, :session_id),
+      turn_count: Map.get(record, :turn_count) || 0,
+      last_codex_event: Map.get(record, :last_event),
+      last_event_at: Map.get(record, :last_event_at) || Map.get(record, :started_at) || DateTime.utc_now(),
+      pull_request_url: Map.get(record, :pull_request_url),
+      transcript_buffer: :queue.from_list(lines),
+      transcript_buffer_size: length(lines)
+    }
+    |> Map.merge(kept_run_tokens(Map.get(record, :tokens)))
+  end
+
+  defp kept_run_tokens(%{} = tokens) do
+    count = fn key -> if is_integer(tokens[key]) and tokens[key] > 0, do: tokens[key], else: 0 end
+    uncached = count.(:uncached_input_tokens)
+    cached = count.(:cached_input_tokens)
+    creation = count.(:cache_creation_input_tokens)
+    {output, total} = {count.(:output_tokens), count.(:total_tokens)}
+
+    %{
+      uncached_input_tokens: uncached,
+      cached_input_tokens: cached,
+      cache_creation_input_tokens: creation,
+      output_tokens: output,
+      total_tokens: total,
+      codex_input_tokens: uncached + cached + creation,
+      codex_cached_input_tokens: cached,
+      codex_cache_creation_input_tokens: creation,
+      codex_output_tokens: output,
+      codex_total_tokens: total
+    }
+  end
+
+  defp kept_run_tokens(_none), do: %{}
+
+  defp mark_interrupted_runs_for_configured_repos(default_repo_key, kept_run_ids) do
     default_repo_key
     |> configured_repo_keys()
-    |> Enum.each(&mark_interrupted_runs/1)
+    |> Enum.each(&mark_interrupted_runs(&1, kept_run_ids))
   end
 
   defp configured_repo_keys(default_repo_key) do
@@ -8559,8 +8709,8 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp mark_interrupted_runs(repo_key) do
-    case RunStore.interrupt_running_runs(repo_key, RunStore.restart_error()) do
+  defp mark_interrupted_runs(repo_key, kept_run_ids) do
+    case RunStore.interrupt_running_runs(repo_key, RunStore.restart_error(), kept_run_ids) do
       {:ok, 0} ->
         :ok
 
