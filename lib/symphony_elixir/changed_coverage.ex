@@ -150,8 +150,10 @@ defmodule SymphonyElixir.ChangedCoverage do
     tests = results |> Enum.map(&test_count(&1.output)) |> Enum.sum()
 
     case Enum.reject(results, &(&1.status == 0)) do
+      # The second line is ExUnit's own summary, on a line of its own: the step runner's ExUnit
+      # reader counts the tests from it, and without it reads a green run as one that did not run.
       [] ->
-        deps.info.("#{tests} tests passed in #{length(results)} part(s)")
+        deps.info.("#{tests} tests passed in #{length(results)} part(s)\n#{tests} tests, 0 failures")
         {:ok, names}
 
       failed ->

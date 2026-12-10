@@ -57,6 +57,11 @@ defmodule SymphonyElixir.TestRunner.ExUnitTest do
     assert %{location: nil, lines: ["** (RuntimeError) setup"]} = setup
   end
 
+  test "it reads a green mix cover.changed as its passed tests" do
+    output = "cover.changed: running 1 test file(s) in 1 part(s), no coverage:\n  test/a_test.exs\ncover.changed: 230 tests passed in 1 part(s)\n230 tests, 0 failures\n"
+    assert {:ok, {%{passed: 230, failed: 0}, [], nil}} = ExUnitAdapter.read_results(%{output: output})
+  end
+
   test "output with no summary, as after a compile error, has no results" do
     assert ExUnitAdapter.read_results(%{output: "== Compilation error in file lib/x.ex ==\n** (CompileError) undefined"}) == :none
     assert ExUnitAdapter.parse("  1) test cut short (M)") == {nil, [%{test: "test cut short (M)", location: nil, lines: []}], nil}
