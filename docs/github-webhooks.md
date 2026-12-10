@@ -246,15 +246,11 @@ Restart Symphony. The app's **GitHub updates** card in Setup reads **Instant** o
 
 #### Cloudflare Tunnel
 
-```sh
-brew install cloudflared
-cloudflared tunnel login
-cloudflared tunnel create symphony
-cloudflared tunnel route dns symphony symphony-hooks.example.com
-cloudflared tunnel run --url http://127.0.0.1:4040 symphony
-```
-
-The payload URL is `https://symphony-hooks.example.com/api/v1/github/webhook`. Add a Cloudflare
+Add the Cloudflare account in Settings › Infrastructure (its API token needs Cloudflare Tunnel Edit
+on the account and DNS Edit on the zone), then choose Cloudflare, a zone and a name in Settings ›
+Symphony › Address. Symphony gets `cloudflared` itself (a pinned, checksummed download kept in its
+state folder), creates the tunnel and its DNS record, runs the connector and points GitHub's
+webhooks at `https://<name>/api/v1/github/webhook`. Nothing is installed by hand. Add a Cloudflare
 Access bypass rule for that one path if the hostname is behind Access.
 
 #### `gh webhook forward`

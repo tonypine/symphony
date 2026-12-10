@@ -35,6 +35,38 @@ defmodule SymphonyElixir.Infrastructure.ReachabilityTest do
     assert Reachability.health_path() == "/api/v1/health"
   end
 
+  test "connection options from the configuration are added to the name the check asks for" do
+    test = self()
+
+    adapter = fn request ->
+      send(test, {:connect_options, request.options[:connect_options]})
+      {request, Req.Response.new(status: 200, body: %{"ok" => true})}
+    end
+
+    req_options = [adapter: adapter, connect_options: [transport_opts: [cacertfile: "/stand-in/ca.pem"]]]
+    resolve = fn _name -> ["203.0.113.7"] end
+    Application.put_env(:symphony_elixir, :address, reachability: [resolve: resolve, req_options: req_options])
+
+    # Req warns that a function adapter is deprecated; it is the one way to see the connect options.
+    ExUnit.CaptureIO.capture_io(:stderr, fn -> assert Reachability.check("symphony.e2e.test") == :ok end)
+    assert_received {:connect_options, options}
+    assert options[:hostname] == "symphony.e2e.test"
+    assert options[:transport_opts] == [cacertfile: "/stand-in/ca.pem"]
+  end
+
+  test "a name with a port is resolved without it, and asked on that port" do
+    test = self()
+
+    answer(["203.0.113.7"], fn conn ->
+      send(test, {:asked, conn.host, conn.port})
+      Req.Test.json(conn, %{ok: true})
+    end)
+
+    assert Reachability.check("mac.tail1234.ts.net:8443") == :ok
+    assert_received {:resolved, "mac.tail1234.ts.net"}
+    assert_received {:asked, "203.0.113.7", 8443}
+  end
+
   test "each failure is the cause the check found, short enough for one line" do
     answer([], fn conn -> Req.Test.json(conn, %{ok: true}) end)
     assert Reachability.check("s.tp.dev.br") == {:error, "No DNS record yet"}

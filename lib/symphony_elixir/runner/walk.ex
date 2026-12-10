@@ -894,7 +894,7 @@ defmodule SymphonyElixir.Runner.Walk do
   # the repository's code with the runner's own environment, its run token among it.
   defp push_branch(context) do
     with :ok <- delivered(RunApiClient.await_delivered(context.run_api)) do
-      case Git.run(["push", "--no-verify", "origin", "HEAD:refs/heads/#{context.branch}"], context.workspace, context.run_token) do
+      case Git.push_branch(context.workspace, context.branch, context.run_token) do
         {:ok, _output} -> :ok
         {:error, output} -> {:refused, output}
       end

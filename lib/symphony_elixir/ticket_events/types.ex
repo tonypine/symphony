@@ -1286,6 +1286,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [checks: :map, reason: :string] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.address_step" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [address_id: :string, hostname: :string, step: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.address_failed" => %{
       writers: [:machine],
       run_kinds: [],

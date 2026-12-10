@@ -202,6 +202,45 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
     wait_until(fn -> match?(%{consumers: %{"hosts" => %{"result" => "moved"}}}, Store.read(fn -> Store.get(PublicAddress, address.id) end)) end)
   end
 
+  test "a host is reached at the name and port of its Host header: a Funnel port of the address counts", %{port: port, host_id: host_id, credential: credential} do
+    unless Process.whereis(Address), do: start_supervised!({Address, boot: false})
+    waiting = %{"result" => "moving", "waiting" => [%{"id" => host_id, "name" => "linux-vm"}]}
+    consumers = %{"github" => %{"result" => "moved"}, "linear" => %{"result" => "moved"}, "hosts" => waiting}
+
+    {:ok, address, _events} =
+      Store.write(fn ->
+        attrs = %{via: "tailscale", hostname: "mac.ts.net:8443", paths: %{"/agent" => 10_000}, state: "active", port: 4000}
+        attrs = Map.merge(attrs, %{checks: %{}, consumers: consumers})
+        address = Entity.new(PublicAddress, attrs, DateTime.utc_now())
+        :ok = Store.insert(PublicAddress, address)
+        {:ok, address, []}
+      end)
+
+    # The name alone is port 443: not one of the address's.
+    client = open!(port, credential, host: "mac.ts.net")
+    wait_until(fn -> CommandStream.connected?(host_id) end)
+    :sys.get_state(Address)
+    assert %{consumers: %{"hosts" => ^waiting}} = Store.read(fn -> Store.get(PublicAddress, address.id) end)
+    :gen_tcp.close(elem(client, 0))
+
+    _client = open!(port, credential, host: "MAC.ts.net:10000")
+    wait_until(fn -> match?(%{consumers: %{"hosts" => %{"result" => "moved"}}}, Store.read(fn -> Store.get(PublicAddress, address.id) end)) end)
+  end
+
+  test "the reached address drops 443, keeps another port, and falls back to the connection's host" do
+    # Plug sets the Host header only through the adapter.
+    reached = fn headers -> %{Phoenix.ConnTest.build_conn() | req_headers: headers} end
+    assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(reached.([{"host", "s.tp.dev.br:443"}])) == "s.tp.dev.br"
+    assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(reached.([{"host", "192.168.1.5:4443"}])) == "192.168.1.5:4443"
+    conn = %{Phoenix.ConnTest.build_conn() | req_headers: []}
+    assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(conn) == conn.host
+
+    # A tailnet name: through Funnel (its header) it is the public address; over the tailnet it isn't.
+    funnel = [{"host", "mac.tail1234.ts.net:8443"}, {"tailscale-funnel-request", "?1"}]
+    assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(reached.(funnel)) == "mac.tail1234.ts.net:8443"
+    assert SymphonyElixirWeb.AgentCommandStreamController.reached_at(reached.([{"host", "mac.tail1234.ts.net"}])) == "tailnet:mac.tail1234.ts.net"
+  end
+
   defp open!(port, credential, headers \\ []) do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
     {host, headers} = Keyword.pop(headers, :host, "127.0.0.1")

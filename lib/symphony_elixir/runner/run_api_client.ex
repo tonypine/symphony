@@ -31,7 +31,10 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   and token: `call_tool/3` (`POST <api_url>/tools/:name`, a tool Symphony answers for the run,
   `SymphonyElixir.RemoteRuns.ForwardedTools`), `ask_question/2` (`POST <api_url>/questions`) and
   `unproved_checks/1` (`GET <api_url>/unproved_checks`). Each answers `{:ok, body}` for a `200`, and
-  `{:error, {:status, status, body}}` or `{:error, exception}` otherwise.
+  `{:error, {:status, status, body}}` or `{:error, exception}` otherwise. A tool call that outlasts
+  one request (Cloudflare ends one whose answer hasn't started within 100 s) is answered `202` with
+  its `call_id`; the client waits on it again (`GET <api_url>/tool_calls/:call_id`) until its result,
+  sending a wait whose answer was lost again up to 5 times.
 
   The run token is held as a function returning it, so the client's state never shows it, and is
   never logged.
@@ -49,6 +52,8 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @envelope ~w(seq type payload artifact artifact_meta head_sha)
   @default_backoff_ms {500, 30_000}
   @receive_timeout_ms 30_000
+  # How many times a wait on a tool call whose answer was lost is sent again.
+  @lost_waits 5
 
   @typedoc "Why the client stopped sending for good."
   @type stop_reason ::
@@ -90,8 +95,18 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @doc "Runs the forwarded tool `name` with `arguments` for the run: the MCP result (`content`, `isError`)."
   @spec call_tool(String.t(), map(), GenServer.server()) :: {:ok, map()} | {:error, term()}
   def call_tool(name, arguments, server) when is_binary(name) and is_map(arguments) do
-    request(server, :post, "/tools/" <> URI.encode(name, &URI.char_unreserved?/1), json: arguments)
+    path = "/tools/" <> URI.encode(name, &URI.char_unreserved?/1)
+
+    server
+    |> request(:post, path, json: arguments, headers: [{"symphony-tool-calls", "continue"}])
+    |> continue_call(server, @lost_waits)
   end
+
+  defp continue_call({:pending, call_id}, server, lost), do: server |> request(:get, "/tool_calls/" <> URI.encode_www_form(call_id), []) |> waited(call_id, server, lost)
+  defp continue_call(answer, _server, _lost), do: answer
+
+  defp waited({:error, %{__exception__: true}}, call_id, server, lost) when lost > 0, do: continue_call({:pending, call_id}, server, lost - 1)
+  defp waited(answer, _call_id, server, _lost), do: continue_call(answer, server, @lost_waits)
 
   @doc "Asks the question `body` (`SymphonyElixir.RemoteRuns.RunQuestions`): its `question_id`, with the `answer` once given."
   @spec ask_question(map(), GenServer.server()) :: {:ok, map()} | {:error, term()}
@@ -113,6 +128,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
     case Req.request(request) do
       {:ok, %{status: 200, body: body}} -> {:ok, body}
+      {:ok, %{status: 202, body: %{"call_id" => call_id}}} when is_binary(call_id) -> {:pending, call_id}
       {:ok, %{status: status, body: body}} -> {:error, {:status, status, body}}
       {:error, exception} -> {:error, exception}
     end

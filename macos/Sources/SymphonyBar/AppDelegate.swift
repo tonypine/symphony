@@ -97,6 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var quitPending = false
     /// Watches the update helper after the hand-off: its exit while the app still runs means the update didn't apply.
     private var helperWatch: ProcessExitWatch?
+    /// Tells Symphony when this Mac's network changes (Symphony's address comes back at once).
+    private var networkChanges: NetworkChangeNotifier?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // First, so the update helper that relaunched this app knows it started and doesn't put the previous one back.
@@ -272,6 +274,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
         )
         settingsPage.address = SymphonyAddressModel(api: infrastructureAPI)
+        // A change of this Mac's network brings Symphony's address back at once.
+        networkChanges = NetworkChangeNotifier { Task { _ = await infrastructureAPI.send(.networkChanged) } }
+        networkChanges?.start()
         // Providers › Anthropic's Claude block: the sign-in page opens in the default browser.
         symphonyWindow.claudeConnection = ClaudeConnectionModel(api: infrastructureAPI, open: { url in NSWorkspace.shared.open(url) })
         symphonyWindow.settingsPage = settingsPage

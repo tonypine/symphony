@@ -253,6 +253,47 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     assert {:error, %Req.TransportError{reason: :econnrefused}} = RunApiClient.call_tool("linear_add_comment", %{"body" => "hi"}, context.client)
   end
 
+  test "a tool call that outlasts one request is waited on again until its result; a lost wait is sent again", context do
+    test = self()
+    pending = {202, %{"call_id" => "c/1"}}
+    {:ok, answers} = Agent.start_link(fn -> [pending, pending, :refused, {200, %{"content" => [], "isError" => false}}] end)
+
+    plug = fn conn ->
+      send(test, {:tool_request, conn.method, conn.request_path, Plug.Conn.get_req_header(conn, "symphony-tool-calls")})
+
+      case Agent.get_and_update(answers, fn [next | rest] -> {next, rest} end) do
+        :refused -> Req.Test.transport_error(conn, :closed)
+        {status, body} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+      end
+    end
+
+    context = Map.put(context, :plug, plug)
+    start_buffer(context)
+    start_client(context)
+
+    assert RunApiClient.call_tool("linear_add_comment", %{"body" => "hi"}, context.client) == {:ok, %{"content" => [], "isError" => false}}
+    assert_received {:tool_request, "POST", "/run-api/run-1/tools/linear_add_comment", ["continue"]}
+    for _wait <- 1..3, do: assert_received({:tool_request, "GET", "/run-api/run-1/tool_calls/c%2F1", []})
+  end
+
+  test "waits on a tool call whose answers keep being lost end with the transport's error", context do
+    {:ok, answers} = Agent.start_link(fn -> [{202, %{"call_id" => "c1"}} | List.duplicate(:refused, 6)] end)
+
+    plug = fn conn ->
+      case Agent.get_and_update(answers, fn [next | rest] -> {next, rest} end) do
+        :refused -> Req.Test.transport_error(conn, :closed)
+        {status, body} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+      end
+    end
+
+    context = Map.put(context, :plug, plug)
+    start_buffer(context)
+    start_client(context)
+
+    assert {:error, %Req.TransportError{reason: :closed}} = RunApiClient.call_tool("linear_add_comment", %{}, context.client)
+    assert Agent.get(answers, & &1) == []
+  end
+
   test "a client with nothing to send sends nothing", context do
     context = answer_with(context, [{200, %{"applied_through" => 0}}])
     start_buffer(context)

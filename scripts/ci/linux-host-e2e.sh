@@ -36,10 +36,21 @@
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
 #      own tests cover them, and the scripted model has no reviewer's replies;
-#   6. teardown: no sandbox container, network or volume left.
+#   6. Symphony's address through Cloudflare, with Cloudflare's API, DNS and edge stood in
+#      (test/support/stubs/cloudflare.py, its edge on 443 under a certificate Symphony's authority
+#      signs) and the real, pinned cloudflared Symphony downloads, kept off Cloudflare by TUNNEL_EDGE
+#      (the stand-in records that it dialled there). The stand-in's API and DNS reach the engine as
+#      app configuration at start only (ERL_AFLAGS), never through the API. Stages: the switch to
+#      one.e2e.test comes up and passes the check from outside; the host is pointed at it; the switch
+#      to two.e2e.test, kept waiting on DNS, is cut short by a Symphony restart and reads failed while
+#      one comes back, its connector a fresh cloudflared that dialled again (the old one stopped, no
+#      orphan left); chosen again, it comes up, the host is moved there (its agent's url) and one is
+#      retired (no DNS record, the edge answers 404 there);
+#   7. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
+#      the restart in 6 only the new Symphony's monitor runs.
 #
 # Environment: E2E_RELEASE (a built release to use), E2E_ENGINE_PORT (the loopback HTTP port,
-# 4777), E2E_HOSTS_PORT (the hosts' HTTPS port, 4443), E2E_STAGE_TIMEOUT (seconds a stage may take,
+# 4777), E2E_CLOUDFLARE_PORT (the Cloudflare stand-in's API, 4780), E2E_HOSTS_PORT (the hosts' HTTPS port, 4443), E2E_STAGE_TIMEOUT (seconds a stage may take,
 # 300), E2E_REGISTRY_USER and E2E_REGISTRY_TOKEN (the run image's pull credential; unset, a
 # placeholder: the host already holds the image built from this tree).
 set -eu
@@ -106,6 +117,69 @@ sandboxes_left() {
   sudo docker volume ls --filter label=symphony.ticket --format '{{.Name}}'
 }
 
+# Waits until `jq_test` holds for [GET /api/v1/infrastructure/address, the Cloudflare stand-in's
+# state]; fails naming the stage, with both and the engine log's tail.
+address_stage() {
+  name="$1" jq_test="$2"
+  log "stage: $name"
+  deadline=$(( $(date +%s) + stage_timeout ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if { curl -fsS "$engine/api/v1/infrastructure/address"; curl -fsS "$cloudflare/_stub/state"; } 2>/dev/null \
+      | jq -se "$jq_test" >/dev/null 2>&1; then
+      log "stage passed: $name"; return 0
+    fi
+    sleep 2
+  done
+  log "STAGE FAILED: $name (not reached in ${stage_timeout}s)"
+  echo "--- address" >&2; curl -fsS "$engine/api/v1/infrastructure/address" >&2 || true
+  echo "--- cloudflare stand-in" >&2; curl -fsS "$cloudflare/_stub/state" >&2 || true
+  echo "--- engine log" >&2; tail -80 "$work/logs/engine.log" >&2 || true
+  exit 1
+}
+
+# A headless Symphony on the work dir's state, its output appended to logs/engine.log.
+start_engine() {
+  (
+    cd "$work"
+    unset SYMPHONY_DISABLE_ORCHESTRATOR SYMPHONY_AGENT_RUNTIME
+    # The Cloudflare stand-in's API, and the outside check's DNS and authority: app configuration at
+    # start. TUNNEL_EDGE keeps the real cloudflared Symphony runs off Cloudflare.
+    PATH="$work/bin:$PATH" \
+    SYMPHONY_QA_GH_URL="$gh_url" \
+    SYMPHONY_STATE_ROOT="$work/state" SYMPHONY_LOGS_ROOT="$work/logs/symphony" \
+    SYMPHONY_GITHUB_WEBHOOK_SECRET=e2e-github SYMPHONY_LINEAR_WEBHOOK_SECRET=e2e-linear \
+    SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
+    SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
+    SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
+    TUNNEL_EDGE=127.0.0.1:7844 \
+    ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>' \
+-symphony_elixir cloudflare '[{api_url,<<\"$cloudflare/client/v4\">>}]' \
+-symphony_elixir address '[{reachability,[{nameserver,{{127,0,0,1},15353}},{req_options,[{connect_options,[{transport_opts,[{cacertfile,\"$work/state/hosts-tls/ca.pem\"}]}]}]}]}]'" \
+      exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
+        >>"$work/logs/engine.log" 2>&1
+  ) &
+  echo $! >"$work/engine.pid"
+  for _ in $(seq 300); do curl -fsS "$engine/api/v1/state" >/dev/null 2>&1 && break; sleep 0.2; done
+  curl -fsS "$engine/api/v1/state" >/dev/null || { log "Symphony did not start:"; tail -50 "$work/logs/engine.log" >&2; exit 1; }
+  log "Symphony up at $engine"
+}
+
+# Every socket the cloudflared Symphony runs holds is on loopback: TUNNEL_EDGE kept its tunnel
+# connections off Cloudflare. Fails naming any other peer. Its one lookup of Cloudflare's feature
+# TXT record (cfd-features.argotunnel.com) goes through the system resolver (127.0.0.53), which
+# asks public DNS: a DNS query, no connection to Cloudflare.
+off_cloudflare() {
+  pgrep -f 'cloudflared tunnel' >/dev/null || { log "no cloudflared runs"; exit 1; }
+  peers="$(sudo ss -Htunap | grep '"cloudflared"' | awk '{print $6}' | grep -v -E '^(127\.[0-9.]+|\[::1\]|\[::ffff:127\.0\.0\.1\]|\*|0\.0\.0\.0|\[::\]):' || true)"
+  [ -z "$peers" ] || { log "cloudflared reached beyond this machine: $peers"; exit 1; }
+  log "cloudflared holds loopback sockets only"
+}
+
+# The host agent, as root, on /etc/symphony-agent.
+start_agent() {
+  sudo sh -c "/usr/local/bin/symphony-agent -config-dir /etc/symphony-agent -max-slots 1 >>/var/log/symphony-agent.log 2>&1 & echo \$! >'$work/agent.pid'"
+}
+
 teardown() {
   work="$1"
   mkdir -p "$work/logs"
@@ -117,16 +191,35 @@ teardown() {
     for _ in $(seq 60); do [ -z "$(sandboxes_left)" ] && break; sleep 2; done
   fi
   if [ -f "$work/agent.pid" ]; then sudo kill "$(cat "$work/agent.pid")" 2>/dev/null || true; fi
+  if [ -f "$work/cloudflare.pid" ]; then sudo kill "$(cat "$work/cloudflare.pid")" 2>/dev/null || true; fi
+  sudo pkill -f 'cloudflared tunnel' 2>/dev/null || true
+  sudo sed -i '/e2e\.test/d' /etc/hosts 2>/dev/null || true
+  # Symphony's network monitor stops with it: seen while Symphony runs (so the check can see it; the
+  # monitor runs as /usr/sbin/ip), gone once it stopped.
+  engine_ran=no monitors_before=0
+  if [ -f "$work/engine.pid" ] && kill -0 "$(cat "$work/engine.pid")" 2>/dev/null; then
+    engine_ran=yes monitors_before="$(pgrep -f 'ip monitor address route' | wc -l)"
+  fi
   for pid_file in "$work"/*.pid; do
     [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
   done
+  if [ -f "$work/engine.pid" ]; then
+    for _ in $(seq 150); do kill -0 "$(cat "$work/engine.pid")" 2>/dev/null || break; sleep 0.2; done
+  fi
+  monitors="$(pgrep -a -f 'ip monitor address route' || true)"
   sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
   left="$(sandboxes_left)"
   sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent
   if [ -n "$left" ]; then
     log "sandbox leftovers after the run:"; echo "$left" >&2; exit 1
   fi
-  log "teardown clean: no sandbox container, network or volume left"
+  if [ "$engine_ran" = yes ] && [ "$monitors_before" != 1 ]; then
+    log "$monitors_before network monitors ran with Symphony, not its one"; exit 1
+  fi
+  if [ -n "$monitors" ]; then
+    log "network monitors left after Symphony stopped:"; echo "$monitors" >&2; exit 1
+  fi
+  log "teardown clean: no sandbox container, network, volume or network monitor left"
 }
 
 run() {
@@ -212,24 +305,8 @@ runs:
 YAML
   port="${E2E_ENGINE_PORT:-4777}"
   engine="http://127.0.0.1:$port"
-  (
-    cd "$work"
-    unset SYMPHONY_DISABLE_ORCHESTRATOR SYMPHONY_AGENT_RUNTIME
-    PATH="$work/bin:$PATH" \
-    SYMPHONY_QA_GH_URL="$gh_url" \
-    SYMPHONY_STATE_ROOT="$work/state" SYMPHONY_LOGS_ROOT="$work/logs/symphony" \
-    SYMPHONY_GITHUB_WEBHOOK_SECRET=e2e-github SYMPHONY_LINEAR_WEBHOOK_SECRET=e2e-linear \
-    SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
-    SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
-    SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
-    ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>'" \
-      exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
-        >"$work/logs/engine.log" 2>&1
-  ) &
-  echo $! >"$work/engine.pid"
-  for _ in $(seq 300); do curl -fsS "$engine/api/v1/state" >/dev/null 2>&1 && break; sleep 0.2; done
-  curl -fsS "$engine/api/v1/state" >/dev/null || { log "Symphony did not start:"; tail -50 "$work/logs/engine.log" >&2; exit 1; }
-  log "Symphony up at $engine"
+  cloudflare="http://127.0.0.1:${E2E_CLOUDFLARE_PORT:-4780}"
+  start_engine
 
   # The model, over TLS on this machine's address, under a certificate Symphony's own authority
   # signs (the sandboxes trust it), named as Anthropic's endpoint.
@@ -263,7 +340,7 @@ YAML
   log "agent channel at $agent_url"
   curl -fsS --cacert /etc/symphony-agent/ca.pem -o "$work/symphony-agent" "$agent_url/binary/$(dpkg --print-architecture)"
   sudo install -m 0755 "$work/symphony-agent" /usr/local/bin/symphony-agent
-  sudo sh -c "/usr/local/bin/symphony-agent -config-dir /etc/symphony-agent -max-slots 1 >/var/log/symphony-agent.log 2>&1 & echo \$! >'$work/agent.pid'"
+  start_agent
   for _ in $(seq 120); do
     curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.capacity? != null)] | length > 0' >/dev/null 2>&1 && break
     sleep 1
@@ -344,6 +421,78 @@ YAML
     [ -z "$(sudo docker ps -a --filter label=symphony.ticket -q; sudo docker volume ls --filter label=symphony.ticket -q)" ] && break
     sleep 2
   done
+
+  switch_address
+}
+
+# 6. Symphony's address through Cloudflare, every part of Cloudflare stood in (see the top).
+switch_address() {
+  # The edge's certificate, for every name of the zone, under Symphony's own authority, which the
+  # agent and the outside check trust.
+  openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -subj "/CN=e2e.test" \
+    -keyout "$work/edge-key.pem" -out "$work/edge.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:*.e2e.test,DNS:e2e.test\nextendedKeyUsage=serverAuth\n' >"$work/edge.ext"
+  openssl x509 -req -in "$work/edge.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial \
+    -days 2 -extfile "$work/edge.ext" -out "$work/edge.pem" 2>/dev/null
+  sudo sh -c "python3 -B '$repo/test/support/stubs/cloudflare.py' --zone e2e.test --address '$address' \
+    --port '${E2E_CLOUDFLARE_PORT:-4780}' --dns-port 15353 --edge-port 443 --edge-cert '$work/edge.pem' \
+    --edge-key '$work/edge-key.pem' --tunnel-edge 127.0.0.1:7844 --log '$work/logs/cloudflare-requests.jsonl' \
+    >'$work/logs/cloudflare.log' 2>&1 & echo \$! >'$work/cloudflare.pid'"
+  for _ in $(seq 100); do curl -fsS "$cloudflare/_stub/state" >/dev/null 2>&1 && break; sleep 0.1; done
+  curl -fsS "$cloudflare/_stub/state" >/dev/null || { log "the Cloudflare stand-in did not start:"; cat "$work/logs/cloudflare.log" >&2; exit 1; }
+  printf '%s one.e2e.test two.e2e.test\n' "$address" | sudo tee -a /etc/hosts >/dev/null
+
+  account="$(control POST infrastructure/provider_accounts \
+    -d '{"kind":"domain","provider_id":"dpv_cloudflare","name":"e2e","credentials":{"api_token":"e2e-stand-in"},"require_accepted_check":true}' \
+    | jq -r .account.id)"
+  log "Cloudflare account $account"
+
+  control POST infrastructure/address -d "{\"via\":\"cloudflare\",\"account_id\":\"$account\",\"zone\":\"e2e.test\",\"subdomain\":\"one\"}" >/dev/null
+  address_stage "one.e2e.test up, checked from outside" '.[0].active.hostname == "one.e2e.test" and .[0].active.checks.reachable == true'
+  address_stage "cloudflared dialled the stand-in edge, not Cloudflare" '.[1].dialled == true'
+  off_cloudflare
+
+  # The host as one enrolled while one.e2e.test was the address: its agent channel there.
+  sudo kill "$(cat "$work/agent.pid")"
+  printf 'https://one.e2e.test/agent' | sudo tee /etc/symphony-agent/url >/dev/null
+  start_agent
+  for _ in $(seq 60); do grep -q '"edge": "one.e2e.test", "path": "/agent' "$work/logs/cloudflare-requests.jsonl" 2>/dev/null && break; sleep 1; done
+  grep -q '"edge": "one.e2e.test", "path": "/agent' "$work/logs/cloudflare-requests.jsonl" \
+    || { log "the host did not reach one.e2e.test:"; sudo tail -30 /var/log/symphony-agent.log >&2; exit 1; }
+  log "the host reaches Symphony at one.e2e.test"
+
+  # The switch to two.e2e.test, kept waiting on DNS, is cut short by a restart.
+  curl -fsS -X POST "$cloudflare/_stub/hold?name=two.e2e.test" >/dev/null
+  control POST infrastructure/address -d "{\"via\":\"cloudflare\",\"account_id\":\"$account\",\"zone\":\"e2e.test\",\"subdomain\":\"two\"}" >/dev/null
+  address_stage "the switch to two.e2e.test waits for DNS" '.[0].pending.hostname == "two.e2e.test" and .[0].pending.step == "Waiting for DNS"'
+  old_connector="$(pgrep -f 'cloudflared tunnel' | sort | tr '\n' ' ')"
+  kill "$(cat "$work/engine.pid")"
+  for _ in $(seq 150); do kill -0 "$(cat "$work/engine.pid")" 2>/dev/null || break; sleep 0.2; done
+  log "Symphony stopped mid-switch"
+  curl -fsS -X POST "$cloudflare/_stub/reset_dials" >/dev/null
+  start_engine
+  address_stage "after the restart the cut-short switch reads failed, one.e2e.test is back, its connector dialled again" \
+    '.[0].pending.hostname == "two.e2e.test" and .[0].pending.state == "failed" and (.[0].pending.reason | test("Restarted mid-switch")) and .[0].active.hostname == "one.e2e.test" and .[0].active.reason == null and .[0].active.checks.tunnel == true and .[1].dials > 0'
+  monitors="$(pgrep -f 'ip monitor address route' | wc -l)"
+  [ "$monitors" = 1 ] || { log "$monitors network monitors run after the restart, not the new Symphony's one"; exit 1; }
+  new_connector="$(pgrep -f 'cloudflared tunnel' | sort | tr '\n' ' ')"
+  [ "$(echo $new_connector | wc -w)" = 1 ] || { log "cloudflared processes after the restart: $new_connector"; exit 1; }
+  [ "$new_connector" != "$old_connector" ] || { log "the connector before the restart still runs: $old_connector"; exit 1; }
+  log "one fresh cloudflared runs ($new_connector, was $old_connector)"
+
+  # Chosen again: up, the host moved, one.e2e.test retired.
+  curl -fsS -X POST "$cloudflare/_stub/release?name=two.e2e.test" >/dev/null
+  control POST infrastructure/address -d "{\"via\":\"cloudflare\",\"account_id\":\"$account\",\"zone\":\"e2e.test\",\"subdomain\":\"two\"}" >/dev/null
+  address_stage "two.e2e.test active, the host moved, one.e2e.test retired" \
+    '.[0].active.hostname == "two.e2e.test" and .[0].active.consumers.hosts.result == "moved" and (.[0].retiring | length) == 0 and ([.[1].records[] | select(.name == "one.e2e.test")] | length) == 0'
+  [ "$(sudo cat /etc/symphony-agent/url)" = "https://two.e2e.test/agent" ] \
+    || { log "the agent's url is $(sudo cat /etc/symphony-agent/url), not two.e2e.test's"; exit 1; }
+  grep -q '"edge": "two.e2e.test", "path": "/agent' "$work/logs/cloudflare-requests.jsonl" \
+    || { log "the host never reached two.e2e.test"; exit 1; }
+  status="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$tls/ca.pem" https://one.e2e.test/api/v1/health)"
+  [ "$status" = 404 ] || { log "one.e2e.test answers $status after it was retired"; exit 1; }
+  off_cloudflare
+  log "the address moved to two.e2e.test through a restart; the host followed; one.e2e.test is gone"
 }
 
 [ $# -ge 1 ] || usage

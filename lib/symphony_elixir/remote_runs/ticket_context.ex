@@ -19,7 +19,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       restart carries to the step it goes on at;
     * `refused_checks_answer`: what a refusal of this run's open checks answers
       (`SymphonyElixir.ChecksHold.refusal_answer/3`), `:retry` or `:ask`;
-    * `artifact_max_bytes`: the largest artifact Symphony keeps (`ledger.artifact_max_bytes`), so
+    * `artifact_max_bytes`: the largest artifact Symphony keeps (`ledger.artifact_max_bytes`), never
+      more than one report can carry through Cloudflare (`TransferLimits.artifact_max_bytes/1`), so
       the runner sets aside, as the Mac does, an output Symphony would refuse;
     * `answered_questions`: the ticket's answered Questions, as the findings step reads them
       (`asked_at` and the options' labels), so it does not ask again what was answered;
@@ -34,6 +35,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
 
   alias SymphonyElixir.{ChecksHold, Config, Questions, TicketPullRequest, TransitionGuard}
   alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.TicketEvents.Event
 
   @walker_event_types ~w(step.started step.completed phase.entered ticket.moved finding.recorded finding.resolved finding.confirmed tests.ran)
@@ -89,7 +91,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       interrupted_run: interrupted,
       artifacts: kept_output(interrupted, newest, reads),
       refused_checks_answer: ChecksHold.refusal_answer(all, run_id, Atom.to_string(kind)),
-      artifact_max_bytes: Config.artifact_max_bytes(),
+      artifact_max_bytes: TransferLimits.artifact_max_bytes(),
       answered_questions: {:ticket, repo_key, issue_id} |> Questions.answered() |> Enum.map(&answered_question/1),
       handoff_state: handoff_state(repo_key),
       pull_request: pull_request(repo_key, issue_id)

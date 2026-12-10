@@ -4,9 +4,17 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   (`GET <api_url>/user/tokens/verify`, `Authorization: Bearer`): an answer of 200 whose token is
   `active` accepts it, 401 or 403 refuses it, and a token that is not active (expired, disabled)
   is refused with its status. A token that passes then lists the zones it sees (`GET
-  <api_url>/zones`, 50 a page, at most 20 pages), and the check answers their names. The API's
-  address is the provider row's `api_url`, `https://api.cloudflare.com/client/v4` when the row has
-  none.
+  <api_url>/zones`, 50 a page, at most 20 pages), and the check answers their names.
+
+  It then checks the permissions a switch of Symphony's address needs, without changing anything: a
+  write with an empty body, which Cloudflare refuses as invalid (400) when the token may write there
+  and with 401 or 403 when it may not. `Cloudflare Tunnel Edit` on each zone's account (`POST
+  /accounts/<id>/cfd_tunnel`): an account the token may not is refused, naming it. `DNS Edit` on each
+  zone (`POST /zones/<id>/dns_records`): a zone the token may not write is left out of the zones, and
+  a token that may write none is refused, naming them. The API's
+  address is the provider row's `api_url`, else the app configuration's (`:cloudflare` `api_url`, set
+  at start only, never through the API or the app: the end-to-end test points it at a stand-in), else
+  `https://api.cloudflare.com/client/v4`.
 
   Symphony's public address through Cloudflare (`SymphonyElixir.Infrastructure.Address`) is a named
   tunnel whose configuration Cloudflare keeps, and a proxied CNAME to it. Each call below is one step
@@ -15,12 +23,17 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
 
   - `zone/2` finds a zone by name and the account that holds it (`GET /zones?name=`).
   - `ensure_tunnel/3` finds the account's tunnel by name, or creates it with its configuration kept
-    by Cloudflare (`config_src: cloudflare`); `tunnel_token/3` reads the token `cloudflared` runs it
-    with; `put_ingress/4` replaces its ingress rules; `tunnel_status/3` reads whether a connector is
-    connected (`healthy`); `delete_tunnel/3` deletes it, a tunnel already gone included.
+    by Cloudflare (`config_src: cloudflare`), and says which (`created`); `tunnel_token/3` reads the
+    token `cloudflared` runs it with; `put_ingress/4` replaces its ingress rules; `tunnel_status/3`
+    reads whether a connector is connected (`healthy`, or `degraded` with some connections down);
+    `delete_tunnel/3` clears its connections first (Cloudflare refuses to delete a tunnel that has
+    some), then deletes it, a tunnel already gone included.
   - `ensure_cname/4` points a name at a target with one proxied CNAME: the record the name has is
-    updated, never a second one made, and a name that holds another type of record is refused;
-    `delete_cname/4` deletes the record only while it still points at the target.
+    updated, never a second one made, and a name that holds another type of record is refused; it
+    says whether it made the record (`created`) and what an updated one pointed at (`previous`), so
+    a failed switch puts it back (`restore_cname/5`). `delete_cname/4` deletes the record only while
+    it still points at the target. `symphony_cname/3` finds the CNAME Symphony set on a name (by its
+    comment) and the tunnel it points at, for leftovers whose ids were never kept.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Drivers.Driver
@@ -29,29 +42,25 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
 
   @api_url "https://api.cloudflare.com/client/v4"
   @per_page 50
+  @comment "Symphony's public address"
   @max_pages 20
+
+  # A provider row's own, else the one this build was started with (`config :symphony_elixir,
+  # :cloudflare, api_url: ...`, read from the app's configuration only: the end-to-end test's
+  # stand-in), else Cloudflare's.
+  defp api_url(provider), do: Map.get(provider, :api_url) || Application.get_env(:symphony_elixir, :cloudflare, [])[:api_url] || @api_url
 
   @impl true
   def check(%{credentials: credentials, provider: provider}) do
-    api_url = Map.get(provider, :api_url) || @api_url
+    api_url = api_url(provider)
     headers = [{"authorization", "Bearer " <> Map.get(credentials, "api_token", "")}]
 
     case Driver.request(method: :get, url: api_url <> "/user/tokens/verify", headers: headers) do
-      {:ok, %{status: 200, body: %{"result" => %{"status" => "active"}}}} -> zones(api_url, headers, 1, [])
-      {:ok, %{status: 200, body: %{"result" => %{"status" => status}}}} when is_binary(status) -> {:refused, "The API token is not active (#{status})."}
-      {:ok, %{status: 200}} -> Driver.unreadable()
-      {:ok, %{status: status}} -> Driver.refusal(status, "API token")
-      {:error, :unreachable} -> Driver.unreachable()
-    end
-  end
+      {:ok, %{status: 200, body: %{"result" => %{"status" => "active"}}}} ->
+        with {:ok, zones} <- zones(api_url, headers, 1, []), do: permitted(api_url, headers, zones)
 
-  defp zones(api_url, headers, page, found) do
-    params = [page: page, per_page: @per_page]
-
-    case Driver.request(method: :get, url: api_url <> "/zones", params: params, headers: headers) do
-      {:ok, %{status: 200, body: %{"result" => zones} = body}} when is_list(zones) ->
-        found = found ++ for(%{"name" => name} <- zones, is_binary(name), do: name)
-        if page < min(total_pages(body), @max_pages), do: zones(api_url, headers, page + 1, found), else: {:ok, %{zones: Enum.sort(found)}}
+      {:ok, %{status: 200, body: %{"result" => %{"status" => status}}}} when is_binary(status) ->
+        {:refused, "The API token is not active (#{status})."}
 
       {:ok, %{status: 200}} ->
         Driver.unreadable()
@@ -63,6 +72,70 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
         Driver.unreachable()
     end
   end
+
+  defp zones(api_url, headers, page, found) do
+    params = [page: page, per_page: @per_page]
+
+    case Driver.request(method: :get, url: api_url <> "/zones", params: params, headers: headers) do
+      {:ok, %{status: 200, body: %{"result" => zones} = body}} when is_list(zones) ->
+        named = for %{"name" => name} = zone <- zones, is_binary(name), do: %{name: name, id: zone["id"], account: zone["account"]}
+        found = found ++ named
+        if page < min(total_pages(body), @max_pages), do: zones(api_url, headers, page + 1, found), else: {:ok, found}
+
+      {:ok, %{status: 200}} ->
+        Driver.unreadable()
+
+      {:ok, %{status: status}} ->
+        Driver.refusal(status, "API token")
+
+      {:error, :unreachable} ->
+        Driver.unreachable()
+    end
+  end
+
+  # The permissions a switch needs, each probed with a write Cloudflare refuses as invalid. A token
+  # can't read its own permissions (that takes API Tokens Read, one more to grant), and a read
+  # proves only Read: an empty write is the one way to ask that changes nothing. Cloudflare checks
+  # the token before the body, so a refusal is its authentication error (code 10000 or 9109,
+  # status 401 or 403), and anything else (the invalid body's 400) means it would write.
+  defp permitted(api_url, headers, zones) do
+    accounts = zones |> Enum.map(& &1.account) |> Enum.filter(&match?(%{"id" => id} when is_binary(id), &1)) |> Enum.uniq_by(& &1["id"])
+
+    with :ok <- Enum.reduce_while(accounts, :ok, fn account, :ok -> tunnels_permitted(api_url, headers, account) end) do
+      {writable, read_only} = Enum.split_with(zones, &dns_permitted?(api_url, headers, &1))
+
+      case {writable, read_only} do
+        {[], [_ | _]} -> {:refused, "The API token lacks DNS Edit on #{Enum.map_join(read_only, ", ", & &1.name)}."}
+        _some -> {:ok, %{zones: writable |> Enum.map(& &1.name) |> Enum.sort()}}
+      end
+    end
+  end
+
+  defp tunnels_permitted(api_url, headers, %{"id" => id} = account) do
+    case probe(api_url <> "/accounts/#{id}/cfd_tunnel", headers) do
+      :permitted -> {:cont, :ok}
+      :refused -> {:halt, {:refused, "The API token lacks Cloudflare Tunnel Edit on the account #{account["name"] || id}."}}
+      {:refused, _sentence} = refused -> {:halt, refused}
+    end
+  end
+
+  defp dns_permitted?(_api_url, _headers, %{id: nil}), do: true
+  defp dns_permitted?(api_url, headers, zone), do: probe(api_url <> "/zones/#{zone.id}/dns_records", headers) == :permitted
+
+  defp probe(url, headers) do
+    case Driver.request(method: :post, url: url, headers: headers, json: %{}) do
+      {:ok, %{status: status}} when status in [401, 403] -> :refused
+      {:ok, %{status: status, body: body}} when status in 400..499 or status in 200..299 -> refused_or_permitted(body)
+      {:ok, %{status: status}} -> Driver.refusal(status, "API token")
+      {:error, :unreachable} -> Driver.unreachable()
+    end
+  end
+
+  defp refused_or_permitted(%{"errors" => errors}) when is_list(errors) do
+    if Enum.any?(errors, &(is_map(&1) and &1["code"] in [10_000, 9_109])), do: :refused, else: :permitted
+  end
+
+  defp refused_or_permitted(_body), do: :permitted
 
   defp total_pages(%{"result_info" => %{"total_pages" => total}}) when is_integer(total), do: total
   defp total_pages(_body), do: 1
@@ -78,19 +151,30 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   @doc "The zone named `name` that the token sees, with the id of the account that holds it."
   @spec zone(input(), String.t()) :: {:ok, %{zone_id: String.t(), account_id: String.t()}} | {:refused, String.t()}
   def zone(input, name) when is_binary(name) do
+    case find_zone(input, name) do
+      {:ok, nil} -> {:refused, "The API token sees no zone named #{name}."}
+      found -> found
+    end
+  end
+
+  @doc "`zone/2`, with nil when the token sees no zone of that name (deleted, or never there)."
+  @spec find_zone(input(), String.t()) ::
+          {:ok, %{zone_id: String.t(), account_id: String.t()} | nil} | {:refused, String.t()}
+  def find_zone(input, name) when is_binary(name) do
     case call(input, :get, "/zones", params: [name: name]) do
       {:ok, [%{"id" => zone_id, "account" => %{"id" => account_id}} | _rest]} -> {:ok, %{zone_id: zone_id, account_id: account_id}}
-      {:ok, list} when is_list(list) -> {:refused, "The API token sees no zone named #{name}."}
+      {:ok, list} when is_list(list) -> {:ok, nil}
       {:ok, _other} -> Driver.unreadable()
       {:error, status} -> refused(status, "read the zone #{name}")
     end
   end
 
-  @doc "The id of the account's tunnel named `name`, created (its configuration kept by Cloudflare) when it has none."
-  @spec ensure_tunnel(input(), String.t(), String.t()) :: {:ok, String.t()} | {:refused, String.t()}
+  @doc "The id of the account's tunnel named `name`, created (its configuration kept by Cloudflare) when it has none; `created` says which."
+  @spec ensure_tunnel(input(), String.t(), String.t()) ::
+          {:ok, %{id: String.t(), created: boolean()}} | {:refused, String.t()}
   def ensure_tunnel(input, account_id, name) do
     case call(input, :get, "/accounts/#{account_id}/cfd_tunnel", params: [name: name, is_deleted: false]) do
-      {:ok, [%{"id" => id} | _rest]} -> {:ok, id}
+      {:ok, [%{"id" => id} | _rest]} -> {:ok, %{id: id, created: false}}
       {:ok, list} when is_list(list) -> create_tunnel(input, account_id, name)
       {:ok, _other} -> Driver.unreadable()
       {:error, status} -> refused(status, "read the account's tunnels")
@@ -99,7 +183,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
 
   defp create_tunnel(input, account_id, name) do
     case call(input, :post, "/accounts/#{account_id}/cfd_tunnel", json: %{name: name, config_src: "cloudflare"}) do
-      {:ok, %{"id" => id}} when is_binary(id) -> {:ok, id}
+      {:ok, %{"id" => id}} when is_binary(id) -> {:ok, %{id: id, created: true}}
       {:ok, _other} -> Driver.unreadable()
       {:error, status} -> refused(status, "create a tunnel")
     end
@@ -124,7 +208,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
     end
   end
 
-  @doc "The tunnel's status as Cloudflare sees it: `healthy` once a connector is connected."
+  @doc "The tunnel's status as Cloudflare sees it: `healthy` once a connector is connected, `degraded` with some of its connections down."
   @spec tunnel_status(input(), String.t(), String.t()) :: {:ok, String.t()} | {:refused, String.t()}
   def tunnel_status(input, account_id, tunnel_id) do
     case call(input, :get, "/accounts/#{account_id}/cfd_tunnel/#{tunnel_id}") do
@@ -134,9 +218,21 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
     end
   end
 
-  @doc "Deletes the tunnel; one already gone is deleted."
+  @doc "Clears the tunnel's connections, then deletes it; one already gone is deleted."
   @spec delete_tunnel(input(), String.t(), String.t()) :: :ok | {:refused, String.t()}
   def delete_tunnel(input, account_id, tunnel_id) do
+    with :ok <- clear_connections(input, account_id, tunnel_id), do: delete_cleared(input, account_id, tunnel_id)
+  end
+
+  defp clear_connections(input, account_id, tunnel_id) do
+    case call(input, :delete, "/accounts/#{account_id}/cfd_tunnel/#{tunnel_id}/connections") do
+      {:ok, _result} -> :ok
+      {:error, 404} -> :ok
+      {:error, status} -> refused(status, "clear the tunnel's connections")
+    end
+  end
+
+  defp delete_cleared(input, account_id, tunnel_id) do
     case call(input, :delete, "/accounts/#{account_id}/cfd_tunnel/#{tunnel_id}") do
       {:ok, _result} -> :ok
       {:error, 404} -> :ok
@@ -145,22 +241,78 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   end
 
   @doc """
-  Points `name` at `target` with one proxied CNAME in the zone, and answers the record's id: the
-  name's CNAME is updated, a new one is made only when the name has none, and a name holding
+  Points `name` at `target` with one proxied CNAME in the zone, and answers the record's id, whether
+  it made it (`created`) and what an updated one was before (`previous`, nil for one made: its
+  `content`, `proxied`, `comment` and `ttl` as found):
+  the name's CNAME is updated, a new one is made only when the name has none, and a name holding
   another type of record is refused, since that record is a person's.
   """
-  @spec ensure_cname(input(), String.t(), String.t(), String.t()) :: {:ok, String.t()} | {:refused, String.t()}
+  @spec ensure_cname(input(), String.t(), String.t(), String.t()) ::
+          {:ok, %{id: String.t(), created: boolean(), previous: map() | nil}} | {:refused, String.t()}
   def ensure_cname(input, zone_id, name, target) do
-    record = %{type: "CNAME", name: name, content: target, proxied: true, comment: "Symphony's public address"}
+    record = %{type: "CNAME", name: name, content: target, proxied: true, comment: @comment}
 
     case call(input, :get, "/zones/#{zone_id}/dns_records", params: [name: name]) do
-      {:ok, []} -> write_cname(input, :post, "/zones/#{zone_id}/dns_records", record)
-      {:ok, [%{"type" => "CNAME", "id" => id} | _rest]} -> write_cname(input, :patch, "/zones/#{zone_id}/dns_records/#{id}", record)
-      {:ok, [%{"type" => type} | _rest]} -> {:refused, "#{name} already has a#{article(type)} #{type} record: remove it in Cloudflare, or choose another name."}
+      {:ok, []} ->
+        with {:ok, id} <- write_cname(input, :post, "/zones/#{zone_id}/dns_records", record), do: {:ok, %{id: id, created: true, previous: nil}}
+
+      {:ok, [%{"type" => "CNAME", "id" => id} = found | _rest]} ->
+        with {:ok, id} <- write_cname(input, :patch, "/zones/#{zone_id}/dns_records/#{id}", record),
+             do: {:ok, %{id: id, created: false, previous: Map.take(found, ["content", "proxied", "comment", "ttl"])}}
+
+      {:ok, [%{"type" => type} | _rest]} ->
+        {:refused, "#{name} already has a#{article(type)} #{type} record: remove it in Cloudflare, or choose another name."}
+
+      {:ok, _other} ->
+        Driver.unreadable()
+
+      {:error, status} ->
+        refused(status, "read the DNS records of #{name}")
+    end
+  end
+
+  @doc """
+  Puts the CNAME `record_id` back as it was before a switch changed it: `previous` is what
+  `ensure_cname/4` found (`content`, `proxied`, `comment`, `ttl`; a record kept before those were
+  is its content alone). A comment it didn't have is cleared.
+  """
+  @spec restore_cname(input(), String.t(), String.t(), String.t(), map() | String.t()) :: :ok | {:refused, String.t()}
+  def restore_cname(input, zone_id, record_id, name, content) when is_binary(content),
+    do: restore_cname(input, zone_id, record_id, name, %{"content" => content})
+
+  def restore_cname(input, zone_id, record_id, name, previous) do
+    as_found = %{"comment" => previous["comment"] || ""} |> Map.merge(Map.take(previous, ["content", "proxied", "ttl"]))
+    body = Map.merge(%{"type" => "CNAME", "name" => name}, as_found)
+
+    case call(input, :patch, "/zones/#{zone_id}/dns_records/#{record_id}", json: body) do
+      {:ok, _result} -> :ok
+      {:error, 404} -> :ok
+      {:error, status} -> refused(status, "put the DNS record of #{name} back")
+    end
+  end
+
+  @doc """
+  The CNAME Symphony set on `name` (its comment is Symphony's) and the id of the tunnel it points at;
+  nil when the name has none.
+  """
+  @spec symphony_cname(input(), String.t(), String.t()) ::
+          {:ok, %{id: String.t(), tunnel_id: String.t()} | nil} | {:refused, String.t()}
+  def symphony_cname(input, zone_id, name) do
+    case call(input, :get, "/zones/#{zone_id}/dns_records", params: [name: name]) do
+      {:ok, records} when is_list(records) -> {:ok, Enum.find_value(records, &ours/1)}
       {:ok, _other} -> Driver.unreadable()
       {:error, status} -> refused(status, "read the DNS records of #{name}")
     end
   end
+
+  defp ours(%{"type" => "CNAME", "comment" => @comment, "id" => id, "content" => content}) when is_binary(content) do
+    case String.split(content, ".cfargotunnel.com") do
+      [tunnel_id, ""] -> %{id: id, tunnel_id: tunnel_id}
+      _other -> nil
+    end
+  end
+
+  defp ours(_record), do: nil
 
   defp write_cname(input, method, path, record) do
     case call(input, method, path, json: record) do
@@ -193,7 +345,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   # other status, `{:error, :unreachable}` when none came back, `{:error, :unreadable}` for a 2xx
   # answer without its `result`.
   defp call(%{credentials: credentials, provider: provider}, method, path, options \\ []) do
-    api_url = Map.get(provider, :api_url) || @api_url
+    api_url = api_url(provider)
     headers = [{"authorization", "Bearer " <> Map.get(credentials, "api_token", "")}]
 
     case Driver.request([method: method, url: api_url <> path, headers: headers] ++ options) do

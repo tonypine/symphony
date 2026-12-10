@@ -330,40 +330,123 @@ per attempt, at most an hour); a newer served build is sent at once. Each outcom
 
 Symphony's own public address, where GitHub's and Linear's webhooks arrive and hosts enrol, is state
 Symphony keeps (`PublicAddress`, table `symphony_infrastructure_public_addresses`), never a symphony.yml key.
-`Address` owns it; every step is an event on the infrastructure stream (`address_chosen`, `address_checked`,
-`address_activated`, `address_consumers_moved`, `address_failed`, `address_retired`), and the Mac app reads
-the view again on each notice. Nothing polls.
+`Address` owns it; every step is an event on the infrastructure stream (`address_chosen`, `address_step`,
+`address_checked`, `address_activated`, `address_consumers_moved`, `address_failed`, `address_retired`), and
+the Mac app reads the view again on each notice. Nothing polls.
 
 - **Tailscale:** the name is this Mac's tailnet name, fixed. `Funnel` publishes only the public paths
   (`Address.public_paths/0`: the two webhooks, health, `/agent`, `/join`, `/run-api`) to `127.0.0.1:<port>`
-  on port 443; Funnel serves 443, 8443 and 10000 only, and Tailscale must run on the Mac.
-- **Cloudflare:** a domain of the account (Cloudflare's zone) and a subdomain. One named tunnel per account (`symphony`,
-  `config_src: cloudflare`), its ingress put through the API (each live name, the public paths only, then
-  `http_status:404`), a proxied CNAME to `<tunnel>.cfargotunnel.com` found and updated, never duplicated (a
-  record of another type is refused with a sentence). The tunnel token is a secret
-  (`provider_credential`, owned by the address) and reaches `cloudflared tunnel run` in `TUNNEL_TOKEN`
-  only; `Tunnels` supervises it, restarting with backoff, and tells `Address` when it stops so the address
-  says so at once. `cloudflared` is installed with Homebrew when missing.
-- **The switch:** bring the new address up, then check it from outside (`Reachability`: the name resolved
-  at 1.1.1.1, `GET https://<ip>/api/v1/health` with SNI, 36 tries 5 s apart). Only then: it becomes
-  active, GitHub's hooks move (`WebhookSetup.move_to/2`), Linear's webhooks move
-  (`Linear.WebhookAddress.move_to/2`), new hosts enrol at its `/agent` (`:host_agent` `url`, unless the
-  operator set one, which keeps the hosts where the operator put them), and the enrolled hosts move: each
-  host whose command stream came through another of Symphony's names, or that hasn't connected since start
-  (this Mac's own machine aside), is sent `agent.address` with the new `/agent`. The agent stores it as its
-  `config/url`, acks, and reconnects there at once (`host_agent/internal/agent/address.go`); the `Host` its
-  stream comes with (`Address.host_reached/3`) confirms it. The hosts are `moving` until every one has
-  connected at the new name; one that declines, or hasn't connected within 3 minutes, is named on the
-  address it keeps up, and still moves when it connects later. Then the old address is taken down, unless
-  a consumer didn't move: it stays `retiring` and choosing the new address again retries. A failed check
-  moves nothing: the record is `failed` with the cause (`No DNS record yet`, `DNS points elsewhere`,
-  `TLS refused`, `Health answered 502`, `Tunnel not connected`, `Funnel off`), the connector stops, the
-  tunnel and DNS record stay for the next try.
-- **At start:** a switch cut short is `failed`; the active and retiring addresses come up again on the
-  port Symphony listens on (Funnel again, or the ingress put again and the connector run), and the hosts
-  the active address waits for are sent `agent.address` again. A Funnel turned on by hand while Symphony
-  keeps no address is adopted as the active address, so a switch takes it down.
-- **Runs in progress:** a remote run reports to the Run API address it was dispatched with (`api_url`).
+  on the first of 443, 8443 and 10000 (the only ports Funnel serves) where Serve has no route Symphony
+  didn't add, since Funnel makes every route on its port public: a tailnet-only `/` to another server
+  keeps Funnel off 443. With no such port, the choice is refused, naming the routes (`Funnel.free_port/3`),
+  and `Funnel.up/4` refuses the same way. Tailscale must run on the Mac. A Funnel turned
+  on by hand while Symphony keeps no address is adopted at start as the active address over every port it
+  uses: the address is the first port serving the webhook paths (`machine.ts.net:8443` when it isn't 443),
+  and the port each other public path is on is kept in its `paths` (`/agent` on 10000), so a switch takes
+  every one of them down. Taking a Funnel down never leaves a wider mount to Symphony public: a `/` turned
+  on by hand and adopted is published again on the tailnet only.
+- **Cloudflare:** a domain of the account (Cloudflare's zone) and a subdomain. One named tunnel per Symphony
+  (`symphony-<instance id>`, the id kept in the state folder, `config_src: cloudflare`), its ingress put
+  through the API (each live name, the public paths only, then `http_status:404`), a proxied CNAME to
+  `<tunnel>.cfargotunnel.com` found and updated, never duplicated (a record of another type is refused with
+  a sentence). The tunnel token is a secret (`provider_credential`, owned by the address) and reaches
+  `cloudflared tunnel run` in `TUNNEL_TOKEN` only, with `--config` naming Symphony's own empty file
+  (`<state>/tunnels/cloudflared.yml`), so a `~/.cloudflared/config.yml` left from a setup by hand is
+  never read; a new token for the tunnel starts it again; `Tunnels` supervises it, restarting with backoff, keeps
+  its last output lines, and tells `Address` when it stops, with its last error line, so the address says
+  so at once. Each connector's process id is kept in `<state>/tunnels/<tunnel>.pid`; one left running by a
+  Symphony that stopped hard is stopped when `Tunnels` starts, and one waiting out its restart backoff
+  is started at once on a network change, and only then (one failing for another reason keeps backing off), before any connector runs again (a pid
+  whose process is no longer a `cloudflared tunnel` is left alone). `cloudflared` is Symphony's own: a pinned version per platform (`Cloudflared`: macOS and
+  Linux, arm64 and amd64) downloaded from Cloudflare's GitHub releases, checked against its SHA-256, kept
+  in `<state>/tools/cloudflared-<version>/`. A tunnel is deleted after its connections are cleared. Adding
+  a Cloudflare account checks the token may edit tunnels on each account and DNS on each zone (a write
+  Cloudflare refuses as invalid; its authentication error, by status or code, is a lack), naming what it
+  lacks. A token can't read its own permissions without API Tokens Read, one more permission to grant,
+  and a read proves only Read: the empty write is the one question that changes nothing.
+- **End to end:** `scripts/ci/linux-host-e2e.sh` switches the address through Cloudflare with its API,
+  DNS and edge stood in (`test/support/stubs/cloudflare.py`) and the real pinned `cloudflared`, kept off
+  Cloudflare by `TUNNEL_EDGE`. The stand-in reaches Symphony only as app configuration at start
+  (`:cloudflare` `api_url`; the outside check's `nameserver` and CA file), never through the API or the
+  app. cloudflared's tunnel protocol is not stood in: the stand-in's edge passes requests to Symphony
+  itself, so the scenario proves cloudflared runs, dials and is run again after a restart, not that a
+  request crosses it; the API's size and time limits are the driver's tests'.
+- **The switch:** bring the new address up, each step named on its row (`step`), then check it from
+  outside (`Reachability`: the name resolved at 1.1.1.1, `GET https://<ip>/api/v1/health` with SNI, 36
+  tries 5 s apart; a `degraded` tunnel passes when this does). A name whose CNAME pointed elsewhere
+  unproxied then waits out that record's TTL (300 s for Cloudflare's automatic one), so a resolver that
+  cached it (GitHub's, a host's) no longer answers the old target once consumers move. Only then: it becomes active, GitHub's
+  hooks move (`WebhookSetup.move_to/2`), Linear's webhooks move (`Linear.WebhookAddress.move_to/2`: only
+  those at one of Symphony's addresses or moved by it before, their ids kept), new hosts enrol at its
+  `/agent` (`:host_agent` `url`, unless the operator set one, which keeps the hosts where the operator put
+  them), and the enrolled hosts move: each host whose command stream came through another of Symphony's
+  public names (name and port) is sent `agent.address` with the new `/agent`; a host on Symphony's own
+  listener on its network stays there, and so does one on the tailnet: it reaches the same name and
+  port as the Funnel address, but through Serve, which `Tailscale-Funnel-Request` tells apart (Tailscale
+  sets it on every Funnel request and strips one a client sent: `addTailscaleIdentityHeaders`, ipn/ipnlocal/serve.go); it is kept as `tailnet:<name>`. The name each host last connected at is kept on the host
+  (`reached_at`, first the name and port it enrolled at, known to `Address` at once), so after a restart a host not heard from since
+  is moved by it; a host Symphony keeps none of (enrolled before names were kept; but this Mac's own
+  machine) is waited for and told nothing until it connects: at an old public name it is moved, anywhere
+  else (the tailnet, the listener) it stays. The agent stores it as its `config/url`, acks, and reconnects there
+  at once (`host_agent/internal/agent/address.go`); the `Host` header its stream comes with
+  (`Address.host_reached/3`) confirms it. No host is left on a dead address, and none needs a hand: the
+  old address stays up for every host still waiting. A host offline during the switch reconnects at the
+  old name when it comes back, and is sent `agent.address` again then. A host whose agent declines it (an
+  agent too old to know the command) is brought up to date at once through the agent update path
+  (`AgentUpdate.after_report/1`, the same `agent.update` as any build change, sent when it holds no run);
+  the updated agent reconnects at the old name and is sent it again. Only a host silent for 7 days no
+  longer holds the old address up: it is named (`skipped`, `gone`) and enrols again. The hosts are
+  `moving` until every other one has connected at the new name; those that haven't within 3 minutes are
+  named on the address, looked at again every 3 minutes, and still move when they connect.
+  Then the old address is taken down, unless a consumer didn't move: it stays `retiring` and choosing the
+  new address again retries. A failure moves nothing: the record is `failed` with the cause (`No DNS
+  record yet`, `DNS points elsewhere`, `TLS refused`, `Health answered 502`, `Tunnel not connected`,
+  `Funnel off`), and what the switch made (`created`: the tunnel, the DNS record, or the content a CNAME
+  it changed, as found: content, proxied, comment and TTL) is deleted or put back; what couldn't be is
+  named in `left_behind` with Cloudflare's answer (`cleanup_error`) and deleted later. Something already
+  gone (a 404, a deleted zone, a domain account removed from Symphony) counts as deleted; after 5 refused
+  tries Symphony stops (`cleanup_stopped`) and the row says what to delete in Cloudflare.
+- **DNS caches:** a consumer that resolved a name keeps its answer for the record's TTL. The old address
+  is never one of those: it stays up until every consumer is seen at the new one (each host connecting
+  there), or was moved by its API (GitHub's and Linear's hooks), so a cached answer for the old name still
+  reaches Symphony. The new name was cached by no one when it is new to DNS, answers with Cloudflare's own
+  addresses (which route by name) when it was already proxied, and is waited on for its TTL when it
+  pointed elsewhere unproxied, the one case a cached answer would send a consumer to the old target. That
+  wait (the TTL, at most 5 minutes) is a timer of `Address`, not a sleeping task: the live address is
+  looked after meanwhile (a connector that stops, a network change), and no other switch starts. When
+  it ends, the new address is checked from outside again before anyone moves.
+- **A network change is a trigger:** when this machine's network changes, Symphony looks at every live
+  address at once: one that reports no failure and answers from outside is left as it is, any other is
+  brought back, a failed switch's leftovers are deleted (as the retry it replaces would have), and the
+  retry's wait starts over. Changes within 2 s are one, and one look follows
+  another no sooner than 30 s after it, so a busy network never becomes a stream of Cloudflare writes.
+  `NetworkWatch` reads the OS's monitor (`route -n monitor` on a Mac, so a Mac running Symphony without
+  the app has it, `ip monitor address route` on Linux) and counts only an address of the machine's own
+  interfaces coming or going and the default route changing. Left out on a Mac: `awdl`, `llw`, `utun`, `ipsec`,
+  `bridge`, `anpi`, `ap`, `gif`, `stf`, `lo` (AirDrop, Continuity, VPNs, the VMs' bridge) and every IPv6 address
+  (`route` can't tell a daily-rotating privacy address from a lasting one; a new IPv6 network changes the IPv6
+  default route, which counts). Left out on Linux: `docker`, `br-`, `veth`, `virbr`, `tailscale`, `wg`, `tun`,
+  `cni`, `flannel`, `vxlan`, `lo` (containers, VMs, VPNs), link-local and `temporary` addresses; the loss of an
+  address or route there before Symphony started counts. The app compares only the Mac's physical interfaces
+  (Wi-Fi, wired, cellular, not the peer or virtual ones above) and the path's status: the Mac's routing socket also prints several `RTM_MISS` a
+  second, which would make the trigger a poll. The monitor is killed when Symphony stops; on a Mac the app's `NWPathMonitor`
+  (`NetworkChangeNotifier`) also sends `POST /api/v1/control/infrastructure/network_changed`, the same
+  change, taken as one. The doubling wait below is only for a failure no new event follows.
+- **At start, and until up:** a switch cut short is `failed`; the active and retiring addresses come up
+  again on the port Symphony listens on (Funnel again, or the connector run from the stored token and then
+  the ingress put again), and the hosts the active address waits for are sent `agent.address` again.
+  Whatever didn't come back, and every failed switch's leftovers (a switch from before ids were kept is
+  found by its DNS record's comment), is tried again after 1 s, doubling up to 5 minutes. A restart of
+  the `Tunnels` process runs every connector again.
+- **Cloudflare's limits:** a host reaching Symphony through a tunnel passes Cloudflare, which refuses a
+  request body over 100 MB and ends a request whose answer hasn't started within 100 s. Every transfer
+  between a host and Symphony (command stream, agent posts, binary and runner downloads, reports with
+  artifacts and transcripts, forwarded tools and their files, questions, git fetch and push) stays under
+  both, whatever the address: the list and each one's limit is `RemoteRuns.TransferLimits`.
+- **Runs in progress:** a remote run reports to the Run API address it was dispatched with (`api_url`):
+  the address its host's command stream reached Symphony at when it isn't a public one
+  (`Address.run_api_base/3`), so a host on the same network, this Mac's own VM among them, never goes out
+  through Cloudflare.
   The runs going on another of Symphony's names are `moving` and keep that address up until each one
   ends (`Dispatcher.finish/1` tells `Address.run_ended/2`; a run that ended while Symphony was down is
   dropped at start). No timer: the old address goes down at the last run's end.

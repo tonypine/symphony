@@ -92,6 +92,8 @@ defmodule SymphonyElixir.Application do
           SymphonyElixir.Infrastructure.CommandStream,
           # The remote runs whose reports Symphony could not store, and since when, in memory.
           SymphonyElixir.RemoteRuns.RefusedReports,
+          # The forwarded tool calls of remote runs that outlast one request, in memory.
+          SymphonyElixir.RemoteRuns.ToolCalls,
           # Why the last attempt to make each repository's clone failed, in memory.
           SymphonyElixir.RemoteRuns.CloneFailures,
           # The pairing codes not yet used and the addresses that sent wrong ones, in memory.
@@ -152,6 +154,8 @@ defmodule SymphonyElixir.Application do
              # then the address, which brings its addresses up again at start.
              {Tunnels, on_stop: &Address.tunnel_stopped/2},
              Address,
+             # After the address: a change of this machine's network brings its addresses back.
+             network_watch_child_spec(),
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.
              this_mac_child_spec(),
              # After the HTTP server: a relay forwards to the port it listens on.
@@ -277,6 +281,11 @@ defmodule SymphonyElixir.Application do
   # tests start it on a fake checkout.
   defp runner_build_child_spec do
     if Application.get_env(:symphony_elixir, :runner_build, true), do: SymphonyElixir.Infrastructure.RunnerBuild
+  end
+
+  # Off in tests (`config/config.exs`): it would watch the network of the machine the tests run on.
+  defp network_watch_child_spec do
+    if Application.get_env(:symphony_elixir, :network_watch, true), do: SymphonyElixir.Infrastructure.NetworkWatch
   end
 
   # Off in tests (`config/config.exs`): it would enrol the Mac the tests run on and load its
