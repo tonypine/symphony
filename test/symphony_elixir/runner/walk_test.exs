@@ -1096,6 +1096,84 @@ defmodule SymphonyElixir.Runner.WalkTest do
     refute_received {:question, _body}
   end
 
+  test "a spec's answer taken back while the walk waits on its questions still open is waited on again", context do
+    first = %{"text" => "Use A", "option" => 1, "label" => "A", "question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1"}
+    resume = %{"entry_step" => "code", "answers" => [first], "awaiting" => ["q-2"], "session_id" => "session-0"}
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", resume)
+    test = self()
+
+    script = fn "code", prompt, session, _turn_options ->
+      send(test, {:resumed, prompt})
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    task = start_walk(%{context | spec: spec}, script)
+    refute_receive {:resumed, _prompt}, 300
+    notice = %{question: "Which layout?", question_id: "q-1", delivery_id: "q-1:1:back", was: "Use A", taken_back: true}
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: notice})
+    Process.sleep(100)
+    green = %{text: "Green", question: "Which colour?", question_id: "q-2", delivery_id: "q-2"}
+    send_line(context.control, %{type: "answer", question_id: "q-2", answer: green})
+
+    # q-1 has no answer now: the step waits on it again.
+    refute_receive {:resumed, _prompt}, 500
+    given_again = Map.merge(first, %{"text" => "Use B", "option" => 2, "label" => "B", "delivery_id" => "q-1:1", "was" => "Use A"})
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: given_again})
+
+    assert_receive {:resumed, prompt}, 5_000
+    assert prompt =~ "Question: Which layout?\n\nPicked: B\n\nAnswer: Use B"
+    refute prompt =~ "Answer: Use A"
+    refute prompt =~ "took back"
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+
+    # The spec's answer was taken as the run started; the new one and q-2 as the turn read its corrections.
+    taken = for %{"type" => "question.answer_delivered", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload["delivery_id"]
+    assert taken == ["q-1", "q-1:1", "q-2"]
+  end
+
+  test "an Undo once Symphony heard the run took the answer reaches the turn after it: the resumed turn read its corrections first", context do
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :walk_test_on_taken) end)
+    test = self()
+
+    script = fn
+      "code", prompt, session, _turn_options ->
+        send(test, {:turn, prompt})
+
+        cond do
+          prompt =~ "took back an answer" ->
+            record_step(session, "code", %{outcome: "passed"})
+
+          prompt =~ "Answer: Use A" ->
+            {:ok, %{}}
+
+          true ->
+            %{"output" => asked} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+            record_step(session, "code", %{outcome: "paused", question_id: Jason.decode!(asked)["question_id"]})
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    # Symphony hears the run took the answer; the Director's Undo follows at once.
+    Application.put_env(:symphony_elixir, :walk_test_on_taken, fn ->
+      notice = %{"question" => "Which wording?", "question_id" => "q-1", "delivery_id" => "q-1:1:back", "was" => "Use A", "taken_back" => true}
+      :ok = Answers.deliver("q-1", notice, context.names.answers)
+    end)
+
+    task = start_walk(context, script)
+    assert_receive {:question, _asked}, 5_000
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: %{text: "Use A", option: 1, label: "A", delivery_id: "q-1"}})
+
+    assert_receive {:turn, _first}, 5_000
+    assert_receive {:turn, resumed}, 5_000
+    assert resumed =~ "Answer: Use A"
+    refute resumed =~ "took back an answer"
+    assert_receive {:turn, told}, 5_000
+    assert told =~ "took back an answer"
+    Task.shutdown(task, :brutal_kill)
+  end
+
   test "an answer changed after the step went on from it opens the next turn as a correction, recorded on the ticket", context do
     first = %{"text" => "Use A", "option" => 1, "label" => "A", "question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1"}
     resume = %{"entry_step" => "code", "answers" => [first], "awaiting" => [], "session_id" => nil}
@@ -1440,6 +1518,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
     reply =
       case {conn.method, conn.request_path} do
         {"POST", "/run-api/run-1/reports"} ->
+          # A test that acts when Symphony hears the run took an answer does so once.
+          with true <- Enum.any?(body["reports"], &(&1["type"] == "question.answer_delivered")),
+               on_taken when is_function(on_taken, 0) <- Application.get_env(:symphony_elixir, :walk_test_on_taken) do
+            Application.delete_env(:symphony_elixir, :walk_test_on_taken)
+            on_taken.()
+          end
+
           %{"applied_through" => body["reports"] |> List.last() |> Map.fetch!("seq")}
 
         {"POST", "/run-api/run-1/questions"} ->
