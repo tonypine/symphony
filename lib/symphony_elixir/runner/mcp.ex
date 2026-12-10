@@ -91,6 +91,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       sandbox: :host_provided,
       run_id: spec["run_id"],
       run_kind: spec["kind"],
+      tool_scope: tool_scope(spec["kind"]),
       issue_id: get_in(spec, ["ticket", "issue_id"]),
       repo_key: get_in(spec, ["ticket", "repo_key"]),
       base_branch: get_in(spec, ["repo", "base_branch"]) || "main",
@@ -102,6 +103,12 @@ defmodule SymphonyElixir.Runner.Mcp do
       extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
     ] ++ workspace_command_runners(spec, options) ++ runner_tools(options, spec, forwarding.report_buffer)
   end
+
+  # A QA pass's agent has the QA tools it has on the Mac (`SymphonyElixir.Codex.DynamicTool.tool_specs/1`):
+  # it is shown, and may call, those alone, as Symphony runs its forwarded calls in that scope too
+  # (`SymphonyElixir.RemoteRuns.ForwardedTools`).
+  defp tool_scope("qa"), do: :qa
+  defp tool_scope(_kind), do: nil
 
   # `run_tests` and `run_checks` run their commands as the walk's machine steps do: with the
   # manifest's runtimes and the agent's environment (`SymphonyElixir.Runner.Prepare.command_runner/2`).
