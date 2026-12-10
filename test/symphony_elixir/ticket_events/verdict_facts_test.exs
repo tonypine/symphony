@@ -71,6 +71,14 @@ defmodule SymphonyElixir.TicketEvents.VerdictFactsTest do
       assert [%{since_last_review: "unchanged", line_range: %{start: 1, end: 2}}] = VerdictFacts.findings(payload)
     end
 
+    test "keeps each check of the plan the reviewer stated, proved or not" do
+      checks = [%{"id" => "c1", "proved" => true, "evidence" => "The audit test."}, %{"id" => "c2", "proved" => false, "evidence" => "Not said."}]
+      {:ok, result} = ReviewAgent.Verdict.from_map(%{"verdict" => "request_changes", "comments" => ["c2."], "checks" => checks}, plan_checks: ["c1", "c2"])
+
+      assert %{checks: [%{id: "c1", proved: true, evidence: "The audit test."}, %{id: "c2", proved: false, evidence: "Not said."}]} =
+               recorded("code_review", "request_changes", facts: VerdictFacts.review(result))
+    end
+
     test "an approval with nothing said carries no typed field" do
       assert VerdictFacts.review(%{verdict: :approve, findings: [], comments: []}) == %{}
       assert VerdictFacts.review(nil) == %{}

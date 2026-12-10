@@ -7,6 +7,8 @@ Description:
 Reviewer findings need quoted evidence.
 </linear_issue_body>
 
+Pull request: the ticket has no open pull request, so there is no title or description to read.
+
 Recorded decisions (a person's answers to this ticket's decision requests and the rulings they gave in comments; they are part of its scope):
 <linear_issue_decisions>
 D1: Remove the legacy prompt partials here, or leave them for TP-891? Answer: Defer to TP-891: don't make that change. Scope: Deferred to TP-891.

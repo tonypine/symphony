@@ -1442,6 +1442,16 @@ defmodule SymphonyElixir.CodeReviewTest do
              ]
     end
 
+    test "an approve records the reviewer's statement of each plan check on its verdict" do
+      checks = [%{id: "c1", proved: true, evidence: "The audit test."}, %{id: "c2", proved: true, evidence: "The description says why."}]
+      Process.put(:fake_review_result, {:ok, %{verdict: :approve, comments: [], reason: "looks good", checks: checks}})
+
+      assert :ok = run("/tmp/workspace", settings: designed_settings())
+
+      assert_received {:moved, @issue_id, "QA"}
+      assert [%{payload: %{outcome: "approve", checks: ^checks}}] = SymphonyElixir.TicketEvents.query(@issue_id, types: ["verdict.recorded"])
+    end
+
     test "a verdict from a run given no id names none, and a carried approve names no run" do
       assert :ok = run("/tmp/workspace", settings: designed_settings())
       assert :ok = CodeReview.carry_verdict(@repo_key, @issue_id, "the-repaired-head")
