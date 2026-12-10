@@ -77,5 +77,8 @@ defmodule SymphonyElixir.Infrastructure.AgentBinaryTest do
     File.write!(path, "MZ")
     assert AgentBinary.installer_path() == {:ok, path}
     assert AgentBinary.installer_with_address(path, "https://a.test/agent") == "MZhttps://a.test/agent" <> <<20::32-big>> <> "SYMPHONY-ADDRESS"
+
+    assert AgentBinary.installer_with_address(path, "https://a.test/agent", "PEM") ==
+             "MZPEM" <> <<3::32-big>> <> "SYMPHONY-CA" <> "https://a.test/agent" <> <<20::32-big>> <> "SYMPHONY-ADDRESS"
   end
 end

@@ -438,6 +438,10 @@ final class InfrastructurePageTests: XCTestCase {
             InfrastructurePairing.decode(Data(#"{"code":"AB12-CD34","expires_at":null,"join_url":null}"#.utf8)),
             InfrastructurePairing(code: "AB12-CD34", expiresAt: nil, joinURL: nil)
         )
+        XCTAssertEqual(
+            InfrastructurePairing.decode(Data(#"{"code":"AB12-CD34","expires_at":null,"join_url":"https://192.168.1.5:4443/join","ca_sha256":"AB:CD"}"#.utf8))?.certificateFingerprint,
+            "AB:CD"
+        )
     }
 
     func testAPairingCodeTheEngineRefusesShowsWhyBesideTheToken() async throws {

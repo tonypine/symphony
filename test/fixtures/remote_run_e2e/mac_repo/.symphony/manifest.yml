@@ -1,0 +1,44 @@
+# The macOS fixture repository's manifest (schema v6): a Mix project with one Hex package, pinned
+# Erlang and Elixir, and a desktop end-to-end suite (XCUITest) whose Xcode project XcodeGen makes at
+# prepare. A remote run of it exercises a Mac host sandbox's runtimes, Hex over the egress proxy, and
+# a desktop job with its TCC grants.
+version: 6
+status: mapped
+facts_hash: 0123456789abcdef
+products:
+  - name: Hello
+    kind: frontend
+    platform: macos
+    path: App
+    build: xcodebuild build -project Hello.xcodeproj -scheme Hello
+    artifact: App/build
+    source: "App/project.yml"
+    e2e:
+      tool: xcuitest
+      run: xcodebuild test -project Hello.xcodeproj -scheme HelloUITests
+      needs: [desktop]
+      grants: [accessibility, screen-capture]
+      source: "App/project.yml (scheme HelloUITests)"
+toolchain:
+  host: macos
+  runtimes:
+    erlang: "28"
+    elixir: "1.19.5-otp-28"
+    xcodegen: "2.49.0"
+  install:
+    - run: mix local.hex --force
+      source: "README.md"
+    - run: mix local.rebar --force
+      source: "README.md"
+    - run: mix deps.get
+      source: "README.md"
+  prepare:
+    - run: xcodegen generate --spec App/project.yml --quiet
+      source: "App/project.yml"
+  tests:
+    - name: mix tests
+      test_files: ["test/*_check.exs"]
+      run: mix test
+      related: mix test
+      tool: exunit
+      source: "README.md"

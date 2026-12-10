@@ -101,3 +101,24 @@ func TestTheSandboxBundleIsTheSystemsRootsThenTheCA(t *testing.T) {
 		t.Fatal("a bundle with no system roots")
 	}
 }
+
+func TestTheCAAnInstallerCarriesIsTrustedByItsCalls(t *testing.T) {
+	server, ca := symphony(t)
+	trust, err := FromPEM(ca)
+	if err != nil || !trust.HasCA() || trust.CAPath != "" {
+		t.Fatalf("%+v %v", trust, err)
+	}
+	client := &http.Client{}
+	trust.Apply(client)
+	if response, err := client.Get(server.URL); err != nil {
+		t.Fatal(err)
+	} else {
+		response.Body.Close()
+	}
+	if none, err := FromPEM(nil); err != nil || none.HasCA() {
+		t.Fatalf("%+v %v", none, err)
+	}
+	if _, err := FromPEM([]byte("not a certificate")); err == nil {
+		t.Fatal("a CA with no certificate was taken")
+	}
+}

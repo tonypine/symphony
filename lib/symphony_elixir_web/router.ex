@@ -157,6 +157,7 @@ defmodule SymphonyElixirWeb.Router do
   scope "/join", SymphonyElixirWeb do
     get("/", OnboardingController, :show)
     get("/windows/installer.exe", OnboardingController, :windows_installer)
+    get("/ca.pem", OnboardingController, :certificate_authority)
   end
 
   scope "/", SymphonyElixirWeb do

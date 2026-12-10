@@ -26,8 +26,10 @@
 #      agent_url and ca_pem) where the agent reads them, install the agent the release serves (its
 #      download trusting that authority) as root, wait for its enrolment and capacity;
 #   5. file a ticket and follow it from the control API through each stage: dispatched to the host,
-#      setup steps, agent turn, machine checks, pushed, PR opened, code review, merged, Done. A
-#      stage that does not come in time fails with its name and the ticket's events;
+#      setup steps, agent turn (the code step recorded), machine checks, pushed to the origin, PR
+#      opened, the handoff step passed. A stage that does not come in time fails with its name and
+#      the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
+#      own tests cover them, and the scripted model has no reviewer's replies;
 #   6. teardown: no sandbox container, network or volume left.
 #
 # Environment: E2E_RELEASE (a built release to use), E2E_ENGINE_PORT (the loopback HTTP port,
@@ -70,14 +72,15 @@ ticket_events() {
   curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" 2>/dev/null || echo "(no events)"
 }
 
-# Waits until `jq_test` holds for GET /api/v1/<ticket>; fails naming the stage, with the ticket and
-# its events.
+# Waits until `jq_test` holds for [GET /api/v1/<ticket>, its events]; fails naming the stage, with
+# the ticket and its events.
 stage() {
   name="$1" jq_test="$2"
   log "stage: $name"
   deadline=$(( $(date +%s) + stage_timeout ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    if curl -fsS "$engine/api/v1/$ticket" 2>/dev/null | jq -e "$jq_test" >/dev/null 2>&1; then
+    if { curl -fsS "$engine/api/v1/$ticket"; curl -fsS "$engine/api/v1/repos/$repo_key/tickets/$ticket/events"; } 2>/dev/null \
+      | jq -se "$jq_test" >/dev/null 2>&1; then
       log "stage passed: $name"; return 0
     fi
     sleep 2
@@ -114,22 +117,32 @@ run() {
   # 1. The release, with the host agents and this tree's runner (release.yml builds them the same way).
   if [ -z "${E2E_RELEASE:-}" ]; then
     (cd "$repo" && make host-agent >"$work/logs/host-agent-build.log" 2>&1)
-    "$repo/scripts/build-runner.sh" linux-amd64 "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1
+    "$repo/scripts/build-runner.sh" "linux-$(dpkg --print-architecture)" "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1
     (cd "$repo" && MIX_ENV=prod make release >"$work/logs/release-build.log" 2>&1)
     release="$repo/_build/prod/rel/symphony"
-    cp "$work"/runner-dist/symphony-runner-*.tar.gz "$release"/lib/symphony_elixir-*/priv/runner/
+    runners="$(echo "$release"/lib/symphony_elixir-*/priv)/runner"
+    mkdir -p "$runners"
+    cp "$work"/runner-dist/symphony-runner-*.tar.gz "$runners/"
   else
     release="$E2E_RELEASE"
   fi
 
   # 2. The edges. The fixture repository: a bare origin, and Symphony's checkout of it.
-  bare="$work/origins/greet.git"
+  # The bare origin sits where Symphony's clone URL for e2e/greet points (managed_clone_url_base,
+  # set below), so the clone's origin is the URL Symphony expects and pushes go to it.
+  bare="$work/origins/$owner_repo.git"
+  mkdir -p "$(dirname "$bare")"
   git init -q --bare -b main "$bare"
   git clone -q "$bare" "$work/checkout"
   cp -R "$repo/test/fixtures/remote_run_e2e/repo/." "$work/checkout/"
+  printf -- '---\n---\nThe remote-run end-to-end test'"'"'s fixture repository.\n' >"$work/checkout/WORKFLOW.md"
   git -C "$work/checkout" add -A
   git -C "$work/checkout" -c user.name=e2e -c user.email=e2e@example.test commit -qm "chore: the fixture repository"
   git -C "$work/checkout" push -q origin HEAD:main
+  # Symphony's own clone of it (`workspace.source`), made here from the bare origin, so it never
+  # clones from github.com; it fetches the clone's origin before each dispatch.
+  mkdir -p "$work/clones/e2e"
+  git clone -q --no-checkout "file://$bare" "$work/clones/$owner_repo"
 
   python3 -B "$repo/test/support/stubs/github.py" --repo "$owner_repo=$bare" --port 0 \
     --log "$work/logs/github-requests.jsonl" >"$work/logs/github.log" 2>&1 &
@@ -140,16 +153,13 @@ run() {
   # The run image of this tree, built here: the host finds it and pulls nothing.
   image="ghcr.io/tonypine/symphony-run:$(git -C "$repo" rev-parse HEAD:images/run)"
   sudo docker image inspect "$image" >/dev/null 2>&1 \
-    || sudo docker build -q -t "$image" "$repo/images/run" >"$work/logs/run-image-build.log" 2>&1
+    || sudo docker build -t "$image" --build-arg "TARGETARCH=$(dpkg --print-architecture)" "$repo/images/run" \
+      >"$work/logs/run-image-build.log" 2>&1 \
+    || { log "the run image did not build:"; tail -20 "$work/logs/run-image-build.log" >&2; exit 1; }
 
   # 3. A headless Symphony.
   (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/state/control_token")
   printf '{"issues": []}\n' >"$work/issues.json"
-  cat >"$work/WORKFLOW.md" <<'WORKFLOW'
----
----
-The remote-run end-to-end test's fixture repository.
-WORKFLOW
   cat >"$work/symphony.yml" <<YAML
 issues:
   provider: memory
@@ -159,17 +169,27 @@ issues:
 repositories:
   - key: $repo_key
     prefix: GR
-    workflow: $work/WORKFLOW.md
+    workflow: WORKFLOW.md
     route:
       team: E2E
-workspace:
-  repo: $work/checkout
-  github: $owner_repo
+    workspace:
+      source: $owner_repo
 workspaces:
   root: $work/workspaces
-pr_review:
-  mode: polling
+  clones_root: $work/clones
+pull_requests:
   poll_interval_ms: 2000
+execution:
+  harnesses:
+    claude:
+      command: claude --dangerously-skip-permissions --verbose
+      small_model:
+        anthropic: claude-haiku-4-5
+runs:
+  default:
+    harness: claude
+    provider: anthropic
+    model: claude-opus-5-5
 YAML
   port="${E2E_ENGINE_PORT:-4777}"
   engine="http://127.0.0.1:$port"
@@ -183,6 +203,7 @@ YAML
     SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
     SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
     SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
+    ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>'" \
       exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
         >"$work/logs/engine.log" 2>&1
   ) &
@@ -212,13 +233,13 @@ YAML
 
   # 4. The host: this machine, enrolled against the local Symphony at its own HTTPS listener.
   enrolment="$(control POST infrastructure/hosts/enrolment_tokens -d '{"owner_id":"pac_owned"}')"
-  agent_url="$(echo "$enrolment" | jq -r .agent_url)"
+  agent_url="$(printf "%s" "$enrolment" | jq -r .agent_url)"
   case "$agent_url" in https://*) ;; *) log "the enrolment names no https address: $enrolment"; exit 1 ;; esac
   sudo mkdir -p /etc/symphony-agent
-  printf '%s' "$(echo "$enrolment" | jq -r .token)" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
+  printf '%s' "$(printf "%s" "$enrolment" | jq -r .token)" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
   sudo chmod 600 /etc/symphony-agent/enrolment-token
   printf '%s' "$agent_url" | sudo tee /etc/symphony-agent/url >/dev/null
-  echo "$enrolment" | jq -er .ca_pem | sudo tee /etc/symphony-agent/ca.pem >/dev/null
+  printf "%s" "$enrolment" | jq -er .ca_pem | sudo tee /etc/symphony-agent/ca.pem >/dev/null
   log "agent channel at $agent_url"
   curl -fsS --cacert /etc/symphony-agent/ca.pem -o "$work/symphony-agent" "$agent_url/binary/$(dpkg --print-architecture)"
   sudo install -m 0755 "$work/symphony-agent" /usr/local/bin/symphony-agent
@@ -234,20 +255,23 @@ YAML
   # 5. The ticket, stage by stage.
   ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Mark the greeting as changed\",\"ask\":\"Add a comment to greet.sh saying the scripted agent changed it.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
   log "filed $ticket"
-  stage "dispatched to the host" '[.. | strings] | any(test("host"; "i"))'
-  stage "setup steps" '[.. | objects | .step_id? // empty] | any(. == "setup" or . == "prepare")'
-  stage "agent turn" '[.. | objects | .step_id? // empty] | any(. == "implement")'
+  stage "dispatched to the host" '[.. | objects | .host_id? // empty] | length > 0'
+  stage "setup steps" '[.. | objects | select(.type? == "run.prepared")] | length > 0'
+  stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code")] | length > 0'
   stage "pushed" '[.. | objects | .head_sha? // .pushed_sha? // empty] | length > 0'
   stage "PR opened" '[.. | strings] | any(test("https://github.com/e2e/greet/pull/[0-9]+"))'
-  stage "code review run" '[.. | strings] | any(test("review"; "i"))'
-  stage "merged" '[.. | strings] | any(test("^merged$"; "i"))'
-  stage "Done" '.state == "Done" or .situation.state == "Done" or ([.. | strings] | any(. == "Done"))'
+  stage "handoff passed" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "handoff" and .payload.outcome? == "passed")] | length > 0'
 
-  curl -fsS "$gh_url/pulls" | jq -e '.[0].merged == true' >/dev/null \
-    || { log "the GitHub stand-in holds no merged pull request"; exit 1; }
-  git --git-dir "$bare" show main:greet.sh | grep -q "changed by the scripted agent" \
-    || { log "main of the origin does not carry the agent's change"; exit 1; }
-  log "the ticket went from filed to Done"
+  git --git-dir "$bare" show auto/GR-1:greet.sh | grep -q "changed by the scripted agent" \
+    || { log "the origin's auto/GR-1 does not carry the agent's change"; exit 1; }
+  log "the ticket went from filed to an open pull request, run on the host"
+
+  # The ticket is cancelled: its sandbox (container, network, volume) goes, which teardown checks.
+  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
+  for _ in $(seq 120); do
+    [ -z "$(sudo docker ps -a --filter label=symphony.ticket -q; sudo docker volume ls --filter label=symphony.ticket -q)" ] && break
+    sleep 2
+  done
 }
 
 [ $# -ge 1 ] || usage
