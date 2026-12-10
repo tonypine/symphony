@@ -5,9 +5,11 @@ defmodule SymphonyElixir.ToolErrorSentenceTest do
 
   defp symphony_error(error), do: Jason.encode!(%{"error" => error}, pretty: true)
 
-  test "a command that exited non-zero says its code, plainly" do
-    assert ToolErrorSentence.describe("Bash", "Exit code 1\nmix: command not found") == "Exited with code 1."
-    assert ToolErrorSentence.describe("shell", "Exit code 127") == "Exited with code 127."
+  test "a command that exited non-zero reads as the first short line it printed, or as nothing" do
+    assert ToolErrorSentence.describe("Bash", "Exit code 1\n\nmix: command not found\nmore") == "mix: command not found"
+    assert ToolErrorSentence.describe("shell", "Exit code 127") == nil
+    assert ToolErrorSentence.describe("Bash", "Exit code 1\n{\n  \"providers\": [") == nil
+    assert ToolErrorSentence.describe("Bash", "Exit code 1\n" <> String.duplicate("word ", 30)) == nil
     assert ToolErrorSentence.describe("Bash", "Command timed out after 2m 0.0s") == "Took longer than its time limit."
     assert ToolErrorSentence.describe("Bash", "killed") == ToolErrorSentence.unknown_sentence()
   end

@@ -7,8 +7,9 @@ defmodule SymphonyElixir.ToolErrorSentence do
   The sibling of `SymphonyElixir.ErrorSentence` for what an agent's tool answers, not for what
   Symphony stores. It reads the tool's name and its output alone:
 
-    * A command (`Bash`) that exited non-zero reads "Exited with code N.": the agent's own command
-      failing is a normal part of its work.
+    * A command (`Bash`) that exited non-zero reads as the first short line of what it printed
+      ("mix not found"), or as nothing (nil) when it printed none: the agent's own command failing is
+      a normal part of its work, and its exit code says nothing the failure mark does not.
     * A Symphony tool answers `{"error": {...}}`: its `message` when it has one, else the sentence
       `ErrorSentence` gives its `code`, the tag of the error it wraps.
     * A tool of the agent's harness answers `<tool_use_error>…</tool_use_error>`: the first sentence
@@ -24,6 +25,7 @@ defmodule SymphonyElixir.ToolErrorSentence do
   @no_pull_request "No pull request for this branch yet."
   @own_code "Symphony's tool hit an error in its own code."
   @commands ~w(bash shell)
+  @short_line_chars 80
   # A Symphony tool's message before every error had its sentence: it says nothing.
   @empty_messages ["Dynamic tool execution failed."]
 
@@ -35,10 +37,14 @@ defmodule SymphonyElixir.ToolErrorSentence do
   The tool `tool` failed answering `output`: why, in one sentence of at most
   `ErrorSentence.max_length/0` characters (see the moduledoc).
   """
-  @spec describe(String.t() | nil, String.t() | nil) :: String.t()
+  @spec describe(String.t() | nil, String.t() | nil) :: String.t() | nil
   def describe(tool, output) do
     output = if is_binary(output), do: String.trim(output), else: ""
-    tool |> command?() |> sentence(output) |> bound()
+
+    case tool |> command?() |> sentence(output) do
+      nil -> nil
+      sentence -> bound(sentence)
+    end
   end
 
   defp command?(tool) when is_binary(tool), do: String.downcase(tool) in @commands
@@ -46,13 +52,21 @@ defmodule SymphonyElixir.ToolErrorSentence do
 
   defp sentence(true, output) do
     cond do
-      exit = Regex.run(~r/\AExit code (\d+)/, output) -> "Exited with code #{Enum.at(exit, 1)}."
+      output =~ ~r/\AExit code \d+/ -> output |> String.split("\n") |> Enum.drop(1) |> short_line()
       output =~ ~r/\ACommand timed out/i -> "Took longer than its time limit."
       true -> tool_sentence(output)
     end
   end
 
   defp sentence(false, output), do: tool_sentence(output)
+
+  # The first line of a command's output a person reads at a glance: words, not a brace or a dump.
+  defp short_line(lines) do
+    Enum.find_value(lines, fn line ->
+      line = String.trim(line)
+      if String.length(line) in 1..@short_line_chars and line =~ ~r/[[:alpha:]]{2,}.*\s.*[[:alpha:]]{2,}/u, do: line
+    end)
+  end
 
   defp tool_sentence("Internal MCP handler error" <> _rest), do: @own_code
 

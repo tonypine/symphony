@@ -140,7 +140,7 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
     output = result_string(text)
 
     if failed,
-      do: Map.merge(line, %{failed: true, reason: ToolErrorSentence.describe(tool, output)}),
+      do: line |> Map.put(:failed, true) |> put_present(:reason, ToolErrorSentence.describe(tool, output)),
       else: line |> put_present(:summary, ToolRows.summary(tool, output)) |> put_details(ToolRows.details(tool, output))
   end
 

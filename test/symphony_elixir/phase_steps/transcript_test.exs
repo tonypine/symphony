@@ -161,7 +161,7 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
                %{phrase: "Ran which mix"},
                %{phrase: "Read the pull request", symphony: true},
                %{reason: "No pull request for this branch yet.", text: raw},
-               %{reason: "Exited with code 1.", text: "Exit code 1\nmix not found"},
+               %{reason: "mix not found", text: "Exit code 1\nmix not found"},
                %{phrase: "Ran the tests", icon: "testtube.2"},
                %{summary: "3 passed, 1 failed", details: ["test x"]}
              ] = Transcript.lines(text)
@@ -241,7 +241,7 @@ defmodule SymphonyElixir.PhaseSteps.TranscriptTest do
                %{kind: "result", text: "1 failure\n  left: 1", failed: true, reason: "The tool failed.", at: iso},
                %{kind: "tool", text: "Bash", tool: "Bash", at: iso},
                %{kind: "result", text: "", at: iso},
-               %{kind: "result", text: "Exit code 2\nno such file", failed: true, reason: "Exited with code 2.", at: iso}
+               %{kind: "result", text: "Exit code 2\nno such file", failed: true, reason: "no such file", at: iso}
              ]
     end
 

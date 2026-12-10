@@ -301,7 +301,7 @@ public struct ConversationActionRow: View {
     private var expandable: Bool { !row.detail.isEmpty }
 
     @ViewBuilder private var componentBody: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 guard expandable else { return }
                 withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { open.toggle() }
@@ -315,18 +315,49 @@ public struct ConversationActionRow: View {
             .accessibilityAddTraits(expandable ? .isButton : [])
             .accessibilityHint(expandable ? (open ? "Hides what came back" : "Shows what came back") : "")
             if open, expandable {
-                Text(row.detail)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .lineLimit(Self.detailLines)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .padding(.leading, Self.markWidth + DesignTokens.Space.s2)
+                detail
+                    .padding(.top, DesignTokens.Space.s1)
+                    .padding(.bottom, DesignTokens.Space.s2)
                     .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What the row unfolds to, attached to it: a hairline leader dropping from the mark's centre, the content at the
+    /// phrase's start. Items read in the regular style; only a command's output is monospace.
+    private var detail: some View {
+        HStack(alignment: .top, spacing: Self.markWidth / 2 + DesignTokens.Space.s2 - HairlineDivider.thickness) {
+            HairlineDivider(.vertical)
+            Group {
+                switch row.detail {
+                case .none:
+                    EmptyView()
+                case let .items(items):
+                    VStack(alignment: .leading, spacing: Self.itemSpacing) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            Text(item)
+                                .font(DesignTokens.TypeStyle.secondary.font)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                case let .output(output):
+                    Text(output)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .lineLimit(Self.detailLines)
+                        .truncationMode(.tail)
+                        .lineSpacing(Self.itemSpacing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(.vertical, Self.itemSpacing)
+        }
+        .padding(.leading, Self.markWidth / 2)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var line: some View {
@@ -352,7 +383,7 @@ public struct ConversationActionRow: View {
                     .opacity(hovered || open ? 1 : 0)
             }
         }
-        .frame(minHeight: Self.markWidth)
+        .frame(minHeight: Self.lineHeight)
         .contentShape(Rectangle())
     }
 
@@ -387,6 +418,12 @@ public struct ConversationActionRow: View {
 
     /// The mark's square, and the indent of what came back.
     static let markWidth: CGFloat = 16
+    /// A row's line: its mark with room above and below.
+    static let lineHeight: CGFloat = 20
+    /// Between two rows.
+    public static let rowSpacing: CGFloat = DesignTokens.Space.s1
+    /// Between a row's items, tighter than between rows.
+    static let itemSpacing: CGFloat = 2
     /// How many lines of what came back the disclosure shows.
     static let detailLines = 14
     static let failedSymbol = "xmark.circle.fill"
@@ -432,7 +469,7 @@ struct ConversationActionRows: View {
     let actions: [RunAction]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: ConversationActionRow.rowSpacing) {
             ForEach(Array(ActionRow.rows(actions).enumerated()), id: \.offset) { _, row in
                 ConversationActionRow(row: row)
             }
@@ -471,6 +508,8 @@ public struct ConversationFact: View {
                 .frame(minHeight: StepListMetrics.rowHeight)
         case let .changes(changes):
             ConversationChanges(changes: changes)
+        case let .conductor(message):
+            ConductorRunNote(message: message, showsTime: false)
         }
     }
 }

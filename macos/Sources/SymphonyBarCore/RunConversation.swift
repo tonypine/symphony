@@ -50,14 +50,24 @@ public struct ActionRow: Equatable {
     public var icon: String
     /// "Ran the tests", "Read lib/app.ex", "Check the runtimes".
     public var phrase: String
-    /// "12 passed" on success; why on a failure ("Exited with code 1.").
+    /// What the disclosure shows under the row.
+    public enum Detail: Equatable {
+        /// Nothing: the row does not unfold.
+        case none
+        /// Items of the row, in the regular text style: a group's files, the tests a Symphony tool names as failed.
+        case items([String])
+        /// What a command or search returned, as it came back, in monospace.
+        case output(String)
+
+        public var isEmpty: Bool { self == .none }
+    }
+
+    /// "12 passed" on success; why on a failure ("mix not found"). Nil when there is nothing short to say.
     public var outcome: String?
     public var failed: Bool
-    /// What the disclosure shows: what an agent's tool returned, whole; what a Symphony tool's answer names to unfold
-    /// (`TranscriptLine.details`). Empty when there is nothing, and the row does not unfold.
-    public var detail: String
+    public var detail: Detail
 
-    public init(actor: Actor, icon: String, phrase: String, outcome: String? = nil, failed: Bool = false, detail: String = "") {
+    public init(actor: Actor, icon: String, phrase: String, outcome: String? = nil, failed: Bool = false, detail: Detail = .none) {
         self.actor = actor
         self.icon = icon
         self.phrase = phrase
@@ -72,9 +82,26 @@ public struct ActionRow: Equatable {
         icon = call?.icon ?? Self.icon(of: call?.tool)
         phrase = call?.phrase ?? call.map(Self.fallbackPhrase) ?? Self.unknownPhrase
         failed = action.failed
-        outcome = failed ? (action.result?.reason ?? Self.failedWords) : action.result?.summary
-        // A Symphony tool's row never shows its raw answer: only what its answer names to unfold.
-        detail = actor == .symphony ? (action.result?.details ?? []).joined(separator: "\n") : action.result?.text ?? ""
+        outcome = failed ? action.result?.reason.flatMap(Self.outcome) : action.result?.summary
+        detail = Self.detail(action, actor: actor, failed: failed)
+    }
+
+    /// A reason worth a clause: an exit code alone says nothing a failure mark does not.
+    static func outcome(_ reason: String) -> String? {
+        reason.range(of: #"^Exited with code \d+\.?$"#, options: .regularExpression) == nil ? reason : nil
+    }
+
+    /// A Symphony tool's row never shows its raw answer, only the items it names; a write or an edit that went
+    /// through, nor a read, shows nothing (its phrase says it all); a command, a search and any failure show what came
+    /// back, its exit code line dropped.
+    static func detail(_ action: RunAction, actor: Actor, failed: Bool) -> Detail {
+        guard let result = action.result else { return .none }
+        if actor == .symphony { return result.details.isEmpty ? .none : .items(result.details) }
+        let kind = action.call?.tool.map(ActionGist.kind)
+        if !failed, kind == ActionGist.write || kind == ActionGist.edit || kind == ActionGist.read { return .none }
+        let output = result.text.replacingOccurrences(of: #"^Exit code \d+\n?"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+        return output.isEmpty ? .none : .output(output)
     }
 
     /// The line read as one string: "Ran the tests · 12 passed".
@@ -126,13 +153,19 @@ public struct ActionRow: Equatable {
         return rows
     }
 
+    /// Reads side by side as one row, their paths its items; searches as one, their patterns.
     static func grouped(_ kind: String, _ rows: [ActionRow]) -> ActionRow {
-        let phrase = kind == ActionGist.read ? "Read " + ActionGist.counted(rows.count, "file") : "Searched \(rows.count) times"
-        return ActionRow(actor: .agent, icon: rows[0].icon, phrase: phrase, detail: rows.map(\.text).joined(separator: "\n"))
+        let read = kind == ActionGist.read
+        let phrase = read ? "Read " + ActionGist.counted(rows.count, "file") : "Searched \(rows.count) times"
+        let items = rows.map { row in Self.dropping(read ? "Read " : "Searched for ", from: row.text) }
+        return ActionRow(actor: .agent, icon: rows[0].icon, phrase: phrase, detail: .items(items))
+    }
+
+    static func dropping(_ prefix: String, from text: String) -> String {
+        text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : text
     }
 
     static let unknownPhrase = "Used a tool"
-    static let failedWords = "Failed."
 }
 
 /// What a group of actions did, in one line: "wrote RecentlyDone.swift, ran 2 commands". Built from each call's tool and
@@ -509,6 +542,8 @@ public struct RunFact: Equatable, Identifiable {
         /// The checks one test proves, in the order the run proved them.
         case provedChecks(test: String, checkIDs: [String])
         case changes(RunChanges)
+        /// The Conductor's words while it watched the run, with the guidance it sent.
+        case conductor(ConductorMessage)
     }
 
     /// The event's id, with the kind's when one event gives more than one fact.

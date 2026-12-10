@@ -33,7 +33,7 @@ final class ActionRowTests: XCTestCase {
             call: call("mcp__symphony__run_tests", phrase: "Ran the tests", icon: "testtube.2", symphony: true),
             result: TranscriptLine(kind: .result, text: #"{"passed":3,"failed":1}"#, summary: "3 passed, 1 failed", details: ["test x"])
         ).row
-        XCTAssertEqual(passed, ActionRow(actor: .symphony, icon: "testtube.2", phrase: "Ran the tests", outcome: "3 passed, 1 failed", detail: "test x"))
+        XCTAssertEqual(passed, ActionRow(actor: .symphony, icon: "testtube.2", phrase: "Ran the tests", outcome: "3 passed, 1 failed", detail: .items(["test x"])))
         XCTAssertEqual(passed.text, "Ran the tests · 3 passed, 1 failed")
 
         let failed = RunAction(
@@ -41,23 +41,40 @@ final class ActionRowTests: XCTestCase {
             result: TranscriptLine(kind: .result, text: #"{"error":{"code":"{:gh_failed, …}"}}"#, failed: true, reason: "A GitHub command failed.")
         ).row
         XCTAssertTrue(failed.failed)
-        XCTAssertEqual(failed.detail, "", "a Symphony tool's raw error never shows")
+        XCTAssertEqual(failed.detail, .none, "a Symphony tool's raw error never shows")
         XCTAssertEqual(failed.text, "Read the pull request · A GitHub command failed")
     }
 
     func testAnAgentToolReadsFromItsPhraseAndUnfoldsWhatCameBack() {
         let row = RunAction(
             call: call("Bash", phrase: "Check the runtimes"),
-            result: TranscriptLine(kind: .result, text: "Exit code 1\nmix not found", failed: true, reason: "Exited with code 1.")
+            result: TranscriptLine(kind: .result, text: "Exit code 1\nmix not found", failed: true, reason: "mix not found")
         ).row
-        XCTAssertEqual(row, ActionRow(actor: .agent, icon: "terminal", phrase: "Check the runtimes", outcome: "Exited with code 1.", failed: true, detail: "Exit code 1\nmix not found"))
-        XCTAssertEqual(row.text, "Check the runtimes · Exited with code 1")
+        XCTAssertEqual(row, ActionRow(actor: .agent, icon: "terminal", phrase: "Check the runtimes", outcome: "mix not found", failed: true, detail: .output("mix not found")))
+        XCTAssertEqual(row.text, "Check the runtimes · mix not found")
+
+        // An exit code alone is no outcome, and never shows again in what came back.
+        let silent = RunAction(
+            call: call("Bash", phrase: "Ran make"),
+            result: TranscriptLine(kind: .result, text: "Exit code 2", failed: true, reason: "Exited with code 2.")
+        ).row
+        XCTAssertNil(silent.outcome)
+        XCTAssertEqual(silent.detail, .none)
+        XCTAssertEqual(silent.text, "Ran make")
+
+        // A write, an edit or a read that went through has its phrase alone; a search shows what it found.
+        let edit = RunAction(call: call("Edit", phrase: "Edited a.ex · +1 −0"), result: TranscriptLine(kind: .result, text: "The file has been updated.")).row
+        XCTAssertEqual(edit.detail, .none)
+        XCTAssertFalse(edit.detail.isEmpty == false)
+        let grep = RunAction(call: call("Grep", phrase: "Searched for “x”"), result: TranscriptLine(kind: .result, text: "lib/a.ex")).row
+        XCTAssertEqual(grep.detail, .output("lib/a.ex"))
+        XCTAssertEqual(RunAction(call: call("Bash", phrase: "Ran x")).row.detail, .none)
     }
 
     func testALineSavedBeforeRowsReadsWithoutItsToolsName() {
         let old = RunAction(call: TranscriptLine(kind: .tool, text: "Bash: mix test", tool: "Bash"), result: TranscriptLine(kind: .result, text: "boom", failed: true)).row
         XCTAssertEqual(old.phrase, "mix test")
-        XCTAssertEqual(old.outcome, ActionRow.failedWords)
+        XCTAssertNil(old.outcome)
         XCTAssertEqual(RunAction(call: TranscriptLine(kind: .tool, text: "Odd", tool: "Odd")).row.phrase, ActionRow.unknownPhrase)
         XCTAssertEqual(RunAction(result: TranscriptLine(kind: .result, text: "x")).row.phrase, ActionRow.unknownPhrase)
         XCTAssertEqual(ActionRow.icon(of: "Edit"), "pencil")
@@ -76,7 +93,9 @@ final class ActionRowTests: XCTestCase {
 
         let rows = ActionRow.rows([read("a.ex"), read("b.ex"), grep("x"), grep("y"), grep("z"), edit, read("c.ex"), failedRead])
         XCTAssertEqual(rows.map(\.phrase), ["Read 2 files", "Searched 3 times", "Edited a.ex · +1 −0", "Read c.ex", "Read gone.ex"])
-        XCTAssertEqual(rows[0].detail, "Read a.ex\nRead b.ex")
+        XCTAssertEqual(rows[0].detail, .items(["a.ex", "b.ex"]))
+        XCTAssertEqual(rows[1].detail, .items(["“x”", "“y”", "“z”"]))
+        XCTAssertEqual(ActionRow.dropping("Read ", from: "Edited x"), "Edited x")
         XCTAssertEqual(ActionRow.rows([]), [])
     }
 }
