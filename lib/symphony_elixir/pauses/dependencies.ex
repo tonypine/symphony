@@ -168,43 +168,26 @@ defmodule SymphonyElixir.Pauses.Dependencies do
 
   # The repo's terminal states; a ticket of a repo the config doesn't name reads the workflow's own.
   defp repo_terminal_states(repo_key) do
-    case settings_for(repo_key) do
+    case is_binary(repo_key) && Config.settings_for_repo(repo_key) do
       {:ok, settings} -> settings.tracker.terminal_states
-      {:error, _reason} -> []
+      _unnamed -> Config.settings!().tracker.terminal_states
     end
   end
 
-  defp settings_for(repo_key) when is_binary(repo_key) do
-    with {:error, _reason} <- Config.settings_for_repo(repo_key), do: Config.settings()
-  end
+  # A polled Linear issue that stands for a Symphony ticket is read on the ticket's record.
+  defp record(%Issue{id: linear_id}, opts) do
+    issue_id = TicketRecord.ticket_id_for_linear(linear_id, store: store(opts))
 
-  defp settings_for(_repo_key), do: Config.settings()
-
-  defp record(%Issue{id: issue_id}, opts) do
     case store(opts).get_ticket_state(issue_id) do
       {:error, reason} ->
         Logger.warning("Failed to read the record of issue_id=#{issue_id} to lift its pause: #{inspect(reason)}")
         :error
 
       nil ->
-        symphony_ticket(issue_id, opts)
+        :none
 
       stored ->
         {:ok, TicketState.normalize(stored)}
-    end
-  end
-
-  # A polled Linear issue that stands for a Symphony ticket: the record is the ticket's.
-  defp symphony_ticket(linear_id, opts) do
-    case TicketRecord.ticket_id_for_linear(linear_id, store: store(opts)) do
-      ^linear_id ->
-        :none
-
-      ticket_id ->
-        case store(opts).get_ticket_state(ticket_id) do
-          %{} = stored -> {:ok, TicketState.normalize(stored)}
-          _none_or_unreadable -> :none
-        end
     end
   end
 
