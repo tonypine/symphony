@@ -497,7 +497,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     test_pid = self()
 
     # Stays in flight until the test releases it, as a write behind a busy lock or a large day.
-    Application.put_env(:symphony_elixir, :audit_log_writer_record_agent_update, fn entry, _update, _delta ->
+    Application.put_env(:symphony_elixir, :audit_log_writer_record_agent_update, fn entry, _update, _delta, _opts ->
       send(test_pid, {:audit_write_started, self(), entry})
 
       receive do

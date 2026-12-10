@@ -68,18 +68,7 @@ defmodule SymphonyElixir.AuditLog.WriterTest do
   test "writes the events still queued when it stops", %{entry: entry, audit_dir: audit_dir} do
     test_pid = self()
 
-    # The first write holds until the test releases it, so the rest queue up behind it.
-    Application.put_env(:symphony_elixir, :audit_log_writer_record_agent_update, fn entry, update, delta ->
-      unless Process.get(:held) do
-        Process.put(:held, true)
-        send(test_pid, :writing)
-        receive do: (:release -> :ok)
-      end
-
-      SymphonyElixir.AuditLog.record_agent_update(entry, update, delta)
-    end)
-
-    on_exit(fn -> Application.delete_env(:symphony_elixir, :audit_log_writer_record_agent_update) end)
+    hold_first_write(test_pid)
 
     name = :"audit_writer_#{System.unique_integer([:positive])}"
     writer = start_supervised!(Supervisor.child_spec({Writer, name: name}, restart: :temporary))
@@ -98,6 +87,45 @@ defmodule SymphonyElixir.AuditLog.WriterTest do
     assert [%{"event_type" => "token_usage_delta"}, first, second] = events(audit_dir)
     assert %{"event_type" => "pr_opened", "url" => "https://github.com/acme/repo/pull/1"} = first
     assert %{"event_type" => "pr_opened", "url" => "https://github.com/acme/repo/pull/2"} = second
+  end
+
+  # A queued write keeps the directory it was recorded under: another test's writes still queued
+  # when this file's setup points the audit log at its own directory never land in its file.
+  test "writes an event to the directory current when it was recorded, not when it is written", %{entry: entry, audit_dir: audit_dir, test_root: test_root} do
+    hold_first_write(self())
+    name = :"audit_writer_#{System.unique_integer([:positive])}"
+    writer = start_supervised!({Writer, name: name})
+
+    assert :ok = Writer.record_agent_update(entry, update(), token_delta(), name)
+    assert_receive :writing
+    assert :ok = Writer.record_pr_opened(entry, "https://github.com/acme/repo/pull/3", name)
+    assert :ok = Writer.record(%{event_type: "test_event", run_id: "run-1"}, name)
+
+    other_dir = Path.join(test_root, "other-audit")
+    Application.put_env(:symphony_elixir, :audit_log_dir, other_dir)
+    send(writer, :release)
+    assert :ok = Writer.flush(name)
+
+    assert [%{"event_type" => "token_usage_delta"}, %{"event_type" => "pr_opened", "url" => "https://github.com/acme/repo/pull/3"}, %{"event_type" => "test_event"}] =
+             events(audit_dir)
+
+    refute File.exists?(other_dir)
+  end
+
+  # The writer's first write holds until the test sends the writer `:release`, so the rest queue
+  # up behind it.
+  defp hold_first_write(test_pid) do
+    Application.put_env(:symphony_elixir, :audit_log_writer_record_agent_update, fn entry, update, delta, opts ->
+      unless Process.get(:held) do
+        Process.put(:held, true)
+        send(test_pid, :writing)
+        receive do: (:release -> :ok)
+      end
+
+      SymphonyElixir.AuditLog.record_agent_update(entry, update, delta, opts)
+    end)
+
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :audit_log_writer_record_agent_update) end)
   end
 
   defp wait_for_message_queue(pid, length) do
