@@ -32,7 +32,7 @@ defmodule SymphonyElixir.RunnerTest do
   end
 
   defp options(context, plug \\ fn conn -> Req.Test.json(conn, %{"applied_through" => 0}) end) do
-    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug], walk: &walk_until_stopped/1]
+    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug], walk: &walk_until_stopped/1, set_tool_homes: fn -> :ok end]
   end
 
   # A walk at its code step until the host agent stops it.
@@ -66,6 +66,20 @@ defmodule SymphonyElixir.RunnerTest do
     assert Task.await(task) == {:ended, :stopped}
     refute File.exists?(context.socket)
     refute Process.whereis(ReportBuffer)
+  end
+
+  test "a runner points the tools' homes at the sandbox user's before its walk runs a command", context do
+    test = self()
+    {:ok, homes} = Agent.start_link(fn -> :unset end)
+    walk = fn _spec -> send(test, {:walked, Agent.get(homes, & &1)}) && walk_until_stopped(nil) end
+    options = Keyword.merge(options(context), walk: walk, set_tool_homes: fn -> Agent.update(homes, fn _unset -> :set end) end)
+    task = Task.async(fn -> Runner.run(argv(context), options) end)
+
+    assert_receive {:walked, :set}
+
+    wait_for(fn -> File.exists?(context.socket) end)
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
   end
 
   test "a walk that ends ends the run, once its reports reached Symphony", context do
