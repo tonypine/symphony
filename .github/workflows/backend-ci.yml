@@ -186,14 +186,18 @@ jobs:
 
       # On a cache miss mise-action downloads mise as a zip and unpacks it with `unzip`, which the
       # windows-latest image (win25) no longer has on its path: the step failed whenever the cache
-      # missed and passed when it hit. Git for Windows ships an unzip.
+      # missed and passed when it hit. Git for Windows has no unzip either, so install one with
+      # Chocolatey, which the image carries.
       - name: Put an unzip on the path
         shell: pwsh
         working-directory: .
         run: |
-          $gitUsrBin = Join-Path $env:ProgramFiles 'Git\usr\bin'
-          if (-not (Test-Path (Join-Path $gitUsrBin 'unzip.exe'))) { throw "no unzip.exe in $gitUsrBin" }
-          $gitUsrBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          choco install unzip --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "choco install unzip failed: $LASTEXITCODE" }
+          $chocoBin = Join-Path $env:ChocolateyInstall 'bin'
+          $chocoBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$chocoBin;$env:PATH"
+          unzip -v
 
       - name: Set up Go
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
