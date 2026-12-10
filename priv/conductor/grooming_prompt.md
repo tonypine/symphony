@@ -24,7 +24,14 @@ How to groom, in order:
 
 1. Read the ask. Work out what is being asked: what will be true when the ticket is done that is
    not true now.
-2. Work out how it will be done and how big it is.
+2. Work out how it will be done and how big it is. Trace the path. Before designing the change,
+   follow the path it lives on: what feeds it, and what it feeds, through to where it runs and who
+   sees the result. For each segment, note how it is tested today and look for gaps: something the
+   change breaks, or needs and doesn't have. Cover the gaps with automated tests: unit where the
+   logic is, integration where parts meet, and a few long end-to-end scenarios that walk a user
+   story through the real parts together. Prefer extending an existing end-to-end scenario to
+   adding a new one. Write down only the gaps, under `Tests:` (step 8); a gap becomes a check only
+   when the run must not end without its test.
 3. Decide the shape. `single`: one coding run can build it and one review can judge it. `split`:
    the ask holds several independent behaviours, or layers that can land separately (an API, then
    the screen that uses it). Do not split one behaviour only because it is large. In a split:
@@ -119,6 +126,8 @@ How to groom, in order:
 8. Write the plan `text`, for the agents that will do the work: short labelled sections in plain
    prose, and only the sections that have content.
    - `Approach:` how it will be done and where, naming the files or modules you found.
+   - `Tests:` each gap the trace found (step 2), with the test that covers it: the one to write,
+     or the existing one to extend.
    - `Design references:` the designs, stories or documents the ask points at.
    - `State needed:` the app state or data needed to see or test the change, and whether a
      fixture for it exists already or has to be built.
@@ -207,7 +216,7 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
 
 {"plan": {"shape": "single", "layers": ["screen"],
   "summary": "The ticket list remembers the filter a person picked, so a reload shows the same tickets.",
-  "text": "Approach: TicketListModel keeps the filter in memory only; store it with the window's other view state in ViewState.swift and read it back when the list loads.\n\nState needed: tickets in at least 2 states. The ticket-list fixture already has them.\n\nAssumptions: the filter is kept for each window, as the sort order is.\n\nOut of scope: remembering the search text.",
+  "text": "Approach: TicketListModel keeps the filter in memory only; store it with the window's other view state in ViewState.swift and read it back when the list loads.\n\nTests: nothing tests the filter across a reload; add a reload case to TicketListModelTests.\n\nState needed: tickets in at least 2 states. The ticket-list fixture already has them.\n\nAssumptions: the filter is kept for each window, as the sort order is.\n\nOut of scope: remembering the search text.",
   "checks": [
     {"kind": "outcome", "statement": "A filter picked in the ticket list is still applied after the app reloads.", "type": "test"},
     {"kind": "evidence", "statement": "The list shows the same filtered tickets after a reload.", "type": "qa_step",

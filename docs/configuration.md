@@ -2964,6 +2964,9 @@ exactly as before.
   cannot change it. It is not held to one model turn, and it may take `grooming_timeout_ms`. When
   the workspace cannot be made, or the run is on another host (`worker.ssh_hosts`), it runs in an
   empty folder and plans from the facts alone. Its prompt is `priv/conductor/grooming_prompt.md`.
+- Before it plans, the turn traces the path the change lives on, from what feeds it to who sees the
+  result, and writes under `Tests:` in the plan's `text` only the test gaps it found, each with the
+  test to write or the existing one to extend.
 - Its facts (`GET /api/v1/tickets/<identifier>/facts?junction=grooming`) are every ask, the
   ticket's title, identifier, repo and labels, the person's decisions, notes and answers, the layer
   names a plan may use (`screen`, `gallery`, `api`, `logic`, `config`, `tests`, `tooling`, `docs`),

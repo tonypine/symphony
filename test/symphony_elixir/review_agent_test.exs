@@ -669,6 +669,8 @@ defmodule SymphonyElixir.ReviewAgentTest do
       assert_receive {:review_agent_sequence_call, 1, prompt, _opts}
       assert prompt =~ "Correctness: bugs in the changed code"
       assert prompt =~ "Tests: each new branch, error path and edge case the diff adds has a test"
+      assert prompt =~ "The path: trace the path the change lives on: what feeds it, and what it feeds"
+      assert prompt =~ "Request changes for each gap the diff and its tests leave uncovered"
       assert prompt =~ "Error handling:"
       assert prompt =~ "The repo's code rules: read the repo's agent instructions (`AGENTS.md`, `CLAUDE.md`)"
       assert prompt =~ "Narrow scope is a code rule"
