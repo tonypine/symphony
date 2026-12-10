@@ -98,8 +98,9 @@ jobs:
         if: always()
         run: scripts/ci/linux-host-e2e.sh --teardown "$E2E_WORK"
 
+      # Every run's logs, green ones too, so a passing run can be read back.
       - name: Upload the run's logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-host-e2e-logs
