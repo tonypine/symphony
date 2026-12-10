@@ -8,7 +8,9 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   `https://<this machine's tailnet name>/agent`, read from `tailscale status --json`. A caller that
   knows better passes the address itself (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`'s
   `agent_url`); tests set it under `:host_agent` `url` in the app's environment, or the Tailscale
-  CLI it asks under `tailscale_cli`.
+  CLI it asks under `tailscale_cli`. A Symphony started without the Mac app, on a machine with no
+  Tailscale (a Linux server, CI), names its address in `SYMPHONY_AGENT_URL`, which the release reads
+  at boot (`set_url_from_env/1`) into that same `url`.
 
   At start (a task after the HTTP server, `child_spec/1`), `publish/2` has Serve publish every path
   a host or a machine uses on that address (`served_paths/0`): the agent channel with the agent's
@@ -29,11 +31,39 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   @type outcome :: {:ok, String.t()} | {:skipped, String.t()} | {:error, term()}
 
   @app_cli "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  @url_env "SYMPHONY_AGENT_URL"
   @served_paths ["/agent", "/join", "/run-api"]
 
   @doc "The paths of the address Tailscale Serve publishes to the tailnet for hosts and machines."
   @spec served_paths() :: [String.t()]
   def served_paths, do: @served_paths
+
+  @doc """
+  Configures the agent channel's address from `SYMPHONY_AGENT_URL` (`value`), as the moduledoc
+  says: an `http://` or `https://` address with a host, `/agent` added when it does not end in it.
+  Unset or blank leaves the configuration as it is; anything else is refused, naming the variable.
+  """
+  @spec set_url_from_env(String.t() | nil) :: :ok | {:error, String.t()}
+  def set_url_from_env(value \\ System.get_env(@url_env)) do
+    case String.trim(value || "") do
+      "" ->
+        :ok
+
+      url ->
+        case URI.new(url) do
+          {:ok, %URI{scheme: scheme, host: host}} when scheme in ["http", "https"] and host not in [nil, ""] ->
+            Application.put_env(:symphony_elixir, :host_agent, Keyword.put(config(), :url, agent_path(url)))
+
+          _not_an_address ->
+            {:error, "#{@url_env} is #{inspect(url)}; it takes the http:// or https:// address hosts reach Symphony at"}
+        end
+    end
+  end
+
+  defp agent_path(url) do
+    url = String.trim_trailing(url, "/")
+    if String.ends_with?(url, "/agent"), do: url, else: url <> "/agent"
+  end
 
   @doc "The agent channel's address, or nil when no address is configured and Tailscale names none."
   @spec resolve(runner()) :: String.t() | nil
