@@ -49,6 +49,7 @@ agent-credential hash.
 | `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its apply's `steps` and its failure's `cause` (null until the apply ticket) | `environments/1` (`:all`) |
 | `GET /api/v1/infrastructure/image_pull_credential` | `set`: whether the image pull credential is set, `refused`: whether ghcr refused it (until it is replaced), never its value | `image_pull_credential_state/0` |
 | `GET /api/v1/infrastructure/claude` | `connected`, `expired`, `set_at`, `expires_at`: where Symphony's Claude connection stands, never the token | `claude_connection/1` |
+| `GET /api/v1/infrastructure/address` | `active`, `pending` (a switch under way, or the last one that failed), `retiring`, `choices` (each Tailscale network account with this Mac's name, each Cloudflare account with its zones), `funnel_ports` | `Address.view/1` |
 
 **Control API**, behind the control token as every `/api/v1/control` route. `kind` is `host` (an account at a
 host provider) or `domain` (at a domain provider). The router keeps Phoenix from logging these routes'
@@ -73,6 +74,7 @@ still uses an account) is the message.
 | `POST …/claude/login` | none | `start_claude_login/0` → `login_id`, `url`: Connect Claude. `ClaudeLogin` starts Claude Code's own `claude setup-token` (`claude` on Symphony's `PATH`) in a pseudo-terminal it owns (`script`), with `BROWSER` set to `true` so it opens no browser and prints the sign-in address instead; the person opens `url` and signs in. One login at a time: a new one ends the one before it. Claude Code missing is `422` `claude_code_not_found` |
 | `POST …/claude/login/:id/code` | `code` | `submit_claude_login_code/2`: the code the sign-in page showed is typed into the login; the long-lived token Claude Code prints is kept as the application secret `@symphony/CLAUDE_CODE_OAUTH_TOKEN` with `expires_at` a year after it is put (`put_claude_token/1`), and the answer is the connection; a dispatch cycle runs at once. A wrong code, Claude Code exiting, or no code for 10 minutes ends the login with its reason (`422`) and stores nothing; a login that ended or never was is `404` `unknown_login`. Reading Claude Code's output is confined to `ClaudeLogin.Output`; the token is in no log, event, answer or error |
 | `POST …/claude/disconnect` | none | `disconnect_claude/0`: the token is deleted from the secret store and the index (`infrastructure.secret_removed`); answers the connection, not connected |
+| `POST …/address` | `via` (`tailscale` or `cloudflare`), `account_id`, `zone`, `subdomain` | `Address.switch/2`: the choice is checked and kept, the answer is the view with the address coming up, and the switch goes on in a task (section Symphony's address). `409` `switch_running` while one runs; a choice it can't use is `422` with its sentence |
 
 **Agent channel** (`lib/symphony_elixir_web/controllers/agent_channel_controller.ex`), the host agent's
 routes, apart from the control API because the caller is a machine. Every route but the enrolment and the
@@ -316,6 +318,36 @@ again from a start after the send on its old build, or after 10 minutes with no 
 per attempt, at most an hour); a newer served build is sent at once. Each outcome is an
 `infrastructure.agent_update` event on the host's ledger (`from`, `to`, `outcome`, `error`) and an
 `agent_update` log line.
+
+## Symphony's address
+
+Symphony's own public address, where GitHub's and Linear's webhooks arrive and hosts enrol, is state
+Symphony keeps (`PublicAddress`, table `symphony_infrastructure_public_addresses`), never a symphony.yml key.
+`Address` owns it; every step is an event on the infrastructure stream (`address_chosen`, `address_checked`,
+`address_activated`, `address_consumers_moved`, `address_failed`, `address_retired`), and the Mac app reads
+the view again on each notice. Nothing polls.
+
+- **Tailscale:** the name is this Mac's tailnet name, fixed. `Funnel` publishes only the public paths
+  (`Address.public_paths/0`: the two webhooks, health, `/agent`, `/join`, `/run-api`) to `127.0.0.1:<port>`
+  on port 443; Funnel serves 443, 8443 and 10000 only, and Tailscale must run on the Mac.
+- **Cloudflare:** a zone of the account and a subdomain. One named tunnel per account (`symphony`,
+  `config_src: cloudflare`), its ingress put through the API (each live name, the public paths only, then
+  `http_status:404`), a proxied CNAME to `<tunnel>.cfargotunnel.com` found and updated, never duplicated (a
+  record of another type is refused with a sentence). The tunnel token is a secret
+  (`provider_credential`, owned by the address) and reaches `cloudflared tunnel run` in `TUNNEL_TOKEN`
+  only; `Tunnels` supervises it, restarting with backoff, and tells `Address` when it stops so the address
+  says so at once. `cloudflared` is installed with Homebrew when missing.
+- **The switch:** bring the new address up, then check it from outside (`Reachability`: the name resolved
+  at 1.1.1.1, `GET https://<ip>/api/v1/health` with SNI, 36 tries 5 s apart). Only then: it becomes
+  active, GitHub's hooks move (`WebhookSetup.move_to/2`), Linear's webhooks move
+  (`Linear.WebhookAddress.move_to/2`), and hosts get its `/agent` as `:host_agent` `url` (unless the
+  operator set one). Then the old address is taken down, unless a consumer didn't move: it stays
+  `retiring` and choosing the new address again retries. A failed check moves nothing: the record is
+  `failed` with the sentence, the connector stops, the tunnel and DNS record stay for the next try.
+- **At start:** a switch cut short is `failed`; the active and retiring addresses come up again on the
+  port Symphony listens on (Funnel again, or the ingress put again and the connector run).
+- Hosts enrolled before a switch keep the address they enrolled with; a Funnel set by hand, with no
+  record, is not taken down.
 
 ## Invariants
 

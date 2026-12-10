@@ -21,6 +21,7 @@ defmodule SymphonyElixir.Application do
 
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.SystemSchema
+  alias SymphonyElixir.Infrastructure.{Address, Tunnels}
 
   @required_runtime_functions [
     {SymphonyElixir.ProjectGuidePrompt, :append_to_prompt, 4},
@@ -144,8 +145,8 @@ defmodule SymphonyElixir.Application do
              SymphonyElixir.Infrastructure.AgentUrl,
              # After the HTTP server and Serve's publish: the connectors of Symphony's public address,
              # then the address, which brings its addresses up again at start.
-             {SymphonyElixir.Infrastructure.Tunnels, on_stop: &SymphonyElixir.Infrastructure.Address.tunnel_stopped/2},
-             SymphonyElixir.Infrastructure.Address,
+             {Tunnels, on_stop: &Address.tunnel_stopped/2},
+             Address,
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.
              this_mac_child_spec(),
              # After the HTTP server: a relay forwards to the port it listens on.

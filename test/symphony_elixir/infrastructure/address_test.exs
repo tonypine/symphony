@@ -28,13 +28,15 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     on_exit(fn ->
       RunStore.clear()
       File.rm_rf(dir)
-      if previous, do: Application.put_env(:symphony_elixir, :host_agent, previous), else: Application.delete_env(:symphony_elixir, :host_agent)
+      restore_app_env(:host_agent, previous)
     end)
 
-    cloudflare = start_supervised!({Agent, fn -> %{tunnels: %{}, records: %{}, ingress: %{}, healthy: true, next: 1, refuse: %{}} end}, id: :cloudflare)
+    empty = %{tunnels: %{}, records: %{}, ingress: %{}, healthy: true, next: 1, refuse: %{}}
+    cloudflare = start_supervised!({Agent, fn -> empty end}, id: :cloudflare)
     cloudflare_api(cloudflare)
 
-    {:ok, network} = Infrastructure.add_provider_account("prv_tailscale", %{name: "main", credentials: %{oauth_client_id: "client", oauth_client_secret: "marker"}})
+    tailnet_credentials = %{oauth_client_id: "client", oauth_client_secret: "marker"}
+    {:ok, network} = Infrastructure.add_provider_account("prv_tailscale", %{name: "main", credentials: tailnet_credentials})
     {:ok, domain} = Infrastructure.add_domain_provider_account("dpv_cloudflare", %{name: "main", credentials: %{api_token: "cf-marker-token"}})
     assert domain.zones == ["tp.dev.br"]
 
@@ -63,7 +65,16 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
         sleep: fn 0 -> send(test, :waited) end
       )
 
-    %{deps: deps, network: network, domain: domain, cloudflare: cloudflare, tailscale: tailscale, reach: reach, consumers: consumers, tunnels: tunnels}
+    %{
+      deps: deps,
+      network: network,
+      domain: domain,
+      cloudflare: cloudflare,
+      tailscale: tailscale,
+      reach: reach,
+      consumers: consumers,
+      tunnels: tunnels
+    }
   end
 
   # Cloudflare's API as a stand-in keeps it: tunnels, DNS records, each tunnel's ingress.
@@ -349,7 +360,8 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     :ok = switch(cloudflare(ctx), ctx.deps)
     {:ok, cut} = Address.choose(cloudflare(ctx, "cut"), ctx.deps)
     Tunnels.stop(ctx.tunnels, "tun1")
-    Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: Application.get_env(:symphony_elixir, :host_agent)[:tailscale_cli])
+    cli = Application.get_env(:symphony_elixir, :host_agent)[:tailscale_cli]
+    Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: cli)
 
     assert Address.boot(%{ctx.deps | port: fn -> 4100 end}) == :ok
 

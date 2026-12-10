@@ -34,6 +34,7 @@ defmodule SymphonyElixir.TestSupport do
 
       import SymphonyElixir.TestSupport,
         only: [
+          restore_app_env: 2,
           write_workflow_file!: 1,
           write_workflow_file!: 2,
           write_symphony_blocks!: 0,
@@ -319,6 +320,10 @@ defmodule SymphonyElixir.TestSupport do
   def linear_tracker(overrides \\ []) do
     Keyword.merge([tracker_kind: "linear", tracker_endpoint: "http://127.0.0.1:9/graphql", tracker_api_token: "token"], overrides)
   end
+
+  @doc "Puts back the application env `key` as it was: `previous` when it was set, else nothing."
+  def restore_app_env(key, nil), do: Application.delete_env(:symphony_elixir, key)
+  def restore_app_env(key, previous), do: Application.put_env(:symphony_elixir, key, previous)
 
   def restore_env(key, nil), do: System.delete_env(key)
   def restore_env(key, value), do: System.put_env(key, value)

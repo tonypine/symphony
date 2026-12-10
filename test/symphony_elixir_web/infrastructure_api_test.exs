@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
-  alias SymphonyElixir.Infrastructure.{Secret, Store}
+  alias SymphonyElixir.Infrastructure.{Entity, PublicAddress, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -481,7 +481,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
   describe "the Mac app's fixtures" do
     test "hold the scenario of section 3.2, in the director-app base and the gallery alike" do
-      for name <- ["providers", "hosts", "environments", "image_pull_credential", "claude"] do
+      for name <- ["providers", "hosts", "environments", "image_pull_credential", "claude", "address"] do
         assert File.read!(Path.join(@director_app, name <> ".json")) == File.read!(Path.join(@gallery, name <> ".json")), name
       end
 
@@ -534,6 +534,31 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert_shape(api_environments, fixture_environments, "environments.json")
       assert_shape(api_environments["environments"], fixture_environments["environments"], "environments")
       assert_shape(Enum.map(api_environments["environments"], & &1["current_revision"]), Enum.map(fixture_environments["environments"], & &1["current_revision"]), "revisions")
+
+      # The address: a failed switch reads as the pending one, with every field an active one has.
+      now = DateTime.utc_now()
+      cloudflare = Enum.find(read!("providers")["domain_providers"], &(&1["id"] == "dpv_cloudflare"))["accounts"] |> hd()
+
+      failed = %{
+        via: "cloudflare",
+        account_id: cloudflare["id"],
+        hostname: "s.mayor.com.br",
+        zone: "mayor.com.br",
+        subdomain: "s",
+        state: "failed",
+        reason: "Funnel isn't on.",
+        checks: %{"reachable" => false},
+        consumers: %{}
+      }
+
+      record = Entity.new(PublicAddress, failed, now)
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(PublicAddress, record), []} end)
+
+      api_address = read!("address")
+      fixture_address = fixture("address")
+      assert_shape(api_address, fixture_address, "address.json")
+      assert_shape(api_address["pending"], fixture_address["active"], "address")
+      assert_shape(api_address["choices"], fixture_address["choices"], "address choices")
     end
   end
 
@@ -586,8 +611,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
       cloudflare = cloudflare!()
       now = DateTime.utc_now()
-      bringing_up = SymphonyElixir.Infrastructure.Entity.new(SymphonyElixir.Infrastructure.PublicAddress, %{via: "cloudflare", hostname: "x.mayor.com.br", state: "bringing_up"}, now)
-      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(SymphonyElixir.Infrastructure.PublicAddress, bringing_up), []} end)
+      bringing_up = Entity.new(PublicAddress, %{via: "cloudflare", hostname: "x.mayor.com.br", state: "bringing_up"}, now)
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(PublicAddress, bringing_up), []} end)
 
       body = %{via: "cloudflare", account_id: cloudflare["id"], zone: "mayor.com.br", subdomain: "other"}
       assert %{"error" => %{"code" => "switch_running", "message" => "Symphony is still switching its address: wait for it to finish."}} = "/address" |> control(body) |> json_response(409)

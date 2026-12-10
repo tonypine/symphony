@@ -455,6 +455,9 @@ public enum InfrastructureControl: Equatable {
     case submitClaudeLoginCode(loginID: String, code: String)
     /// Deletes the Claude token Symphony keeps; runs on hosts are held until Claude is connected again.
     case disconnectClaude
+    /// Switches Symphony's public address: Tailscale Funnel on a network account, or a Cloudflare tunnel under
+    /// `subdomain`.`zone`. Symphony answers at once with the address coming up and goes on in the background.
+    case switchAddress(via: String, accountID: String, zone: String?, subdomain: String?)
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -473,6 +476,7 @@ public enum InfrastructureControl: Equatable {
         case .startClaudeLogin: Self.prefix + "claude/login"
         case let .submitClaudeLoginCode(loginID, _): Self.prefix + "claude/login/\(loginID)/code"
         case .disconnectClaude: Self.prefix + "claude/disconnect"
+        case .switchAddress: Self.prefix + "address"
         }
     }
 
@@ -498,6 +502,11 @@ public enum InfrastructureControl: Equatable {
             return ["username": username, "token": token]
         case let .submitClaudeLoginCode(_, code):
             return ["code": code]
+        case let .switchAddress(via, accountID, zone, subdomain):
+            var body: [String: Any] = ["via": via, "account_id": accountID]
+            if let zone { body["zone"] = zone }
+            if let subdomain { body["subdomain"] = subdomain }
+            return body
         }
     }
 
@@ -534,6 +543,7 @@ public enum InfrastructureControl: Equatable {
         case .startClaudeLogin: "Couldn't connect Claude"
         case .submitClaudeLoginCode: "Couldn't finish connecting Claude"
         case .disconnectClaude: "Couldn't disconnect Claude"
+        case .switchAddress: "Couldn't switch Symphony's address"
         }
     }
 }

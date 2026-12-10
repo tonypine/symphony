@@ -1,0 +1,113 @@
+import SwiftUI
+import SymphonyBarCore
+import SymphonyBarUI
+
+// Settings › Symphony › Address: Symphony's public address, as the block draws it. Tailscale up; Cloudflare picked
+// while Tailscale is up (Switch); a switch bringing a Cloudflare name up; that name failing its check from outside, the
+// Tailscale address still up; Cloudflare up with Linear's webhook not moved and the old address still up; the active
+// address down (Check again); no network or domain account yet. Then the rows the GitHub and Linear blocks and the
+// Infrastructure page draw from it.
+
+private let addressTailnet = SymphonyAddressChoice(
+    via: "tailscale", accountID: "pac_01M8X7T", label: "Tailscale · Tailnet · tonypine", hostname: "tonys-mac.tail1234.ts.net"
+)
+private let addressCloudflare = SymphonyAddressChoice(
+    via: "cloudflare", accountID: "dpa_01M8X6E", label: "Cloudflare · tonypine", zones: ["tp.dev.br", "mayor.com.br"]
+)
+private let addressChoices = [addressTailnet, addressCloudflare]
+
+private func funnelAddress(state: SymphonyAddress.State = .active, reason: String? = nil) -> SymphonyAddress {
+    SymphonyAddress(
+        id: "pad_1", via: "tailscale", accountID: addressTailnet.accountID, hostname: "tonys-mac.tail1234.ts.net", state: state, reason: reason,
+        checks: ["funnel": true, "reachable": reason == nil]
+    )
+}
+
+private func tunnelAddress(state: SymphonyAddress.State, checks: [String: Bool], reason: String? = nil) -> SymphonyAddress {
+    SymphonyAddress(
+        id: "pad_2", via: "cloudflare", accountID: addressCloudflare.accountID, hostname: "symphony.tp.dev.br", zone: "tp.dev.br",
+        subdomain: "symphony", state: state, reason: reason, checks: checks
+    )
+}
+
+private let cloudflareDraft = SymphonyAddressDraft(choiceID: addressCloudflare.id, zone: "tp.dev.br", subdomain: "symphony")
+private let tailnetDraft = SymphonyAddressDraft(choiceID: addressTailnet.id)
+
+/// The block's states, by name.
+let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
+    let connected = ["tunnel": true, "dns": true, "reachable": true]
+    var notMoved = tunnelAddress(state: .active, checks: connected)
+    notMoved.consumers = [
+        "github": .init(result: "moved"), "hosts": .init(result: "moved"),
+        "linear": .init(result: "failed", reason: "Linear refused to move its webhook: Symphony's API key needs a workspace admin's access."),
+    ]
+    return [
+        ("tailscale-up", SymphonyAddressBlock(read: SymphonyAddressRead(active: funnelAddress(), choices: addressChoices), draft: tailnetDraft)),
+        ("cloudflare-picked", SymphonyAddressBlock(read: SymphonyAddressRead(active: funnelAddress(), choices: addressChoices), draft: cloudflareDraft)),
+        (
+            "switching",
+            SymphonyAddressBlock(
+                read: SymphonyAddressRead(
+                    active: funnelAddress(), pending: tunnelAddress(state: .bringingUp, checks: ["tunnel": true, "dns": true]), choices: addressChoices
+                ),
+                draft: cloudflareDraft
+            )
+        ),
+        (
+            "check-failed",
+            SymphonyAddressBlock(
+                read: SymphonyAddressRead(
+                    active: funnelAddress(),
+                    pending: tunnelAddress(
+                        state: .failed, checks: ["tunnel": true, "dns": true, "reachable": false],
+                        reason: "symphony.tp.dev.br couldn't be reached from outside."
+                    ),
+                    choices: addressChoices
+                ),
+                draft: cloudflareDraft
+            )
+        ),
+        (
+            "webhook-not-moved",
+            SymphonyAddressBlock(
+                read: SymphonyAddressRead(active: notMoved, retiring: [funnelAddress(state: .retiring)], choices: addressChoices), draft: cloudflareDraft
+            )
+        ),
+        (
+            "down",
+            SymphonyAddressBlock(
+                read: SymphonyAddressRead(
+                    active: funnelAddress(reason: "Funnel isn't allowed for this Mac: allow it in the tailnet's policy, in Tailscale's admin console."),
+                    choices: addressChoices
+                ),
+                draft: tailnetDraft
+            )
+        ),
+        ("refused", SymphonyAddressBlock(read: SymphonyAddressRead(choices: addressChoices), draft: tailnetDraft, refusal: "Tailscale isn't running on this Mac.")),
+        ("no-account", SymphonyAddressBlock(read: SymphonyAddressRead(), draft: SymphonyAddressDraft())),
+    ]
+}()
+
+/// The block as Settings draws it, at the page's widest.
+@MainActor
+func addressSettings(_ block: SymphonyAddressBlock) -> some View {
+    SymphonyAddressBlockView(block: block, actions: .none)
+        .padding(DesignTokens.SettingsRow.pageInset)
+        .frame(width: CGFloat(DesignTokens.SettingsRow.pageMaxWidth + 2 * DesignTokens.SettingsRow.pageInset), alignment: .leading)
+        .background(DesignTokens.Surface.window.color)
+}
+
+/// "Webhooks arrive at" in a GitHub updates group, and "Hosts enrol at" in its own, as their pages draw them.
+@MainActor
+func addressConsumers() -> some View {
+    VStack(alignment: .leading, spacing: CGFloat(DesignTokens.SettingsRow.groupsGap)) {
+        SettingsGroup("GitHub updates") {
+            SettingsRow("Safety-net check every") { Text("5 min").textStyle(.body) }
+            SymphonyAddressConsumerRow(SymphonyAddressBlock.webhooksLabel, url: "https://symphony.tp.dev.br")
+        }
+        SettingsGroup { SymphonyAddressConsumerRow(SymphonyAddressBlock.hostsLabel, url: "https://symphony.tp.dev.br") }
+    }
+    .padding(DesignTokens.SettingsRow.pageInset)
+    .frame(width: CGFloat(DesignTokens.SettingsRow.pageMaxWidth + 2 * DesignTokens.SettingsRow.pageInset), alignment: .leading)
+    .background(DesignTokens.Surface.window.color)
+}

@@ -33,7 +33,7 @@ final class SettingsSectionsTests: XCTestCase {
     }
 
     func testTheBlocksKeepTheFormsOrderInsideTheirSection() {
-        XCTAssertEqual(SettingsSection.symphony.blocks, [.symphony, .developmentMode])
+        XCTAssertEqual(SettingsSection.symphony.blocks, [.symphony, .address, .developmentMode])
         XCTAssertEqual(SettingsSection.agents.blocks, [.agents, .timeouts, .conductor])
         XCTAssertEqual(SettingsSection.tickets.blocks, [.tickets, .boardStates, .dispatch, .dispatchLoops])
         XCTAssertEqual(SettingsSection.connections.blocks, [.gitHubUpdates, .linearWebhooks])

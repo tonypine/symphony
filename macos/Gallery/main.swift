@@ -2310,6 +2310,12 @@ MainActor.assumeIsolated {
         for (name, settings, error) in conductorSettingsStates {
             render(conductorSettings(settings, error: error), scheme, to: "settings-conductor-\(name)-\(suffix).png")
         }
+        // Settings › Symphony › Address: Tailscale up, Cloudflare picked, switching, a failed check, a webhook not
+        // moved, the address down, a refused switch, no account; then the rows that point back to it.
+        for (name, block) in addressStates {
+            render(addressSettings(block), scheme, to: "settings-address-\(name)-\(suffix).png")
+        }
+        render(addressConsumers(), scheme, to: "settings-address-consumers-\(suffix).png")
         for (name, providers, selection, keys) in providersStates {
             renderScreen(scheme, to: name) { providersScreen(providers, selection: selection, keys: keys, window: $0) }
         }

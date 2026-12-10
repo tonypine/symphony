@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Infrastructure.FunnelTest do
 
     on_exit(fn ->
       File.rm(cli)
-      if previous, do: Application.put_env(:symphony_elixir, :host_agent, previous), else: Application.delete_env(:symphony_elixir, :host_agent)
+      SymphonyElixir.TestSupport.restore_app_env(:host_agent, previous)
     end)
 
     fake = FakeTailscale.start(@dns)

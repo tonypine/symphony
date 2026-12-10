@@ -35,7 +35,8 @@ defmodule SymphonyElixir.Linear.WebhookAddressTest do
 
   test "Linear refusing or out of reach is a sentence" do
     admin = "Linear didn't list its webhooks: Symphony's API key needs a workspace admin's access."
-    assert WebhookAddress.move_to(@new, graphql: linear({:ok, %{"errors" => [%{"message" => "forbidden"}]}}), enabled: true) == {:error, admin}
+    forbidden = linear({:ok, %{"errors" => [%{"message" => "forbidden"}]}})
+    assert WebhookAddress.move_to(@new, graphql: forbidden, enabled: true) == {:error, admin}
     assert WebhookAddress.move_to(@new, graphql: linear({:ok, %{}}), enabled: true) == {:error, "Linear's list of webhooks couldn't be read."}
     assert WebhookAddress.move_to(@new, graphql: linear({:error, :timeout}), enabled: true) == {:error, "Linear couldn't be reached to move its webhook."}
 

@@ -75,6 +75,8 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
     end
   end
 
+  defp new_tunnel(token), do: %{token: token, failures: 0, port: nil, os_pid: nil, began: nil, timer: nil}
+
   defp brew_install(nil, _runner), do: {:error, "cloudflared isn't installed on this Mac, and Homebrew isn't there to install it."}
 
   defp brew_install(brew, runner) do
@@ -107,7 +109,7 @@ defmodule SymphonyElixir.Infrastructure.Tunnels do
   def handle_call({:run, tunnel_id, token}, _from, state) do
     case Map.fetch(state.tunnels, tunnel_id) do
       {:ok, _running} -> {:reply, :ok, state}
-      :error -> {:reply, :ok, start(state, tunnel_id, %{token: token, failures: 0, port: nil, os_pid: nil, began: nil, timer: nil})}
+      :error -> {:reply, :ok, start(state, tunnel_id, new_tunnel(token))}
     end
   end
 

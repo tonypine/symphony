@@ -33,14 +33,19 @@ defmodule SymphonyElixir.Linear.WebhookAddress do
 
     with true <- enabled,
          {:ok, hooks} <- symphony_hooks(graphql) do
-      case Enum.reject(hooks, &(&1["url"] == url)) do
-        [] when hooks == [] -> :none
-        to_move -> Enum.reduce_while(to_move, :ok, fn hook, :ok -> move(hook, url, graphql) end)
-      end
+      move_all(hooks, url, graphql)
     else
       false -> :none
       {:error, _sentence} = error -> error
     end
+  end
+
+  defp move_all([], _url, _graphql), do: :none
+
+  defp move_all(hooks, url, graphql) do
+    hooks
+    |> Enum.reject(&(&1["url"] == url))
+    |> Enum.reduce_while(:ok, fn hook, :ok -> move(hook, url, graphql) end)
   end
 
   defp symphony_hooks(graphql) do

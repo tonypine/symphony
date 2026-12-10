@@ -432,10 +432,14 @@ defmodule SymphonyElixir.Infrastructure.Address do
          {:ok, record} <- record |> bring_up(deps) |> failed(record, deps),
          {:ok, record} <- record |> check(deps) |> failed(record, deps) do
       record = activate(record)
-      consumers = move_consumers(record, deps)
-      if Enum.all?(consumers, fn {_consumer, %{"result" => result}} -> result != "failed" end), do: retire_others(record, deps)
-      :ok
+      record |> move_consumers(deps) |> retire_when_moved(record, deps)
     end
+  end
+
+  # The old addresses go down only once every consumer moved off them.
+  defp retire_when_moved(consumers, record, deps) do
+    if Enum.all?(consumers, fn {_consumer, %{"result" => result}} -> result != "failed" end), do: retire_others(record, deps)
+    :ok
   end
 
   defp failed({:ok, _record} = ok, _original, _deps), do: ok
@@ -466,7 +470,14 @@ defmodule SymphonyElixir.Infrastructure.Address do
          {:ok, secret_id} = Infrastructure.put_secret("provider_credential", record.id, %{"token" => token}),
          {:ok, _path} <- deps.install.(),
          :ok <- Tunnels.run(deps.tunnels, tunnel_id, token) do
-      changes = %{zone_id: zone_id, cloudflare_account_id: cloudflare_account_id, tunnel_id: tunnel_id, dns_record_id: dns_record_id, tunnel_secret_id: secret_id}
+      changes = %{
+        zone_id: zone_id,
+        cloudflare_account_id: cloudflare_account_id,
+        tunnel_id: tunnel_id,
+        dns_record_id: dns_record_id,
+        tunnel_secret_id: secret_id
+      }
+
       update(record.id, Map.put(changes, :checks, Map.put(record.checks || %{}, "dns", true)), [])
     end
   end
@@ -627,25 +638,28 @@ defmodule SymphonyElixir.Infrastructure.Address do
 
   defp retire_others(record, deps) do
     for %{state: "retiring"} = old <- records(), old.id != record.id do
-      case take_down(old, deps) do
-        :ok ->
-          now = DateTime.utc_now()
-
-          {:ok, _retired, _events} =
-            Store.write(fn ->
-              {:ok, retired} = Store.update(PublicAddress, old.id, %{state: "retired", reason: nil, tunnel_secret_id: nil}, now)
-              {:ok, retired, removed_token(old, now) ++ [event("infrastructure.address_retired", %{address_id: old.id, hostname: old.hostname}, now)]}
-            end)
-
-          if old.tunnel_secret_id, do: Vault.delete(old.tunnel_secret_id)
-
-        {:error, sentence} ->
-          payload = %{address_id: old.id, hostname: old.hostname, result: "failed", reason: sentence}
-          update(old.id, %{reason: "Symphony couldn't take it down: " <> sentence}, [{"infrastructure.address_checked", payload}])
-      end
+      old |> take_down(deps) |> retired(old)
     end
 
     :ok
+  end
+
+  defp retired(:ok, old) do
+    now = DateTime.utc_now()
+
+    {:ok, _retired, _events} =
+      Store.write(fn ->
+        {:ok, retired} = Store.update(PublicAddress, old.id, %{state: "retired", reason: nil, tunnel_secret_id: nil}, now)
+        retired_event = event("infrastructure.address_retired", %{address_id: old.id, hostname: old.hostname}, now)
+        {:ok, retired, removed_token(old, now) ++ [retired_event]}
+      end)
+
+    if old.tunnel_secret_id, do: Vault.delete(old.tunnel_secret_id)
+  end
+
+  defp retired({:error, sentence}, old) do
+    payload = %{address_id: old.id, hostname: old.hostname, result: "failed", reason: sentence}
+    update(old.id, %{reason: "Symphony couldn't take it down: " <> sentence}, [{"infrastructure.address_checked", payload}])
   end
 
   # Inside the write: the tunnel's token goes from the secret store's index with its event.
@@ -659,24 +673,27 @@ defmodule SymphonyElixir.Infrastructure.Address do
   defp take_down(%{via: "tailscale"} = old, deps), do: Funnel.down(old.port, @public_paths, deps.tailscale)
 
   defp take_down(%{via: "cloudflare"} = old, deps) do
-    others = for %{state: state, tunnel_id: tunnel_id} = other <- records(), tunnel_id == old.tunnel_id, state in ["bringing_up", "active"], do: other
+    others = Enum.filter(records(), &(&1.tunnel_id == old.tunnel_id and &1.state in ["bringing_up", "active"]))
 
-    with {:ok, input} <- cloudflare_input(old.account_id) do
-      case others do
-        [] ->
-          Tunnels.stop(deps.tunnels, old.tunnel_id)
-
-          with :ok <- refused(Cloudflare.delete_cname(input, old.zone_id, old.dns_record_id, target(old.tunnel_id))),
-               do: refused(Cloudflare.delete_tunnel(input, old.cloudflare_account_id, old.tunnel_id))
-
-        [kept | _rest] ->
-          rules = ingress_without(old, kept)
-
-          with :ok <- refused(Cloudflare.put_ingress(input, old.cloudflare_account_id, old.tunnel_id, rules)),
-               do: refused(Cloudflare.delete_cname(input, old.zone_id, old.dns_record_id, target(old.tunnel_id)))
-      end
-    end
+    with {:ok, input} <- cloudflare_input(old.account_id), do: take_down_name(others, old, input, deps)
   end
+
+  # The last name on the tunnel takes the tunnel down with it; else the tunnel keeps the other names.
+  defp take_down_name([], old, input, deps) do
+    Tunnels.stop(deps.tunnels, old.tunnel_id)
+
+    with :ok <- delete_cname(old, input),
+         do: refused(Cloudflare.delete_tunnel(input, old.cloudflare_account_id, old.tunnel_id))
+  end
+
+  defp take_down_name([kept | _rest], old, input, _deps) do
+    rules = ingress_without(old, kept)
+
+    with :ok <- refused(Cloudflare.put_ingress(input, old.cloudflare_account_id, old.tunnel_id, rules)),
+         do: delete_cname(old, input)
+  end
+
+  defp delete_cname(old, input), do: refused(Cloudflare.delete_cname(input, old.zone_id, old.dns_record_id, target(old.tunnel_id)))
 
   defp ingress_without(old, kept) do
     kept
@@ -716,31 +733,38 @@ defmodule SymphonyElixir.Infrastructure.Address do
     if active = active(), do: hand_to_hosts("https://" <> active.hostname <> "/agent")
 
     for %{state: state} = record <- records(), state in ["active", "retiring"] do
-      case come_back(record, deps) do
-        :ok -> :ok
-        {:error, sentence} -> update(record.id, %{reason: sentence}, [{"infrastructure.address_failed", %{address_id: record.id, hostname: record.hostname, reason: sentence}}])
-      end
+      record |> come_back(deps) |> came_back(record)
     end
 
     :ok
   end
 
+  defp came_back(:ok, _record), do: :ok
+
+  defp came_back({:error, sentence}, record) do
+    update(record.id, %{reason: sentence}, [{"infrastructure.address_failed", %{address_id: record.id, hostname: record.hostname, reason: sentence}}])
+  end
+
   defp come_back(record, deps) do
     with {:ok, port} <- deps |> port() |> sentence(),
          {:ok, record} <- on_port(record, port) do
-      case record.via do
-        "tailscale" -> with {:ok, _hostname} <- Funnel.up(port, @public_paths, deps.tailscale), do: :ok
-        "cloudflare" -> connector_back(record, port, deps)
-      end
+      up_again(record, port, deps)
     end
   end
+
+  defp up_again(%{via: "tailscale"}, port, deps) do
+    with {:ok, _hostname} <- Funnel.up(port, @public_paths, deps.tailscale), do: :ok
+  end
+
+  defp up_again(%{via: "cloudflare"} = record, port, deps), do: connector_back(record, port, deps)
 
   defp on_port(%{port: port} = record, port), do: {:ok, record}
   defp on_port(record, port), do: update(record.id, %{port: port}, [])
 
   defp connector_back(record, port, deps) do
     with {:ok, input} <- cloudflare_input(record.account_id),
-         :ok <- refused(Cloudflare.put_ingress(input, record.cloudflare_account_id, record.tunnel_id, ingress(record, record.tunnel_id, port))),
+         rules = ingress(record, record.tunnel_id, port),
+         :ok <- refused(Cloudflare.put_ingress(input, record.cloudflare_account_id, record.tunnel_id, rules)),
          {:ok, %{"token" => token}} <- Vault.fetch(record.tunnel_secret_id) |> token_read(),
          {:ok, _path} <- deps.install.() do
       Tunnels.run(deps.tunnels, record.tunnel_id, token)

@@ -60,15 +60,18 @@ public struct InfrastructurePageView: View {
     let actions: InfrastructurePageActions
     /// Where the run image's pull credential stands; nil draws no Run image group (a Symphony older than it).
     let pullCredential: PullCredentialState?
+    /// Where hosts enrol: Symphony's public address, drawn under the hosts; nil draws no row.
+    let enrolAddress: String?
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
 
     public init(
         page: InfrastructurePage, selection: String?, acting: String? = nil, actingHost: String? = nil, notice: InfrastructureNotice? = nil,
-        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, scrolls: Bool = true
+        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, enrolAddress: String? = nil, scrolls: Bool = true
     ) {
         self.page = page
         self.pullCredential = pullCredential
+        self.enrolAddress = enrolAddress
         self.selection = selection
         self.acting = acting
         self.actingHost = actingHost
@@ -113,6 +116,9 @@ public struct InfrastructurePageView: View {
     private var lists: some View {
         VStack(alignment: .leading, spacing: DesignTokens.ProvidersPage.groupGap) {
             list(InfrastructurePage.hostsTitle, cards: page.hostCards, add: InfrastructurePage.addHostProviderTitle, kind: .host)
+            if enrolAddress != nil {
+                SettingsGroup { SymphonyAddressConsumerRow(SymphonyAddressBlock.hostsLabel, url: enrolAddress) }
+            }
             list(InfrastructurePage.networksTitle, cards: page.networkCards, add: InfrastructurePage.addNetworkTitle, kind: .network)
             list(InfrastructurePage.domainsTitle, cards: page.domainCards, add: InfrastructurePage.addDomainProviderTitle, kind: .domain)
             if let pullCredential {

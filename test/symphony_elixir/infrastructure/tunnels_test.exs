@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Infrastructure.TunnelsTest do
 
     on_exit(fn ->
       File.rm_rf(dir)
-      if previous, do: Application.put_env(:symphony_elixir, :address, previous), else: Application.delete_env(:symphony_elixir, :address)
+      SymphonyElixir.TestSupport.restore_app_env(:address, previous)
     end)
 
     # A cloudflared that writes its arguments and its token, then runs until it is killed, or exits

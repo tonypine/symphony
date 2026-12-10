@@ -19,6 +19,8 @@ struct SettingsView: View {
     let save: () -> Void
     /// Settings › Infrastructure (SY-8): a page of its own in place of the form's blocks, Save bar and error lines.
     var infrastructure: InfrastructureSettings?
+    /// Symphony's public address: its block under Symphony, and where the webhooks arrive and hosts enrol.
+    var address: SymphonyAddressModel?
 
     /// The check interval, moved into range as the field commits, with a note saying so (S1d).
     private var releaseCheckMinutes: Binding<Int> {
@@ -74,7 +76,7 @@ struct SettingsView: View {
             SectionList(Self.entries(failing: Self.failing(model)), current: section, select: select)
             if section == .infrastructure {
                 if let infrastructure {
-                    InfrastructureContent(settings: infrastructure)
+                    InfrastructureContent(settings: infrastructure, address: address)
                 } else {
                     Color.clear
                 }
@@ -83,6 +85,10 @@ struct SettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // The address shows under Symphony, GitHub and Linear, and Infrastructure: it is read while the page shows, and
+        // again on Symphony's notices of infrastructure writes.
+        .task { await address?.appeared() }
+        .onDisappear { address?.disappeared() }
     }
 
     /// The section's blocks, the error lines and the Save bar.
@@ -182,6 +188,7 @@ struct SettingsView: View {
     @ViewBuilder private func block(_ block: SettingsBlock) -> some View {
         switch block {
         case .symphony: symphonyBlock
+        case .address: AddressSection(address: address, openInfrastructure: { select(.infrastructure) })
         case .notifications: notificationsBlock
         case .developmentMode: developmentModeBlock
         case .updates: updatesBlock
@@ -497,6 +504,7 @@ struct SettingsView: View {
             SettingsRow("Warn me after no updates for", help: "Shows a warning when no delivery has arrived from GitHub for this long.") {
                 NumberField(value: $model.silenceAlertMinutes, in: GitHubUpdates.minuteRange, unit: "min")
             }
+            AddressConsumer(address: address, label: SymphonyAddressBlock.webhooksLabel)
             if let error = model.gitHubUpdatesError {
                 SettingsLine(error, error: true)
             }
@@ -505,7 +513,7 @@ struct SettingsView: View {
     }
 
     private var linearWebhooksBlock: some View {
-        LinearWebhooksSection(model: model)
+        LinearWebhooksSection(model: model, address: address)
     }
 
     private var dispatchLoopsBlock: some View {
@@ -832,6 +840,7 @@ private struct TimeoutRow: View {
 /// named by its environment variable or typed in a secure field. The secret's value is never shown.
 private struct LinearWebhooksSection: View {
     @ObservedObject var model: SettingsViewModel
+    var address: SymphonyAddressModel?
 
     var body: some View {
         SettingsGroup(
@@ -841,6 +850,7 @@ private struct LinearWebhooksSection: View {
                 + "next delivery, no restart needed."
         ) {
             SettingsRow("Accept Linear's webhook deliveries") { DirectorSwitch(isOn: $model.linearWebhooksEnabled) }
+            AddressConsumer(address: address, label: SymphonyAddressBlock.webhooksLabel)
             SettingsRow("Signing secret") {
                 SegmentedControl(
                     "Signing secret", selection: $model.linearWebhookSecretSource,
@@ -1086,4 +1096,78 @@ private struct PathRow: View {
             path = url.path
         }
     }
+}
+
+/// Settings › Symphony › Address; nothing is drawn before the first read, nor from a Symphony
+/// older than the address.
+private struct AddressSection: View {
+    var address: SymphonyAddressModel?
+    let openInfrastructure: () -> Void
+
+    var body: some View {
+        if let address {
+            AddressBlockHost(model: address, openInfrastructure: openInfrastructure)
+        }
+    }
+}
+
+private struct AddressBlockHost: View {
+    @ObservedObject var model: SymphonyAddressModel
+    let openInfrastructure: () -> Void
+
+    var body: some View {
+        Group {
+            if let block = model.block {
+                SymphonyAddressBlockView(
+                    block: block,
+                    actions: SymphonyAddressActions(
+                        choose: model.choose, chooseZone: model.chooseZone, editSubdomain: model.editSubdomain,
+                        switchAddress: { Task { await model.switchAddress() } }, openInfrastructure: openInfrastructure
+                    )
+                )
+            }
+        }
+    }
+}
+
+/// "Webhooks arrive at <address>" or "Hosts enrol at <address>": the active address; no row while there is none.
+struct AddressConsumer: View {
+    var address: SymphonyAddressModel?
+    let label: String
+
+    var body: some View {
+        if let address {
+            AddressConsumerHost(model: address, label: label)
+        }
+    }
+}
+
+private struct AddressConsumerHost: View {
+    @ObservedObject var model: SymphonyAddressModel
+    let label: String
+
+    var body: some View {
+        SymphonyAddressConsumerRow(label, url: model.publicURL)
+    }
+}
+
+/// Gives `content` Symphony's public address, drawn again as it changes; nil without a model or an address.
+struct AddressReader<Content: View>: View {
+    var address: SymphonyAddressModel?
+    @ViewBuilder let content: (String?) -> Content
+
+    var body: some View {
+        if let address {
+            AddressReaderHost(model: address, content: content)
+        } else {
+            content(nil)
+        }
+    }
+}
+
+private struct AddressReaderHost<Content: View>: View {
+    @ObservedObject var model: SymphonyAddressModel
+    let content: (String?) -> Content
+
+    var body: some View { content(model.publicURL) }
 }

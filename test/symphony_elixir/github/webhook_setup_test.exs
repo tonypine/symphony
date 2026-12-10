@@ -62,7 +62,17 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
       address: fn -> Agent.get(address, & &1) end
     ]
 
-    %{opts: opts, gh: gh, secret: secret, clock: clock, repos: repos, port: port, address: address, relays: relays, dir: dir}
+    %{
+      opts: opts,
+      gh: gh,
+      secret: secret,
+      clock: clock,
+      repos: repos,
+      port: port,
+      address: address,
+      relays: relays,
+      dir: dir
+    }
     |> Map.put(:relay_clock, relay_clock)
   end
 

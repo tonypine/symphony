@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Infrastructure.ReachabilityTest do
 
   setup do
     previous = Application.get_env(:symphony_elixir, :address)
-    on_exit(fn -> if previous, do: Application.put_env(:symphony_elixir, :address, previous), else: Application.delete_env(:symphony_elixir, :address) end)
+    on_exit(fn -> SymphonyElixir.TestSupport.restore_app_env(:address, previous) end)
     :ok
   end
 

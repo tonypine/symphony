@@ -9,14 +9,18 @@ import SymphonyBarUI
 /// The page, its sheets, or why there is no page.
 struct InfrastructureContent: View {
     @ObservedObject var settings: InfrastructureSettings
+    /// Where hosts enrol: Symphony's public address.
+    var address: SymphonyAddressModel?
 
     var body: some View {
         Group {
             if let page = settings.page {
-                InfrastructurePageView(
-                    page: page, selection: settings.selection, acting: settings.acting, actingHost: settings.actingHost, notice: settings.notice,
-                    actions: Self.actions(settings), pullCredential: settings.pullCredential
-                )
+                AddressReader(address: address) { url in
+                    InfrastructurePageView(
+                        page: page, selection: settings.selection, acting: settings.acting, actingHost: settings.actingHost, notice: settings.notice,
+                        actions: Self.actions(settings), pullCredential: settings.pullCredential, enrolAddress: url
+                    )
+                }
             } else if let error = settings.readError {
                 EmptyState(title: Self.title(error), symbol: error == .unsupported ? EndpointPlaceholder.updateSymbol : "exclamationmark.triangle")
             } else {

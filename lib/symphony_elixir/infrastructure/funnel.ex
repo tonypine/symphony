@@ -75,9 +75,8 @@ defmodule SymphonyElixir.Infrastructure.Funnel do
     served = AgentUrl.served_paths()
 
     with {:ok, cli} <- cli(),
-         :ok <- each(paths -- served, &["serve", "--bg", "--yes", "--set-path", &1, "off"], cli, runner),
-         :ok <- each(served, &["serve", "--bg", "--yes", "--set-path", &1, target(port, &1)], cli, runner) do
-      :ok
+         :ok <- each(paths -- served, &["serve", "--bg", "--yes", "--set-path", &1, "off"], cli, runner) do
+      each(served, &["serve", "--bg", "--yes", "--set-path", &1, target(port, &1)], cli, runner)
     end
   end
 
