@@ -127,6 +127,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-2").egress == ["only.example.com"]
     end
 
+    test "the model's endpoint, when the run's agent has one of its own, is in the run's egress" do
+      host!("linux", 4, 0)
+      model = %{harness: "claude", base_url: "https://model.example:8443"}
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", egress: ["only.example.com"], agent: model) == {:ok, "run-1"}
+      assert RunStore.get_run_spec("run-1").egress == ["only.example.com", "model.example:8443"]
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2", egress: [], agent: %{base_url: "https://model.example"}) == {:ok, "run-2"}
+      assert RunStore.get_run_spec("run-2").egress == ["model.example:443"]
+
+      not_an_address = %{base_url: "not an address"}
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-3", egress: ["a.example"], agent: not_an_address) == {:ok, "run-3"}
+      assert RunStore.get_run_spec("run-3").egress == ["a.example"]
+    end
+
     test "a repository that sets no allowed domains, blocks the network or cannot be read sends none" do
       host!("linux", 2, 0)
 

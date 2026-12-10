@@ -839,6 +839,27 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  # The repository's allowed domains (or `opts`' `egress`), and the host and port of the model's
+  # endpoint when the run's agent reaches Claude elsewhere than Anthropic's API
+  # (`execution.providers.anthropic.base_url`): the sandbox's proxy lets nothing else out.
+  defp egress(ticket, opts) do
+    domains = Keyword.get_lazy(opts, :egress, fn -> Config.host_run_allowed_domains(ticket.repo_key) end)
+
+    case opts |> Keyword.get(:agent, %{}) |> Map.get(:base_url) |> model_host() do
+      nil -> domains
+      host -> Enum.uniq(domains ++ [host])
+    end
+  end
+
+  defp model_host(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{host: host, port: port} when is_binary(host) and host != "" and is_integer(port) -> "#{host}:#{port}"
+      _not_an_address -> nil
+    end
+  end
+
+  defp model_host(_none), do: nil
+
   defp https_address(url) do
     url = url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")
     if URI.parse(url).scheme == "https", do: {:ok, url}, else: {:held, {:symphony_not_https, url}}
@@ -864,7 +885,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
       phase: opts[:phase],
       resume_id: opts[:resume_id],
-      egress: Keyword.get_lazy(opts, :egress, fn -> Config.host_run_allowed_domains(ticket.repo_key) end),
+      egress: egress(ticket, opts),
       internet_access: Keyword.get_lazy(opts, :internet_access, fn -> Config.internet_access(ticket.repo_key) end),
       credentials: Keyword.get(opts, :credentials, []),
       caches: caches,
