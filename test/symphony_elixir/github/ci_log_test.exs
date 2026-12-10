@@ -297,6 +297,9 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
     test "refuses a job that did not fail when failed_only is set, and reads it when it is not" do
       assert read({:job, "202"}) == {:error, {:job_not_failed, "202", "SUCCESS"}}
       assert {:ok, %{jobs: [%{job_id: "202", log: "ok"}]}} = read({:job, "202"}, failed_only: false)
+
+      bare = %{["api", "repos/acme/app/actions/jobs/202"] => json(job_payload("202", nil, %{"run_id" => nil}))}
+      assert {:ok, %{jobs: [%{job_id: "202", run_id: nil, conclusion: nil, failed_steps: []}]}} = read({:job, "202"}, [failed_only: false], bare)
     end
 
     test "refuses a job of another repository" do

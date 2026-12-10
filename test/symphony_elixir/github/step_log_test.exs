@@ -23,6 +23,7 @@ defmodule SymphonyElixir.GitHub.StepLogTest do
              StepLog.failed(StepLog.steps(JobLogs.steps() ++ ["not a step"]))
 
     assert StepLog.steps(nil) == []
+    assert [%{name: nil, conclusion: nil}] = StepLog.steps([%{}])
     assert StepLog.failed?("timed_out")
     refute StepLog.failed?(nil)
   end
@@ -34,6 +35,8 @@ defmodule SymphonyElixir.GitHub.StepLogTest do
   test "isolate/3 reads them from the step's times when gh names no step, trimmed at the steps that share its boundary seconds" do
     assert contents(StepLog.isolate(JobLogs.log(), nil, failed_step())) == @failed_lines
     assert contents(StepLog.isolate(JobLogs.log(), nil, failed_step(:snake))) == @failed_lines
+    # A step without a name is placed by its times alone.
+    assert contents(StepLog.isolate(JobLogs.log(), nil, %{failed_step() | name: nil})) == @failed_lines
   end
 
   test "isolate/3 cannot tell the step's lines apart without its times, with times it cannot read, or with no line in them" do
