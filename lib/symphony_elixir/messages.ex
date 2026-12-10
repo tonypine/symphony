@@ -38,7 +38,7 @@ defmodule SymphonyElixir.Messages do
   @marker "messages_from_notes_v1"
   @migrated "message.migrated:"
 
-  @typedoc "Who read a message: the run's id, its title (`Implementation run 2`) and when."
+  @typedoc "Who read a message: the run's id, its title (`Code #2`) and when."
   @type read :: %{run_id: String.t() | nil, run: String.t(), at: String.t() | nil}
 
   @doc "The one person the control API names today."
@@ -151,7 +151,7 @@ defmodule SymphonyElixir.Messages do
   @spec read_event(Event.t(), [Event.t()]) :: Event.t() | nil
   def read_event(%Event{id: id}, events), do: Enum.find(events, &match?(%Event{type: "message.read", payload: %{message_id: ^id}}, &1))
 
-  @doc "A run's title among `events`, from its `run.started`: `Implementation run 2`, else `a run`."
+  @doc "A run's title among `events`, from its `run.started`: `Code #2`, else `a run`."
   @spec run_title(String.t() | nil, [Event.t()]) :: String.t()
   def run_title(run_id, events) do
     case is_binary(run_id) && Enum.find(events, &match?(%Event{type: "run.started", run_id: ^run_id}, &1)) do
@@ -171,21 +171,31 @@ defmodule SymphonyElixir.Messages do
   """
   @spec prepend_unread(String.t(), String.t() | nil, String.t() | nil, String.t() | nil) :: String.t()
   def prepend_unread(prompt, repo_key, issue_id, run_id) when is_binary(repo_key) and is_binary(issue_id) do
-    if ConductorMessage.due?(issue_id), do: prompt, else: prepend_for_run(prompt, repo_key, issue_id, run_id)
-  end
-
-  def prepend_unread(prompt, _repo_key, _issue_id, _run_id), do: prompt
-
-  defp prepend_for_run(prompt, repo_key, issue_id, run_id) do
-    events = issue_id |> RunStore.list_ticket_events(types: ["run.started" | @types]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
-
-    case for_run(events, run_id) do
+    case unread_for_run(issue_id, run_id) do
       [] ->
         prompt
 
       messages ->
         if is_binary(run_id), do: record_read(repo_key, issue_id, messages, run_id)
         prepend(prompt, messages)
+    end
+  end
+
+  def prepend_unread(prompt, _repo_key, _issue_id, _run_id), do: prompt
+
+  @doc """
+  The messages of the ticket `issue_id` the run `run_id` is given as new (`for_run/2`), read from
+  the store. Reading them records nothing: the caller records them as read (`record_read/4`) once
+  the run has them. None on a ticket whose messages the Conductor answers, or when the store can't
+  be read.
+  """
+  @spec unread_for_run(String.t(), String.t() | nil) :: [Event.t()]
+  def unread_for_run(issue_id, run_id) when is_binary(issue_id) do
+    if ConductorMessage.due?(issue_id) do
+      []
+    else
+      events = issue_id |> RunStore.list_ticket_events(types: ["run.started" | @types]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
+      for_run(events, run_id)
     end
   end
 

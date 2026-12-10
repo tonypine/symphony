@@ -1,0 +1,162 @@
+# Gold manifest for cycle, schema v5. From the v4 Opus scan, reshaped and corrected by hand.
+# Pending Tony's review.
+# - Products: the two apps. build-logic, .githooks and scripts/release are supporting code: their
+#   checks are scoped by globs.
+# - test_files *Test.kt only: helpers (TestData, SyntheticLogs, Keyboard, ComponentStateMatrix) are not tests.
+# - core:ui has no tests; its dependents run through dependents: true.
+# - No `git config core.hooksPath .githooks` in prepare: Symphony runs the checks itself.
+# - Open: assembleDebug compiles only the apps and what they use; core:data, domain and model are
+#   compiled only by their tests. No file gives a compile-only command.
+version: 5
+status: mapped
+facts_hash: d464abdc302935b5
+
+products:
+  - name: Cycle
+    kind: frontend
+    platform: android
+    path: app
+    app_ids: [com.tonypine.cycle]
+    build: ./gradlew :app:assembleDebug
+    artifact: app/build/outputs/apk/debug/app-debug.apk
+    source: WORKFLOW.md auto_review.playbooks.android_app
+  - name: Cycle catalog
+    kind: frontend
+    platform: android
+    path: app-catalog
+    app_ids: [com.tonypine.cycle.catalog]
+    build: ./gradlew :app-catalog:assembleRelease
+    source: .github/workflows/release.yml jobs.release "Build the signed release APKs"
+
+services: []
+
+toolchain:
+  requires: [android-sdk 37]
+  runtimes:
+    java: "21"
+  install:
+    - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0"'
+      source: .github/workflows/ci.yml jobs.build "Install the Android SDK platform"
+    - run: ./gradlew --quiet assembleDebug writeRobolectricDeps
+      source: WORKFLOW.md hooks.after_create
+  prepare:
+    - run: |
+        if [ ! -f local.properties ]; then
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+          [ -d "$sdk" ] && echo "sdk.dir=$sdk" > local.properties
+        fi
+      source: WORKFLOW.md hooks.after_create
+  network:
+    - services.gradle.org
+    - dl.google.com
+    - repo.maven.apache.org
+    - plugins.gradle.org
+    - api.foojay.io
+  ignore:
+    - "**/build/**"
+    - ".ai/**"
+
+  format:
+    - name: ktlint
+      check: ./gradlew ktlintCheck
+      fix: ./gradlew ktlintFormat
+      files: ["**/*.kt", "**/*.kts"]
+      cost: fast
+      tool: ktlint
+      source: AGENTS.md Validation "./gradlew ktlintCheck"
+
+  lint:
+    - name: android lint
+      check: ./gradlew {module}:lint
+      files: ["app/**", "app-catalog/**", "core/**"]
+      cost: slow
+      tool: android-lint
+      source: .github/workflows/ci.yml jobs.build "./gradlew ktlintCheck lint testDebugUnitTest verifyRoborazziDebug assembleDebug"
+
+  types:
+    - name: assembleDebug
+      check: ./gradlew assembleDebug
+      files: ["**/*.kt", "**/*.kts"]
+      cost: slow
+      tool: gradle
+      source: .github/workflows/ci.yml jobs.build "./gradlew ktlintCheck lint testDebugUnitTest verifyRoborazziDebug assembleDebug"
+
+  tests:
+    - name: unit and screenshot tests
+      test_files: ["app/src/test/**/*Test.kt", "app-catalog/src/test/**/*Test.kt", "core/designsystem/src/test/**/*Test.kt"]
+      run: ./gradlew {module}:testDebugUnitTest {test_names:--tests %} -Proborazzi.test.verify=true
+      dependents: true
+      tool: gradle
+      source: AGENTS.md Validation "./gradlew :core:designsystem:testDebugUnitTest --tests '*CycleTextFieldTest' -Proborazzi.test.verify=true"
+    - name: Android unit tests
+      test_files: ["core/data/src/test/**/*Test.kt"]
+      run: ./gradlew {module}:testDebugUnitTest {test_names:--tests %}
+      dependents: true
+      tool: gradle
+      source: AGENTS.md Validation "./gradlew :core:model:testDebugUnitTest :core:domain:testDebugUnitTest :core:data:testDebugUnitTest"
+    - name: JVM unit tests
+      test_files: ["core/model/src/test/**/*Test.kt", "core/domain/src/test/**/*Test.kt"]
+      run: ./gradlew {module}:test {test_names:--tests %}
+      dependents: true
+      tool: gradle
+      source: AGENTS.md Validation "in the two pure Kotlin modules it runs `test`"
+    - name: pre-push hook test
+      test_files: [".githooks/pre-push_test.sh"]
+      run: .githooks/pre-push_test.sh
+      when: [".githooks/pre-push"]
+      tool: shell
+      source: .github/workflows/ci.yml jobs.build "Test the git hooks"
+    - name: changelog test
+      test_files: ["scripts/release/changelog_test.sh"]
+      run: scripts/release/changelog_test.sh
+      when: ["scripts/release/changelog.sh"]
+      tool: shell
+      source: .github/workflows/ci.yml jobs.build "Test the release scripts"
+    - name: Linear update test
+      test_files: ["scripts/release/linear_update_test.sh"]
+      run: scripts/release/linear_update_test.sh
+      when: ["scripts/release/linear_update.sh"]
+      tool: shell
+      source: .github/workflows/ci.yml jobs.build "Test the release scripts"
+
+  wider:
+    - run: ./gradlew ktlintCheck lint testDebugUnitTest verifyRoborazziDebug assembleDebug
+      when: ["build-logic/**", "gradle/libs.versions.toml"]
+      source: AGENTS.md Validation "The full set stays available as an optional local run"
+
+actions:
+  - name: record screenshots
+    run: ./gradlew :core:designsystem:recordRoborazziDebug :app-catalog:recordRoborazziDebug :app:recordRoborazziDebug
+    when_to_use: After an intended UI change; record only the touched module and the modules that depend on it, then commit the images under src/test/screenshots/.
+    source: AGENTS.md Validation "recordRoborazziDebug"
+  - name: build release APKs locally
+    run: ./gradlew :app:assembleRelease :app-catalog:assembleRelease
+    when_to_use: To check the release build setup in build-logic; builds unsigned APKs unless the RELEASE_* signing variables are set.
+    source: README.md "Building a release locally"
+  - name: release changelog
+    run: scripts/release/changelog.sh
+    when_to_use: To preview the release notes for HEAD since the previous v* tag.
+    source: README.md Releases "scripts/release/changelog.sh"
+
+ci:
+  - name: build
+    trigger: always
+    boxes: [format, lint, tests, types]
+    source: .github/workflows/ci.yml jobs.build
+  - name: release
+    products: [Cycle, Cycle catalog]
+    trigger: "workflow_run: CI succeeded on a push to main"
+    boxes: [none]
+    source: .github/workflows/release.yml jobs.release
+  - name: linear-update
+    trigger: "workflow_run: after release created a release, or workflow_dispatch"
+    boxes: [none]
+    source: .github/workflows/release.yml jobs.linear-update
+
+unmapped:
+  - what: actionlint on .github/workflows/
+    source: AGENTS.md Validation "is checked with `actionlint`"
+    reason: AGENTS.md names the tool but no file gives its command or installs it, and CI does not run it.
+  - what: checkNoMaterialDependencies
+    source: AGENTS.md Validation "checkNoMaterialDependencies"
+    reason: runs inside every build, so the types box (assembleDebug) covers it; no separate command.

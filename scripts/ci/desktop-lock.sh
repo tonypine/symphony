@@ -11,7 +11,9 @@
 #
 # The lock is a flock(2) on $DESKTOP_LOCK_DIR/desktop.lock (default ~/.ci-locks): kernel state, freed
 # the moment this wrapper exits, however it exits (SIGKILL included). The file's content only says
-# who holds it; its existence means nothing. The command does not inherit the lock's descriptor
+# who holds it; its existence means nothing. DESKTOP_LOCK_FILE names the lock file itself: on the
+# macOS host that runs QA and coding runs, /var/run/symphony-desktop.lock, which the host agent's
+# desktop jobs take too. The command does not inherit the lock's descriptor
 # (close-on-exec), so an app it leaves running can't keep the lock.
 #
 #   --wait <minutes>   how long to wait for the lock (default 15); then exit 75, naming the holder.
@@ -77,10 +79,13 @@ my $dir = $ENV{DESKTOP_LOCK_DIR} || "$ENV{HOME}/.ci-locks";
 my $notice_seconds = $ENV{DESKTOP_LOCK_NOTICE_SECONDS} || 30;
 my $cleanup_root = $ENV{DESKTOP_LOCK_CLEANUP_ROOT};
 $cleanup_root =~ s{/+$}{} if defined $cleanup_root;
-my $path = "$dir/desktop.lock";
+my $path = $ENV{DESKTOP_LOCK_FILE} || "$dir/desktop.lock";
 
-unless (-d $dir) { mkdir $dir or -d $dir or die "desktop-lock: can't create $dir: $!\n" }
-sysopen(my $lock, $path, O_RDWR | O_CREAT, 0644) or die "desktop-lock: can't open $path: $!\n";
+unless ($ENV{DESKTOP_LOCK_FILE} || -d $dir) { mkdir $dir or -d $dir or die "desktop-lock: can't create $dir: $!\n" }
+# A lock file another user made (the host agent's, root's) is taken through a read-only descriptor.
+my ($lock, $writable);
+if (sysopen($lock, $path, O_RDWR | O_CREAT, 0644)) { $writable = 1 }
+else { sysopen($lock, $path, O_RDONLY) or die "desktop-lock: can't open $path: $!\n" }
 fcntl($lock, F_SETFD, fcntl($lock, F_GETFD, 0) | FD_CLOEXEC) or die "desktop-lock: close-on-exec: $!\n";
 
 # --- who holds it ---------------------------------------------------------------------------------
@@ -124,10 +129,11 @@ sub write_holder {
     command => $shown, started => int(time), pid => $$, %extra,
   );
   my $text = join('', map { "$_=$holder{$_}\n" } sort keys %holder);
+  return unless $writable;
   truncate($lock, 0); sysseek($lock, 0, 0); syswrite($lock, $text);
 }
 
-sub clear_holder { truncate($lock, 0) }
+sub clear_holder { truncate($lock, 0) if $writable }
 
 # --- the lock -------------------------------------------------------------------------------------
 

@@ -7,6 +7,7 @@ defmodule SymphonyElixir.Config do
 
   alias SymphonyElixir.AgentProviders
   alias SymphonyElixir.Config.Cache
+  alias SymphonyElixir.Config.Parsed
   alias SymphonyElixir.Config.Runs
   alias SymphonyElixir.Config.Runs.Run
   alias SymphonyElixir.Config.Schema
@@ -53,30 +54,24 @@ defmodule SymphonyElixir.Config do
         }
 
   @spec settings() :: {:ok, Schema.t()} | {:error, term()}
-  def settings do
-    with {:ok, system_config} <- system(),
-         {:ok, repo} <- find_repo(system_config, nil),
-         {:ok, repo_workflow} <- load_repo_workflow(repo),
-         {:ok, settings} <- Schema.parse(merged_runtime_config(system_config, repo, repo_workflow)) do
-      {:ok, settings}
-    else
-      {:error, {:invalid_symphony_config, message}} ->
-        {:error, {:invalid_workflow_config, "symphony.yml: #{message}"}}
-
-      {:error, {:invalid_repo_workflow_config, message}} ->
-        {:error, {:invalid_workflow_config, "WORKFLOW.md: #{message}"}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
+  def settings, do: Parsed.pin({:settings, nil}, fn -> read_settings(nil) end)
 
   @spec settings_for_repo(String.t() | nil) :: {:ok, Schema.t()} | {:error, term()}
-  def settings_for_repo(repo_key) do
-    with {:ok, system_config} <- system(),
+  def settings_for_repo(repo_key), do: Parsed.pin({:settings, repo_key}, fn -> read_settings(repo_key) end)
+
+  @doc """
+  Runs `work` on one read of the config: every settings read inside it, in this process, is
+  answered from the first one (`SymphonyElixir.Config.Parsed.pinned/1`). For work that only reads
+  and asks for the settings once per ticket, such as building one payload.
+  """
+  @spec pinned((-> result)) :: result when result: term()
+  def pinned(work) when is_function(work, 0), do: Parsed.pinned(work)
+
+  defp read_settings(repo_key) do
+    with {stamp, {:ok, system_config}} <- stamped_system(),
          {:ok, repo} <- find_repo(system_config, repo_key),
          {:ok, repo_workflow} <- load_repo_workflow(repo),
-         {:ok, settings} <- Schema.parse(merged_runtime_config(system_config, repo, repo_workflow)) do
+         {:ok, settings} <- parsed_settings(stamp, system_config, repo, repo_workflow) do
       {:ok, settings}
     else
       {:error, {:invalid_symphony_config, message}} ->
@@ -87,8 +82,14 @@ defmodule SymphonyElixir.Config do
 
       {:error, reason} ->
         {:error, reason}
+
+      {_stamp, {:error, reason}} ->
+        read_settings_error(reason)
     end
   end
+
+  defp read_settings_error({:invalid_symphony_config, message}), do: {:error, {:invalid_workflow_config, "symphony.yml: #{message}"}}
+  defp read_settings_error(reason), do: {:error, reason}
 
   @spec settings_for_repo!(String.t() | nil) :: Schema.t()
   def settings_for_repo!(repo_key) do
@@ -156,11 +157,58 @@ defmodule SymphonyElixir.Config do
     end
   end
 
-  @spec system() :: {:ok, SystemSchema.t()} | {:error, term()}
-  def system do
-    with {:ok, config} <- unwrap_cache_result(Cache.get()) do
-      parse_system(config)
+  @doc """
+  What the sandboxes of `repo_key`'s remote runs reach through the host agent's egress proxy, its
+  `repositories[].internet_access`: `"strict"` (only the run's egress allow list), the default, or
+  `"open"` (any host). A repository Symphony cannot read is `"strict"`.
+  """
+  @spec internet_access(String.t() | nil) :: String.t()
+  def internet_access(repo_key) do
+    case repo(repo_key) do
+      {:ok, %SystemSchema.Repo{internet_access: "open"}} -> "open"
+      _strict_or_unreadable -> "strict"
     end
+  end
+
+  @doc """
+  The hosts `repo_key`'s remote runs reach beside the host agent's own allow list (the model's API,
+  Symphony, GitHub and the registries of the manifest's runtimes): the repository's
+  `execution.permissions.network.allowed_domains`, less its `denied_domains`. None with
+  `mode: block`, or for a repository Symphony cannot read. Symphony's built-in dependency hosts are
+  not among them: the host agent allows a run's registries by its toolchain. The host agent's proxy
+  has no deny list, so a denied host is only left out of what Symphony sends; one the host agent
+  allows by itself stays reachable.
+  """
+  @spec host_run_allowed_domains(String.t() | nil) :: [String.t()]
+  def host_run_allowed_domains(repo_key) do
+    case settings_for_repo(repo_key) do
+      {:ok, %Schema{execution: %{network_access: %{mode: mode} = network}}} when mode != "block" ->
+        Schema.normalize_domain_list(network.allowed_domains) -- Schema.normalize_domain_list(network.denied_domains)
+
+      _blocked_or_unreadable ->
+        []
+    end
+  end
+
+  @spec system() :: {:ok, SystemSchema.t()} | {:error, term()}
+  def system, do: elem(stamped_system(), 1)
+
+  # The system config with the token of its parse (`Parsed.fetch/3`), nil when no file was read.
+  defp stamped_system, do: Parsed.pin(:system, &read_stamped_system/0)
+
+  defp read_stamped_system do
+    case unwrap_cache_result(Cache.get()) do
+      {:ok, config} -> Parsed.fetch(:system, config, fn -> parse_system(config) end)
+      {:error, reason} -> {nil, {:error, reason}}
+    end
+  end
+
+  # The repo's settings, parsed once for each `symphony.yml` and workflow: the token of the system
+  # config's parse stands for the system config, so only the workflow's own config is compared.
+  defp parsed_settings(stamp, %SystemSchema{} = system_config, %SystemSchema.Repo{} = repo, repo_workflow) do
+    {stamp, repo_workflow.config}
+    |> then(&Parsed.fetch({:settings, repo.name}, &1, fn -> Schema.parse(merged_runtime_config(system_config, repo, repo_workflow)) end))
+    |> elem(1)
   end
 
   @doc """
@@ -333,27 +381,13 @@ defmodule SymphonyElixir.Config do
   def repository_runs(%Schema{}), do: nil
 
   @doc """
-  The host's `auto_review.android` settings for Android QA. `sdk_root` falls back to
-  `$ANDROID_HOME`, then `$ANDROID_SDK_ROOT`, then `~/Library/Android/sdk`, and is expanded.
-  `avd` is nil when unset. `env` defaults to Symphony's own environment.
+  Whether Symphony keeps the Mac it runs on as a machine (`SymphonyElixir.Infrastructure.ThisMac`):
+  yes unless `SYMPHONY_THIS_MAC` in `env` (Symphony's own environment by default) is `off`, `false`
+  or `0`, any case. Off, Symphony touches neither launchd nor tart.
   """
-  @spec auto_review_android(Schema.t(), %{optional(String.t()) => String.t()}) :: %{
-          avd: String.t() | nil,
-          sdk_root: Path.t(),
-          boot_timeout_ms: pos_integer(),
-          idle_timeout_ms: pos_integer()
-        }
-  def auto_review_android(%Schema{auto_review: %{android: android}}, env \\ System.get_env()) do
-    sdk_root =
-      [android.sdk_root, Map.get(env, "ANDROID_HOME"), Map.get(env, "ANDROID_SDK_ROOT")]
-      |> Enum.find("~/Library/Android/sdk", &(is_binary(&1) and String.trim(&1) != ""))
-
-    %{
-      avd: android.avd,
-      sdk_root: Path.expand(sdk_root),
-      boot_timeout_ms: android.boot_timeout_ms,
-      idle_timeout_ms: android.idle_timeout_ms
-    }
+  @spec this_mac_enabled?(%{optional(String.t()) => String.t()}) :: boolean()
+  def this_mac_enabled?(env \\ System.get_env()) do
+    String.downcase(String.trim(Map.get(env, "SYMPHONY_THIS_MAC", ""))) not in ["off", "false", "0"]
   end
 
   @doc """
@@ -527,7 +561,7 @@ defmodule SymphonyElixir.Config do
   end
 
   @doc """
-  The wall-clock limit of one git `fetch`, `pull`, `push` or `ls-remote`: symphony.yml's
+  The wall-clock limit of one git `clone`, `fetch`, `pull`, `push` or `ls-remote`: symphony.yml's
   `workspaces.git_network_timeout_ms`, else the `:git_network_timeout_ms` application env, else
   5 minutes.
   """

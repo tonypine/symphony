@@ -1,0 +1,24 @@
+package machine
+
+import (
+	"os"
+
+	"golang.org/x/sys/windows"
+)
+
+// disk is the size of the volume holding path ("/": the system drive) and how much of it is used,
+// in bytes.
+func disk(path string) (total, used uint64, ok bool) {
+	if path == "/" {
+		path = os.Getenv("SystemDrive") + `\`
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, 0, false
+	}
+	var available, free uint64
+	if err := windows.GetDiskFreeSpaceEx(name, &available, &total, &free); err != nil {
+		return 0, 0, false
+	}
+	return total, total - free, true
+}

@@ -102,7 +102,7 @@ defmodule SymphonyElixir.WorkflowPreviewLedgerTest do
     assert prompt =~ "Open findings (12):\n- clipped (5):"
     assert prompt =~ "- truncated (4):"
     assert prompt =~ "- state missing (3):"
-    assert prompt =~ "- 2026-01-05T13:10:00Z, Sam wrote (given to Rework run 1 at 2026-01-05T13:16:00Z): The export button stays where it is: users know it there."
+    assert prompt =~ "- 2026-01-05T13:10:00Z, Sam wrote (given to Rework #1 at 2026-01-05T13:16:00Z): The export button stays where it is: users know it there."
     assert prompt =~ "- Rework run 1 (latest): running in Rework"
     assert RunStore.list_ticket_events("issue_sample_0001", []) == []
   end

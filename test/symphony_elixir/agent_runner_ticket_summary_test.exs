@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.{Questions, TicketEvents, TicketState}
 
   @note String.duplicate("The export kept timing out on the large workspace. ", 10)
@@ -89,13 +91,13 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
     answer!(ctx, "Cancel the ticket")
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
 
-    assert_raise RuntimeError, ~r/ticket_summary_cancel_failed, :boom/, fn -> run(ctx) end
+    assert_raise RunFailedError, ~r/ticket_summary_cancel_failed, :boom/, fn -> run(ctx) end
   end
 
   test "a request that can't be posted fails the run and leaves the question open for the Inbox to post", ctx do
     Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [{:error, :linear_down}])
 
-    assert_raise RuntimeError, ~r/ticket_summary_request_failed/, fn -> run(ctx) end
+    assert_raise RunFailedError, ~r/ticket_summary_request_failed/, fn -> run(ctx) end
     refute_received {:turn, _prompt}
     assert [%{id: id, title: "TP-77's ticket summary is over its size limit"}] = Questions.open({:ticket, ctx.repo_key, ctx.issue.id})
     assert %{id: ^id} = Questions.deciding({:ticket, ctx.repo_key, ctx.issue.id})
@@ -130,7 +132,6 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
 
   defp workflow!(test_root, ledger) do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Rework"],
       workspace_root: test_root,
       agent_kind: "claude",
       max_turns: 1
@@ -146,6 +147,7 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
     File.mkdir_p!(workspace)
 
     AgentRunner.run(on_ticket_record(ctx.issue), nil,
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: SummaryAgent,
       run_id: "run-#{System.unique_integer([:positive])}",

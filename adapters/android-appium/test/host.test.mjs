@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { fstatSync, readFileSync } from "node:fs";
+import { androidEnvironment, androidSdk, appPid, appiumArguments, avdFiles, forceStop, freeConsolePort, keepDeviceLog, onPath, spawnWithLog, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
+
+// An SDK the way the run's image lays it out: platform-tools/adb (linked from a bin folder on
+// PATH), emulator/emulator and one system image.
+async function sdk({ withEmulator = true, image = "android-35/google_apis/x86_64" } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "android-sdk-"));
+  await mkdir(join(root, "platform-tools"), { recursive: true });
+  await writeFile(join(root, "platform-tools", "adb"), "#!/bin/sh\n", { mode: 0o755 });
+  if (withEmulator) {
+    await mkdir(join(root, "emulator"), { recursive: true });
+    await writeFile(join(root, "emulator", "emulator"), "#!/bin/sh\n", { mode: 0o755 });
+  }
+  if (image) {
+    await mkdir(join(root, "system-images", ...image.split("/")), { recursive: true });
+    await writeFile(join(root, "system-images", ...image.split("/"), "system.img"), "");
+  }
+  const bin = await mkdtemp(join(tmpdir(), "android-bin-"));
+  await symlink(join(root, "platform-tools", "adb"), join(bin, "adb"));
+  return { root, path: `/nonexistent:${bin}` };
+}
+
+test("the SDK is found from adb on PATH, through its link, with the emulator beside it", async () => {
+  const { root, path } = await sdk();
+  const found = androidSdk(path);
+  assert.equal(found.adb, onPath("adb", path));
+  assert.match(found.emulator, /emulator\/emulator$/);
+  assert.ok(found.emulator.endsWith(join("emulator", "emulator")) && found.root.endsWith(root.split("/").pop()));
+  assert.equal(onPath("adb", ""), null);
+});
+
+test("no adb, no emulator or no system image is an environment_fault naming android-emulator", async () => {
+  assert.throws(() => androidSdk("/nonexistent"), (error) => error.code === "environment_fault" && /^android-emulator: adb is not on PATH/.test(error.detail));
+  const { path } = await sdk({ withEmulator: false });
+  assert.throws(() => androidSdk(path), (error) => error.code === "environment_fault" && /has no emulator/.test(error.detail));
+  const bare = await sdk({ image: null });
+  await assert.rejects(systemImage(bare.root), (error) => error.code === "environment_fault" && /^android-emulator: .* has no system image/.test(error.detail));
+});
+
+test("the one system image becomes the AVD, written by hand for its ABI", async () => {
+  const { root } = await sdk({ image: "android-35/google_apis/arm64-v8a" });
+  const image = await systemImage(root);
+  assert.deepEqual(image, { path: "system-images/android-35/google_apis/arm64-v8a/", abi: "arm64-v8a" });
+  const files = avdFiles("/home/runner/.symphony-android/avd", image);
+  assert.match(files["/home/runner/.symphony-android/avd/symphony.ini"], /path=\/home\/runner\/.symphony-android\/avd\/symphony.avd\ntarget=android-35\n/);
+  const config = files["/home/runner/.symphony-android/avd/symphony.avd/config.ini"];
+  assert.match(config, /^abi.type=arm64-v8a$/m);
+  assert.match(config, /^hw.cpu.arch=arm64$/m);
+  assert.match(config, /^image.sysdir.1=system-images\/android-35\/google_apis\/arm64-v8a\/$/m);
+  assert.match(avdFiles("/a", { path: "system-images/android-35/google_apis/x86_64/", abi: "x86_64" })["/a/symphony.avd/config.ini"], /^hw.cpu.arch=x86_64$/m);
+});
+
+test("the emulator takes the first even console port whose adb port is free too", async () => {
+  const taken = new Set([5554, 5557]);
+  assert.equal(await freeConsolePort(async (port) => !taken.has(port)), 5558);
+  await assert.rejects(freeConsolePort(async () => false), (error) => error.code === "environment_fault" && /^android-emulator: no emulator port/.test(error.detail));
+});
+
+test("adb, the emulator and Appium share the sandbox's own adb server and AVD folder", () => {
+  const env = androidEnvironment({ root: "/opt/android-sdk", javaHome: "/usr/lib/jvm/java-17" }, 41234, "/home/runner");
+  assert.equal(env.ANDROID_HOME, "/opt/android-sdk");
+  assert.equal(env.ANDROID_ADB_SERVER_PORT, "41234");
+  assert.equal(env.ANDROID_AVD_HOME, "/home/runner/.symphony-android/avd");
+  assert.equal(env.JAVA_HOME, "/usr/lib/jvm/java-17");
+  assert.equal(androidEnvironment({ root: "/s", javaHome: null }, 1, "/h").JAVA_HOME, process.env.JAVA_HOME);
+});
+
+test("the app's process, stopping it and starting its activity go through adb on the emulator", async () => {
+  const calls = [];
+  const emulator = { serial: "emulator-5554" };
+  const tool = (answer) => async (_emulator, args) => {
+    calls.push(args);
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  assert.equal(await appPid(emulator, "com.example", tool("4242\n")), 4242);
+  assert.equal(await appPid(emulator, "com.example", tool("")), null);
+  assert.equal(await appPid(emulator, "com.example", tool(new Error("device offline"))), null);
+  await forceStop(emulator, "com.example", tool(new Error("gone")));
+  await startActivity(emulator, "com.example", ".Home", tool(""));
+  assert.deepEqual(calls.slice(-2), [
+    ["shell", "am", "force-stop", "com.example"],
+    ["shell", "am", "start", "-W", "-n", "com.example/.Home"],
+  ]);
+});
+
+test("the device's log of warnings and errors is kept from adb logcat", async () => {
+  const calls = [];
+  const file = join(await mkdtemp(join(tmpdir(), "android-logs-")), "logcat.log");
+  await keepDeviceLog({ serial: "emulator-5554" }, file, async (_emulator, args) => (calls.push(args), "E AndroidRuntime: FATAL EXCEPTION\n"));
+  assert.deepEqual(calls, [["logcat", "-d", "-t", "2000", "*:W"]]);
+  assert.equal(await readFile(file, "utf8"), "E AndroidRuntime: FATAL EXCEPTION\n");
+});
+
+test("when adb cannot read the device's log, the file says why", async () => {
+  const file = join(await mkdtemp(join(tmpdir(), "android-logs-")), "logcat.log");
+  await keepDeviceLog({ serial: "emulator-5554" }, file, async () => {
+    throw new Error("device offline");
+  });
+  assert.equal(await readFile(file, "utf8"), "adb logcat failed: device offline\n");
+});
+
+// A log line through the adapter's filters the way Appium applies them (its
+// SecureValuesPreprocessor): each rule's pattern as a global RegExp, replaced by its replacer.
+const folder = join(dirname(fileURLToPath(import.meta.url)), "..");
+const filters = JSON.parse(readFileSync(join(folder, "appium-log-filters.json"), "utf8"));
+const filtered = (line) => filters.reduce((text, rule) => text.replace(new RegExp(rule.pattern, "g"), rule.replacer), line);
+
+test("Appium starts on loopback with its log filtered of what is typed and the keys pressed", () => {
+  const args = appiumArguments({ folder, appiumPort: 4723 });
+  assert.deepEqual(args.slice(0, 6), [join(folder, "node_modules/appium/index.js"), "server", "--address", "127.0.0.1", "--port", "4723"]);
+  assert.equal(args[args.indexOf("--log-filters") + 1], join(folder, "appium-log-filters.json"));
+
+  assert.equal(filtered('--> POST /session/s/element/e/value {"text":"fake \\"secret\\"","value":["f","a"]}'), '--> POST /session/s/element/e/value {"text":"**SECURE**","value":["**SECURE**"]}');
+  assert.equal(
+    filtered('{"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":"f"},{"type":"keyUp","value":"f"}]}]}'),
+    '{"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":"**SECURE**"},{"type":"keyUp","value":"**SECURE**"}]}]}',
+  );
+  assert.equal(filtered('--> POST /session/s/element/e/value {"text":"fake text Appium short'), '--> POST /session/s/element/e/value {"text":"**SECURE**"', "a shortened body is filtered to its end");
+  const find = '--> POST /session/s/element {"using":"xpath","value":"//*[@text=\'Save\']"}';
+  assert.equal(filtered(find), find, "a find's query stays readable");
+});
+
+test("a process's output goes to its log file, appended, or nowhere; this process keeps no descriptor", async () => {
+  const file = join(await mkdtemp(join(tmpdir(), "android-logs-")), "appium.log");
+  const spawned = [];
+  const spawnProcess = (command, args, options) => (spawned.push([command, args, options]), { pid: 1 });
+  spawnWithLog("node", ["a"], { env: {} }, null, spawnProcess);
+  assert.deepEqual(spawned[0][2], { env: {}, stdio: ["ignore", "ignore", "ignore"] });
+  spawnWithLog("node", ["b"], { env: {} }, file, spawnProcess);
+  const [, out, err] = spawned[1][2].stdio;
+  assert.equal(out, err);
+  assert.throws(() => fstatSync(out), { code: "EBADF" }, "the descriptor is closed once the child has it");
+  assert.throws(() => spawnWithLog("node", ["c"], {}, file, () => {
+    throw new Error("spawn failed");
+  }), /spawn failed/);
+  assert.throws(() => fstatSync(out), { code: "EBADF" }, "and when the spawn fails");
+});
+
+test("the servers start once, early, and again after a start that failed", async () => {
+  let starts = 0;
+  let stopped = 0;
+  const servers = startedEarly(async () => {
+    starts += 1;
+    if (starts === 1) throw new Error("no emulator");
+    return { appiumPort: 4723, stop: () => (stopped += 1) };
+  });
+  await assert.rejects(servers.get(), /no emulator/);
+  assert.equal((await servers.get()).appiumPort, 4723);
+  assert.equal((await servers.get()).appiumPort, 4723);
+  assert.equal(starts, 2);
+  await servers.stop();
+  assert.equal(stopped, 1);
+});

@@ -8,6 +8,7 @@ out, or set to null or an empty list, the ones you do not use:
   "prove": [{"check_id": "<an open check's id>", "evidence": "<the event_id of the QA event it rests on>", "details": "<what that event shows>"}],
   "settle": [{"question_id": "<an id from open_questions>", "reason": "<what answered it, naming the ticket or event>"}],
   "plan": {<this ticket's whole plan written again, with the "reason" it changes for>},
+  "services": ["<a service this ticket's runs start with: redis, postgres, ...>"],
   "tree": [<operations on this ticket's sub-tickets, when it has any>],
   "steer": {"message": "<what the working run should do now, at most 1500 characters>", "when": "next_turn" or "now"},
   "stop": {"reason": "<why the working run must end now>"},
@@ -86,16 +87,23 @@ next run's instructions. Saying it in the `update` changes nothing: only `hold` 
 Never hold because something could be better.
 
 The plan's checks (when the facts hold `checks`). The ticket has a plan, and each of its checks is
-`open`, `proved` or `waived`. An open check that a test or an attachment proves (`proof`: `test` or
-`attached`) keeps the ticket from being handed off: the run's step `plan_checks` fails while one is
-open. `check_notes` holds the newest notes the runs wrote, which is where a run says that a check
+`open`, `proved` or `waived`. Its `type` says how it is proved, inside the ticket's own runs:
+`test` by a test of the pull request that the coding run names, `removed` by Symphony's own
+search of the checkout for the check's `search` text, `qa_step` and `design_match` by QA. A coding
+run's steps come in a fixed order: `code`, the machine checks, `plan_checks`, then `handoff`,
+which pushes the branch and opens the pull request. `plan_checks` passes once every `test` and
+`removed` check is proved or waived, so those are proved in the run's own work, before the pull
+request exists. A proof by a test counts on what Symphony saw: its own test steps or `run_tests`
+ran the test's file with no test skipped. One whose proof does not hold is open again, and its
+`reopened` says why (`reason`: `skipped`, `never_ran`, `failed`, `test_not_found`, `found_again`).
+`check_notes` holds the newest notes the runs wrote, which is where a run says that a check
 cannot be proved that way. When you agree that nobody can prove a check the way the plan says,
 waive it (`waive`): Symphony records it with your reason, and the handoff no longer waits on it. Do
 not waive a check because it is hard or still to do: then say how to prove it, in `instructions` or
 to the working run. {{waive_rule}}
 
 Proving a check from QA's record (`prove`). When a QA pass that ended `pass` already proved an open
-check the plan proves by QA or against a design (`proof`: `qa` or `design`), because a step of the
+check the plan proves by QA or against a design (`type`: `qa_step` or `design_match`), because a step of the
 pass walked it and passed or its Design check passed on what the check names, record it: the
 `evidence` is the id of that step's event. Symphony records the check as proved, resting on that
 event. Only an event of a QA run proves a check; a waiver is never a proof.
@@ -117,6 +125,13 @@ check no `id`. The `reason` says what you changed and why, for the person: Symph
 plan as its next version with it. An outcome (a check of kind `outcome`) is what the person asked
 for: change or drop one only with the reason, and never to make a ticket pass; a plan with no
 `reason` that changes an outcome is refused. {{plan_rule}}
+
+The services (`services`). When the plan's checks need a service to be proved (a database, a
+cache, a queue), attach it: `services` is the whole list this ticket's runs start with, each a name
+from the repository's manifest, a known name (`redis`, `postgres`) or a Docker Hub image. Every
+later run starts with them running. Your `services` tool reads them: what the manifest declares,
+what is attached, what is running. After a run that lacked a service, attach it and send the ticket
+back (`route`).
 
 The sub-tickets (`tree`). On a ticket that has sub-tickets you can add, rewrite, cancel, stop,
 reorder and re-link them, in the form given with the facts when it has any. On a ticket without
@@ -151,6 +166,9 @@ the person picks it, one of these, and its `effect` says that action in the pers
 - `accept_without_qa`: QA is recorded as skipped by decision and the ticket moves to Merging, on
   its review and CI alone. Only while the ticket is in QA.
 - `cancel`: the ticket is cancelled.
+An option may also name the open checks of the plan its pick waives (`"waives": ["c2"]`): the
+person's pick records each as waived by them, an outcome included. Use it whenever an option's
+effect is that a check is set aside.
 An option with no action, or one Symphony can't take where the ticket stands, drops the whole
 question: Symphony records your message without it. A ticket waits on one question about its stage
 at a time: when one is already open (yours or Symphony's own), yours is not asked.

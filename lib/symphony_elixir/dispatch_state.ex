@@ -17,7 +17,7 @@ defmodule SymphonyElixir.DispatchState do
   line of its reason on that pause (`UsageLimit.reason/3`) as `text` when the pause holds it.
   """
 
-  alias SymphonyElixir.{Pauses, UsageLimit}
+  alias SymphonyElixir.{ErrorSentence, Pauses, UsageLimit}
 
   @type blocker ::
           %{kind: :manual, reason: String.t() | nil, since: DateTime.t() | nil, reasons: [map()]}
@@ -249,16 +249,16 @@ defmodule SymphonyElixir.DispatchState do
   defp config_invalid_message(:missing_tracker_kind), do: "Tracker kind missing in WORKFLOW.md"
 
   defp config_invalid_message({:unsupported_tracker_kind, kind}),
-    do: "Unsupported tracker kind in WORKFLOW.md: #{inspect(kind)}"
+    do: "WORKFLOW.md names a tracker kind Symphony does not support: #{ErrorSentence.quote_value(kind)}."
 
   defp config_invalid_message({:missing_workflow_file, path, reason}),
-    do: "Missing WORKFLOW.md at #{path}: #{inspect(reason)}"
+    do: ErrorSentence.describe_failure("WORKFLOW.md is missing at #{path}.", reason)
 
   defp config_invalid_message(:workflow_front_matter_not_a_map),
     do: "Failed to parse WORKFLOW.md: workflow front matter must decode to a map"
 
   defp config_invalid_message({:workflow_parse_error, reason}),
-    do: "Failed to parse WORKFLOW.md: #{inspect(reason)}"
+    do: ErrorSentence.describe_failure("Symphony could not read WORKFLOW.md.", reason)
 
   defp config_invalid_message({:config_invalid, message}) when is_binary(message), do: message
   defp config_invalid_message(_reason), do: nil

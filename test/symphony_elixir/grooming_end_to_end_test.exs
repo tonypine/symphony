@@ -1,14 +1,15 @@
 defmodule SymphonyElixir.GroomingEndToEndTest do
   # A new ticket from its dispatch to its first coding run: the orchestrator's own dispatch pass
   # starts the run's task, the Conductor's Grooming turn runs in it before the agent, and the run
-  # that follows works from the plan. Nothing of Symphony is replaced: the only stand-in is the
-  # `claude` command, a script that answers Grooming with a canned plan and any other turn with
-  # "Done.", and that keeps each prompt it was given.
+  # that follows works from the plan. The stand-ins are the `claude` command, a script that answers
+  # Grooming with a canned plan and keeps each prompt it was given, and the host the coding run is
+  # sent to (`SymphonyElixir.HostDispatchDouble`), which keeps the run's spec.
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Conductor.Facts
   alias SymphonyElixir.Config.Cache
-  alias SymphonyElixir.{SubIssueWait, TicketChecks, TicketPlan, TicketState}
+  alias SymphonyElixir.{HostDispatchDouble, SubIssueWait, TicketChecks, TicketPlan, TicketState}
+  alias SymphonyElixir.RemoteRuns.HostRun
 
   @repo "default"
   @waiting "Waiting on sub-tickets"
@@ -41,7 +42,6 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     File.write!(Path.join(root, "run.jsonl"), stream("sess-run", "Done."))
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Code Review", "Rework", @waiting],
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(root, "workspaces"),
       agent_kind: "claude",
@@ -80,6 +80,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
       File.rm_rf(root)
     end)
 
+    HostDispatchDouble.install()
     %{root: root, prompts: prompts, issue: issue, issue_id: issue_id}
   end
 
@@ -123,11 +124,11 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
         "summary" => "The ticket list remembers its filter.",
         "text" => "Approach: store the filter with the view state.",
         "checks" => [
-          %{"kind" => "outcome", "statement" => "The filter is applied after a reload.", "proof" => "test"},
+          %{"kind" => "outcome", "statement" => "The filter is applied after a reload.", "type" => "test"},
           %{
-            "kind" => "qa",
+            "kind" => "evidence",
             "statement" => "The list is still filtered.",
-            "proof" => "qa",
+            "type" => "qa_step",
             "state" => "2 states",
             "action" => "Reload",
             "expect" => "Filtered",
@@ -163,6 +164,15 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     [issue] |> Orchestrator.dispatch_chosen_issues_for_test(orchestrator_state()) |> wait(issue)
   end
 
+  # The coding run the task sent to a host, as the host was given it, ended as decided; then how the
+  # task exited.
+  defp dispatched_and_decided(state, issue) do
+    assert_receive {:host_dispatched, run_id, %{issue_id: issue_id}, :implementation, spec}, 30_000
+    assert issue_id == issue.id
+    :ok = HostRun.notify_end(run_id, :decided)
+    {spec, wait(state, issue)}
+  end
+
   defp wait(state, issue) do
     assert %{pid: pid, run_id: run_id} = state.running[issue.id]
     ref = Process.monitor(pid)
@@ -182,7 +192,8 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     # Before Grooming, a run of this ticket would read its description.
     assert PromptBuilder.build_prompt(issue) =~ "<linear_issue_body>\nThe ticket list forgets my filter"
 
-    {run_id, reason} = dispatch_and_wait(issue)
+    state = Orchestrator.dispatch_chosen_issues_for_test([issue], orchestrator_state())
+    {spec, {run_id, reason}} = dispatched_and_decided(state, issue)
     assert reason == :normal
 
     # The ask, the plan and the Conductor's update are on the ledger, in that order.
@@ -192,7 +203,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert [%{payload: %{junction: "grooming", text: "I read this as one small change." <> _rest}} = update] = events(issue_id, "conductor.update")
     assert ask.seq < written.seq and written.seq < update.seq
     assert TicketPlan.groomed?(issue_id)
-    assert [%{id: "c1", kind: "outcome", state: :open}, %{id: "c2", kind: "qa", state: :open}] = TicketChecks.list(issue_id)
+    assert [%{id: "c1", kind: "outcome", state: :open}, %{id: "c2", kind: "evidence", type: "qa_step", state: :open}] = TicketChecks.list(issue_id)
 
     # The implementation run started in the same dispatch, after the Conductor's turn.
     assert run_kinds(issue_id) == ["conductor", "implementation"]
@@ -210,13 +221,16 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert prompt =~ "The filter is applied after a reload."
     refute prompt =~ "<linear_issue_body>"
 
-    # And that is the prompt the run's agent was given: the command saw Grooming's, then the run's.
-    assert [run_prompt] = Enum.reject(prompts(ctx.prompts), &(&1 =~ "this turn is Grooming"))
-    assert run_prompt =~ "## Ask"
-    assert run_prompt =~ "## Plan"
-    assert run_prompt =~ "## Checks"
-    assert run_prompt =~ "Approach: store the filter with the view state."
-    refute run_prompt =~ "<linear_issue_body>"
+    # And that is the prompt the run went to its host with, beside the plan; the command on this Mac
+    # saw Grooming's alone.
+    assert spec[:prompt] =~ "## Ask"
+    assert spec[:prompt] =~ "## Plan"
+    assert spec[:prompt] =~ "## Checks"
+    assert spec[:prompt] =~ "Approach: store the filter with the view state."
+    refute spec[:prompt] =~ "<linear_issue_body>"
+    assert %{summary: "The ticket list remembers its filter.", text: "Approach: store the filter with the view state."} = spec[:plan]
+    assert [grooming_prompt] = prompts(ctx.prompts)
+    assert grooming_prompt =~ "this turn is Grooming"
   end
 
   test "a plan that splits the ticket creates its sub-tickets and parks it, and no run starts on it", ctx do
@@ -293,13 +307,12 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     {:reply, {:ok, %{started: true, repo_key: @repo}}, state} =
       Orchestrator.handle_call({:start_issue, read_by_identifier, "start it"}, {self(), make_ref()}, orchestrator_state())
 
-    assert {_run_id, :normal} = wait(state, issue)
+    assert {spec, {_run_id, :normal}} = dispatched_and_decided(state, issue)
     assert run_kinds(issue_id) == ["conductor", "implementation"]
     assert [%{repo_key: @repo, payload: %{by: "grooming"}}] = events(issue_id, "plan.written")
-    assert [_grooming, run_prompt] = Enum.sort_by(prompts(ctx.prompts), &(not (&1 =~ "this turn is Grooming")))
-    assert run_prompt =~ "## Plan"
+    assert spec[:prompt] =~ "## Plan"
 
-    # Grooming read the code where the run then worked: the ticket's workspace under its repository.
+    # Grooming read the code in the ticket's workspace under its repository.
     workspace = Path.join([ctx.root, "workspaces", @repo, issue.identifier])
     assert ctx.root |> Path.join("grooming.cwd") |> File.read!() |> String.trim() |> String.ends_with?(Path.join(@repo, issue.identifier))
     assert File.dir?(workspace)

@@ -8,7 +8,6 @@ defmodule SymphonyElixir.Dispatch.OrderTest do
   alias SymphonyElixir.Dispatch.Order
   alias SymphonyElixir.{Pauses, Situation}
 
-  @active_states ["Todo", "In Progress", "Merging", "Rework"]
   @anthropic {"anthropic", :all}
 
   setup do
@@ -276,7 +275,6 @@ defmodule SymphonyElixir.Dispatch.OrderTest do
       Workflow.workflow_file_path(),
       Keyword.merge(
         [
-          tracker_active_states: @active_states,
           tracker_terminal_states: ["Done", "Canceled"],
           workspace_root: Path.join(ctx.test_root, "workspaces"),
           agent_kind: "claude",

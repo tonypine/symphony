@@ -1,0 +1,103 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symphony.local/ui-driver/capabilities/1",
+  "title": "UI adapter capabilities",
+  "description": "What one UI adapter can do: adapters/<adapter>/capabilities.json, also sent in hello's result. Every tool with a method, and every variant, is declared: supported, limited (with the limit) or unsupported (with the reason), so no gap is found by trying. A supported tool slower than the protocol expects declares its max_ms and why (limit), a gap too. A core tool must be supported. ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file are built by Symphony and never declared. requires names the host capabilities the adapter needs (a tool with its version, or true): an OS permission grant is one, named <what>-grant, so placement checks it and its absence is an environment_fault naming it, never a hang.",
+  "type": "object",
+  "required": ["adapter", "protocol", "tools", "requires"],
+  "additionalProperties": false,
+  "properties": {
+    "adapter": { "type": "string", "pattern": "^[a-z]+-[a-z0-9]+$", "description": "<platform>-<tool>, the adapter's folder name." },
+    "protocol": { "enum": [3], "description": "The protocol version the adapter speaks: protocol.schema.json's oldest_protocol to protocol." },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ui_start_app", "ui_stop_app", "ui_app_status", "ui_open", "ui_look", "ui_find", "ui_click", "ui_type", "ui_key",
+        "ui_scroll", "ui_read", "ui_drag", "ui_hover", "ui_context_menu", "ui_resize", "ui_appearance", "ui_device",
+        "ui_catalog_list", "ui_catalog_draw", "ui_requests", "ui_logs", "ui_relaunch", "ui_install", "ui_update_feed", "ui_menu_bar",
+        "ui_sample", "ui_open.catalog", "ui_look.crop", "ui_look.app_report", "ui_scroll.edge", "ui_scroll.lines",
+        "ui_install.feed", "ui_relaunch.follow_update", "ui_upload", "ui_upload.downloads", "ui_dialog", "ui_select", "ui_tabs",
+        "ui_open.back", "ui_appearance.reduced_motion"
+      ],
+      "properties": {
+        "ui_start_app": { "$ref": "#/definitions/declaration" },
+        "ui_stop_app": { "$ref": "#/definitions/declaration" },
+        "ui_app_status": { "$ref": "#/definitions/declaration" },
+        "ui_open": { "$ref": "#/definitions/declaration" },
+        "ui_look": { "$ref": "#/definitions/declaration" },
+        "ui_find": { "$ref": "#/definitions/declaration" },
+        "ui_click": { "$ref": "#/definitions/declaration" },
+        "ui_type": { "$ref": "#/definitions/declaration" },
+        "ui_key": { "$ref": "#/definitions/declaration" },
+        "ui_scroll": { "$ref": "#/definitions/declaration" },
+        "ui_read": { "$ref": "#/definitions/declaration" },
+        "ui_drag": { "$ref": "#/definitions/declaration" },
+        "ui_hover": { "$ref": "#/definitions/declaration" },
+        "ui_context_menu": { "$ref": "#/definitions/declaration" },
+        "ui_resize": { "$ref": "#/definitions/declaration" },
+        "ui_appearance": { "$ref": "#/definitions/declaration" },
+        "ui_device": { "$ref": "#/definitions/declaration" },
+        "ui_catalog_list": { "$ref": "#/definitions/declaration" },
+        "ui_catalog_draw": { "$ref": "#/definitions/declaration" },
+        "ui_requests": { "$ref": "#/definitions/declaration" },
+        "ui_logs": { "$ref": "#/definitions/declaration" },
+        "ui_relaunch": { "$ref": "#/definitions/declaration" },
+        "ui_install": { "$ref": "#/definitions/declaration" },
+        "ui_update_feed": { "$ref": "#/definitions/declaration" },
+        "ui_menu_bar": { "$ref": "#/definitions/declaration" },
+        "ui_sample": { "$ref": "#/definitions/declaration" },
+        "ui_open.catalog": { "$ref": "#/definitions/declaration" },
+        "ui_look.crop": { "$ref": "#/definitions/declaration" },
+        "ui_look.app_report": { "$ref": "#/definitions/declaration" },
+        "ui_scroll.edge": { "$ref": "#/definitions/declaration" },
+        "ui_scroll.lines": { "$ref": "#/definitions/declaration" },
+        "ui_install.feed": { "$ref": "#/definitions/declaration" },
+        "ui_relaunch.follow_update": { "$ref": "#/definitions/declaration" },
+        "ui_upload": { "$ref": "#/definitions/declaration" },
+        "ui_upload.downloads": { "$ref": "#/definitions/declaration" },
+        "ui_dialog": { "$ref": "#/definitions/declaration" },
+        "ui_select": { "$ref": "#/definitions/declaration" },
+        "ui_tabs": { "$ref": "#/definitions/declaration" },
+        "ui_open.back": { "$ref": "#/definitions/declaration" },
+        "ui_appearance.reduced_motion": { "$ref": "#/definitions/declaration" }
+      }
+    },
+    "requires": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]*$" },
+      "additionalProperties": {
+        "anyOf": [{ "type": "string", "minLength": 1 }, { "const": true }]
+      }
+    }
+  },
+  "definitions": {
+    "declaration": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "supported" },
+            "max_ms": { "type": "integer", "minimum": 1, "description": "The longest one call of the tool may take on the adapter's slowest fixture view, when the platform's own query costs more than a sixth of a call's bound; the conformance cases hold the adapter to it. Given with limit, which says why." },
+            "limit": { "type": "string", "minLength": 1 }
+          },
+          "dependencies": { "max_ms": ["limit"], "limit": ["max_ms"] }
+        },
+        {
+          "type": "object",
+          "required": ["status", "limit"],
+          "additionalProperties": false,
+          "properties": { "status": { "const": "limited" }, "limit": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "type": "object",
+          "required": ["status", "reason"],
+          "additionalProperties": false,
+          "properties": { "status": { "const": "unsupported" }, "reason": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    }
+  }
+}

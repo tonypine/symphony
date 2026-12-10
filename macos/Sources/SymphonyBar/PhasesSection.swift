@@ -404,15 +404,10 @@ private struct PhaseStepFields: View {
 
             switch step.mode {
             case .machine:
-                PopUp("Runs", selection: $step.when, choices: StepCondition.allCases.map { PopUpChoice($0, $0.title) })
                 ForEach($step.commands) { $command in
                     HStack(spacing: DesignTokens.Space.s2) {
                         DirectorTextField(nil, text: $command.run, placeholder: "mix test", mono: true)
                             .controlLabel("Command")
-                        PopUp(
-                            nil, selection: $command.when, choices: StepCondition.allCases.map { PopUpChoice($0, $0.title) },
-                            size: .small, accessibilityLabel: "When"
-                        )
                         IconButton("minus.circle", help: "Remove this command", size: .small) {
                             step.commands.removeAll { $0.id == command.id }
                         }

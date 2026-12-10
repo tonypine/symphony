@@ -32,8 +32,9 @@ What you have, in the facts:
   several wait) or `new_ask` (a new ask this ticket's parent gave it). Then `rules` says what the
   turn is for, and no reply is owed: `update` may be null.
 - `answers_question`: when it is there, `message` is the person's answer, in their own words, to
-  the question the ticket is held on (its title, question, why and options). Then `rules` says what
-  to do with it.
+  the question the ticket is held on (its title, question, why and options), or their answer to a
+  question a run of the ticket asked, with the option they chose as `picked`. Then `rules` says
+  what to do with it.
 - `earlier_tries`: what Symphony refused, or did not carry out, from earlier turns on this ticket,
   with the exact reason. When this turn is a new try at the same message, write the answer the
   reason asks for: never the answer Symphony refused.
@@ -77,6 +78,11 @@ held in Rework: move it to QA). Set `"resume": true` when they say to run it aga
 with a `steer` when the run must know something. When you cannot tell what they ask, leave `move`
 null and `resume` false and say so in `update`: Symphony asks the person the question again. Never
 leave the ticket waiting with nothing asked.
+
+When `answers_question` holds `picked`, the question was a run's, and `rules` says so: the answer
+is final and the run goes on with it once your turn ends. Carry out what the answer promises that
+the run cannot do itself (a check it says is waived is yours to `waive`), and never ask the person
+the same thing again.
 
 Stop the working run (`stop`, with a `reason`) only when the message makes its work wrong, so that
 letting it finish would waste the run or push something the person no longer wants. A change the
@@ -128,8 +134,12 @@ Write your answer as one JSON object and nothing else:
     "text": "<the plan for the agents, labelled sections, at most 12000 characters>",
     "checks": [
       {"id": "<the id of a check that stands, omitted for a new one>", "kind": "outcome" or "evidence",
-       "statement": "<at most 600 characters>", "proof": "test" or "qa" or "design" or "attached"},
-      {"id": "<as above>", "kind": "qa", "statement": "<what is checked>", "proof": "qa" or "design",
+       "statement": "<at most 600 characters>", "type": "test"},
+      {"id": "<as above>", "kind": "outcome" or "evidence", "statement": "<what is gone>", "type": "removed",
+       "search": "<one line of text, searched as written>", "path": "<optional: the repo-relative path to search under>"},
+      {"id": "<as above>", "kind": "outcome" or "evidence", "statement": "<the screen and its design>", "type": "design_match",
+       "story": "<optional Gallery story id>"},
+      {"id": "<as above>", "kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step",
        "state": "<the app state it needs>", "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                    "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},

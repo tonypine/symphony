@@ -14,7 +14,7 @@ defmodule SymphonyElixir.PrReviewPoller do
   use GenServer
   require Logger
 
-  alias SymphonyElixir.{AuditLog, AutoMerge, Config, Notifications, RunStore}
+  alias SymphonyElixir.{AuditLog, AutoMerge, Config, ErrorSentence, Notifications, RunStore}
   alias SymphonyElixir.Dispatch.Candidates
   alias SymphonyElixir.GitHub.{CommentMarker, PullRequest}
   alias SymphonyElixir.Learnings.Reflection
@@ -1122,7 +1122,7 @@ defmodule SymphonyElixir.PrReviewPoller do
            record,
            Map.merge(attrs, %{
              status: "state_transition_error",
-             error: inspect(reason),
+             error: ErrorSentence.describe_failure("Symphony could not move the ticket after the review.", reason),
              last_action: action,
              last_action_at: nil,
              updated_at: now
@@ -1883,7 +1883,7 @@ defmodule SymphonyElixir.PrReviewPoller do
     Logger.warning("Failed to load pending PR review comments issue_id=#{issue_id}: #{inspect(reason)}")
 
     attrs = %{
-      pending_reviewer_comments_lookup_error: inspect(reason),
+      pending_reviewer_comments_lookup_error: ErrorSentence.describe_failure("Symphony could not load the review's pending comments.", reason),
       pending_reviewer_comments_lookup_error_at: now,
       updated_at: now
     }
@@ -2569,7 +2569,7 @@ defmodule SymphonyElixir.PrReviewPoller do
 
     attrs = %{
       status: "poll_error",
-      error: inspect(reason),
+      error: ErrorSentence.describe_failure("Symphony could not read the pull request's reviews.", reason),
       consecutive_errors: consecutive_errors,
       updated_at: now
     }
@@ -2586,7 +2586,7 @@ defmodule SymphonyElixir.PrReviewPoller do
 
     %{
       status: "cleanup_error",
-      error: inspect(reason),
+      error: ErrorSentence.describe_failure("Symphony could not clean up after the review.", reason),
       consecutive_errors: consecutive_errors,
       next_poll_at: DateTime.add(now, cleanup_error_backoff_ms(consecutive_errors, opts), :millisecond),
       updated_at: now
@@ -2608,7 +2608,7 @@ defmodule SymphonyElixir.PrReviewPoller do
         issue_identifier: Map.get(record, :issue_identifier),
         issue_url: Map.get(record, :issue_url),
         pr_url: Map.get(record, :pr_url),
-        reason: "PR review polling failed #{consecutive_errors} consecutive times: #{inspect(reason)}",
+        reason: ErrorSentence.describe_failure("Reading the pull request's reviews failed #{consecutive_errors} times in a row.", reason),
         metadata: %{
           source: "pr_review_poller",
           consecutive_errors: consecutive_errors
@@ -2771,7 +2771,7 @@ defmodule SymphonyElixir.PrReviewPoller do
           status: "degraded",
           consecutive_failures: consecutive_failures,
           current_backoff_ms: backoff_ms,
-          reason: inspect(reason)
+          reason: ErrorSentence.describe_failure("The pull request review poller keeps failing.", reason)
         },
         state.opts
       )

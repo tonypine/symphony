@@ -758,8 +758,8 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
     write_relay("cloudflare_tunnel")
     assert {:error, %{detail: "Symphony needs the public URL of your Cloudflare Tunnel relay.", fix: "Run this step with the relay's https URL."}} = WebhookSetup.run("relay", %{}, opts)
-    assert {:error, %{detail: ~s(The Cloudflare Tunnel URL must be an https:// address, got "http://x.example.com".)}} = WebhookSetup.run("relay", %{"url" => "http://x.example.com"}, opts)
-    assert {:error, %{detail: ~s(The Cloudflare Tunnel URL must be an https:// address, got "42".)}} = WebhookSetup.run("relay", %{"url" => 42}, opts)
+    assert {:error, %{detail: "The Cloudflare Tunnel URL must be an https:// address, not “http://x.example.com”."}} = WebhookSetup.run("relay", %{"url" => "http://x.example.com"}, opts)
+    assert {:error, %{detail: "The Cloudflare Tunnel URL must be an https:// address, not “42”."}} = WebhookSetup.run("relay", %{"url" => 42}, opts)
     assert WebhookSetup.run("relay", %{"url" => "https://x.example.com"}, opts) == :ok
     assert WebhookSetup.check("relay", opts) == :ok
   end
@@ -817,7 +817,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert {:error, %{detail: "GitHub didn't say which hook it created on acme/app."}} = WebhookSetup.run("repo:app", %{}, opts)
 
     assert {:error, %{detail: "There is no repository named nope."}} = WebhookSetup.check("repo:nope", opts)
-    assert {:error, %{detail: "There is no setup step named \"nope\"."}} = WebhookSetup.run("nope", %{}, opts)
+    assert {:error, %{detail: "There is no setup step named “nope”."}} = WebhookSetup.run("nope", %{}, opts)
     assert {:error, %{detail: "acme/app isn't connected yet."}} = WebhookSetup.run("test:app", %{}, opts)
     assert {:error, %{detail: "Symphony hasn't sent a test delivery yet."}} = WebhookSetup.check("test:app", opts)
     assert {:error, %{detail: "acme/app isn't connected yet."}} = WebhookSetup.check("repo:app", opts)
@@ -863,7 +863,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     act("turn_on", %{"url" => "https://ignored.example.com"}, opts)
     assert WebhookSetup.section(opts).relay.url == nil
     assert {:error, {:unprocessable, "Name the step to run in step."}} = WebhookSetup.action("run_step", %{}, opts)
-    assert {:error, {:not_found, ~s(There is no setup step named "repo:nope".)}} = WebhookSetup.action("run_step", %{"step" => "repo:nope"}, opts)
+    assert {:error, {:not_found, "There is no setup step named “repo:nope”."}} = WebhookSetup.action("run_step", %{"step" => "repo:nope"}, opts)
     assert {:error, {:conflict, "No repository is connected yet: run the webhook steps first."}} = WebhookSetup.action("test", %{}, opts)
     assert {:error, {:unprocessable, _message}} = WebhookSetup.action("change_relay", %{"relay" => "x"}, opts)
 
@@ -953,6 +953,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     def get_github_updates(_key), do: nil
     def put_github_updates(_key, _value), do: {:error, :down}
     def list_ticket_states(_repo_key), do: []
+    def list_watched_ticket_states(_repo_key), do: []
   end
 
   test "a run store that can't keep the record is logged, and the section still answers", %{opts: opts} do

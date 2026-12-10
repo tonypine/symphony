@@ -10,6 +10,8 @@ import SymphonyBarCore
 
 /// A step's conversation, top to bottom, its groups folded or unfolded as `folds` says.
 public struct RunConversationView: View {
+    public var componentName = "run-conversation-view"
+
     let entries: [ConversationEntry]
     @Binding var folds: ConversationFolds
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -19,12 +21,15 @@ public struct RunConversationView: View {
         _folds = folds
     }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: Self.entrySpacing) {
-            ForEach(entries) { entry in
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 ConversationEntryView(entry: entry, open: folds.isOpen(entry.id)) {
                     withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { folds.toggle(entry.id, among: entries.map(\.id)) }
                 }
+                .padding(.top, index == 0 ? 0 : Self.spacing(entries[index - 1], entry))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -34,10 +39,19 @@ public struct RunConversationView: View {
 
     /// Between two entries.
     public static let entrySpacing: CGFloat = DesignTokens.Space.s3
+    /// Between two facts in a row with no minute line between them: a step list's row spacing, so the checks a step
+    /// proved read as rows at the pitch of the steps around them.
+    public static let factSpacing: CGFloat = StepListMetrics.rowSpacing
+
+    static func spacing(_ previous: ConversationEntry, _ entry: ConversationEntry) -> CGFloat {
+        previous.kind == .fact && entry.kind == .fact && entry.minute == nil ? factSpacing : entrySpacing
+    }
     /// Between a note and its fold line.
     public static let foldSpacing: CGFloat = DesignTokens.Space.s1
     public static let accessibilityLabel = "What the agent said and did"
 }
+
+extension RunConversationView: NamedComponent {}
 
 /// One entry: its minute line when the minute changed, then its note and fold line, its fold line alone, or its failure.
 struct ConversationEntryView: View {
@@ -84,13 +98,17 @@ struct ConversationEntryView: View {
 /// What the agent wrote: the compact reading style, the full width of the column, its Markdown rendered (bold, italic,
 /// inline code, lists, paragraphs and code blocks). Never cut.
 public struct ConversationNote: View {
+    public var componentName = "conversation-note"
+
     let markup: ConductorMarkup
 
     public init(text: String) {
         markup = RunNote.markup(text)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         ConductorMarkupText(markup: markup, style: .readingCompact)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
@@ -98,11 +116,15 @@ public struct ConversationNote: View {
     }
 }
 
+extension ConversationNote: NamedComponent {}
+
 // MARK: - Fold line
 
 /// A group's one line: its chevron, "3 actions" ("2 actions so far" while the run works on it), and its gist, the files
 /// written or edited as chips. "Working" follows while the run works on the group. A click unfolds or folds it.
 public struct ConversationFoldLine: View {
+    public var componentName = "conversation-fold-line"
+
     let gist: ActionGist
     let open: Bool
     let working: Bool
@@ -116,7 +138,9 @@ public struct ConversationFoldLine: View {
         self.toggle = toggle
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         if gist.count == 0 {
             if working { ConversationWorkingMark() }
         } else {
@@ -178,9 +202,13 @@ public struct ConversationFoldLine: View {
     }
 }
 
+extension ConversationFoldLine: NamedComponent {}
+
 /// A file written or edited, named in a fold line: its name after a document glyph, in a hairline capsule. A
 /// finding's file carries its lines after the name ("DoneRow.swift  70–79").
 public struct ConversationFileChip: View {
+    public var componentName = "conversation-file-chip"
+
     let name: String
     let detail: String?
 
@@ -189,7 +217,9 @@ public struct ConversationFileChip: View {
         self.detail = detail
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         HStack(spacing: 3) {
             Image(systemName: "doc")
                 .font(.system(size: 9, weight: .medium))
@@ -217,11 +247,17 @@ public struct ConversationFileChip: View {
     }
 }
 
+extension ConversationFileChip: NamedComponent {}
+
 /// "Working", after the live dot: the run works on this entry.
 public struct ConversationWorkingMark: View {
+    public var componentName = "conversation-working-mark"
+
     public init() {}
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         HStack(spacing: DesignTokens.Space.s1) {
             StatusDot(.working, size: .regular, live: true)
             Text(Self.word)
@@ -235,11 +271,15 @@ public struct ConversationWorkingMark: View {
     public static let word = "Working"
 }
 
+extension ConversationWorkingMark: NamedComponent {}
+
 // MARK: - Failure
 
 /// A failed command or a red test, never folded: "Failed", the tool and what it was asked, then the first lines of what
 /// came back, in the problem treatment. The same failure back to back is one row with its count ("×8").
 public struct ConversationFailureRow: View {
+    public var componentName = "conversation-failure-row"
+
     let action: RunAction
     let repeats: Int
 
@@ -248,7 +288,9 @@ public struct ConversationFailureRow: View {
         self.repeats = repeats
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
             HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
                 Image(systemName: DesignTokens.Status.problem.symbol)
@@ -307,17 +349,23 @@ public struct ConversationFailureRow: View {
     }
 }
 
+extension ConversationFailureRow: NamedComponent {}
+
 // MARK: - Minute line
 
 /// The time above an entry, when the minute changed from the entry before: small, quiet, in no column of its own.
 public struct ConversationMinuteLine: View {
+    public var componentName = "conversation-minute-line"
+
     let minute: String
 
     public init(minute: String) {
         self.minute = minute
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         Text(minute)
             .font(DesignTokens.TypeStyle.caption.font)
             .foregroundStyle(DesignTokens.TextColor.tertiary.color)
@@ -325,6 +373,8 @@ public struct ConversationMinuteLine: View {
             .accessibilityLabel("At " + minute)
     }
 }
+
+extension ConversationMinuteLine: NamedComponent {}
 
 // MARK: - Unfolded actions
 
@@ -369,6 +419,7 @@ public struct ConversationFact: View {
             ConversationTestResultLine(result: result)
         case let .provedChecks(test, checkIDs):
             ConversationProvedChecks(test: test, checkIDs: checkIDs)
+                .frame(minHeight: StepListMetrics.rowHeight)
         case let .changes(changes):
             ConversationChanges(changes: changes)
         }
@@ -377,6 +428,8 @@ public struct ConversationFact: View {
 
 /// A small capsule in a status's tint: its glyph, a title and, quieter, what it counts or says ("Step 6 evidence 4").
 public struct ConversationFactChip: View {
+    public var componentName = "conversation-fact-chip"
+
     let status: DesignTokens.Status
     let symbol: String
     let title: String
@@ -389,7 +442,9 @@ public struct ConversationFactChip: View {
         self.detail = detail
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         HStack(spacing: DesignTokens.Space.s1) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .semibold))
@@ -418,16 +473,22 @@ public struct ConversationFactChip: View {
     }
 }
 
+extension ConversationFactChip: NamedComponent {}
+
 /// A review's verdict: its chip in its run's treatment ("Request changes": amber, the return arrow), then each
 /// finding's file with its lines.
 public struct ConversationVerdict: View {
+    public var componentName = "conversation-verdict"
+
     let verdict: RunFact.Verdict
 
     public init(verdict: RunFact.Verdict) {
         self.verdict = verdict
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         FlowLayout(spacing: DesignTokens.Space.s2, lineSpacing: DesignTokens.Space.s1) {
             Badge(status: verdict.state.status, word: verdict.word, symbol: verdict.state.badgeSymbol)
             ForEach(Array(verdict.findings.enumerated()), id: \.offset) { _, finding in
@@ -447,16 +508,22 @@ public struct ConversationVerdict: View {
     }
 }
 
+extension ConversationVerdict: NamedComponent {}
+
 /// A QA step's answer: one chip per judged step, its state's glyph and word ("Step 3 Failed"); Blocked in the idle
 /// grey with a struck circle.
 public struct ConversationAnswerMarks: View {
+    public var componentName = "conversation-answer-marks"
+
     let marks: [RunFact.Mark]
 
     public init(marks: [RunFact.Mark]) {
         self.marks = marks
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         FlowLayout(spacing: DesignTokens.Space.s2, lineSpacing: DesignTokens.Space.s1) {
             ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
                 ConversationFactChip(status: mark.state.status, symbol: mark.state.symbol, title: mark.title, detail: mark.word)
@@ -465,16 +532,22 @@ public struct ConversationAnswerMarks: View {
     }
 }
 
+extension ConversationAnswerMarks: NamedComponent {}
+
 /// Measured values, one quiet line each: "Window width 1440 pt"; one that missed its expected number says so in the
 /// problem tint.
 public struct ConversationMeasures: View {
+    public var componentName = "conversation-measures"
+
     let measures: [TicketMeasure]
 
     public init(measures: [TicketMeasure]) {
         self.measures = measures
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(measures.enumerated()), id: \.offset) { _, measure in
                 HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s1) {
@@ -502,9 +575,13 @@ public struct ConversationMeasures: View {
     }
 }
 
+extension ConversationMeasures: NamedComponent {}
+
 /// The evidence a run recorded side by side: a chip per step with how many it recorded, the values it measured, and
 /// each picture where it was taken, the real one, named under it.
 public struct ConversationEvidence: View {
+    public var componentName = "conversation-evidence"
+
     let counts: [RunFact.EvidenceCount]
     let measures: [TicketMeasure]
     let pictures: [TicketPicture]
@@ -515,7 +592,9 @@ public struct ConversationEvidence: View {
         self.pictures = pictures
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
             if !counts.isEmpty {
                 FlowLayout(spacing: DesignTokens.Space.s2, lineSpacing: DesignTokens.Space.s1) {
@@ -530,15 +609,21 @@ public struct ConversationEvidence: View {
     }
 }
 
+extension ConversationEvidence: NamedComponent {}
+
 /// Pictures where the run took them: each the real picture read from its artifact's address, its name under it.
 public struct ConversationPictures: View {
+    public var componentName = "conversation-pictures"
+
     let pictures: [TicketPicture]
 
     public init(pictures: [TicketPicture]) {
         self.pictures = pictures
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         ThumbnailSet(shots: pictures.map(\.screenshot), size: FindingShot.size, showsLabels: true)
             .accessibilityLabel(Self.accessibilityLabel(pictures))
     }
@@ -548,15 +633,21 @@ public struct ConversationPictures: View {
     }
 }
 
+extension ConversationPictures: NamedComponent {}
+
 /// A test result as the run recorded it: "Tests  41 passed, 1 failed, 2 skipped · 1 min 35 s", red when one failed.
 public struct ConversationTestResultLine: View {
+    public var componentName = "conversation-test-result-line"
+
     let result: TicketTestResult
 
     public init(result: TicketTestResult) {
         self.result = result
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let status: DesignTokens.Status = result.isRed ? .problem : .done
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
             Image(systemName: status.symbol)
@@ -577,8 +668,12 @@ public struct ConversationTestResultLine: View {
     public static let word = "Tests"
 }
 
+extension ConversationTestResultLine: NamedComponent {}
+
 /// The checks a test proves: the test, then each check's id as a chip.
 public struct ConversationProvedChecks: View {
+    public var componentName = "conversation-proved-checks"
+
     let test: String
     let checkIDs: [String]
 
@@ -587,19 +682,20 @@ public struct ConversationProvedChecks: View {
         self.checkIDs = checkIDs
     }
 
-    public var body: some View {
-        FlowLayout(spacing: DesignTokens.Space.s1, lineSpacing: 2) {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
+        // One line: the test in the body font, cut short at its end, and the checks it proves after it, whole.
+        HStack(alignment: .center, spacing: DesignTokens.Space.s1) {
             Image(systemName: "checkmark.seal")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(DesignTokens.Status.done.tint)
             Text(test)
-                .font(DesignTokens.TypeStyle.mono.font)
+                .font(DesignTokens.TypeStyle.body.font)
                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
                 .lineLimit(1)
-                .truncationMode(.middle)
-            Text(Self.covers)
-                .font(DesignTokens.TypeStyle.secondary.font)
-                .foregroundStyle(DesignTokens.TextColor.tertiary.color)
+                .truncationMode(.tail)
+                .help(test)
             ForEach(checkIDs, id: \.self) { check in
                 ConversationFactChip(status: .done, symbol: DesignTokens.Status.done.symbol, title: check)
             }
@@ -611,15 +707,21 @@ public struct ConversationProvedChecks: View {
     public static let covers = "covers"
 }
 
+extension ConversationProvedChecks: NamedComponent {}
+
 /// What a run changed: the files as chips after "changed", then each commit, its short sha and subject.
 public struct ConversationChanges: View {
+    public var componentName = "conversation-changes"
+
     let changes: RunChanges
 
     public init(changes: RunChanges) {
         self.changes = changes
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
             if !changes.files.isEmpty {
                 FlowLayout(spacing: DesignTokens.Space.s1, lineSpacing: 2) {
@@ -678,3 +780,5 @@ public struct ConversationChanges: View {
         }
     }
 }
+
+extension ConversationChanges: NamedComponent {}

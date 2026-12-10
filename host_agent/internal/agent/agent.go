@@ -1,0 +1,471 @@
+// Package agent is the host agent's life: enrol once with the token cloud-init left, then every
+// interval fetch the manifest, converge the machine on it and report, with the host's capacity for
+// runs; beside that loop, report the host whenever the pass has not for an interval (Heartbeat),
+// and hold the host's command stream open and carry out each command on the host's sandboxes
+// (Runs), or, for agent.update, on the agent's own program (Update).
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
+	"github.com/tonypine/symphony/host_agent/internal/state"
+	"github.com/tonypine/symphony/host_agent/internal/status"
+)
+
+// Agent is one machine's agent.
+type Agent struct {
+	// ConfigDir holds what cloud-init (or the Windows installer) wrote: `url` and, until enrolment,
+	// `enrolment-token`; a machine without a token pairs with a code instead (Pair).
+	ConfigDir string
+	// StateDir holds the agent's identity and, under projects/, the Compose projects.
+	StateDir string
+	Interval time.Duration
+	Version  string
+	Hostname func() (string, error)
+	Docker   apply.Runner
+	Machine  interface{ Read() machine.Figures }
+	// Sandboxes is the sandbox driver of the host's kind; nil refuses every command of the
+	// stream (Symphony keeps what is refused, and sends it again at the agent's next start).
+	Sandboxes sandbox.Driver
+	// Runners is the runner cache the driver starts runners from, filled from Symphony, and the
+	// Claude Code versions its runs use, filled from Anthropic with DownloadClaudeCode
+	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
+	Runners            *runnerrelease.Cache
+	DownloadClaudeCode runnerrelease.Download
+	// MaxSlots is the most tickets the host takes at once (capacity.Slots).
+	MaxSlots int
+	// HostKind is the kind of runs the host takes (capacity.HostKind), reported with its slots.
+	HostKind string
+	// EnvironmentsOff: the host runs no environments (macOS hosts): a manifest is not applied, and
+	// one that holds an environment is reported failed.
+	EnvironmentsOff bool
+	Log             *log.Logger
+	// Kind is what the agent enrols as: "machine" for a machine's agent, which owns the host VM
+	// (VM) and takes no run itself; empty for a host's.
+	Kind string
+	// VM is the host VM a machine's agent owns; set, the agent runs as a machine (RunMachine).
+	VM VM
+	// Board is what the machine's status page and tray show; only a machine's agent keeps one.
+	Board *status.Board
+	// StartedAt is when the agent started, sent with every report: Symphony ends a host's recovery
+	// on a report from an agent started after it.
+	StartedAt time.Time
+	// Executable is the agent's own program and Digest its SHA-256, read at start (an update swaps
+	// the file later): Digest goes with every report, and agent.update swaps Executable (Update).
+	// OnTrial says this start runs a new build that has not reported yet (selfupdate.Settle): a
+	// report Symphony takes and a command stream that heard from Symphony end the trial
+	// (commitUpdate); one that has not ended within TrialTimeout (selfupdate.TrialTimeout when zero)
+	// exits, and its supervisor's next starts roll it back. Exit ends the process for the supervisor
+	// to start the new build (os.Exit when nil).
+	Executable   string
+	Digest       string
+	OnTrial      bool
+	TrialTimeout time.Duration
+	Exit         func(code int)
+
+	client *channel.Client
+	// hostID is the agent's own host, from its identity: a machine's, which its host VM is made for.
+	hostID        string
+	commandStream *commands.Stream
+	runs          *Runs
+	applier       apply.Applier
+	lastManifest  string
+	machine       machineState
+	heartbeat     heartbeat
+	// reportNow asks the heartbeat to report at once (askReport).
+	reportNow chan struct{}
+	// claudeCode fetches the Claude Code Symphony pins ahead of the host's runs.
+	claudeCode *ClaudeCodeKeeper
+	// updateInstalled: an agent.update put the new build in place; the agent exits once Symphony has
+	// the ack. commitOnce ends a new build's trial once, when Symphony took a report
+	// (reportWasTaken) and the command stream heard from Symphony (commandStreamWasHeard).
+	updateInstalled       atomic.Bool
+	commitOnce            sync.Once
+	trialEnded            atomic.Bool
+	reportWasTaken        atomic.Bool
+	commandStreamWasHeard atomic.Bool
+}
+
+// heartbeat is what the host last said of its environments and when it last reported, so a pass
+// that waits (on the manifest, on an image pull) does not leave the host silent: Symphony ends the
+// runs of a silent host.
+type heartbeat struct {
+	mu sync.Mutex
+	// last is the latest report a pass sent, which Heartbeat repeats; known once a pass reported.
+	last  manifest.Report
+	known bool
+	// applying is the manifest a pass is applying now, empty between applies.
+	applying string
+	sentAt   time.Time
+}
+
+// Run enrols when the agent has no identity yet, then holds the command stream open and passes
+// every Interval until ctx ends.
+func (a *Agent) Run(ctx context.Context) error {
+	if a.VM != nil {
+		return a.RunMachine(ctx)
+	}
+	if err := a.Start(ctx); err != nil {
+		return err
+	}
+	go a.watchTrial(ctx)
+	var stream sync.WaitGroup
+	stream.Add(1)
+	go func() {
+		defer stream.Done()
+		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.handleHostCommand(ctx, command) })
+	}()
+	defer stream.Wait()
+	var beating sync.WaitGroup
+	beating.Add(1)
+	go func() {
+		defer beating.Done()
+		a.beat(ctx)
+	}()
+	defer beating.Wait()
+	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
+	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands wait for it.
+	a.runs.Restore(ctx)
+	if a.keepsClaudeCode() {
+		var keeping sync.WaitGroup
+		keeping.Add(1)
+		go func() {
+			defer keeping.Done()
+			a.claudeCode.Run(ctx)
+		}()
+		defer keeping.Wait()
+	}
+	for {
+		a.Pass(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(a.Interval):
+		}
+	}
+}
+
+// Start makes the channel's client: with the stored identity, or by enrolling, retried every
+// Interval until Symphony answers; a refused token ends it.
+func (a *Agent) Start(ctx context.Context) error {
+	url, err := readText(filepath.Join(a.ConfigDir, "url"))
+	if err != nil {
+		return err
+	}
+	enrolled, ok, err := state.Load(a.StateDir)
+	if err != nil {
+		return err
+	}
+	for !ok {
+		enrolled, err = a.enrol(ctx, url)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, channel.ErrUnauthorized) || errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("enrolment: %w", err)
+		}
+		a.Log.Printf("enrolment: %v; again in %s", err, a.Interval)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(a.Interval):
+		}
+	}
+	if a.StartedAt.IsZero() {
+		a.StartedAt = time.Now()
+	}
+	// The machine's setup page reads the client beside the agent (ChangeVMSettings).
+	a.machine.mu.Lock()
+	a.client = channel.New(url, enrolled.Credential)
+	a.hostID = enrolled.HostID
+	a.machine.mu.Unlock()
+	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
+	a.commandStream.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
+	a.commandStream.Answered = a.restartAfterUpdate
+	a.commandStream.Connected = a.commandStreamHeard
+	downloadClaudeCode := a.DownloadClaudeCode
+	if downloadClaudeCode == nil {
+		downloadClaudeCode = runnerrelease.ClaudeCodeDownload("", &http.Client{}, 0)
+	}
+	a.reportNow = make(chan struct{}, 1)
+	a.claudeCode = &ClaudeCodeKeeper{Cache: a.Runners, Download: downloadClaudeCode, Changed: a.askReport, Log: a.Log}
+	a.runs = &Runs{
+		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
+		PullCredential: a.client.ImagePullCredential, PullRefused: a.client.RefuseImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
+		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
+	}
+	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
+	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
+	return nil
+}
+
+func (a *Agent) enrol(ctx context.Context, url string) (state.Enrolled, error) {
+	tokenPath := filepath.Join(a.ConfigDir, "enrolment-token")
+	token, err := readText(tokenPath)
+	if err != nil {
+		return state.Enrolled{}, err
+	}
+	name, err := a.Hostname()
+	if err != nil {
+		return state.Enrolled{}, err
+	}
+	enrolment, err := channel.New(url, "").Enrol(ctx, token, name, a.Version, a.Kind)
+	if err != nil {
+		return state.Enrolled{}, err
+	}
+	enrolled := state.Enrolled{HostID: enrolment.HostID, Credential: enrolment.Credential}
+	if err := state.Save(a.StateDir, enrolled); err != nil {
+		return state.Enrolled{}, err
+	}
+	// The token is spent: nothing should read it again.
+	_ = os.Remove(tokenPath)
+	a.Log.Printf("enrolled as %s", name)
+	return enrolled, nil
+}
+
+// Pass fetches the manifest, converges on it and reports. A new manifest is reported applying
+// first, and its secrets are read again. With EnvironmentsOff nothing is applied.
+func (a *Agent) Pass(ctx context.Context) {
+	m, err := a.client.Manifest(ctx)
+	if err != nil {
+		a.Log.Printf("manifest: %v", err)
+		return
+	}
+	if a.EnvironmentsOff {
+		a.reportWithoutEnvironments(ctx, m)
+		return
+	}
+	changed := m.ID != a.lastManifest
+	if changed {
+		a.report(ctx, manifest.Report{Status: manifest.StatusApplying, HostManifestID: m.ID, Services: map[string]string{}})
+	}
+	report := manifest.Report{HostManifestID: m.ID}
+	if err := a.apply(ctx, m, changed); err != nil {
+		report.Status, report.Error = manifest.StatusFailed, err.Error()
+		report.Services = map[string]string{}
+		a.report(ctx, report)
+		return
+	}
+	a.lastManifest = m.ID
+	services := map[string][]string{}
+	for _, project := range m.Projects {
+		services[project.Name] = project.Services
+	}
+	report.Services, err = a.applier.Health(ctx, services)
+	if err != nil {
+		report.Status, report.Error = manifest.StatusFailed, err.Error()
+		report.Services = map[string]string{}
+	} else {
+		report.Status, report.Error = Status(report.Services)
+	}
+	a.report(ctx, report)
+}
+
+// apply converges the machine on m, marked applying meanwhile, so the heartbeat says what the
+// host is doing for as long as the apply takes.
+func (a *Agent) apply(ctx context.Context, m manifest.Manifest, changed bool) error {
+	a.heartbeat.mu.Lock()
+	a.heartbeat.applying = m.ID
+	a.heartbeat.mu.Unlock()
+	defer func() {
+		a.heartbeat.mu.Lock()
+		a.heartbeat.applying = ""
+		a.heartbeat.mu.Unlock()
+	}()
+	return a.applier.Apply(ctx, m, changed)
+}
+
+// beat runs Heartbeat every Interval until ctx ends, and reports at once when asked (askReport).
+func (a *Agent) beat(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(a.Interval):
+			a.Heartbeat(ctx, time.Now())
+		case <-a.reportNow:
+			a.Heartbeat(ctx, time.Now().Add(a.Interval))
+		}
+	}
+}
+
+// askReport asks the heartbeat to report now: what the host reports changed between passes. A
+// request already waiting covers it.
+// keepsClaudeCode says whether the agent keeps the pinned Claude Code (ClaudeCodeKeeper): a host
+// with sandboxes and a runner cache to fetch it into. One without reports no Claude Code at all,
+// never a fetch that does not happen.
+func (a *Agent) keepsClaudeCode() bool { return a.Sandboxes != nil && a.Runners != nil }
+
+func (a *Agent) askReport() {
+	select {
+	case a.reportNow <- struct{}{}:
+	default:
+	}
+}
+
+// Heartbeat reports the host when nothing was reported for an Interval at now, whatever the pass
+// waits on: the manifest, or an apply pulling images with no bound. While an apply runs, the host
+// is reported applying its manifest; else as the last pass left it, and applying before any pass
+// reported. The report carries the host's runs and capacity as every report does.
+func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
+	a.heartbeat.mu.Lock()
+	if now.Sub(a.heartbeat.sentAt) < a.Interval {
+		a.heartbeat.mu.Unlock()
+		return
+	}
+	report := a.heartbeat.last
+	switch {
+	case a.heartbeat.applying != "":
+		report = manifest.Report{Status: manifest.StatusApplying, HostManifestID: a.heartbeat.applying, Services: map[string]string{}}
+	case !a.heartbeat.known:
+		report = manifest.Report{Status: manifest.StatusApplying, Services: map[string]string{}}
+	}
+	a.heartbeat.mu.Unlock()
+	a.send(ctx, report)
+}
+
+// reportWithoutEnvironments reports a pass of a host that runs no environments: live, or failed
+// naming the environments it was given.
+func (a *Agent) reportWithoutEnvironments(ctx context.Context, m manifest.Manifest) {
+	report := manifest.Report{Status: manifest.StatusLive, HostManifestID: m.ID, Services: map[string]string{}}
+	if len(m.Projects) > 0 {
+		names := make([]string, 0, len(m.Projects))
+		for _, project := range m.Projects {
+			names = append(names, project.Name)
+		}
+		sort.Strings(names)
+		report.Status, report.Error = manifest.StatusFailed, "environments are off on this host ("+strings.Join(names, ", ")+")"
+	}
+	a.report(ctx, report)
+}
+
+// Status is a pass's status from its services' states: failed, naming the services down, when
+// any is; applying while any is starting; else live.
+func Status(services map[string]string) (status, cause string) {
+	var down []string
+	starting := false
+	for service, health := range services {
+		switch health {
+		case apply.Stopped, apply.Unhealthy, apply.Missing:
+			down = append(down, service+" is "+health)
+		case apply.Starting:
+			starting = true
+		}
+	}
+	if len(down) > 0 {
+		sort.Strings(down)
+		return manifest.StatusFailed, strings.Join(down, ", ")
+	}
+	if starting {
+		return manifest.StatusApplying, ""
+	}
+	return manifest.StatusLive, ""
+}
+
+// capabilityOffering is a sandbox driver whose sandboxes offer a run more than their kind.
+type capabilityOffering interface {
+	Capabilities() map[string]string
+}
+
+// report sends a pass's report and keeps it as what the heartbeat repeats.
+func (a *Agent) report(ctx context.Context, report manifest.Report) {
+	a.heartbeat.mu.Lock()
+	a.heartbeat.last, a.heartbeat.known = report, true
+	a.heartbeat.mu.Unlock()
+	a.send(ctx, report)
+}
+
+// send reports the host: report with its figures, capacity and runs.
+func (a *Agent) send(ctx context.Context, report manifest.Report) {
+	a.heartbeat.mu.Lock()
+	a.heartbeat.sentAt = time.Now()
+	a.heartbeat.mu.Unlock()
+	figures := a.Machine.Read()
+	report.Machine = manifest.Machine(figures)
+	// A host without a sandbox driver takes no run.
+	report.Capacity = &manifest.Capacity{HostKind: a.HostKind}
+	if a.Sandboxes != nil {
+		report.Capacity.SlotsTotal = capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB)
+		report.Capacity.SlotsUsed = a.runs.SlotsUsed()
+		report.Runs = a.runs.Reported(ctx, time.Now())
+		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
+			report.Capacity.Capabilities = offering.Capabilities()
+		}
+		a.reportImages(ctx, report.Capacity)
+	}
+	report.AgentVersion = a.Version
+	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
+	a.putBuild(&report)
+	answer, err := a.client.Report(ctx, report)
+	if err != nil {
+		a.Log.Printf("report: %v", err)
+		return
+	}
+	a.reportTaken()
+	if a.runs != nil {
+		a.runs.SetupStepsReported()
+	}
+	if a.keepsClaudeCode() {
+		a.claudeCode.Want(answer.ClaudeCode)
+	}
+}
+
+// reportImages adds to capacity the platform of the host's sandboxes, which picks the runner and
+// the Claude Code Symphony sends, the run images the host holds, whose runs need no pull, and how
+// it stands with the pinned Claude Code. What the driver
+// cannot tell is left out and logged.
+func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) {
+	platform, err := HostPlatform(ctx, a.Sandboxes)
+	if err != nil {
+		a.Log.Printf("report: the host's platform: %v", err)
+	}
+	capacity.Platform = platform
+	if puller, ok := a.Sandboxes.(sandbox.ImagePuller); ok {
+		images, err := puller.RunImages(ctx)
+		if err != nil {
+			a.Log.Printf("report: the run images: %v", err)
+		}
+		capacity.RunImages = images
+	}
+	capacity.ClaudeCode = a.claudeCode.Status()
+}
+
+// putBuild adds to report the agent's build: its program's SHA-256 and its architecture, when the
+// agent read its program at start.
+func (a *Agent) putBuild(report *manifest.Report) {
+	if a.Digest != "" {
+		report.AgentDigest, report.AgentArch = a.Digest, selfupdate.Arch()
+	}
+}
+
+func readText(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return text, nil
+}

@@ -1,0 +1,298 @@
+defmodule SymphonyElixir.Runner.PrepareTest do
+  # One test puts the run's tokens in this process's environment, which every test shares.
+  use ExUnit.Case, async: false
+
+  alias SymphonyElixir.Runner.{Prepare, ReportBuffer}
+
+  @run_token "run-token-for-tests"
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "runner-prepare-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    origin = Path.join(root, "origin.git")
+    seed = Path.join(root, "seed")
+    File.mkdir_p!(seed)
+    git!(root, ["init", "-q", "--bare", "-b", "main", origin])
+    git!(seed, ["init", "-q", "-b", "main"])
+    File.write!(Path.join(seed, "README.md"), "base\n")
+    commit!(seed, "base")
+    git!(seed, ["push", "-q", origin, "main"])
+    base_commit = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    server = :"prepare_buffer_#{System.unique_integer([:positive])}"
+    start_supervised!({ReportBuffer, directory: Path.join(root, "buffer"), name: server})
+
+    spec = %{
+      "run_id" => "run-1",
+      "repo" => %{"git_url" => origin, "base_commit" => base_commit, "branch" => "tp-1-change"},
+      "manifest" => manifest(install: ["echo installed"], prepare: ["echo prepared"])
+    }
+
+    %{root: root, origin: origin, seed: seed, spec: spec, base_commit: base_commit, server: server, workspace: Path.join(root, "workspace")}
+  end
+
+  test "the first call clones and checks out a new branch at the base commit; the second fetches into the same clone",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, base_commit: base_commit, server: server} do
+    ran = start_recording()
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(ran)]
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "--abbrev-ref", "HEAD"]) |> String.trim() == "tp-1-change"
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == base_commit
+    assert Agent.get(ran, & &1) == ["echo installed", "echo prepared"]
+
+    File.write!(Path.join(workspace, "work-in-progress.txt"), "kept\n")
+    File.write!(Path.join(seed, "README.md"), "newer\n")
+    commit!(seed, "newer")
+    git!(seed, ["push", "-q", origin, "main"])
+    newer = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "origin/main"]) |> String.trim() == newer
+    assert File.read!(Path.join(workspace, "work-in-progress.txt")) == "kept\n"
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == base_commit
+
+    journal = ReportBuffer.journal(server)
+    assert [%{"payload" => %{"run_id" => "run-1"}}, _second] = Enum.filter(journal, &(&1["type"] == "run.prepared"))
+
+    # Each part is a setup step of the run, reported as it begins and as it ends.
+    steps = for %{"type" => "run.setup_step", "payload" => payload} <- journal, do: {payload["step"], payload["state"]}
+
+    assert Enum.take(steps, 4) == [
+             {"Clone the repository", "running"},
+             {"Clone the repository", "done"},
+             {"Install dependencies", "running"},
+             {"Install dependencies", "done"}
+           ]
+
+    assert %{"started_at" => started_at, "ended_at" => ended_at} = Enum.at(journal, 1)["payload"]
+    assert started_at <= ended_at
+  end
+
+  test "origin's base is Symphony's last fetch of it, not its clone's local branch, on the first run and later ones",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, base_commit: base_commit, server: server} do
+    File.write!(Path.join(seed, "README.md"), "fetched\n")
+    commit!(seed, "fetched")
+    fetched = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    git!(seed, ["push", "-q", origin, "HEAD:refs/remotes/origin/main"])
+    spec = put_in(spec, ["repo", "base_branch"], "main")
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "origin/main"]) |> String.trim() == fetched
+    assert origin |> git!(["rev-parse", "refs/heads/main"]) |> String.trim() == base_commit
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "origin/main"]) |> String.trim() == fetched
+  end
+
+  test "a later run fetches from its own git url, set on origin before the fetch", %{spec: spec, workspace: workspace, root: root, origin: origin, server: server} do
+    options = [
+      workspace: workspace,
+      run_token: fn -> @run_token end,
+      report_buffer: server,
+      command_runner: recording_runner(start_recording())
+    ]
+
+    assert Prepare.run(spec, options) == :ok
+
+    # The clone's origin is another run's URL, which no longer exists.
+    git!(workspace, ["remote", "set-url", "origin", Path.join(root, "gone-#{@run_token}.git")])
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["remote", "get-url", "origin"]) |> String.trim() == origin
+    refute File.read!(Path.join(workspace, ".git/config")) =~ @run_token
+  end
+
+  test "the run token is never written to the clone's config", %{spec: spec, workspace: workspace, server: server} do
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
+    refute File.read!(Path.join(workspace, ".git/config")) =~ @run_token
+  end
+
+  test "the clone commits with the spec's identity, a spec without one leaves the clone's config as it is",
+       %{spec: spec, workspace: workspace, server: server} do
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+    identity = %{"name" => "Pat Example", "email" => "pat@example.com"}
+
+    assert Prepare.run(Map.put(spec, "commit_identity", identity), options) == :ok
+    assert workspace |> git!(["config", "--local", "user.name"]) |> String.trim() == "Pat Example"
+    assert workspace |> git!(["config", "--local", "user.email"]) |> String.trim() == "pat@example.com"
+
+    File.write!(Path.join(workspace, "change.txt"), "change\n")
+    git!(workspace, ["add", "change.txt"])
+    no_user_config = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+    {_output, 0} = System.cmd("git", ["commit", "-q", "-m", "change"], cd: workspace, env: no_user_config)
+    assert workspace |> git!(["log", "-1", "--format=%an <%ae> %cn <%ce>"]) |> String.trim() == "Pat Example <pat@example.com> Pat Example <pat@example.com>"
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["config", "--local", "user.name"]) |> String.trim() == "Pat Example"
+  end
+
+  test "a branch origin has is checked out from origin", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "change.txt"), "change\n")
+    commit!(seed, "change")
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    pushed = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == pushed
+  end
+
+  test "a QA run's branch is set to the head its pass verifies, whatever the sandbox held", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "change.txt"), "first\n")
+    commit!(seed, "first")
+    first = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    File.write!(Path.join(seed, "change.txt"), "second\n")
+    commit!(seed, "second")
+    second = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    runner = recording_runner(start_recording())
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: runner]
+
+    assert Prepare.run(Map.put(spec, "qa", %{"head" => first}), options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == first
+    assert workspace |> git!(["rev-parse", "--abbrev-ref", "HEAD"]) |> String.trim() == "tp-1-change"
+
+    # The sandbox already holds the branch, at another commit: the pass's head wins.
+    assert Prepare.run(Map.put(spec, "qa", %{"head" => second}), options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == second
+  end
+
+  test "a clone that fails answers the clone step and hides the run token", %{spec: spec, root: root, server: server} do
+    spec = put_in(spec, ["repo", "git_url"], Path.join(root, "missing-#{@run_token}.git"))
+
+    assert {:error, "clone", output} = Prepare.run(spec, workspace: Path.join(root, "workspace"), run_token: fn -> @run_token end, report_buffer: server)
+    refute output =~ @run_token
+
+    assert [
+             %{"type" => "run.setup_step", "payload" => %{"step" => "Clone the repository", "state" => "running"}},
+             %{"type" => "run.setup_step", "payload" => %{"step" => "Clone the repository", "state" => "failed", "error" => error}}
+           ] = ReportBuffer.journal(server)
+
+    refute error =~ @run_token
+  end
+
+  test "a failing install command stops preparing at install, before prepare", %{spec: spec, workspace: workspace, server: server} do
+    ran = start_recording()
+
+    failing = fn
+      "echo installed", _workspace, _timeout -> {:ok, {"boom", 1}}
+      command, workspace, timeout -> recording_runner(ran).(command, workspace, timeout)
+    end
+
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: failing) == {:error, "install", "boom"}
+    assert Agent.get(ran, & &1) == []
+  end
+
+  test "a command that times out or cannot start stops preparing at its box", %{spec: spec, workspace: workspace, server: server} do
+    timing_out = fn _command, _workspace, _timeout -> {:timeout, "slow"} end
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: timing_out) == {:error, "install", "slow"}
+
+    failing = fn _command, _workspace, _timeout -> {:error, :enoent} end
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: failing) == {:error, "install", ":enoent"}
+  end
+
+  test "toolchain commands run through mise with the manifest's runtimes", %{spec: spec, workspace: workspace, server: server} do
+    ran = start_recording()
+    spec = Map.put(spec, "manifest", manifest(install: ["mix deps.get"], prepare: [], runtimes: %{"elixir" => "1.19", "erlang" => "28"}))
+
+    activate = fn runtimes -> send(self(), {:activated, runtimes}) && :ok end
+
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: recording_runner(ran), activate_runtimes: activate) == :ok
+
+    assert Agent.get(ran, & &1) == [
+             "mise where elixir@1.19 >/dev/null 2>&1 && mise where erlang@28 >/dev/null 2>&1 || mise install elixir@1.19 erlang@28",
+             "mise exec elixir@1.19 erlang@28 -- sh -c 'mix deps.get'"
+           ]
+
+    assert_received {:activated, %{"elixir" => "1.19", "erlang" => "28"}}
+  end
+
+  test "runtimes the agent's shell cannot be given fail the runtimes step", %{spec: spec, workspace: workspace, server: server} do
+    ran = start_recording()
+    spec = Map.put(spec, "manifest", manifest(install: ["echo installed"], prepare: [], runtimes: %{"elixir" => "1.19"}))
+    activate = fn _runtimes -> {:error, "the agent's runtimes could not be written: eacces"} end
+
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: recording_runner(ran), activate_runtimes: activate) ==
+             {:error, "runtimes", "the agent's runtimes could not be written: eacces"}
+  end
+
+  test "a runtime mise cannot install fails the runtimes step before any command runs", %{spec: spec, workspace: workspace, server: server} do
+    spec = Map.put(spec, "manifest", manifest(install: ["touch installed.txt"], prepare: [], runtimes: %{"symphony-no-such-tool" => "0"}))
+
+    assert {:error, "runtimes", _output} = Prepare.run(spec, workspace: workspace, report_buffer: server)
+    refute File.exists?(Path.join(workspace, "installed.txt"))
+
+    cannot_start = fn _command, _workspace, _timeout -> {:error, :enoent} end
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: cannot_start) == {:error, "runtimes", ":enoent"}
+  end
+
+  test "the commands of the run, mise's install among them, see neither the run token nor the model credential",
+       %{spec: spec, workspace: workspace, server: server} do
+    fake_claude_token = "sk-ant-oat-test-not-a-real-token"
+    previous = Map.new(~w(SYMPHONY_RUN_TOKEN CLAUDE_CODE_OAUTH_TOKEN), &{&1, System.get_env(&1)})
+    on_exit(fn -> Enum.each(previous, fn {name, value} -> if value, do: System.put_env(name, value), else: System.delete_env(name) end) end)
+    System.put_env(%{"SYMPHONY_RUN_TOKEN" => @run_token, "CLAUDE_CODE_OAUTH_TOKEN" => fake_claude_token})
+
+    spec = Map.put(spec, "manifest", manifest(install: ["env > install-env.txt"], prepare: []))
+
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server) == :ok
+    seen = File.read!(Path.join(workspace, "install-env.txt"))
+    refute seen =~ @run_token
+    refute seen =~ fake_claude_token
+  end
+
+  test "with no command runner given, a toolchain command runs in the workspace", %{spec: spec, workspace: workspace, server: server} do
+    spec = Map.put(spec, "manifest", manifest(install: ["touch installed.txt"], prepare: ["exit 3"]))
+
+    assert {:error, "prepare", _output} = Prepare.run(spec, workspace: workspace, report_buffer: server)
+    assert File.exists?(Path.join(workspace, "installed.txt"))
+  end
+
+  test "a spec without a manifest toolchain runs no command", %{spec: spec, workspace: workspace, server: server} do
+    ran = start_recording()
+    assert Prepare.run(Map.put(spec, "manifest", nil), workspace: workspace, report_buffer: server, command_runner: recording_runner(ran)) == :ok
+    assert Prepare.run(Map.put(spec, "manifest", %{"version" => 4}), workspace: workspace, report_buffer: server, command_runner: recording_runner(ran)) == :ok
+    assert Agent.get(ran, & &1) == []
+  end
+
+  test "the default workspace is in the home folder" do
+    assert Prepare.default_workspace() == Path.join(System.user_home!(), "workspace")
+  end
+
+  defp manifest(options) do
+    toolchain =
+      %{"host" => "linux", "install" => Enum.map(options[:install], &%{"run" => &1, "source" => "test"}), "prepare" => Enum.map(options[:prepare], &%{"run" => &1, "source" => "test"})}
+      |> then(fn toolchain -> if runtimes = options[:runtimes], do: Map.put(toolchain, "runtimes", runtimes), else: toolchain end)
+
+    %{"version" => 5, "status" => "mapped", "facts_hash" => "0000000000000000", "products" => [], "toolchain" => toolchain}
+  end
+
+  defp start_recording do
+    {:ok, ran} = Agent.start_link(fn -> [] end)
+    ran
+  end
+
+  defp recording_runner(ran) do
+    fn command, _workspace, _timeout ->
+      Agent.update(ran, &(&1 ++ [command]))
+      {:ok, {"", 0}}
+    end
+  end
+
+  defp commit!(directory, message) do
+    git!(directory, ["add", "."])
+    git!(directory, ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "-m", message])
+  end
+
+  defp git!(directory, args) do
+    {output, 0} = System.cmd("git", args, cd: directory, stderr_to_stdout: true)
+    output
+  end
+end

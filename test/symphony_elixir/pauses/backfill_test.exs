@@ -227,7 +227,7 @@ defmodule SymphonyElixir.Pauses.BackfillTest do
 
     test "a hold set beside a question asked live is left to it: the ticket keeps one open question and one question reason" do
       loop = %{kind: "implementation", count: 4, window_ms: 600_000, runs: []}
-      stops = [{"issue-7", "TP-7", "dispatch_loop", loop}, {"issue-8", "TP-8", "handoff_missing", {:quiet_handoff, 2}}]
+      stops = [{"issue-7", "TP-7", "dispatch_loop", loop}, {"issue-8", "TP-8", "handoff_missing", loop}]
 
       for {issue_id, name, type, stop} <- stops do
         put_record(issue_id, %{})
@@ -446,7 +446,7 @@ defmodule SymphonyElixir.Pauses.BackfillTest do
       log = capture_log(fn -> assert Backfill.run_after_ledger(ledger: ledger) == {:error, :boom} end)
 
       assert log =~ "Failed to backfill pauses and questions: :ledger_backfill_pending"
-      assert %{error: ":ledger_backfill_pending", at: %DateTime{}} = Backfill.summary()
+      assert %{error: "Symphony could not carry the old pauses over. The ticket history has not been carried over yet.", at: %DateTime{}} = Backfill.summary()
     end
   end
 

@@ -220,6 +220,21 @@ defmodule SymphonyElixir.PathUnlock do
   end
 
   @doc """
+  `request` (a decision request: its `why` and `options`) with its `why` naming what each option
+  that unlocks protected paths lets the ticket change, by their plain descriptions
+  (`describe_all/1`): the Director never reads a path.
+  """
+  @spec describe_unlocks(%{:why => String.t(), :options => [map()], optional(atom()) => term()}) :: map()
+  def describe_unlocks(%{options: options, why: why} = request) do
+    sentences =
+      for %{unlocks: [_path | _more] = unlocks} = option <- options do
+        "“#{Request.label(option)}” lets this ticket change #{describe_all(unlocks)}."
+      end
+
+    %{request | why: Enum.join([String.trim(why) | sentences], " ")}
+  end
+
+  @doc """
   The protected paths the option that `answers` pick unlocks, for a decision `request` (a request
   map, a parsed request, or a hold's decision: its `options` and the paths each unlocks,
   `SymphonyElixir.HumanActions.Request.option_unlocks/1`). An answer picks an option by naming its

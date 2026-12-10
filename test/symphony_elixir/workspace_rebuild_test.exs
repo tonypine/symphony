@@ -35,7 +35,6 @@ defmodule SymphonyElixir.WorkspaceRebuildTest do
     git!(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Rework"],
       workspace_root: Path.join(test_root, "workspaces"),
       workspace_strategy: "worktree",
       workspace_repo: primary,
@@ -302,6 +301,7 @@ defmodule SymphonyElixir.WorkspaceRebuildTest do
 
   defp run(issue, run_id) do
     AgentRunner.run(on_ticket_record(issue), nil,
+      run_profile: local_run_profile(),
       agent_module: HeadAgent,
       run_id: run_id,
       leftover_processes: [table: fn -> {:ok, []} end]

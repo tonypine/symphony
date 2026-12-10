@@ -1,0 +1,413 @@
+# A copy of a live symphony.yml as release 0.0.1.1222 left it, every secret and host replaced by
+# REDACTED: the previous-release load test of the coding phases removal reads it.
+# Symphony operator config: Tony's AI software factory.
+# Full reference: ~/repos/symphony/docs/configuration.md
+# Start: cd ~/repos/symphony && LINEAR_API_KEY=... mise exec -- ./bin/symphony --config ~/.config/symphony/symphony.yml
+# Kept outside both repos because it holds local paths; the repos own only their WORKFLOW.md.
+
+issues:
+  provider: linear
+  poll_interval_ms: 90000
+  linear:
+    # api_key: $LINEAR_API_KEY (read from the environment)
+    assignee: me
+  states:
+    active: [Todo, In Progress, Merging, Rework]
+    terminal: [Closed, Cancelled, Canceled, Duplicate, Done, "Won't Do"]
+
+repositories:
+  # The fork itself: every ticket in the Symphony Factory MVP project.
+  - key: symphony
+    workflow: /Users/tonypine/repos/symphony/WORKFLOW.md
+    base_branch: main
+    state_machine: designed
+    route:
+      team: TP
+      projects: [REDACTED]
+    workspace:
+      strategy: worktree
+      repo: /Users/tonypine/repos/symphony
+      fetch_before_dispatch: true
+
+  # Every ticket in the Job Search Hub project, like the other repos. The repo has no CI yet, and its
+  # DB-backed tests need a test database agents can't reach (TP-217).
+  - key: job-search-hub
+    workflow: /Users/tonypine/repos/job-search-hub/WORKFLOW.md
+    base_branch: main
+    state_machine: designed
+    route:
+      team: TP
+      projects: [REDACTED]
+    workspace:
+      strategy: worktree
+      repo: /Users/tonypine/repos/job-search-hub
+      fetch_before_dispatch: true
+
+  # Cycle (menstrual cycle app, Momot team). Routed by project because Momot holds other
+  # projects with other repos; add each new Cycle project here.
+  - key: cycle
+    workflow: /Users/tonypine/repos/cycle/WORKFLOW.md
+    base_branch: main
+    state_machine: designed
+    route:
+      team: MOT
+      projects: [REDACTED]
+    workspace:
+      strategy: worktree
+      repo: /Users/tonypine/repos/cycle
+      fetch_before_dispatch: true
+
+  - key: mayor-profile
+    base_branch: main
+    route:
+      team: TP
+      projects: [REDACTED]
+    workspace:
+      source: tonypine/mayor-profile
+
+workspaces:
+  root: /Users/tonypine/symphony-workspaces
+  cleanup:
+    max_age_days: 14
+    interval_ms: 3600000
+    orphan_action: log
+    trash_dir: .trash
+
+# Symphony: v0.0.1.955 moved `agent` to `execution` and `runs` in your settings. The file as it was: symphony.yml.before-v0.0.1.955.
+execution:
+  providers:
+    anthropic:
+      reserve: 0.95
+  harnesses:
+    claude:
+      command: claude --dangerously-skip-permissions --verbose
+      small_model:
+        anthropic: claude-haiku-5-5
+        opencode-go: deepseek-v4.1-flash
+    opencode:
+      command: "opencode --auto"
+      small_model:
+        opencode-go: deepseek-v4.1-flash
+  # 2026-10-23 (Tony): 5 min killed Code Review runs whose reviewer sessions the stall watchdog
+  # cannot see (TP-1203 looped six times). 20 min until liveness is tracked per step.
+  timeouts:
+    stall_ms: 1200000
+  concurrency:
+    # 2026-12-01 (Tony): back to one ticket at a time.
+    max_total: 1
+    # Symphony: v0.0.1.1072 removed `execution.concurrency.epic_lanes` from your settings: spare slots go to the sub-tickets of started tickets first, with no lanes reserved (TP-1616). The file as it was: symphony.yml.before-v0.0.1.1072.
+  limits:
+    max_turns: 20
+    retry_backoff_max_ms: 300000
+    tokens_per_issue: 200000000
+    tokens_per_day: null  # no daily cap: Claude usage limits pace the factory and auto-pause handles them (TP-317). Tony, 2026-10-04.
+  permissions:
+    filesystem:
+      # Symphony's own `make all` creates per-session MCP socket dirs here (see its WORKFLOW.md).
+      allow_write_paths:
+        - /private/tmp/symphony-mcp
+        # Gradle cache for Android builds (cycle), shared across runs.
+        - /Users/tonypine/.gradle
+    network:
+      # Android builds (cycle) need Google Maven and GitHub release assets; they are built in since TP-340.
+      mode: allowlist
+  mcp:
+    inherit: none
+  timeouts:
+    command_ms: 1500000
+
+runs:
+  default: { harness: claude, provider: anthropic, model: claude-opus-5-5, effort: medium, fallbacks: [{ harness: claude, provider: opencode-go, model: kimi-k3.1-pro, effort: medium }] }
+  landing: { model: claude-sonnet-5-5, fallbacks: [{ harness: claude, provider: opencode-go, model: deepseek-v4.1-flash, effort: low }] }
+  code_review: { command: claude --dangerously-skip-permissions, fallbacks: [{ harness: claude, provider: opencode-go, model: gemini-4-argon, effort: medium }] }
+  ci_fix: { model: claude-sonnet-5-5, fallbacks: [{ harness: claude, provider: opencode-go, model: deepseek-v4.1-flash, effort: medium }, { provider: opencode-go, model: glm-5.3-flash }] }
+  # Symphony: v0.0.1.1186 removed `runs.breakdown` from your settings: a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts (#1163). The file as it was: symphony.yml.before-v0.0.1.1186.
+  conductor: { harness: claude, provider: anthropic, model: claude-opus-5-5, effort: medium, fallbacks: [{ model: claude-fable-5-2, effort: medium }] }
+  qa: { fallbacks: [{ harness: claude, provider: opencode-go, model: gemini-4-argon, effort: low }, { provider: opencode-go, model: hy4, effort: low }] }
+
+# Code Review's reviewer (renamed from pre_push_review on 2026-10-26, TP-1203 / v0.0.1.691).
+code_review:
+  enabled: true
+
+auto_review:
+  # Auto Review (TP-243): once a PR is open, Symphony moves the issue to the
+  # "Auto Review" state, waits for green CI, and runs the QA agent when a QA
+  # playbook applies (CLI today; macOS app after TP-248). Otherwise it goes
+  # straight to In Review. Needs pull_requests.checks.enabled (on).
+  enabled: true
+  # Two QA passes at a time (finishing_max is 2). With 1, queued passes held every new Todo
+  # dispatch for hours while agent slots sat idle (2026-10-04; see the ticket filed then).
+  max_concurrent: 1
+  # The acceptance gate decides after QA (docs/acceptance_gate.md). Enforce for every repo (Tony,
+  # 2026-10-05): approve moves to Merging, rework to In Progress, escalate to In Review for a person.
+  # Set mode: off (here or under a repository) to stop it at the next poll.
+  acceptance_gate:
+    mode: enforce
+    escalate:
+      # A ticket with an open action for Tony (a test only he can run, a label only he can add)
+      # goes to a person, not to Merging. Added to the built-in needs-human and breakdown labels.
+      labels: []
+  # macOS app QA builds and runs the PR in the tart VM `symphony-qa` (Tony, 2026-10-04), so QA windows
+  # stay off his desktop. TCC is granted to sshd-keygen-wrapper inside the VM.
+  # 2026-10-05: the VM runs bridged on Wi-Fi (`--net-bridged=en0` in the LaunchAgent
+  # com.tonypine.symphony-qa-vm) because the host NAT gave it no internet. The address comes from the
+  # router's DHCP, so this uses the VM's Bonjour name instead of an IP.
+  worker_host: REDACTED
+  # Android app QA (TP-441, Tony 2026-10-04): Symphony boots this AVD headless on this Mac for
+  # android_app passes and stops it when idle. A repo turns the playbook on in its WORKFLOW.md.
+  android:
+    avd: REDACTED
+    sdk_root: ~/Library/Android/sdk
+  playbooks:
+    # On-screen QA of the Symphony menu bar app, for PRs that touch its Swift/app files. Needs Screen
+    # Recording and Accessibility granted to SymphonyQADriver only (TP-321), never Symphony.app.
+    macos_app:
+      # Symphony: v0.0.1.1111 removed `auto_review.playbooks.macos_app.wide_pass_width` from your settings: QA checks the app at its target window (window_width and window_height), with no separate wide pass (TP-1595). The file as it was: symphony.yml.before-v0.0.1.1114.
+      # Symphony: v0.0.1.1111 removed `auto_review.playbooks.macos_app.wide_pass_height` from your settings: QA checks the app at its target window (window_width and window_height), with no separate wide pass (TP-1595). The file as it was: symphony.yml.before-v0.0.1.1114.
+      window_width: 1440
+      window_height: 900
+      # qa-app embeds the PR head's Symphony so Settings → Save can run `symphony check` (TP-564, #243).
+      # The VM has Erlang/Elixir via mise shims in ~/.zprofile (2026-10-06).
+      build: make -C macos qa-app
+      app: macos/build/Symphony.app
+      # 2026-10-23 (Tony): the cold build on the VM passed 15 min twice on TP-1195.
+      build_timeout_ms: 1200000
+
+# 2026-11-19 (Tony): QA passes walk a step list (#971).
+phases:
+  qa:
+    stepped: true
+  # 2026-11-24 (Tony): Dialyzer runs locally as a step, after the tests, when a file under lib/ changed.
+  # 2026-11-24 (Tony): one step for tests. When a shared engine file changed, "Tests and coverage" runs every Elixir test in the same pass (mix cover.changed --all).
+  # 2026-11-24: that step runs scripts/test-parts.sh (8 parts, last run's failed tests first), merged in #1060.
+  # The lists below are the defaults of docs/configuration.md plus those two steps.
+  # 2026-12-01 (Tony): "Tests and coverage" runs only the change's tests on every round (last round's failures first, then the changed
+  # test files and the tests of the changed modules, with their coverage). The whole suite runs once, last, in "Full test run", when a
+  # shared engine file changed; it also runs last round's failures first. Backup: symphony.yml.bak-2026-12-01-test-steps.
+  implementation:
+    steps:
+      - id: code
+        title: Write the code
+        mode: delegated
+      - id: build
+        title: Build
+        mode: machine
+        command:
+          - {run: cd macos && make build, when: macos_changed}
+          - {run: mix compile --warnings-as-errors, when: elixir_changed}
+        timeout_ms: 900000
+        on_fail: code
+      - id: checks
+        title: Format, specs and credo
+        mode: machine
+        when: elixir_source_changed
+        command: mix format --check-formatted && mix specs.check && (test -z "$SYMPHONY_CHANGED_ELIXIR_FILES" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)
+        timeout_ms: 600000
+        on_fail: code
+      - id: tests
+        title: Tests and coverage
+        mode: machine
+        command:
+          - {run: mix cover.changed $SYMPHONY_CHANGED_TEST_FILES, when: elixir_source_changed}
+          - {run: cd macos && swift test --filter "$SYMPHONY_CHANGED_SWIFT_TEST_FILTER", when: macos_changed}
+        timeout_ms: 1800000
+        on_fail: code
+      - id: types
+        title: Types (Dialyzer)
+        mode: machine
+        when: elixir_source_changed
+        command: 'case " $SYMPHONY_CHANGED_ELIXIR_FILES" in *" lib/"*) MIX_ENV=dev mix dialyzer --format short;; *) echo "No file under lib/ changed: Dialyzer skipped.";; esac'
+        timeout_ms: 1800000
+        on_fail: code
+      - id: window_tests
+        title: Window tests
+        mode: machine
+        command: symphony:window_tests
+        timeout_ms: 7200000
+        on_fail: code
+      - id: plan_checks
+        title: The plan's checks are proved
+        mode: machine
+        command: symphony:checks
+        timeout_ms: 60000
+        on_fail: code
+      - id: full_tests
+        title: Full test run
+        mode: machine
+        when: elixir_source_changed
+        command: 'case " $SYMPHONY_CHANGED_ELIXIR_FILES" in *" lib/symphony_elixir/orchestrator.ex"*|*" lib/symphony_elixir/dispatch/"*|*" lib/symphony_elixir/run_store.ex"*|*" lib/symphony_elixir/ticket_state.ex"*|*" lib/symphony_elixir/pauses/"*) scripts/test-parts.sh;; *) echo "No shared engine file changed: the full run is left to CI.";; esac'
+        timeout_ms: 1800000
+        on_fail: code
+      - id: handoff
+        title: "Hand off: push and open the pull request"
+        mode: delegated
+  rework:
+    steps:
+      - id: findings
+        title: Read the open findings
+        mode: machine
+        command: symphony:findings
+        timeout_ms: 60000
+        on_fail: code
+      - id: code
+        title: Write the code
+        mode: delegated
+      - id: build
+        title: Build
+        mode: machine
+        command:
+          - {run: cd macos && make build, when: macos_changed}
+          - {run: mix compile --warnings-as-errors, when: elixir_changed}
+        timeout_ms: 900000
+        on_fail: code
+      - id: checks
+        title: Format, specs and credo
+        mode: machine
+        when: elixir_source_changed
+        command: mix format --check-formatted && mix specs.check && (test -z "$SYMPHONY_CHANGED_ELIXIR_FILES" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)
+        timeout_ms: 600000
+        on_fail: code
+      - id: tests
+        title: Tests and coverage
+        mode: machine
+        command:
+          - {run: mix cover.changed $SYMPHONY_CHANGED_TEST_FILES, when: elixir_source_changed}
+          - {run: cd macos && swift test --filter "$SYMPHONY_CHANGED_SWIFT_TEST_FILTER", when: macos_changed}
+        timeout_ms: 1800000
+        on_fail: code
+      - id: types
+        title: Types (Dialyzer)
+        mode: machine
+        when: elixir_source_changed
+        command: 'case " $SYMPHONY_CHANGED_ELIXIR_FILES" in *" lib/"*) MIX_ENV=dev mix dialyzer --format short;; *) echo "No file under lib/ changed: Dialyzer skipped.";; esac'
+        timeout_ms: 1800000
+        on_fail: code
+      - id: window_tests
+        title: Window tests
+        mode: machine
+        command: symphony:window_tests
+        timeout_ms: 7200000
+        on_fail: code
+      - id: plan_checks
+        title: The plan's checks are proved
+        mode: machine
+        command: symphony:checks
+        timeout_ms: 60000
+        on_fail: code
+      - id: full_tests
+        title: Full test run
+        mode: machine
+        when: elixir_source_changed
+        command: 'case " $SYMPHONY_CHANGED_ELIXIR_FILES" in *" lib/symphony_elixir/orchestrator.ex"*|*" lib/symphony_elixir/dispatch/"*|*" lib/symphony_elixir/run_store.ex"*|*" lib/symphony_elixir/ticket_state.ex"*|*" lib/symphony_elixir/pauses/"*) scripts/test-parts.sh;; *) echo "No shared engine file changed: the full run is left to CI.";; esac'
+        timeout_ms: 1800000
+        on_fail: code
+      - id: handoff
+        title: "Hand off: push and open the pull request"
+        mode: delegated
+  ci_fix:
+    steps:
+      - id: fix
+        title: Fix the failed check
+        mode: delegated
+      - id: build
+        title: Build
+        mode: machine
+        command:
+          - {run: cd macos && make build, when: macos_changed}
+          - {run: mix compile --warnings-as-errors, when: elixir_changed}
+        timeout_ms: 900000
+        on_fail: fix
+      - id: checks
+        title: Format, specs and credo
+        mode: machine
+        when: elixir_source_changed
+        command: mix format --check-formatted && mix specs.check && (test -z "$SYMPHONY_CHANGED_ELIXIR_FILES" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)
+        timeout_ms: 600000
+        on_fail: fix
+      - id: tests
+        title: Tests and coverage
+        mode: machine
+        command:
+          - {run: mix cover.changed $SYMPHONY_CHANGED_TEST_FILES, when: elixir_source_changed}
+          - {run: cd macos && swift test --filter "$SYMPHONY_CHANGED_SWIFT_TEST_FILTER", when: macos_changed}
+        timeout_ms: 1800000
+        on_fail: fix
+      - id: types
+        title: Types (Dialyzer)
+        mode: machine
+        when: elixir_source_changed
+        command: 'case " $SYMPHONY_CHANGED_ELIXIR_FILES" in *" lib/"*) MIX_ENV=dev mix dialyzer --format short;; *) echo "No file under lib/ changed: Dialyzer skipped.";; esac'
+        timeout_ms: 1800000
+        on_fail: fix
+      - id: failed_check
+        title: The failed check
+        mode: machine
+        command: symphony:failed_check
+        timeout_ms: 3600000
+        on_fail: fix
+      - id: window_tests
+        title: Window tests
+        mode: machine
+        command: symphony:window_tests
+        timeout_ms: 7200000
+        on_fail: fix
+      - id: handoff
+        title: "Hand off: push the fix"
+        mode: delegated
+
+# 2026-11-19 (Tony): the Conductor at every junction, watching running runs (#973, #974).
+conductor:
+  enabled: true
+  watch:
+    enabled: true
+    allow_stop: true
+
+pull_requests:
+  enabled: true
+  poll_interval_ms: 90000
+  review_comments:
+    rework_delay_minutes: 1
+    ignored_reviewers:
+      - github-actions[bot]
+    reply_after_addressing: true
+  checks:
+    enabled: true
+    log_excerpt_lines: 200
+    retry_failed_once: true
+    max_fix_attempts: 3
+    escalate_to_state: In Review
+
+github:
+  webhooks:
+    secret: REDACTED
+    relay: tailscale_funnel
+    enabled: true
+  open_pull_requests_as_draft: false
+
+dashboard:
+  host: REDACTED
+  port: 4000
+  transcript_buffer_size: 300
+
+issue_gate:
+  enabled: false
+
+# 2026-10-29: 10 min killed two working Code Review runs on TP-1160: review runs report no session,
+# so this watchdog sees no transcript events. 20 min, like agent.timeouts.stall_ms, until liveness
+# is tracked per step.
+watchdog:
+  enabled: true
+  tick_interval_ms: 60000
+  no_progress_threshold_ms: 1200000
+
+notifications:
+  enabled: false
+tickets:
+  priorities: [urgent]
+
+linear:
+  webhooks:
+    enabled: true
+    secret: REDACTED
+dispatch:
+  source: record

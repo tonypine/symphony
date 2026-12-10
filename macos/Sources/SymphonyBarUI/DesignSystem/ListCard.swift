@@ -110,6 +110,8 @@ public struct ListCardFace: View {
 /// picks it (`action`); the list it sits in is a listbox whose arrows move the selection, and the page follows it.
 /// VoiceOver reads its name, its fact and its status line, and whether it is selected.
 public struct ListCard: View {
+    public var componentName = "list-card"
+
     let content: ListCardContent
     let selected: Bool
     let wraps: Bool
@@ -122,7 +124,9 @@ public struct ListCard: View {
         self.action = action
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         Button(action: action) { Text(content.title) }
             .buttonStyle(ListCardStyle(content: content, selected: selected, wraps: wraps))
             .focusEffectDisabled()
@@ -131,6 +135,8 @@ public struct ListCard: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
+
+extension ListCard: NamedComponent {}
 
 /// The live card: the pointer, keyboard focus, and whether its window is the key one.
 private struct ListCardStyle: ButtonStyle {

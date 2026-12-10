@@ -6,6 +6,8 @@ import SymphonyBarCore
 // at the right ("21.4M of 100M tokens · 21 %"). It has no bar: the ticket page's Lifecycle draws that.
 
 public struct TokenLine: View {
+    public var componentName = "token-line"
+
     /// A stage's tokens, in the stage's chart colour.
     public struct Stage: Equatable, Identifiable {
         public var id: String { name }
@@ -45,7 +47,9 @@ public struct TokenLine: View {
         (shown.map { "\($0.name) \($0.value)" } + [totalText]).joined(separator: ", ")
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let queue = DesignTokens.HomeQueue.self
         HStack(spacing: queue.tokenTotalGap) {
             HStack(spacing: queue.tokenStageGap) {
@@ -78,3 +82,5 @@ public struct TokenLine: View {
         return Text("\(Text(value).fontWeight(.semibold).foregroundStyle(DesignTokens.TextColor.primary.color))\(Text(rest).foregroundStyle(DesignTokens.TextColor.secondary.color))")
     }
 }
+
+extension TokenLine: NamedComponent {}

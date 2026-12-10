@@ -2,6 +2,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentProcesses
+  alias SymphonyElixir.AgentRunner.RunFailedError
 
   test "linear issue state reconciliation fetch with no running issues is a no-op" do
     assert {:ok, []} = Client.fetch_issue_states_by_ids([])
@@ -22,7 +23,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "In Review"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate"],
         hook_before_remove: "printf ran > #{hook_marker}"
       )
@@ -80,7 +80,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     issue_identifier = "MT-556"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate"]
     )
 
@@ -137,7 +136,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     pull_request_url = "https://github.com/example/repo/pull/557"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled"]
     )
 
@@ -191,7 +189,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     issue_id = "issue-stopped-run-ended"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled"]
     )
 
@@ -311,7 +308,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "In Review"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate"],
         hook_before_remove: "printf '%s|%s' \"$SYMPHONY_REMOVE_REASON\" \"$SYMPHONY_ISSUE_STATE\" > #{hook_marker}"
       )
@@ -379,7 +375,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "Merging"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
       )
 
@@ -459,7 +454,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "Merging"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
       )
 
@@ -516,7 +510,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     try do
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: test_root,
-        tracker_active_states: ["Todo", "In Progress", "In Review"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate"],
         poll_interval_ms: 30_000
       )
@@ -718,7 +711,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       max_concurrent_agents: 1,
       quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -768,7 +760,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       max_concurrent_agents: 2,
       quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -820,7 +811,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
                {:ok, [issue]}
              end)
 
-    assert %{attempt: 1, error: "an agent from a previous Symphony may still be running in the workspace"} =
+    assert %{attempt: 1, error: "An agent from a previous Symphony may still be running in the workspace."} =
              updated_state.retry_attempts[issue_id]
   end
 
@@ -828,7 +819,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       max_concurrent_agents: 1,
       quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -876,7 +866,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "sticky retry dispatch revalidation ignores mutable route fields but not terminal state or assignment" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -904,7 +893,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       write_workflow_file!(Workflow.workflow_file_path(),
         max_concurrent_agents: 2,
         quality_gate: %{enabled: false},
-        tracker_active_states: ["Todo", "In Progress"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
       )
 
@@ -1006,7 +994,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     workflow = Workflow.workflow_file_path()
 
     write_workflow_file!(workflow,
-      tracker_active_states: ["Todo", "In Progress", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
       pr_review_mode: "polling",
       ci: %{enabled: true},
@@ -1062,19 +1049,18 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     refute_received {:memory_tracker_state_update, ^issue_id, "Auto Review"}
   end
 
-  describe "quiet designed runs on a pushed PR" do
+  describe "a host run on a pushed PR that ends waiting on GitHub" do
     setup do
       workflow = Workflow.workflow_file_path()
 
       write_workflow_file!(workflow,
-        tracker_active_states: ["Todo", "In Progress", "Rework"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
         pr_review_mode: "polling",
         ci: %{enabled: true},
         repos: [[key: "designed-repo", workflow: workflow, team: "Designed"]]
       )
 
-      issue_id = "issue-quiet-designed"
+      issue_id = "issue-host-awaiting"
       pr_url = "https://github.com/example/repo/pull/884"
       last_ran_at = DateTime.utc_now()
       Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
@@ -1096,10 +1082,14 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       %{issue_id: issue_id, completed: %{identifier: "MT-884", pull_request_url: pr_url, last_ran_at: last_ran_at}}
     end
 
-    defp start_quiet_retry(name, issue_id, completed, quiet_runs) do
+    # The run's events are recorded once the orchestrator's startup decided the waiting runs again
+    # (`FinishedRun.start_redecide_awaiting/0`), so that task never decides this one under the test.
+    defp start_continuation_retry(name, issue_id, completed, record_run_events) do
       file_tickets!(Application.get_env(:symphony_elixir, :memory_tracker_issues, []), "designed-repo")
       {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, name))
       on_exit(fn -> if Process.alive?(pid), do: Process.exit(pid, :normal) end)
+      wait_for_no_tasks(System.monotonic_time(:millisecond) + 2_000)
+      record_run_events.()
       retry_token = make_ref()
 
       retry = %{
@@ -1117,8 +1107,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
           state
           | claimed: MapSet.new([issue_id]),
             completed_run_metadata: %{issue_id => completed},
-            retry_attempts: %{issue_id => retry},
-            quiet_handoff_runs: quiet_runs
+            retry_attempts: %{issue_id => retry}
         }
       end)
 
@@ -1126,100 +1115,41 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       pid
     end
 
-    test "the first quiet run backs off instead of continuing in a second", %{issue_id: issue_id, completed: completed} do
-      log =
-        capture_log(fn ->
-          pid = start_quiet_retry(:QuietFirst, issue_id, completed, %{issue_id => {"sha-older", 1}})
-          state = wait_for_orchestrator_state(pid, &match?(%{attempt: 2}, &1.retry_attempts[issue_id]))
+    defp wait_for_no_tasks(deadline_ms) do
+      cond do
+        Task.Supervisor.children(SymphonyElixir.TaskSupervisor) == [] ->
+          :ok
 
-          assert %{delay_type: nil, error: "handoff_missing"} = state.retry_attempts[issue_id]
-          assert state.quiet_handoff_runs[issue_id] == {nil, 1}
-          refute Map.has_key?(state.running, issue_id)
-        end)
+        System.monotonic_time(:millisecond) > deadline_ms ->
+          flunk("the orchestrator's startup tasks did not finish")
 
-      assert log =~ "without the handoff signal (1 of 2); backing off"
+        true ->
+          Process.sleep(10)
+          wait_for_no_tasks(deadline_ms)
+      end
     end
 
-    test "the capped quiet run on the same head asks what now and is held with handoff_missing, which Unblock lifts", %{issue_id: issue_id, completed: completed} do
+    test "an In Progress ticket is held by its run's wait, with no handoff_missing error or question", %{issue_id: issue_id, completed: completed} do
+      record_run_events = fn ->
+        for {type, payload} <- [{"run.finished", %{outcome: "passed"}}, {"run.awaiting", %{reason: "CI runs on the run's head", head: "sha-1", ends_on: "github", handed_off: false}}] do
+          {:ok, _event} = SymphonyElixir.TicketEvents.record("designed-repo", issue_id, type, Map.put(payload, :run_id, "run-awaiting"), run_id: "run-awaiting")
+        end
+      end
+
       log =
         capture_log(fn ->
-          pid = start_quiet_retry(:QuietCapped, issue_id, completed, %{issue_id => {nil, 1}})
+          pid = start_continuation_retry(:HostRunAwaiting, issue_id, completed, record_run_events)
           state = wait_for_orchestrator_state(pid, &(not MapSet.member?(&1.claimed, issue_id)))
 
           refute Map.has_key?(state.running, issue_id)
           refute Map.has_key?(state.retry_attempts, issue_id)
-          refute Map.has_key?(state.quiet_handoff_runs, issue_id)
         end)
 
+      assert log =~ "Not dispatching issue_id=#{issue_id} issue_identifier=MT-884 again: its run's end waits on GitHub: CI runs on the run's head"
+      refute log =~ "handoff_missing"
       ticket = {:ticket, "designed-repo", issue_id}
-      assert [%{title: "MT-884's last two runs ended without a handoff", id: question_id}] = SymphonyElixir.Questions.open(ticket)
-      assert {:ok, %{reasons: [%{kind: :question, waits_on: %{question_id: ^question_id}}]}} = SymphonyElixir.Pauses.get(ticket)
-
-      record = RunStore.get_ticket_state(issue_id)
-      assert log =~ "handoff_missing: 2 runs"
-      assert [%{name: "handoff_missing", details: %{held: true, quiet_runs: 2}} | _rest] = ticket_signals(record.issue_id)
-
-      # The question is the one Unblock answers.
-      assert %{id: ^question_id} = SymphonyElixir.Questions.held(ticket)
-    end
-
-    test "a quiet run waiting on its decision request is not counted or capped, and waits for the decision", %{issue_id: issue_id, completed: completed} do
-      request = %{
-        title: "Is the drain report empty?",
-        question: "Is the drain report empty?",
-        why: "Only a person can read it.",
-        if_unanswered: "The ticket waits.",
-        recommendation_reason: "It is the usual case.",
-        options: [%{label: "Yes", effect: "It goes on.", recommended: true}, %{label: "No", effect: "It stops."}]
-      }
-
-      ticket = {:ticket, "designed-repo", issue_id}
-      {:ok, %{id: question_id}} = SymphonyElixir.Questions.ask(ticket, request, request: true)
-
-      log =
-        capture_log(fn ->
-          pid = start_quiet_retry(:QuietDecision, issue_id, completed, %{issue_id => {nil, 1}})
-          state = wait_for_orchestrator_state(pid, &(not MapSet.member?(&1.claimed, issue_id)))
-
-          refute Map.has_key?(state.running, issue_id)
-          refute Map.has_key?(state.retry_attempts, issue_id)
-          refute Map.has_key?(state.quiet_handoff_runs, issue_id)
-        end)
-
-      refute log =~ "without the handoff signal"
-      assert %{id: ^question_id} = SymphonyElixir.Questions.deciding(ticket)
-      assert {:ok, %{reasons: [%{kind: :question, waits_on: %{question_id: ^question_id}}]}} = SymphonyElixir.Pauses.get(ticket)
-    end
-
-    test "a quiet count is dropped once the issue leaves the active states", %{issue_id: issue_id, completed: completed} do
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [
-        %Issue{id: issue_id, identifier: "MT-884", title: "Quiet", state: "Backlog"}
-      ])
-
-      capture_log(fn ->
-        pid = start_quiet_retry(:QuietLeft, issue_id, completed, %{issue_id => {nil, 1}})
-        state = wait_for_orchestrator_state(pid, &(not MapSet.member?(&1.claimed, issue_id)))
-
-        refute Map.has_key?(state.quiet_handoff_runs, issue_id)
-      end)
-    end
-
-    test "a quiet run with unpushed commits is dispatched again to push them", %{issue_id: issue_id, completed: completed} do
-      repo = Path.join(System.tmp_dir!(), "symphony-quiet-unpushed-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(repo)
-      on_exit(fn -> File.rm_rf(repo) end)
-      git = &System.cmd("git", ["-C", repo | &1])
-      git.(["init", "-b", "main"])
-      git.(["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "one"])
-      git.(["update-ref", "refs/remotes/origin/main", "HEAD"])
-      git.(["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "two"])
-
-      capture_log(fn ->
-        pid = start_quiet_retry(:QuietUnpushed, issue_id, Map.put(completed, :workspace_path, repo), %{})
-        state = wait_for_orchestrator_state(pid, &Map.has_key?(&1.running, issue_id))
-
-        refute Map.has_key?(state.quiet_handoff_runs, issue_id)
-      end)
+      assert SymphonyElixir.Questions.open(ticket) == []
+      refute Enum.any?(ticket_signals(issue_id), &(&1.name == "handoff_missing"))
     end
   end
 
@@ -1240,7 +1170,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       Workflow.workflow_file_path(),
       [
         quality_gate: %{enabled: false},
-        tracker_active_states: ["Todo", "In Progress", "Rework"],
         tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
         pr_review_mode: "polling",
         ci: %{enabled: true},
@@ -1329,7 +1258,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
   test "retry for a Merging issue with a completed PR re-dispatches it instead of moving it back to review" do
     write_workflow_file!(Workflow.workflow_file_path(),
       quality_gate: %{enabled: false},
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1406,7 +1334,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a landing run that ends on pending checks is held in Merging instead of continued" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1457,7 +1384,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue is dispatched once the CI poller sees its head go green" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1485,7 +1411,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue is dispatched once every check its base branch requires passed" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1506,7 +1431,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue whose wait has no head SHA stays held while no head is ready to land" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1522,7 +1446,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue with a red head goes through the CI-failure path, not a landing dispatch" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     )
 
@@ -1547,7 +1470,6 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
 
   test "a held landing issue is re-dispatched once after the CI wait timeout" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
       ci: %{merging_wait_timeout_ms: 60_000}
     )
@@ -1642,7 +1564,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     Process.sleep(50)
     state = :sys.get_state(pid)
 
-    assert %{attempt: 3, due_at_ms: due_at_ms, identifier: "MT-559", repo_key: "api", error: "agent exited: :boom"} =
+    assert %{attempt: 3, due_at_ms: due_at_ms, identifier: "MT-559", repo_key: "api", error: "Symphony hit an error it has no words for yet; its log has the details."} =
              state.retry_attempts[issue_id]
 
     assert_due_in_range(due_at_ms, 39_000, 40_500)
@@ -1687,7 +1609,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     state = :sys.get_state(pid)
 
     assert %{attempt: 2, due_at_ms: due_at_ms, delay_type: :linear_wait, error: error} = state.retry_attempts[issue_id]
-    assert error == "agent exited: waiting for Linear: {:run_claim_failed, {:linear_rate_limited, 1791000030000}}"
+    assert error == "Linear could not be reached."
     assert_due_in_range(due_at_ms, 4_000, 5_500)
   end
 
@@ -1736,12 +1658,14 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     state = :sys.get_state(pid)
 
     assert %{attempt: 3, due_at_ms: due_at_ms, delay_type: :ci_wait, error: error} = state.retry_attempts[issue_id]
-    assert error == "waiting for CI on 8f89fc0411dc: macos, a workflow still running"
+    assert error == "The run ended to wait for CI, still running: macos, a workflow."
     assert_due_in_range(due_at_ms, 59_000, 60_500)
-    assert log =~ "is waiting for CI on 8f89fc0411dc: macos, a workflow still running; retrying after CI"
+    assert log =~ "is waiting for CI"
+    assert log =~ "8f89fc0411dc"
+    assert log =~ "retrying after CI"
   end
 
-  test "worker exception exits store concise retry errors" do
+  test "worker exception exits store the run's end in plain words, with no ids or terms" do
     write_workflow_file!(Workflow.workflow_file_path())
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
     issue_id = "issue-exception-summary"
@@ -1773,15 +1697,15 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       |> Map.put(:retry_attempts, %{})
     end)
 
-    message = "Agent run failed: {:codex_stdio_write_failed, \"\e[31mERROR\e[0m\"}"
-    reason = {%RuntimeError{message: message}, [{SymphonyElixir.AgentRunner, :run, 3, []}]}
+    failure = RunFailedError.exception(issue_context: "issue_id=#{issue_id} issue_identifier=MT-EXCEPTION", reason: {:workspace_sync_failed, :diverged})
+    reason = {failure, [{SymphonyElixir.AgentRunner, :run, 3, []}]}
 
     send(pid, {:DOWN, ref, :process, self(), reason})
     Process.sleep(50)
     state = :sys.get_state(pid)
 
     assert %{error: error} = state.retry_attempts[issue_id]
-    assert error == "agent exited: Agent run failed: {:codex_stdio_write_failed, \"ERROR\"}"
+    assert error == "Symphony could not bring the run's workspace up to date."
   end
 
   test "first abnormal worker exit waits before retrying" do
@@ -1819,7 +1743,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     Process.sleep(50)
     state = :sys.get_state(pid)
 
-    assert %{attempt: 1, due_at_ms: due_at_ms, identifier: "MT-560", error: "agent exited: :boom"} =
+    assert %{attempt: 1, due_at_ms: due_at_ms, identifier: "MT-560", error: "Symphony hit an error it has no words for yet; its log has the details."} =
              state.retry_attempts[issue_id]
 
     assert_due_in_range(due_at_ms, 9_000, 10_500)

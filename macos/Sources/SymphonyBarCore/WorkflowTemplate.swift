@@ -26,14 +26,9 @@ public struct WorkflowStack: Equatable {
     /// The Android app the `android_app` QA playbook builds.
     public struct AndroidApp: Equatable {
         public var build: String
-        public var apkPath: String
-        /// Empty when the app's build file names none.
-        public var applicationIds: [String]
 
-        public init(build: String, apkPath: String, applicationIds: [String]) {
+        public init(build: String) {
             self.build = build
-            self.apkPath = apkPath
-            self.applicationIds = applicationIds
         }
     }
 
@@ -166,9 +161,7 @@ public enum WorkflowTemplate {
             stack.test = "\(gradlew) testDebugUnitTest"
             stack.checks = ["\(gradlew) lintDebug"]
             stack.androidApp = WorkflowStack.AndroidApp(
-                build: #"ANDROID_HOME="$HOME/Library/Android/sdk" "# + "\(gradlew) :app:assembleDebug",
-                apkPath: "app/build/outputs/apk/debug/app-debug.apk",
-                applicationIds: firstMatch(#"applicationId\s*=?\s*["']([^"']+)["']"#, in: appBuild).map { [$0] } ?? []
+                build: #"ANDROID_HOME="$HOME/Library/Android/sdk" "# + "\(gradlew) :app:assembleDebug"
             )
         }
         return stack
@@ -217,13 +210,6 @@ public enum WorkflowTemplate {
         (read ? files.read(name) != nil : files.names.contains(name)) ? name : nil
     }
 
-    private static func firstMatch(_ pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(match.range(at: 1), in: text) else { return nil }
-        return String(text[range])
-    }
-
     // MARK: Front matter
 
     private static func frontMatter(_ stack: WorkflowStack) -> String {
@@ -244,18 +230,12 @@ public enum WorkflowTemplate {
         }
         if let app = stack.androidApp {
             lines += [
-                "# Auto Review's QA playbooks this repo turns on; symphony.yml's `auto_review.android.avd` names the emulator.",
+                "# Auto Review's QA playbooks this repo turns on.",
                 "auto_review:",
                 "  playbooks:",
                 "    android_app:",
                 "      build: \(yamlQuoted(app.build))",
-                "      apk_path: \(app.apkPath)",
             ]
-            if app.applicationIds.isEmpty {
-                lines.append("      application_ids: []  # the app's applicationId, such as com.example.app")
-            } else {
-                lines.append("      application_ids: [\(app.applicationIds.map(yamlQuoted).joined(separator: ", "))]")
-            }
         }
         if let devServer = stack.devServer {
             lines += [
@@ -265,7 +245,6 @@ public enum WorkflowTemplate {
                 // npm passes arguments on to the script only after `--`.
                 "#     start_cmd: \"\(devServer)\(devServer.hasPrefix("npm ") ? " --" : "") --port $SYMPHONY_VERIFICATION_PORT\"",
                 "#     health_check_url: \"http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/\"",
-                "#     runs: symphony_host  # or every_qa_pass, or live_qa_pass, for a macOS app QA pass on the QA host",
             ]
         }
         lines += [

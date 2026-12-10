@@ -1,0 +1,632 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/state"
+	"github.com/tonypine/symphony/host_agent/internal/status"
+)
+
+// VM is the host VM a machine's agent owns: hostvm.VM on a Windows machine, tart.VM on a Mac. The
+// agent decides the same for both; each driver only translates the steps into its hypervisor's.
+type VM interface {
+	// GuestPlatform is the platform the VM runs (hostvm.PlatformLinux, hostvm.PlatformMacOS), which
+	// the VM's enrolment is asked for.
+	GuestPlatform() string
+	LockDown(ctx context.Context) error
+	EnsureNetwork(ctx context.Context) error
+	EnsureAutoStart(ctx context.Context) error
+	// FetchImage downloads the image the VM is made from, once; it runs before the VM's enrolment is
+	// asked for, so the host's first boot is not timed while it downloads.
+	FetchImage(ctx context.Context) error
+	Inspect(ctx context.Context) (hostvm.State, error)
+	Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error
+	Restart(ctx context.Context) error
+	Recreate(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error
+	Reconfigure(ctx context.Context, settings hostvm.Settings) error
+	RemoveSeed(ctx context.Context) error
+}
+
+// ErrAlreadyPaired is a pairing code typed on a machine that is paired already.
+var ErrAlreadyPaired = errors.New("this machine is paired already")
+
+// ErrNotPaired is a change asked of a machine that is not paired yet.
+var ErrNotPaired = errors.New("this machine is not paired yet")
+
+// errNoSettingsYet: the host VM is made only once a person has chosen its settings.
+var errNoSettingsYet = errors.New("the host VM's settings are not chosen yet")
+
+// PrepareRetry is the wait before a VM that could not be prepared (its network, its creation) is
+// tried again.
+var PrepareRetry = 5 * time.Minute
+
+// The kind a machine's agent enrols as.
+const machineKind = "machine"
+
+// machineState is what a machine's agent keeps of its VM between passes.
+type machineState struct {
+	// changing is held while the VM is prepared, restarted or recreated: one change at a time.
+	changing sync.Mutex
+	// work is the changes running beside the passes, waited for when the agent stops.
+	work sync.WaitGroup
+
+	mu          sync.Mutex
+	prepared    bool
+	nextPrepare time.Time
+	lastError   string
+	// lastCommand is how the last vm.restart or vm.recreate ended, until a report has carried it.
+	lastCommand *manifest.HostVMCommand
+	// seedPending: the VM may still hold its cloud-init seed, removed once its host has reported
+	// after it was made (hostReported). reportBaseline is the host's last report Symphony answered
+	// first after that; nil until an answer is read.
+	seedPending    bool
+	reportBaseline *string
+	hostReported   bool
+	// madeAt is when this agent last made the VM (created or replaced it); zero before it did.
+	madeAt time.Time
+	// settings is what Symphony last said of the host VM's settings: at pairing, in a report's
+	// answer, in the answer to a change; nil before it has said anything.
+	settings *channel.VMSettings
+	// paired is closed once a pairing code was traded (Pair); pairing is held while one is.
+	paired  chan struct{}
+	pairing sync.Mutex
+	// wake has the next pass run now rather than after Interval.
+	wake chan struct{}
+}
+
+// RunMachine is a machine's agent: it waits for a pairing code typed on its setup page (or enrols
+// with a token), prepares the host VM (its folder's access, its switch and NAT, the VM itself when
+// there is none and its settings are chosen, its auto start: all asserted again at every start),
+// then reports the VM's state every Interval and restarts, recreates or reconfigures it when
+// Symphony says so (vm.restart, vm.recreate, vm.reconfigure on the command stream). It decides no
+// recovery itself.
+func (a *Agent) RunMachine(ctx context.Context) error {
+	if a.Kind == "" {
+		a.Kind = machineKind
+	}
+	if a.Board == nil {
+		a.Board = status.NewBoard(a.Version)
+	}
+	if err := a.awaitPairing(ctx); err != nil {
+		return nil
+	}
+	if err := a.Start(ctx); err != nil {
+		return err
+	}
+	a.Board.Record("Agent started", "")
+	go a.watchTrial(ctx)
+	var stream sync.WaitGroup
+	stream.Add(1)
+	go func() {
+		defer stream.Done()
+		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.HandleVM(ctx, command) })
+	}()
+	defer stream.Wait()
+	defer a.machine.work.Wait()
+	a.machine.changing.Lock()
+	a.PrepareVM(ctx)
+	a.machine.changing.Unlock()
+	for {
+		a.MachinePass(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-a.wakeSignal():
+		case <-time.After(a.Interval):
+		}
+	}
+}
+
+// Paired is whether the machine holds its identity: paired, or enrolled with a token.
+func (a *Agent) Paired() bool {
+	_, ok, err := state.Load(a.StateDir)
+	return ok && err == nil
+}
+
+// Pair trades the pairing code a person typed on the machine's setup page for the machine's
+// identity, kept in a file only its owner reads, with what the machine is (its name, its agent's
+// version, its cores, memory and free disk) and keeps the host VM's settings Symphony answers. An
+// agent waiting to start (RunMachine) goes on at once. The code is not logged.
+func (a *Agent) Pair(ctx context.Context, code string) error {
+	a.machine.pairing.Lock()
+	defer a.machine.pairing.Unlock()
+	if a.Paired() {
+		return ErrAlreadyPaired
+	}
+	url, err := readText(filepath.Join(a.ConfigDir, "url"))
+	if err != nil {
+		return err
+	}
+	name, err := a.Hostname()
+	if err != nil {
+		return err
+	}
+	figures := a.Machine.Read()
+	facts := channel.MachineFacts{Name: name, AgentVersion: a.Version, CPUCores: figures.VCPU, MemoryGB: figures.RAMGB, DiskFreeGB: figures.DiskFreeGB}
+	pairing, err := channel.New(url, "").Pair(ctx, code, facts)
+	if err != nil {
+		return err
+	}
+	if err := state.Save(a.StateDir, state.Enrolled{HostID: pairing.HostID, Credential: pairing.Credential}); err != nil {
+		return err
+	}
+	a.keepSettings(pairing.VMSettings)
+	a.Log.Printf("paired as %s, machine %s", name, pairing.HostID)
+	if a.Board != nil {
+		a.Board.WaitingForPairing(false)
+		a.Board.Record("Paired with Symphony", "")
+	}
+	close(a.pairedSignal())
+	return nil
+}
+
+// VMSettings is what Symphony last said of the host VM's settings; nil before it said anything.
+func (a *Agent) VMSettings() *channel.VMSettings {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.machine.settings
+}
+
+// ChangeVMSettings asks Symphony to give the host VM settings, as a person on the machine's setup
+// page chose them: Symphony keeps them (the first ones at once, a VM is then made) and applies a
+// change once the VM holds no run.
+func (a *Agent) ChangeVMSettings(ctx context.Context, settings channel.Settings) error {
+	a.machine.mu.Lock()
+	client := a.client
+	a.machine.mu.Unlock()
+	if client == nil {
+		return ErrNotPaired
+	}
+	answer, err := client.ChangeVMSettings(ctx, settings)
+	if err != nil {
+		return err
+	}
+	a.keepSettings(&answer)
+	return nil
+}
+
+// keepSettings keeps what Symphony said of the host VM's settings, for the setup page, the status
+// page and the VM's creation. The first chosen settings of a VM not made yet have it made at once.
+func (a *Agent) keepSettings(settings *channel.VMSettings) {
+	if settings == nil {
+		return
+	}
+	a.machine.mu.Lock()
+	first := (a.machine.settings == nil || a.machine.settings.Current == nil) && settings.Current != nil
+	a.machine.settings = settings
+	prepared := a.machine.prepared
+	a.machine.mu.Unlock()
+	if a.Board != nil {
+		a.Board.SawSettings(settings)
+	}
+	if first && !prepared {
+		a.wakeUp()
+	}
+}
+
+// currentSettings are the settings the host VM has (or is made with).
+func (a *Agent) currentSettings() (hostvm.Settings, error) {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	if a.machine.settings == nil || a.machine.settings.Current == nil {
+		return hostvm.Settings{}, errNoSettingsYet
+	}
+	return hostvm.Settings(*a.machine.settings.Current), nil
+}
+
+func (a *Agent) pairedSignal() chan struct{} {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	if a.machine.paired == nil {
+		a.machine.paired = make(chan struct{})
+	}
+	return a.machine.paired
+}
+
+func (a *Agent) wakeSignal() chan struct{} {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	if a.machine.wake == nil {
+		a.machine.wake = make(chan struct{}, 1)
+	}
+	return a.machine.wake
+}
+
+// wakeUp has the next pass run now; a wake already waiting is enough.
+func (a *Agent) wakeUp() {
+	select {
+	case a.wakeSignal() <- struct{}{}:
+	default:
+	}
+}
+
+// awaitPairing waits for a pairing code typed on the setup page (Pair), when the machine holds no
+// identity and was given no enrolment token.
+func (a *Agent) awaitPairing(ctx context.Context) error {
+	if a.Paired() {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(a.ConfigDir, "enrolment-token")); err == nil {
+		return nil
+	}
+	a.Log.Printf("waiting for a pairing code on http://%s/setup", status.Address)
+	a.Board.WaitingForPairing(true)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.pairedSignal():
+		return nil
+	}
+}
+
+// PrepareVM locks down the VM's folder, asserts the VM's network, creates the VM when there is none
+// (with a fresh enrolment of its host from Symphony), replaces one made for another enrolment (an
+// earlier pairing, another Symphony: its notes name another machine) the same way, and asserts the
+// auto start of the VM made for this one. The caller holds machine.changing. A failure is reported
+// and tried again after PrepareRetry.
+func (a *Agent) PrepareVM(ctx context.Context) {
+	err := a.prepareVM(ctx)
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.prepared = err == nil
+	if errors.Is(err, errNoSettingsYet) {
+		// Prepared again at the next pass, or at once when the settings are chosen.
+		a.machine.nextPrepare, a.machine.lastError = time.Time{}, ""
+		a.Board.SawVMError("")
+		return
+	}
+	if err != nil {
+		a.machine.nextPrepare = time.Now().Add(PrepareRetry)
+		a.machine.lastError = err.Error()
+		a.Board.SawVMError(err.Error())
+		a.Log.Printf("host VM: %v; again in %s", err, PrepareRetry)
+		a.Board.Record("Could not prepare the host VM: "+err.Error(), "")
+		return
+	}
+	a.machine.lastError = ""
+	a.Board.SawVMError("")
+	// A VM made before this start is waited for as one made now: its report, then its seed's removal.
+	a.awaitHostReport()
+}
+
+// awaitHostReport waits for the host to report after now: until then the host VM has not reported
+// since it was made, and then its seed is removed. The caller holds machine.mu.
+func (a *Agent) awaitHostReport() {
+	a.machine.seedPending, a.machine.reportBaseline, a.machine.hostReported = true, nil, false
+	a.Board.SawHostVMReport(false)
+}
+
+// errNoMachineID: the machine's identity names no host, so no VM can be told apart as its own.
+var errNoMachineID = errors.New("the machine's identity names no host: pair the machine again")
+
+func (a *Agent) prepareVM(ctx context.Context) error {
+	machineID := a.machineID()
+	if machineID == "" {
+		return errNoMachineID
+	}
+	if err := a.VM.LockDown(ctx); err != nil {
+		return err
+	}
+	if err := a.VM.EnsureNetwork(ctx); err != nil {
+		return err
+	}
+	state, err := a.VM.Inspect(ctx)
+	if err != nil {
+		return err
+	}
+	if state.Exists && state.Owner.MachineID == machineID {
+		return a.VM.EnsureAutoStart(ctx)
+	}
+	settings, err := a.currentSettings()
+	if err != nil {
+		return err
+	}
+	if state.Exists {
+		a.Board.Doing("Replacing VM")
+	} else {
+		a.Board.Doing("Creating VM")
+	}
+	defer a.Board.Doing("")
+	if err := a.VM.FetchImage(ctx); err != nil {
+		return err
+	}
+	a.Board.AtVMStage(hostvm.StagePrepare, 0, 0)
+	enrolment, err := a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform())
+	if err != nil {
+		return fmt.Errorf("the host VM's enrolment: %w", err)
+	}
+	owner := hostvm.Owner{MachineID: machineID, HostID: enrolment.HostID}
+	if !state.Exists {
+		if err := a.VM.Create(ctx, enrolment.UserData, settings, owner); err != nil {
+			return err
+		}
+		a.madeVM()
+		a.Log.Printf("created the host VM for host %s", enrolment.HostID)
+		a.Board.Record("Created the host VM", "")
+		return nil
+	}
+	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, owner); err != nil {
+		return err
+	}
+	a.madeVM()
+	a.Log.Printf("replaced the host VM made for machine %q with one for host %s", state.Owner.MachineID, enrolment.HostID)
+	a.Board.Record("Replaced the host VM", "Its notes named another pairing, or none.")
+	return nil
+}
+
+// madeVM records that the VM was made (created or replaced) now.
+func (a *Agent) madeVM() {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.madeAt = time.Now()
+}
+
+// madeVMSince is whether the VM was made after since.
+func (a *Agent) madeVMSince(since time.Time) bool {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.machine.madeAt.After(since)
+}
+
+// machineID is the machine's own host, as Symphony made it at pairing (or enrolment).
+func (a *Agent) machineID() string {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.hostID
+}
+
+// MachinePass prepares the VM again when it is due, then reports the machine and its VM's state,
+// and keeps what Symphony answers for the status page and the tray.
+func (a *Agent) MachinePass(ctx context.Context) {
+	a.machine.mu.Lock()
+	due := !a.machine.prepared && !time.Now().Before(a.machine.nextPrepare)
+	a.machine.mu.Unlock()
+	// A change in progress (a recreate) is not waited for: the pass reports meanwhile.
+	if due && a.machine.changing.TryLock() {
+		a.PrepareVM(ctx)
+		a.machine.changing.Unlock()
+	}
+
+	hostVM := manifest.HostVM{State: "Missing"}
+	state, err := a.VM.Inspect(ctx)
+	ownerID := a.machineID()
+	switch {
+	case err != nil:
+		a.Log.Printf("host VM: %v", err)
+		hostVM.State = "Unknown"
+	case state.Exists && (ownerID == "" || state.Owner.MachineID != ownerID):
+		// Not this pairing's VM: it is replaced, and none of its figures are this machine's host VM's.
+		hostVM.State = status.ForeignVM
+		state = hostvm.State{Exists: true, State: status.ForeignVM}
+	case state.Exists:
+		hostVM = manifest.HostVM{
+			State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable, Address: state.Address,
+			CPUCores: state.CPUCores, MemoryGB: state.MemoryGB, DiskGB: state.DiskGB,
+		}
+	}
+	if err == nil {
+		hostVM.ImageDiskGB = state.ImageDiskGB
+	}
+	a.Board.SawVM(status.VM{Exists: state.Exists, State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable})
+
+	report := manifest.Report{
+		Status:         manifest.StatusLive,
+		Services:       map[string]string{},
+		Machine:        manifest.Machine(a.Machine.Read()),
+		AgentVersion:   a.Version,
+		AgentStartedAt: a.StartedAt.UTC().Format(time.RFC3339),
+		HostVM:         &hostVM,
+	}
+	a.machine.mu.Lock()
+	report.Error = a.machine.lastError
+	sent := a.machine.lastCommand
+	hostVM.LastCommand = sent
+	a.machine.mu.Unlock()
+	a.putBuild(&report)
+	answer, err := a.client.Report(ctx, report)
+	if err != nil {
+		a.Log.Printf("report: %v", err)
+	}
+	a.Board.Reported(err, (*status.HostVM)(answer.HostVM))
+	if err != nil {
+		return
+	}
+	a.reportTaken()
+	a.keepSettings(answer.VMSettings)
+	a.machine.mu.Lock()
+	if a.machine.lastCommand == sent {
+		a.machine.lastCommand = nil
+	}
+	a.machine.mu.Unlock()
+	a.removeSeedOnceEnrolled(ctx, answer.HostVM)
+}
+
+// removeSeedOnceEnrolled notes when Symphony's answer shows the host reported after the VM was
+// made (a last report other than the one the first answer after that showed), for the status page,
+// and then removes the VM's seed.
+func (a *Agent) removeSeedOnceEnrolled(ctx context.Context, hostVM *channel.HostVMSummary) {
+	reported := ""
+	if hostVM != nil {
+		reported = hostVM.LastReportedAt
+	}
+	a.machine.mu.Lock()
+	baseline := a.machine.reportBaseline
+	if baseline == nil {
+		a.machine.reportBaseline = &reported
+	}
+	fresh := baseline != nil && reported != "" && reported != *baseline
+	if fresh && !a.machine.hostReported {
+		a.machine.hostReported = true
+		a.Board.SawHostVMReport(true)
+	}
+	pending := a.machine.seedPending
+	a.machine.mu.Unlock()
+	if !pending || !fresh {
+		return
+	}
+	// A change in progress (a recreate) makes a new seed: the next pass looks again.
+	if !a.machine.changing.TryLock() {
+		return
+	}
+	defer a.machine.changing.Unlock()
+	a.machine.mu.Lock()
+	still := a.machine.seedPending
+	a.machine.mu.Unlock()
+	if !still {
+		return
+	}
+	if err := a.VM.RemoveSeed(ctx); err != nil {
+		a.Log.Printf("host VM: %v", err)
+		a.Board.Record("Could not remove the host VM's seed: "+err.Error(), "")
+		return
+	}
+	a.machine.mu.Lock()
+	a.machine.seedPending = false
+	a.machine.mu.Unlock()
+	a.Board.Record("Removed the host VM's seed", "Its host has enrolled.")
+}
+
+// HandleVM takes one command of the machine's stream: vm.restart, vm.recreate or vm.reconfigure
+// (with the settings to give the VM), carried out beside the passes, one change at a time, with
+// Symphony's reason on the status page; or agent.update (Update), declined while a change of the
+// VM is going. The command is acked when taken; how it ended goes to
+// Symphony with the next report. Any other command is refused: a machine takes no run.
+func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
+	var body struct {
+		Reason string `json:"reason"`
+		channel.Settings
+	}
+	_ = json.Unmarshal(command.Data, &body)
+	if command.Type == commandAgentUpdate {
+		return a.Update(ctx, command, a.holdMachineForUpdate, a.machine.changing.Unlock)
+	}
+	switch command.Type {
+	case "vm.restart", "vm.recreate", "vm.reconfigure":
+	default:
+		return fmt.Errorf("a machine takes no %s", command.Type)
+	}
+	a.Board.Record("Symphony asked: "+command.Type, body.Reason)
+	received := time.Now()
+	a.machine.work.Add(1)
+	go func() {
+		defer a.machine.work.Done()
+		a.machine.changing.Lock()
+		defer a.machine.changing.Unlock()
+		// A VM made while the recreate waited (the start's replacement) is the new VM it asked for.
+		if command.Type == "vm.recreate" && a.madeVMSince(received) {
+			a.machine.mu.Lock()
+			a.machine.lastCommand = &manifest.HostVMCommand{Type: command.Type, OK: true}
+			a.machine.mu.Unlock()
+			a.Board.Record("Left the host VM as it is: it was made after Symphony asked", body.Reason)
+			return
+		}
+		a.changeVM(ctx, command.Type, body.Reason, body.Settings)
+	}()
+	return nil
+}
+
+func (a *Agent) changeVM(ctx context.Context, step, reason string, settings channel.Settings) {
+	var err error
+	var done string
+	switch step {
+	case "vm.restart":
+		a.Board.Doing("Restarting VM")
+		err, done = a.VM.Restart(ctx), "Restarted the host VM"
+	case "vm.reconfigure":
+		a.Board.Doing("Applying settings")
+		err = a.reconfigure(ctx, settings)
+		done = fmt.Sprintf("Applied the host VM's settings: %d cores, %d GB memory, %d GB disk", settings.CPUCores, settings.MemoryGB, settings.DiskGB)
+	default:
+		a.Board.Doing("Recreating VM")
+		done = "Recreated the host VM"
+		err = a.recreate(ctx)
+	}
+	a.Board.Doing("")
+	a.recordOutcome(step, err)
+	if err != nil {
+		a.Log.Printf("%s: %v", step, err)
+		a.Board.Record(fmt.Sprintf("Could not carry out %s: %v", step, err), reason)
+		return
+	}
+	a.Log.Printf("%s: %s", step, done)
+	a.Board.Record(done, reason)
+}
+
+// recordOutcome keeps how step ended for the next report. A recreate that failed may have removed
+// the VM: the VM is prepared again (created when missing) after PrepareRetry. One that worked made a
+// new seed.
+func (a *Agent) recordOutcome(step string, err error) {
+	outcome := &manifest.HostVMCommand{Type: step, OK: err == nil}
+	if err != nil {
+		outcome.Error = err.Error()
+	}
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.lastCommand = outcome
+	if step != "vm.recreate" {
+		return
+	}
+	if err != nil {
+		a.machine.prepared = false
+		a.machine.nextPrepare = time.Now().Add(PrepareRetry)
+		return
+	}
+	a.awaitHostReport()
+}
+
+func (a *Agent) recreate(ctx context.Context) error {
+	settings, err := a.currentSettings()
+	if err != nil {
+		return err
+	}
+	if err := a.VM.FetchImage(ctx); err != nil {
+		return err
+	}
+	enrolment, err := a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform())
+	if err != nil {
+		return fmt.Errorf("the host VM's enrolment: %w", err)
+	}
+	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, hostvm.Owner{MachineID: a.machineID(), HostID: enrolment.HostID}); err != nil {
+		return err
+	}
+	a.madeVM()
+	return nil
+}
+
+// reconfigure gives the VM settings (stopped, changed, started again) and keeps them as its own. A
+// VM not made yet takes them when it is made.
+func (a *Agent) reconfigure(ctx context.Context, settings channel.Settings) error {
+	state, err := a.VM.Inspect(ctx)
+	if err != nil {
+		return err
+	}
+	// A VM that has the settings already (the command sent again after a restart) is left running.
+	if state.Exists && state.Settings() != hostvm.Settings(settings) {
+		if err := a.VM.Reconfigure(ctx, hostvm.Settings(settings)); err != nil {
+			return err
+		}
+	}
+	a.machine.mu.Lock()
+	kept := channel.VMSettings{}
+	if a.machine.settings != nil {
+		kept = *a.machine.settings
+	}
+	kept.Current = &settings
+	a.machine.settings = &kept
+	a.machine.mu.Unlock()
+	if a.Board != nil {
+		a.Board.SawSettings(&kept)
+	}
+	return nil
+}

@@ -1,8 +1,16 @@
 defmodule SymphonyElixir.AgentTools.RunChecks do
   @moduledoc """
-  The `run_checks` agent tool: formats the files the run changed and runs the repository's fast
-  static checks on them, in the run's workspace, and returns the files it formatted and the
-  findings, never the raw output (`SymphonyElixir.StaticChecks` and its adapters run them).
+  The `run_checks` agent tool: runs the fast entries of the `format`, `lint` and `types` boxes of
+  the repository's manifest (the session's `manifest`, `SymphonyElixir.RepoManifest`) on the files
+  the run changed, in the run's workspace, each with its fix when it has one, and returns the files
+  it formatted and the findings, never the raw output (`SymphonyElixir.StaticChecks` runs them and
+  its output adapters read them). A session with no manifest is refused. Each box's `result` is
+  `ok`, `findings`, `empty` (nothing in the manifest for the files, never a pass) or `not_run`
+  (its checks checked nothing: the host lacks the tool, the time ran out), with `not_run` listing
+  why for each check that did not run. When no box has an entry for the changed files, the answer
+  says what the tool looked for (`looked_for`: the changed files and the manifest's fast entries
+  with their globs) and what entry would run, and names `manifest_check`
+  (`SymphonyElixir.AgentTools.ManifestCheck`).
 
   It takes no argument. The files are the ones the step list gives its own steps
   (`SymphonyElixir.PhaseSteps.changes/1`): what the workspace changed against the merge-base with
@@ -12,17 +20,19 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   It runs at most #{3} times per round of the run's `code` step
   (`SymphonyElixir.AgentTools.CodeStep`). The record is the only source: each call that ran
   something records a `checks.ran` on the ticket, with how many findings it returned and how many
-  files it formatted, and the next call counts the ones of its round. A call with nothing to run
-  for the changed files records nothing.
+  files it formatted, and the next call counts the ones of its round. A call whose boxes are all
+  empty for the changed files records nothing. In a remote run's runner the record is the run's
+  reports, the base branch is the spec's (`SymphonyElixir.AgentTools.CodeStep`), and a check's
+  `secrets` are read from the runner's environment (`SymphonyElixir.Runner.Mcp.secret_reader/1`).
   """
 
-  require Logger
-
-  alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo}
-  alias SymphonyElixir.{Config, PhaseSteps, StaticChecks, TicketEvents, WorkspaceHead}
+  alias SymphonyElixir.AgentTools.CodeStep
+  alias SymphonyElixir.{PhaseSteps, RepoManifest, StaticChecks}
 
   @calls_per_round 3
   @finding_limit 30
+  @files_shown 20
+  @boxes [:format, :lint, :types]
 
   @type error :: {:run_checks, %{String.t() => String.t()}}
 
@@ -48,18 +58,38 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   def run(context, opts \\ []) do
     with {:ok, workspace} <- local_workspace(context),
          {:ok, ticket} <- ticket(context),
-         {:ok, calls} <- calls_this_round(ticket.issue_id, Map.get(context, :run_id)) do
+         {:ok, toolchain} <- toolchain(context),
+         {:ok, calls} <- calls_this_round(context, ticket) do
       runner = Keyword.get(opts, :checks_command_runner)
+      files = changed_files(context, ticket, workspace, runner)
+      check_options = [workspace: workspace, cost: "fast", fix?: true, command_runner: runner, secrets: Map.get(context, :secrets)]
+      outcomes = Enum.map(@boxes, &StaticChecks.run(toolchain, &1, files, check_options))
 
-      case StaticChecks.group_by_project(ticket.repo_key, workspace, changed_files(ticket, workspace, runner)) do
-        [] ->
-          {:ok, %{"formatted" => [], "checks" => [], "message" => "No file this run changed has a formatter or a static check here: nothing ran."}}
-
-        groups ->
-          outcome = StaticChecks.fix_and_check(workspace, groups, command_runner: runner)
-          {:ok, response(outcome, @calls_per_round - calls - 1, record(outcome, ticket, context, workspace))}
+      if Enum.all?(outcomes, & &1.empty?) do
+        {:ok, Map.merge(%{"formatted" => [], "checks" => []}, nothing_ran(toolchain, files))}
+      else
+        {:ok, response(outcomes, @calls_per_round - calls - 1, record(outcomes, ticket, context, workspace))}
       end
     end
+  end
+
+  # Nothing applied: what the tool looked for, what the manifest has for it, and the entry that would run.
+  defp nothing_ran(toolchain, files) do
+    {shown, rest} = Enum.split(files, @files_shown)
+
+    %{
+      "message" =>
+        "The manifest has no fast format, lint or types check for the files this run changed: nothing ran. " <>
+          "run_checks looked in the manifest this run started with for `toolchain.format`, `toolchain.lint` and `toolchain.types` entries with `cost: fast` " <>
+          "whose `files` (default every file) or `when` globs match a changed file. " <>
+          "An entry such as `{name, check, fix, files: [<glob of the changed files>], cost: fast}` in one of those boxes would run. " <>
+          "Call manifest_check to see the entries Symphony reads from the workspace's manifest, and its format.",
+      "looked_for" => %{
+        "changed_files" => shown,
+        "more_changed_files" => length(rest),
+        "fast_entries" => for(box <- @boxes, entry <- Map.fetch!(toolchain, box), entry["cost"] == "fast", do: entry |> Map.take(~w(name files when hosts dir)) |> Map.put("box", Atom.to_string(box)))
+      }
+    }
   end
 
   # The tool runs the commands on Symphony's host: a workspace on an SSH worker is not there.
@@ -72,14 +102,28 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   end
 
   defp ticket(context) do
-    case TicketRepo.ticket(context) do
+    case CodeStep.ticket(context) do
       {:ok, ticket} -> {:ok, ticket}
       {:error, reason} -> refusal("no_repo", "The run's ticket names no configured repository (#{inspect(reason)}).")
     end
   end
 
-  defp calls_this_round(issue_id, run_id) do
-    case length(CodeStep.recorded_this_round(issue_id, run_id, "checks.ran")) do
+  defp toolchain(context) do
+    case Map.get(context, :manifest) do
+      %RepoManifest{toolchains: [toolchain | _rest]} ->
+        {:ok, toolchain}
+
+      _none ->
+        refusal(
+          "no_manifest",
+          "This run started with no repository manifest with a toolchain (.symphony/manifest.yml): run_checks runs the checks it names. " <>
+            "Call manifest_check to check the workspace's manifest and read its format."
+        )
+    end
+  end
+
+  defp calls_this_round(context, ticket) do
+    case length(CodeStep.round_events(context, ticket, "checks.ran")) do
       calls when calls >= @calls_per_round ->
         refusal("limit_reached", "run_checks already ran #{@calls_per_round} times in this round of the code step. Commit your work and end the step: the step list checks again after the step ends.")
 
@@ -89,47 +133,51 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   end
 
   # The files the step list's own steps get, deleted ones left out.
-  defp changed_files(ticket, workspace, runner) do
-    base_branch = Config.base_branch(ticket.repo_key)
+  defp changed_files(session_context, ticket, workspace, runner) do
+    base_branch = CodeStep.base_branch(session_context, ticket)
     context = %{repo_key: ticket.repo_key, issue_id: ticket.issue_id, workspace: workspace, base_branch: base_branch}
-    context = if runner, do: Map.put(context, :runner, &runner.(&1, workspace, &2, &3)), else: context
+    context = if runner, do: Map.put(context, :command_runner, &runner.(&1, workspace, &2, &3)), else: context
     PhaseSteps.changes(context).existing
   end
 
-  defp record(outcome, ticket, context, workspace) do
-    payload = %{findings: StaticChecks.findings_count(outcome), formatted: length(outcome.formatted)}
-    actor = {:agent, Map.get(context, :run_id), Map.get(context, :run_kind)}
-
-    case TicketEvents.record(ticket.repo_key, ticket.issue_id, "checks.ran", payload, actor: actor, head_sha: WorkspaceHead.read(workspace, nil)) do
-      {:ok, event} ->
-        event.id
-
-      {:error, reason} ->
-        Logger.warning("run_checks could not record checks.ran issue_id=#{ticket.issue_id}: #{inspect(reason)}")
-        nil
-    end
+  defp record(outcomes, ticket, context, workspace) do
+    payload = %{findings: StaticChecks.findings_count(outcomes), formatted: outcomes |> formatted() |> length()}
+    CodeStep.record(context, ticket, "checks.ran", payload, workspace)
   end
 
-  defp response(outcome, calls_left, event_id) do
-    {checks, left} = Enum.map_reduce(outcome.results, @finding_limit, &check_json/2)
-    hidden = StaticChecks.findings_count(outcome) - (@finding_limit - left)
+  defp formatted(outcomes), do: outcomes |> Enum.flat_map(& &1.formatted) |> Enum.uniq()
 
-    %{"formatted" => outcome.formatted, "checks" => checks, "calls_left" => calls_left, "recorded" => event_id}
-    |> put_when(outcome.formatted != [], "formatted_note", "run_checks rewrote these files: commit them.")
+  defp response(outcomes, calls_left, event_id) do
+    formatted = formatted(outcomes)
+    {checks, left} = Enum.map_reduce(outcomes, @finding_limit, &box_json/2)
+    hidden = StaticChecks.findings_count(outcomes) - (@finding_limit - left)
+
+    %{"formatted" => formatted, "checks" => checks, "calls_left" => calls_left, "recorded" => event_id}
+    |> put_when(formatted != [], "formatted_note", "run_checks rewrote these files: commit them.")
     |> put_when(hidden > 0, "more_findings", "and #{hidden} more")
   end
 
-  # Each check with how it ended, its findings while the limit lasts.
-  defp check_json(result, left) do
-    shown = Enum.take(result.findings, left)
-    json = %{"check" => result.name, "project" => result.project_dir, "result" => result_word(result.status)}
-    {put_when(json, result.findings != [], "findings", shown), left - length(shown)}
+  # Each box with what ran, or that the manifest has nothing for these files, and its findings while the limit lasts.
+  defp box_json(%{empty?: true, box: box}, left), do: {%{"box" => Atom.to_string(box), "result" => "empty"}, left}
+
+  defp box_json(outcome, left) do
+    shown = outcome.findings |> Enum.take(left) |> Enum.map(&finding_text/1)
+
+    json =
+      %{"box" => Atom.to_string(outcome.box), "ran" => outcome.ran, "result" => result(outcome)}
+      |> put_when(outcome.findings != [], "findings", shown)
+      |> put_when(outcome.unrun != [], "not_run", Enum.map(outcome.unrun, &"#{&1.check}: #{&1.reason}"))
+
+    {json, left - length(shown)}
   end
 
-  defp result_word(:ok), do: "ok"
-  defp result_word(:unavailable), do: "unavailable"
-  defp result_word(:timeout), do: "no_result"
-  defp result_word(:findings), do: "findings"
+  defp result(%{findings: [_ | _]}), do: "findings"
+  defp result(%{unrun: [_ | _]}), do: "not_run"
+  defp result(_outcome), do: "ok"
+
+  defp finding_text(%{check: check, file: nil, message: message}), do: "#{check}: #{message}"
+  defp finding_text(%{check: check, file: file, line: nil, message: message}), do: "#{check}: #{file}: #{message}"
+  defp finding_text(%{check: check, file: file, line: line, message: message}), do: "#{check}: #{file}:#{line}: #{message}"
 
   defp put_when(map, true, key, value), do: Map.put(map, key, value)
   defp put_when(map, false, _key, _value), do: map

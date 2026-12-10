@@ -797,7 +797,7 @@
             "situation": {
               "kind": "working",
               "word": "Working",
-              "cause": "Implementation run 1 is writing the code.",
+              "cause": "Code #1 is writing the code.",
               "next": null,
               "since": "2026-11-12T03:05:00Z",
               "waits_on": null,
@@ -807,7 +807,7 @@
                 "id": "r-1441",
                 "kind": "implementation",
                 "number": 1,
-                "label": "Implementation run 1"
+                "label": "Code #1"
               },
               "retry": null
             }

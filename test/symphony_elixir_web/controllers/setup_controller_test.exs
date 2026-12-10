@@ -623,8 +623,8 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
 
     defp setup_payload, do: build_conn() |> get("/api/v1/setup") |> json_response(200)
 
-    # The user walkthrough: a missing state created by its fix, tickets left in In Review, a misspelt active state.
-    test "a missing state is created by its fix, retired tickets link to the drain report, and an unknown active state names its key" do
+    # The user walkthrough: a missing state created by its fix, tickets left in In Review, a misspelt terminal state.
+    test "a missing state is created by its fix, retired tickets link to the drain report, and an unknown terminal state names its key" do
       # 1. Team TP has no QA state: a status error naming the team and QA, with a create_state fix of type started.
       refresh()
       missing = problem(setup_payload(), "statuses:missing:TP:QA")
@@ -681,19 +681,19 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
 
       assert Enum.map(retired["tickets"], & &1["identifier"]) == ["TP-1", "TP-2", "TP-3"]
 
-      # 4. A misspelt active state: an error naming the key and the value.
-      config = [tracker_team: "TP", tracker_active_states: ["Todo", "In Progres"]]
+      # 4. A misspelt terminal state: an error naming the key and the value.
+      config = [tracker_team: "TP", tracker_terminal_states: ["Done", "Canceld"]]
       write_workflow_file!(Workflow.workflow_file_path(), config)
       refresh()
-      unknown = problem(setup_payload(), "statuses:unknown:TP:issues.states.active:In Progres")
+      unknown = problem(setup_payload(), "statuses:unknown:TP:issues.states.terminal:Canceld")
 
       assert %{
                "severity" => "error",
-               "title" => ~s(issues.states.active names "In Progres", which team TP has no state for)
+               "title" => ~s(issues.states.terminal names "Canceld", which team TP has no state for)
              } = unknown
 
-      assert %{"label" => "Key", "value" => "issues.states.active"} in unknown["details"]
-      assert %{"label" => "Value", "value" => "In Progres"} in unknown["details"]
+      assert %{"label" => "Key", "value" => "issues.states.terminal"} in unknown["details"]
+      assert %{"label" => "Value", "value" => "Canceld"} in unknown["details"]
       assert unknown["fix"] == %{"kind" => "open", "target" => "settings", "url" => nil}
 
       # The contract the app's Statuses rows and Create Status sheet decode.

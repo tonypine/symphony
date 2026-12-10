@@ -18,6 +18,8 @@ import SymphonyBarCore
 /// cannot open: no chevron, "None yet" in the summary's place, no hover and no focus. With `disabledReason` it cannot
 /// open either and says why under the pointer.
 public struct CollapsibleHead<Title: View>: View {
+    public var componentName = "collapsible-head"
+
     /// A card's head (48 pt, the heading style, the card's corners), or a fold's line inside a list (the row's face).
     public enum Style: Equatable {
         case card
@@ -75,7 +77,9 @@ public struct CollapsibleHead<Title: View>: View {
         drawnAs ?? DesignTokens.Interaction(hovered: hovered && enabled, pressed: pressed && enabled, focused: focused)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         face
             .contentShape(Rectangle())
             .focusable(enabled)
@@ -167,6 +171,8 @@ public struct CollapsibleHead<Title: View>: View {
     }
 }
 
+extension CollapsibleHead: NamedComponent {}
+
 // MARK: - The body
 
 /// A fold's body: there while `expanded`, gone while folded. Open it inside `withAnimation(Collapsible.opening)` and
@@ -228,6 +234,8 @@ private struct FoldRowEntering: ViewModifier {
 /// body folds away. `empty` is the card with nothing in it: it cannot open and says "None yet". The fold is the
 /// caller's to remember (`expanded`).
 public struct CollapsibleCard<Title: View, Content: View>: View {
+    public var componentName = "collapsible-card"
+
     @Binding var expanded: Bool
     let summary: String?
     let empty: Bool
@@ -251,7 +259,9 @@ public struct CollapsibleCard<Title: View, Content: View>: View {
         self.content = content()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             CollapsibleHead(
                 expanded: expanded && !empty, style: .card, summary: summary, empty: empty,
@@ -269,6 +279,8 @@ public struct CollapsibleCard<Title: View, Content: View>: View {
         .accessibilityElement(children: .contain)
     }
 }
+
+extension CollapsibleCard: NamedComponent {}
 
 extension CollapsibleCard where Title == Text {
     /// A card titled in words.

@@ -1,0 +1,14 @@
+[
+  {
+    "pattern": "\"text\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\"?",
+    "replacer": "\"text\":\"**SECURE**\""
+  },
+  {
+    "pattern": "\"value\"\\s*:\\s*\\[[^\\]]*\\]?",
+    "replacer": "\"value\":[\"**SECURE**\"]"
+  },
+  {
+    "pattern": "(\"type\"\\s*:\\s*\"key(?:Down|Up)\"\\s*,\\s*\"value\"\\s*:\\s*)\"(?:[^\"\\\\]|\\\\.)*\"?",
+    "replacer": "$1\"**SECURE**\""
+  }
+]

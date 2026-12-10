@@ -151,7 +151,7 @@ defmodule SymphonyElixir.RestartTest do
 
       assert {:error, {:restart, message}} = Restart.perform(issue(pr_url: @pr_url), opts())
 
-      assert message == "couldn't read #{@pr_url} (:gh_down)"
+      assert message == "Symphony could not read the pull request. GitHub could not be reached."
       refute_received {:remove_workspaces, _identifier}
     end
 
@@ -161,7 +161,7 @@ defmodule SymphonyElixir.RestartTest do
 
       assert {:error, {:restart, message}} = Restart.perform(issue(pr_url: @pr_url), opts())
 
-      assert message == "GitHub refused to close #{@pr_url} (:forbidden)"
+      assert message == "GitHub refused to close the pull request. Symphony's GitHub token lacks the permission."
       refute_received {:remove_workspaces, _identifier}
     end
 
@@ -171,7 +171,7 @@ defmodule SymphonyElixir.RestartTest do
 
       assert {:error, {:restart, message}} = Restart.perform(issue(pr_url: @pr_url), opts())
 
-      assert message == "couldn't remove the workspace of MT-RESTART ({:error, :busy})"
+      assert message == "Symphony could not remove the workspace of MT-RESTART. Another Symphony task held its lock."
     end
 
     test "a workspace that raises is reported as a failed step, not a crash" do
@@ -180,7 +180,7 @@ defmodule SymphonyElixir.RestartTest do
       assert {:error, {:restart, message}} =
                Restart.perform(issue(pr_url: @pr_url), opts(workspace: RaisingWorkspace))
 
-      assert message == "couldn't remove the workspace of MT-RESTART (workspace store is down)"
+      assert message == "Symphony could not remove the workspace of MT-RESTART. Symphony hit an error in its own code; its log has the details."
     end
 
     test "a real workspace removal that fails stops the reset" do
@@ -205,11 +205,13 @@ defmodule SymphonyElixir.RestartTest do
           settings: Config.settings!()
         ]
 
-        capture_log(fn ->
-          assert {:error, {:restart, message}} = Restart.perform(issue([]), opts)
-          assert message =~ "couldn't remove the workspace of MT-RESTART"
-          assert message =~ "workspace_outside_root"
-        end)
+        log =
+          capture_log(fn ->
+            assert {:error, {:restart, message}} = Restart.perform(issue([]), opts)
+            assert message == "Symphony could not remove the workspace of MT-RESTART. Its log has the details."
+          end)
+
+        assert log =~ "workspace_outside_root"
 
         assert File.exists?(outside)
       after

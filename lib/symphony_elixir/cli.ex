@@ -16,6 +16,7 @@ defmodule SymphonyElixir.CLI do
   }
 
   alias SymphonyElixir.Config.Migration
+  alias SymphonyElixir.Infrastructure.Secrets.Store, as: SecretsStore
   alias SymphonyElixir.Reports.Period
 
   require Logger
@@ -66,6 +67,7 @@ defmodule SymphonyElixir.CLI do
           set_state_root_from_env: (-> :ok | {:error, term()}),
           set_logs_root: (String.t() -> :ok | {:error, term()}),
           set_logs_root_from_env: (-> :ok | {:error, term()}),
+          set_secrets_key_source_from_env: (-> :ok | {:error, term()}),
           set_server_host_override: (String.t() | nil -> :ok | {:error, term()}),
           set_server_port_override: (non_neg_integer() | nil -> :ok | {:error, term()}),
           set_qa_seed_dir: (String.t() -> :ok),
@@ -434,7 +436,8 @@ defmodule SymphonyElixir.CLI do
   @spec configure([String.t()], deps()) :: :ok | {:error, String.t()}
   def configure(args, deps \\ runtime_deps()) do
     with :ok <- deps.set_state_root_from_env.(),
-         :ok <- deps.set_logs_root_from_env.() do
+         :ok <- deps.set_logs_root_from_env.(),
+         :ok <- deps.set_secrets_key_source_from_env.() do
       parse_and_configure(args, deps)
     end
   end
@@ -519,6 +522,7 @@ defmodule SymphonyElixir.CLI do
   defp configure_run(opts, deps) do
     with :ok <- deps.set_state_root_from_env.(),
          :ok <- deps.set_logs_root_from_env.(),
+         :ok <- deps.set_secrets_key_source_from_env.(),
          :ok <- set_symphony_config(opts, deps),
          :ok <- migrate_at_start(opts),
          :ok <- maybe_set_state_root(opts, deps) do
@@ -638,6 +642,7 @@ defmodule SymphonyElixir.CLI do
       set_state_root_from_env: &Paths.set_state_root_from_env/0,
       set_logs_root: &set_logs_root/1,
       set_logs_root_from_env: &Paths.set_logs_root_from_env/0,
+      set_secrets_key_source_from_env: &SecretsStore.set_key_source_from_env/0,
       set_server_host_override: &set_server_host_override/1,
       set_server_port_override: &set_server_port_override/1,
       set_qa_seed_dir: &set_qa_seed_dir/1,

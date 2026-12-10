@@ -1,0 +1,7 @@
+#!/bin/sh
+# The adapter's executable (SymphonyElixir.UiDriver.Adapter): the UI driver protocol on stdin and
+# stdout. The host agent starts it in the run's sandbox, as the sandbox's user (a Linux container's
+# runner, a Mac's symphony-run-<ticket>), with only PATH, HOME, TMPDIR, LANG and UI_EVIDENCE_DIR
+# set; the Android SDK is found from adb on PATH.
+here="$(cd "$(dirname "$0")" && pwd -P)"
+exec node "$here/adapter.mjs"

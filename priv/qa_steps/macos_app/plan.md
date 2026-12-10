@@ -29,15 +29,13 @@ in the code. Then answer:
   - `where`: the window, page or menu, and how to reach it from launch;
   - `launch`: how the app is launched for it. Symphony launches the app for each walk session in
     the step's setting (its source, page, appearance and window size) before the session starts, so
-    for a step with a setting name it as given and add only what a setting cannot state: `fresh_root`
-    or `root`, and the stand-ins to start (the gh, Linear or update feed stubs, with the exact
-    command from the screen rules). For a step with no setting: `api_fixtures` (a fixture directory
+    for a step with a setting name it as given. For a step with no setting: `api_fixtures` (a fixture directory
     the facts list, whose files hold what the step needs), `page` (one of the pages the facts
     list), `appearance` (only for the exception below), `environment` (`fixture` or `live`), and
     the window size to set when it is not the QA target;
   - `do`: the actions, in order, as a person would take them. A drag names where it starts and
-    where it drops (the walk turn drags with `qa_drag`). A wait names its seconds (the walk turn
-    waits with `qa_wait_check`); never write `sleep` or a shell command into a brief;
+    where it drops (the walk turn drags with `ui_drag`). A wait names its seconds (the walk turn
+    waits with `ui_wait_for`); never write `sleep` or a shell command into a brief;
   - `expect`: what must be true, from the check's own `expect` and, for how a thing looks, from
     the design. Use the fixture to make it concrete: it is the state the app is in, so it gives
     you the names and values to look for (a ticket's identifier, a title, a count). A fixture
@@ -45,12 +43,12 @@ in the code. Then answer:
     it, find what says the app shows it (the check, the design, or the view's code). Where you
     find nothing, expect what the check states and no more. Name
     the elements a step acts on, reaches or measures by their QA names, as the screen rules give
-    them (`queue-row-TP-12`, `done-row-TP-12:title`): the walk turn lists them with `qa_elements`,
-    brings one into view with `qa_scroll_to` and measures a size, a gap or an alignment between
-    two with `qa_measure_elements`, from the frames the app reports. The page shown, a selection
+    them (`queue-row-TP-12`, `done-row-TP-12:title`): the walk turn lists them with `ui_find`,
+    brings one into view with `ui_scroll` and measures a size, a gap or an alignment between
+    two with `ui_measure`, from the frames the app reports. The page shown, a selection
     or a focus is read from the app's `app_state`. Other positions and order come from
-    `qa_ax_tree`'s frames; a picture judges how a thing looks, with `qa_crop` for a close look and
-    `qa_measure` only for what the app does not report;
+    `ui_look`'s frames; a picture judges how a thing looks, with `ui_look` for a close look and
+    `ui_measure` only for what the app does not report;
   - `design`: the design reference to compare with (a Screens HTML file or image named below, or
     "the design system alone");
   - `screenshots`: the names to save each judgment under (lowercase, hyphens, no extension);
@@ -87,7 +85,7 @@ in the code. Then answer:
 How to group the briefs:
 
 - Give the same `group` to the briefs that sit on the same screen or need the same app state: the
-  same `where`, the same `launch` (fixtures, appearance, root, environment, stand-ins), the same
+  same `where`, the same `launch` (fixtures, appearance, environment), the same
   window size, and no fresh app start, relaunch or quit between them. Symphony launches a group
   in its first step's setting, so group only steps whose settings are the same. The walk turn
   reaches the place once and judges each step there in turn.

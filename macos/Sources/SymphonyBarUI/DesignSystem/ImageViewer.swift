@@ -120,6 +120,8 @@ public extension EnvironmentValues {
 
 /// The viewer window's content, on its session.
 public struct ImageViewerView: View {
+    public var componentName = "image-viewer-view"
+
     @ObservedObject var session: ImageViewerSession
     let close: () -> Void
 
@@ -128,14 +130,20 @@ public struct ImageViewerView: View {
         self.close = close
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         ImageViewerBody(model: $session.model, images: session.images, close: close)
     }
 }
 
+extension ImageViewerView: NamedComponent {}
+
 /// The viewer drawn whole and still, at `size`, without its window: what a snapshot renders (the gallery). Its
 /// image is drawn where the viewer would draw it, cut to the canvas, with no scroll view.
 public struct ImageViewerPage: View {
+    public var componentName = "image-viewer-page"
+
     let model: ImageViewerModel
     let images: ArtifactImages
     let size: CGSize
@@ -146,11 +154,15 @@ public struct ImageViewerPage: View {
         self.size = size
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         ImageViewerBody(model: .constant(model), images: images, canvasSize: ImageViewerBody.canvasSize(in: size, isSet: model.isSet), close: {})
             .frame(width: size.width, height: size.height)
     }
 }
+
+extension ImageViewerPage: NamedComponent {}
 
 struct ImageViewerBody: View {
     @Binding var model: ImageViewerModel

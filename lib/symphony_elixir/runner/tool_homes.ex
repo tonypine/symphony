@@ -1,0 +1,66 @@
+defmodule SymphonyElixir.Runner.ToolHomes do
+  @moduledoc """
+  Where a remote run's tools keep their per-user state: folders of the sandbox user's home, which
+  only that sandbox writes, never the host's runtime cache.
+
+  A run's runtimes come from the host's runtime cache (`/usr/local/share/mise/installs`), shared by
+  every sandbox and read-only to all of them. Left alone, mise points some tools' homes into the
+  runtime's install folder: Elixir's `MIX_HOME` and `MIX_ARCHIVES`
+  (`<install>/.mix`), Go's `GOBIN` (`<install>/bin`), and npm's and RubyGems' own defaults are
+  the install folder too. There `mix local.hex`, `go install`, `npm install -g` or `gem install`
+  fail ("could not make directory … not owner"). mise sets such a variable only when it is unset,
+  so the runner sets them all in its own environment at its start (`set/1`), before any setup step
+  runs, and lets them through to every command and the agent (`SymphonyElixir.AgentEnv`): the
+  setup steps, the machine steps, `runtime_add`, and the agent's shell, whose env file runs
+  `mise env` (`SymphonyElixir.Runner.Runtimes`).
+
+  The folders are under the sandbox user's home, which a ticket's runs share, so what one run
+  downloaded (Hex and rebar, packages, build caches) serves the next. The folders where those
+  tools put programs (`GOBIN`, Mix's escripts, npm's and RubyGems' `bin`) come first on the PATH,
+  where mise had put the install folder's.
+  """
+
+  alias SymphonyElixir.AgentEnv
+
+  @doc """
+  The tools' variables for a sandbox user whose home is `home`, with `path`, the PATH, led by the
+  folders the tools install programs into.
+  """
+  @spec env(Path.t(), String.t() | nil) :: %{String.t() => String.t()}
+  def env(home, path) do
+    mix_home = Path.join(home, ".mix")
+    go_path = Path.join(home, "go")
+    npm_prefix = Path.join(home, ".npm-global")
+    gem_home = Path.join(home, ".gem")
+    bins = [Path.join(go_path, "bin"), Path.join(mix_home, "escripts"), Path.join(npm_prefix, "bin"), Path.join(gem_home, "bin")]
+
+    %{
+      "MIX_HOME" => mix_home,
+      "MIX_ARCHIVES" => Path.join(mix_home, "archives"),
+      "HEX_HOME" => Path.join(home, ".hex"),
+      "REBAR_CACHE_DIR" => Path.join([home, ".cache", "rebar3"]),
+      "GOPATH" => go_path,
+      "GOBIN" => Path.join(go_path, "bin"),
+      "GOCACHE" => Path.join([home, ".cache", "go-build"]),
+      "GOMODCACHE" => Path.join([go_path, "pkg", "mod"]),
+      "NPM_CONFIG_PREFIX" => npm_prefix,
+      "NPM_CONFIG_CACHE" => Path.join(home, ".npm"),
+      "GEM_HOME" => gem_home,
+      "PATH" => Enum.join(bins ++ List.wrap(blank_to_nil(path)), ":")
+    }
+  end
+
+  @doc """
+  Sets the tools' variables (`env/2`) in the runner's own environment, for the sandbox user whose
+  home is `home`, and lets them through to every command and the agent.
+  """
+  @spec set(Path.t()) :: :ok
+  def set(home \\ System.user_home!()) do
+    variables = env(home, System.get_env("PATH"))
+    System.put_env(variables)
+    AgentEnv.pass_through(Map.keys(variables))
+  end
+
+  defp blank_to_nil(""), do: nil
+  defp blank_to_nil(path), do: path
+end

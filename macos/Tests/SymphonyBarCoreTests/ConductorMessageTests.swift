@@ -31,11 +31,11 @@ final class ConductorMessageTests: XCTestCase {
     // MARK: - The payload
 
     func testAPayloadWithoutAWatchIsAJunctionMessage() throws {
-        let message = try XCTUnwrap(ConductorMessage(event: event(#"{"junction":"after_coding","text":" Built. "}"#), runTitle: "Conductor run 2"))
+        let message = try XCTUnwrap(ConductorMessage(event: event(#"{"junction":"after_coding","text":" Built. "}"#), runTitle: "Conductor #2"))
         XCTAssertEqual(message.text, "Built.")
         XCTAssertEqual(message.junction, .afterCoding)
         XCTAssertEqual(message.junctionWords, "after coding")
-        XCTAssertEqual(message.runTitle, "Conductor run 2")
+        XCTAssertEqual(message.runTitle, "Conductor #2")
         XCTAssertNil(message.watch)
         XCTAssertFalse(message.actedOnRun)
         XCTAssertNil(message.watchedRunID)
@@ -115,7 +115,7 @@ final class ConductorMessageTests: XCTestCase {
         let junction = try XCTUnwrap(entries.first { $0.id == "c4" })
         let message = try XCTUnwrap(junction.conductor)
         XCTAssertEqual(message.junction, .afterQAFail)
-        XCTAssertEqual(message.runTitle, "Conductor run 1", "the footer's words stay with the message, for its help")
+        XCTAssertEqual(message.runTitle, "Conductor #1", "the footer's words stay with the message, for its help")
         XCTAssertEqual(junction.kind, .update)
         XCTAssertFalse(junction.isMechanical)
         XCTAssertNil(try XCTUnwrap(entries.first { $0.id == "c5" }.map(\.conductor)).flatMap(\.junction))
@@ -149,7 +149,7 @@ final class ConductorMessageTests: XCTestCase {
         XCTAssertFalse(run.conductorMessages[0].message.actedOnRun)
         XCTAssertTrue(run.conductorMessages[1].message.actedOnRun)
         XCTAssertEqual(run.conductorMessages[1].message.watch?.timing, "at its next turn")
-        XCTAssertEqual(run.conductorMessages[0].message.runTitle, "Conductor run 1")
+        XCTAssertEqual(run.conductorMessages[0].message.runTitle, "Conductor #1")
     }
 
     func testTheConductorsOwnRunHoldsNoMessagesOfItsOwn() throws {

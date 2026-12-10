@@ -508,7 +508,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert %{state: "merged"} = TicketPullRequest.get(@repo_key, @issue_id)
       assert_received {:comment, @issue_id, "## Decision needed: TP-7: merged with checks of its plan still open" <> _rest}
       assert %{question: question, options: options} = deciding()
-      assert question =~ "PR #7 of TP-7 merged, but these checks of its plan are still not proved: [c1] The merge waits on open checks. (proof: test)."
+      assert question =~ "PR #7 of TP-7 merged, but these checks of its plan are still not proved: [c1] The merge waits on open checks. (test)."
       assert [%{label: "Waive them and close it"}, %{label: "Cancel the ticket"}] = options
 
       # A question that can't be posted is the error.

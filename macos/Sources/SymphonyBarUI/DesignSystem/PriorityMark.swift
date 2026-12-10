@@ -5,6 +5,8 @@ import SymphonyBarCore
 /// label style and the forced text colour, on no capsule (unlike `Badge`). It sits on a ticket's identifier line.
 /// Its tooltip says what it is; VoiceOver reads "Priority: Urgent".
 public struct PriorityMark: View {
+    public var componentName = "priority-mark"
+
     let word: String
 
     public init(_ word: String) {
@@ -14,7 +16,9 @@ public struct PriorityMark: View {
     /// What VoiceOver reads.
     public var accessibilityText: String { "Priority: \(word)" }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         HStack(spacing: DesignTokens.Space.s1) {
             Image(systemName: DesignTokens.Status.forced.symbol)
                 .font(DesignTokens.TypeStyle.label.font)
@@ -30,3 +34,5 @@ public struct PriorityMark: View {
         .accessibilityLabel(accessibilityText)
     }
 }
+
+extension PriorityMark: NamedComponent {}

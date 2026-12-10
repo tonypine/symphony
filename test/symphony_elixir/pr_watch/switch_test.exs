@@ -1495,18 +1495,23 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert %{rule: "R28", kind: :wait, owner: :symphony} = decision(issue_id)
       assert upkept(issue_id) == []
 
-      assert %{rule: "U1", kind: :update_branch, head_sha: "head-1-1", error: ":forbidden", at: %DateTime{}} =
+      assert %{rule: "U1", kind: :update_branch, head_sha: "head-1-1", error: "Symphony could not keep the branch up to date. Symphony's GitHub token lacks the permission.", at: %DateTime{}} =
                watch(issue_id).upkeep_failure
 
       assert log =~ "rule=U1 action=update_branch head_sha=head-1-1 outcome=error"
-      assert %{ticks: 1, reason: "U1 `update_branch` failed on the head (:forbidden), and only the next read retries it"} = watch(issue_id).silent
+
+      assert %{
+               ticks: 1,
+               reason: "U1 `update_branch` failed on the head, and only the next read retries it. Symphony could not keep the branch up to date. Symphony's GitHub token lacks the permission."
+             } =
+               watch(issue_id).silent
 
       # Retried on every read; one poll interval later the ticket is listed, its line naming the failure.
       advance!(30_000)
       log = capture_log(fn -> tick!(pid) end)
       assert World.calls(:update_branch) == [{@pr_1, "head-1-1"}, {@pr_1, "head-1-1"}]
       assert log =~ "pr_watch.silent_wait issue_id=#{issue_id} issue_identifier=TP-1"
-      assert log =~ "rule=R28 bound=none reason=\"U1 `update_branch` failed on the head (:forbidden)"
+      assert log =~ "rule=R28 bound=none reason=\"U1 `update_branch` failed on the head, and only the next read retries it"
       assert [%{issue_identifier: "TP-1", rule: "R28", reason: "U1 `update_branch` failed" <> _}] = PrWatch.silent_waits()
 
       # GitHub takes the update: the failure leaves the record, and the ticket the list.
@@ -2046,7 +2051,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       pid = start!(github: MovingGitHub)
       capture_log(fn -> tick!(pid, 2) end)
       assert World.calls(:arm_attempt) == ["head-1-1", "head-1-1"]
-      assert %{rule: "R30", outcome: :error, error: ":head_moved"} = decision(issue_id)
+      assert %{rule: "R30", outcome: :error, error: "The action failed. The branch moved on meanwhile."} = decision(issue_id)
       assert watch(issue_id).applied == []
     end
 

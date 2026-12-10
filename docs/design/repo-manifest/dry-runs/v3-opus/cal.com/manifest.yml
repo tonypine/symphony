@@ -1,0 +1,1022 @@
+version: 3
+status: mapped
+environments:
+  workspace:
+    runtimes:
+      node: '22'
+      yarn: 4.12.0
+    install:
+    - run: yarn install --inline-builds
+      env:
+        YARN_ENABLE_IMMUTABLE_INSTALLS: 'false'
+        YARN_ENABLE_GLOBAL_CACHE: 'false'
+        YARN_NM_MODE: hardlinks-local
+        HUSKY: '0'
+      source: '.github/actions/yarn-install/action.yml step ''Install dependencies'' (postinstall runs turbo post-install:
+        prisma generate, platform builds, app-store-cli build)'
+    - run: yarn prisma generate
+      source: .github/workflows/unit-tests.yml step 'yarn prisma generate'
+  app:
+    host: linux
+    requires:
+    - docker
+    prepare:
+    - run: cp .env.example .env
+      source: agents/commands.md Environment Setup; .gitpod.yml tasks.init
+    - run: cp .env.appStore.example .env.appStore
+      source: agents/commands.md Environment Setup
+    start:
+      run: yarn dx
+      source: README.md 'Quick start with yarn dx'; package.json scripts.dx (prisma db-setup via docker compose,
+        emails mailhog, web dev)
+    foreground: true
+    ready: http://localhost:3000
+    secrets:
+    - NEXTAUTH_SECRET
+    - CALENDSO_ENCRYPTION_KEY
+projects:
+- name: calcom-monorepo
+  path: .
+  ignore:
+  - .yarn/**
+  - vitest-mocks/tailwind.generated.css
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - name: type-check:ci
+    check: yarn type-check:ci
+    dir: root
+    cost: slow
+    tool: tsc
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+    source: .github/workflows/check-types.yml step 'yarn type-check:ci'; AGENTS.md Commands
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  - name: vitest timezone
+    test_files:
+    - '**/*.timezone.test.ts'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    env:
+      TZ: America/Los_Angeles
+      VITEST_MODE: timezone
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'TZ=America/Los_Angeles VITEST_MODE=timezone yarn test -- --no-isolate';
+      vitest.config.mts getTestInclude
+  - name: vitest integration
+    test_files:
+    - packages/**/*.integration-test.ts
+    - apps/**/*.integration-test.ts
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    before:
+    - run: yarn db-seed
+      source: .github/actions/cache-db/action.yml step 'yarn db-seed' (turbo db-seed depends on db-deploy)
+    env:
+      VITEST_MODE: integration
+      INTEGRATION_TESTS: 'true'
+      NODE_OPTIONS: --max-old-space-size=4096
+    secrets:
+    - DATABASE_URL
+    - DATABASE_DIRECT_URL
+    - CALENDSO_ENCRYPTION_KEY
+    - DAILY_API_KEY
+    - DEPLOYSENTINEL_API_KEY
+    - E2E_TEST_APPLE_CALENDAR_EMAIL
+    - E2E_TEST_APPLE_CALENDAR_PASSWORD
+    - E2E_TEST_MAILHOG_ENABLED
+    - GOOGLE_API_CREDENTIALS
+    - GOOGLE_LOGIN_ENABLED
+    - EMAIL_SERVER_HOST
+    - EMAIL_SERVER_PORT
+    - EMAIL_SERVER_USER
+    - EMAIL_SERVER_PASSWORD
+    - ALLOWED_HOSTNAMES
+    - NEXTAUTH_SECRET
+    - NEXTAUTH_URL
+    - NEXT_PUBLIC_API_V2_URL
+    - NEXT_PUBLIC_API_V2_ROOT_URL
+    - NEXT_PUBLIC_IS_E2E
+    - NEXT_PUBLIC_ORG_SELF_SERVE_ENABLED
+    - NEXT_PUBLIC_STRIPE_PUBLIC_KEY
+    - NEXT_PUBLIC_WEBAPP_URL
+    - NEXT_PUBLIC_WEBSITE_URL
+    - PAYMENT_FEE_FIXED
+    - PAYMENT_FEE_PERCENTAGE
+    - SAML_ADMINS
+    - SAML_DATABASE_URL
+    - STRIPE_PRIVATE_KEY
+    - STRIPE_CLIENT_ID
+    - STRIPE_WEBHOOK_SECRET
+    - SENDGRID_API_KEY
+    - SENDGRID_EMAIL
+    source: .github/workflows/integration-tests.yml step 'VITEST_MODE=integration yarn test'; agents/commands.md
+      Integration Tests
+- name: '@calcom/web'
+  path: apps/web
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - check: yarn type-check:ci --filter=@calcom/web
+    dir: root
+    cost: slow
+    tool: tsc
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+    source: package.json scripts.type-check:ci; apps/web/package.json scripts.type-check:ci; turbo.json tasks.type-check:ci
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  - name: vitest timezone
+    test_files:
+    - '**/*.timezone.test.ts'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    env:
+      TZ: America/Los_Angeles
+      VITEST_MODE: timezone
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'TZ=America/Los_Angeles VITEST_MODE=timezone yarn test -- --no-isolate';
+      vitest.config.mts getTestInclude
+  produces:
+  - kind: frontend
+    name: cal.diy
+    platform: web
+    build: Dockerfile
+    artifact: calcom/cal.diy
+    port: 3000
+    source: docker-compose.yml services.calcom; playwright.config.ts webServer port 3000
+  - kind: backend
+    name: cal.diy
+    roles:
+    - api
+    build: Dockerfile
+    artifact: calcom/cal.diy
+    port: 3000
+    source: apps/web/app/api; .github/workflows/cron-*.yml call $APP_URL/api/cron/*
+- name: '@calcom/api-v2'
+  path: apps/api/v2
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - name: Build API v2
+    check: yarn turbo run build --filter=@calcom/api-v2
+    dir: root
+    cost: slow
+    tool: other
+    env:
+      NODE_OPTIONS: --max_old_space_size=8192
+    source: .github/workflows/api-v2-production-build.yml step 'Build API v2 with Turbo'
+  tests:
+  - name: jest unit
+    test_files:
+    - '**/*.spec.ts'
+    run: yarn test {files}
+    tool: jest
+    before:
+    - run: yarn workspace @calcom/platform-libraries build
+      source: .github/workflows/api-v2-unit-tests.yml step 'Run API v2 unit tests'
+    env:
+      NODE_OPTIONS: --max_old_space_size=8192
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/api-v2-unit-tests.yml step 'yarn test'; apps/api/v2/jest.config.ts testRegex
+  - name: jest e2e
+    test_files:
+    - '**/*.e2e-spec.ts'
+    run: yarn test:e2e:ci {files}
+    tool: jest
+    before:
+    - run: yarn db-seed
+      source: .github/actions/cache-db/action.yml step 'yarn db-seed'
+    - run: yarn turbo run build --filter=@calcom/platform-constants --filter=@calcom/platform-enums --filter=@calcom/platform-utils
+        --filter=@calcom/platform-types --filter=@calcom/platform-libraries --filter=@calcom/trpc
+      source: .github/workflows/e2e-api-v2.yml step 'Build platform packages with Turbo'
+    env:
+      IS_E2E: 'true'
+      REDIS_URL: redis://localhost:6379
+      NODE_OPTIONS: --max-old-space-size=29000
+    secrets:
+    - ALLOWED_HOSTNAMES
+    - API_KEY_PREFIX
+    - API_PORT
+    - CALCOM_LICENSE_KEY
+    - DAILY_API_KEY
+    - DATABASE_URL
+    - DATABASE_READ_URL
+    - DATABASE_WRITE_URL
+    - DATABASE_DIRECT_URL
+    - GOOGLE_API_CREDENTIALS
+    - NEXTAUTH_SECRET
+    - NEXTAUTH_URL
+    - LINGO_DOT_DEV_API_KEY
+    - STRIPE_PRIVATE_KEY
+    - STRIPE_API_KEY
+    - STRIPE_CLIENT_ID
+    - STRIPE_WEBHOOK_SECRET
+    - SLOTS_CACHE_TTL
+    - NEXT_PUBLIC_VAPID_PUBLIC_KEY
+    - VAPID_PRIVATE_KEY
+    - JWT_SECRET
+    - NODE_ENV
+    source: .github/workflows/e2e-api-v2.yml step 'Run Tests' (yarn test:e2e:ci --shard); apps/api/v2/jest-e2e.ts
+      testRegex
+  produces:
+  - kind: backend
+    name: calcom-api
+    roles:
+    - api
+    build: apps/api/v2/Dockerfile
+    port: 5555
+    source: docker-compose.yml services.calcom-api; apps/api/v2/.env.example API_PORT=5555
+- name: '@calcom/app-store'
+  path: packages/app-store
+  ignore:
+  - '*.generated.ts'
+  - '*.generated.tsx'
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - check: yarn type-check:ci --filter=@calcom/app-store
+    dir: root
+    cost: slow
+    tool: tsc
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+    source: packages/app-store/package.json scripts.type-check:ci; .github/workflows/check-types.yml
+  generated:
+  - run: yarn app-store:build
+    dir: root
+    paths:
+    - '*.generated.ts'
+    - '*.generated.tsx'
+    when:
+    - packages/app-store/**/package.json
+    - packages/app-store/**/config.json
+    - packages/app-store/**/api/**
+    - packages/app-store/**/components/**
+    - packages/app-store/**/lib/**
+    - packages/app-store/**/pages/**
+    - packages/app-store-cli/src/**
+    source: .husky/pre-commit 'yarn app-store:build && git add packages/app-store/*.generated.*'; turbo.json tasks.@calcom/app-store-cli#build
+      inputs/outputs
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  produces:
+  - kind: library
+    name: '@calcom/app-store'
+    source: packages/app-store/package.json
+- name: '@calcom/app-store-cli'
+  path: packages/app-store-cli
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  produces:
+  - kind: cli
+    name: '@calcom/app-store-cli'
+    build: yarn app-store:build
+    source: packages/app-store-cli/package.json bin; package.json scripts.app-store-cli
+- name: '@calcom/ui'
+  path: packages/ui
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - check: yarn type-check:ci --filter=@calcom/ui
+    dir: root
+    cost: slow
+    tool: tsc
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+    source: packages/ui/package.json scripts.type-check:ci; .github/workflows/check-types.yml
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  produces:
+  - kind: library
+    name: '@calcom/ui'
+    source: packages/ui/package.json
+- name: '@coss/ui'
+  path: packages/coss-ui
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - check: yarn type-check:ci --filter=@coss/ui
+    dir: root
+    cost: slow
+    tool: tsc
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+    source: packages/coss-ui/package.json scripts.type-check:ci; .github/workflows/check-types.yml
+  produces:
+  - kind: library
+    name: '@coss/ui'
+    source: packages/coss-ui/package.json
+- name: '@calcom/embed-core'
+  path: packages/embeds/embed-core
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - check: yarn type-check:ci --filter=@calcom/embed-core
+    dir: root
+    cost: slow
+    tool: tsc
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+    source: packages/embeds/embed-core/package.json scripts.type-check:ci; .github/workflows/check-types.yml
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  produces:
+  - kind: library
+    name: '@calcom/embed-core'
+    build: yarn workspace @calcom/embed-core build
+    source: packages/embeds/embed-core/package.json scripts.build; package.json scripts.publish-embed
+- name: '@calcom/embed-react'
+  path: packages/embeds/embed-react
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - check: yarn type-check:ci --filter=@calcom/embed-react
+    dir: root
+    cost: slow
+    tool: tsc
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+    source: packages/embeds/embed-react/package.json scripts.type-check:ci; turbo.json tasks.@calcom/embed-react#type-check
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  produces:
+  - kind: library
+    name: '@calcom/embed-react'
+    build: yarn workspace @calcom/embed-react build
+    source: packages/embeds/embed-react/package.json scripts.build; package.json scripts.publish-embed
+- name: '@calcom/embed-snippet'
+  path: packages/embeds/embed-snippet
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - check: yarn type-check:ci --filter=@calcom/embed-snippet
+    dir: root
+    cost: slow
+    tool: tsc
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+    source: packages/embeds/embed-snippet/package.json scripts.type-check:ci; .github/workflows/check-types.yml
+  produces:
+  - kind: library
+    name: '@calcom/embed-snippet'
+    build: yarn workspace @calcom/embed-snippet build
+    source: packages/embeds/embed-snippet/package.json scripts.build; package.json scripts.publish-embed
+- name: '@calcom/atoms'
+  path: packages/platform/atoms
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  types:
+  - name: Build Atoms
+    check: yarn workspace @calcom/atoms run build-npm
+    dir: root
+    cost: slow
+    tool: other
+    env:
+      NODE_OPTIONS: --max_old_space_size=8192
+    source: .github/workflows/atoms-production-build.yml step 'Run build'
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  produces:
+  - kind: library
+    name: '@calcom/atoms'
+    build: yarn workspace @calcom/atoms run build-npm
+    artifact: packages/platform/atoms/dist
+    source: packages/platform/atoms/package.json scripts.build-npm; package.json scripts.changesets-release
+- name: '@calcom/prisma'
+  path: packages/prisma
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  - name: prisma format
+    fix: yarn prisma format
+    files:
+    - schema.prisma
+    cost: fast
+    tool: other
+    source: 'lint-staged.config.mjs ''packages/prisma/schema.prisma'': prisma format'
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    secrets:
+    - LINGO_DOT_DEV_API_KEY
+    source: .github/workflows/unit-tests.yml step 'yarn test -- --no-isolate'; agents/commands.md 'yarn test <filename>';
+      vitest.config.mts test.include
+  - name: migrations match schema
+    test_files:
+    - migrations/**
+    run: npx prisma migrate diff --exit-code --from-migrations ./migrations --to-schema-datamodel ./schema.prisma
+      --shadow-database-url $DATABASE_URL
+    when:
+    - packages/prisma/schema.prisma
+    - packages/prisma/migrations/**
+    tool: other
+    secrets:
+    - DATABASE_URL
+    source: .github/workflows/check-prisma-migrations.yml step 'Check if migrations match schema'
+  produces:
+  - kind: library
+    name: '@calcom/prisma'
+    source: packages/prisma/package.json
+- name: '@calcom/docs'
+  path: apps/docs
+  format:
+  - check: yarn biome format {files}
+    fix: yarn biome format --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format; biome.json formatter; AGENTS.md 'Use Biome for formatting and linting';
+      file glob from lint-staged.config.mjs
+  lint:
+  - check: yarn biome lint {files}
+    fix: yarn biome lint --write {files}
+    dir: root
+    files:
+    - '**/*.{js,ts,jsx,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.lint (turbo lint -> per-package 'biome lint .' with root biome.json); lint-staged.config.mjs
+      glob
+  produces:
+  - kind: frontend
+    name: '@calcom/docs'
+    platform: web
+    build: yarn workspace @calcom/docs build
+    source: apps/docs/package.json scripts.build
+actions:
+- name: prisma-generate
+  run: yarn prisma generate
+  when_to_use: After changing packages/prisma/schema.prisma, or on missing Prisma enum/type errors.
+  source: AGENTS.md Commands and 'When Stuck'
+- name: create-migration
+  run: yarn workspace @calcom/prisma db-migrate
+  when_to_use: After changing schema.prisma, to create the matching migration (needs the database up).
+  source: README.md Manual setup; packages/prisma/package.json scripts.db-migrate
+- name: app-store-build
+  run: yarn app-store:build
+  when_to_use: After adding or changing an app under packages/app-store, to regenerate the *.generated.ts files.
+  source: agents/commands.md App Store Commands; .husky/pre-commit
+- name: db-seed
+  run: yarn db-seed
+  when_to_use: To fill the local database with the test users and data.
+  source: README.md; agents/commands.md Database Commands
+- name: generate-swagger
+  run: yarn workspace @calcom/api-v2 generate-swagger
+  when_to_use: After changing API v2 controllers or DTOs, to rewrite docs/api-reference/v2/openapi.json.
+  source: apps/api/v2/package.json scripts.generate-swagger; apps/api/v2/src/swagger/generate-swagger.ts
+services:
+- name: postgres
+  version: '18'
+  port: 5432
+  required_by:
+  - stage: tests
+    projects:
+    - calcom-monorepo
+    - '@calcom/api-v2'
+    - '@calcom/prisma'
+  source: .github/workflows/integration-tests.yml, e2e-api-v2.yml, check-prisma-migrations.yml services.postgres
+- name: postgres
+  version: '18'
+  port: 5450
+  required_by:
+  - stage: qa
+  source: packages/prisma/docker-compose.yml services.postgres (started by yarn dx / db-up)
+- name: postgres
+  required_by:
+  - stage: live
+  source: docker-compose.yml services.database
+- name: mailhog
+  version: v1.0.1
+  port: 1025
+  required_by:
+  - stage: tests
+    projects:
+    - calcom-monorepo
+  source: .github/workflows/integration-tests.yml services.mailhog
+- name: mailhog
+  version: latest
+  port: 1025
+  required_by:
+  - stage: qa
+  source: packages/emails/docker-compose.yml (started by yarn dx via @calcom/emails dx)
+- name: redis
+  version: latest
+  port: 6379
+  required_by:
+  - stage: tests
+    projects:
+    - '@calcom/api-v2'
+  - stage: live
+  source: .github/workflows/e2e-api-v2.yml services.redis; docker-compose.yml services.redis
+unmapped:
+- what: yarn npm audit --all --recursive --severity critical
+  source: .github/workflows/security-audit.yml
+  reason: Dependency advisory audit against the npm registry; fails on new advisories, not on the change.
+- what: yarn build (turbo build --filter=@calcom/web...) web production build
+  source: .github/workflows/production-build-without-database.yml via .github/actions/cache-build
+  reason: Needs about 25 CI secrets and vars (Stripe, SAML, NextAuth, API v2 URLs) whose values the repository does
+    not hold; Type Checks covers the compile.
+- what: yarn e2e --shard=N/8 --workers=4 (Playwright)
+  source: .github/workflows/e2e.yml
+  reason: 'needs the app running: belongs to QA'
+- what: yarn e2e:app-store --workers=4 (Playwright)
+  source: .github/workflows/e2e-app-store.yml
+  reason: 'needs the app running: belongs to QA'
+- what: yarn e2e:embed --workers=4 (Playwright)
+  source: .github/workflows/e2e-embed.yml
+  reason: 'needs the app running: belongs to QA'
+- what: yarn e2e:embed-react --workers=4 (Playwright)
+  source: .github/workflows/e2e-embed-react.yml
+  reason: 'needs the app running: belongs to QA'
+- what: yarn workspace @calcom/embed-react packaged:tests
+  source: .github/workflows/e2e-embed-react.yml step 'Run Tests'
+  reason: Runs against the packaged embed build restored from the production build cache in the E2E job; no standalone
+    build step to copy.
+- what: npx -p nextjs-bundle-analysis@0.5.0 report
+  source: .github/workflows/nextjs-bundle-analysis.yml
+  reason: Bundle size report on the production build; reports, never fails on the change.
+ci:
+- name: Trust Check
+  boxes:
+  - none
+  trigger: always
+  source: .github/workflows/pr.yml jobs.trust-check
+- name: Prepare
+  boxes:
+  - none
+  trigger: always
+  source: .github/workflows/pr.yml jobs.prepare
+- name: Type Checks / check-types
+  boxes:
+  - types
+  projects:
+  - calcom-monorepo
+  - '@calcom/web'
+  - '@calcom/app-store'
+  - '@calcom/ui'
+  - '@coss/ui'
+  - '@calcom/embed-core'
+  - '@calcom/embed-react'
+  - '@calcom/embed-snippet'
+  trigger: 'paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json,
+    i18n.lock'
+  source: .github/workflows/pr.yml jobs.type-check -> check-types.yml
+- name: Linters / lint
+  boxes:
+  - lint
+  projects:
+  - calcom-monorepo
+  - '@calcom/web'
+  - '@calcom/app-store'
+  - '@calcom/ui'
+  - '@coss/ui'
+  - '@calcom/embed-core'
+  - '@calcom/embed-react'
+  - '@calcom/embed-snippet'
+  trigger: 'paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json,
+    i18n.lock'
+  source: .github/workflows/pr.yml jobs.lint -> lint.yml
+- name: Tests / Unit
+  boxes:
+  - tests
+  projects:
+  - calcom-monorepo
+  - '@calcom/web'
+  - '@calcom/app-store'
+  - '@calcom/app-store-cli'
+  - '@calcom/ui'
+  - '@calcom/embed-core'
+  - '@calcom/embed-react'
+  - '@calcom/atoms'
+  - '@calcom/prisma'
+  trigger: 'paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json,
+    i18n.lock'
+  source: .github/workflows/pr.yml jobs.unit-test -> unit-tests.yml
+- name: Tests / API v2 Unit
+  boxes:
+  - tests
+  projects:
+  - '@calcom/api-v2'
+  trigger: 'paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json,
+    i18n.lock'
+  source: .github/workflows/pr.yml jobs.api-v2-unit-test -> api-v2-unit-tests.yml
+- name: Security Audit / audit
+  boxes:
+  - unmapped
+  trigger: 'paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json,
+    i18n.lock'
+  source: .github/workflows/pr.yml jobs.security-audit -> security-audit.yml
+- name: Check Prisma Migrations / Check migrations match schema
+  boxes:
+  - tests
+  projects:
+  - '@calcom/prisma'
+  trigger: 'paths: packages/prisma/schema.prisma, packages/prisma/migrations/**'
+  source: .github/workflows/pr.yml jobs.check-prisma-migrations -> check-prisma-migrations.yml
+- name: Setup Database / Setup Database
+  boxes:
+  - none
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.setup-db -> setup-db.yml
+- name: Production builds / Build Web App
+  boxes:
+  - unmapped
+  projects:
+  - '@calcom/web'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.build -> production-build-without-database.yml
+- name: Production builds / Build API v2
+  boxes:
+  - types
+  projects:
+  - '@calcom/api-v2'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.build-api-v2 -> api-v2-production-build.yml
+- name: Production builds / Build Atoms
+  boxes:
+  - types
+  projects:
+  - '@calcom/atoms'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.build-atoms -> atoms-production-build.yml
+- name: Tests / Integration
+  boxes:
+  - tests
+  projects:
+  - calcom-monorepo
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.integration-test -> integration-tests.yml
+- name: Tests / E2E
+  boxes:
+  - app
+  - unmapped
+  projects:
+  - '@calcom/web'
+  trigger: 'label: ready-for-e2e'
+  shards: 8
+  source: .github/workflows/pr.yml jobs.e2e -> e2e.yml
+- name: Tests / E2E API v2
+  boxes:
+  - tests
+  projects:
+  - '@calcom/api-v2'
+  trigger: 'label: ready-for-e2e'
+  shards: 4
+  source: .github/workflows/pr.yml jobs.e2e-api-v2 -> e2e-api-v2.yml
+- name: Tests / E2E App Store
+  boxes:
+  - app
+  - unmapped
+  projects:
+  - '@calcom/app-store'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.e2e-app-store -> e2e-app-store.yml
+- name: Tests / E2E Embed Core
+  boxes:
+  - app
+  - unmapped
+  projects:
+  - '@calcom/embed-core'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.e2e-embed -> e2e-embed.yml
+- name: Tests / E2E Embed React
+  boxes:
+  - app
+  - unmapped
+  projects:
+  - '@calcom/embed-react'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.e2e-embed-react -> e2e-embed-react.yml
+- name: Analyze Build / analyze
+  boxes:
+  - unmapped
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/pr.yml jobs.analyze -> nextjs-bundle-analysis.yml
+- name: required
+  boxes:
+  - none
+  trigger: always
+  source: .github/workflows/pr.yml jobs.required
+- name: Validate PR title
+  boxes:
+  - none
+  trigger: always
+  source: .github/workflows/semantic-pull-requests.yml
+- name: labeler
+  boxes:
+  - none
+  trigger: always
+  source: .github/workflows/labeler.yml jobs.labeler
+- name: apply-labels-from-issue
+  boxes:
+  - none
+  trigger: always
+  source: .github/workflows/labeler.yml jobs.apply-labels-from-issue
+- name: Welcome new contributors
+  boxes:
+  - none
+  trigger: always
+  source: .github/workflows/pr-welcome-bot.yml

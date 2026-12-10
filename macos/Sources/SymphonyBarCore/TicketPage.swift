@@ -67,7 +67,7 @@ public struct TicketPage: Equatable {
 
     /// Now: the run under way.
     public struct Now: Equatable {
-        /// "Implementation run 2".
+        /// "Code #2".
         public var run: String
         /// "claude-opus-5-5 · high", nil when Symphony didn't say.
         public var model: String?
@@ -107,7 +107,7 @@ public struct TicketPage: Equatable {
         public var time: Date
         /// "13:03", or "Oct 6, 13:03" before today.
         public var timeText: String
-        /// "Implementation run 1", "QA run 1", "Stopped by you".
+        /// "Code #1", "QA #1", "Stopped by you".
         public var title: String
         public var result: Result
         /// "failed", "done", "running"; nil when the title says it.
@@ -138,7 +138,7 @@ public struct TicketPage: Equatable {
                 .joined(separator: ", ")
         }
 
-        /// A run group's fold button: "Collapse QA run 2, failed", "Expand QA run 2, running".
+        /// A run group's fold button: "Collapse QA #2, failed", "Expand QA #2, running".
         public func foldAccessibilityLabel(folded: Bool) -> String {
             ([(folded ? "Expand " : "Collapse ") + title] + [resultWord].compactMap { $0 }).joined(separator: ", ")
         }
@@ -527,7 +527,7 @@ public struct TicketPage: Equatable {
             let (result, word) = Self.result(run.status, error: run.error)
             steps.append(Step(
                 id: "run-\(run.id ?? "\(started.timeIntervalSince1970)")",
-                time: started, timeText: clock(started), title: "\(name) run \(counts[name] ?? 1)",
+                time: started, timeText: clock(started), title: "\(name) #\(counts[name] ?? 1)",
                 result: result, resultWord: word,
                 durationSeconds: run.durationSeconds ?? run.ended.map { max(Int($0.timeIntervalSince(started)), 0) },
                 tokens: run.tokens, detail: run.inconclusiveCause.map(Self.inconclusiveDetail) ?? run.error?.nonEmpty
@@ -535,7 +535,7 @@ public struct TicketPage: Equatable {
         }
 
         if let running {
-            let name = running.runKind.map(Overview.phaseName) ?? "Agent"
+            let name = TicketEventsPayload.runName(kind: running.runKind)
             let number = (counts[name] ?? 0) + 1
             let started = running.startedAt?.date
             let elapsed = started.map { max(Int(reference.timeIntervalSince($0)), 0) }
@@ -547,7 +547,7 @@ public struct TicketPage: Equatable {
             let pending = issue?.running?.pendingTool ?? running.pendingTool
             let model = [running.runProfile?.model, running.runProfile?.effort].compactMap { $0?.nonEmpty }
             self.now = Now(
-                run: "\(name) run \(number)",
+                run: "\(name) #\(number)",
                 model: model.isEmpty ? nil : model.joined(separator: " · "),
                 runningTime: elapsed.map(Overview.duration),
                 turn: running.turnCount.flatMap { $0 > 0 ? $0 : nil },
@@ -567,7 +567,7 @@ public struct TicketPage: Equatable {
             )
             if let started {
                 steps.append(Step(
-                    id: "run-current", time: started, timeText: clock(started), title: "\(name) run \(number)",
+                    id: "run-current", time: started, timeText: clock(started), title: "\(name) #\(number)",
                     result: .current, resultWord: "running",
                     durationSeconds: elapsed, tokens: runTotal, detail: nil
                 ))
@@ -734,6 +734,9 @@ public struct TicketPage: Equatable {
             return (.done, "done")
         case "stopped", "canceled", "cancelled":
             return (.stopped, "stopped")
+        // A run on a host that never started: its host refuses runs, or the dispatch found no room. It did not fail.
+        case "held":
+            return (.stopped, "held")
         case let other?:
             return (.failed, other == "failure" || other == "error" ? "failed" : other.replacingOccurrences(of: "_", with: " "))
         }
@@ -1038,7 +1041,7 @@ public struct TicketPage: Equatable {
 
         init(history entry: Entry) {
             id = entry.runId
-            name = entry.kind == "qa" ? "QA pass" : entry.runKind.map(Overview.phaseName) ?? "Agent"
+            name = entry.kind == "qa" ? TicketEventsPayload.runName(kind: "qa") : TicketEventsPayload.runName(kind: entry.runKind)
             status = entry.status
             error = entry.error
             durationSeconds = entry.runtimeSeconds.flatMap { $0 > 0 ? $0 : nil }

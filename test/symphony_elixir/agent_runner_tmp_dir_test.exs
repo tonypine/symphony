@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.AgentRunnerTmpDirTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   defmodule TmpDirAgent do
     # Coding-agent stand-in: reports the session opts, writes a file to its `$TMPDIR` the way an
     # agent's command would, and waits for the test to end the turn.
@@ -27,7 +29,6 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
     File.mkdir_p!(hd(bases))
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       workspace_root: test_root,
       agent_kind: "claude",
       max_turns: 1
@@ -72,7 +73,7 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
     log =
       capture_log(fn ->
         send(pid, {:end_turn, {:error, :boom}})
-        assert {:raised, %RuntimeError{}} = Task.await(run, 5_000)
+        assert {:raised, %RunFailedError{}} = Task.await(run, 5_000)
       end)
 
     assert File.read!(Path.join(tmp_dir, "scratch.txt")) =~ "TP-3"
@@ -88,7 +89,6 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
 
   test "a codex run gets the folder as TMPDIR", ctx do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       workspace_root: ctx.test_root,
       agent_kind: "codex",
       max_turns: 1
@@ -132,6 +132,7 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
     issue = %Issue{id: "issue-#{identifier}", identifier: identifier, title: "Use a private temp folder", state: "In Progress"}
 
     defaults = [
+      run_profile: local_run_profile(),
       workspace_path: workspace,
       agent_module: TmpDirAgent,
       agent_tmp_bases: ctx.bases,

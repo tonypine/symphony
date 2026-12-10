@@ -25,6 +25,8 @@ extension View {
 /// and the reason as its help), else the error in the problem colour (the control's edge turns red too), else the
 /// help; never two. VoiceOver reads the row's label for its control, and the line as its hint.
 public struct SettingsRow<Trailing: View>: View {
+    public var componentName: String
+
     let label: String
     var help: String?
     var error: String?
@@ -41,6 +43,7 @@ public struct SettingsRow<Trailing: View>: View {
         @ViewBuilder control: () -> Trailing
     ) {
         self.label = label
+        self.componentName = QAElementNames.settingsRow(label)
         self.help = help
         self.error = error
         self.disabledReason = disabledReason
@@ -88,7 +91,7 @@ public struct SettingsRow<Trailing: View>: View {
         .padding(.horizontal, tokens.horizontalPadding)
         .animation(.motion(.standard, reduceMotion: reduceMotion), value: footnote)
         .accessibilityElement(children: .contain)
-        .qaName(QAElementNames.settingsRow(label))
+        .qaName(componentName)
     }
 
     /// What VoiceOver reads after the control: the line under the label.
@@ -100,16 +103,21 @@ public struct SettingsRow<Trailing: View>: View {
     }
 }
 
+extension SettingsRow: NamedComponent {}
+
 /// A group of settings: its rows on one content card, a hairline between two of them, under the group's title in small
 /// capitals and over its footer, the line that says what the group is for. A title or footer that is nil or blank is
 /// not drawn.
 public struct SettingsGroup<Content: View>: View {
+    public var componentName: String
+
     let title: String?
     let footer: String?
     let content: Content
 
     public init(_ title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.componentName = Self.shown(title).map(QAElementNames.settingsGroup) ?? "settings-group"
         self.footer = footer
         self.content = content()
     }
@@ -148,7 +156,7 @@ public struct SettingsGroup<Content: View>: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.shown(title) ?? "")
-        .qaName(ifGiven: Self.shown(title).map(QAElementNames.settingsGroup))
+        .qaName(componentName)
     }
 
     /// A title or footer that has words.
@@ -157,6 +165,8 @@ public struct SettingsGroup<Content: View>: View {
         return text
     }
 }
+
+extension SettingsGroup: NamedComponent {}
 
 /// A line of a group that is no one setting: the words that explain the rows around it, a status beside its action, an
 /// error that names where its reason shows, or a row of fields such as a variable's name and value. It is padded as a

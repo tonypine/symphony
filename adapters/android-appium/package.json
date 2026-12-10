@@ -1,0 +1,19 @@
+{
+  "name": "symphony-ui-adapter-android-appium",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Symphony's Android UI adapter: the UI driver protocol on stdio, driving an Android app on an emulator through an Appium server and its UiAutomator2 driver, with WebdriverIO.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "prepare-artifact": "APPIUM_HOME=. appium driver list --installed"
+  },
+  "dependencies": {
+    "appium": "4.0.2",
+    "appium-uiautomator2-driver": "10.7.0",
+    "webdriverio": "10.2.0"
+  }
+}

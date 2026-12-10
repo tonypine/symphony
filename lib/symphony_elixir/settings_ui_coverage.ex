@@ -12,7 +12,7 @@ defmodule SymphonyElixir.SettingsUICoverage do
   A key is a dotted path from `SymphonyElixir.Config.SystemSchema.operator_key_paths/0`. An
   exemption names a key, or a prefix such as `watchdog.*` that covers every key under it,
   including ones added later. The manifest may also list a path inside a key that holds a map,
-  such as `auto_review.playbooks.macos_app.requires`: the app edits that one entry, and the key
+  such as `auto_review.playbooks.macos_app.appearance`: the app edits that one entry, and the key
   itself stays covered by its own manifest entry or exemption.
   """
 

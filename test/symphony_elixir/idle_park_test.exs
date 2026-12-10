@@ -22,14 +22,22 @@ defmodule SymphonyElixir.IdleParkTest do
   end
 
   test "the hold's question names the phase, offers Run it again (recommended), Start it over and Keep it paused, and a ticket with no record holds nothing" do
-    request = IdlePark.hold_question_attrs("TP-1248", "CI Fix", 2)
+    request = IdlePark.hold_question_attrs("TP-1248", "CI Fix", :changed_nothing)
 
-    assert request.title == "TP-1248 is paused in CI Fix: its last 2 turns changed nothing"
+    assert request.title == "TP-1248 is paused in CI Fix: its run changed nothing"
     assert request.if_unanswered == "TP-1248 stays paused in CI Fix until its pull request gets a new commit or its checks report."
     assert [%{label: "Run it again", recommended: true}, %{label: "Start it over from main"}, %{label: "Keep it paused"}] = request.options
     assert IdlePark.silent_bound() == "no_progress"
     assert IdlePark.reason(nil) == nil
     assert IdlePark.settle({:ticket, "default", "1"}, nil, %{}) == :held
+  end
+
+  test "the hold's question of a run whose end waited past its hour says on what" do
+    request = IdlePark.hold_question_attrs("TP-1248", "In Progress", {:waited, "CI runs on the run's head"})
+
+    assert request.title == "TP-1248 is paused in In Progress: its run's end waited on GitHub for an hour"
+    assert request.why =~ "for an hour GitHub gave Symphony nothing to decide what comes next from. "
+    refute request.why =~ "CI runs"
   end
 
   describe "parked_from/2" do

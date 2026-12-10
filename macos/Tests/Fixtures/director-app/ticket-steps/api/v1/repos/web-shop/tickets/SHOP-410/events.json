@@ -58,7 +58,7 @@
           "seq": 2,
           "summary": {
             "detail": "at aaa1111",
-            "title": "Implementation run 1 started"
+            "title": "Code #1 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -357,7 +357,7 @@
           "seq": 11,
           "summary": {
             "detail": "19 min",
-            "title": "Implementation run 1 ended: paused"
+            "title": "Code #1 ended: paused"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -376,7 +376,7 @@
       "status": "ended",
       "summary": {
         "detail": "19 min",
-        "title": "Implementation run 1 ended: paused"
+        "title": "Code #1 ended: paused"
       },
       "verdict": null
     },
@@ -409,7 +409,7 @@
           "seq": 12,
           "summary": {
             "detail": "at bbb2222",
-            "title": "Implementation run 2 started"
+            "title": "Code #2 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -512,7 +512,7 @@
           "seq": 15,
           "summary": {
             "detail": "15 min",
-            "title": "Implementation run 2 ended: success"
+            "title": "Code #2 ended: success"
           },
           "supersedes": null,
           "type": "run.ended"
@@ -531,7 +531,7 @@
       "status": "ended",
       "summary": {
         "detail": "15 min",
-        "title": "Implementation run 2 ended: success"
+        "title": "Code #2 ended: success"
       },
       "verdict": null
     },
@@ -564,7 +564,7 @@
           "seq": 16,
           "summary": {
             "detail": "at ccc3333",
-            "title": "Implementation run 3 started"
+            "title": "Code #3 started"
           },
           "supersedes": null,
           "type": "run.started"
@@ -614,7 +614,7 @@
       "status": "running",
       "summary": {
         "detail": "Write the code",
-        "title": "Implementation run 3 running a step"
+        "title": "Code #3 running a step"
       },
       "verdict": null
     }

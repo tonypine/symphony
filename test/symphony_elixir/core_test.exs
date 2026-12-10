@@ -6,19 +6,19 @@ defmodule SymphonyElixir.CoreTest do
   alias SymphonyElixir.Config.Schema.Tracker, as: TrackerConfig
   alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.Secret
+  alias SymphonyElixir.StateMachine
 
   test "config defaults and validation checks" do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_api_token: nil,
       tracker_project_slug: nil,
       poll_interval_ms: nil,
-      tracker_active_states: nil,
       tracker_terminal_states: nil
     )
 
     config = Config.settings!()
     assert config.polling.interval_ms == 30_000
-    assert config.tracker.active_states == ["Todo", "In Progress", "Waiting on sub-tickets"]
+    assert StateMachine.tracker_active_states(config.tracker) == ["Todo", "In Progress", "Rework", "Merging", "Waiting on sub-tickets", "Code Review", "QA", "Epic Review", "CI Fix"]
     assert config.tracker.terminal_states == ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
     assert config.tracker.team == nil
     assert config.tracker.labels == []
@@ -110,10 +110,6 @@ defmodule SymphonyElixir.CoreTest do
 
     write_workflow_file!(Workflow.workflow_file_path(), max_turns: 5)
     assert Config.settings!().execution.max_turns == 5
-
-    write_workflow_file!(Workflow.workflow_file_path(), tracker_active_states: "Todo,  Review,")
-    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
-    assert message =~ "issues.states.active"
 
     previous_linear_api_key = System.get_env("LINEAR_API_KEY")
     System.delete_env("LINEAR_API_KEY")
@@ -321,7 +317,6 @@ defmodule SymphonyElixir.CoreTest do
     issues = Map.get(system_config, "issues", %{})
     assert is_map(issues)
     assert Map.get(issues, "provider") == "linear"
-    assert is_list(get_in(issues, ["states", "active"]))
     assert is_list(get_in(issues, ["states", "terminal"]))
 
     repositories = Map.get(system_config, "repositories")
@@ -577,7 +572,6 @@ defmodule SymphonyElixir.CoreTest do
     refute SymphonyElixir.RunStore in nested_children
     refute SymphonyElixir.HttpServer in nested_children
     refute SymphonyElixir.StatusDashboard in nested_children
-    refute SymphonyElixir.QaAndroid.Emulator in nested_children
     assert Enum.any?(nested_children, &match?(%{id: {SymphonyElixir.Repo.Supervisor, "default"}}, &1))
 
     test_children =
@@ -587,7 +581,6 @@ defmodule SymphonyElixir.CoreTest do
       })
 
     assert SymphonyElixir.Orchestrator in test_children
-    assert SymphonyElixir.QaAndroid.Emulator in test_children
   end
 
   test "only the running app watches config folders: the one holding symphony.yml, never in tests or a one-shot command" do
@@ -641,16 +634,15 @@ defmodule SymphonyElixir.CoreTest do
     assert index.(SymphonyElixir.Orchestrator) > index.({SymphonyElixir.QaSeed, dir: "/tmp/qa-seed"})
   end
 
-  test "application starts the QA pre-build between the run store and the orchestrator, and not in tests" do
-    refute SymphonyElixir.QaBuild in SymphonyElixir.Application.child_specs_for_runtime(%{})
+  test "application starts the runner build before the orchestrator, and not in tests" do
+    refute SymphonyElixir.Infrastructure.RunnerBuild in SymphonyElixir.Application.child_specs_for_runtime(%{})
 
-    Application.put_env(:symphony_elixir, :qa_build, true)
-    on_exit(fn -> Application.put_env(:symphony_elixir, :qa_build, false) end)
+    Application.put_env(:symphony_elixir, :runner_build, true)
+    on_exit(fn -> Application.put_env(:symphony_elixir, :runner_build, false) end)
     children = SymphonyElixir.Application.child_specs_for_runtime(%{})
     index = &Enum.find_index(children, fn child -> child == &1 end)
 
-    assert index.(SymphonyElixir.QaBuild) > index.(SymphonyElixir.RunStore)
-    assert index.(SymphonyElixir.QaBuild) < index.(SymphonyElixir.Orchestrator)
+    assert index.(SymphonyElixir.Infrastructure.RunnerBuild) < index.(SymphonyElixir.Orchestrator)
   end
 
   test "application starts PR review poller and the PR watcher only in polling mode" do

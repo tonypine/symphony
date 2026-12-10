@@ -1,231 +1,315 @@
 defmodule SymphonyElixir.StaticChecks do
   @moduledoc """
-  Formats the changed files of a repository's workspace and runs its fast static checks on them,
-  with the tools their projects declare: for the `run_checks` agent tool
-  (`SymphonyElixir.AgentTools.RunChecks`) and for the step list's own command
-  (`SymphonyElixir.Config.Schema.Phases.static_checks_command/0`, `SymphonyElixir.PhaseSteps`), so
-  both use one definition.
+  Runs one box of a repository's toolchain (`format`, `lint`, `types` or `generated`, from its
+  `.symphony/manifest.yml`, `SymphonyElixir.RepoManifest`) on the files a change touched, and reads
+  what each command printed into findings. The manifest names the commands; Symphony keeps only
+  the readers of their output (`SymphonyElixir.StaticChecks.OutputAdapter`), picked by each
+  entry's `tool` (`adapter/1`).
 
-  `group_by_project/3` finds each file's project (`SymphonyElixir.ProjectFiles`) among the
-  repository's adapters (`adapters/1`, `SymphonyElixir.StaticChecks.Adapter`) and asks each adapter
-  for the project's fixers and checks for those files. A project with neither is left out, and so
-  is a file under no project: nothing runs that the project does not declare.
+  An entry applies (`entries/4`) on a host its `hosts` allow (default every host), at the
+  `:cost` asked for (default any), when a changed file is in its scope (`files`, default every file
+  the toolchain does not `ignore`) or matches its `when`. A `generated` entry applies when a changed
+  file matches its `when`, or always when it has none. An entry whose command takes the changed
+  files (`{files}`, `{sources}`) never applies with none of them under its `dir`: an empty list
+  would run it on everything. A box with no entry that applies is `empty?`: shown as empty, never
+  as passed.
 
-  `fix_and_check/3` runs, per project, the fixers in write mode and then the checks, and says which
-  files a fixer changed: the given files whose contents differ afterwards, and any other file
-  `git status --porcelain` lists only afterwards (a formatter that follows the project's own inputs
-  may rewrite a file outside the change). `check/3` changes nothing: it
-  runs each fixer's check variant, then the checks. Both run one command after the other in the
-  project's directory, all within one timeout (`timeout_ms/0` unless `:timeout_ms` says otherwise),
-  and return each tool's findings as `file:line: message` lines with the file relative to the
-  workspace, parsed from what the tool printed, or its last #{30} lines when nothing parses. A
-  tool the host does not have (exit status 127, or a package manager that finds no such command)
-  is `:unavailable`, never a finding.
+  `run/4` runs each entry that applies, one after the other, in its `dir` (default the workspace)
+  with the toolchain's and the entry's `env`, all before one deadline (`:deadline`, a monotonic
+  time in milliseconds, else `:timeout_ms` from now, default `timeout_ms/0`). The command is the entry's `check`, or its `fix` with `fix?: true`
+  or when it has no `check`; its placeholders are bound (`SymphonyElixir.RepoManifest.Command`):
+  `{files}` the changed files in its scope, `{sources}` those that are no test runner's test files,
+  both relative to its `dir`. The reader's report arguments are added after it. A command that
+  fails is read by its adapter; one that prints nothing the adapter reads keeps its last
+  #{30} lines. An entry that checked nothing is `unrun`, with why, never a finding: the host lacks
+  its tool (exit status 127, or a package manager that finds no such command), it timed out, could
+  not start or its placeholders have no value, or the deadline passed before it started (it is not
+  reached).
+
+  A `generated` entry runs its `run` and fails on each file of its `paths` the run rewrote
+  (`git status`); with `fix?: true` those files are the outcome's `formatted` instead. With
+  `fix?: true` the other boxes' `formatted` are the given files whose contents the fixes changed,
+  and any other file `git status --porcelain` lists only afterwards (a formatter may rewrite a file
+  outside the change). Without it, an entry that has only a `fix` still runs it: each file it
+  rewrote, read the same way, is a finding.
   """
 
   alias SymphonyElixir.{ProjectFiles, TestRunner, Workspace}
-  alias SymphonyElixir.StaticChecks.{Adapter, GoModule, Gradle, MixProject, NodePackage, SwiftPackage}
+  alias SymphonyElixir.QaAgent.Selection
+  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.StaticChecks.{BiomeJson, Credo, EslintJson, MixCompile, MixFormat}
+  alias SymphonyElixir.StaticChecks.{OutputAdapter, PlainLines, Prettier, Tsc}
 
   @timeout_ms 300_000
   @fallback_lines 30
-  @adapters [MixProject, Gradle, SwiftPackage, GoModule, NodePackage]
+  @git_timeout_ms 30_000
+  @boxes [:format, :lint, :types, :generated]
+  @adapters [BiomeJson, EslintJson, Credo, MixFormat, MixCompile, Prettier, Tsc, PlainLines]
   @ansi ~r/\e\[[0-9;]*[A-Za-z]/
-  @not_found ~r/command not found|Command "[^"]+" not found|could not determine executable to run/
+
+  @typedoc "A box of the toolchain whose entries are static checks."
+  @type box :: :format | :lint | :types | :generated
 
   @typedoc """
-  The files of one project with what runs on them: its adapter, its directory relative to the
-  workspace (`.` at the root), its files relative to the workspace, and the adapter's fixers and
-  checks for them.
+  One thing a check found: the `file` (relative to the workspace when the tool named one under it,
+  nil when it named none), its `line` (nil when none) and what it says; in an outcome, with the
+  `check` that found it.
   """
-  @type group :: %{adapter: module(), project_dir: String.t(), files: [String.t()], fixers: [Adapter.fixer()], checks: [Adapter.check()]}
-
-  @typedoc """
-  How one tool ended in one project: `:ok`, `:findings` (it failed: its findings as lines),
-  `:unavailable` (the host does not have it) or `:timeout` (the time ran out before it ended).
-  """
-  @type result :: %{
-          name: String.t(),
-          project_dir: String.t(),
-          status: :ok | :findings | :unavailable | :timeout,
-          findings: [String.t()]
+  @type finding :: %{
+          required(:file) => String.t() | nil,
+          required(:line) => pos_integer() | nil,
+          required(:message) => String.t(),
+          optional(:check) => String.t()
         }
 
-  @typedoc "What a run says: the files a fixer changed (relative to the workspace) and each tool's result, in the order they ran."
-  @type outcome :: %{formatted: [String.t()], results: [result()]}
+  @typedoc """
+  What `run/4` says: the box, the entries that ran (by name), every finding, the entries that
+  checked nothing and why (`unrun`), whether the box had nothing that applies (`empty?`), and the
+  files a fix rewrote (`formatted`, only with `fix?: true`).
+  """
+  @type outcome :: %{
+          box: box(),
+          ran: [String.t()],
+          findings: [finding()],
+          unrun: [%{check: String.t(), reason: String.t()}],
+          empty?: boolean(),
+          formatted: [String.t()]
+        }
 
-  @doc "How long one `fix_and_check/3` or `check/3` may take, in milliseconds."
+  @doc "How long one `run/4` may take, in milliseconds."
   @spec timeout_ms() :: pos_integer()
   def timeout_ms, do: @timeout_ms
 
-  @doc "The adapters the repository `repo_key` may use: every adapter Symphony knows, found by each project's marker."
-  @spec adapters(String.t() | nil) :: [module()]
-  def adapters(_repo_key), do: @adapters
+  @doc "The output adapter of the manifest's `tool`: the one whose `name/0` it is, else `SymphonyElixir.StaticChecks.PlainLines`."
+  @spec adapter(String.t() | nil) :: module()
+  def adapter(tool), do: Enum.find(@adapters, PlainLines, &(&1.name() == tool))
 
   @doc """
-  Groups `files` (relative to `workspace`) by the adapter and the project that format and check
-  them, each with its fixers and checks. Only the groups with something to run: an empty list says
-  nothing applies to `files`.
+  The entries of `box` that apply to `files` (relative to the workspace), see the moduledoc.
+  `opts`: `:host` (`:linux` or `:macos`, default the toolchain's), `:cost` (`"fast"` or
+  `"slow"`, default any) and `:fix?` (which command of an entry runs, default false).
   """
-  @spec group_by_project(String.t() | nil, Path.t(), [String.t()]) :: [group()]
-  def group_by_project(repo_key, workspace, files) do
-    adapters = adapters(repo_key)
+  @spec entries(Toolchain.t(), box(), [String.t()], keyword()) :: [map()]
+  def entries(%Toolchain{} = toolchain, box, files, opts \\ []) when box in @boxes do
+    host = Atom.to_string(Keyword.get(opts, :host) || toolchain.host)
+    cost = Keyword.get(opts, :cost)
+    fix? = Keyword.get(opts, :fix?, false)
 
+    toolchain
+    |> Map.fetch!(box)
+    |> Enum.filter(fn entry ->
+      host in Map.get(entry, "hosts", [host]) and cost in [nil, Map.get(entry, "cost")] and applies?(entry, box, files, toolchain) and
+        scoped_binding?(entry, box, files, toolchain, fix?)
+    end)
+  end
+
+  # A command given the changed files (`{files}`, `{sources}`) never runs with none of them: an
+  # empty list would run it on everything. A `dir` it can't read leaves it to the run, which says so.
+  defp scoped_binding?(_entry, :generated, _files, _toolchain, _fix?), do: true
+
+  defp scoped_binding?(entry, _box, files, toolchain, fix?) do
+    template = template(entry, fix?)
+
+    case ProjectFiles.command_dir(entry) do
+      {:ok, dir} -> Enum.all?(bindings(entry, files, toolchain, dir), fn {name, value} -> value != [] or not ProjectFiles.uses?(template, name) end)
+      {:error, _why} -> true
+    end
+  end
+
+  defp template(entry, true), do: entry["fix"] || entry["check"]
+  defp template(entry, false), do: entry["check"] || entry["fix"]
+
+  # `{files}`: the changed files in the entry's scope; `{sources}`: those that are no runner's test
+  # files; both under its dir.
+  defp bindings(entry, files, toolchain, dir) do
+    scoped = scoped(entry, files, toolchain)
+    sources = Enum.reject(scoped, &TestRunner.test_file?(toolchain, &1, :any))
+    %{files: ProjectFiles.under_dir(scoped, dir), sources: ProjectFiles.under_dir(sources, dir)}
+  end
+
+  defp applies?(entry, :generated, files, _toolchain), do: entry["when"] == nil or triggered?(entry, files)
+  defp applies?(entry, _box, files, toolchain), do: scoped(entry, files, toolchain) != [] or triggered?(entry, files)
+
+  defp triggered?(entry, files), do: Enum.any?(files, &matches?(&1, Map.get(entry, "when", [])))
+
+  # The changed files in an entry's scope: its `files`, else every file the toolchain does not ignore.
+  defp scoped(entry, files, toolchain) do
     files
-    |> Enum.flat_map(&projects(&1, workspace, adapters))
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Enum.sort_by(fn {{dir, adapter}, _files} -> {dir, Enum.find_index(adapters, &(&1 == adapter))} end)
-    |> Enum.map(fn {{dir, adapter}, files} -> group(adapter, dir, files, workspace) end)
-    |> Enum.reject(&(&1.fixers == [] and &1.checks == []))
+    |> Enum.reject(&matches?(&1, toolchain.ignore))
+    |> Enum.filter(&(entry["files"] == nil or matches?(&1, entry["files"])))
   end
 
-  # A file with each adapter that knows its project: none for a file under no known project.
-  defp projects(file, workspace, adapters) do
-    case ProjectFiles.nearest(file, workspace, adapters) do
-      {dir, known} -> Enum.map(known, &{{dir, &1}, file})
-      nil -> []
+  defp matches?(file, globs), do: Enum.any?(globs, &Selection.glob_match?(file, &1))
+
+  @doc """
+  Runs the entries of `box` that apply to `files` (see the moduledoc). `opts`: `:workspace`
+  (required), `:host` and `:cost` (as `entries/4`), `:fix?` (default false), `:secrets` (reads the
+  value of a secret the toolchain or the entry names, bound into its command's environment; a name
+  with no value leaves the entry unrun; none by default, `SymphonyElixir.ProjectFiles.secrets_env/2`), `:command_runner`
+  (`t:SymphonyElixir.TestRunner.command_runner/0`, default the workspace's step command runner)
+  and `:timeout_ms`.
+  """
+  @spec run(Toolchain.t(), box(), [String.t()], keyword()) :: outcome()
+  def run(%Toolchain{} = toolchain, box, files, opts) when box in @boxes do
+    case entries(toolchain, box, files, opts) do
+      [] -> %{box: box, ran: [], findings: [], unrun: [], empty?: true, formatted: []}
+      entries -> run_entries(entries, box, files, setup(toolchain, opts))
     end
   end
 
-  defp group(adapter, dir, files, workspace) do
-    setup = %{workspace: workspace, project_dir: workspace |> Path.join(dir) |> Path.expand()}
-    in_project = Enum.map(files, &ProjectFiles.relative(&1, dir))
-
-    %{adapter: adapter, project_dir: dir, files: files, fixers: adapter.fixers(in_project, setup), checks: adapter.checks(in_project, setup)}
-  end
-
-  @doc """
-  Runs each group's fixers in write mode, then its checks (see the moduledoc). A fixer that did its
-  work has no result of its own: the files it changed are the outcome's `formatted`. `opts`:
-  `:command_runner` (`t:SymphonyElixir.TestRunner.command_runner/0`, default the workspace's step
-  command runner) and `:timeout_ms`.
-  """
-  @spec fix_and_check(Path.t(), [group()], keyword()) :: outcome()
-  def fix_and_check(workspace, groups, opts \\ []) do
-    run = run(workspace, opts)
-    files = groups |> Enum.flat_map(& &1.files) |> Enum.uniq()
-    before = Map.new(files, &{&1, digest(workspace, &1)})
-    fixing? = Enum.any?(groups, &(&1.fixers != []))
-    dirty = if fixing?, do: dirty_files(run), else: []
-
-    results =
-      Enum.flat_map(groups, fn group ->
-        fixed = group.fixers |> Enum.map(&run_tool(&1, &1.command, false, group, run)) |> Enum.reject(&(&1.status == :ok))
-        fixed ++ Enum.map(group.checks, &run_tool(&1, &1.command, false, group, run))
-      end)
-
-    rewritten = Enum.filter(files, &(digest(workspace, &1) != Map.fetch!(before, &1)))
-    newly_dirty = if fixing?, do: dirty_files(run) -- dirty, else: []
-
-    %{formatted: Enum.uniq(rewritten ++ newly_dirty), results: results}
-  end
-
-  # The files `git status --porcelain` lists in the workspace, none when git can't say.
-  defp dirty_files(run) do
-    remaining_ms = max(run.deadline - System.monotonic_time(:millisecond), 1)
-
-    case run.runner.("git status --porcelain", run.workspace, %{}, remaining_ms) do
-      {:ok, {output, 0}} -> for line <- String.split(output, "\n", trim: true), do: line |> String.slice(3..-1//1) |> String.split(" -> ") |> List.last()
-      _unreadable -> []
-    end
-  end
-
-  @doc "Runs each group's fixers in their check variant, then its checks, changing no file (see the moduledoc). `opts` as `fix_and_check/3`."
-  @spec check(Path.t(), [group()], keyword()) :: outcome()
-  def check(workspace, groups, opts \\ []) do
-    run = run(workspace, opts)
-
-    results =
-      Enum.flat_map(groups, fn group ->
-        variants = for %{check: check} = fixer <- group.fixers, do: run_tool(fixer, check, Map.get(fixer, :check_lists, false), group, run)
-        variants ++ Enum.map(group.checks, &run_tool(&1, &1.command, false, group, run))
-      end)
-
-    %{formatted: [], results: results}
-  end
-
-  @doc "How many findings `outcome` holds, over every tool that failed or ran out of time."
-  @spec findings_count(outcome()) :: non_neg_integer()
-  def findings_count(%{results: results}), do: results |> Enum.map(&length(&1.findings)) |> Enum.sum()
-
-  @doc "Whether a tool of `outcome` ran out of time before it ended."
-  @spec timed_out?(outcome()) :: boolean()
-  def timed_out?(%{results: results}), do: Enum.any?(results, &(&1.status == :timeout))
-
-  @doc """
-  `outcome` as the text a machine step keeps: a line for each tool with how it ended, its findings
-  under it, and a last line with the count.
-  """
-  @spec report(outcome()) :: String.t()
-  def report(%{results: results} = outcome) do
-    lines = Enum.flat_map(results, fn result -> ["#{result.name} (#{result.project_dir}): #{status_text(result.status)}" | Enum.map(result.findings, &("  " <> &1))] end)
-
-    last =
-      case findings_count(outcome) do
-        0 -> "No findings."
-        1 -> "1 finding."
-        count -> "#{count} findings."
-      end
-
-    Enum.join(lines ++ [last], "\n") <> "\n"
-  end
-
-  defp status_text(:ok), do: "ok"
-  defp status_text(:unavailable), do: "unavailable on this host"
-  defp status_text(:timeout), do: "no result"
-  defp status_text(:findings), do: "failed"
-
-  defp run(workspace, opts) do
+  defp setup(toolchain, opts) do
     timeout_ms = Keyword.get(opts, :timeout_ms, @timeout_ms)
 
     %{
-      workspace: workspace,
-      timeout_ms: timeout_ms,
-      deadline: System.monotonic_time(:millisecond) + timeout_ms,
-      runner: Keyword.get(opts, :command_runner) || (&Workspace.run_step_command(&1, &2, nil, &3, &4))
+      toolchain: toolchain,
+      workspace: Path.expand(Keyword.fetch!(opts, :workspace)),
+      fix?: Keyword.get(opts, :fix?, false),
+      deadline: Keyword.get(opts, :deadline) || System.monotonic_time(:millisecond) + timeout_ms,
+      runner: Keyword.get(opts, :command_runner) || (&Workspace.run_step_command(&1, &2, nil, &3, &4)),
+      read_secret: Keyword.get(opts, :secrets)
     }
   end
 
-  defp run_tool(tool, argv, lists?, group, run) do
-    project_dir = run.workspace |> Path.join(group.project_dir) |> Path.expand()
-    remaining_ms = max(run.deadline - System.monotonic_time(:millisecond), 1)
+  defp run_entries(entries, :generated, _files, setup) do
+    results = Enum.map(entries, &run_generated(&1, setup))
+    rewritten = for %{rewritten: files} <- results, file <- files, uniq: true, do: file
 
-    dirs = {group.project_dir, project_dir}
-
-    {status, findings} =
-      case run.runner.(ProjectFiles.command_line(argv), project_dir, %{}, remaining_ms) do
-        {:ok, {output, status}} -> ended(String.replace(output, @ansi, ""), status, lists?, tool, dirs)
-        {:timeout, _output} -> {:timeout, ["stopped: no result within #{ceil(run.timeout_ms / 1000)} s"]}
-        {:error, reason} -> {:findings, ["could not run: #{inspect(reason)}"]}
-      end
-
-    %{name: tool.name, project_dir: group.project_dir, status: status, findings: findings}
+    if setup.fix?,
+      do: outcome(:generated, results, rewritten),
+      else: outcome(:generated, Enum.map(results, &with_rewritten_findings(&1, "regenerate it and commit the result")), [])
   end
 
-  defp ended(output, status, lists?, tool, dirs) do
-    cond do
-      status == 127 or (status != 0 and Regex.match?(@not_found, output)) -> {:unavailable, []}
-      status == 0 and not (lists? and String.trim(output) != "") -> {:ok, []}
-      true -> {:findings, findings(tool.parse.(output), unparsed(output, tool), dirs)}
+  defp run_entries(entries, box, files, setup) do
+    before = if setup.fix?, do: snapshot(files, setup)
+    results = Enum.map(entries, &run_check(&1, files, setup))
+    outcome(box, results, if(setup.fix?, do: rewritten(before, files, setup), else: []))
+  end
+
+  defp outcome(box, results, formatted) do
+    %{
+      box: box,
+      ran: for(%{name: name, unrun: nil} <- results, do: name),
+      findings: Enum.flat_map(results, & &1.findings),
+      unrun: for(%{name: name, unrun: reason} <- results, reason != nil, do: %{check: name, reason: reason}),
+      empty?: false,
+      formatted: formatted
+    }
+  end
+
+  # The given files' digests and the files git lists, before a command that may rewrite files.
+  defp snapshot(files, setup), do: {Map.new(files, &{&1, digest(setup.workspace, &1)}), dirty_files(setup)}
+
+  # The given files whose contents changed since `snapshot/2`, and any other file git lists only now.
+  defp rewritten({digests, dirty}, files, setup) do
+    changed = Enum.filter(files, &(digest(setup.workspace, &1) != Map.fetch!(digests, &1)))
+    Enum.uniq(changed ++ (dirty_files(setup) -- dirty))
+  end
+
+  # Without `fix?`, an entry with only a `fix` still rewrites files: each one it rewrote is a finding.
+  defp run_check(entry, files, setup) do
+    template = template(entry, setup.fix?)
+    adapter = adapter(entry["tool"])
+    fixes_here? = not setup.fix? and entry["check"] == nil
+    before = if fixes_here?, do: snapshot(files, setup)
+
+    result =
+      with {:ok, dir} <- ProjectFiles.command_dir(entry),
+           {:ok, argv} <- ProjectFiles.expand(template, bindings(entry, files, setup.toolchain, dir)) do
+        command_result(argv ++ OutputAdapter.report_arguments(adapter), dir, entry, adapter, setup)
+      else
+        {:error, why} -> {:unrun, why}
+      end
+
+    rewritten = if fixes_here?, do: rewritten(before, files, setup), else: []
+    entry_result = entry_result(entry["name"] || template, result, rewritten)
+    if fixes_here?, do: with_rewritten_findings(entry_result, "run it and commit the result"), else: entry_result
+  end
+
+  defp run_generated(entry, setup) do
+    pathspecs = Enum.map(entry["paths"], &(":(glob)" <> &1))
+    before = generated_state(pathspecs, setup)
+
+    result =
+      with {:ok, dir} <- ProjectFiles.command_dir(entry),
+           {:ok, argv} <- ProjectFiles.expand(entry["run"], %{}) do
+        command_result(argv, dir, entry, PlainLines, setup)
+      else
+        {:error, why} -> {:unrun, why}
+      end
+
+    rewritten = for {file, digest} <- generated_state(pathspecs, setup), Map.get(before, file) != digest, do: file
+    entry_result(entry["run"], result, rewritten)
+  end
+
+  defp entry_result(name, {:ran, findings}, rewritten), do: %{name: name, findings: Enum.map(findings, &Map.put(&1, :check, name)), unrun: nil, rewritten: rewritten}
+  defp entry_result(name, {:unrun, reason}, rewritten), do: %{name: name, findings: [], unrun: reason, rewritten: rewritten}
+
+  defp with_rewritten_findings(%{name: name, rewritten: rewritten} = result, what_to_do) do
+    findings = Enum.map(rewritten, &%{check: name, file: &1, line: nil, message: "rewritten by `#{name}`: #{what_to_do}"})
+    %{result | findings: result.findings ++ findings}
+  end
+
+  # The files of a generated entry's paths git lists as changed, each with its contents' digest.
+  defp generated_state(pathspecs, setup) do
+    command = ProjectFiles.command_line(["git", "status", "--porcelain", "--" | pathspecs])
+    Map.new(dirty_files(setup, command), &{&1, digest(setup.workspace, &1)})
+  end
+
+  # How a command ended: `{:ran, findings}`, or `{:unrun, reason}` when it checked nothing (the
+  # time was up before it started, it timed out, could not start, or the host lacks the tool).
+  defp command_result(argv, dir, entry, adapter, setup) do
+    remaining_ms = setup.deadline - System.monotonic_time(:millisecond)
+
+    case ProjectFiles.secrets_env(setup.toolchain.secrets ++ Map.get(entry, "secrets", []), setup.read_secret) do
+      {:error, why} -> {:unrun, why}
+      {:ok, _secrets} when remaining_ms <= 0 -> {:unrun, "not reached: the time for the checks ran out before it started"}
+      {:ok, secrets} -> run_command(argv, {dir, setup.workspace |> Path.join(dir) |> Path.expand()}, Map.merge(entry_env(entry, setup), secrets), adapter, {setup, remaining_ms})
     end
   end
 
-  # The output a tool's own parser found nothing in, without the lines the tool prints while it
-  # works (its `progress`), so the last lines kept are the ones that say what failed.
-  defp unparsed(output, %{progress: progress}), do: output |> String.split(["\r\n", "\n"]) |> Enum.reject(&Regex.match?(progress, String.trim(&1))) |> Enum.join("\n")
-  defp unparsed(output, _tool), do: output
+  defp entry_env(entry, setup), do: Map.merge(setup.toolchain.env, Map.get(entry, "env", %{}))
 
-  defp findings([], output, _dirs), do: output |> TestRunner.error_lines() |> Enum.take(-@fallback_lines)
-  defp findings(parsed, _output, dirs), do: parsed |> Enum.map(&line(&1, dirs)) |> Enum.uniq()
+  defp run_command(argv, {_dir, absolute_dir} = dirs, env, adapter, {setup, remaining_ms}) do
+    case setup.runner.(ProjectFiles.command_line(argv), absolute_dir, env, remaining_ms) do
+      {:ok, {_output, 0}} -> {:ran, []}
+      {:ok, {output, status}} -> ended(String.replace(output, @ansi, ""), status, adapter, dirs)
+      {:timeout, _output} -> {:unrun, "stopped: no result within #{ceil(remaining_ms / 1000)} s"}
+      {:error, reason} -> {:unrun, "could not run: #{inspect(reason)}"}
+    end
+  end
 
-  defp line(%{file: file, line: nil, message: message}, dirs), do: "#{in_workspace(file, dirs)}: #{message}"
-  defp line(%{file: file, line: line, message: message}, dirs), do: "#{in_workspace(file, dirs)}:#{line}: #{message}"
+  # What the adapter reads wins: a finding whose text says "command not found" is still a finding.
+  # Exit status 127 is the shell's own "no such program", whatever the output says.
+  defp ended(output, status, adapter, dirs) do
+    cond do
+      status == 127 -> missing_tool(status)
+      (read = adapter.read(output, status)) != [] -> {:ran, read |> Enum.map(&in_workspace(&1, dirs)) |> Enum.uniq()}
+      ProjectFiles.tool_missing?(output, status) -> missing_tool(status)
+      true -> {:ran, output |> TestRunner.error_lines() |> Enum.take(-@fallback_lines) |> Enum.map(&%{file: nil, line: nil, message: &1})}
+    end
+  end
 
-  # A tool names a file from its project's directory, or by its absolute path.
-  defp in_workspace(file, {dir, project_dir}) do
-    case file |> Path.relative_to(project_dir) |> String.replace_prefix("./", "") do
-      "/" <> _outside = absolute -> absolute
-      relative when dir == "." -> relative
-      relative -> Path.join(dir, relative)
+  defp missing_tool(status), do: {:unrun, "not installed on this host (exit status #{status})"}
+
+  # A tool names a file from its command's directory, or by its absolute path.
+  defp in_workspace(%{file: nil} = finding, _dirs), do: finding
+
+  defp in_workspace(%{file: file} = finding, {dir, absolute_dir}) do
+    relative =
+      case file |> Path.expand(absolute_dir) |> Path.relative_to(absolute_dir) do
+        "/" <> _outside -> file
+        inside when dir == "." -> inside
+        inside -> Path.join(dir, inside)
+      end
+
+    %{finding | file: relative}
+  end
+
+  # The files `command` lists in the workspace, as `git status --porcelain` does; none when git can't say.
+  defp dirty_files(setup, command \\ "git status --porcelain") do
+    case setup.runner.(command, setup.workspace, %{}, @git_timeout_ms) do
+      {:ok, {output, 0}} -> for line <- String.split(output, "\n", trim: true), do: line |> String.slice(3..-1//1) |> String.split(" -> ") |> List.last()
+      _unreadable -> []
     end
   end
 
@@ -235,4 +319,48 @@ defmodule SymphonyElixir.StaticChecks do
       {:error, reason} -> reason
     end
   end
+
+  @doc "How many findings `outcomes` hold."
+  @spec findings_count([outcome()]) :: non_neg_integer()
+  def findings_count(outcomes), do: outcomes |> Enum.map(&length(&1.findings)) |> Enum.sum()
+
+  @doc """
+  `outcomes` as the text a machine step keeps: a line for each box with what ran and how many
+  findings, or that it is empty, its findings under it, and a last line with the count.
+  """
+  @spec report([outcome()]) :: String.t()
+  def report(outcomes) do
+    found =
+      case findings_count(outcomes) do
+        0 -> "No findings."
+        count -> "#{count_text(count)}."
+      end
+
+    last =
+      case outcomes |> Enum.flat_map(& &1.unrun) |> length() do
+        0 -> found
+        1 -> found <> " 1 check did not run."
+        count -> found <> " #{count} checks did not run."
+      end
+
+    Enum.join(Enum.flat_map(outcomes, &box_lines/1) ++ [last], "\n") <> "\n"
+  end
+
+  defp box_lines(%{empty?: true, box: box}), do: ["#{box}: empty, nothing in the manifest checks these files"]
+
+  defp box_lines(%{box: box, ran: ran, findings: findings, unrun: unrun}) do
+    ran_text = if ran == [], do: [], else: ["ran #{Enum.join(ran, ", ")}"]
+    count = if findings == [], do: "no findings", else: count_text(length(findings))
+    unrun_text = if unrun == [], do: [], else: ["#{length(unrun)} not run"]
+
+    ["#{box}: #{Enum.join(ran_text ++ [count] ++ unrun_text, ", ")}"] ++
+      Enum.map(findings, &("  #{&1.check}: " <> finding_text(&1))) ++ Enum.map(unrun, &"  #{&1.check}: not run: #{&1.reason}")
+  end
+
+  defp count_text(1), do: "1 finding"
+  defp count_text(count), do: "#{count} findings"
+
+  defp finding_text(%{file: nil, message: message}), do: message
+  defp finding_text(%{file: file, line: nil, message: message}), do: "#{file}: #{message}"
+  defp finding_text(%{file: file, line: line, message: message}), do: "#{file}:#{line}: #{message}"
 end

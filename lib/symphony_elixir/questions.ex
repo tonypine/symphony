@@ -77,6 +77,7 @@ defmodule SymphonyElixir.Questions do
 
   alias SymphonyElixir.{
     Conductor,
+    DecisionMove,
     DecisionRequest,
     DispatchLoop,
     Pauses,
@@ -89,6 +90,7 @@ defmodule SymphonyElixir.Questions do
 
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.Pauses.Projector
+  alias SymphonyElixir.RemoteRuns.RunQuestions
   alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -147,7 +149,8 @@ defmodule SymphonyElixir.Questions do
           required(:risk) => [String.t()],
           required(:recommended?) => boolean(),
           required(:unlocks) => [String.t()],
-          optional(:move) => SymphonyElixir.DecisionMove.t()
+          optional(:move) => SymphonyElixir.DecisionMove.t(),
+          optional(:waive) => [SymphonyElixir.DecisionMove.waiver()]
         }
 
   @typedoc "An answer: the text as given, the option it picked (by number, nil for free text), who, when and for how long."
@@ -258,7 +261,8 @@ defmodule SymphonyElixir.Questions do
   @doc """
   Asks `request` on `ticket`: the map `SymphonyElixir.DecisionRequest.check/1` takes (title,
   question, why, if_unanswered, recommendation_reason and options, each with its label, effect,
-  `recommended`, `tradeoffs` and `unlocks`). A request that misses the writing standard is refused
+  `recommended`, `tradeoffs`, `unlocks` and `waives`, the ids of the open checks of the ticket's
+  plan its pick waives as the person's). A request that misses the writing standard is refused
   with the standard's message. Records `question.asked` and pauses the ticket on the question.
   An open question with the same title and text is returned instead, and nothing is recorded.
   """
@@ -268,6 +272,7 @@ defmodule SymphonyElixir.Questions do
 
     with {:ok, subject} <- subject(subject),
          :ok <- check(request, backfilled?),
+         {:ok, request} <- with_waivers(subject, request),
          {:ok, asked_by} <- asker(Keyword.get(opts, :asked_by, @symphony)),
          {:ok, at} <- at(opts) do
       update(subject, at, &asked(subject, &1, &2, new_question(request, asked_by, opts, at), backfilled?))
@@ -280,7 +285,9 @@ defmodule SymphonyElixir.Questions do
   answer, kept as given. `opts[:option]` names the option picked the same way when `answer` is the
   person's words given with it (the control API's pick with its `text`): the option is the pick,
   and the words are the answer's text. Records `question.answered` and clears the question's pause
-  reason; `opts[:then_pause]` puts the reason it returns in its place, in the same write.
+  reason; `opts[:then_pause]` puts the reason it returns in its place, in the same write. The answer
+  to a remote run's question then goes down its host's command stream
+  (`SymphonyElixir.RemoteRuns.RunQuestions.send_answer/1`).
   """
   @spec answer(subject(), String.t(), String.t(), [end_opt()]) :: {:ok, question()} | {:error, term()}
   def answer(subject, id, answer, opts \\ []) do
@@ -293,11 +300,28 @@ defmodule SymphonyElixir.Questions do
       picking = {Keyword.get(opts, :option), Keyword.get(opts, :then_pause)}
 
       with {:ok, question} <- update(subject, at, &answered(subject, &1, &2, id, given, picking)) do
+        waive_picked(subject, question)
         supersede_stage_questions(subject, question)
+        RunQuestions.send_answer(question)
         {:ok, question}
       end
     end
   end
+
+  # The checks an option names as waived by its pick (`waives`) are checked against the ticket's
+  # plan when the question is asked, and kept on the option as the waivers the pick records.
+  defp with_waivers({:ticket, _repo_key, issue_id}, %{options: options} = request) when is_list(options) do
+    case DecisionMove.with_waivers(options, issue_id) do
+      {:ok, options} -> {:ok, %{request | options: options}}
+      {:error, message} -> {:error, {:invalid_question, message}}
+    end
+  end
+
+  defp with_waivers(_subject, request), do: {:ok, request}
+
+  # A person's pick of an option that waives checks of the plan records each waiver as the person's.
+  defp waive_picked({:ticket, repo_key, issue_id}, %{answer: %{by: %{kind: :person}}} = question), do: DecisionMove.waive_picked(repo_key, issue_id, question)
+  defp waive_picked(_subject, _question), do: :ok
 
   @doc """
   Whether `question` is about the stage it was asked in: the Conductor asked it
@@ -592,7 +616,7 @@ defmodule SymphonyElixir.Questions do
 
   @doc """
   The open question on `ticket` that the Director's Unblock answers: one Symphony asked when it
-  paused the ticket on a dispatch loop or a quiet handoff (`SymphonyElixir.DispatchLoop`), an idle
+  paused the ticket on a dispatch loop (`SymphonyElixir.DispatchLoop`), an idle
   run's park (`SymphonyElixir.IdlePark`), a run that spent its token budget
   (`SymphonyElixir.TokenBudget`), or a
   run's block report asked (`SymphonyElixir.TransitionGuard.block_report_question/1`), known by its
@@ -604,7 +628,7 @@ defmodule SymphonyElixir.Questions do
   @doc """
   Whether the Director's Unblock answers `question`, known by its Unblock option. A question a
   step asked (`step`, `SymphonyElixir.PhaseSteps`) never is, whatever its options are called: its
-  answer resumes that step (TP-1569), so the Window tests step's "Run it again" is not a dispatch
+  answer resumes that step (TP-1569), so the End-to-end tests step's "Run it again" is not a dispatch
   loop's.
   """
   @spec held_question?(question()) :: boolean()
@@ -632,6 +656,13 @@ defmodule SymphonyElixir.Questions do
   def open_asking(ticket, request) when is_map(request) do
     key = {line(Map.get(request, :title)), line(Map.get(request, :question))}
     ticket |> open() |> Enum.find(&({&1.title, &1.question} == key))
+  end
+
+  @doc "The answered questions on `ticket` with `request`'s title and question, oldest first."
+  @spec answered_asking(ticket(), map()) :: [question()]
+  def answered_asking(ticket, request) when is_map(request) do
+    key = {line(Map.get(request, :title)), line(Map.get(request, :question))}
+    ticket |> answered() |> Enum.filter(&({&1.title, &1.question} == key))
   end
 
   @doc "Whether `ticket` has an open question with `request`'s title and question, as `ask/3` would return."
@@ -891,6 +922,7 @@ defmodule SymphonyElixir.Questions do
       unlocks: Map.get(option, :unlocks) || []
     }
     |> put_present(:move, Map.get(option, :move))
+    |> put_present(:waive, Map.get(option, :waive))
   end
 
   defp tradeoffs(tradeoffs, kind), do: for(%{kind: ^kind, text: text} <- tradeoffs, do: String.trim(text))

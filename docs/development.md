@@ -106,7 +106,7 @@ The suite gives the same result on every machine, whatever the shell exports:
   127.0.0.1.
 - No test reaches the network. In the test env Req's default adapter is
   `SymphonyElixir.OutboundGuard` (`config/config.exs`): a request to any host but 127.0.0.1,
-  localhost or ::1 raises `OutboundConnectionInTest`, naming the host and the module that sent it.
+  localhost or ::1 raises `OutboundConnectionInTestError`, naming the host and the module that sent it.
   Stub a request with Req's `plug:` or `adapter:` option, or a stub server on 127.0.0.1.
 - The test config clears the secrets Symphony reads from the environment (`LINEAR_API_KEY`,
   `LINEAR_ASSIGNEE`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GH_TOKEN`,
@@ -291,7 +291,9 @@ runner, weekly and on pull requests that change the probe, the test, the hook or
 
 ## Required checks
 
-`main` requires the `backend-ci`, `macos-ci` and `pr-description-check` checks. A required check
+`main` requires the `backend-ci`, `macos-ci` and `pr-description-check` checks; `ui-adapters-ci`
+(the UI adapters' conformance, [adapters/README.md](../adapters/README.md)) is ready to be required
+the same way. A required check
 must report on every pull request: a check that never runs blocks the PR, and GitHub auto-merge
 waits on it forever. Don't put a `paths` filter on the trigger of a workflow that holds a
 required check. Run it on every pull request, decide in a first job whether anything relevant

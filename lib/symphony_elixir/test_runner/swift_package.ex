@@ -1,18 +1,16 @@
 defmodule SymphonyElixir.TestRunner.SwiftPackage do
   @moduledoc """
-  The `SymphonyElixir.TestRunner.Adapter` of a Swift package (`Package.swift`): its test files are
-  `Tests/<Target>/…/<Suite>.swift`, and each runs as the filter `<Target>.<Suite>`, the suite named
-  after its file. `swift test` writes an xUnit report (JUnit XML,
+  The `SymphonyElixir.TestRunner.Adapter` of `swift test` (`tool: swift`): a test file
+  `Tests/<Target>/…/<Suite>.swift` is named `<Target>.<Suite>` (`{test_names}`, for `--filter`),
+  the suite named after its file. `swift test` writes an xUnit report (JUnit XML,
   `SymphonyElixir.TestRunner.JUnitReport`) to the report path, and the Swift Testing one beside it
-  (`<report>-swift-testing.xml`).
+  (`<report>-swift-testing.xml`); `--parallel` is added too, without which an older `swift test`
+  writes no xUnit report.
 
   A `swift test` Symphony did not build (a machine step's command) writes no report: its failed
   tests are read from what it prints as it goes (`failures_in_output/1`), XCTest's
   `<file>:<line>: error: -[<Target>.<Suite> <test>] : <why>` and `Test Case '-[…]' failed`, and
   Swift Testing's `Test <name> recorded an issue at <file>:<line>:<column>: <why>`.
-
-  The command keeps the flags a sandboxed build needs (`--disable-sandbox --build-system native`),
-  and `--parallel`, without which an older `swift test` writes no xUnit report.
   """
 
   @behaviour SymphonyElixir.TestRunner.Adapter
@@ -20,19 +18,13 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
   alias SymphonyElixir.TestRunner.JUnitReport
 
   @impl true
-  def name, do: "Swift package"
+  def name, do: "swift"
 
   @impl true
-  def project?(dir), do: File.regular?(Path.join(dir, "Package.swift"))
+  def report_arguments(%{report_path: report_path}), do: ["--parallel", "--xunit-output", report_path]
 
   @impl true
-  def test_file?(path), do: match?(["Tests", _target, _file | _rest], Path.split(path)) and Path.extname(path) == ".swift"
-
-  @impl true
-  def command(files, %{report_path: report_path}) do
-    filters = Enum.flat_map(files, &["--filter", suite(&1)])
-    ["swift", "test", "--disable-sandbox", "--build-system", "native", "--parallel", "--xunit-output", report_path | filters]
-  end
+  def test_names(files, _project_dir), do: files |> Enum.map(&suite/1) |> Enum.uniq()
 
   @doc "The test filter of the test file `path`: `Tests/Core/Models/ShiftTests.swift` is `Core.ShiftTests`."
   @spec suite(String.t()) :: String.t()

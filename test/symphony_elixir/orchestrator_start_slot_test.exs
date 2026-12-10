@@ -178,7 +178,9 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
       assert %{displaced_issue_identifier: "MT-H"} = reply
       assert order(nil) == ["MT-H", "MT-O"]
 
+      # Its run ended: no run of it lives on a host, which would refuse the Start.
       stop_orchestrator_agent_tasks()
+      :ok = RunStore.delete_run_spec(next.running["o"].run_id)
       next = %{next | running: %{}}
       {:reply, {:ok, reply}, again} = start(next, other, 1)
       assert %{slot: 1, started: true} = reply
@@ -465,7 +467,6 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
 
   defp write_slots_workflow!(ctx, max_total) do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: @active_states,
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(ctx.test_root, "workspaces"),
       agent_kind: "claude",

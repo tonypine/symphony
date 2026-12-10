@@ -54,7 +54,7 @@ defmodule SymphonyElixir.OrchestratorSetupBlockTest do
     reason = "Waiting for MT-901 to finish: it fixes what stopped this ticket"
     assert Pauses.why({:ticket, Config.repo_key!(), issue.id}) == [reason]
 
-    assert [%{run_id: "run-issue-setup-build", status: "blocked", error: "agent exited: setup block: " <> ^words}] =
+    assert [%{run_id: "run-issue-setup-build", status: "blocked", error: "The verification dev server's build ran a command the sandbox does not have."}] =
              Enum.filter(RunStore.list_runs(), &(&1.issue_id == issue.id))
 
     # A poll lists the ticket under `blocked` with its fix ticket, and skips it with its pause's line.
@@ -139,7 +139,7 @@ defmodule SymphonyElixir.OrchestratorSetupBlockTest do
 
         assert_receive {:fake_fixer_create, _attrs}, @min_wait_ms
         state = wait_for_orchestrator_state(pid, &(&1.tracker_tasks == %{} and Map.has_key?(&1.retry_attempts, issue.id)))
-        assert %{attempt: 1, error: "agent exited: setup block: verification.dev_server did not pass its health check in time"} = state.retry_attempts[issue.id]
+        assert %{attempt: 1, error: "The verification dev server did not pass its health check in time."} = state.retry_attempts[issue.id]
       end)
 
     assert log =~ "self-heal answered {:error, {:self_heal_fix_ticket_failed, :linear_down}}, scheduling retry"

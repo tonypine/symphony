@@ -3,14 +3,11 @@ defmodule SymphonyElixir.OrchestratorTest do
 
   alias SymphonyElixir.{DirectorMoves, Inbox, Pauses, Questions, TicketState}
 
-  @active_states ["Todo", "In Progress", "Merging", "Rework"]
-
   setup do
     test_root = Path.join(System.tmp_dir!(), "symphony-orchestrator-steps-#{System.unique_integer([:positive])}")
     File.mkdir_p!(test_root)
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: @active_states,
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(test_root, "workspaces"),
       max_concurrent_agents: 1,
@@ -264,6 +261,115 @@ defmodule SymphonyElixir.OrchestratorTest do
       {:noreply, _state} = Orchestrator.handle_info({:ticket_record, "default", "walk-1", :changed, [:pause]}, state)
       refute_received {:run_step_question_ended, "walk-1"}
       refute_received {:run_step_turn, "walk-1"}
+    end
+  end
+
+  describe "a coding run on a host" do
+    setup do
+      :ok = RunStore.clear()
+      :ok
+    end
+
+    defp on_host(state, issue_id, run_id, host_id \\ "host-7") do
+      {:noreply, state} = Orchestrator.handle_info({:host_run, issue_id, %{run_id: run_id, host_id: host_id}}, state)
+      state
+    end
+
+    test "is marked with its host once its task sent it there, and never by another run's task" do
+      state = orchestrator_state(1) |> run(issue("walk-1", "TP-1", "In Progress"), run_id: "run-host")
+
+      assert on_host(state, "walk-1", "run-earlier") == state
+      assert on_host(state, "gone", "run-host") == state
+
+      state = on_host(state, "walk-1", "run-host")
+      assert %{host_run: %{host_id: "host-7"}} = state.running["walk-1"]
+      assert %{step: nil} = running_of(state, "walk-1")
+    end
+
+    test "sets up until its task says its agent works, naming the step it is on" do
+      state = orchestrator_state(1) |> run(issue("walk-1", "TP-1", "In Progress"), run_id: "run-host") |> on_host("walk-1", "run-host")
+      assert %{host_run: %{setup: %{phase: "setting_up"}}} = state.running["walk-1"]
+
+      step = %{phase: "setting_up", step: "Pull the run image", started_at: "t1", bytes_done: 4, bytes_total: 10}
+      {:noreply, state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-host", step}, state)
+      assert %{host_run: %{setup: ^step}} = state.running["walk-1"]
+
+      # Another run's setup, or one of a ticket not running, changes nothing.
+      assert {:noreply, ^state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-earlier", %{phase: "running"}}, state)
+      assert {:noreply, ^state} = Orchestrator.handle_info({:host_run_setup, "gone", "run-host", %{phase: "running"}}, state)
+
+      {:noreply, state} = Orchestrator.handle_info({:host_run_setup, "walk-1", "run-host", %{phase: "running"}}, state)
+      assert %{host_run: %{setup: %{phase: "running"}}} = state.running["walk-1"]
+    end
+
+    test "counts its turns and keeps its last message and live lines from what its agent reported" do
+      state = orchestrator_state(1) |> run(issue("walk-1", "TP-1", "In Progress"), run_id: "run-host") |> on_host("walk-1", "run-host")
+      at = DateTime.utc_now()
+      turns = state.running["walk-1"].turn_count
+
+      updates = [
+        %{event: :session_started, timestamp: at, session_id: "s-1", payload: %{session_id: "s-1"}},
+        %{event: :tool_use, timestamp: at, payload: %{method: "item/tool/call", params: %{tool: "Edit", file: "lib/a.ex"}}},
+        %{event: :agent_text, timestamp: at, payload: %{method: "agent_message_delta", params: %{msg: %{content: "Writing the change."}}}}
+      ]
+
+      state =
+        Enum.reduce(updates, state, fn update, state ->
+          {:noreply, state} = Orchestrator.handle_info({:codex_worker_update, "walk-1", update}, state)
+          state
+        end)
+
+      running = running_of(state, "walk-1")
+      assert running.turn_count == turns + 1
+      assert %{event: :agent_text} = running.last_codex_message
+      assert [%{event: :session_started}, %{event: :tool_use}, %{event: :agent_text}] = running.transcript_buffer
+    end
+
+    test "is left to its host by both watchdogs, however long it shows nothing here" do
+      long_ago = DateTime.add(DateTime.utc_now(), -3_600, :second)
+
+      silent = [run_id: "run-host", last_codex_timestamp: long_ago, last_event_at: long_ago, started_at: long_ago]
+
+      state =
+        orchestrator_state(1)
+        |> run(issue("walk-1", "TP-1", "In Progress"), silent)
+        |> on_host("walk-1", "run-host")
+        |> Orchestrator.run_watchdogs_for_test()
+
+      assert Map.keys(state.running) == ["walk-1"]
+    end
+
+    test "shows on the step of the question it asked, which the Inbox lists, until it is answered" do
+      walking = issue("walk-1", "TP-1", "In Progress")
+      repo_key = Config.repo_key!()
+      inbox = [name: {:test, make_ref()}, github_repos: %{}, pull_request: fn url -> flunk("read #{url} from GitHub") end]
+      :ok = RunStore.put_ticket_state(TicketState.new(repo_key, "walk-1", %{issue_identifier: "TP-1", title: "Ticket TP-1", phase: "In Progress"}))
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [walking])
+
+      state =
+        %{orchestrator_state(1) | repo_key: repo_key}
+        |> run(walking, run_id: "run-host", repo_key: repo_key)
+        |> on_host("walk-1", "run-host")
+
+      assert state |> snapshot_of() |> Inbox.items(inbox) == []
+
+      request = %{
+        title: "Pick the settings layout",
+        question: "Which layout should the settings page use: one column or two?",
+        why: "The ticket shows both layouts. Only you can say which one it wants.",
+        if_unanswered: "The ticket stays paused on its code step.",
+        recommendation_reason: "One column matches the rest of the app.",
+        options: [%{label: "One column", effect: "The run builds one column.", recommended: true}, %{label: "Two columns", effect: "The run builds two."}]
+      }
+
+      {:ok, question} = Questions.ask({:ticket, repo_key, "walk-1"}, request, asked_by: %{kind: :run, name: "The run", run_id: "run-host"}, step: "code")
+
+      assert %{step: %{id: "code", waiting: "answer", question_id: question_id}} = running_of(state, "walk-1")
+      assert question_id == question.id
+      assert [%{kind: :action, identifier: "TP-1", review: %{question_id: ^question_id}}] = state |> snapshot_of() |> Inbox.items(inbox)
+
+      {:ok, _answered} = Questions.answer({:ticket, repo_key, "walk-1"}, question.id, "Two columns")
+      assert %{step: nil} = running_of(state, "walk-1")
     end
   end
 

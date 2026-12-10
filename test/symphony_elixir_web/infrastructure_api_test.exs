@@ -4,11 +4,12 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   # and compared with the Mac app's fixtures, which must keep the read API's shape.
   use SymphonyElixir.TestSupport
 
-  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, put: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
+  alias SymphonyElixir.Infrastructure.{Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -143,10 +144,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       s = scenario!()
 
       %{"providers" => providers, "domain_providers" => [cloudflare]} = read!("providers")
-      assert providers |> Enum.map(& &1["id"]) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned"]
+      assert providers |> Enum.map(& &1["id"]) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned", "prv_tailscale"]
 
       accounts = Map.new(providers, &{&1["id"], Enum.map(&1["accounts"], fn account -> account["id"] end)})
-      assert accounts == %{"prv_magalu" => [s.magalu["id"]], "prv_locaweb" => [s.locaweb["id"]], "prv_owned" => ["pac_owned"]}
+      assert accounts == %{"prv_magalu" => [s.magalu["id"]], "prv_locaweb" => [s.locaweb["id"]], "prv_owned" => ["pac_owned"], "prv_tailscale" => []}
       assert %{"id" => "dpv_cloudflare", "accounts" => [%{"id" => id, "zones" => zones, "credential_check" => "ok"}]} = cloudflare
       assert id == s.cloudflare["id"] and zones != []
 
@@ -194,16 +195,78 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   end
 
   describe "the control API" do
+    test "the Director restarts or recreates a host VM through its machine; a host with none is refused" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine["id"])
+
+      assert %{"host" => %{"recovery" => %{"step" => "restart", "by" => "director"}}} = ok!("/hosts/#{host.id}/restart", %{})
+      assert %{"host" => %{"recovery" => %{"step" => "recreate"}}} = ok!("/hosts/#{host.id}/recreate", %{})
+      assert %{"error" => %{"code" => "no_machine"}} = "/hosts/#{machine["id"]}/restart" |> control(%{}) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_host"}} = "/hosts/hst_none/recreate" |> control(%{}) |> json_response(422)
+
+      # Each is a Director move, recorded as the moves on tickets are.
+      actions = for %{type: "person.action", payload: payload} <- Infrastructure.events(), do: payload.action
+      assert actions == ["restart_host", "recreate_host"]
+
+      # The machine never reported: nothing can act yet, and the host says so.
+      assert %{"status" => "Machine offline"} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+    end
+
     test "refuses every write without the control token" do
-      routes = ["/provider_accounts", "/provider_accounts/pac_owned/check", "/provider_accounts/pac_owned/remove", "/hosts/enrolment_tokens", "/hosts/enrol", "/environments"]
+      routes = ["/provider_accounts", "/provider_accounts/pac_owned/check", "/provider_accounts/pac_owned/remove", "/hosts/enrolment_tokens", "/hosts/enrol", "/environments", "/pairing_codes"]
 
       for route <- routes do
         conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure" <> route, "{}")
         assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401), route
       end
 
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> put("/api/v1/control/infrastructure/hosts/hst_any/vm_settings", "{}")
+      assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401)
+
       assert Infrastructure.list_provider_accounts() |> Enum.map(& &1.id) == ["pac_owned"]
       assert Infrastructure.list_hosts() == []
+    end
+
+    test "Add a machine… mints a pairing code, answered once with the onboarding page's address" do
+      assert %{"code" => code, "expires_at" => _at, "join_url" => "https://symphony.test/join"} = ok!("/pairing_codes", %{owner_id: "pac_owned"})
+      assert code =~ ~r/^[A-Z2-9]{4}-[A-Z2-9]{4}$/
+      refute inspect(Infrastructure.events()) =~ code
+
+      previous = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+      Application.put_env(:symphony_elixir, :host_agent, url: nil, tailscale_cli: "/nonexistent/tailscale")
+      assert %{"join_url" => nil} = ok!("/pairing_codes", %{owner_id: "pac_owned"})
+
+      assert %{"error" => %{"code" => "unknown_owner"}} = "/pairing_codes" |> control(%{owner_id: "pac_nothing"}) |> json_response(404)
+    end
+
+    test "the Mac app changes a machine's host VM settings, through the one write path, with its limits read back" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      %{"host" => %{"id" => machine_id}} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
+      machine = %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}
+      {:ok, _} = Infrastructure.report_host(machine_id, %{status: "live", services: %{}, machine: machine})
+
+      settings = fn body ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> control_token())
+        |> put_req_header("content-type", "application/json")
+        |> put("/api/v1/control/infrastructure/hosts/#{machine_id}/vm_settings", Jason.encode!(body))
+      end
+
+      assert %{"host" => %{"vm_settings" => %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 100}}} =
+               settings.(%{cpu_cores: 4, memory_gb: 8, disk_gb: 100}) |> json_response(200)
+
+      assert %{"error" => %{"code" => "invalid_settings", "message" => "The disk can grow but not shrink."}} =
+               settings.(%{cpu_cores: 4, memory_gb: 8, disk_gb: 60}) |> json_response(422)
+
+      assert [%{payload: %{action: "change_host_vm_settings", by: "mac_app"}}] = Enum.filter(Infrastructure.events(), &(&1.type == "person.action"))
+
+      hosts = read!("hosts")["hosts"]
+      assert %{"vm_settings_limits" => %{"cpu_cores" => %{"min" => 1, "max" => 14}, "disk_gb" => %{"min" => 100, "max" => 480}}} = Enum.find(hosts, &(&1["id"] == machine_id))
+
+      %{"host" => %{"id" => bare_id}} = ok!("/hosts/enrol", %{token: ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})["token"], name: "bare", kind: "machine"})
+      assert %{"vm_settings_limits" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == bare_id))
     end
 
     test "checks and removes a host provider's account and a domain provider's account, each through the context" do
@@ -225,7 +288,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert "infrastructure.provider_account_removed" in types and "infrastructure.domain_provider_account_removed" in types
     end
 
-    test "refuses what the context refuses, as 404, 409 or 422 JSON naming why" do
+    test "refuses what the context refuses, as 404, 409 or 422 JSON naming why in a plain sentence" do
       s = scenario!()
 
       refusals = [
@@ -244,7 +307,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
       for {route, body, status, code} <- refusals do
         assert %{"error" => %{"code" => ^code, "message" => message}} = route |> control(body) |> json_response(status), "#{route} #{inspect(body)}"
-        assert message =~ code
+        refute message =~ code
+        refute message =~ "_"
       end
     end
 
@@ -287,7 +351,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
     test "a minted enrolment token comes with the cloud-init user-data that carries it" do
       %{"token" => token, "user_data" => user_data} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
-      assert user_data == Infrastructure.enrolment_user_data(token)
+      assert user_data == Infrastructure.enrolment_user_data(token, %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil})
       assert user_data =~ "#cloud-config"
       assert user_data =~ token
     end
@@ -319,9 +383,105 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     end
   end
 
+  describe "the image pull credential" do
+    test "the Mac app sets it through the control API and reads back only whether it is set" do
+      assert read!("image_pull_credential") == %{"set" => false, "refused" => false}
+      assert fixture("image_pull_credential") == read!("image_pull_credential")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert ok!("/image_pull_credential", %{"username" => "fake-user", "token" => "fake-pull-token"}) == %{"set" => true}
+        end)
+
+      refute log =~ "fake-pull-token"
+      assert read!("image_pull_credential") == %{"set" => true, "refused" => false}
+      refute Jason.encode!(read!("image_pull_credential")) =~ "fake-pull-token"
+    end
+
+    test "a credential ghcr refused reads as refused until the Mac app puts another" do
+      :ok = Infrastructure.put_image_pull_credential("fake-user", "fake-pull-token")
+      [secret] = Store.read(fn -> Store.all(Secret) end)
+      :ok = :mnesia.dirty_write({Secret.table(), secret.id, %{secret | refused_at: "2026-12-08T09:00:00Z"}})
+      assert read!("image_pull_credential") == %{"set" => true, "refused" => true}
+
+      assert ok!("/image_pull_credential", %{"username" => "fake-user", "token" => "fake-new-token"}) == %{"set" => true}
+      assert read!("image_pull_credential") == %{"set" => true, "refused" => false}
+    end
+
+    test "a missing field is refused as 422, and a write without the control token as 401" do
+      assert %{"error" => %{"code" => _code}} = "/image_pull_credential" |> control(%{"username" => "fake-user"}) |> json_response(422)
+      assert %{"error" => %{"code" => _code}} = "/image_pull_credential" |> control(%{"username" => " ", "token" => "fake-pull-token"}) |> json_response(422)
+
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure/image_pull_credential", "{}")
+      assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401)
+      assert read!("image_pull_credential") == %{"set" => false, "refused" => false}
+    end
+
+    test "the read route answers 405 to another method" do
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/infrastructure/image_pull_credential", "{}")
+      assert conn.status == 405
+    end
+  end
+
+  describe "Connect Claude" do
+    # Claude Code is the recorded stand-in (test/support/fixtures/claude_setup_token/fake_claude): a
+    # code starting good-code is accepted and prints a fake token.
+    setup do
+      previous = Application.get_env(:symphony_elixir, :claude_login)
+      Application.put_env(:symphony_elixir, :claude_login, command: Path.expand("../support/fixtures/claude_setup_token/fake_claude", __DIR__))
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:symphony_elixir, :claude_login, previous),
+          else: Application.delete_env(:symphony_elixir, :claude_login)
+
+        :ok = Infrastructure.disconnect_claude()
+      end)
+    end
+
+    test "the Mac app starts a login, sends the code and reads back only when it expires" do
+      assert read!("claude") == %{"connected" => false, "expired" => false, "set_at" => nil, "expires_at" => nil}
+      assert fixture("claude") == read!("claude")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert %{"login_id" => login_id, "url" => "https://claude.ai/oauth/authorize?" <> _query} = ok!("/claude/login", %{})
+          answer = ok!("/claude/login/#{login_id}/code", %{"code" => "good-code#state"})
+          assert %{"connected" => true, "expired" => false, "set_at" => set_at, "expires_at" => expires_at} = answer
+          assert is_binary(set_at) and is_binary(expires_at)
+          refute Jason.encode!(answer) =~ "sk-ant-oat"
+        end)
+
+      refute log =~ "sk-ant-oat"
+      refute log =~ "good-code"
+      assert %{"connected" => true} = read!("claude")
+      refute Jason.encode!(read!("claude")) =~ "sk-ant-oat"
+      refute inspect(Infrastructure.events()) =~ "sk-ant-oat"
+
+      assert ok!("/claude/disconnect", %{}) == %{"connected" => false, "expired" => false, "set_at" => nil, "expires_at" => nil}
+      assert %{"connected" => false} = read!("claude")
+    end
+
+    test "a wrong code, an unknown login and a missing code are refused" do
+      %{"login_id" => login_id} = ok!("/claude/login", %{})
+      assert %{"error" => %{"code" => _code, "message" => "That code wasn't accepted." <> _rest}} = "/claude/login/#{login_id}/code" |> control(%{"code" => "wrong-code"}) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_login"}} = "/claude/login/cl_unknown/code" |> control(%{"code" => "good-code"}) |> json_response(404)
+      assert %{"error" => %{"code" => _code}} = "/claude/login/cl_unknown/code" |> control(%{}) |> json_response(422)
+      assert %{"connected" => false} = read!("claude")
+
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure/claude/login", "{}")
+      assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401)
+    end
+
+    test "the read route answers 405 to another method" do
+      conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/infrastructure/claude", "{}")
+      assert conn.status == 405
+    end
+  end
+
   describe "the Mac app's fixtures" do
     test "hold the scenario of section 3.2, in the director-app base and the gallery alike" do
-      for name <- ["providers", "hosts", "environments"] do
+      for name <- ["providers", "hosts", "environments", "image_pull_credential", "claude"] do
         assert File.read!(Path.join(@director_app, name <> ".json")) == File.read!(Path.join(@gallery, name <> ".json")), name
       end
 
@@ -335,6 +495,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert accounts == %{
                "Magalu · main" => {"Magalu Cloud", "ok"},
                "Locaweb · tonypine" => {"Locaweb Cloud", "refused"},
+               "Tailnet · tonypine" => {"Tailscale", "ok"},
                "Owned" => {"Owned", nil}
              }
 

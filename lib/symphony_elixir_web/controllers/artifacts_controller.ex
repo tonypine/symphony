@@ -78,10 +78,10 @@ defmodule SymphonyElixirWeb.ArtifactsController do
     end
   end
 
-  defp not_found(conn, id) do
+  defp not_found(conn, _id) do
     conn
     |> put_status(404)
-    |> json(%{error: %{code: "artifact_not_found", message: "No artifact #{inspect(id)}"}})
+    |> json(%{error: %{code: "artifact_not_found", message: "There is no artifact with that id."}})
   end
 
   defp expired(conn, id) do

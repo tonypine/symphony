@@ -6,7 +6,8 @@ name: macos-checks
 # Mac jobs run at once, one on each:
 #   macos checks (app)    the app's release build and what runs on it: the release smoke test, the
 #                       update test, the install script, and the scripts' tests that need a Mac.
-#   macos checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA driver.
+#   macos checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA
+#                       appearance library.
 #   macos checks (scripts) on ubuntu-latest: the Xcode selection script and the shared test helpers.
 # The two Mac jobs share one login session, so a step that uses the screen, the keyboard, the
 # keychain search list or the Symphony app runs under the desktop lock (scripts/ci/desktop-lock.sh,
@@ -54,10 +55,6 @@ on:
         default: false
       helpers:
         description: The script tests (Xcode selection, shared test helpers, build store, desktop lock, update helper, QA signing identity).
-        type: boolean
-        default: false
-      driver:
-        description: The QA driver's own tests (appearance, scrolling, key shortcuts).
         type: boolean
         default: false
       update:
@@ -123,7 +120,7 @@ jobs:
       - name: Select the pinned Xcode
         run: echo "DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)" >> "$GITHUB_ENV"
 
-      # Homebrew's tools the job uses and mise's Erlang and Elixir, which the runner's service does not have on
+      # Homebrew's tools the job uses and mise's Erlang, Elixir and Go, which the runner's service does not have on
       # its PATH, and the sources' content-made times, so a build after another branch's stays
       # incremental.
       - name: Prepare the runner
@@ -136,6 +133,7 @@ jobs:
           mise trust -q && mise install -q
           echo "$(dirname "$(mise which erl)")" >> "$GITHUB_PATH"
           echo "$(dirname "$(mise which elixir)")" >> "$GITHUB_PATH"
+          echo "$(dirname "$(mise which go)")" >> "$GITHUB_PATH"
           bash scripts/ci/build-store.sh stamp
           sw_vers
           xcodebuild -version
@@ -243,17 +241,40 @@ jobs:
           $store server 90001 "$pieces/symphony-90001"
           $store server 90002 "$pieces/symphony-90002"
 
+      # The harness's parts that need no app, build or desktop: the UI phases' plumbing and the
+      # parsing of what it checks.
+      - name: Test the update test's harness
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.update }}
+        run: make -C macos e2e-harness-test
+
+      # The XCUITests that drive the app in the update test (UpdateRestartTests), built for testing
+      # once: a build, so outside the desktop lock. XcodeGen makes their project. The scheme's
+      # Symphony.app copies the store's SymphonyBar instead of building one; Homebrew's bin goes
+      # last on this step's PATH only, so its Python never shadows Xcode's.
+      - name: Build the update test's XCUITests
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.update && steps.update-pieces.outcome == 'success' }}
+        working-directory: macos
+        env:
+          PREBUILT_EXECUTABLE: ${{ runner.temp }}/pieces/SymphonyBar
+        run: |
+          export PATH="$PATH:/opt/homebrew/bin"
+          command -v xcodegen > /dev/null 2>&1 || brew install xcodegen
+          xcodegen generate --spec UITests/project.yml --quiet
+          rm -rf "$RUNNER_TEMP/update-ui-tests"
+          time xcodebuild build-for-testing -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -quiet
+
       # The test runs the app, signs with a throwaway identity on the keychain search list and
-      # trusts it, so it holds the desktop.
+      # trusts it, and its XCUITests click the app's menu and alerts, so it holds the desktop.
       - name: Test update, restart and rollback
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.update && steps.update-pieces.outcome == 'success' }}
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 15 -- bash -e {0}
-        timeout-minutes: 30
+        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 25 -- bash -e {0}
+        timeout-minutes: 40
         env:
           # The runner may trust the throwaway signing certificate for code signing (with sudo)
           # until the test ends.
           SYMPHONY_E2E_TRUST_CERT: "1"
           SYMPHONY_E2E_WORK_ROOT: ${{ runner.temp }}/symphony-e2e
+          SYMPHONY_E2E_UI_TESTS_BUILD: ${{ runner.temp }}/update-ui-tests
         run: |
           pieces="$RUNNER_TEMP/pieces"; rm -rf "$SYMPHONY_E2E_WORK_ROOT"
           export SYMPHONY_E2E_APP_EXECUTABLE="$pieces/SymphonyBar"
@@ -273,6 +294,7 @@ jobs:
             !${{ runner.temp }}/symphony-e2e/*/release-pair/minisign/
             !${{ runner.temp }}/symphony-e2e/*/release-pair/work/
             !${{ runner.temp }}/symphony-e2e/*/Applications/
+            !${{ runner.temp }}/symphony-e2e/*/ui-tests/
           retention-days: 7
 
       - name: Test the install script
@@ -324,10 +346,10 @@ jobs:
           bash scripts/ci/build-store.sh space "$RUNNER_TEMP" "$runner_work" "$(dirname "$runner_work")/_diag"
 
   # The Swift tests and the builds beside the app's: the debug build, the gallery on it, the
-  # agent-sandbox build, and the QA driver's tests.
+  # agent-sandbox build.
   tests:
     name: macos checks (tests)
-    if: ${{ inputs.unit || inputs.build || inputs.sandbox || inputs.driver }}
+    if: ${{ inputs.unit || inputs.build || inputs.sandbox }}
     runs-on: [self-hosted, macOS, tahoe]
     # Room for the desktop steps to wait for the other runner's.
     timeout-minutes: 75
@@ -344,7 +366,7 @@ jobs:
       - name: Select the pinned Xcode
         run: echo "DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)" >> "$GITHUB_ENV"
 
-      # Homebrew's tools and mise's Erlang and Elixir, as the app job prepares them, and the
+      # Homebrew's tools and mise's Erlang, Elixir and Go, as the app job prepares them, and the
       # sources' content-made times.
       - name: Prepare the runner
         run: |
@@ -355,6 +377,7 @@ jobs:
           mise trust -q && mise install -q
           echo "$(dirname "$(mise which erl)")" >> "$GITHUB_PATH"
           echo "$(dirname "$(mise which elixir)")" >> "$GITHUB_PATH"
+          echo "$(dirname "$(mise which go)")" >> "$GITHUB_PATH"
           bash scripts/ci/build-store.sh stamp
           sw_vers
           xcodebuild -version
@@ -415,33 +438,6 @@ jobs:
           time sandbox-exec -p "$profile" swift build --disable-sandbox --build-system native --scratch-path "$build"
           time sandbox-exec -p "$profile" swift test --disable-sandbox --build-system native --scratch-path "$build"
           $store save "$SYMPHONY_CI_REF" sandbox
-
-      # QA's `appearance` launch: the library Symphony injects turns an ordinary AppKit app
-      # dark or light whatever this runner's appearance.
-      - name: Test the QA appearance library
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
-        working-directory: macos
-        shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
-        timeout-minutes: 25
-        run: time sh Tests/qa-appearance-test.sh
-
-      # `qa_scroll`: the QA driver scrolls a SwiftUI ScrollView that loads pages at its end and a
-      # List to their last rows, and by a delta, in a fixture app with a window.
-      - name: Test the QA driver's scrolling
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
-        working-directory: macos
-        shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
-        timeout-minutes: 25
-        run: time python3 -I Tests/qa-scroll-test.py
-
-      # `qa_key`: the QA driver's ⌘ shortcuts reach a fixture app's menu (Back, Inbox, Settings,
-      # Close), and a plain key still types into the focused field.
-      - name: Test the QA driver's key shortcuts
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
-        working-directory: macos
-        shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
-        timeout-minutes: 25
-        run: time python3 -I Tests/qa-key-test.py
 
       - name: Tidy the build cache
         if: ${{ always() }}

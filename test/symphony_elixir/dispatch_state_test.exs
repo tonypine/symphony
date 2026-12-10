@@ -309,10 +309,10 @@ defmodule SymphonyElixir.DispatchStateTest do
             {{:invalid_workflow_config, "WORKFLOW.md: hooks.timeout_ms is invalid"}, "Invalid WORKFLOW.md config: hooks.timeout_ms is invalid"},
             {{:invalid_workflow_config, "symphony.yml: repositories is invalid"}, "Invalid symphony.yml config: repositories is invalid"},
             {:missing_tracker_kind, "Tracker kind missing in WORKFLOW.md"},
-            {{:unsupported_tracker_kind, "jira"}, ~s(Unsupported tracker kind in WORKFLOW.md: "jira")},
-            {{:missing_workflow_file, "/tmp/missing/WORKFLOW.md", :enoent}, "Missing WORKFLOW.md at /tmp/missing/WORKFLOW.md: :enoent"},
+            {{:unsupported_tracker_kind, "jira"}, "WORKFLOW.md names a tracker kind Symphony does not support: “jira”."},
+            {{:missing_workflow_file, "/tmp/missing/WORKFLOW.md", :enoent}, "WORKFLOW.md is missing at /tmp/missing/WORKFLOW.md. A file or command Symphony needed is missing."},
             {:workflow_front_matter_not_a_map, "Failed to parse WORKFLOW.md: workflow front matter must decode to a map"},
-            {{:workflow_parse_error, {:unexpected_token, "["}}, ~s(Failed to parse WORKFLOW.md: {:unexpected_token, "["})},
+            {{:workflow_parse_error, {:unexpected_token, "["}}, "Symphony could not read WORKFLOW.md. Its log has the details."},
             {{:config_invalid, "Existing normalized message"}, "Existing normalized message"}
           ] do
         state =

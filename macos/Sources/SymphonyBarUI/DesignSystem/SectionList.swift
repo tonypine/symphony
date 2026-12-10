@@ -11,6 +11,8 @@ import SymphonyBarCore
 /// keyboard through the rows and Space picks the one it is on. VoiceOver reads the group "Sections", whose value is the
 /// current section. A `current` the list does not hold shows the first section as current.
 public struct SectionList<ID: Hashable>: View {
+    public var componentName = "section-list"
+
     let entries: [SidebarEntry<ID>]
     let current: ID?
     let windowActive: Bool?
@@ -36,7 +38,9 @@ public struct SectionList<ID: Hashable>: View {
 
     private var ids: [ID] { entries.map(\.id) }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let tokens = DesignTokens.SectionList.self
         let active = windowActive ?? appearsActive
         let shown = tokens.current(ids, current: current)
@@ -72,3 +76,5 @@ public struct SectionList<ID: Hashable>: View {
         select(next)
     }
 }
+
+extension SectionList: NamedComponent {}

@@ -1,0 +1,252 @@
+defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
+  # Symphony keeps every host's agent on the build it serves: it compares each report's digest with
+  # the served binary's and sends agent.update to an idle host (SymphonyElixir.Infrastructure.AgentUpdate).
+  # Changes the app's `:host_agent` environment: not async.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, Host, Store}
+  alias SymphonyElixir.RemoteRuns.Control
+
+  @moduletag :tmp_dir
+
+  @old String.duplicate("a", 64)
+
+  setup %{tmp_dir: tmp_dir} do
+    :ok = RunStore.clear()
+    previous = Application.get_env(:symphony_elixir, :host_agent)
+
+    on_exit(fn ->
+      Application.put_env(:symphony_elixir, :host_agent, previous)
+      RunStore.clear()
+    end)
+
+    Application.put_env(:symphony_elixir, :host_agent, binary_dir: tmp_dir, url: "http://symphony.test:4100")
+    File.write!(Path.join(tmp_dir, "symphony-agent-linux-amd64"), "the served build")
+    File.write!(Path.join(tmp_dir, "symphony-agent-windows-amd64.exe"), "MZ the served build")
+    File.write!(Path.join(tmp_dir, "symphony-agent-darwin-arm64"), "Mach-O the served build")
+    %{served: digest("the served build"), tmp_dir: tmp_dir}
+  end
+
+  defp digest(content), do: Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+
+  defp host!(kind \\ "host") do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "lab-#{System.unique_integer([:positive])}", agent_version: "0.3.0", kind: kind})
+    {:ok, []} = CommandStream.connect(host.id, nil)
+    host
+  end
+
+  defp report!(host, fields \\ %{}) do
+    report = Map.merge(%{"status" => "live", "services" => %{}, "machine" => %{}, "agent_digest" => @old, "agent_arch" => "amd64"}, fields)
+    {:ok, host} = Infrastructure.report_host(host.id, report)
+    host
+  end
+
+  defp get(host), do: Store.read(fn -> Store.get(Host, host.id) end)
+
+  defp updates, do: for(%{type: "infrastructure.agent_update", payload: payload} <- Infrastructure.events(), do: payload)
+
+  defp later(seconds), do: DateTime.add(DateTime.utc_now(), seconds)
+
+  test "an idle host on another build is sent the served one, once, and drains while it updates", %{served: served} do
+    host = host!()
+    host_id = host.id
+    report!(host)
+
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id, arch: "amd64", sha256: ^served}}
+    assert %{agent_digest: @old, agent_arch: "amd64", agent_update: update} = get(host)
+    assert %{"to" => ^served, "from" => @old, "attempts" => 1, "sent_at" => _at} = update
+    assert [%{host_id: ^host_id, from: @old, to: ^served, outcome: "sent"}] = updates()
+    assert Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+
+    # In flight: the reports that follow from the same agent send nothing more, nor does one whose
+    # start does not read as a time.
+    report!(host)
+    report!(host, %{"agent_started_at" => "yesterday"})
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+    assert length(updates()) == 1
+
+    # The agent comes back on the new build: the update ends.
+    report!(host, %{"agent_digest" => served, "agent_started_at" => DateTime.to_iso8601(later(5))})
+    assert %{agent_update: nil, agent_digest: ^served} = get(host)
+    assert [_sent, %{outcome: "updated", from: @old, to: ^served}] = updates()
+    refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+  end
+
+  test "an agent on the served build, or one that says nothing of its build, is left alone", %{served: served} do
+    host = host!()
+    report!(host, %{"agent_digest" => served})
+    report!(host, %{"agent_digest" => nil, "agent_arch" => nil})
+    report!(host, %{"agent_digest" => "not a digest"})
+    # A macOS host's agent is not restarted by a supervisor Symphony installs.
+    report!(host, %{"agent_arch" => "darwin-arm64"})
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+    assert updates() == []
+    assert get(host).agent_update == nil
+  end
+
+  # launchd keeps alive the agents Symphony wrote a job for on a Mac: the Mac's own machine, which
+  # Symphony enrolled, and a machine's host VM. A paired Mac or a hand-installed macOS host is not.
+  test "a Mac's agent is updated where launchd runs it under Symphony's job" do
+    mac_served = digest("Mach-O the served build")
+    {:ok, %{host: this_mac}} = Infrastructure.enrol_machine("pac_owned", %{name: "this-mac", created_by: "symphony"})
+    {:ok, []} = CommandStream.connect(this_mac.id, nil)
+    {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(this_mac.id, platform: "macos")
+    {:ok, []} = CommandStream.connect(host_vm.id, nil)
+    {:ok, %{host: paired}} = Infrastructure.enrol_machine("pac_owned", %{name: "paired-mac"})
+    {:ok, []} = CommandStream.connect(paired.id, nil)
+
+    for host <- [this_mac, host_vm, paired], do: report!(host, %{"agent_arch" => "darwin-arm64"})
+
+    this_mac_id = this_mac.id
+    host_vm_id = host_vm.id
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^this_mac_id, arch: "darwin-arm64", sha256: ^mac_served}}
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_vm_id, arch: "darwin-arm64", sha256: ^mac_served}}
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+    assert get(paired).agent_update == nil
+    assert {this_mac.created_by, paired.created_by} == {"symphony", "person"}
+    refute AgentUpdate.updated?(%{agent_arch: "plan9"})
+  end
+
+  test "an architecture Symphony has no build for is left alone", %{tmp_dir: tmp_dir} do
+    File.rm!(Path.join(tmp_dir, "symphony-agent-linux-amd64"))
+    host = host!()
+    report!(host)
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+    assert updates() == []
+  end
+
+  test "a host with a run going waits; the update goes once the run ends", %{served: served} do
+    host = host!()
+    host_id = host.id
+    :ok = RunStore.put_run_spec("run-busy", %{run_id: "run-busy", host_id: host.id})
+    report!(host)
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+
+    :ok = RunStore.delete_run_spec("run-busy")
+    # A run the host still reports alive, or starting, keeps it waiting too.
+    report!(host, %{"runs" => [%{"run_id" => "run-busy", "starting" => false, "runner_gone" => false}]})
+    report!(host, %{"runs" => [%{"run_id" => "run-next", "starting" => true}]})
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+    assert updates() == []
+
+    report!(host, %{"runs" => [%{"run_id" => "run-busy", "runner_gone" => true}]})
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id, sha256: ^served}}
+  end
+
+  test "the end of a host's last run sends the update at once" do
+    host = host!()
+    host_id = host.id
+    :ok = RunStore.put_run_spec("run-last", %{run_id: "run-last", host_id: host.id})
+    report!(host)
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+
+    :ok = RunStore.delete_run_spec("run-last")
+    :ok = Infrastructure.after_run_finished(host.id)
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id}}
+  end
+
+  test "a machine waits for its host VM's runs", %{served: served} do
+    machine = host!("machine")
+    machine_id = machine.id
+    {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(machine.id)
+    :ok = RunStore.put_run_spec("run-vm", %{run_id: "run-vm", host_id: host_vm.id})
+    windows = digest("MZ the served build")
+    report!(machine, %{"agent_arch" => "windows-amd64"})
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+
+    :ok = RunStore.delete_run_spec("run-vm")
+    report!(machine, %{"agent_arch" => "windows-amd64"})
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^machine_id, arch: "windows-amd64", sha256: ^windows}}
+    refute windows == served
+  end
+
+  test "an agent that started again on its old build failed: Symphony backs off, then tries again", %{served: served} do
+    host = host!()
+    host_id = host.id
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update", id: id}}
+    # The agent acks it before it exits.
+    {:ok, _command} = Control.acknowledge(host.id, id)
+
+    report!(host, %{"agent_started_at" => DateTime.to_iso8601(later(5))})
+    assert %{"error" => "The agent started again on its old build.", "retry_at" => retry_at, "attempts" => 1} = get(host).agent_update
+    refute Map.has_key?(get(host).agent_update, "sent_at")
+    assert [_sent, %{outcome: "failed", error: "The agent started again on its old build."}] = updates()
+    refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+
+    # Backing off for a minute: a report now sends nothing.
+    report!(host)
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+    {:ok, retry_at, 0} = DateTime.from_iso8601(retry_at)
+    assert DateTime.diff(retry_at, DateTime.utc_now()) in 55..60
+
+    # Past it, the update goes again, the second attempt.
+    :ok = AgentUpdate.after_report(host.id, later(61))
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id, sha256: ^served}}
+    assert %{"attempts" => 2} = get(host).agent_update
+
+    # Never back past the deadline: failed again, and the backoff doubled.
+    :ok = AgentUpdate.after_report(host.id, later(61 + 599))
+    assert %{"sent_at" => _still} = get(host).agent_update
+    :ok = AgentUpdate.after_report(host.id, later(61 + 601))
+    assert %{"error" => "The agent did not come back on the new build in 10 minutes.", "retry_at" => second_retry} = get(host).agent_update
+    {:ok, second_retry, 0} = DateTime.from_iso8601(second_retry)
+    assert DateTime.diff(second_retry, later(61 + 601)) in 115..120
+  end
+
+  test "a newer build served while backing off is sent at once, its own first attempt", %{tmp_dir: tmp_dir} do
+    host = host!()
+    host_id = host.id
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update"}}
+    report!(host, %{"agent_started_at" => DateTime.to_iso8601(later(5))})
+
+    File.write!(Path.join(tmp_dir, "symphony-agent-linux-amd64"), "a newer build")
+    newer = digest("a newer build")
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id, sha256: ^newer}}
+    assert %{"to" => ^newer, "attempts" => 1} = get(host).agent_update
+  end
+
+  test "an agent updated by other means ends a backoff for that build", %{served: served} do
+    host = host!()
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update"}}
+    report!(host, %{"agent_started_at" => DateTime.to_iso8601(later(5))})
+    assert %{"retry_at" => _at} = get(host).agent_update
+
+    report!(host, %{"agent_digest" => served})
+    assert get(host).agent_update == nil
+    assert length(updates()) == 2
+  end
+
+  test "an agent that declines the update is sent it again after the backoff" do
+    host = host!()
+    host_id = host.id
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update", id: id}}
+
+    assert {:ok, %{type: "agent.update"}} = Control.decline(host.id, id, "a runner is running in sandbox sy-1")
+    assert %{"error" => "a runner is running in sandbox sy-1", "retry_at" => _at} = get(host).agent_update
+    assert [_sent, %{outcome: "refused", error: "a runner is running in sandbox sy-1"}] = updates()
+
+    # A decline with nothing in flight changes nothing.
+    :ok = AgentUpdate.declined(host.id, "again")
+    :ok = AgentUpdate.declined("hst_unknown", "again")
+    assert length(updates()) == 2
+
+    :ok = AgentUpdate.after_report(host.id, later(61))
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id}}
+  end
+
+  test "an unknown host decides nothing" do
+    host = host!()
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update"}}
+    {:ok, :ok, []} = Store.write(fn -> {:ok, Store.delete(Host, host.id), []} end)
+    assert :ok = AgentUpdate.after_report(host.id)
+    assert AgentUpdate.updated_arches() == ~w(amd64 arm64 windows-amd64)
+  end
+end

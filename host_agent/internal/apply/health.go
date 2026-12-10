@@ -1,0 +1,95 @@
+package apply
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// The states a service is reported in.
+const (
+	Healthy   = "healthy"
+	Starting  = "starting"
+	Unhealthy = "unhealthy"
+	Running   = "running"
+	Stopped   = "stopped"
+	Missing   = "missing"
+)
+
+// Health is each service's state, keyed "project/service": every service the manifest names, so a
+// service with no container is reported missing.
+func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[string]string, error) {
+	states := map[string]string{}
+	for project, services := range projects {
+		output, err := a.Run(ctx, filepath.Join(a.Root, project), "compose", "-p", project, "ps", "--all", "--format", "json")
+		if err != nil {
+			return nil, fmt.Errorf("%s: docker compose ps: %w: %s", project, err, strings.TrimSpace(string(output)))
+		}
+		containers, err := parsePS(output)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", project, err)
+		}
+		for _, service := range services {
+			states[project+"/"+service] = Missing
+		}
+		for _, container := range containers {
+			states[project+"/"+container.Service] = container.state()
+		}
+	}
+	return states, nil
+}
+
+type container struct {
+	Service string `json:"Service"`
+	State   string `json:"State"`
+	Health  string `json:"Health"`
+}
+
+// state is the container's health when it has a check, else whether it runs.
+func (c container) state() string {
+	switch {
+	case c.State != "running":
+		return Stopped
+	case c.Health == "healthy":
+		return Healthy
+	case c.Health == "starting":
+		return Starting
+	case c.Health == "unhealthy":
+		return Unhealthy
+	default:
+		return Running
+	}
+}
+
+// parsePS reads `docker compose ps --format json`: one JSON array (Compose before 2.21) or one
+// object per line (since).
+func parsePS(output []byte) ([]container, error) {
+	trimmed := bytes.TrimSpace(output)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	if trimmed[0] == '[' {
+		var containers []container
+		err := json.Unmarshal(trimmed, &containers)
+		return containers, err
+	}
+	var containers []container
+	scanner := bufio.NewScanner(bytes.NewReader(trimmed))
+	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var c container
+		if err := json.Unmarshal(line, &c); err != nil {
+			return nil, err
+		}
+		containers = append(containers, c)
+	}
+	return containers, scanner.Err()
+}

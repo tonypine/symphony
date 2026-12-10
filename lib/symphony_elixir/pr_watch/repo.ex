@@ -113,13 +113,13 @@ defmodule SymphonyElixir.PrWatch.Repo do
     CodeReview,
     Config,
     Decisions,
+    ErrorSentence,
     IdlePark,
     LandingOrder,
     Orchestrator,
     PrDecision,
     ProtectedPathsGate,
     PrReviewPoller,
-    QaBuild,
     Questions,
     RunStore,
     Situation,
@@ -135,6 +135,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.PrDecision.{Action, Apply, Facts}
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Fetch, Health, Ingest, Release, SilentWait, StalledRun}
+  alias SymphonyElixir.RemoteRuns.FinishedRun
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -1036,9 +1037,9 @@ defmodule SymphonyElixir.PrWatch.Repo do
       watch = silence(watch, entry, previous, now, state, settings)
       store(state).put_ticket_pr_watch(state.repo_key, entry.issue.id, entry.issue.identifier, watch) |> log_write(entry)
       settle_holds(entry, watch, state)
+      report_ci_result(watch, previous)
       announce_dispatch(watch, previous, entry, state)
       announce_situation(watch, previous, entry)
-      request_qa_build(watch, previous, entry, state)
       watch
     end
   end
@@ -1109,28 +1110,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp quieter?(%{silent: %{}}, _previous), do: true
   defp quieter?(_watch, _previous), do: false
 
-  # A new head of a ticket in Code Review or QA (branch upkeep, a person's push), and the head a
-  # ticket comes back to one of them with (a CI Fix return), is built for QA at once
-  # (`SymphonyElixir.QaBuild`), so its build runs beside the review and CI, when its QA pass selects
-  # the app: the builder reads that from the head with the ticket's issue. Asking again for a head
-  # already asked for changes nothing. A ticket without a slot asks for none: the orchestrator asks
-  # for its build once it holds one (`QaBuildHold`).
-  defp request_qa_build(%{head_sha: head}, previous, %{phase: phase, slot: true, issue: %{identifier: identifier} = issue}, state)
-       when is_binary(head) and is_binary(identifier) and phase in [:code_review, :qa] do
-    new_head? = carried(previous, :head_sha, nil) != head
-
-    if new_head? or not built_phase?(previous) do
-      Keyword.get(state.opts, :qa_build, QaBuild).request(state.repo_key, head, %{identifier: identifier, issue_id: issue.id, new_head: new_head?, issue: issue})
-    end
-
-    :ok
-  end
-
-  defp request_qa_build(_watch, _previous, _entry, _state), do: :ok
-
-  # Reached only with the record of an earlier read, which holds the phase it was read in.
-  defp built_phase?(%{facts: %{phase: phase}}), do: phase in [:code_review, :qa]
-
   # A ticket's situation reads the PR, its CI and the phase they were read in: a read that changed any
   # of them is a reason to compute it.
   defp announce_situation(%{facts: %{ci: ci, pr: pr, phase: phase}}, %{facts: %{ci: ci, pr: pr, phase: phase}}, _entry), do: :ok
@@ -1173,6 +1152,19 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   defp observe(health, _read, _watches, _seen, _state, _settings), do: health
+
+  # A read that brings a CI result on a head (now green or red) is what a host run's end may wait on,
+  # as a GitHub delivery is: runs waiting on that head or that PR are decided again. A repository
+  # that sends no deliveries is read only here.
+  defp report_ci_result(%{pr_url: pr_url} = watch, previous) when is_binary(pr_url) do
+    before = previous && (previous.read_ci || previous.facts.ci)
+
+    if Health.new_result?(before, watch.read_ci),
+      do: FinishedRun.start_redecide_reported(%{head: watch.head_sha, pr_urls: [pr_url]}),
+      else: :ok
+  end
+
+  defp report_ci_result(_watch, _previous), do: :ok
 
   # The decision keeps since when it stands while the watcher makes the same one on the same head,
   # and an action applied joins the last five.
@@ -1362,7 +1354,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp upkept(_result, _ctx), do: []
 
   defp upkeep_failure(%{outcome: {:error, reason}, action: action}, ctx),
-    do: %{rule: action.rule, kind: action.kind, head_sha: ctx.read[:head_sha], error: inspect(reason), at: ctx.now}
+    do: %{rule: action.rule, kind: action.kind, head_sha: ctx.read[:head_sha], error: ErrorSentence.describe_failure("Symphony could not keep the branch up to date.", reason), at: ctx.now}
 
   defp upkeep_failure(_result, _ctx), do: nil
 
@@ -1372,7 +1364,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     Logger.info(
       "pr_watch.upkeep issue_id=#{entry.issue.id} issue_identifier=#{entry.issue.identifier} repo_key=#{state.repo_key} " <>
         "phase=#{entry.phase} rule=#{action.rule} action=#{action.kind} head_sha=#{ctx.read[:head_sha]} " <>
-        "outcome=#{outcome_name(outcome)} reason=#{inspect(action.reason)}"
+        "outcome=#{outcome_name(outcome)} reason=#{inspect(action.reason)}" <> upkeep_error(outcome)
     )
   end
 
@@ -1493,7 +1485,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # a step carries the ticket on to it: the code is behind the plan (a version written after the newest
   # coding run started) or the Conductor held it, else whether a check the next step owes is open. In
   # Merging, and in CI Fix on the way back to it, that is every open check;
-  # before it, a check a test or an attachment proves, as at the handoff (QA proves its own).
+  # before it, a `test` or `removed` check, as at the handoff (QA proves `qa_step` and `design_match`).
   defp merge_guard(%{phase: phase, issue: %{id: issue_id}, ticket: ticket}) when phase in @guarded_phases do
     case TicketJourney.outdated(issue_id) do
       nil -> if owed(issue_id, phase, ticket.origin) == [], do: :clear, else: :open_checks
@@ -1797,7 +1789,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp outcome_name({:error, _reason}), do: :error
   defp outcome_name(outcome), do: outcome
 
-  defp outcome_error({:error, reason}), do: inspect(reason)
+  defp upkeep_error({:error, error}), do: " error=#{inspect(error)}"
+  defp upkeep_error(_outcome), do: ""
+
+  defp outcome_error({:error, reason}), do: ErrorSentence.describe_failure("The action failed.", reason)
   defp outcome_error(_outcome), do: nil
 
   defp apply_opts(state), do: Keyword.take(state.opts, [:tracker, :github, :run_store, :self_heal, :fixer, :gh_runner, :symphony_repo_key, :terminal_states])

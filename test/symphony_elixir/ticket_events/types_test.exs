@@ -11,13 +11,20 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     pause.set pause.reason_added pause.reason_cleared pause.cleared
     question.asked question.answered question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
-    conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written check.proved check.waived
+    services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
+    ask.recorded plan.written check.proved check.waived check.reopened
     design.stored
+    run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
     infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
     infrastructure.provider_account_checked infrastructure.domain_provider_account_checked
-    infrastructure.enrolment_token_minted infrastructure.host_enrolled infrastructure.environment_saved infrastructure.secret_put
+    infrastructure.enrolment_token_minted infrastructure.host_enrolled infrastructure.environment_saved infrastructure.secret_put infrastructure.secret_refused
+    infrastructure.secret_removed
+    infrastructure.host_manifest_rendered infrastructure.host_reported
+    infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_recovered infrastructure.agent_update
+    infrastructure.pairing_code_minted infrastructure.machine_paired infrastructure.machine_credential_reissued
+    infrastructure.host_vm_settings_changed infrastructure.host_vm_settings_applied infrastructure.host_vm_settings_failed
+    infrastructure.host_silent infrastructure.host_heard_again infrastructure.host_vm_state_changed
   )
 
   describe "catalog/0" do
@@ -48,6 +55,24 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert Types.validate("note", %{text: "Waiting for CI (ci_wait)", signal: "ci_wait", signal_details: %{sha: "abc"}}, :machine, nil) ==
                {:ok, %{text: "Waiting for CI (ci_wait)", signal: "ci_wait", signal_details: %{sha: "abc"}}}
+    end
+
+    test "a QA run's end carries its build fault: the command, its exit status and its output" do
+      build = %{kind: "build", product: "Web", detail: "Web: prepare `make` exited with status 2: oops", command: "make", exit_status: 2, output: "oops"}
+      payload = %{run_id: "run-1", outcome: "failed", qa: %{gaps: [], evidence: [], app_started: false, faults: [build]}}
+      assert Types.validate("run.finished", payload, :machine, nil) == {:ok, payload}
+
+      negative = put_in(payload, [:qa, :faults], [%{build | exit_status: -1}])
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("run.finished", negative, :machine, nil)
+    end
+
+    test "a QA run's end with a build that printed nothing carries no output, which a blank one would be refused" do
+      silent = %{kind: "build", product: "Web", detail: "Web: prepare `make` exited with status 2: ", command: "make", exit_status: 2}
+      payload = %{run_id: "run-1", outcome: "failed", qa: %{gaps: [], evidence: [], app_started: false, faults: [silent]}}
+      assert Types.validate("run.finished", payload, :machine, nil) == {:ok, payload}
+
+      blank = put_in(payload, [:qa, :faults], [Map.put(silent, :output, "")])
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("run.finished", blank, :machine, nil)
     end
 
     test "a verdict carries the details it was given" do
@@ -120,6 +145,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
                {:error, {:invalid_payload, [:output]}}
 
       assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
+      refute "tests.ran" in Types.agent_types("implementation")
       assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100)}"
     end
 
@@ -327,7 +353,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     end
 
     test "a question is the machine's: asked, answered or withdrawn, each naming the question" do
-      asked = %{question_id: "q-1", title: "Ship it", question: "Should it ship today?", options: [%{label: "Ship"}], asked_by: %{kind: :run, name: "Implementation run 1"}}
+      asked = %{question_id: "q-1", title: "Ship it", question: "Should it ship today?", options: [%{label: "Ship"}], asked_by: %{kind: :run, name: "Code #1"}}
       tony = %{kind: :person, name: "Tony"}
       answered = %{question_id: "q-1", answer: "2", option: "Wait", option_number: 2, scope: :ticket, by: tony}
       withdrawn = %{question_id: "q-1", reason: "The ticket was cancelled", title: "Ship it"}
@@ -435,7 +461,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
   describe "agent_types/1" do
     test "a QA run and a Conductor turn also record findings, the runs that write the code a brief; every other run kind the same agent types; nothing else is an agent's" do
-      every = ~w(check.proved checklist.answered evidence finding.resolved note step.completed step.started tests.ran)
+      every = ~w(check.proved checklist.answered evidence finding.resolved note step.completed step.started)
       briefing = ~w(implementation rework review_feedback)
 
       assert Types.agent_types("qa") == Enum.sort(["finding.recorded" | every])
@@ -495,7 +521,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert Enum.map(step_fields, & &1.name) == ~w(step result environment links)
       refute Enum.any?(Types.schema("evidence").optional, &(&1.name == "artifacts"))
-      assert %{type: "enum", values: ~w(fixture live)} = Enum.find(step_fields, &(&1.name == "environment"))
+      assert %{type: "enum", values: ~w(fixture live host)} = Enum.find(step_fields, &(&1.name == "environment"))
 
       assert proof == [%{name: "step", type: "non_neg_integer"}, %{name: "test", type: "string", max: 500}]
       assert %{optional: [_head, %{name: "evidence", type: "any_of", of: [%{type: "string"}, %{type: "list"}]}]} = Types.schema("finding.resolved")
@@ -738,14 +764,15 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert %{required_when: %{field: "outcome", equals: "skipped"}} = Enum.find(Types.schema("step.completed").optional, &(&1.name == "reason"))
     end
 
-    test "the Window tests step's failing tests ride on its step.completed, bounded (TP-1569)" do
-      completed = fn attrs -> Types.validate("step.completed", Map.merge(%{step_id: "window_tests", title: "Window tests", mode: "machine"}, attrs), :machine, nil) end
-      failure = %{script: "macos/Tests/a.sh", title: "a test", exit_status: 3, printed: "it broke", base: %{exit_status: 0, printed: "fine"}}
-      paused = %{outcome: "paused", question_id: "q", reason: "Failed in the QA VM: the a test"}
+    test "the End-to-end tests step's failing suites ride on its step.completed, bounded (TP-1569)" do
+      completed = fn attrs -> Types.validate("step.completed", Map.merge(%{step_id: "e2e_tests", title: "End-to-end tests", mode: "machine"}, attrs), :machine, nil) end
+      failure = %{product: "Symphony.app", tool: "xcuitest", exit_status: 3, printed: "it broke"}
+      paused = %{outcome: "paused", question_id: "q", reason: "Failed: the Symphony.app suite (xcuitest) exited 3: it broke"}
 
       assert {:ok, %{failures: [^failure]}} = completed.(Map.put(paused, :failures, [failure]))
-      assert {:ok, %{failures: [%{exit_status: 1}]}} = completed.(Map.put(paused, :failures, [%{script: "s", title: "t", exit_status: 1}]))
+      assert {:ok, %{failures: [%{exit_status: 1}]}} = completed.(Map.put(paused, :failures, [%{product: "Web", tool: "playwright", exit_status: 1}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, [%{failure | printed: String.duplicate("a", 1_201)}]))
+      assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, [%{script: "s", title: "t", exit_status: 1}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, List.duplicate(failure, 11)))
     end
 
@@ -876,7 +903,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert Types.shape("finding.resolved") == "{finding_id: string, how: string(2000), head?: string, evidence?: string or [string]}"
 
       assert Types.shape("evidence") ==
-               "{caption: string(500), proof?: {step: integer, test: string(500)}, measures?: [measure] (at most 20), step?: string(200), result?: step_answer, environment?: fixture|live, links?: [string]}"
+               "{caption: string(500), proof?: {step: integer, test: string(500)}, measures?: [measure] (at most 20), step?: string(200), result?: step_answer, environment?: fixture|live|host, links?: [string]}"
 
       # An agent records only a delegated step, so a machine or orchestrated step's own fields are left out.
       started = Types.shape("step.started")
@@ -886,7 +913,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       completed = Types.shape("step.completed")
       assert completed =~ "returns_to?: string(200) (required when outcome is failed)"
-      assert completed =~ "reason?: string(300) (required when outcome is skipped, allowed when failed or paused)"
+      assert completed =~ "reason?: string(300) (required when outcome is skipped, allowed when failed or paused or empty)"
       assert completed =~ "result?: step_answer,"
       assert completed =~ "[{step: integer, status: pass|fail|blocked|skipped|unprovable|plan_mismatch, expected?: string(1500)"
       assert completed =~ "(at most 30)"
@@ -904,7 +931,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert Types.shape("hold.set") =~ "waits_on?: object"
       assert %{name: "mode", agent_values: ["delegated"], values: ~w(machine orchestrated delegated)} = Enum.find(Types.schema("step.started").required, &(&1.name == "mode"))
 
-      assert %{required_when: %{field: "outcome", equals: "skipped"}, allowed_when: ["failed", "paused"]} =
+      assert %{required_when: %{field: "outcome", equals: "skipped"}, allowed_when: ["failed", "paused", "empty"]} =
                Enum.find(Types.schema("step.completed").optional, &(&1.name == "reason"))
     end
   end

@@ -21,9 +21,9 @@ the wrong screen or state, or when an answer does not let you judge the step. Th
 `{"recheck": [<brief>, ...]}` to the answer file: at most three sessions, each brief in the shape
 of your plan's `walk` briefs (with `step`, `where`, `launch`, `do`, `expect`, `design`,
 `screenshots`, and `surface` and `group` when your plan's briefs carried one). A recheck that
-waits names its seconds for `qa_wait_check`, never a sleep; one that drags names its start and
-drop for `qa_drag`; one that measures names the elements by their QA names for
-`qa_measure_elements`. A size, gap, alignment, page, selection or focus an answer judged by eye from
+waits names its seconds for `ui_wait_for`, never a sleep; one that drags names its start and
+drop for `ui_drag`; one that measures names the elements by their QA names for
+`ui_measure`. A size, gap, alignment, page, selection or focus an answer judged by eye from
 a picture, where the app reports it, is not proof: ask for a recheck that reads it from the app.
 Give the same `group`
 to the briefs that share a screen and an app state, as in your plan: they are rechecked together in
@@ -64,9 +64,8 @@ Rules Symphony keeps on the verdict:
 - A step that needs a QA tool, a fixture page or the live server this pass does not have is
   {{status:unprovable}}, with what it needed in `details`; {{status:blocked}} is for a step that could not be judged
   for any other reason.
-- A QA harness fault (a click that fell back to `AXPress`, or was refused because of another app,
-  `qa_permission_missing`, `qa_helper_unavailable`, `qa_worker_*`) makes the verdict {{status:blocked}} with
-  the tool's message as `reason`.
+- A QA harness fault (an `environment_fault` answer, or a click refused because of another app)
+  makes the verdict {{status:blocked}} with the tool's message as `reason`.
 - A pass judges screens at the QA target (the window size Symphony set at launch); Symphony reports
   one that judged screens with no window sized to the target `inconclusive`. A hang or a crash a
   walk saw at that size is a {{status:fail}} naming the page and the window size.

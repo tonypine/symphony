@@ -48,6 +48,16 @@ When logging Codex execution lifecycle events, include:
 - `WorkspaceCleanup`: removes ended issues' workspaces outside the orchestrator. A removal task that crashes logs `Workspace cleanup failed:`, and one that cannot start logs `Failed to start workspace cleanup:`, both with issue context, `worker_host=` and `reason=`.
 - `PrWatch.Repo`: a ticket that turns silent logs one `pr_watch.silent_wait` line with issue context, `repo_key=`, `phase=`, `since=`, `rule=`, `bound=` and `reason=` (`docs/pr-ci-decisions.md#silent-waits`); a read that leaves under a tenth of GitHub's rate limit logs `pr_watch.rate_limit_low`.
   Each branch upkeep action the watcher applies or fails (`docs/pr-ci-decisions.md#upkeep`) logs one `pr_watch.upkeep` line with issue context, `repo_key=`, `phase=`, `rule=` (`U1` or `U2`), `action=` (`update_branch` or `rerun_failed`), `head_sha=`, `outcome=` (`applied` or `error`) and `reason=`; an upkeep already applied (on the head, or for U2 on the cancellation) logs nothing.
+- `Infrastructure.AgentUpdate` (Symphony keeping a host's agent on the build it serves): one
+  `agent_update` line per step, with `outcome=` (`sent` and `updated` at info, `failed` and `refused` at
+  warning), `host_id=`, `from=` and `to=` (the agent's build before and after, SHA-256) and `reason=` (why it
+  failed or was refused, `none` otherwise). The host agent logs its side as `agent.update ... outcome=`
+  (`declined`, `installed`, `committed`, `rolled_back`) with `from=` and `to=`.
+- `Infrastructure.RunnerBuild` (Symphony's build of a runner it lacks): `runner_build.started` and
+  `runner_build.done` at info, `runner_build.failed` at warning with `cause=` (`dirty_checkout`,
+  `docker_unavailable`, `timeout` or `failed`), `exit_status=` and `output_tail=` (the build's last
+  output lines, which the hold never shows), each with the ticket whose run asked (`issue_id=`,
+  `issue_identifier=`), `runner_tree=` and `platform=`.
 - `QaBuild` (the QA pre-build): `QA build queued`, `QA build started`, `QA build ready`,
   `QA build failed` (with `exit_status=`) and `QA build unavailable` (with `reason=`), each with
   `repo_key=`, `tree=`, `head_sha=` and the ticket that asked (`issue_identifier=`); a build asked
@@ -66,6 +76,19 @@ When logging Codex execution lifecycle events, include:
   `needs_person=`, `playbooks=`, the attempt, `retrying` or `self-healing`, and the block's reason.
 - `Codex.AppServer`: log session start/completion/error with issue context and `session_id`.
 - `McpServer`: log JSON decode/framing failures, handler crashes, and response-send failures with MCP method, tool name, request ID, MCP session ID, payload byte size, and transport when available. Raw payload logging must stay redacted and preview-limited.
+- `RemoteRuns.GitEndpoint` (a remote run's git through Symphony): each push it passed on logs one
+  `remote_runs.git_push` line with issue context, `repo_key=`, `run_id=`, `branch=`, `head_sha=`,
+  `recorded=` (whether its ticket event was stored) and `outcome=` (`pushed`, or `failed` at error
+  level with `undone=` and `reason=` when the push to GitHub failed). A `git http-backend` that ends
+  before its answer logs `git http-backend ended before its answer exit_status=`.
+- `RemoteRuns.ForwardedTools` (a remote run's forwarded tool): a tool that crashes or runs out of
+  time logs `remote_runs.forwarded_tool_failed` at error level with issue context, `run_id=`, `tool=`
+  and `reason=` (the exit, or `timeout`); the runner gets a fixed text. `RemoteRuns.PullRequestGate`
+  logs `remote_runs.pull_request_refused` with issue context, `branch=` and `reason=` when it cannot
+  read or check out the run's branch in Symphony's clone.
+- `RemoteRuns.RunQuestions`: an answer to a remote run's question that could not go down its host's
+  command stream logs `remote_runs.answer_unsent` at warning level with issue context, `run_id=`,
+  `question_id=` and `reason=` (`:no_host`, or the publish error).
 
 ## Audit Events
 

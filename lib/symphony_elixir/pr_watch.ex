@@ -453,13 +453,16 @@ defmodule SymphonyElixir.PrWatch do
     end
   end
 
-  defp records(opts), do: opts |> all_records() |> Enum.filter(& &1.pr_watch)
+  # The watched records: the store hands out only the ones that hold the watcher's facts.
+  defp records(opts), do: opts |> read_records(:list_watched_ticket_states) |> Enum.filter(& &1.pr_watch)
 
-  defp all_records(opts) do
+  defp all_records(opts), do: read_records(opts, :list_ticket_states)
+
+  defp read_records(opts, read) do
     store = store(opts)
 
     Enum.flat_map(repo_keys(opts), fn repo_key ->
-      case store.list_ticket_states(repo_key) do
+      case apply(store, read, [repo_key]) do
         records when is_list(records) -> Enum.map(records, &TicketState.normalize/1)
         {:error, _reason} -> []
       end

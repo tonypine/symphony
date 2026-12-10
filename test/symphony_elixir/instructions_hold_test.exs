@@ -278,7 +278,7 @@ defmodule SymphonyElixir.InstructionsHoldTest do
       write_workflow_file!(Workflow.workflow_file_path(), prompt: ~s(Step: {% render "no_such_partial" %}))
 
       assert_raise RuntimeError, ~r/template_render_error/, fn ->
-        AgentRunner.build_first_turn_prompt(render_issue(), instructions_check: fn _key -> {:ok, nil} end)
+        FirstTurnPrompt.build(render_issue(), instructions_check: fn _key -> {:ok, nil} end)
       end
 
       assert_raise RuntimeError, ~r/workflow_unavailable/, fn ->
@@ -313,7 +313,7 @@ defmodule SymphonyElixir.InstructionsHoldTest do
       end)
 
       state = :sys.get_state(pid)
-      assert %{error: "agent exited: Holding for the build of not-a-s: the instructions on main need it (the instructions did not render)"} = state.retry_attempts[issue_id]
+      assert %{error: "The run's instructions need a newer Symphony build, so it waits for that build."} = state.retry_attempts[issue_id]
     end
   end
 
@@ -347,7 +347,7 @@ defmodule SymphonyElixir.InstructionsHoldTest do
     %Issue{id: "render", identifier: "TP-1396", title: "Render", description: "", state: "In Progress", url: "https://example.org/TP-1396", labels: []}
   end
 
-  defp first_turn_prompt(opts), do: AgentRunner.build_first_turn_prompt(render_issue(), opts)
+  defp first_turn_prompt(opts), do: FirstTurnPrompt.build(render_issue(), opts)
 
   defp resolve(issues, compare), do: InstructionsHold.resolve(issues, @repo_key, opts(compare: compare))
 

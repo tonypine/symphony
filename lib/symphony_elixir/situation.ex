@@ -50,7 +50,11 @@ defmodule SymphonyElixir.Situation do
   retry with `cause: :sign_in`, `SymphonyElixir.UsageLimit.sign_in_failed?/1`): "Waiting: the agent
   can't sign in to Anthropic", with the provider's message and since when, never "Retrying".
 
-  `waiting_for_slot` is said only of a ticket that passed every dispatch condition but a free slot.
+  `waiting_for_slot` is said only of a ticket that passed every dispatch condition but a free slot,
+  on Symphony or, for a run that goes to a host's sandbox, on every host of its kind ("Host full").
+  Such a run whose repository has no manifest reads `paused_by_rule` "No manifest", one whose manifest on the base
+  branch Symphony refuses "Invalid manifest" with the loader's problems as its cause, and one no
+  enrolled host takes `paused_by_rule` "No host for linux" (or "macos").
   A dispatch skip reads `paused_by_rule` only when the orchestrator names the rule behind it (its
   entry's `rule`); any other skip is told by the gate that closed (its entry's `gate`), never by the
   slot: a run already on it, a claim in flight ("Starting"), Linear's relations or a plan being
@@ -184,7 +188,7 @@ defmodule SymphonyElixir.Situation do
     settings = settings || Config.settings!()
 
     %{
-      running: by_issue(snapshot, :running, &Map.take(&1, [:run_kind, :started_at, :step])),
+      running: by_issue(snapshot, :running, &(&1 |> Map.take([:run_kind, :started_at, :step]) |> put_setting_up(&1))),
       retrying: by_issue(snapshot, :retrying, &retry_facts(&1, now)),
       slot_waiting: by_issue(snapshot, :slot_waiting, &Map.take(&1, [:since, :reason, :ci_wait])),
       skipped: by_issue(snapshot, :dispatch_skipped, &Map.take(&1, [:since, :reason, :rule, :gate, :provider, :reserve, :cause, :error, :sign_in_since])),
@@ -282,9 +286,10 @@ defmodule SymphonyElixir.Situation do
       skip = Map.get(live.skipped, issue_id) || %{}
       retry = Map.get(live.retrying, issue_id)
 
-      running? = Map.has_key?(live.running, issue_id)
+      # A host run that sets up its sandbox reads otherwise than one whose agent works.
+      running = running_signature(Map.get(live.running, issue_id))
 
-      {issue_id, {running?, failure_retry?(retry), ci_retry?(retry), slot, skip[:rule], skip[:gate]}}
+      {issue_id, {running, failure_retry?(retry), ci_retry?(retry), slot, skip[:rule], skip[:gate]}}
     end)
   end
 
@@ -717,7 +722,8 @@ defmodule SymphonyElixir.Situation do
     run_kind = run_kind(started, running)
     label = run_label(started, run_kind)
     step = current_step(started, ctx.events) || live_step(running)
-    word = if step, do: "Working on the #{step.id} step", else: "Working"
+
+    word = working_word(running, step)
     run = %{id: started && Map.get(started.payload, :run_id), kind: run_kind, number: started && Map.get(started.payload, :run_number), label: label}
 
     base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
@@ -805,8 +811,90 @@ defmodule SymphonyElixir.Situation do
     base("paused_by_rule", "Paused", skip_cause(skip), "Starts when that clears.", skip[:since])
   end
 
-  defp skipped(gate, skip, _ctx) when gate in [:instructions_hold, :update_hold, :qa_build] do
+  defp skipped(gate, skip, _ctx) when gate in [:instructions_hold, :update_hold] do
     base("waiting_for_build", "Waiting for a build", skip_cause(skip), "It starts when the build is ready.", skip[:since])
+  end
+
+  # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
+  # clone, a clone not on this Mac, no manifest or one Symphony refuses, a kind no host takes, a capability no host has,
+  # every host of the kind full, a host that reports no platform, a runner tarball of the build
+  # Symphony does not hold (building it, its build failed, or a release that carries none), a Claude Code
+  # its host does not hold yet or whose checksum does not match, a private run image the host
+  # cannot pull, an address of Symphony a sandbox cannot reach (not HTTPS).
+  defp skipped(:no_clone, skip, _ctx) do
+    base("paused_by_rule", "No clone", skip_cause(skip), "It starts once symphony.yml names its repository's clone (workspace.source or workspace.repo).", skip[:since])
+  end
+
+  defp skipped(:clone_missing, skip, _ctx) do
+    base("paused_by_rule", "Clone missing", skip_cause(skip), "It starts once its repository's clone is on this Mac.", skip[:since])
+  end
+
+  defp skipped(:no_manifest, skip, _ctx) do
+    base("paused_by_rule", "No manifest", skip_cause(skip), "It starts once its repository has a .symphony/manifest.yml.", skip[:since])
+  end
+
+  defp skipped(:invalid_manifest, skip, _ctx) do
+    base("paused_by_rule", "Invalid manifest", skip_cause(skip), "It starts once a push to its repository's base branch brings a .symphony/manifest.yml Symphony takes.", skip[:since])
+  end
+
+  defp skipped(gate, skip, _ctx) when gate in [:no_linux_host, :no_macos_host] do
+    host_kind = if gate == :no_linux_host, do: "linux", else: "macos"
+    base("paused_by_rule", "No host for #{host_kind}", skip_cause(skip), "It starts once a #{host_kind} host is enrolled.", skip[:since])
+  end
+
+  defp skipped(:no_capable_host, skip, _ctx) do
+    base("paused_by_rule", skip[:reason] || "No host with what it needs", "No enrolled host has what its run needs.", "It starts once a host that has it reports.", skip[:since])
+  end
+
+  defp skipped(:no_free_slot, skip, _ctx), do: base("waiting_for_slot", "Host full", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
+
+  defp skipped(:start_refused, skip, _ctx) do
+    base("paused_by_rule", "Host refuses runs", skip_cause(skip), "It starts once the host's agent restarts or Symphony runs another build.", skip[:since])
+  end
+
+  defp skipped(:no_platform, skip, _ctx) do
+    base("paused_by_rule", "No host platform", skip_cause(skip), "It starts once its host reports the platform its sandboxes run.", skip[:since])
+  end
+
+  # The reason line says it all (`SymphonyElixir.Dispatch.HostHold`): since when the build runs,
+  # why it failed and when it is tried again, or that this build of Symphony carries no runner.
+  defp skipped(:runner_building, skip, _ctx), do: base("waiting_for_build", "Building the runner", skip_cause(skip), nil, skip[:since])
+  defp skipped(:runner_build_failed, skip, _ctx), do: base("waiting_for_build", "Runner build failed", skip_cause(skip), nil, skip[:since])
+  defp skipped(:no_runner, skip, _ctx), do: base("waiting_for_build", "No runner in this build", skip_cause(skip), nil, skip[:since])
+
+  defp skipped(:no_claude_code, skip, _ctx) do
+    base("waiting_for_build", "No Claude Code", skip_cause(skip), "It starts once its host has it.", skip[:since])
+  end
+
+  defp skipped(:claude_code_mismatch, skip, _ctx) do
+    base("paused_by_rule", "Claude Code checksum mismatch", skip_cause(skip), "It starts once Symphony pins a Claude Code whose checksum matches.", skip[:since])
+  end
+
+  defp skipped(:no_pull_credential, skip, _ctx) do
+    base("paused_by_rule", "No image pull credential", skip_cause(skip), "Add the pull credential in Settings › Infrastructure.", skip[:since])
+  end
+
+  defp skipped(:pull_credential_refused, skip, _ctx) do
+    base("paused_by_rule", "Image pull credential refused", skip_cause(skip), "It starts once the image pull credential is replaced in Settings › Infrastructure.", skip[:since])
+  end
+
+  defp skipped(:symphony_not_https, skip, _ctx) do
+    base("paused_by_rule", "Symphony not on HTTPS", skip_cause(skip), "It starts once Symphony's configured address for hosts is an https one.", skip[:since])
+  end
+
+  defp skipped(:claude_not_connected, skip, _ctx) do
+    base("paused_by_rule", "Claude not connected", skip_cause(skip), "Connect Claude on the Providers page", skip[:since])
+  end
+
+  defp skipped(:claude_connection_expired, skip, _ctx) do
+    base("paused_by_rule", "Claude connection expired", skip_cause(skip), "Reconnect Claude on the Providers page", skip[:since])
+  end
+
+  # A ticket whose run lives or waits on a host (`SymphonyElixir.Dispatch.HostRunHold`).
+  defp skipped(:host_run, skip, _ctx), do: base("working", "Working on a host", skip_cause(skip), "Symphony decides what comes next when the run ends.", skip[:since])
+
+  defp skipped(:host_run_awaiting, skip, _ctx) do
+    base("waiting_for_ci", "Waiting on GitHub", skip_cause(skip), "Symphony decides what comes next when GitHub reports, within the hour.", skip[:since])
   end
 
   # The run was due and did not start, for a reason the pass could not tell apart.
@@ -1201,6 +1289,18 @@ defmodule SymphonyElixir.Situation do
       _none_or_completed -> nil
     end
   end
+
+  defp running_signature(nil), do: false
+  defp running_signature(%{setting_up: true}), do: :setting_up
+  defp running_signature(_running), do: true
+
+  defp working_word(%{setting_up: true}, _step), do: "Setting up sandbox"
+  defp working_word(_running, nil), do: "Working"
+  defp working_word(_running, step), do: "Working on the #{step.id} step"
+
+  # A host run setting up its sandbox (`SymphonyElixir.RemoteRuns.SetupSteps`) says so.
+  defp put_setting_up(facts, %{host_run: %{setup: %{phase: "setting_up"}}}), do: Map.put(facts, :setting_up, true)
+  defp put_setting_up(facts, _entry), do: facts
 
   defp live_step(%{step: %{id: id} = step}) when is_binary(id), do: %{id: id, title: Map.get(step, :title), at: Map.get(step, :started_at)}
   defp live_step(_running), do: nil

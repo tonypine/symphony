@@ -16,33 +16,160 @@ defmodule SymphonyElixir.Infrastructure do
   An account's credential is checked by its provider's driver
   (`SymphonyElixir.Infrastructure.Drivers.Driver`) when the account is added and again on
   `check_provider_account/1` or `check_domain_provider_account/1`; the account keeps the result,
-  never the credential. The functions of the design that need OpenTofu, cloud-init, the host agent,
-  a plan, an apply, a deploy or a rendered manifest answer `{:error, :not_yet}`.
+  never the credential.
+
+  A host's agent talks to Symphony over the agent channel (`SymphonyElixir.Infrastructure.AgentUrl`):
+  it authenticates with its credential (`authenticate_agent/1`), fetches the manifest of what it must
+  run (`manifest_for_host/1`, one Compose project per environment), reads the application secrets
+  those projects name (`agent_secret/2`) and reports what runs (`report_host/2`). A machine reaches
+  the channel over the tailnet when a network account (Tailscale) exists: minting its enrolment
+  token mints the single-use key it joins with. The functions of the design that need OpenTofu, a
+  plan, an apply or a deploy answer `{:error, :not_yet}`.
   """
 
+  alias SymphonyElixir.BuildInfo
+  alias SymphonyElixir.ClaudeCode.Release
+
   alias SymphonyElixir.Infrastructure.{
+    AgentBinary,
+    AgentUpdate,
+    AgentUrl,
+    ClaudeLogin,
+    Compose,
     DomainProvider,
     DomainProviderAccount,
     Entity,
     Environment,
     EnvironmentRevision,
     Host,
+    HostManifest,
+    HostReport,
+    HostVm,
+    Pairing,
     Provider,
     ProviderAccount,
+    RunnerTarball,
     Secret,
     Seed,
     Store
   }
 
-  alias SymphonyElixir.Infrastructure.Drivers.Driver
+  alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
-  alias SymphonyElixir.{RunStore, TicketEvents}
+  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SetupSteps}
+  alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
   @kinds ~w(provider_credential enrolment_token application_secret opentofu_state)
+  # The scope of Symphony's own application secrets, which every repository's run credentials fall
+  # back to: no repository key starts with "@" (`SymphonyElixir.Config.SystemSchema`).
+  @symphony_scope "@symphony"
+  # Symphony's own secret that reads the private run image (`image_pull_credential/2`): its name is
+  # no variable name, so no run's credential names it.
+  @image_pull_credential "#{@symphony_scope}/image-pull:ghcr.io"
+  # Symphony's own secret every run on a host gets as Claude Code's token (`put_claude_token/1`).
+  @claude_credential "CLAUDE_CODE_OAUTH_TOKEN"
+  @claude_token "#{@symphony_scope}/#{@claude_credential}"
+  @claude_token_life_days 365
+  # The ends of a Claude login `ClaudeLogin.reason_message/1` words.
+  @claude_login_reasons ~w(claude_code_not_found no_pseudo_terminal no_authorization_url no_code finish_timeout replaced
+                           code_already_sent)a
+  # The sentence of each refusal that needs no detail to be read, whether it comes bare or tagged.
+  @refusal_sentences %{
+    not_found: "Symphony has no such record.",
+    unknown_provider: "Symphony knows no such provider.",
+    unknown_owner: "Symphony knows no such account or host.",
+    unknown_host: "Symphony knows no such host.",
+    host_is_a_machine: "That host is a machine: put the environment on its host VM.",
+    unknown_driver: "Symphony has no driver for that provider.",
+    unknown_domain_provider_account: "Symphony knows no such domain account.",
+    invalid_kind: "An account is a host account or a domain account.",
+    invalid_credentials: "The credentials must be named fields.",
+    invalid_enrolment_token: "That enrolment token isn't valid.",
+    enrolment_token_used: "That enrolment token was already used: mint another in Symphony.",
+    enrolment_token_expired: "That enrolment token has expired: mint another in Symphony.",
+    invalid_agent_url: "Symphony's address for hosts isn't a valid address.",
+    invalid_secret_name: "That secret name isn't valid.",
+    unknown_secret_kind: "Symphony keeps no such kind of secret.",
+    minted_only: "Only Symphony makes enrolment tokens.",
+    reserved_repository_id: "That repository name is reserved for Symphony.",
+    invalid_services: "The services aren't valid.",
+    invalid_domain: "That domain isn't valid.",
+    missing_owner: "Choose what it belongs to.",
+    missing_name: "Enter a name.",
+    exists: "That already exists.",
+    append_only: "That record can't be changed once written.",
+    not_yet: "Symphony can't do that yet.",
+    unreachable: "The provider could not be reached.",
+    unauthorized: "That isn't allowed.",
+    no_pull_credential: "Symphony has no credential to pull the run image.",
+    pull_credential_refused: "The registry refused Symphony's credential to pull the run image.",
+    not_built: "That build isn't available.",
+    unknown_arch: "Symphony has no build for that machine.",
+    unknown_platform: "Symphony has no build for that machine.",
+    unknown_tree: "Symphony has no build of that version.",
+    no_machine: "That host runs on no machine.",
+    not_a_machine: "That host isn't a machine.",
+    invalid_report: "The host's report isn't valid.",
+    invalid_command: "That command isn't valid.",
+    invalid_key: "Symphony's key for its saved secrets isn't valid.",
+    key_source_crashed: "Symphony couldn't read the key its saved secrets are kept with."
+  }
   # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
   @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
+  # The longest reason a refusal of a host's runs keeps.
+  @start_refusal_max 1_000
+  # The most of an ended runner's output a host's report keeps: the agent sends its last lines.
+  @runner_output_max 4_000
+  # The host agent's systemd unit: it starts after Docker and the network, and again when it stops.
+  @agent_unit """
+  [Unit]
+  Description=Symphony host agent
+  After=network-online.target docker.service
+  Wants=network-online.target docker.service
+
+  [Service]
+  ExecStart=/usr/local/bin/symphony-agent
+  Restart=always
+  RestartSec=10
+
+  [Install]
+  WantedBy=multi-user.target
+  """
+  # The host agent of a Mac's host VM: a launchd daemon, kept alive, so an update's exit starts it
+  # again on the new build.
+  @macos_agent_label "com.tonypine.symphony.agent"
+  @macos_agent_job """
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0">
+  <dict>
+  \t<key>Label</key>
+  \t<string>com.tonypine.symphony.agent</string>
+  \t<key>ProgramArguments</key>
+  \t<array>
+  \t\t<string>/opt/symphony/symphony-agent</string>
+  \t</array>
+  \t<key>RunAtLoad</key>
+  \t<true/>
+  \t<key>KeepAlive</key>
+  \t<true/>
+  \t<key>StandardErrorPath</key>
+  \t<string>/var/log/symphony-agent.log</string>
+  </dict>
+  </plist>
+  """
+  # Joins the tailnet with the single-use key, then forgets it.
+  @tailnet_commands [
+    "curl -fsSL https://tailscale.com/install.sh | sh",
+    "tailscale up --auth-key=\"$(cat /etc/symphony-agent/tailnet-auth-key)\" && rm -f /etc/symphony-agent/tailnet-auth-key"
+  ]
+  @report_statuses ~w(live applying failed)
+  @machine_fields ~w(vcpu ram_gb disk_gb cpu_percent ram_used_mb disk_used_gb disk_free_gb)
+  @vm_platforms ~w(hyperv orbstack none)
+  # The kinds of runs a host's agent takes (`capacity.host_kind`), as a repository manifest names them.
+  @host_kinds ~w(linux macos)
 
   # What the host and the domain accounts differ by: their entities, the field naming their provider
   # and the types of their events.
@@ -69,9 +196,21 @@ defmodule SymphonyElixir.Infrastructure do
 
   @typedoc """
   A minted enrolment token: the token, answered once, its secret's id, its expiry and the cloud-init
-  user-data that carries it to the machine (`enrolment_user_data/1`).
+  user-data that carries it to a Linux machine (`enrolment_user_data/2`). A Windows machine pairs
+  with a code instead (`mint_pairing_code/1`).
   """
-  @type enrolment_token :: %{token: String.t(), secret_id: String.t(), expires_at: String.t(), user_data: String.t()}
+  @type enrolment_token :: %{
+          token: String.t(),
+          secret_id: String.t(),
+          expires_at: String.t(),
+          user_data: String.t()
+        }
+
+  @typedoc """
+  What cloud-init carries besides the token: the agent channel's address and, when a network account
+  exists, the single-use key the machine joins the tailnet with.
+  """
+  @type enrolment :: %{agent_url: String.t(), tailnet_auth_key: String.t() | nil}
 
   @typedoc "An environment with its current revision (nil before its first save) and its host."
   @type environment_view :: %{environment: record(), revision: record() | nil, host: record() | nil}
@@ -183,22 +322,168 @@ defmodule SymphonyElixir.Infrastructure do
     end)
   end
 
+  @doc """
+  The host VM of machine `machine_id` (`SymphonyElixir.Infrastructure.HostVm`), made the first time,
+  with the cloud-init user-data its disk boots with to enrol as it. `opts`: `agent_url`, as
+  `mint_enrolment_token/2` takes it.
+  """
+  @spec enrol_host_vm(String.t(), keyword()) :: {:ok, %{host: record(), user_data: String.t()}} | error()
+  def enrol_host_vm(machine_id, opts \\ []) when is_binary(machine_id), do: HostVm.enrol(machine_id, opts)
+
+  @doc """
+  Restarts or recreates host VM `host_id` (`step`, `:restart` or `:recreate`) through its machine,
+  as `by` (`symphony` or `director`) asks: recorded on the host and its ledger with `events` (the
+  Director's `person.action`, `SymphonyElixir.DirectorMoves.recover_host/3`), then sent to the
+  machine's command stream.
+  """
+  @spec recover_host_vm(String.t(), HostVm.step(), String.t(), [Event.t()]) :: {:ok, record()} | error()
+  def recover_host_vm(host_id, step, by, events \\ []) when is_binary(host_id), do: HostVm.recover(host_id, step, by, now(), events)
+
+  @doc """
+  The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
+  "Recreate failed", "Restarting host", "Recreating host", or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
+  """
+  @spec host_status(record()) :: String.t() | nil
+  def host_status(host) when is_map(host), do: HostVm.status(host)
+
+  @doc "What machine `machine_id` reads of its host VM with each report: nil before it has one."
+  @spec host_vm_summary(String.t()) :: map() | nil
+  def host_vm_summary(machine_id) when is_binary(machine_id), do: HostVm.summary(machine_id)
+
+  @doc """
+  Host `host_id`'s name as a person reads it: its own, then its machine's in parentheses for a host
+  VM (`symphony-host (tonypine-m2)`); nil for a host Symphony does not know.
+  """
+  @spec host_name(String.t()) :: String.t() | nil
+  def host_name(host_id) when is_binary(host_id) do
+    Store.read(fn -> host_name_with_machine(Store.get(Host, host_id)) end)
+  end
+
+  defp host_name_with_machine(%{name: name, machine_id: machine_id}) when is_binary(name) and is_binary(machine_id) do
+    case Store.get(Host, machine_id) do
+      %{name: machine} when is_binary(machine) -> "#{name} (#{machine})"
+      _machine -> name
+    end
+  end
+
+  defp host_name_with_machine(%{name: name}) when is_binary(name), do: name
+  defp host_name_with_machine(_host), do: nil
+
   @doc "Creates a host at a provider through its driver: not yet."
   @spec create_host(String.t(), map()) :: error()
   def create_host(_account_id, _attrs), do: {:error, :not_yet}
 
-  @doc "Records what a host's agent reported: not yet."
-  @spec report_host(String.t(), map()) :: error()
-  def report_host(_host_id, _report), do: {:error, :not_yet}
+  @doc """
+  The host whose agent holds `credential` (`agc_<id>.<random>`, answered once by `enrol_host/2`):
+  found by the credential's id, matched by its SHA-256. Anything else is `:unauthorized`.
+  """
+  @spec authenticate_agent(String.t()) :: {:ok, record()} | {:error, :unauthorized}
+  def authenticate_agent(credential) when is_binary(credential) do
+    with [credential_id, _random] <- String.split(credential, ".", parts: 2),
+         %{agent_credential_hash: stored} = host when is_binary(stored) <- Store.read(fn -> credential_host(credential_id) end),
+         true <- Plug.Crypto.secure_compare(stored, hash(credential)) do
+      {:ok, host}
+    else
+      _refused -> {:error, :unauthorized}
+    end
+  end
+
+  @doc """
+  Records what a host's agent reported on one loop: its `status` (`live`, `applying`, `failed`),
+  the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
+  `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}, and `vm_platform`: #{Enum.join(@vm_platforms, ", ")}), the
+  run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`, the
+  `capabilities` it offers runs, such as `node` with its version, the `platform` its sandboxes run,
+  which picks the runner a run on it gets, and the `run_images` it holds, whose runs need no image
+  pull), the
+  `error` when it failed, its `agent_version`, the SHA-256 of its agent's program (`agent_digest`)
+  and the architecture it was built for (`agent_arch`, as `GET /agent/binary/:arch` names them),
+  and when its agent started (`agent_started_at`). A
+  machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
+  `address`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
+  its run.start is still `starting`, and for each sandbox's latest started run whether its
+  `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
+  `status` and the end of its `output`), which ends a run whose runner is gone, or that the host
+  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`).
+
+  Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
+  services and the status, what Settings › Infrastructure shows, the capacity a valid one
+  reported, which places remote runs: `SymphonyElixir.RemoteRuns.Placement`, the runs it
+  reported, which Symphony's startup reads again, and when its agent started, which ends a refusal
+  of its runs: `run_start_refusal/1`). A report that changes the status,
+  the services, the manifest or the error is also a `host_reports` row and an
+  `infrastructure.host_reported` event, and settles the environments of its manifest: `live` sets
+  each one's `applied_revision_id` to the revision the manifest carries, `failed` marks it failed
+  with the error as its `cause`.
+
+  An agent on another build than the one Symphony serves is updated once its host has no run going
+  (`SymphonyElixir.Infrastructure.AgentUpdate`).
+
+  A host VM's report from an agent started after its recovery step ends the recovery; a machine's
+  report records a step its agent could not carry out (`host_vm.last_command`) and decides its host
+  VM's recovery (`SymphonyElixir.Infrastructure.HostVm`).
+  """
+  @spec report_host(String.t(), map()) :: {:ok, record()} | error()
+  def report_host(host_id, report) when is_binary(host_id) and is_map(report) do
+    now = now()
+
+    with {:ok, report} <- read_report(report),
+         {:ok, host} <- fn -> record_report(host_id, report, now) end |> Store.write() |> drop_events() do
+      if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
+      RunnerLoss.after_host_report(host, report.runs, now)
+      :ok = notify_setup_steps(report.runs)
+      :ok = AgentUpdate.after_report(host.id, now)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  Records each host (a machine included) silent past Placement's window at `now`
+  (`SymphonyElixir.RemoteRuns.Placement.silent_after_seconds/0`) that was not yet: its `silent_at`
+  and an `infrastructure.host_silent` event, once per silence; its next report clears it. A host
+  that never reported is not silent: it has not started. Runs at each poll with the check of silent
+  hosts' runs (`SymphonyElixir.RemoteRuns.RunnerLoss.start_silence_check/1`).
+  """
+  @spec record_silent_hosts(DateTime.t()) :: :ok | error()
+  def record_silent_hosts(%DateTime{} = now) do
+    write_silences = fn ->
+      events =
+        for %{last_reported_at: reported_at} = host <- Store.all(Host),
+            is_binary(reported_at),
+            Map.get(host, :silent_at) == nil,
+            silent_past_window?(reported_at, now) do
+          {:ok, _host} = Store.update(Host, host.id, %{silent_at: DateTime.to_iso8601(now)}, now)
+          event("infrastructure.host_silent", %{host_id: host.id, last_reported_at: reported_at}, now)
+        end
+
+      {:ok, :ok, events}
+    end
+
+    with {:ok, :ok} <- write_silences |> Store.write() |> drop_events(), do: :ok
+  end
+
+  # A host's last_reported_at is the time Symphony itself wrote, as Placement reads it.
+  defp silent_past_window?(reported_at, now) do
+    {:ok, at, _offset} = DateTime.from_iso8601(reported_at)
+    DateTime.diff(now, at) > Placement.silent_after_seconds()
+  end
 
   @doc """
   Mints an enrolment token for `owner_id`: a provider account (the host that enrols is new, under
   it) or a host (the host that enrols is that one). The token is single use and expires in an hour;
   its value is kept in the secret store and answered here once, with its expiry and the user-data a
-  machine boots with to enrol (`enrolment_user_data/1`).
+  machine boots with to enrol (`enrolment_user_data/2`).
+
+  `opts`' `platform` `macos` answers a macOS host VM's provisioning script
+  (`macos_enrolment_script/2`) in place of cloud-init's user-data: a Mac's host VM has no cloud-init.
+
+  The user-data names the agent channel's address: `opts`' `agent_url` (a home-network address, say),
+  else the tailnet's (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`); with neither, the mint is
+  refused (`:no_agent_url`). When a network account exists, its driver mints the key the machine
+  joins the tailnet with, valid as long as the token; a refused key refuses the mint.
   """
-  @spec mint_enrolment_token(String.t()) :: {:ok, enrolment_token()} | error()
-  def mint_enrolment_token(owner_id) when is_binary(owner_id) do
+  @spec mint_enrolment_token(String.t(), keyword()) :: {:ok, enrolment_token()} | error()
+  def mint_enrolment_token(owner_id, opts \\ []) when is_binary(owner_id) and is_list(opts) do
     now = now()
     expires_at = now |> DateTime.add(@enrolment_token_seconds) |> DateTime.to_iso8601()
     secret_id = Entity.new_id("sec", now)
@@ -208,40 +493,321 @@ defmodule SymphonyElixir.Infrastructure do
     minted = event("infrastructure.enrolment_token_minted", %{secret_id: secret_id, owner_id: owner_id, expires_at: expires_at}, now)
 
     with :ok <- Store.read(fn -> token_owner(owner_id) end),
+         {:ok, agent_url} <- agent_url(Keyword.get(opts, :agent_url)),
+         {:ok, tailnet_auth_key} <- tailnet_auth_key(),
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       token = secret_id <> "." <> value
-      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: enrolment_user_data(token)}}
+      enrolment = %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key}
+
+      user_data =
+        if Keyword.get(opts, :platform) == "macos",
+          do: macos_enrolment_script(token, enrolment),
+          else: enrolment_user_data(token, enrolment)
+
+      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}}
     end
   end
 
   @doc """
-  The cloud-init user-data a machine boots with to enrol under an enrolment token (Owned's Add a
-  machine…): the packages a host runs on, and the token written where the host agent reads it, for
-  root only. The token is the only secret it carries. The agent's own install joins it in the
-  host agent's ticket (layer 4a of the design).
+  Mints a pairing code under `owner_id` (Owned's account), for a machine that joins from the
+  onboarding page (`/join`): `XXXX-XXXX`, valid 10 minutes and once
+  (`SymphonyElixir.Infrastructure.Pairing`), answered here once with its expiry.
   """
-  @spec enrolment_user_data(String.t()) :: String.t()
-  def enrolment_user_data(token) when is_binary(token) do
-    """
-    #cloud-config
-    packages: [docker.io, caddy]
-    write_files:
-      - path: /etc/symphony-agent/enrolment-token
-        permissions: "0600"
-        content: #{token}
-    """
+  @spec mint_pairing_code(String.t()) :: {:ok, %{code: String.t(), expires_at: String.t()}} | error()
+  def mint_pairing_code(owner_id) when is_binary(owner_id), do: Pairing.mint(owner_id)
+
+  @doc """
+  Trades a pairing code a machine's agent posted from `address` for the machine's enrolment: the
+  machine (named and described by `machine_facts`) and its agent's credential, answered once
+  (`SymphonyElixir.Infrastructure.Pairing.redeem/4`).
+  """
+  @spec pair_machine(String.t(), map(), String.t()) ::
+          {:ok, %{credential: String.t(), machine_id: String.t()}} | error()
+  def pair_machine(code, machine_facts, address) when is_binary(code) and is_map(machine_facts) and is_binary(address),
+    do: Pairing.redeem(code, machine_facts, address)
+
+  @doc """
+  Enrols a machine under `owner_id` (a provider account) without a token, once its pairing code was
+  spent (`SymphonyElixir.Infrastructure.Pairing`): a host of kind `machine` named `attrs`' `name`,
+  holding the `cpu_cores`, `memory_gb` and `disk_free_gb` it paired with as its first figures (its
+  host VM's settings are chosen from them), and its agent's credential, answered here once.
+  `attrs`' `created_by` `symphony` marks a machine Symphony enrolled itself (the Mac it runs on:
+  `SymphonyElixir.Infrastructure.ThisMac`); a paired one is a person's. Such a machine names its
+  hardware (`machine_identity`, the Mac's hardware UUID): when Symphony already enrolled a machine of
+  that identity, that machine gets a new credential (the old one stops authenticating) and its name,
+  and no second machine is made (`infrastructure.machine_credential_reissued`).
+  """
+  @spec enrol_machine(String.t(), map()) :: {:ok, %{host: record(), agent_credential: String.t()}} | error()
+  def enrol_machine(owner_id, attrs) when is_binary(owner_id) and is_map(attrs) do
+    now = now()
+    credential_id = Entity.new_id("agc", now)
+    credential = credential_id <> "." <> random()
+    enrolment = %{credential_id: credential_id, hash: hash(credential)}
+
+    with {:ok, host, _events} <- Store.write(fn -> enrolled_machine(owner_id, enrolment, attrs, now) end) do
+      {:ok, %{host: host, agent_credential: credential}}
+    end
+  end
+
+  defp enrolled_machine(owner_id, enrolment, attrs, now) do
+    case symphonys_machine(attr(attrs, :created_by), attr(attrs, :machine_identity)) do
+      nil -> paired_machine(owner_id, enrolment, attrs, now)
+      machine -> reissued_credential(machine, enrolment, attrs, now)
+    end
+  end
+
+  # The machine Symphony enrolled for the hardware `identity`, if any.
+  defp symphonys_machine("symphony", identity) when is_binary(identity) and identity != "" do
+    Host
+    |> Store.where(:machine_identity, identity)
+    |> Enum.find(&(&1.kind == "machine" and &1.created_by == "symphony"))
+  end
+
+  defp symphonys_machine(_created_by, _identity), do: nil
+
+  defp reissued_credential(machine, enrolment, attrs, now) do
+    with {:ok, name} <- name(attrs) do
+      changes = %{name: name, agent_credential_id: enrolment.credential_id, agent_credential_hash: enrolment.hash}
+      {:ok, host} = Store.update(Host, machine.id, changes, now)
+      {:ok, host, [event("infrastructure.machine_credential_reissued", %{host_id: host.id, name: name}, now)]}
+    end
+  end
+
+  defp paired_machine(owner_id, enrolment, attrs, now) do
+    figures = %{"vcpu" => attr(attrs, :cpu_cores), "ram_gb" => attr(attrs, :memory_gb), "disk_free_gb" => attr(attrs, :disk_free_gb)}
+
+    with %{} = account <- Store.get(ProviderAccount, owner_id) || {:error, {:unknown_owner, owner_id}},
+         {:ok, name} <- name(attrs) do
+      fields = %{
+        name: name,
+        kind: "machine",
+        provider_account_id: account.id,
+        created_by: if(attr(attrs, :created_by) == "symphony", do: "symphony", else: "person"),
+        machine_identity: if(attr(attrs, :created_by) == "symphony", do: attr(attrs, :machine_identity)),
+        ingress_mode: "tunnel",
+        enrolled_at: DateTime.to_iso8601(now),
+        agent_credential_id: enrolment.credential_id,
+        agent_credential_hash: enrolment.hash,
+        agent_version: attr(attrs, :agent_version),
+        last_report: machine_figures(figures)
+      }
+
+      host = Entity.new(Host, fields, now)
+      :ok = Store.insert(Host, host)
+      {:ok, host, [event("infrastructure.machine_paired", %{host_id: host.id, provider_account_id: account.id, name: name}, now)]}
+    end
   end
 
   @doc """
-  The sentence a person reads for a refusal that has one: the driver's reason for a credential
-  refused on an add that required an accepted check, and what still uses an account a Remove
-  refuses. Nil for any other refusal.
+  Changes the settings of a machine's host VM (`host_id`: the machine or its host VM) to `settings`
+  (`cpu_cores`, `memory_gb`, `disk_gb`), as `by` asks: `mac_app` (Settings › Infrastructure) or
+  `machine_page` (the agent's page on the machine). The one write path for both: the wanted settings
+  and a `person.action` (`change_host_vm_settings`, with `by`) in one transaction, then the VM drains
+  and they are applied once it holds no run (`SymphonyElixir.Infrastructure.HostVm.change_settings/5`).
   """
-  @spec refusal_message(term()) :: String.t() | nil
+  @spec change_host_vm_settings(String.t(), map(), String.t()) :: {:ok, record()} | error()
+  def change_host_vm_settings(host_id, settings, by) when is_binary(host_id) and is_map(settings) and by in ["mac_app", "machine_page"] do
+    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+    payload = Map.merge(%{action: "change_host_vm_settings", host_id: host_id, by: by}, settings_fields(settings))
+    {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", payload, actor: {:person, "the Director"})
+    HostVm.change_settings(host_id, settings, by, now(), [action])
+  end
+
+  defp settings_fields(settings) do
+    for field <- ~w(cpu_cores memory_gb disk_gb)a, value = attr(settings, field), is_integer(value) and value >= 0, into: %{}, do: {field, value}
+  end
+
+  @doc """
+  What machine `machine_id`'s page reads of its host VM's settings: `current`, `wanted`, `failed`,
+  `limits` and `suggested` (`SymphonyElixir.Infrastructure.HostVm.settings_view/1`); nil for a host
+  that is no machine, or one that has not said what it has.
+  """
+  @spec host_vm_settings(String.t()) :: map() | nil
+  def host_vm_settings(machine_id) when is_binary(machine_id) do
+    case Store.read(fn -> Store.get(Host, machine_id) end) do
+      %{kind: "machine"} = machine -> HostVm.settings_view(machine)
+      _other -> nil
+    end
+  end
+
+  @doc """
+  Whether the host `host` drains, `hosts` being every host (`list_hosts/0`): a host VM for a settings
+  change of its machine, any host while an update of its agent is in flight. Placement puts no new
+  run on it.
+  """
+  @spec host_draining?(record(), [record()]) :: boolean()
+  def host_draining?(host, hosts) when is_map(host) and is_list(hosts), do: HostVm.draining?(host, hosts) or AgentUpdate.updating?(host)
+
+  @doc """
+  After a run on host `host_id` finished (its spec forgotten): a settings change its machine waits
+  to apply is sent when that was its last run, and so is an update of its agent
+  (`SymphonyElixir.Infrastructure.AgentUpdate`).
+  """
+  @spec after_run_finished(String.t()) :: :ok
+  def after_run_finished(host_id) when is_binary(host_id) do
+    :ok = HostVm.apply_settings_when_drained(host_id)
+    AgentUpdate.after_report(host_id)
+  end
+
+  @doc """
+  The cloud-init user-data a machine (Ubuntu 24.04) boots with to enrol under an enrolment token
+  (Owned's Add a machine…). It installs Docker with Compose, writes the token (root only) and the
+  agent channel's address where the host agent reads them, joins the tailnet when it carries a key
+  (the key file is removed once used), downloads the agent from the channel
+  (`<agent_url>/binary/<arch>`) and starts it as the `symphony-agent` service. The token and the
+  tailnet key are the only secrets it carries, both single use.
+  """
+  @spec enrolment_user_data(String.t(), enrolment()) :: String.t()
+  def enrolment_user_data(token, %{agent_url: agent_url} = enrolment) when is_binary(token) and is_binary(agent_url) do
+    tailnet_auth_key = Map.get(enrolment, :tailnet_auth_key)
+
+    files = [
+      {"/etc/symphony-agent/enrolment-token", "0600", token},
+      {"/etc/symphony-agent/url", "0644", agent_url},
+      {"/etc/systemd/system/symphony-agent.service", "0644", @agent_unit}
+    ]
+
+    files = if tailnet_auth_key, do: files ++ [{"/etc/symphony-agent/tailnet-auth-key", "0600", tailnet_auth_key}], else: files
+
+    commands =
+      if(tailnet_auth_key, do: @tailnet_commands, else: []) ++
+        [
+          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5 -o /usr/local/bin/symphony-agent \"$(cat /etc/symphony-agent/url)/binary/$(dpkg --print-architecture)\"",
+          "chmod 0755 /usr/local/bin/symphony-agent",
+          "systemctl enable --now docker",
+          "systemctl daemon-reload",
+          "systemctl enable --now symphony-agent"
+        ]
+
+    Enum.join(
+      [
+        "#cloud-config",
+        "package_update: true",
+        "packages: [docker.io, docker-compose-v2, curl]",
+        "write_files:",
+        Enum.map_join(files, "\n", fn {path, permissions, content} ->
+          "  - path: #{path}\n    permissions: \"#{permissions}\"\n    content: #{Jason.encode!(content)}"
+        end),
+        "runcmd:",
+        Enum.map_join(commands, "\n", &"  - [sh, -c, #{Jason.encode!(&1)}]")
+      ],
+      "\n"
+    ) <> "\n"
+  end
+
+  @doc """
+  The script a Mac's host VM (a macOS guest of tart, which has no cloud-init) is provisioned with,
+  run as root in the guest by the Mac's machine agent (`tart exec`, on its standard input, so the
+  token is on no command line). It writes the token (root only) and the agent channel's address where
+  the host agent reads them, gives the guest's file system a disk the machine grew, installs mise
+  at `/opt/homebrew/bin/mise` when the guest has none (the runners and the runtime cache run it),
+  joins the tailnet when it carries a key (the key file is removed once used), downloads the agent
+  from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent`, has it
+  make the desktop user desktop jobs run as and macOS's auto-login of it (`symphony-agent
+  desktop-user`), and installs it as the `#{@macos_agent_label}` launchd daemon, kept alive, which
+  starts it again after an update (`SymphonyElixir.Infrastructure.AgentUpdate`). The script does not
+  start the daemon: the machine restarts the VM once the script ends, so the desktop user logs in at
+  that boot and the daemon starts with it, and no restart cuts the agent's enrolment short. Homebrew runs as the user who owns it, never
+  as root. The token and the tailnet key are the only secrets it carries, both single use.
+  """
+  @spec macos_enrolment_script(String.t(), enrolment()) :: String.t()
+  def macos_enrolment_script(token, %{agent_url: agent_url} = enrolment) when is_binary(token) and is_binary(agent_url) do
+    tailnet_auth_key = Map.get(enrolment, :tailnet_auth_key)
+
+    tailnet =
+      if tailnet_auth_key,
+        do: [
+          "(umask 077 && printf '%s' #{shell_quote(tailnet_auth_key)} > /etc/symphony-agent/tailnet-auth-key)",
+          "[ -x /opt/homebrew/bin/tailscale ] || brew install --quiet tailscale",
+          "/opt/homebrew/bin/tailscaled install-system-daemon",
+          "tries=0",
+          "until /opt/homebrew/bin/tailscale up --auth-key=\"$(cat /etc/symphony-agent/tailnet-auth-key)\"; do",
+          "  tries=$((tries + 1)); [ \"$tries\" -lt 30 ] || exit 1; sleep 2",
+          "done",
+          "rm -f /etc/symphony-agent/tailnet-auth-key"
+        ],
+        else: []
+
+    Enum.join(
+      [
+        "#!/bin/sh",
+        "# Symphony's host VM on a Mac: the host agent, enrolled with a single-use token.",
+        "set -eu",
+        "umask 022",
+        "mkdir -p /etc/symphony-agent /opt/symphony",
+        "printf '%s' #{shell_quote(agent_url)} > /etc/symphony-agent/url",
+        "(umask 077 && printf '%s' #{shell_quote(token)} > /etc/symphony-agent/enrolment-token)",
+        "# The disk the machine grew, given to the guest's file system.",
+        "diskutil apfs resizeContainer disk0s2 0 >/dev/null 2>&1 || true",
+        "# Homebrew refuses root: it runs as the user who owns it.",
+        "brew_owner=$(stat -f %Su /opt/homebrew)",
+        "brew() { sudo -u \"$brew_owner\" -H env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 /opt/homebrew/bin/brew \"$@\"; }",
+        "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise"
+      ] ++
+        tailnet ++
+        [
+          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5 -o /opt/symphony/symphony-agent.new \"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\"",
+          "chmod 0755 /opt/symphony/symphony-agent.new",
+          "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent",
+          "# The desktop user desktop jobs run as, logged in by macOS from the next boot.",
+          "/opt/symphony/symphony-agent desktop-user",
+          "# Started at boot: the machine restarts the VM once this script ends.",
+          "cat > /Library/LaunchDaemons/#{@macos_agent_label}.plist <<'PLIST'",
+          String.trim_trailing(@macos_agent_job),
+          "PLIST"
+        ],
+      "\n"
+    ) <> "\n"
+  end
+
+  # A text in single quotes for sh: a quote inside closes, escapes and reopens.
+  defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+  @doc """
+  The sentence a person reads for a refusal: the driver's reason for a credential refused on an add
+  that required an accepted check, what still uses an account a Remove refuses, a mint with no
+  address for the agent channel, the secret store's state, a Claude login's end
+  (`ClaudeLogin.reason_message/1`). Any other refusal gets one plain sentence: no reason term ever
+  reaches a person.
+  """
+  @spec refusal_message(term()) :: String.t()
   def refusal_message({:credential_refused, reason}) when is_binary(reason), do: reason
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
-  def refusal_message(_reason), do: nil
+  def refusal_message(:no_agent_url), do: "Symphony has no address a machine can reach it at: start Tailscale on this Mac."
+  def refusal_message({:invalid_settings, reasons}) when is_list(reasons), do: Enum.join(reasons, " ")
+  def refusal_message(:settings_being_applied), do: "The host VM is applying its settings; change them once it has."
+  def refusal_message(:no_machine_facts), do: "The machine has not said what it has yet."
+  def refusal_message(:expired), do: "This code has expired: mint another in Symphony."
+  def refusal_message(:used), do: "This code was already used: mint another in Symphony."
+  def refusal_message(:unknown), do: "Symphony knows no such code."
+  def refusal_message(:too_many_attempts), do: "Too many wrong codes: try again in 10 minutes."
+
+  def refusal_message({:secret_store_unreadable, :decrypt_failed}),
+    do: "Symphony can't read its saved secrets: the key it keeps them with has changed."
+
+  def refusal_message({:secret_store_unreadable, _reason}), do: "Symphony can't read its saved secrets."
+  def refusal_message(:key_missing), do: "Symphony's saved secrets were locked with a key it can no longer find."
+  def refusal_message({:secret_store_unavailable, _reason}), do: "Symphony can't open its saved secrets: the key they are kept with could not be read."
+  def refusal_message(:secret_store_not_started), do: "Symphony's secret store isn't running."
+  def refusal_message({:missing_field, "code"} = reason), do: ClaudeLogin.reason_message(reason)
+  def refusal_message({:missing_field, field}) when is_binary(field), do: "Enter the #{words(field)}."
+  def refusal_message({:invalid_field, field}) when is_binary(field), do: "The #{words(field)} isn't valid."
+  def refusal_message(reason) when reason in @claude_login_reasons, do: ClaudeLogin.reason_message(reason)
+
+  def refusal_message({tag, _detail} = reason) when tag in [:claude_login_failed, :claude_code_exited, :unknown_login],
+    do: ClaudeLogin.reason_message(reason)
+
+  def refusal_message({:missing_credential_fields, [_ | _] = fields}), do: "Enter the #{listed(fields)}."
+  def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
+  def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."
+  def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
+  def refusal_message(tag) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
+  def refusal_message(_reason), do: "Symphony couldn't do that."
+
+  defp listed(fields), do: Enum.map_join(fields, ", ", &words(to_string(&1)))
+
+  defp words(field), do: String.replace(field, "_", " ")
 
   @doc """
   Trades an enrolment token for a host: a new host under the token's provider account (`attrs`
@@ -300,7 +866,8 @@ defmodule SymphonyElixir.Infrastructure do
   environment the first time, and answers the revision. `attrs` holds its `host_id`, its `services`
   (from the catalogue: #{Enum.join(@catalogue, ", ")}; a service that is absent is off), its
   `domain` (with its `domain_provider_account_id`), its `rollout`, who saved it (`saved_by`) and,
-  optionally, the environment's `status`. The revision is the environment's current one; nothing is
+  optionally, the environment's `status`. Its host is a host, not a machine (`kind: "machine"`, whose
+  agent runs its host VM and fetches no manifest). The revision is the environment's current one; nothing is
   applied.
   """
   @spec save_environment(String.t(), String.t(), map()) :: {:ok, record()} | error()
@@ -308,7 +875,8 @@ defmodule SymphonyElixir.Infrastructure do
     now = now()
 
     fn ->
-      with :ok <- known(Host, attr(attrs, :host_id), :unknown_host),
+      with :ok <- repository_key(repository_id),
+           :ok <- environment_host(attr(attrs, :host_id)),
            :ok <- catalogue(attr(attrs, :services) || %{}),
            :ok <- domain_account(attr(attrs, :domain)) do
         save_revision(repository_id, name, attrs, now)
@@ -330,9 +898,373 @@ defmodule SymphonyElixir.Infrastructure do
   @spec publish_deploy(String.t(), String.t()) :: error()
   def publish_deploy(_repository_id, _tree), do: {:error, :not_yet}
 
-  @doc "The manifest a host's agent fetches: not yet."
-  @spec manifest_for_host(String.t()) :: error()
-  def manifest_for_host(_host_id), do: {:error, :not_yet}
+  @doc """
+  What the host `host_id` must run, as its agent fetches it: one Compose project per environment on
+  it whose current revision runs a service the renderer knows (`SymphonyElixir.Infrastructure.Compose`).
+  A password a project reads and the secret store lacks is generated first, as an application
+  secret. A new `host_manifests` row (and an `infrastructure.host_manifest_rendered` event) is
+  written only when what the host must run changed; otherwise the last one is answered.
+  """
+  @spec manifest_for_host(String.t()) :: {:ok, record()} | error()
+  def manifest_for_host(host_id) when is_binary(host_id) do
+    with {:ok, rendered} <- Store.read(fn -> host_projects(host_id) end),
+         :ok <- generate_secrets(rendered) do
+      now = now()
+
+      fn -> put_manifest(host_id, rendered, now) end
+      |> Store.write()
+      |> drop_events()
+    end
+  end
+
+  @doc """
+  The value of the application secret `name` for the agent of `host_id`: only a secret of a
+  repository with an environment on that host; any other name is `:not_found`.
+  """
+  @spec agent_secret(String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
+  def agent_secret(host_id, name) when is_binary(host_id) and is_binary(name) do
+    with names when is_list(names) <- secret_names_for_host(host_id),
+         true <- name in names,
+         %{id: secret_id} <- Store.read(fn -> application_secret(name) end),
+         {:ok, value} <- Vault.fetch(secret_id) do
+      {:ok, value}
+    else
+      _none -> {:error, :not_found}
+    end
+  end
+
+  @doc """
+  The value a remote run asks its host's agent for (`GET /agent/secrets?name=&run_id=`): the run
+  `run_id` must be placed on `host_id` (its spec's `host_id`) and `name` one the spec names, as a
+  credential (`credentials`) or a secret its repository's manifest lists (`secrets`, the
+  toolchain's or a check's). The value is the application secret `<repository>/<name>` a person
+  put; a credential the repository has none of falls back to Symphony's own, `@symphony/<name>`, so
+  a credential every run uses (the Claude token Connect Claude stores, `put_claude_token/1`) is
+  put once. Any other run, host or name is `:not_found`.
+  """
+  @spec run_secret(String.t(), String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
+  def run_secret(host_id, run_id, name) when is_binary(host_id) and is_binary(run_id) and is_binary(name) do
+    with {:ok, %{host_id: ^host_id, ticket: %{repo_key: repo_key}} = spec} <- RunSpec.stored(run_id),
+         true <- name in run_secret_names(spec),
+         %{id: secret_id} <- Store.read(fn -> run_application_secret(repo_key, name, spec) end),
+         {:ok, value} <- Vault.fetch(secret_id) do
+      {:ok, value}
+    else
+      _none -> {:error, :not_found}
+    end
+  end
+
+  @doc """
+  The name of the credential every run on a host names for Claude Code's token, the variable Claude
+  Code reads it from: its value is Symphony's own secret `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, which
+  Connect Claude stores (`put_claude_token/1`).
+  """
+  @spec claude_credential_name() :: String.t()
+  def claude_credential_name, do: @claude_credential
+
+  @doc """
+  Starts Connect Claude: Claude Code's own login in a pseudo-terminal Symphony owns
+  (`SymphonyElixir.Infrastructure.ClaudeLogin`), answering the login's id and the address the
+  person opens to sign in. A login under way ends.
+  """
+  @spec start_claude_login() :: {:ok, %{login_id: String.t(), url: String.t()}} | error()
+  def start_claude_login, do: ClaudeLogin.start()
+
+  @doc """
+  Sends `code`, the one the sign-in page showed, to login `login_id` and answers the Claude
+  connection once its token is stored (`claude_connection/0`), or why the login ended, nothing
+  stored.
+  """
+  @spec submit_claude_login_code(String.t(), String.t()) :: {:ok, map()} | error()
+  def submit_claude_login_code(login_id, code) when is_binary(login_id) and is_binary(code), do: ClaudeLogin.submit_code(login_id, code)
+
+  @doc """
+  Keeps the long-lived token `claude setup-token` printed as Symphony's own application secret
+  `@symphony/CLAUDE_CODE_OAUTH_TOKEN`, the token every run on a host gets (`run_secret/3`), and
+  answers the connection (`claude_connection/0`). A second put replaces it. It expires a year after
+  it is put, as such tokens do. It is never read back to a person.
+  """
+  @spec put_claude_token(String.t()) :: {:ok, map()} | error()
+  def put_claude_token(token) when is_binary(token) do
+    now = now()
+    expires_at = now |> DateTime.add(@claude_token_life_days, :day) |> DateTime.to_iso8601()
+
+    with {:ok, _secret_id} <- store_secret("application_secret", {:name, @claude_token}, token, now, %{expires_at: expires_at}) do
+      {:ok, claude_connection()}
+    end
+  end
+
+  @doc """
+  Where Symphony's Claude connection stands, never the token: `connected` (a token is stored),
+  `expired` (its `expires_at` is past), `set_at` and `expires_at` (ISO 8601, nil when not
+  connected; `expires_at` also nil for a token put without one).
+  """
+  @type claude_connection :: %{
+          connected: boolean(),
+          expired: boolean(),
+          set_at: String.t() | nil,
+          expires_at: String.t() | nil
+        }
+
+  @spec claude_connection(DateTime.t()) :: claude_connection()
+  def claude_connection(now \\ now()) do
+    case Store.read(fn -> application_secret(@claude_token) end) do
+      nil ->
+        %{connected: false, expired: false, set_at: nil, expires_at: nil}
+
+      secret ->
+        expires_at = Map.get(secret, :expires_at)
+        expired = is_binary(expires_at) and DateTime.compare(parse!(expires_at), now) != :gt
+        %{connected: true, expired: expired, set_at: secret.updated_at, expires_at: expires_at}
+    end
+  end
+
+  @doc """
+  Disconnects Claude: the stored token is deleted from the secret store and its index, recorded as
+  `infrastructure.secret_removed`. Runs on hosts are then held until Claude is connected again.
+  Disconnecting with no token stored changes nothing.
+  """
+  @spec disconnect_claude() :: :ok | error()
+  def disconnect_claude do
+    now = now()
+
+    result =
+      Store.write(fn ->
+        case application_secret(@claude_token) do
+          nil ->
+            {:ok, nil, []}
+
+          secret ->
+            :ok = Store.delete(Secret, secret.id)
+            {:ok, secret.id, [event("infrastructure.secret_removed", %{secret_id: secret.id, name: secret.name}, now)]}
+        end
+      end)
+
+    with {:ok, secret_id, _events} <- result do
+      if secret_id, do: Vault.delete(secret_id)
+      :ok
+    end
+  end
+
+  @doc """
+  Keeps the image pull credential: a GitHub user and a token that reads the private run image
+  (`read:packages`), Symphony's own application secret. A second put replaces it. It is never read
+  back to a person (`image_pull_credential_state/0` says whether there is one, and whether ghcr
+  refused it); a host gets it for a
+  pull only (`image_pull_credential/2`).
+  """
+  @spec put_image_pull_credential(String.t(), String.t()) :: :ok | error()
+  def put_image_pull_credential(username, token) when is_binary(username) and is_binary(token) do
+    username = String.trim(username)
+    token = String.trim(token)
+
+    cond do
+      username == "" or String.starts_with?(username, "-") -> {:error, {:invalid_field, "username"}}
+      token == "" -> {:error, {:missing_field, "token"}}
+      true -> with {:ok, _secret_id} <- put_secret("application_secret", @image_pull_credential, %{"username" => username, "token" => token}), do: :ok
+    end
+  end
+
+  @doc """
+  Records that `host_id`'s agent, started at `agent_started_at` (as it said with its decline),
+  declined the start of run `run_id` permanently, saying `why`
+  (`SymphonyElixir.RemoteRuns.Control.decline/4`): a start that cannot succeed on the host until a
+  person acts. The refusal names this build's runner tree, the start of the agent that declined and
+  the run it declined, and holds while the runner tree and the agent's
+  start both stand (`run_start_refusal/1`).
+  """
+  @spec refuse_run_starts(String.t(), String.t(), String.t() | nil, String.t()) :: :ok | error()
+  def refuse_run_starts(host_id, run_id, agent_started_at, why)
+      when is_binary(host_id) and is_binary(run_id) and is_binary(why) and
+             (is_binary(agent_started_at) or is_nil(agent_started_at)) do
+    now = now()
+
+    Store.write(fn ->
+      case Store.get(Host, host_id) do
+        nil ->
+          {:error, {:unknown_host, host_id}}
+
+        _host ->
+          refusal = %{
+            "reason" => String.slice(why, 0, @start_refusal_max),
+            "runner_tree" => BuildInfo.runner_tree(),
+            "agent_started_at" => agent_started_at,
+            "run_id" => run_id,
+            "at" => DateTime.to_iso8601(now)
+          }
+
+          {:ok, _host} = Store.update(Host, host_id, %{start_refusal: refusal}, now)
+          {:ok, :ok, []}
+      end
+    end)
+    |> drop_events()
+    |> case do
+      {:ok, :ok} -> :ok
+      error -> error
+    end
+  end
+
+  @doc """
+  Why `host` (a host record, as `list_hosts/0` lists it) refuses runs now, from the last start its
+  agent declined permanently (`refuse_run_starts/4`); nil when it takes them. A refusal ends once
+  the host reports from an agent started after the one that declined (a person restarted or
+  reinstalled it), or once Symphony runs another build (another runner tree): either may mend what
+  the agent declined. A report from the declining agent, or one sent before it, leaves it standing.
+  """
+  @spec run_start_refusal(map()) :: String.t() | nil
+  def run_start_refusal(%{start_refusal: %{"reason" => reason} = refusal} = host) do
+    reported = get_in(host, [:last_report, "agent_started_at"])
+    if refusal["runner_tree"] == BuildInfo.runner_tree() and not restarted_since?(reported, refusal["agent_started_at"]), do: reason
+  end
+
+  def run_start_refusal(_host), do: nil
+
+  # An agent started after the one that declined. A report that names no start says nothing of a
+  # restart; a decline that named none, or a start that is not a time, is another agent when it differs.
+  defp restarted_since?(nil, _declined), do: false
+
+  defp restarted_since?(reported, declined) do
+    with {:ok, reported_at, _offset} <- DateTime.from_iso8601(reported),
+         {:ok, declined_at, _offset} <- DateTime.from_iso8601(declined || "") do
+      DateTime.after?(reported_at, declined_at)
+    else
+      _not_times -> reported != declined
+    end
+  end
+
+  @doc """
+  Reads host `host_id` and gives its name and why it refuses runs now (`run_start_refusal/1`); nil
+  when it takes them, or when the host cannot be read.
+  """
+  @spec get_host_run_start_refusal(String.t()) :: {name :: String.t(), why :: String.t()} | nil
+  def get_host_run_start_refusal(host_id) when is_binary(host_id) do
+    with %{} = host <- Store.read(fn -> Store.get(Host, host_id) end),
+         why when is_binary(why) <- run_start_refusal(host) do
+      {host.name, why}
+    else
+      _takes_runs -> nil
+    end
+  end
+
+  @doc "What `host_id`'s agent last reported of its capacity (`report_host/2`), nil when nothing."
+  @spec host_capacity(String.t()) :: map() | nil
+  def host_capacity(host_id) when is_binary(host_id) do
+    case Store.read(fn -> Store.get(Host, host_id) end) do
+      %{last_report: %{"capacity" => %{} = capacity}} -> capacity
+      _none -> nil
+    end
+  end
+
+  @doc """
+  The Claude Code `host_id`'s agent keeps (`SymphonyElixir.ClaudeCode.Release`), for the platform
+  it last reported: the report's answer names it, and the agent fetches it ahead of its runs. Nil
+  for a host that reported no platform Symphony pins one for.
+  """
+  @spec claude_code_pin(String.t()) :: %{version: String.t(), platform: String.t(), sha256: String.t()} | nil
+  def claude_code_pin(host_id) when is_binary(host_id) do
+    with %{"platform" => platform} <- host_capacity(host_id),
+         {:ok, pin} <- Release.for_platform(platform) do
+      pin
+    else
+      _none -> nil
+    end
+  end
+
+  @doc """
+  Where the image pull credential stands: `:not_set`, `:set`, or `:refused` once a host said ghcr
+  refused it (`refuse_image_pull_credential/3`), until a person puts another
+  (`put_image_pull_credential/2`). It reads as a host's ask does (`image_pull_credential/2`): one
+  whose value the secret store cannot hand over (its value gone, another shape, the store
+  unavailable) is not set, so the dispatch gate holds a run that needs a pull rather than send it
+  to a host whose ask would find none.
+  """
+  @spec image_pull_credential_state() :: :not_set | :set | :refused
+  def image_pull_credential_state do
+    case stored_pull_credential() do
+      {:ok, _credential} -> :set
+      {:error, :pull_credential_refused} -> :refused
+      {:error, :no_pull_credential} -> :not_set
+    end
+  end
+
+  @doc """
+  Records that ghcr refused the image pull credential a host pulled run `run_id`'s image with
+  (`POST /agent/image_pull_credential/refused`): the run must be placed on `host_id` with a run
+  image, as for `image_pull_credential/2`, and `set_at` must name the credential still set (when it
+  was put, as `image_pull_credential/2` answered it), so a refusal of one a person has replaced
+  since changes nothing. A refused credential is handed out no more and holds the runs that need a
+  pull (`:pull_credential_refused`) until a person puts another. `:not_found` for any other run.
+  """
+  @spec refuse_image_pull_credential(String.t(), String.t(), String.t()) :: :ok | {:error, :not_found} | error()
+  def refuse_image_pull_credential(host_id, run_id, set_at) when is_binary(host_id) and is_binary(run_id) and is_binary(set_at) do
+    now = now()
+
+    with {:ok, _image} <- run_image_of(host_id, run_id),
+         {:ok, :ok, _events} <- Store.write(fn -> refuse_pull_credential(host_id, run_id, set_at, now) end) do
+      :ok
+    end
+  end
+
+  # A secret stored before `refused_at` was a field has none.
+  defp refused?(secret), do: is_binary(Map.get(secret, :refused_at))
+
+  # Marks the credential put at `set_at` refused; one put since, or refused already, stays as it is.
+  defp refuse_pull_credential(host_id, run_id, set_at, now) do
+    case application_secret(@image_pull_credential) do
+      %{updated_at: ^set_at} = secret ->
+        {:ok, _secret} = Store.update(Secret, secret.id, %{refused_at: DateTime.to_iso8601(now)}, now)
+        payload = %{secret_id: secret.id, name: secret.name, host_id: host_id, run_id: run_id}
+        {:ok, :ok, [event("infrastructure.secret_refused", payload, now)]}
+
+      _replaced_or_refused ->
+        {:ok, :ok, []}
+    end
+  end
+
+  @doc """
+  The image pull credential (`username`, `token`) a host asks for to pull a run's image
+  (`GET /agent/image_pull_credential?run_id=`): the run `run_id` must be placed on `host_id` and its
+  image be a run image (`BuildInfo.run_image_repository/0`). `:not_found` for any other run or host,
+  `:no_pull_credential` when none is set.
+  """
+  @spec image_pull_credential(String.t(), String.t()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, :not_found | :no_pull_credential | :pull_credential_refused}
+  def image_pull_credential(host_id, run_id) when is_binary(host_id) and is_binary(run_id) do
+    with {:ok, _image} <- run_image_of(host_id, run_id), do: stored_pull_credential()
+  end
+
+  # The run image of run `run_id`, placed on `host_id`; `:not_found` for any other run.
+  defp run_image_of(host_id, run_id) do
+    with {:ok, %{host_id: ^host_id, image: image}} when is_binary(image) <- RunSpec.stored(run_id),
+         true <- String.starts_with?(image, BuildInfo.run_image_repository() <> ":") do
+      {:ok, image}
+    else
+      _none -> {:error, :not_found}
+    end
+  end
+
+  # The credential and when it was put (`set_at`, which a refusal names it by); one ghcr refused
+  # is handed out no more.
+  defp stored_pull_credential do
+    case Store.read(fn -> application_secret(@image_pull_credential) end) do
+      %{id: secret_id, updated_at: set_at} = secret -> if refused?(secret), do: {:error, :pull_credential_refused}, else: pull_credential_value(Vault.fetch(secret_id), set_at)
+      nil -> {:error, :no_pull_credential}
+    end
+  end
+
+  defp pull_credential_value({:ok, %{"username" => username, "token" => token}}, set_at),
+    do: {:ok, %{"username" => username, "token" => token, "set_at" => set_at}}
+
+  defp pull_credential_value(_none, _set_at), do: {:error, :no_pull_credential}
+
+  defp run_application_secret(repo_key, name, spec) do
+    fallback = "#{@symphony_scope}/#{name}"
+    # The image pull credential is the host's, for a pull: never a run's.
+    fallbacks = if name in List.wrap(spec[:credentials]) and fallback != @image_pull_credential, do: [fallback], else: []
+    Enum.find_value(["#{repo_key}/#{name}" | fallbacks], &application_secret/1)
+  end
+
+  defp run_secret_names(spec), do: List.wrap(spec[:credentials]) ++ RepoManifest.secret_names(spec[:manifest])
 
   # Secrets
 
@@ -466,7 +1398,7 @@ defmodule SymphonyElixir.Infrastructure do
     case result do
       {:ok, found} -> checked |> Map.merge(%{credential_check: "ok", credential_check_reason: nil}) |> Map.merge(Map.take(found, [:zones]))
       {:refused, reason} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: reason})
-      {:error, {:unknown_driver, name}} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: "No driver is named #{inspect(name)}."})
+      {:error, {:unknown_driver, name}} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: "No driver is named “#{name}”."})
     end
   end
 
@@ -578,7 +1510,7 @@ defmodule SymphonyElixir.Infrastructure do
 
       {nil, %{} = account} ->
         with {:ok, name} <- name(attrs) do
-          fields = Map.merge(agent, %{name: name, provider_account_id: account.id, created_by: "person", ingress_mode: attr(attrs, :ingress_mode) || "tunnel"})
+          fields = Map.merge(agent, %{name: name, kind: host_kind(attrs), provider_account_id: account.id, created_by: "person", ingress_mode: attr(attrs, :ingress_mode) || "tunnel"})
           host = Entity.new(Host, fields, now)
           :ok = Store.insert(Host, host)
           {:ok, host}
@@ -589,7 +1521,357 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
-  defp host_repositories(host_id), do: Environment |> Store.where(:host_id, host_id) |> Enum.map(& &1.repository_id) |> Enum.uniq() |> Enum.sort()
+  # What an agent enrols as: a machine (a Windows PC that owns a host VM) when it says so, else a host.
+  defp host_kind(attrs), do: if(attr(attrs, :kind) == "machine", do: "machine", else: "host")
+
+  # A key starting with "@" names no repository (`@symphony` is Symphony's own scope), so it opens no secret to a host.
+  defp host_repositories(host_id) do
+    Environment
+    |> Store.where(:host_id, host_id)
+    |> Enum.map(& &1.repository_id)
+    |> Enum.reject(&String.starts_with?(&1, "@"))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp credential_host(credential_id), do: Enum.find(Store.all(Host), &(&1.agent_credential_id == credential_id))
+
+  defp agent_url(nil) do
+    case AgentUrl.resolve() do
+      nil -> {:error, :no_agent_url}
+      url -> agent_url(url)
+    end
+  end
+
+  defp agent_url(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: scheme, host: host} when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+        {:ok, String.trim_trailing(url, "/")}
+
+      _invalid ->
+        {:error, {:invalid_agent_url, url}}
+    end
+  end
+
+  defp agent_url(url), do: {:error, {:invalid_agent_url, url}}
+
+  # The key a new machine joins the tailnet with, from the oldest network account; nil with none.
+  defp tailnet_auth_key do
+    case Store.read(&network_account/0) do
+      nil ->
+        {:ok, nil}
+
+      {account, provider} ->
+        with {:ok, credentials} <- stored_credentials(account.credential_secret_id),
+             request = %{credentials: credentials, provider: provider, seconds: @enrolment_token_seconds},
+             {:ok, key} <- Tailscale.auth_key(request) do
+          {:ok, key}
+        else
+          {:refused, reason} -> {:error, {:credential_refused, reason}}
+          {:error, reason} -> {:error, reason}
+        end
+    end
+  end
+
+  defp network_account do
+    networks = for %{role: "network", driver: "tailscale"} = provider <- Store.all(Provider), into: %{}, do: {provider.id, provider}
+
+    Enum.find_value(Store.all(ProviderAccount), fn account ->
+      if provider = networks[account.provider_id], do: {account, provider}
+    end)
+  end
+
+  defp read_report(report) do
+    status = attr(report, :status)
+    services = attr(report, :services) || %{}
+    machine = attr(report, :machine) || %{}
+
+    if status in @report_statuses and is_map(services) and is_map(machine) and Enum.all?(services, fn {_name, state} -> is_binary(state) end) do
+      {:ok,
+       %{
+         status: status,
+         services: Map.new(services, fn {name, state} -> {to_string(name), state} end),
+         machine: machine_figures(machine),
+         capacity: capacity(attr(report, :capacity)),
+         host_manifest_id: text_or_nil(attr(report, :host_manifest_id)),
+         error: text_or_nil(attr(report, :error)),
+         agent_version: text_or_nil(attr(report, :agent_version)),
+         agent_digest: digest_or_nil(attr(report, :agent_digest)),
+         agent_arch: if(attr(report, :agent_arch) in AgentBinary.arches(), do: attr(report, :agent_arch)),
+         agent_started_at: text_or_nil(attr(report, :agent_started_at)),
+         host_vm: HostVm.read_report(attr(report, :host_vm)),
+         host_vm_command: HostVm.read_command(attr(report, :host_vm)),
+         runs: runs(attr(report, :runs))
+       }}
+    else
+      {:error, :invalid_report}
+    end
+  end
+
+  defp record_report(host_id, report, now) do
+    case Store.get(Host, host_id) do
+      nil ->
+        {:error, {:unknown_host, host_id}}
+
+      host ->
+        last_report =
+          report.machine
+          |> Map.put("services", report.services)
+          |> Map.put("status", report.status)
+          |> put_capacity(report.capacity)
+          |> put_present("host_vm", report.host_vm)
+          |> put_present("runs", report.runs)
+          |> put_present("agent_started_at", report.agent_started_at)
+
+        agent_version = report.agent_version || host.agent_version
+        reported_at = DateTime.to_iso8601(now)
+        {recovered, recovery_events} = HostVm.end_recovery(host, report.agent_started_at, now)
+        build = %{agent_version: agent_version, agent_digest: report.agent_digest, agent_arch: report.agent_arch}
+        heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, silent_at: nil}, build) |> Map.merge(recovered)
+        vm_events = host_vm_state_events(host, report.host_vm, now)
+        host_silent_at = Map.get(host, :silent_at)
+        {:ok, host} = Store.update(Host, host_id, heartbeat, now)
+        heard_again = heard_again_events(host_id, host_silent_at, now)
+        {:ok, host, report_events(host_id, report, now) ++ vm_events ++ recovery_events ++ heard_again}
+    end
+  end
+
+  # A host recorded silent that reports again: an event, so a client showing it offline reads it again.
+  defp heard_again_events(host_id, silent_at, now) when is_binary(silent_at),
+    do: [event("infrastructure.host_heard_again", %{host_id: host_id, silent_at: silent_at}, now)]
+
+  defp heard_again_events(_host_id, nil, _now), do: []
+
+  # A machine's host VM that changed state (off, running…) since its last report: an event, so a client
+  # showing it reads it again.
+  defp host_vm_state_events(machine, %{"state" => state}, now) when is_binary(state) do
+    case get_in(Map.get(machine, :last_report) || %{}, ["host_vm", "state"]) do
+      ^state -> []
+      previous -> [event("infrastructure.host_vm_state_changed", put_present(%{machine_id: machine.id, state: state}, :previous_state, previous), now)]
+    end
+  end
+
+  defp host_vm_state_events(_machine, _host_vm, _now), do: []
+
+  # A row and an event only when the report says something the last one did not.
+  defp report_events(host_id, report, now) do
+    fields = Map.take(report, [:host_manifest_id, :status, :services, :error])
+    previous = HostReport |> Store.where(:host_id, host_id) |> List.last()
+
+    if previous && Map.take(previous, Map.keys(fields)) == fields do
+      []
+    else
+      row = Entity.new(HostReport, Map.merge(fields, %{host_id: host_id, machine: report.machine}), now)
+      :ok = Store.insert(HostReport, row)
+      environment_ids = settle_environments(host_id, report, now)
+
+      payload =
+        %{host_report_id: row.id, host_id: host_id, status: report.status, environment_ids: environment_ids}
+        |> put_present(:host_manifest_id, report.host_manifest_id)
+
+      [event("infrastructure.host_reported", payload, now)]
+    end
+  end
+
+  # The environments of the reported manifest that are still on this host, brought to what the report says.
+  defp settle_environments(host_id, %{host_manifest_id: manifest_id} = report, now) when is_binary(manifest_id) do
+    case Store.get(HostManifest, manifest_id) do
+      %{host_id: ^host_id, environment_revision_ids: revision_ids} ->
+        for revision_id <- revision_ids,
+            %{environment_id: environment_id} <- [Store.get(EnvironmentRevision, revision_id)],
+            %{host_id: ^host_id} = environment <- [Store.get(Environment, environment_id)],
+            changes <- [settled(report, revision_id)],
+            Map.take(environment, Map.keys(changes)) != changes do
+          {:ok, _environment} = Store.update(Environment, environment_id, changes, now)
+          environment_id
+        end
+
+      _other ->
+        []
+    end
+  end
+
+  defp settle_environments(_host_id, _report, _now), do: []
+
+  defp settled(%{status: "live"}, revision_id), do: %{applied_revision_id: revision_id, status: "live", cause: nil}
+  defp settled(%{status: "failed", error: error}, _revision_id), do: %{status: "failed", cause: error}
+  defp settled(%{status: "applying"}, _revision_id), do: %{status: "applying"}
+
+  # The machine's figures, and the platform its machine runs it on (`vm_platform`: Hyper-V, OrbStack
+  # or none), which places the runs that need one (`SymphonyElixir.RemoteRuns.Placement`).
+  defp machine_figures(machine) do
+    figures =
+      for {field, value} <- machine, to_string(field) in @machine_fields, is_number(value), into: %{} do
+        {to_string(field), value}
+      end
+
+    case attr(machine, :vm_platform) do
+      platform when platform in @vm_platforms -> Map.put(figures, "vm_platform", platform)
+      _unknown -> figures
+    end
+  end
+
+  # The slots a host's agent reported for runs of its kind; nil for none or one that doesn't read as
+  # slots of a kind, which places no run on the host.
+  defp capacity(%{} = capacity) do
+    kind = attr(capacity, :host_kind)
+    total = attr(capacity, :slots_total)
+    used = attr(capacity, :slots_used)
+
+    if kind in @host_kinds and is_integer(total) and total >= 0 and is_integer(used) and used >= 0 do
+      %{"host_kind" => kind, "slots_total" => total, "slots_used" => used, "capabilities" => capabilities(attr(capacity, :capabilities))}
+      |> Map.merge(runner_facts(String.to_existing_atom(kind), capacity))
+    end
+  end
+
+  defp capacity(_capacity), do: nil
+
+  # What picks a run's runner and image on the host: the platform its sandboxes run, one of its
+  # kind's runner platforms (`RunnerTarball.platforms/1`), the run images it holds, and how it
+  # stands with the pinned Claude Code (`claude_code`: `version`, `state`, and `error` and
+  # `next_attempt_at` when it reports them). A platform that is not one is left out, and the host's
+  # runs wait for one; so is a Claude Code status that does not read as one.
+  defp runner_facts(kind, capacity) do
+    platform = attr(capacity, :platform)
+    images = for image <- List.wrap(attr(capacity, :run_images)), is_binary(image), do: image
+    facts = %{"run_images" => images}
+    facts = if platform in RunnerTarball.platforms(kind), do: Map.put(facts, "platform", platform), else: facts
+
+    case claude_code_status(attr(capacity, :claude_code)) do
+      nil -> facts
+      status -> Map.put(facts, "claude_code", status)
+    end
+  end
+
+  @claude_code_states ~w(fetching ready retrying mismatch)
+
+  defp claude_code_status(%{} = status) do
+    version = attr(status, :version)
+    state = attr(status, :state)
+
+    if is_binary(version) and state in @claude_code_states do
+      reported = [version: version, state: state, error: attr(status, :error)]
+      reported = reported ++ [next_attempt_at: attr(status, :next_attempt_at)]
+
+      for {key, value} <- reported,
+          is_binary(value),
+          into: %{},
+          do: {Atom.to_string(key), value}
+    end
+  end
+
+  defp claude_code_status(_status), do: nil
+
+  # What the host offers runs beyond its kind (`node` => "24", `accessibility-grant` => "true"),
+  # which placement checks a run's needs against; a value that is not text is dropped.
+  defp capabilities(%{} = capabilities), do: for({name, value} <- capabilities, is_binary(value), into: %{}, do: {to_string(name), value})
+  defp capabilities(_capabilities), do: %{}
+
+  # The runs the host holds, each saying whether it is starting and whether its runner is gone, how
+  # a runner its host saw end ended (`runner_end/1`), and the setup steps of its start
+  # (`SetupSteps.read/1`); an entry that is not one is dropped. nil when the report has none: an
+  # agent before it says nothing of its runs.
+  defp runs(runs) when is_list(runs) do
+    for %{} = run <- runs, run_id = attr(run, :run_id), filled?(run_id) do
+      reported =
+        %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
+        |> put_present("runner_end", runner_end(attr(run, :runner_end)))
+
+      case SetupSteps.read(attr(run, :setup_steps)) do
+        [_ | _] = steps -> Map.put(reported, "setup_steps", steps)
+        _none -> reported
+      end
+    end
+  end
+
+  defp runs(_runs), do: nil
+
+  # How a run's runner process ended, as its host saw it: its exit `status` ("exit status 1") and
+  # the end of what it printed (`output`, the agent's last lines of it, kept to
+  # `@runner_output_max` characters from its end). Text a sandbox wrote: data, never read as more.
+  defp runner_end(%{} = runner_end) do
+    case {attr(runner_end, :status), attr(runner_end, :output)} do
+      {status, output} when is_binary(status) and status != "" ->
+        output = if is_binary(output), do: output, else: ""
+        %{"status" => String.slice(status, 0, 100), "output" => String.slice(output, -@runner_output_max, @runner_output_max)}
+
+      _none ->
+        nil
+    end
+  end
+
+  defp runner_end(_none), do: nil
+
+  # Each run's setup steps go to its waiting task, which records what is new (`SetupSteps`).
+  defp notify_setup_steps(runs) when is_list(runs) do
+    for %{"run_id" => run_id, "setup_steps" => steps} <- runs, do: HostRun.notify_setup_steps(run_id, steps)
+    :ok
+  end
+
+  defp notify_setup_steps(_runs), do: :ok
+
+  defp put_capacity(last_report, nil), do: last_report
+  defp put_capacity(last_report, capacity), do: Map.put(last_report, "capacity", capacity)
+
+  defp text_or_nil(value), do: if(filled?(value), do: value)
+
+  # A SHA-256 as lowercase hex, else nil.
+  defp digest_or_nil(value), do: if(is_binary(value) and value =~ ~r/\A[0-9a-f]{64}\z/, do: value)
+
+  # The projects the host must run, each with the revision it renders.
+  defp host_projects(host_id) do
+    if Store.get(Host, host_id) do
+      rendered =
+        for environment <- Store.where(Environment, :host_id, host_id),
+            %{services: services} = revision <- [environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)],
+            project <- [Compose.project(environment.repository_id, environment.name, services || %{})],
+            project != nil,
+            do: {project, revision.id}
+
+      {:ok, Enum.sort_by(rendered, fn {project, _revision_id} -> project.name end)}
+    else
+      {:error, {:unknown_host, host_id}}
+    end
+  end
+
+  defp generate_secrets(rendered) do
+    names = for {project, _revision_id} <- rendered, %{name: name} <- project.secrets, do: name
+    existing = Store.read(fn -> for %{kind: "application_secret", name: name} <- Store.all(Secret), do: name end)
+
+    Enum.reduce_while(names -- existing, :ok, fn name, :ok ->
+      case put_secret("application_secret", name, random()) do
+        {:ok, _secret_id} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp put_manifest(host_id, rendered, now) do
+    projects = Enum.map(rendered, fn {project, _revision_id} -> Map.take(project, [:name, :files, :secrets, :services]) end)
+    revision_ids = Enum.map(rendered, fn {_project, revision_id} -> revision_id end)
+    digest = hash(:erlang.term_to_binary({projects, revision_ids}, [:deterministic]))
+
+    case HostManifest |> Store.where(:host_id, host_id) |> List.last() do
+      %{digest: ^digest} = manifest ->
+        {:ok, manifest, []}
+
+      _changed ->
+        fields = %{
+          host_id: host_id,
+          environment_revision_ids: revision_ids,
+          projects: projects,
+          images: rendered |> Enum.flat_map(fn {project, _revision_id} -> project.images end) |> Enum.uniq() |> Enum.sort(),
+          secret_names: projects |> Enum.flat_map(fn project -> Enum.map(project.secrets, & &1.name) end) |> Enum.sort(),
+          digest: digest
+        }
+
+        manifest = Entity.new(HostManifest, fields, now)
+        payload = %{host_manifest_id: manifest.id, host_id: host_id, environment_revision_ids: revision_ids}
+        insert_with_events(HostManifest, manifest, manifest, [event("infrastructure.host_manifest_rendered", payload, now)])
+    end
+  end
+
+  defp application_secret(name), do: Enum.find(Store.where(Secret, :kind, "application_secret"), &(&1.name == name))
 
   # Environments
 
@@ -652,17 +1934,32 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp domain_account(_domain), do: {:error, :invalid_domain}
 
+  # A machine (an owned Windows PC, this Mac) runs its host VMs, not environments: its agent fetches no manifest.
+  defp environment_host(host_id) do
+    with :ok <- known(Host, host_id, :unknown_host) do
+      if Store.get(Host, host_id).kind == "machine", do: {:error, {:host_is_a_machine, host_id}}, else: :ok
+    end
+  end
+
   defp known(entity, id, reason) do
     if is_binary(id) and Store.get(entity, id), do: :ok, else: {:error, {reason, id}}
   end
 
   # Secrets
 
+  # No repository key starts with "@": that scope is Symphony's own secrets' (`@symphony/<NAME>`).
+  defp repository_key("@" <> _scope = repository_id), do: {:error, {:reserved_repository_id, repository_id}}
+  defp repository_key(_repository_id), do: :ok
+
   defp putable(kind, _owner_or_name) when kind not in @kinds, do: {:error, {:unknown_secret_kind, kind}}
   defp putable("enrolment_token", _owner_or_name), do: {:error, {:minted_only, "enrolment_token"}}
 
+  # `<repository>/<NAME>`, or Symphony's own `@symphony/<NAME>`: no repository key starts with "@",
+  # so no other scope starting with it names anything.
   defp putable("application_secret", name) do
     case String.split(name, "/", parts: 2) do
+      [@symphony_scope, secret] when secret != "" -> :ok
+      ["@" <> _scope, _secret] -> {:error, {:invalid_secret_name, name}}
       [repository, secret] when repository != "" and secret != "" -> :ok
       _other -> {:error, {:invalid_secret_name, name}}
     end
@@ -670,21 +1967,23 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp putable(_kind, owner_id), do: if(filled?(owner_id), do: :ok, else: {:error, :missing_owner})
 
-  defp store_secret(kind, {field, value_of_key} = key, value, now) do
+  # `fields` are the index row's own (the Claude token's `expires_at`), set again at each put.
+  defp store_secret(kind, {field, value_of_key} = key, value, now, fields \\ %{}) do
     existing = Store.read(fn -> Enum.find(Store.where(Secret, :kind, kind), &(Map.get(&1, field) == value_of_key)) end)
     secret_id = (existing && existing.id) || Entity.new_id("sec", now)
-    secret = Entity.new(Secret, %{id: secret_id, kind: kind, owner_id: owner(key), name: name_of(key)}, now)
+    secret = Entity.new(Secret, Map.merge(fields, %{id: secret_id, kind: kind, owner_id: owner(key), name: name_of(key)}), now)
     payload = %{secret_id: secret_id, kind: kind, owner_id: secret.owner_id, name: secret.name}
 
-    with_value(secret_id, value, fn -> index_secret(existing, secret, event("infrastructure.secret_put", payload, now), now) end)
+    with_value(secret_id, value, fn -> index_secret(existing, secret, fields, event("infrastructure.secret_put", payload, now), now) end)
   end
 
-  defp index_secret(nil, secret, event, _now) do
+  defp index_secret(nil, secret, _fields, event, _now) do
     with :ok <- Store.insert(Secret, secret), do: {:ok, secret.id, [event]}
   end
 
-  defp index_secret(_existing, secret, event, now) do
-    with {:ok, _updated} <- Store.update(Secret, secret.id, %{}, now), do: {:ok, secret.id, [event]}
+  # A secret put again is a new value: a refusal of the one it replaces no longer holds.
+  defp index_secret(_existing, secret, fields, event, now) do
+    with {:ok, _updated} <- Store.update(Secret, secret.id, Map.put(fields, :refused_at, nil), now), do: {:ok, secret.id, [event]}
   end
 
   # Keeps `value` under `secret_id` in the secret store, then runs `write` (`Store.write/1`): the

@@ -361,8 +361,7 @@ defmodule SymphonyElixir.SetupTest do
                "labels",
                "deprecated_label",
                "statuses",
-               "status_use",
-               "qa_host"
+               "status_use"
              ]
 
       for check <- Setup.checks() do

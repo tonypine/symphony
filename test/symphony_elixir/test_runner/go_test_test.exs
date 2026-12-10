@@ -21,23 +21,16 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
   not json
   """
 
-  test "it runs each file's package with -run naming the test functions the file declares" do
+  test "a test file's names are the test functions it declares, and the command reports as JSON" do
     dir = Path.join(System.tmp_dir!(), "go-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(dir, "internal/foo"))
-    refute GoTest.project?(dir)
-    File.write!(Path.join(dir, "go.mod"), "module hub\n")
-    assert GoTest.project?(dir)
-
     File.write!(Path.join(dir, "internal/foo/foo_test.go"), "func TestA(t *testing.T) {}\nfunc helper() {}\nfunc TestB(t *testing.T) {}\n")
-    File.write!(Path.join(dir, "root_test.go"), "func TestRoot(t *testing.T) {}\n")
+    File.write!(Path.join(dir, "root_test.go"), "func TestRoot(t *testing.T) {}\nfunc TestA(t *testing.T) {}\n")
 
-    assert GoTest.name() == "Go"
-    assert GoTest.test_file?("internal/foo/foo_test.go")
-    refute GoTest.test_file?("internal/foo/foo.go")
+    assert GoTest.name() == "go"
+    assert GoTest.report_arguments(%{}) == ["-json"]
     assert GoTest.test_functions(dir, "missing_test.go") == []
-
-    assert GoTest.command(["internal/foo/foo_test.go", "root_test.go"], %{project_dir: dir}) ==
-             ["go", "test", "-json", "./internal/foo", ".", "-run", "^(TestA|TestB|TestRoot)$"]
+    assert GoTest.test_names(["internal/foo/foo_test.go", "root_test.go"], dir) == ["TestA", "TestB", "TestRoot"]
   end
 
   test "it reads go test -json: top-level tests count, a package that did not build is a failure" do

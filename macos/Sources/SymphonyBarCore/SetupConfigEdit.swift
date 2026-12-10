@@ -62,6 +62,7 @@ public enum SetupConfigEdit {
         "base_branch": \.baseBranch,
         "workflow": \.workflow,
         "manual_review": \.manualReview,
+        "internet_access": \.internetAccess,
     ]
 
     private static let listFields: [String: WritableKeyPath<RepositoryEntry, [String]?>] = [

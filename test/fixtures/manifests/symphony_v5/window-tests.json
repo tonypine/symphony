@@ -1,0 +1,52 @@
+{
+  "about": "The tests that drive an app's window: XCUITest classes in macos/UITests (XcodeGen makes the project from project.yml). A run's Window tests step runs each test whose script or covered path its change touches, as a desktop job on the macOS host (as the desktop user symphony-desktop) or in the QA VM (lib/symphony_elixir/phase_steps/window_tests.ex, docs/configuration.md#phases). `run` is the line it runs from macos/, as the Mac CI build does (.github/workflows/macos-checks.yml); `covers` are globs where ** spans folders. A test that does not pass on main in the QA VM is `off` there, with why, until it does.",
+  "tests": [
+    {
+      "script": "macos/UITests/SymphonyWindowTests/QaScrollTests.swift",
+      "title": "QA driver's scrolling test",
+      "run": "xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaScrollTests",
+      "covers": ["priv/qa_driver/**"]
+    },
+    {
+      "script": "macos/UITests/SymphonyWindowTests/QaKeyTests.swift",
+      "title": "QA driver's key and click test",
+      "run": "xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaKeyTests",
+      "covers": ["priv/qa_driver/**"]
+    },
+    {
+      "script": "macos/UITests/SymphonyWindowTests/QaDragTests.swift",
+      "title": "QA driver's drag test",
+      "run": "xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaDragTests",
+      "covers": ["priv/qa_driver/**"]
+    },
+    {
+      "script": "macos/UITests/SymphonyWindowTests/QaAppearanceTests.swift",
+      "title": "QA appearance library test",
+      "run": "xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaAppearanceTests",
+      "covers": ["priv/qa_driver/**"]
+    },
+    {
+      "script": "macos/UITests/SymphonyWindowTests/HomeDragTests.swift",
+      "title": "Home's drag and drop, with the mouse",
+      "run": "xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeDragTests",
+      "covers": [
+        "macos/Sources/SymphonyBar/HomeView.swift",
+        "macos/Sources/SymphonyBarCore/HomeQueue.swift",
+        "macos/Sources/SymphonyBarCore/HomeQueueDrag.swift",
+        "macos/Sources/SymphonyBarCore/HomeQueueFixture.swift",
+        "macos/Sources/SymphonyBarUI/DesignSystem/QueueRow.swift",
+        "macos/Sources/SymphonyBarUI/DesignSystem/SlotCard.swift",
+        "macos/Tests/Fixtures/director-app/home-queue-drag/**",
+        "macos/Tests/Fixtures/director-app/home-queue-epics/**",
+        "macos/Sources/SymphonyBarUI/DesignSystem/QueueEpicParts.swift",
+        "macos/Sources/SymphonyBarUI/DesignSystem/DoneRow.swift",
+        "macos/Sources/SymphonyBarUI/DesignSystem/EpicSlotCard.swift",
+        "macos/Tests/Fixtures/director-app/home-queue-epic-slot/**",
+        "macos/Sources/SymphonyBarUI/DesignSystem/TitleLink.swift",
+        "macos/Sources/SymphonyBarUI/HomeRecentlyDone.swift",
+        "macos/Tests/Fixtures/director-app/home-queue/**",
+        "priv/qa_driver/**"
+      ]
+    }
+  ]
+}

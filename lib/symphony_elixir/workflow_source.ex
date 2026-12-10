@@ -28,7 +28,14 @@ defmodule SymphonyElixir.WorkflowSource do
 
   A repo with `workspace.source` has no checkout of the engineer's: its workflow is
   read from Symphony's own clone (see `SymphonyElixir.ManagedClone`), which
-  `refresh_all/1` makes at startup when it is missing.
+  `refresh_all/1` makes at startup when it is missing. A refresh while that clone is
+  not there reads nothing and keeps the snapshot.
+
+  The snapshot is refreshed at startup (`refresh_all/1`), at every dispatch after its
+  fetch (`SymphonyElixir.Workspace`), and when GitHub delivers a push to the repo's
+  base branch or a pull request merged into it (`SymphonyElixir.RemoteRuns.BasePush`),
+  so a `WORKFLOW.md` merged into the base reaches the next dispatch with no restart
+  and no poll.
   """
 
   require Logger
@@ -133,7 +140,8 @@ defmodule SymphonyElixir.WorkflowSource do
 
   @doc """
   Copies the committed `WORKFLOW.md` from the remote base branch into the repo's
-  snapshot.
+  snapshot. `:skipped` for a repo read from its local file, and for a `workspace.source`
+  repo whose clone is not there yet.
 
   Options:
 
@@ -147,13 +155,22 @@ defmodule SymphonyElixir.WorkflowSource do
 
     case ref_checkout(repo, local_path) do
       {:ok, checkout} ->
-        maybe_fetch(repo, checkout, opts)
-        refresh_snapshot(repo, checkout, local_path)
+        if managed_clone_missing?(repo, checkout) do
+          :skipped
+        else
+          maybe_fetch(repo, checkout, opts)
+          refresh_snapshot(repo, checkout, local_path)
+        end
 
       :local ->
         :skipped
     end
   end
+
+  defp managed_clone_missing?(%SystemSchema.Repo{workspace: %{github: github}}, clone) when is_binary(github),
+    do: not ManagedClone.cloned?(clone)
+
+  defp managed_clone_missing?(_repo, _checkout), do: false
 
   @doc """
   Loads the workflow Symphony would use for `repo` at startup, without fetching or

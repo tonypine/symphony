@@ -1144,7 +1144,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
       {:ok, settings} = Schema.parse(%{execution: %{codex_stdio_prompt_soft_limit: 1}})
       settings = %{settings | execution: %{settings.execution | harness: "codex", command: "codex app-server"}}
 
-      prompt = AgentRunner.build_first_turn_prompt(issue, settings: settings, ticket_state: record, run_id: "run-codex")
+      prompt = FirstTurnPrompt.build(issue, settings: settings, ticket_state: record, run_id: "run-codex")
 
       assert String.starts_with?(prompt, "## Messages from the person\n")
       assert prompt =~ "You are working on Linear ticket `MT-MSG`."

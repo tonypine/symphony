@@ -4,6 +4,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   alias SymphonyElixir.{Conductor, Messages, Pauses, Questions, TicketChecks, TicketEvents, TicketJourney}
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Message, Steer}
   alias SymphonyElixir.Config.{Cache, Schema}
+  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher}
   alias SymphonyElixir.{TicketPlan, TicketState}
 
   @on %Schema.Conductor{enabled: true}
@@ -57,8 +59,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
         "summary" => "The list keeps its filter and its search text.",
         "text" => "Approach: store both.",
         "checks" => [
-          %{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a reload.", "proof" => "test"},
-          %{"kind" => "outcome", "statement" => "The search text survives a reload.", "proof" => "test"}
+          %{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a reload.", "type" => "test"},
+          %{"kind" => "outcome", "statement" => "The search text survives a reload.", "type" => "test"}
         ],
         "size" => %{"tokens" => 2, "runs" => 2}
       },
@@ -220,8 +222,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       qa = %{id: "c2", kind: "qa", statement: "The list is filtered.", proof: "qa", action: "Reload", expect: "Filtered", setting: setting, walked_on: walked_on}
       plan!(record.issue_id, %{checks: [%{id: "c1", kind: "outcome", statement: "The filter survives a reload.", proof: "test"}, qa]})
 
-      kept = %{"id" => "c2", "kind" => "qa", "statement" => "The list is filtered.", "proof" => "qa", "action" => "Reload", "expect" => "Still filtered"}
-      outcome = %{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a reload.", "proof" => "test"}
+      kept = %{"id" => "c2", "kind" => "evidence", "statement" => "The list is filtered.", "type" => "qa_step", "action" => "Reload", "expect" => "Still filtered"}
+      outcome = %{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a reload.", "type" => "test"}
       turn = %{issue_id: record.issue_id, repo_key: "default", junction: "message", message: %{event: say!(record.issue_id)}}
 
       kept_plan = answered_plan(%{"checks" => [outcome, kept]})
@@ -254,8 +256,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
           twice =
             answered_plan(%{
               "checks" => [
-                %{"id" => "c1", "kind" => "outcome", "statement" => "a", "proof" => "test"},
-                %{"id" => "c1", "kind" => "qa", "statement" => "b", "proof" => "qa", "action" => "c", "expect" => "d"}
+                %{"id" => "c1", "kind" => "outcome", "statement" => "a", "type" => "test"},
+                %{"id" => "c1", "kind" => "evidence", "statement" => "b", "type" => "qa_step", "action" => "c", "expect" => "d"}
               ]
             })
 
@@ -389,44 +391,75 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert length(events(ctx.issue_id, "conductor.instructions")) == 1
     end
 
-    test "a plan the turn writes while a coding run works is delivered to that run, with or without a steer", ctx do
+    test "a plan the turn writes while a coding run works is delivered to that run on its host, with or without a steer", ctx do
       conductor_on!()
       Steer.create_table()
       run_id = "run-coding-#{ctx.n}"
+      host_id = "hst_message_#{ctx.n}"
       put_dispatch("default", ctx.issue_id, kind: :implementation, run_id: run_id)
+      ticket = %{repo_key: "default", issue_id: ctx.issue_id}
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: host_id, ticket: ticket})
+      {:ok, []} = Control.connect(host_id, nil)
+      on_exit(fn -> RunStore.delete_run_spec(run_id) end)
       profile = fn kind -> %{harness: "codex", kind: kind} end
       working = fn kind -> fn _id -> %{run_id: run_id, issue_id: ctx.issue_id, run_profile: profile.(kind)} end end
       turn = fn replies, more -> answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => replies}, more)) end
 
-      # The plan alone steers the run: the new version, its checks and a line saying to work from it.
+      # The plan alone steers the run: the new version, its checks and a line saying to work from it,
+      # recorded as delivered once the host's agent acks it.
       rewrite = reply(%{"plan" => answered_plan()})
       assert turn.(rewrite, running: working.(:implementation)) == :ok
       assert %{version: 2} = TicketPlan.current(ctx.issue_id)
-      assert Steer.turn_prompt(run_id, false, fn -> "own" end) =~ "The search text survives a reload."
-      assert [%{payload: %{plan_version: 2, delivered: %{how: "next_turn"}, text: text}}] = events(ctx.issue_id, "conductor.steer")
+      assert_receive {CommandStream, :command, %{id: first, type: "run.steer", run_id: ^run_id, text: text}}
+      assert text =~ "The search text survives a reload."
       assert text =~ "work from this version"
+      assert events(ctx.issue_id, "conductor.steer") == []
+      assert {:ok, _command} = Control.acknowledge(host_id, first)
+      assert [%{payload: %{plan_version: 2, delivered: %{how: "next_turn"}}}] = events(ctx.issue_id, "conductor.steer")
       assert TicketJourney.outdated(ctx.issue_id) == nil
 
       # A steer the answer carries goes with the plan.
       steer = %{"steer" => %{"message" => "Keep the filter in the view state store.", "when" => "next_turn"}}
       later = answered_plan(%{"summary" => "The list keeps its filter, search text and sort."})
       assert turn.(reply(Map.merge(steer, %{"plan" => later})), running: working.(:rework)) == :ok
-      assert Steer.turn_prompt(run_id, false, fn -> "own" end) =~ "Keep the filter in the view state store."
+      assert_receive {CommandStream, :command, %{id: second, type: "run.steer", text: "Keep the filter in the view state store." <> _plan}}
+      assert {:ok, _command} = Control.acknowledge(host_id, second)
       assert [%{payload: %{plan_version: 2}}, %{payload: %{plan_version: 3}}] = events(ctx.issue_id, "conductor.steer")
       assert TicketJourney.outdated(ctx.issue_id) == nil
 
-      # The run ended before its next turn: nothing is delivered and the plan is a rewrite of the code.
+      # The host's agent declines the next one (its runner is gone): recorded undelivered with the
+      # agent's reason, said on the ticket, and the plan is a rewrite of the code.
       assert turn.(rewrite, running: working.(:implementation)) == :ok
-      Steer.drop(run_id)
-      assert [_two, _three, %{payload: %{plan_version: 4} = dropped}] = events(ctx.issue_id, "conductor.steer")
-      refute Map.has_key?(dropped, :delivered)
+      assert_receive {CommandStream, :command, %{id: third, type: "run.steer"} = command}
+      refute Map.has_key?(command, :steer)
+      assert {:ok, _command} = Control.decline(host_id, third, "the run's sandbox is stopped")
+      assert [_first, _second, %{payload: declined}] = events(ctx.issue_id, "conductor.steer")
+      assert %{plan_version: _version, undelivered: "the run's sandbox is stopped"} = declined
+      refute Map.has_key?(declined, :delivered)
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: the run's sandbox is stopped"))
+      assert TicketJourney.outdated(ctx.issue_id) == :rewritten
+
+      # One still pending when the run ends is recorded undelivered as it ends.
+      assert turn.(rewrite, running: working.(:implementation)) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.steer"}}
+      assert :ok = Dispatcher.finish(run_id)
+      assert %{payload: %{undelivered: "the run ended before its runner took it"}} = List.last(events(ctx.issue_id, "conductor.steer"))
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: the run ended before its runner took it"))
+      assert TicketJourney.outdated(ctx.issue_id) == :rewritten
+
+      # The run ended on its host: the steer is refused, the ticket says so, and the plan is a
+      # rewrite of the code.
+      assert turn.(rewrite, running: working.(:implementation)) == :ok
+      refute_receive {CommandStream, :command, _command}
+      assert length(events(ctx.issue_id, "conductor.steer")) == 4
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} has ended on its host"))
       assert TicketJourney.outdated(ctx.issue_id) == :rewritten
 
       # A run that writes no code gets no plan, and neither does a ticket with no run.
       assert turn.(rewrite, running: working.(:code_review)) == :ok
       assert turn.(rewrite, []) == :ok
       assert Steer.turn_prompt(run_id, false, fn -> "own" end) == "own"
-      assert length(events(ctx.issue_id, "conductor.steer")) == 3
+      assert length(events(ctx.issue_id, "conductor.steer")) == 4
     end
 
     test "a stop ends the working run and says why; one that stops nothing is only logged", ctx do
@@ -465,7 +498,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   end
 
   test "a message that changes what is asked may change an outcome, and no other answer may", ctx do
-    changed = answered_plan(%{"checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a restart of the app.", "proof" => "test"}]})
+    changed = answered_plan(%{"checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The filter survives a restart of the app.", "type" => "test"}]})
     say!(ctx.issue_id, "It must survive a restart of the app, not only a reload.")
 
     assert Message.tend(ctx.issue_id, opts(%{"message" => reply(%{"ask" => true, "plan" => changed})})) == :done
@@ -476,7 +509,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   test "a turn before the merge may waive a check that is not an outcome", ctx do
     checks = [
       %{id: "c1", kind: "outcome", statement: "The filter survives a reload.", proof: "test"},
-      %{id: "c2", kind: "evidence", statement: "A screenshot of the list.", proof: "attached"}
+      %{id: "c2", kind: "evidence", statement: "A screenshot of the list.", proof: "test"}
     ]
 
     {:ok, _event} = TicketPlan.write("default", ctx.issue_id, plan(%{checks: checks, reason: "More checks", by: "recalibration"}))
@@ -647,7 +680,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
         "layers" => ["logic"],
         "summary" => "The list keeps its filter.",
         "text" => "Approach: store the filter.",
-        "checks" => [%{"kind" => "outcome", "statement" => "The filter survives a reload.", "proof" => "test"}],
+        "checks" => [%{"kind" => "outcome", "statement" => "The filter survives a reload.", "type" => "test"}],
         "size" => %{"tokens" => 1, "runs" => 1}
       }
     end

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Android fixture app of the UI driver conformance suite (test/support/ui_adapter_conformance.exs):
+     the home view at qa-fixture://home, the other view at qa-fixture://other. build.sh builds it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.tonypine.symphony.qafixture">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+  <application android:label="QA Fixture" android:theme="@android:style/Theme.DeviceDefault.DayNight">
+    <activity android:name=".HomeActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="qa-fixture" android:host="home" />
+      </intent-filter>
+    </activity>
+    <activity android:name=".OtherActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="qa-fixture" android:host="other" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

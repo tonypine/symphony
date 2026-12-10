@@ -17,6 +17,11 @@ defmodule SymphonyElixir.WorkspaceRemoval do
   interrupted by an app update, and a pull request closed while its ticket is still open name no
   reason here, so they keep the workspace, and the ticket's next run continues in it.
 
+  A ticket's remote runs keep its workspace in a sandbox on a host (`SymphonyElixir.RemoteRuns`): the
+  ticket's end (`:terminal`) and Start over (`:restart`) remove that sandbox too, from the host of
+  the ticket's last placement (`SymphonyElixir.RemoteRuns.Dispatcher.remove_sandbox/1`). The age
+  collector's and the startup sweep's folders are the Mac's alone.
+
   Every remover asks `check/1` first: `remove/3` (the orchestrator's removals, queued with
   `SymphonyElixir.WorkspaceCleanup`), `remove_now/3` (Start over), `remove_path/4` (the PR review
   poller) and the age collector and startup sweep in `SymphonyElixir.Workspace`. A reason outside the
@@ -26,8 +31,11 @@ defmodule SymphonyElixir.WorkspaceRemoval do
   require Logger
 
   alias SymphonyElixir.{Config, TicketRecord, Workspace, WorkspaceCleanup, WorkspaceRebuild}
+  alias SymphonyElixir.RemoteRuns.Dispatcher
 
   @reasons [:terminal, :restart, :age_gc, :orphan]
+  # The reasons that end a ticket's sandbox on a host as well as its folder on the Mac.
+  @sandbox_reasons [:terminal, :restart]
 
   @typedoc "A reason the allow list holds."
   @type reason :: :terminal | :restart | :age_gc | :orphan
@@ -57,6 +65,11 @@ defmodule SymphonyElixir.WorkspaceRemoval do
   def remove(%{identifier: identifier} = issue, worker_host, reason, server \\ WorkspaceCleanup) when is_binary(identifier) do
     with :ok <- refuse_unless_allowed(check(reason), issue) do
       WorkspaceRebuild.record_removal(Map.get(issue, :repo_key), Map.get(issue, :id), reason)
+
+      with {:error, why} <- remove_sandbox(issue, reason) do
+        Logger.warning("Couldn't remove the sandbox of #{issue.identifier} from its host: #{inspect(why)}")
+      end
+
       WorkspaceCleanup.remove(Map.put(issue, :remove_reason, reason), worker_host, server)
     end
   end
@@ -64,14 +77,30 @@ defmodule SymphonyElixir.WorkspaceRemoval do
   @doc """
   Removes the issue's workspaces at once for `reason`, with `workspace` (`SymphonyElixir.Workspace`
   by default) reporting a removal that failed. Start over waits on it, so its move is not made when
-  the folder could not be removed.
+  the folder, or the ticket's sandbox on a host, could not be removed.
   """
   @spec remove_now(map(), term(), module()) :: :ok | {:error, term()}
   def remove_now(%{identifier: identifier} = issue, reason, workspace \\ Workspace) when is_binary(identifier) do
-    with :ok <- refuse_unless_allowed(check(reason), issue) do
-      workspace.remove_issue_workspaces_checked(issue)
+    with :ok <- refuse_unless_allowed(check(reason), issue),
+         :ok <- workspace.remove_issue_workspaces_checked(issue) do
+      remove_sandbox(issue, reason)
     end
   end
+
+  defp remove_sandbox(%{id: issue_id, repo_key: repo_key}, reason) when reason in @sandbox_reasons and is_binary(issue_id) and is_binary(repo_key),
+    do: Dispatcher.remove_sandbox(%{repo_key: repo_key, issue_id: issue_id})
+
+  # A ticket that names no id or repository can't be placed, so no sandbox is looked for; say so, as
+  # a sandbox left on a host would otherwise go unnoticed.
+  defp remove_sandbox(issue, reason) when reason in @sandbox_reasons do
+    Logger.warning(
+      "Sandbox removal skipped issue_id=#{inspect(Map.get(issue, :id))} issue_identifier=#{issue.identifier} repo_key=#{inspect(Map.get(issue, :repo_key))}: the ticket names no id or repository"
+    )
+
+    :ok
+  end
+
+  defp remove_sandbox(_issue, _reason), do: :ok
 
   @doc """
   Removes the workspace at `path` for `reason`, with `workspace` (`SymphonyElixir.Workspace` by

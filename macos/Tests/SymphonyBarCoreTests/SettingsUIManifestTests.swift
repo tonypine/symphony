@@ -52,6 +52,7 @@ final class SettingsUIManifestTests: XCTestCase {
         changed.route = RepositoryRoute(team: "OPS", projects: ["ops"], labels: ["infra"], assignee: "you")
         changed.workspace = RepositoryWorkspace(source: "acme/api", fetchBeforeDispatch: false)
         changed.manualReview = "on"
+        changed.internetAccess = "open"
         changed.ticketPatternsBuiltIn = false
         changed.prefix = "API"
         yaml = try record("updating a repository", { try RepositoriesConfig.updating("api", to: changed, in: $0) }, from: yaml)
@@ -138,16 +139,11 @@ final class SettingsUIManifestTests: XCTestCase {
             sizeCounts: .added
         )
         yaml = try record("setting the risk rules", { try RiskRuleSettings.updating($0, from: RiskRuleSettings(), to: asking) }, from: yaml)
-        yaml = try record("setting the QA host tools", {
-            try QAHostTools.updating($0, from: QAHostTools(), to: QAHostTools(tools: ["go", "pg_ctl"]))
-        }, from: yaml)
         let macAppQA = MacAppQAPlaybook(
             projectServer: ProjectServerSettings(
                 buildCmd: "make build", startCmd: "make serve", healthCheckURL: "http://127.0.0.1:8091/health",
-                healthTimeoutMs: 60_000, stopSignal: .int, stopTimeoutMs: 5_000, runs: .liveQAPass
+                healthTimeoutMs: 60_000, stopSignal: .int, stopTimeoutMs: 5_000
             ),
-            devServerPort: 8091,
-            launchEnv: [LaunchVariable(name: "HUB_OWNER_TOKEN", value: "abc")],
             windowWidth: 1440,
             windowHeight: 900,
             appearance: "light"

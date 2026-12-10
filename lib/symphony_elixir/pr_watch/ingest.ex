@@ -21,6 +21,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | `release` `published` | none | the app repository's newest release (`SymphonyElixir.PrWatch.Release`) |
   | `workflow_run` completed on a watched commit, or a `release` run on `main` of Symphony's own repository | none | its release build is checked at once, held ticket or not (`SymphonyElixir.ReleaseBuild.delivered/2`) |
   | `workflow_run` completed on `main` of a configured repo, any other workflow, not a pull request's | none | a failed run files its workflow's fix ticket, or adds to the open one; a passed run turns its workflow green (`SymphonyElixir.MainWorkflows.delivered/2`) |
+  | `push` to a configured repository's base branch, or a PR merged into it | none | Symphony's clone of the repository fetches the base, its `WORKFLOW.md` is read from it, and the repository gets a dispatch cycle at once, so a ticket held for its manifest or a workflow that did not render moves (`SymphonyElixir.RemoteRuns.BasePush`), whether or not a watcher runs |
   | `workflow_run`, `check_suite` completed | none | a ticket paused waiting for CI on that commit is lifted at once and dispatched (`SymphonyElixir.CiWait.finished/2`) |
   | `ping` | none | none: every watched PR is read now, catching up on what the relay missed |
 
@@ -36,6 +37,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.{MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
+  alias SymphonyElixir.RemoteRuns.{BasePush, FinishedRun}
 
   @registry SymphonyElixir.Repo.Registry
   @failure_conclusions ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]
@@ -53,10 +55,12 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     release_build(delivery, opts)
     main_workflow(delivery, opts)
     ci_finished(delivery)
+    head_reported(delivery)
     opened? = opened(delivery) == :ok
+    base_fetched? = delivery |> base_moved(repo_url) |> BasePush.delivered(opts) != []
 
     case watchers(opts) do
-      [] -> if released? or opened?, do: :ok, else: :unavailable
+      [] -> if released? or opened? or base_fetched?, do: :ok, else: :unavailable
       watchers -> Enum.each(watchers, &Repo.ingest(&1, delivery, repo_url))
     end
   end
@@ -136,6 +140,15 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     do: CiWait.finished(sha)
 
   defp ci_finished(_delivery), do: []
+
+  # A check run that completed on a head, or a head pushed to a PR, is what a remote run's end may
+  # wait on (`SymphonyElixir.RemoteRuns.FinishedRun`): runs waiting on that head or that PR are
+  # decided again.
+  defp head_reported({:ci, %{event: event, action: action} = ci})
+       when (event in ["workflow_run", "check_suite"] and action == "completed") or (event == "pull_request" and action == "synchronize"),
+       do: FinishedRun.start_redecide_reported(%{head: ci.head_sha, pr_urls: ci.pr_urls})
+
+  defp head_reported(_delivery), do: :ok
 
   @doc "Counts a delivery that failed its signature check against the repository its payload names."
   @spec reject(atom(), String.t() | nil, keyword()) :: :ok | :unavailable

@@ -1,0 +1,760 @@
+defmodule SymphonyElixir.RemoteRuns.Dispatcher do
+  @moduledoc """
+  Sends a ticket's run, or a pull request's (its `subject`, `SymphonyElixir.RemoteRuns.RunSpec`), to
+  a host's sandbox, and stops, cancels and cleans up after it. A ticket's runs share the ticket's
+  sandbox; a pull request's run gets a sandbox of its own, placed afresh and removed once its end is
+  applied (`remove_pull_request_sandbox/1`).
+
+  `dispatch/3` reads the repository's manifest (`.symphony/manifest.yml`) at the base commit of
+  Symphony's clone (`origin/<base branch>`; `SymphonyElixir.RemoteRuns.RepoClone`, the checkout
+  `workspace.source` or `workspace.repo` names), picks the host among the places the manifest gives a
+  run of its kind, in order (`SymphonyElixir.RepoManifest.placement/2`,
+  `SymphonyElixir.RemoteRuns.Placement.pick_in_order/3`: a QA run of an Android product goes where
+  an emulator runs), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
+  before it mints the run's token (the Run API reads the spec to know the run), records
+  `run.dispatched` with the host, and sends `run.start` with the spec, the token, the dependency
+  caches and the runner the host fetches from Symphony (`runner`: this build's runner tree, the
+  platform the host reported, `capacity.platform`, and the SHA-256 of that platform's tarball,
+  `SymphonyElixir.Infrastructure.RunnerTarball`) and the Claude Code the host fetches from
+  Anthropic (`claude_code`: the pinned version, the platform and its binary's SHA-256) down the
+  host's command stream. When the event or the command fails, the spec and the
+  token are taken back, so a run no host knows holds no slot and reads no secret. A repository
+  whose settings name no clone (`:no_clone`) or whose clone is not on this Mac
+  (`{:clone_missing, folder, why}`), a repository without a manifest or whose manifest on the base
+  branch Symphony's loader refuses (`{:invalid_manifest, problems}`: no later read of the same commit
+  takes it, so it is held, never an error the orchestrator would retry), a kind no host takes,
+  a run that needs a capability no host has ("No host with android-emulator"), a kind whose hosts
+  are all full, a host whose agent declined a start permanently and no other with room
+  (`{:start_refused, host_name, reason}`, until its agent restarts or Symphony runs another build:
+  `SymphonyElixir.Infrastructure.run_start_refusal/1`), a host that reports no platform (`:no_platform`), a runner tarball Symphony does
+  not hold for the host's platform (`{:no_runner, platform, build}`, with where Symphony's own build
+  of it stands, `SymphonyElixir.Infrastructure.RunnerBuild.request/3`, which starts it), a host that does not yet hold
+  the pinned Claude Code (`{:no_claude_code, status}`: the host fetches it ahead of its runs and
+  reports how it stands, `capacity.claude_code`; `SymphonyElixir.ClaudeCode.Release`) and a run with a run image
+  (any Linux run, whatever images its host reported: it prunes them, so a report can be stale) while
+  no image pull credential can be handed over (`:no_pull_credential`: the image is private, and the
+  host pulls it with the credential Symphony hands over,
+  `SymphonyElixir.Infrastructure.image_pull_credential/2`) or while ghcr refused the one set
+  (`:pull_credential_refused`, until a person replaces it) hold the ticket, and so does an
+  address of Symphony that is not `https://` (`{:symphony_not_https, url}`: the runner reaches
+  Symphony through its sandbox's egress proxy, which tunnels HTTPS only,
+  `SymphonyElixir.Runner.EgressProxy`) (`hold/2` reads which, as the dispatch gate does). A run that
+  names the Claude token as a credential (`SymphonyElixir.Infrastructure.claude_credential_name/0`)
+  is held while Claude is not connected (`:claude_not_connected`) or its connection has expired
+  (`:claude_connection_expired`): Connect Claude on Factory › Providers stores it.
+
+  A QA run always goes to a host (a repository with no manifest holds it on `:no_manifest`); its spec carries
+  the UI adapters of the manifest's products that have an app environment (none when no product has
+  one: the agent then checks the change from the host's shell), a prompt that ends
+  with those products, their adapters' gaps and their catalogs (`QaProducts.prompt_section/1`), and
+  the pass's context (`qa`), which Symphony applies the verdict with once the run ends
+  (`SymphonyElixir.RemoteRuns.QaPass`).
+
+  The spec carries the NAMES of the credentials the run asks for, never a value; the token goes to
+  the host in `run.start` and Symphony keeps only its digest. `finish/1`, once the run's
+  `run.finished` is applied, revokes the token and forgets the spec, which frees the host's slot,
+  and how far the run's reports were applied. A stopped run reports `run.finished` too (outcome
+  `stopped`), so a stop ends the run's stay as well; its sandbox stays for the ticket's next run.
+
+  A person's Stop of a ticket reaches its runs on hosts (`stop_ticket/1`); the ticket's end or its
+  Start over removes its sandbox from the host of its last placement (`remove_sandbox/1`), as the
+  ticket's cancel does (`cancel/1`), and records `run.removed`, after which the ticket is placed
+  afresh.
+  """
+
+  require Logger
+
+  alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream, RunnerBuild, RunnerTarball}
+  alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, QaProducts, RepoClone, RunnerLoss, RunSpec, RunToken}
+  alias SymphonyElixir.RemoteRuns.TicketContext
+  alias SymphonyElixir.Repo.Fetcher
+  alias SymphonyElixir.RepoManifest.Product
+
+  # A sandbox's share of its host: a host agent's slot is sized for it.
+  @default_limits %{cpus: 2, memory_mb: 4096}
+  # The largest ticket context a spec carries (`TicketContext.cap/2`).
+  @context_max_bytes 4 * 1024 * 1024
+  # How long the poll waits for the repositories' base commits (`read_base_commits/2`).
+  @base_commits_wait_ms 10_000
+  # How long a read of Symphony's address waits for the Tailscale CLI (`read_symphony_url/1`).
+  @symphony_url_wait_ms 5_000
+
+  @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
+  @typedoc "How the placed host reported it stands with the pinned Claude Code; nil when it reported nothing of it."
+  @type claude_code_status :: %{required(String.t()) => String.t()} | nil
+  @type hold ::
+          :no_clone
+          | {:clone_missing, Path.t(), String.t()}
+          | :no_manifest
+          | {:invalid_manifest, [String.t()]}
+          | {:no_host, Placement.host_kind()}
+          | {:missing, [String.t()]}
+          | :no_free_slot
+          | {:start_refused, String.t(), String.t()}
+          | :no_platform
+          | {:no_runner, String.t(), RunnerBuild.status()}
+          | {:no_claude_code, claude_code_status()}
+          | :no_pull_credential
+          | :pull_credential_refused
+          | {:symphony_not_https, String.t()}
+          | :claude_not_connected
+          | :claude_connection_expired
+  @type held ::
+          :no_clone
+          | {:clone_missing, Path.t(), String.t()}
+          | :no_manifest
+          | {:invalid_manifest, [String.t()]}
+          | :no_host
+          | {:missing, [String.t()]}
+          | :no_free_slot
+          | {:start_refused, String.t(), String.t()}
+          | :no_platform
+          | {:no_runner, String.t(), RunnerBuild.status()}
+          | {:no_claude_code, claude_code_status()}
+          | :no_pull_credential
+          | :pull_credential_refused
+          | {:symphony_not_https, String.t()}
+          | :claude_not_connected
+          | :claude_connection_expired
+
+  @doc """
+  Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
+  (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
+  worktree's), `prompt`, `plan`, `agent` (`RunSpec.build/4`), `phase`, `resume_id`, `credentials` (names),
+  `egress` (default the repository's allowed domains, `Config.host_run_allowed_domains/1`), `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, this build's
+  run image, `BuildInfo.run_image/0`; none for a macOS host), `qa` (a QA run's pass context,
+  `RunSpec.build/4`) and
+  `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
+  `/agent`, read as `read_symphony_url/1` reads it), checked before anything else. `{:held, reason}` when the ticket cannot go now; `{:error, reason}` when the repository
+  or its manifest cannot be read or the command cannot be kept. A pull request's run (`subject`)
+  names its head branch as `branch`: its head is fetched into Symphony's clone first, and
+  `{:error, {:pull_request_head_unreachable, branch, output}}`,
+  `{:error, {:pull_request_head_moved, branch, expected, found}}` or
+  `{:error, :pull_request_head_unnamed}` say why it could not be.
+  """
+  @spec dispatch(ticket(), RunKind.t(), keyword()) ::
+          {:ok, String.t()} | {:held, held()} | {:error, term()}
+  def dispatch(ticket, kind, opts) do
+    run_id = Keyword.fetch!(opts, :run_id)
+
+    # The pick reserves its host's slot for the run until its spec is kept, or the dispatch gives up.
+    try do
+      dispatch_placed(ticket, kind, run_id, opts)
+    after
+      Placement.release(run_id)
+    end
+  end
+
+  defp dispatch_placed(ticket, kind, run_id, opts) do
+    place_opts = [kind: kind, clone_if_missing: true, fetch_base: true, reserve_for: run_id] ++ Keyword.take(opts, [:subject, :image])
+
+    # The address first: a run held for it touches no clone.
+    with {:ok, symphony_url} <- symphony_url(opts),
+         :ok <- claude_token(opts),
+         {:ok, place} <- place(ticket, place_opts),
+         :ok <- fetch_pull_request_head(place.clone, Keyword.get(opts, :subject), opts[:branch]),
+         :ok <- keep_qa_head(place.clone, opts[:qa], opts[:branch]) do
+      api_url = "#{symphony_url}/run-api/#{run_id}"
+      caches = Lockfiles.caches(place.clone, place.base_commit, place.manifest)
+      spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
+      encoded = RunSpec.encode(spec)
+
+      with :ok <- RunStore.put_run_spec(run_id, encoded) do
+        send_start(ticket, kind, place, run_id, %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code})
+      end
+    else
+      {:held, {:no_host, _host_kind}} -> {:held, :no_host}
+      other -> other
+    end
+  end
+
+  defp send_start(%{repo_key: repo_key, issue_id: issue_id}, kind, place, run_id, start_fields) do
+    {token, _digest} = RunToken.mint(run_id)
+    payload = %{run_id: run_id, host_id: place.host_id, kind: Atom.to_string(kind)}
+    start = Map.merge(%{type: "run.start", run_id: run_id, run_token: token}, start_fields)
+
+    with {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.dispatched", payload, run_id: run_id),
+         {:ok, _command_id} <- CommandStream.send(place.host_id, start) do
+      {:ok, run_id}
+    else
+      # Neither the ledger nor the host knows the run: nothing of it may stay behind.
+      error ->
+        :ok = finish(run_id)
+        error
+    end
+  end
+
+  @doc """
+  What holds `ticket` back from a host now, as `dispatch/3` would find it: `:no_clone` (its
+  repository's settings name no clone, `SymphonyElixir.RemoteRuns.RepoClone`),
+  `{:clone_missing, folder, why}` (the clone they name is not on this Mac), `:no_manifest`,
+  `{:invalid_manifest, problems}` (the base branch's manifest is one Symphony's loader refuses, with
+  the loader's problems, until the base branch moves),
+  `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
+  `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platform, build}` (the
+  placed host's platform, whose runner tarball of this build Symphony does not hold, and where
+  Symphony's build of it stands: asking starts it, `RunnerBuild.request/3`),
+  `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
+  it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
+  `:no_pull_credential` (the run has a run image and no credential to pull it can be handed
+  over) or `:pull_credential_refused` (ghcr refused the one set), or
+  `:claude_not_connected` or `:claude_connection_expired` once it would go but Symphony has no
+  Claude token to hand it, or only an expired one (`SymphonyElixir.Infrastructure.claude_connection/0`), or
+  `{:symphony_not_https, url}` once it would go but the address the caller read for the poll
+  (option `symphony_url`, `read_symphony_url/1`) is not `https://`; nil when it can go, and when
+  the repository cannot be read or no address was read, which its dispatch then reports. The gate
+  runs no command of its own for the address: without the option it does not check it. Option `base_commit`: the base commit the caller read for this pass
+  (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil is a base
+  it could not read. Without it the base commit is read here. Option `subject`: the run's
+  (`dispatch/3`), a ticket's by default. Option `kind`: the run's kind (`:implementation` by
+  default).
+  """
+  @spec hold(ticket(), keyword()) :: hold() | nil
+  def hold(ticket, opts \\ []) do
+    case place(ticket, opts) do
+      {:held, reason} -> reason
+      {:ok, _place} -> symphony_url_hold(Keyword.get(opts, :symphony_url)) || claude_token_hold()
+      _unreadable -> nil
+    end
+  end
+
+  @typedoc "Where a QA pass reads a pull request's head from: its branch, else `{:pull, number}`."
+  @type head_source :: String.t() | {:pull, pos_integer()} | nil
+
+  @doc """
+  The head of `ticket`'s pull request in Symphony's clone of the ticket's repository, from
+  `head_source`: its branch, fetched from origin into its remote-tracking ref
+  (`refs/remotes/origin/<branch>`, never a branch a workspace on this Mac has checked out), or, when
+  the branch is not known, `{:pull, number}`, the pull request's own head (`refs/pull/<number>/head`,
+  into `refs/remotes/origin/pull/<number>`). A QA pass that goes to a host runs its guards on that
+  clone at that head (`SymphonyElixir.QaVerification.run_on_host/2`). `{:error,
+  {:qa_head_unreachable, head_source, why}}` when neither is known or the head cannot be fetched.
+  A clone that is not there and cannot be made now (its attempt failed, or another clone or fetch
+  of it holds its lock) holds the pass as it holds a run's dispatch (`{:error, {:host_held,
+  missing}}`, `RepoClone.missing()`): the orchestrator holds the ticket with the reason on its run,
+  and the gate keeps it waiting until the clone is there.
+  """
+  @spec qa_head(ticket(), head_source()) :: {:ok, %{clone: Path.t(), head: String.t()}} | {:error, term()}
+  def qa_head(%{repo_key: repo_key}, head_source) do
+    with {:ok, clone} <- qa_clone(repo_key),
+         {:ok, head} <- fetch_qa_head(clone, head_source) do
+      {:ok, %{clone: clone, head: head}}
+    end
+  end
+
+  defp qa_clone(repo_key) do
+    case RepoClone.path(repo_key, clone_if_missing: true) do
+      {:ok, clone} -> {:ok, clone}
+      {:error, missing} -> {:error, {:host_held, missing}}
+    end
+  end
+
+  defp fetch_qa_head(_clone, nil), do: {:error, {:qa_head_unreachable, nil, "the pull request's branch is unknown"}}
+  defp fetch_qa_head(clone, {:pull, number} = pull), do: fetch_head(clone, pull, "refs/pull/#{number}/head", "refs/remotes/origin/pull/#{number}")
+  defp fetch_qa_head(clone, branch), do: fetch_head(clone, branch, "refs/heads/#{branch}", "refs/remotes/origin/#{branch}")
+
+  defp fetch_head(clone, head_source, source, ref) do
+    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", "+#{source}:#{ref}"]) end
+
+    with {_fetched, 0} <- Fetcher.fetch(clone, fetch),
+         {head, 0} <- Workspace.safe_git(["-C", clone, "rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do
+      {:ok, String.trim(head)}
+    else
+      {output, status} when is_integer(status) -> {:error, {:qa_head_unreachable, head_source, String.trim(output)}}
+    end
+  end
+
+  @doc """
+  The commit a run of `repo_key` starts from: its base branch as Symphony's clone last fetched it,
+  else its local branch. The orchestrator's poll task reads it once per poll for every repository
+  and hands it to the dispatch gate (`hold/2`); it makes Symphony's clone when it is missing
+  (`RepoClone.path/2`), so the gate never does.
+  """
+  @spec base_commit(String.t()) :: {:ok, String.t()} | {:error, term()}
+  def base_commit(repo_key) when is_binary(repo_key) do
+    with {:ok, clone} <- RepoClone.path(repo_key, clone_if_missing: true), do: read_base_commit(clone, Config.base_branch(repo_key))
+  end
+
+  @doc """
+  The base commit of each of `repo_keys` (`base_commit/1`), nil for one that could not be read, as
+  the orchestrator's poll task reads them. Each is read in a task of its own
+  (`SymphonyElixir.TaskSupervisor`), at the same time, and the read waits `wait_ms` at most
+  (`@base_commits_wait_ms` by default): a repository whose clone Symphony is still making then has
+  none this poll, and its clone goes on in its task, so one slow or stuck clone never holds up the
+  poll of the others.
+  """
+  @spec read_base_commits([String.t()], keyword()) :: %{String.t() => String.t() | nil}
+  def read_base_commits(repo_keys, opts \\ []) when is_list(repo_keys) do
+    tasks = Enum.map(repo_keys, &Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn -> base_commit(&1) end))
+    replies = Task.yield_many(tasks, Keyword.get(opts, :wait_ms, @base_commits_wait_ms))
+
+    repo_keys
+    |> Enum.zip(replies)
+    |> Map.new(fn {repo_key, {task, reply}} ->
+      case reply do
+        {:ok, {:ok, base_commit}} ->
+          {repo_key, base_commit}
+
+        nil ->
+          Task.ignore(task)
+          {repo_key, nil}
+
+        _unread ->
+          {repo_key, nil}
+      end
+    end)
+  end
+
+  @doc """
+  Stops run `run_id` on its host; its sandbox stays for the ticket's next run. A host silent past
+  Placement's window cannot hear it, so the run is ended `stopped` at once
+  (`SymphonyElixir.RemoteRuns.RunnerLoss.stop_unheard/3`); the `run.stop` still waits for its agent.
+  """
+  @spec stop(String.t()) :: :ok | {:error, :unknown_run}
+  def stop(run_id) when is_binary(run_id) do
+    with {:ok, host_id} <- host_of(run_id) do
+      {:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id})
+      _ended_or_heard = RunnerLoss.stop_unheard(host_id, run_id)
+      :ok
+    end
+  end
+
+  @doc """
+  Stops every run of the ticket (`issue_id`, `identifier`) that is on a host now (`stop/1`); none is
+  `:ok` too. It runs in the middle of every stop the orchestrator makes, so a run store it cannot
+  read is logged and is `:ok` as well: the rest of the stop goes on.
+  """
+  @spec stop_ticket(%{issue_id: String.t(), identifier: String.t() | nil}) :: :ok
+  def stop_ticket(%{issue_id: issue_id, identifier: identifier}) when is_binary(issue_id) do
+    case RunStore.list_run_specs() do
+      {:error, reason} ->
+        Logger.warning("Remote run stop failed issue_id=#{issue_id} issue_identifier=#{identifier} reason=#{inspect(reason)}")
+
+      specs ->
+        for %{run_id: run_id, ticket: %{issue_id: ^issue_id}} <- specs, do: stop(run_id)
+    end
+
+    :ok
+  end
+
+  @doc """
+  Stops run `run_id`, removes its sandbox and cleans up after it as `finish/1` does: the ticket was
+  cancelled, and no `run.finished` can come once its token is revoked.
+  """
+  @spec cancel(String.t()) :: :ok | {:error, term()}
+  def cancel(run_id) when is_binary(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} when is_binary(host_id) ->
+        remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id})
+
+      _none ->
+        {:error, :unknown_run}
+    end
+  end
+
+  @doc """
+  Removes the sandbox of `ticket` from the host of its last placement
+  (`SymphonyElixir.RemoteRuns.Placement.sandbox/1`): the ticket ended or starts over. Sends
+  `run.stop` then `run.remove` for the ticket's last run, records `run.removed` and cleans up after
+  that run as `finish/1` does. A ticket with no sandbox on a host is `:ok`.
+  """
+  @spec remove_sandbox(%{repo_key: String.t(), issue_id: String.t()}) :: :ok | {:error, term()}
+  def remove_sandbox(%{repo_key: repo_key, issue_id: issue_id} = ticket) when is_binary(repo_key) and is_binary(issue_id) do
+    case Placement.sandbox(issue_id) do
+      nil -> :ok
+      sandbox -> remove(ticket, sandbox)
+    end
+  end
+
+  # Once `run.remove` went out the run is over on its host, so the cleanup runs whether or not the
+  # ledger takes `run.removed`: a token left valid or a slot left held would outlive the sandbox.
+  defp remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id}) do
+    with {:ok, _stop} <- CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}),
+         {:ok, _remove} <- CommandStream.send(host_id, %{type: "run.remove", run_id: run_id}) do
+      recorded = TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id)
+      :ok = finish(run_id)
+
+      case recorded do
+        {:ok, _event} -> :ok
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Removes the sandbox of a pull request's run, from `spec` as Symphony kept it
+  (`SymphonyElixir.RemoteRuns.RunSpec.encode/1`), once the run's end was applied: the sandbox was
+  made for that run alone. Sends `run.stop` then `run.remove` to the run's host, records
+  `run.removed` and cleans up after the run as `finish/1` does. A spec that names no host is `:ok`.
+  """
+  @spec remove_pull_request_sandbox(map()) :: :ok | {:error, term()}
+  def remove_pull_request_sandbox(%{run_id: run_id, host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}}) when is_binary(host_id),
+    do: remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id})
+
+  def remove_pull_request_sandbox(_spec_without_host), do: :ok
+
+  @doc """
+  Cleans up after run `run_id` once its `run.finished` was applied: revokes its token, forgets its
+  spec (its host's slot is free) and how far its reports were applied, and records the steers its
+  runner never took as undelivered (`Control.drop_pending_steers/2`). When it was the last run on a
+  host VM whose machine waits to apply new settings, they are sent
+  (`SymphonyElixir.Infrastructure.after_run_finished/1`); that is best effort, logged when it fails,
+  so the run's end always goes on to its ticket.
+  """
+  @spec finish(String.t()) :: :ok
+  def finish(run_id) when is_binary(run_id) do
+    host_id = finished_run_host(run_id)
+    :ok = RunToken.revoke(run_id)
+    :ok = RunStore.delete_run_spec(run_id)
+    :ok = RunStore.delete_run_reports(run_id)
+    :ok = Control.drop_pending_steers(run_id)
+    if host_id, do: send_drained_settings(host_id), else: :ok
+  end
+
+  defp send_drained_settings(host_id) do
+    Infrastructure.after_run_finished(host_id)
+  catch
+    kind, reason ->
+      Logger.warning("Host #{host_id}'s machine was not sent its settings after a run ended: #{Exception.format(kind, reason)}")
+      :ok
+  end
+
+  defp finished_run_host(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id} when is_binary(host_id) -> host_id
+      _none -> nil
+    end
+  end
+
+  defp place(%{repo_key: repo_key} = ticket, opts) do
+    base_branch = Config.base_branch(repo_key)
+
+    with {:ok, clone} <- clone(repo_key, opts),
+         {:ok, base_commit} <- given_base_commit(opts, clone, base_branch),
+         {:ok, manifest} <- manifest(clone, base_commit),
+         entries = RepoManifest.placement(manifest, Keyword.get(opts, :kind, :implementation)),
+         {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject), Keyword.get(opts, :reserve_for)),
+         capacity = Infrastructure.host_capacity(host_id),
+         {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity, ticket),
+         {:ok, claude_code} <- claude_code(runner.platform, capacity),
+         image = Keyword.get_lazy(opts, :image, fn -> image(host_kind) end),
+         :ok <- image_pull(image) do
+      place = %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest}
+      {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
+    end
+  end
+
+  # What `run.start` names of the runner: its tree, the platform the host reported, and that
+  # platform's tarball's SHA-256, which the host checks the tarball it downloads against. A host
+  # fetches the runner of this build's tree from Symphony (`GET /agent/runner/:tree/:platform`): a
+  # run waits while Symphony does not hold the tarball of its host's platform, rather than reach a
+  # host that cannot start it. From a source checkout Symphony builds it (`RunnerBuild`).
+  defp runner(runner_tree, capacity, ticket) do
+    case capacity do
+      %{"platform" => platform} ->
+        case RunnerTarball.digest(runner_tree, platform) do
+          {:ok, digest} ->
+            {:ok, %{tree: runner_tree, platform: platform, sha256: digest}}
+
+          {:error, _not_held} ->
+            build = RunnerBuild.request(runner_tree, platform, ticket: build_ticket(ticket))
+            {:held, {:no_runner, platform, build}}
+        end
+
+      _unreported ->
+        {:held, :no_platform}
+    end
+  end
+
+  # What `run.start` names of Claude Code: the pinned version, the host's platform and that
+  # platform's binary's SHA-256 (`SymphonyElixir.ClaudeCode.Release`). The host fetches the pin
+  # ahead of its runs (the report's answer names it, `Infrastructure.claude_code_pin/1`) and
+  # reports how it stands (`capacity.claude_code`): a run waits until the host reports it ready,
+  # with what the host said (fetching, retrying and when, a checksum mismatch) as the reason.
+  defp claude_code(platform, capacity) do
+    status = Map.get(capacity, "claude_code")
+
+    with %{"version" => version, "state" => "ready"} <- status,
+         true <- version == Release.version(),
+         {:ok, claude_code} <- Release.for_platform(platform) do
+      {:ok, claude_code}
+    else
+      _not_ready -> {:held, {:no_claude_code, pinned_status(status)}}
+    end
+  end
+
+  # What the host said of the pinned version; what it said of another one says nothing of it.
+  defp pinned_status(%{"version" => version} = status), do: if(version == Release.version(), do: status)
+  defp pinned_status(_nothing), do: nil
+
+  # The ticket a runner build's log lines name.
+  defp build_ticket(ticket), do: %{issue_id: ticket[:issue_id], identifier: ticket[:identifier]}
+
+  # The run image is private: a host pulls it with the credential Symphony hands over, so every run
+  # with a run image waits while none can be handed over, or while the one set is one ghcr refused,
+  # until a person replaces it. Even a host that reported holding it: it prunes images after each
+  # start, so its last report can be stale by the time the run starts.
+  defp image_pull(nil), do: :ok
+  defp image_pull(_image), do: pull_credential(Infrastructure.image_pull_credential_state())
+
+  defp pull_credential(:set), do: :ok
+  defp pull_credential(:refused), do: {:held, :pull_credential_refused}
+  defp pull_credential(:not_set), do: {:held, :no_pull_credential}
+
+  # A repository whose clone is not named, or not on this Mac, holds its runs until it is. Only a
+  # dispatch makes a missing clone (`clone_if_missing`); the gate (`hold/2`) runs in the
+  # orchestrator, so it only reads whether the clone is there.
+  defp clone(repo_key, opts) do
+    case RepoClone.path(repo_key, Keyword.take(opts, [:clone_if_missing])) do
+      {:ok, clone} ->
+        if Keyword.get(opts, :fetch_base, false), do: RepoClone.fetch_base(clone, Config.base_branch(repo_key))
+        {:ok, clone}
+
+      {:error, missing} ->
+        {:held, missing}
+    end
+  end
+
+  defp given_base_commit(opts, clone, base_branch) do
+    case Keyword.fetch(opts, :base_commit) do
+      {:ok, base_commit} when is_binary(base_commit) -> {:ok, base_commit}
+      {:ok, nil} -> {:error, {:no_base_commit, base_branch}}
+      :error -> read_base_commit(clone, base_branch)
+    end
+  end
+
+  # The base commit is the base branch as Symphony's clone last fetched it, else its local branch.
+  defp read_base_commit(clone, base_branch) do
+    Enum.find_value(["refs/remotes/origin/#{base_branch}", "refs/heads/#{base_branch}"], {:error, {:no_base_commit, base_branch}}, fn ref ->
+      case System.cmd("git", ["-C", clone | GitConfigCommands.subcommand_args(["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"])], stderr_to_stdout: true) do
+        {sha, 0} -> {:ok, String.trim(sha)}
+        _missing -> nil
+      end
+    end)
+  end
+
+  # A commit's manifest never changes, and the dispatch gate asks for it at every poll of every
+  # ticket: each clone keeps the read of its latest base commit, and reads again when the base moves.
+  # A git error is read again next time.
+  defp manifest(clone, base_commit) do
+    key = {__MODULE__, :manifest, clone}
+
+    case :persistent_term.get(key, nil) do
+      {^base_commit, read} -> read
+      _other_commit -> clone |> read_manifest(base_commit) |> remember(key, base_commit)
+    end
+  end
+
+  defp read_manifest(clone, base_commit) do
+    case RepoManifest.read(clone, base_commit) do
+      {:error, :no_manifest} -> {:held, :no_manifest}
+      {:error, {:invalid, problems}} -> {:held, {:invalid_manifest, problems}}
+      read -> read
+    end
+  end
+
+  defp remember(read, key, base_commit) do
+    if !match?({:error, {:git, _output}}, read), do: :persistent_term.put(key, {base_commit, read})
+    read
+  end
+
+  # A pull request's run starts from the pull request's head: GitHub's head branch is fetched into
+  # Symphony's clone as its own branch, which is the branch the runner clones and checks out
+  # (`SymphonyElixir.Runner.Prepare`) and the one its pushes fast-forward. A head GitHub no longer
+  # has, or one that moved since the dispatch read it, fails the dispatch: the run never starts
+  # from the base in its place.
+  defp fetch_pull_request_head(clone, {:pull_request, %{head_sha: head_sha}}, branch) when is_binary(branch) do
+    refspec = "+refs/heads/#{branch}:refs/heads/#{branch}"
+    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end
+
+    with {_output, 0} <- Fetcher.fetch(clone, fetch),
+         {:ok, head} <- read_commit(clone, "refs/heads/#{branch}") do
+      if is_nil(head_sha) or head == head_sha,
+        do: :ok,
+        else: {:error, {:pull_request_head_moved, branch, head_sha, head}}
+    else
+      {output, status} when is_integer(status) -> {:error, {:pull_request_head_unreachable, branch, String.trim(output)}}
+    end
+  end
+
+  defp fetch_pull_request_head(_clone, {:pull_request, _pull_request}, nil), do: {:error, :pull_request_head_unnamed}
+  defp fetch_pull_request_head(_clone, _ticket_subject, _branch), do: :ok
+
+  # A QA run verifies the head its guards read (`qa.head`): the clone keeps it as the run's own
+  # branch (`qa/<identifier>`), which the git endpoint serves and the runner checks out at that head
+  # (`SymphonyElixir.Runner.Prepare`). A head the clone does not hold yet is fetched with the pull
+  # request's branch (`qa.pr_branch`), into its remote-tracking ref: a branch a workspace on this Mac
+  # has checked out is never fetched into.
+  defp keep_qa_head(clone, %{head: head} = qa, branch) when is_binary(head) and is_binary(branch) do
+    with :ok <- hold_commit(clone, head, Map.get(qa, :pr_branch)),
+         {_output, 0} <- Workspace.safe_git(["-C", clone, "update-ref", "refs/heads/#{branch}", head]) do
+      :ok
+    else
+      {output, status} when is_integer(status) -> {:error, {:qa_head_unreachable, head, String.trim(output)}}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp keep_qa_head(_clone, _qa, _branch), do: :ok
+
+  defp hold_commit(clone, head, pr_branch) do
+    cond do
+      commit?(clone, head) ->
+        :ok
+
+      is_binary(pr_branch) ->
+        refspec = "+refs/heads/#{pr_branch}:refs/remotes/origin/#{pr_branch}"
+        _fetched = Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end)
+        if commit?(clone, head), do: :ok, else: {:error, {:qa_head_unreachable, head, "origin's #{pr_branch} does not hold it"}}
+
+      true ->
+        {:error, {:qa_head_unreachable, head, "the clone does not hold it and the pull request's branch is unknown"}}
+    end
+  end
+
+  defp commit?(clone, head), do: match?({_output, 0}, Workspace.safe_git(["-C", clone, "cat-file", "-e", "#{head}^{commit}"]))
+
+  defp read_commit(clone, ref) do
+    {sha, 0} = System.cmd("git", ["-C", clone | GitConfigCommands.subcommand_args(["rev-parse", "--verify", "#{ref}^{commit}"])], stderr_to_stdout: true)
+    {:ok, String.trim(sha)}
+  end
+
+  # A pull request's run has a sandbox of its own, so no host to go back to. No host at all names
+  # the kind of the first place the run may go.
+  defp placement(ticket, [{first_kind, _requirements} | _rest] = entries, subject, reserve_for) do
+    own_sandbox = match?({:pull_request, _pull_request}, subject)
+
+    case Placement.pick_in_order(ticket, entries, own_sandbox: own_sandbox, reserve_for: reserve_for) do
+      {:ok, host_id, host_kind} -> {:ok, host_id, host_kind}
+      {:error, :no_host} -> {:held, {:no_host, first_kind}}
+      {:error, {:missing, capabilities}} -> {:held, {:missing, capabilities}}
+      {:error, :no_free_slot} -> {:held, :no_free_slot}
+      {:error, {:refused, host_name, reason}} -> {:held, {:start_refused, host_name, reason}}
+    end
+  end
+
+  @doc """
+  The address hosts reach Symphony at (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`, which
+  may ask the Tailscale CLI), read in a task of its own (`SymphonyElixir.TaskSupervisor`) for
+  `wait_ms` at most (#{@symphony_url_wait_ms} ms by default); nil when there is none or the read
+  does not answer in time. The orchestrator's poll task reads it once per poll for the dispatch
+  gates (`hold/2`'s `symphony_url`); a dispatch reads it when it is not given. Option `resolve`:
+  the read, `AgentUrl.resolve/0` by default.
+  """
+  @spec read_symphony_url(keyword()) :: String.t() | nil
+  def read_symphony_url(opts \\ []) do
+    task = Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, Keyword.get(opts, :resolve, &AgentUrl.resolve/0))
+
+    case Task.yield(task, Keyword.get(opts, :wait_ms, @symphony_url_wait_ms)) || Task.shutdown(task, :brutal_kill) do
+      {:ok, url} when is_binary(url) -> url
+      _none_or_late -> nil
+    end
+  end
+
+  # The address the runner reaches Symphony at. A sandbox reaches it only through its egress proxy,
+  # which tunnels HTTPS and nothing else, so an address that is not `https://` holds the run rather
+  # than start a runner that could never report.
+  defp symphony_url(opts) do
+    case Keyword.get_lazy(opts, :symphony_url, fn -> read_symphony_url() end) do
+      url when is_binary(url) and url != "" -> https_address(url)
+      _none -> {:error, :no_agent_url}
+    end
+  end
+
+  defp symphony_url_hold(url) when is_binary(url) and url != "" do
+    case https_address(url) do
+      {:held, reason} -> reason
+      {:ok, _https} -> nil
+    end
+  end
+
+  defp symphony_url_hold(_not_read), do: nil
+
+  # The token Claude Code logs in with in the sandbox is Symphony's own, which Connect Claude stores
+  # (`Infrastructure.claude_connection/0`): a run that names it as a credential is held while there
+  # is none or it has expired, and the gate holds every run for it.
+  defp claude_token(opts) do
+    needs_token? = Infrastructure.claude_credential_name() in Keyword.get(opts, :credentials, [])
+    hold = needs_token? && claude_token_hold()
+    if hold, do: {:held, hold}, else: :ok
+  end
+
+  defp claude_token_hold do
+    case Infrastructure.claude_connection() do
+      %{connected: false} -> :claude_not_connected
+      %{expired: true} -> :claude_connection_expired
+      _connected -> nil
+    end
+  end
+
+  defp https_address(url) do
+    url = url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")
+    if URI.parse(url).scheme == "https", do: {:ok, url}, else: {:held, {:symphony_not_https, url}}
+  end
+
+  defp spec(ticket, kind, place, caches, opts) do
+    ticket
+    |> RunSpec.build(kind, place.manifest,
+      run_id: opts[:run_id],
+      git_url: opts[:git_url],
+      api_url: opts[:api_url],
+      base_commit: place.base_commit,
+      branch: Keyword.get(opts, :branch, "auto/#{ticket.identifier}"),
+      base_branch: place.base_branch,
+      limits: Keyword.get(opts, :limits, @default_limits),
+      image: place.image,
+      runner_tree: place.runner.tree,
+      claude_code_version: place.claude_code.version,
+      prompt: prompt(kind, opts[:prompt], place.manifest),
+      plan: opts[:plan],
+      agent: Keyword.get(opts, :agent, %{}),
+      subject: Keyword.get(opts, :subject, {:ticket, ticket.issue_id}),
+      phase: opts[:phase],
+      resume_id: opts[:resume_id],
+      egress: Keyword.get_lazy(opts, :egress, fn -> Config.host_run_allowed_domains(ticket.repo_key) end),
+      internet_access: Keyword.get_lazy(opts, :internet_access, fn -> Config.internet_access(ticket.repo_key) end),
+      credentials: Keyword.get(opts, :credentials, []),
+      caches: caches,
+      adapters: adapters(kind, place.manifest),
+      qa: opts[:qa],
+      ci_failure: opts[:ci_failure],
+      qa_steps: Keyword.get(opts, :qa_steps, []),
+      host_id: place.host_id,
+      commit_identity: Keyword.get_lazy(opts, :commit_identity, fn -> RunSpec.commit_identity(place.clone) end)
+    )
+    |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
+  end
+
+  # A Linux host runs the run in this build's run image, base tools only; on a macOS host the host
+  # VM's image plays its part. Both start the runner tarball they fetched from Symphony.
+  defp image(:linux), do: BuildInfo.run_image()
+  defp image(:macos), do: nil
+
+  # A QA run's prompt ends with the products it drives: their adapters, gaps and catalogs.
+  defp prompt(:qa, prompt, manifest) when is_binary(prompt) do
+    [String.trim_trailing(prompt), QaProducts.prompt_section(manifest)] |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
+  end
+
+  defp prompt(_kind, prompt, _manifest), do: prompt
+
+  # A QA run drives every product with an app environment through its UI adapter: the one its
+  # manifest names (`ui.adapter`), else its platform's default.
+  defp adapters(:qa, %RepoManifest{products: products}) do
+    products
+    |> Enum.filter(&match?(%Product{app: %Product.App{}}, &1))
+    |> Enum.flat_map(&List.wrap(QaProducts.adapter_name(&1)))
+    |> Enum.uniq()
+  end
+
+  defp adapters(_kind, _manifest), do: []
+
+  defp host_of(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id} when is_binary(host_id) -> {:ok, host_id}
+      _none -> {:error, :unknown_run}
+    end
+  end
+end

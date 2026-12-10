@@ -1,0 +1,171 @@
+defmodule SymphonyElixir.Runner.RunServicesTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias SymphonyElixir.{AgentEnv, RepoManifest}
+  alias SymphonyElixir.Runner.{ReportBuffer, RunServices, Runtimes}
+
+  # The host agent's services, as the tool asks for them: each call told to the test, refused as the test says.
+  defmodule FakeHost do
+    def add(socket, services, run_id) do
+      send(self(), {:added, socket, services, run_id})
+      Process.get(:refusal, :ok)
+    end
+  end
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "run-services-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+    test = self()
+    services = [%{"name" => "postgres", "version" => "16"}, %{"name" => "redis", "version" => "7"}]
+    manifest = %RepoManifest{version: 6, products: [], raw: %{"services" => services}}
+    home = Path.join(root, "home")
+    options = [home: home, manifest: manifest, app_services: FakeHost, set_env: &send(test, {:set_env, &1})]
+    %{root: root, home: home, options: options}
+  end
+
+  defp decode(answer), do: Jason.decode!(answer["output"])
+
+  test "the two tools are named, and only start_service requires a service" do
+    assert RunServices.tool_names() == ["services", "start_service"]
+    assert [read, start] = RunServices.tool_specs()
+    assert {read["name"], read["inputSchema"]["required"]} == {"services", nil}
+    assert {start["name"], start["inputSchema"]["required"]} == {"start_service", ["service"]}
+  end
+
+  test "services reads the catalogue and what runs, all of it or one, and start_service answers the same of the one it started", %{options: options, home: home, root: root} do
+    buffer = :"run_services_buffer_#{System.unique_integer([:positive])}"
+    start_supervised!({ReportBuffer, directory: Path.join(root, "buffer"), name: buffer})
+    options = Keyword.merge(options, report_buffer: buffer, on_asked: fn -> send(self(), :asked) end)
+
+    postgres = %{
+      "service" => "postgres",
+      "image" => "postgres:16",
+      "declared" => true,
+      "running" => false,
+      "host" => "postgres",
+      "port" => 5432,
+      "env" => %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}
+    }
+
+    redis = %{"service" => "redis", "image" => "redis:7", "declared" => true, "running" => false, "host" => "redis", "port" => 6379, "env" => %{"REDIS_URL" => "redis://redis:6379"}}
+    assert %{"success" => true} = answer = RunServices.call("services", nil, "run-1", nil, options)
+    assert decode(answer) == %{"services" => [postgres, redis]}
+    assert decode(RunServices.call("services", nil, "run-1", %{"service" => "redis"}, options)) == redis
+    # One the manifest does not declare reads as it would start.
+    assert %{"service" => "nats", "image" => "nats:latest", "declared" => false, "running" => false, "port" => 4222} =
+             decode(RunServices.call("services", nil, "run-1", %{"service" => "nats"}, options))
+
+    # A declared service starts as the manifest declares it, and answers what services answers of it.
+    started = decode(RunServices.call("start_service", "/agent.sock", "run-1", %{"service" => "redis"}, options))
+    assert started == %{redis | "running" => true}
+    assert_received :asked
+    assert_received {:added, "/agent.sock", [%{name: "redis", image: "redis:7", env: %{}, port: 6379}], "run-1"}
+    assert_received {:set_env, %{"REDIS_URL" => "redis://redis:6379"}}
+    assert File.read!(Runtimes.env_file(home)) == "export REDIS_URL='redis://redis:6379'\n"
+    assert decode(RunServices.call("services", nil, "run-1", %{"service" => "redis"}, options)) == started
+
+    # One the manifest does not declare starts too, and the answer says to declare it.
+    mailpit = decode(RunServices.call("start_service", "/agent.sock", "run-1", %{"service" => "axllent/mailpit", "version" => "v1"}, options))
+
+    assert %{
+             "service" => "mailpit",
+             "image" => "axllent/mailpit:v1",
+             "declared" => false,
+             "running" => true,
+             "port" => nil,
+             "env" => %{},
+             "next" => "When the repository will keep needing this service, declare it" <> _rest
+           } = mailpit
+
+    assert decode(RunServices.call("services", nil, "run-1", %{}, options)) == %{"services" => [postgres, started, Map.delete(mailpit, "next")]}
+
+    # Asked again, a running service answers the same, and is recorded once more only by the ledger's own rule.
+    assert decode(RunServices.call("start_service", "/agent.sock", "run-1", %{"service" => "redis"}, options)) == started
+    assert [%{service: %{name: "redis", port: 6379}, by: "agent"}, %{service: kept, by: "agent"}] = RunServices.running(home)
+    assert kept.name == "mailpit"
+    refute Map.has_key?(kept, :port)
+
+    assert [{"redis", "redis:7", "agent"}, {"mailpit", "axllent/mailpit:v1", "agent"}, {"redis", "redis:7", "agent"}] =
+             for(%{"type" => "service.started", "payload" => p} <- ReportBuffer.journal(buffer), do: {p["service"], p["image"], p["by"]})
+  end
+
+  test "the services started for a run before its walk become its list, in place of an earlier run's", %{options: options, home: home} do
+    assert RunServices.running(home) == []
+    postgres = %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}, port: 5432}
+
+    assert RunServices.provisioned([%{service: postgres, by: "manifest"}], options) == :ok
+    assert RunServices.running(home) == [%{service: postgres, by: "manifest"}]
+    assert_received {:set_env, %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}}
+    assert %{"declared" => true, "running" => true} = decode(RunServices.call("services", nil, "run-1", %{"service" => "postgres"}, options))
+
+    # The next run has none: its list and its shell's variables are empty, and nothing is written twice.
+    assert RunServices.provisioned([], options) == :ok
+    assert RunServices.running(home) == []
+    assert File.read!(Runtimes.env_file(home)) == ""
+    list = Path.join(home, ".config/symphony/services.json")
+    File.rm!(list)
+    assert RunServices.provisioned([], options) == :ok
+    refute File.exists?(list)
+
+    File.write!(list, "not a list")
+    assert RunServices.running(home) == []
+  end
+
+  test "the services a spec attaches to its run are read as the host agent takes them" do
+    spec = %{
+      "services" => [
+        %{"name" => "redis", "image" => "redis:7", "env" => %{}, "port" => 6379},
+        %{"name" => "queue", "image" => "acme/queue:1", "env" => "none"},
+        %{"name" => "nameless"},
+        "junk"
+      ]
+    }
+
+    redis = %{name: "redis", image: "redis:7", env: %{}, port: 6379}
+    assert RunServices.attached(spec) == [redis, %{name: "queue", image: "acme/queue:1", env: %{}}]
+    assert RunServices.attached(%{}) == []
+  end
+
+  test "a service that cannot start says why, each cause with its own code", %{options: options} do
+    code = fn arguments -> RunServices.call("start_service", nil, "run-1", arguments, options) |> then(&{&1["success"], decode(&1)["error"]["code"], decode(&1)["error"]["detail"]}) end
+
+    assert {false, "invalid_service", "\"\" names no service" <> _rest} = code.(nil)
+    assert {false, "invalid_service", "sqlite is a file" <> _rest} = code.(%{"service" => "sqlite"})
+    refute_received {:added, _socket, _services, _run}
+    assert %{"success" => false} = RunServices.call("services", nil, "run-1", %{"service" => "sqlite"}, options)
+
+    Process.put(:refusal, {:error, {:refused, 501, "app.services need a Linux host"}})
+    assert {false, "no_container_runtime", detail} = code.(%{"service" => "redis"})
+    assert detail =~ "This run's host starts no service containers: app.services need a Linux host. Services run on Linux hosts"
+    Process.put(:refusal, {:error, {:refused, 422, "pull access denied for nosuch"}})
+    assert {false, "image_unavailable", detail} = code.(%{"service" => "nosuch"})
+    assert detail =~ "The host could not get the image: pull access denied for nosuch."
+    Process.put(:refusal, {:error, {:refused, 400, "\"x\" is not a port"}})
+    assert {false, "invalid_service", "\"x\" is not a port"} = code.(%{"service" => "redis"})
+    Process.put(:refusal, {:error, {:refused, 502, "app service redis (redis:7) was not ready within 3m0s"}})
+    assert {false, "service_not_started", "app service redis (redis:7) was not ready within 3m0s"} = code.(%{"service" => "redis"})
+    Process.put(:refusal, {:error, {:unreachable, "this sandbox has no host agent socket"}})
+    assert {false, "host_agent_unreachable", "The host agent could not be asked: this sandbox has no host agent socket"} = code.(%{"service" => "redis"})
+
+    assert RunServices.running(options[:home]) == []
+    refute_received {:set_env, _variables}
+  end
+
+  test "the variables are set in the runner's own environment, which its commands inherit, and a list that cannot be kept is logged", %{options: options, root: root} do
+    on_exit(fn ->
+      System.delete_env("NATS_URL")
+      :persistent_term.erase(AgentEnv)
+    end)
+
+    File.write!(Path.join(root, "blocked"), "")
+    options = options |> Keyword.delete(:set_env) |> Keyword.put(:home, Path.join(root, "blocked"))
+
+    log = capture_log(fn -> assert %{"success" => true} = RunServices.call("start_service", nil, "run-1", %{"service" => "nats"}, options) end)
+    assert log =~ "could not keep its run's services"
+    assert System.get_env("NATS_URL") == "nats://nats:4222"
+    assert {~c"NATS_URL", ~c"nats://nats:4222"} in AgentEnv.build()
+  end
+end

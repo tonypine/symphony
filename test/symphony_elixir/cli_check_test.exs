@@ -825,6 +825,7 @@ defmodule SymphonyElixir.CLICheckTest do
     @start_overrides [
       set_state_root_from_env: &__MODULE__.ok/0,
       set_logs_root_from_env: &__MODULE__.ok/0,
+      set_secrets_key_source_from_env: &__MODULE__.ok/0,
       set_server_port_override: &__MODULE__.ok/1,
       set_server_host_override: &__MODULE__.ok/1
     ]
@@ -896,6 +897,7 @@ defmodule SymphonyElixir.CLICheckTest do
       set_state_root_from_env: fn -> flunk("state root env read") end,
       set_logs_root: fn _path -> flunk("logs root set") end,
       set_logs_root_from_env: fn -> flunk("logs root env read") end,
+      set_secrets_key_source_from_env: fn -> flunk("secrets key source env read") end,
       set_server_host_override: fn _host -> flunk("host set") end,
       set_server_port_override: fn _port -> flunk("port set") end,
       ensure_all_started: fn ->

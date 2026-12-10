@@ -3,8 +3,8 @@ import SymphonyBarCore
 import SymphonyBarUI
 
 // Settings › Infrastructure (SY-8) in the window: the page is drawn from what `InfrastructureSettings` read last, read
-// each time the section shows; its writes go to `POST /api/v1/control/infrastructure/*` and are followed by a fresh read.
-// The sheets (add a host or a domain provider, Add a machine…) open over the window.
+// each time the section shows and again on each notice of an infrastructure write while it shows; its writes go to `/api/v1/control/infrastructure/*` and are followed by a fresh read.
+// The sheets (add a host or a domain provider, Add a machine…, a machine's VM settings…, the run image's pull credential) open over the window.
 
 /// The page, its sheets, or why there is no page.
 struct InfrastructureContent: View {
@@ -14,8 +14,8 @@ struct InfrastructureContent: View {
         Group {
             if let page = settings.page {
                 InfrastructurePageView(
-                    page: page, selection: settings.selection, acting: settings.acting, notice: settings.notice,
-                    actions: Self.actions(settings)
+                    page: page, selection: settings.selection, acting: settings.acting, actingHost: settings.actingHost, notice: settings.notice,
+                    actions: Self.actions(settings), pullCredential: settings.pullCredential
                 )
             } else if let error = settings.readError {
                 EmptyState(title: Self.title(error), symbol: error == .unsupported ? EndpointPlaceholder.updateSymbol : "exclamationmark.triangle")
@@ -24,7 +24,9 @@ struct InfrastructureContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task { await settings.read() }
+        // Read each time the section shows; while it shows, Symphony's notices of infrastructure writes read it again.
+        .task { await settings.appeared() }
+        .onDisappear { settings.disappeared() }
         .sheet(isPresented: Binding(get: { settings.sheet != nil }, set: { shown in if !shown { close() } })) {
             Group {
                 switch settings.sheet {
@@ -33,7 +35,18 @@ struct InfrastructureContent: View {
                         draft: draft, edit: { settings.editAdd($0) }, submit: { Task { await settings.submitAdd() } }, cancel: close
                     )
                 case let .enrol(sheet)?:
-                    InfrastructureEnrolmentSheetView(sheet: sheet, now: settings.now, copy: settings.copyUserData, close: close)
+                    InfrastructureEnrolmentSheetView(
+                        sheet: sheet, now: settings.now, copy: settings.copyUserData, copyAddress: settings.copyJoinAddress, close: close
+                    )
+                case let .vmSettings(draft)?:
+                    InfrastructureVMSettingsSheet(
+                        draft: draft, edit: { settings.editVMSettings($0) }, submit: { Task { await settings.submitVMSettings() } }, cancel: close
+                    )
+                case let .pullCredential(draft)?:
+                    InfrastructurePullCredentialSheet(
+                        draft: draft, edit: { settings.editPullCredential($0) }, submit: { Task { await settings.submitPullCredential() } },
+                        cancel: close
+                    )
                 case nil:
                     EmptyView()
                 }
@@ -53,7 +66,11 @@ struct InfrastructureContent: View {
             add: { [weak settings] in settings?.openAdd($0) },
             check: { [weak settings] id, kind in Task { await settings?.check(id, kind: kind) } },
             remove: { [weak settings] id, kind in Task { await settings?.remove(id, kind: kind) } },
-            addMachine: { [weak settings] in Task { await settings?.addMachine() } }
+            addMachine: { [weak settings] in Task { await settings?.addMachine() } },
+            restartHost: { [weak settings] id in Task { await settings?.restartHost(id) } },
+            recreateHost: { [weak settings] id in Task { await settings?.recreateHost(id) } },
+            vmSettings: { [weak settings] id in settings?.openVMSettings(id) },
+            setPullCredential: { [weak settings] in settings?.openPullCredential() }
         )
     }
 

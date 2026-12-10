@@ -10,8 +10,9 @@ defmodule SymphonyElixir.StartNow do
   The refusals, in the order they answer with: a ticket in Backlog ("move it first"), a closed
   ticket, one in a retired state (`SymphonyElixir.TransitionGuard.retired_state?/1`), one waiting on its sub-tickets, one with
   an unmet stored dependency ("TP-977 depends on TP-976 and can't start before it is done.",
-  `SymphonyElixir.Dispatch.DependsOn.start_refusal/4`, whatever slot the Start names), Symphony's pause, the repository's pause, an open Question, and a run already working on the
-  ticket. A pause answers with the line the passes that skip candidates already name it by
+  `SymphonyElixir.Dispatch.DependsOn.start_refusal/4`, whatever slot the Start names), Symphony's pause, the repository's pause, an open Question, a run already working on the
+  ticket, and a run of the ticket that lives on a host with no task of the orchestrator's waiting on
+  it (`SymphonyElixir.Dispatch.HostRunHold`'s `:host_run`): no second run goes into its sandbox. A pause answers with the line the passes that skip candidates already name it by
   (`SymphonyElixir.Pauses.dispatch_skip_reason/1`, `repository_skip_reason/1`).
 
   Start does what the machine decided (`follow/2`): a ticket whose PR watcher decided a CI Fix run
@@ -31,12 +32,13 @@ defmodule SymphonyElixir.StartNow do
   working on the ticket.
   """
   @type facts :: %{
-          phase: String.t() | nil,
-          unmet_dependency: String.t() | nil,
-          symphony_pause: String.t() | nil,
-          repository_pause: String.t() | nil,
-          open_question?: boolean(),
-          running?: boolean()
+          required(:phase) => String.t() | nil,
+          required(:unmet_dependency) => String.t() | nil,
+          required(:symphony_pause) => String.t() | nil,
+          required(:repository_pause) => String.t() | nil,
+          required(:open_question?) => boolean(),
+          required(:running?) => boolean(),
+          optional(:host_run?) => boolean()
         }
 
   @doc "The refusal of a start of a ticket in no repository, which only the orchestrator's dispatch finds out."
@@ -136,6 +138,7 @@ defmodule SymphonyElixir.StartNow do
   defp fact_refusal(%{repository_pause: pause}) when is_binary(pause), do: {:error, pause}
   defp fact_refusal(%{open_question?: true}), do: {:error, "It waits on your answer first."}
   defp fact_refusal(%{running?: true}), do: {:error, "A run is already working on it."}
+  defp fact_refusal(%{host_run?: true}), do: {:error, "Its run is working on a host."}
   defp fact_refusal(_facts), do: :ok
 
   # `nil` (a phase the payload found no record of) never equals a name, so only binaries are

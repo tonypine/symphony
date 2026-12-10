@@ -1,8 +1,7 @@
 defmodule SymphonyElixir.TestRunner.ExUnit do
   @moduledoc """
-  The `SymphonyElixir.TestRunner.Adapter` of an Elixir project (`mix.exs`): `mix test <files>`, its
-  test files under `test/` ending in `_test.exs`, and a reader of the text ExUnit prints, since it
-  writes no JUnit report without an extra dependency.
+  The `SymphonyElixir.TestRunner.Adapter` of ExUnit (`tool: exunit`): a reader of the text ExUnit
+  prints, since it writes no JUnit report without an extra dependency.
 
   The reader (`parse/1`) takes ExUnit's text, colours removed. A failure is the numbered block
   ExUnit prints (`  1) test name (Module)`, then its `file:line`), kept to its assertion or error
@@ -22,16 +21,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   @finished ~r/^Finished in (\d+(?:\.\d+)?) seconds?/
 
   @impl true
-  def name, do: "ExUnit"
-
-  @impl true
-  def project?(dir), do: File.regular?(Path.join(dir, "mix.exs"))
-
-  @impl true
-  def test_file?(path), do: String.starts_with?(path, "test/") and String.ends_with?(path, "_test.exs")
-
-  @impl true
-  def command(files, _report_path), do: ["mix", "test" | files]
+  def name, do: "exunit"
 
   @impl true
   def read_results(%{output: output}) do

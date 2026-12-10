@@ -31,7 +31,7 @@ MIX ?= mix
 ERL ?= erl
 QA_SYMPHONY := $(BUILD_DIR)/qa-symphony
 
-.PHONY: all build app bundle qa-app install run test e2e release-pair gallery build-gallery gallery-resources clean
+.PHONY: all build app bundle qa-app install run test e2e e2e-harness-test release-pair gallery build-gallery gallery-resources clean
 
 all: app
 
@@ -142,6 +142,10 @@ test:
 # rollback end to end in an isolated instance. See Tests/e2e/README.md.
 e2e:
 	python3 Tests/e2e/update_restart_e2e.py
+
+# The update test harness's own tests: its parts that need no app, build or desktop.
+e2e-harness-test:
+	python3 -m unittest discover -s Tests/e2e -p 'test_*.py'
 
 # Builds a signed release N and its update N+1 from this checkout at fixed paths under
 # build/release-pair (N/Symphony.app, feed/, manifest.json), or RELEASE_PAIR_OUT, signed with a

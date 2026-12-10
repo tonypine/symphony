@@ -271,6 +271,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 NSPasteboard.general.setString(text, forType: .string)
             }
         )
+        // Providers › Anthropic's Claude block: the sign-in page opens in the default browser.
+        symphonyWindow.claudeConnection = ClaudeConnectionModel(api: infrastructureAPI, open: { url in NSWorkspace.shared.open(url) })
         symphonyWindow.settingsPage = settingsPage
         symphonyWindow.reposPage = reposPage
         symphonyWindow.restartSymphony = { [weak self] in self?.restart() }
@@ -343,7 +345,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         updates.onResult = { [weak self] result, manual in self?.showUpdate(result, manual: manual) }
         showUpdate(nil, manual: false)
         updates.start()
-        QAScriptDriver.startIfScripted(menu: menu) { [weak self] in self?.runner.pid }
         QAStatusMenuOpener.startIfQAMode(item: item)
         // QA mode only: the named elements on screen, for QA's element tools (TP-1677).
         QAElementRecorder.start(qaMode: AppStores.current.qaMode)
@@ -505,7 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         runner.notify(title: notice.title, body: notice.body)
     }
 
-    /// Notifies once launch has finished, so a scripted QA run has started and records the notice.
+    /// Notifies once launch has finished.
     private func notifyAfterLaunch(_ notice: UpdateNotice) {
         DispatchQueue.main.async { [weak self] in self?.notify(notice) }
     }
@@ -729,14 +730,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
-    /// Opens the window's Pause Dispatch sheet (D12a). Scripted QA mode can't press the sheet's button, so it answers
-    /// the sheet the way it answers a prompt: the rest of the command file is the reason, none for the menu's.
+    /// Opens the window's Pause Dispatch sheet (D12a).
     @objc private func pauseDispatch(_ sender: Any?) {
-        if let script = QAScriptDriver.shared {
-            let reason = script.answer(promptTitle: PauseSheet.title, message: PauseSheet.happens) ?? ""
-            send(PauseSheet.action(reason: reason))
-            return
-        }
         symphonyWindow.showPauseSheet()
     }
 

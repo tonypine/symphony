@@ -13,9 +13,9 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
 
   The `macos_app` prompts are built at compile time by `SymphonyElixir.QaAgent.PromptTerms`: their
   step statuses come from `SymphonyElixir.QaAgent.Steps.statuses/0` and the QA tools they list from
-  `SymphonyElixir.QaDriver.tools/0`, and none writes a window size: the QA target and each step's
+  the runner's `SymphonyElixir.Runner.UiTools`, and none writes a window size: the QA target and each step's
   setting are stated by the text Symphony adds around them (`SymphonyElixir.QaAgent.prompt_parts/3`
-  and `SymphonyElixir.QaAgent.Steps`). A prompt that names a QA tool the driver does not serve, a
+  and `SymphonyElixir.QaAgent.Steps`). A prompt that names a QA tool the runner does not serve, a
   status outside the list or a size by hand does not compile.
   """
 
@@ -28,15 +28,19 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
     @external_resource file
   end
 
-  # The playbook kinds whose prompts are built from the terms' definitions.
-  @built_kinds ~w(macos_app)
-  @terms PromptTerms.terms()
+  # The playbook kinds whose prompts are built from the terms' definitions, with the runner's `ui_*` tools.
+  @built_terms %{"macos_app" => PromptTerms.terms()}
 
   @prompts (for file <- @files, into: %{} do
               kind = file |> Path.dirname() |> Path.basename()
               text = File.read!(file)
               name = Path.relative_to(file, Path.dirname(Path.dirname(@source_root)))
-              {{kind, Path.basename(file, ".md")}, if(kind in @built_kinds, do: PromptTerms.build!(name, text, @terms), else: text)}
+
+              {{kind, Path.basename(file, ".md")},
+               case Map.fetch(@built_terms, kind) do
+                 {:ok, terms} -> PromptTerms.build!(name, text, terms)
+                 :error -> text
+               end}
             end)
 
   # The plan's share of the `macos_app` playbook: from the element names ("QA names", which a Swift
@@ -47,7 +51,7 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
   @screen_rules_start "Servers the app talks to"
   @screen_rules_end "QA does three things"
   @release_pair_start "After an update: the signed release pair."
-  @release_pair_end "\n1. Run `qa_build`."
+  @release_pair_end "\n1. Start the app with `ui_start_app`."
 
   @doc "Symphony's prompt for step `id` of playbook `kind`'s list, or nil when it has none."
   @spec prompt(String.t(), String.t()) :: String.t() | nil

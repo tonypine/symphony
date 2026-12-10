@@ -23,6 +23,12 @@ defmodule SymphonyElixir.ManagedCloneTest do
   }
 
   setup do
+    # These tests point Symphony at a symphony.yml of their own, some with a repo whose clone is
+    # missing or broken. The app's orchestrator reads that config at each poll and snapshot, so it
+    # would crash, fail its restarts on the same config and take the application supervisor down
+    # (FetchLog included) for every test after. Every TestSupport test stops it the same way.
+    SymphonyElixir.TestSupport.stop_default_orchestrator()
+
     original_env =
       Map.new(
         [:symphony_file_path, :state_root_override, :workflow_file_path, :managed_clone_url_base],
@@ -148,6 +154,13 @@ defmodule SymphonyElixir.ManagedCloneTest do
       assert message =~ "workflow"
     end
 
+    test "refuses a repository key starting with \"@\", which names Symphony's own scopes" do
+      assert {:error, {:invalid_symphony_config, message}} =
+               SystemSchema.parse(%{"repositories" => [%{"key" => "@symphony", "workspace" => %{"source" => "acme/web"}}]})
+
+      assert message =~ "`repositories[0].key` \"@symphony\" starts with \"@\""
+    end
+
     test "names the repo by index when it has no key" do
       assert {:error, {:invalid_symphony_config, message}} =
                SystemSchema.parse(%{"repositories" => [%{"workspace" => %{"source" => "acme"}}]})
@@ -206,6 +219,29 @@ defmodule SymphonyElixir.ManagedCloneTest do
       assert File.ls!(Path.dirname(clone)) == []
     end
 
+    test "a clone from a remote that never answers is stopped at the git network timeout, as a clone failure", %{clone: clone} do
+      # A remote that takes the connection and never answers it: git would wait on it forever.
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true])
+      {:ok, port} = :inet.port(listener)
+      on_exit(fn -> :gen_tcp.close(listener) end)
+      Application.put_env(:symphony_elixir, :managed_clone_url_base, "http://127.0.0.1:#{port}/")
+      Application.put_env(:symphony_elixir, :git_network_timeout_ms, 300)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :git_network_timeout_ms) end)
+
+      log =
+        capture_log(fn ->
+          {elapsed_us, result} = :timer.tc(fn -> ManagedClone.sync("web", "acme/web", clone) end)
+
+          assert {:error, {:managed_clone_failed, "web", {:clone, {:git_failed, 124, output} = reason}}} = result
+          assert output =~ "timed out after 300 ms and was stopped"
+          assert ManagedClone.describe_reason(reason) =~ "git exited with status 124"
+          assert elapsed_us < 5_000_000
+        end)
+
+      assert log =~ "Managed clone clone failed repo=web"
+      assert File.ls!(Path.dirname(clone)) == []
+    end
+
     test "a clone folder that cannot be created is a clone failure", %{root: root} do
       File.write!(Path.join(root, "not-a-dir"), "")
       clone = Path.join([root, "not-a-dir", "acme", "web"])
@@ -252,6 +288,29 @@ defmodule SymphonyElixir.ManagedCloneTest do
       :global.del_lock({resource, self()}, [node()])
       assert Task.await(task) == :ok
       assert File.dir?(Path.join(clone, ".git"))
+    end
+
+    test "a bounded wait for a lock another clone holds fails, and makes nothing", %{clone: clone} do
+      # Another process's clone of it holds the lock.
+      {resource, _requester} = ManagedClone.lock_id(clone)
+      parent = self()
+
+      holder =
+        spawn(fn ->
+          true = :global.set_lock({resource, self()}, [node()])
+          send(parent, :locked)
+          receive do: (:release -> :ok)
+        end)
+
+      assert_receive :locked
+      on_exit(fn -> send(holder, :release) end)
+
+      {sync, log} = with_log(fn -> ManagedClone.sync("web", "acme/web", clone, lock_retries: 0) end)
+
+      assert sync == {:error, {:managed_clone_failed, "web", {:lock, :lock_busy}}}
+      assert log =~ "Managed clone lock is busy repo=web"
+      refute File.exists?(clone)
+      assert ManagedClone.describe_reason(:lock_busy) == "another clone or fetch of it is still under way"
     end
 
     test "concurrent syncs make one clone", %{clone: clone} do

@@ -96,9 +96,9 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "issues.linear.scope" => ~w(project_slug team labels),
     # `human_review` is retired: it still loads, with a deprecation warning, and is dropped
     # (`drop_retired_key/4`).
-    "issues.states" => ~w(active terminal waiting_on_sub_issues human_review code_review qa epic_review ci_fix),
+    "issues.states" => ~w(terminal waiting_on_sub_issues human_review code_review qa epic_review ci_fix),
     "tickets" => ~w(priorities),
-    "repositories[]" => ~w(key prefix workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review),
+    "repositories[]" => ~w(key prefix workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review internet_access),
     "repositories[].route" => ~w(team projects labels assignee),
     "repositories[].workspace" => ~w(strategy repo fetch_before_dispatch source),
     "repositories[].acceptance_gate" => @repo_acceptance_gate_keys,
@@ -126,8 +126,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "execution.providers.opencode-go" => ~w(reserve),
     "workers" => ~w(ssh_hosts max_concurrent_agents_per_host),
     "code_review" => ~w(enabled),
-    "auto_review" => ~w(enabled state max_turns timeout_ms max_concurrent max_fix_attempts run_on skip_globs playbooks worker_host android acceptance_gate),
-    "auto_review.android" => ~w(avd sdk_root boot_timeout_ms idle_timeout_ms),
+    "auto_review" => ~w(enabled state max_turns timeout_ms max_concurrent max_fix_attempts run_on skip_globs playbooks acceptance_gate),
     "auto_review.acceptance_gate" => @acceptance_gate_keys,
     "auto_review.acceptance_gate.escalate" => @acceptance_gate_escalate_keys,
     "auto_review.acceptance_gate.escalate.busy_files" => @acceptance_gate_busy_files_keys,
@@ -156,8 +155,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
   # have a control in the app too (`SymphonyElixir.PlaybookSettings` checks them).
   @playbook_key_paths ~w(
     auto_review.playbooks.macos_app.appearance
-    auto_review.playbooks.macos_app.dev_server_port
-    auto_review.playbooks.macos_app.launch_env
     auto_review.playbooks.macos_app.window_height
     auto_review.playbooks.macos_app.window_width
   )
@@ -288,7 +285,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "review_agent.enabled" => "code_review.enabled",
     "server.host" => "dashboard.host",
     "server.port" => "dashboard.port",
-    "tracker.active_states" => "issues.states.active",
     "tracker.api_key" => "issues.linear.api_key",
     "tracker.assignee" => "issues.linear.assignee",
     "tracker.endpoint" => "issues.linear.endpoint",
@@ -357,6 +353,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
       :runs,
       :acceptance_gate,
       :manual_review,
+      :internet_access,
       :prefix
     ]
 
@@ -406,6 +403,10 @@ defmodule SymphonyElixir.Config.SystemSchema do
       # The repo's manual review setting: `on` or `off`. Absent (nil) means "off", the default, unless
       # the deprecated acceptance-gate mode sets it (`manual_review_for_gate_mode/1`).
       field(:manual_review, :string)
+      # What the sandboxes of the repo's remote runs reach through the host agent's egress proxy:
+      # `strict`, only the run's egress allow list, or `open`, any host
+      # (`SymphonyElixir.Config.internet_access/1`).
+      field(:internet_access, :string, default: "strict")
       # The repo's identifier prefix (`SymphonyElixir.RepoPrefix`), uppercase; nil when unset, and
       # the repo then has its default one.
       field(:prefix, :string)
@@ -426,6 +427,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
       |> validate_inclusion(:workflow_source, ["ref", "local"])
       |> validate_optional_string(:base_branch)
       |> validate_inclusion(:manual_review, ["on", "off"])
+      |> validate_inclusion(:internet_access, ["strict", "open"])
       |> validate_string(:team)
       |> normalize_string_list(:labels)
       |> normalize_string_list(:projects)
@@ -877,7 +879,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
         |> maybe_put("team", Map.get(scope, "team"))
         |> maybe_put("labels", Map.get(scope, "labels"))
         |> maybe_put("memory_issues_file", memory_issues_file(Map.get(memory, "issues_file")))
-        |> maybe_put("active_states", Map.get(states, "active"))
         |> maybe_put("terminal_states", Map.get(states, "terminal"))
         |> maybe_put_configured("waiting_on_sub_issues_state", Map.get(states, "waiting_on_sub_issues"), Map.has_key?(states, "waiting_on_sub_issues"))
         |> maybe_put_configured("code_review_state", Map.get(states, "code_review"), Map.has_key?(states, "code_review"))
@@ -930,6 +931,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     path = "repositories[#{index}]"
 
     with {:ok, repo} <- section_map(repo, path),
+         :ok <- refuse_reserved_repo_key(Map.get(repo, "key"), path),
          repo = drop_retired_key(repo, "state_machine", repo_path(Map.get(repo, "key"), index), @retired_state_machine),
          :ok <- reject_unknown_section_keys(repo, section_keys("repositories[]"), path),
          {:ok, route} <- section_map(Map.get(repo, "route", %{}), path <> ".route"),
@@ -956,6 +958,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
         |> maybe_put("runs", runs)
         |> maybe_put("acceptance_gate", acceptance_gate)
         |> maybe_put("manual_review", Map.get(repo, "manual_review"))
+        |> maybe_put("internet_access", Map.get(repo, "internet_access"))
 
       {:ok, normalized}
     end
@@ -974,6 +977,13 @@ defmodule SymphonyElixir.Config.SystemSchema do
       {:error, errors} -> {:error, {:invalid_symphony_config, Enum.join(errors, ", ")}}
     end
   end
+
+  # A key starting with "@" is a scope of Symphony's own (`@symphony`, whose application secrets every
+  # repository's run credentials fall back to), never a repository's.
+  defp refuse_reserved_repo_key("@" <> _rest = key, path),
+    do: {:error, {:invalid_symphony_config, "`#{path}.key` #{inspect(key)} starts with \"@\", which names Symphony's own scopes, not a repository"}}
+
+  defp refuse_reserved_repo_key(_key, _path), do: :ok
 
   defp repo_path(key, _index) when is_binary(key) and key != "", do: "repositories[#{key}]"
   defp repo_path(_key, index), do: "repositories[#{index}]"
@@ -1212,8 +1222,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
     with {:ok, config} <- section_map(config, "auto_review"),
          :ok <-
            reject_unknown_section_keys(config, section_keys("auto_review"), "auto_review"),
-         {:ok, android} <- section_map(Map.get(config, "android"), "auto_review.android"),
-         :ok <- reject_unknown_section_keys(android, section_keys("auto_review.android"), "auto_review.android"),
          {:ok, acceptance_gate} <- normalize_acceptance_gate(Map.get(config, "acceptance_gate"), "auto_review.acceptance_gate", "auto_review.acceptance_gate") do
       warn_retired_auto_review_keys(config)
 
@@ -1272,8 +1280,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
   # Auto Review is retired (`docs/design/state-machine.md` §Retired): its own flow settings load
   # unchanged during the deprecation window and say once per config that they do nothing now, and
   # what replaced them. The QA settings that moved with the QA state (`max_turns`, `timeout_ms`,
-  # `skip_globs`, `playbooks`, `worker_host`, `android`) still
-  # act and do not warn.
+  # `skip_globs`, `playbooks`) still act and do not warn.
   @retired_auto_review_keys [
     {"enabled", "QA runs in the QA state"},
     {"state", "`issues.states.qa` names the QA state"},

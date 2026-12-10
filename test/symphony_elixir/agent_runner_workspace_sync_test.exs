@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   alias SymphonyElixir.{TicketEvents, TicketPullRequest}
 
   # Coding-agent stand-in: reports the head its workspace stands on when the turn starts.
@@ -33,7 +35,6 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
   describe "a landing run in Merging" do
     setup ctx do
       write_workflow_file!(Workflow.workflow_file_path(),
-        tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
         workspace_root: ctx.test_root,
         agent_kind: "claude",
         max_turns: 1
@@ -60,7 +61,7 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
     test "never lands from a workspace with local work: the run fails naming it", ctx do
       File.write!(Path.join(ctx.workspace, "notes.txt"), "draft")
 
-      log = capture_log(fn -> assert_raise RuntimeError, ~r/workspace_sync_failed/, fn -> run(ctx) end end)
+      log = capture_log(fn -> assert_raise RunFailedError, ~r/workspace_sync_failed/, fn -> run(ctx) end end)
 
       assert log =~ "Not starting TP-88's landing: its workspace could not be brought to the PR head"
       refute_received {:turn_on, _head}
@@ -68,8 +69,10 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
     end
   end
 
-  # A rework whose kept worktree is on the PR's branch is brought to the PR head by the rule, and
-  # reused as it is: no base-ref reset, so nothing is set aside under refs/symphony/orphaned.
+  # A run on the PR whose kept worktree is on the PR's branch is brought to the PR head by the rule,
+  # and reused as it is: no base-ref reset, so nothing is set aside under refs/symphony/orphaned. A
+  # rework runs on a host, so the run here is one that stays on this Mac (`local_run_profile/0`); the
+  # sync names the kind the ticket's phase gives.
   describe "a rework on a kept workspace" do
     test "is synced by the rule instead of a base-ref reset", ctx do
       primary = Path.join(ctx.test_root, "primary")
@@ -80,7 +83,6 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
       git!(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
       write_workflow_file!(Workflow.workflow_file_path(),
-        tracker_active_states: ["Todo", "In Progress", "Rework"],
         workspace_root: Path.join(ctx.test_root, "workspaces"),
         workspace_strategy: "worktree",
         workspace_repo: primary,
@@ -102,6 +104,7 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
       capture_log(fn ->
         assert :ok =
                  AgentRunner.run(on_ticket_record(issue), nil,
+                   run_profile: local_run_profile(),
                    agent_module: HeadAgent,
                    run_id: "run-rework",
                    pr_conflict: %{head_ref: "auto/TP-89", head_sha: pr_head, base_ref: "main"},

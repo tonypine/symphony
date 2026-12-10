@@ -21,7 +21,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
 
   defp parse(phases), do: SystemSchema.parse(symphony(%{"phases" => phases}))
 
-  defp steps!(steps, kind \\ "implementation") do
+  defp steps!(steps, kind \\ "code_review") do
     assert {:ok, system} = parse(%{kind => %{"steps" => steps}})
     Phases.steps(system.phases, String.to_existing_atom(kind))
   end
@@ -31,106 +31,51 @@ defmodule SymphonyElixir.ConfigPhasesTest do
     message
   end
 
-  defp refused_steps(steps), do: refused(%{"implementation" => %{"steps" => steps}})
+  defp refused_steps(steps), do: refused(%{"code_review" => %{"steps" => steps}})
 
   defp code, do: %{"id" => "code", "mode" => "delegated"}
   defp machine(id, fields \\ %{}), do: Map.merge(%{"id" => id, "mode" => "machine", "command" => "make #{id}"}, fields)
 
   describe "the default list" do
-    test "a symphony.yml with no phases key follows decision 2's implementation steps, with the window tests and the plan's checks before the hand off" do
+    test "a symphony.yml with no phases key gives every kind no steps: its run is one agent session" do
       assert {:ok, system} = SystemSchema.parse(symphony(%{}))
-      steps = Phases.steps(system.phases, :implementation)
 
-      assert Enum.map(steps, &{&1.id, &1.mode, &1.on_fail}) == [
-               {"code", "delegated", nil},
-               {"build", "machine", "code"},
-               {"checks", "machine", "code"},
-               {"tests", "machine", "code"},
-               {"window_tests", "machine", "code"},
-               {"plan_checks", "machine", "code"},
-               {"handoff", "delegated", nil}
-             ]
-
-      [_code, build, checks, tests, window_tests, plan_checks, _handoff] = steps
-
-      assert %Step{title: "The plan's checks are proved", when: "always", timeout_ms: 60_000} = plan_checks
-      assert [%Command{run: "symphony:checks", when: "always"}] = plan_checks.command
-      assert Phases.checks_command() == "symphony:checks"
-
-      assert %Step{title: "Window tests", when: "always", timeout_ms: 7_200_000} = window_tests
-      assert [%Command{run: "symphony:window_tests", when: "always"}] = window_tests.command
-      assert Phases.window_tests_command() == "symphony:window_tests"
-
-      assert [%Command{run: "cd macos && make build", when: "macos_changed"}, %Command{run: "mix compile --warnings-as-errors", when: "elixir_changed"}] =
-               build.command
-
-      assert %Step{title: "Format and static checks", when: "always", timeout_ms: 600_000} = checks
-      assert [%Command{run: "symphony:static_checks", when: "always"}] = checks.command
-      assert Phases.static_checks_command() == "symphony:static_checks"
-      # One pass: `mix cover.changed` runs the changed tests itself, so no `mix test` goes before it.
-      assert [%Command{run: "mix cover.changed $SYMPHONY_CHANGED_TEST_FILES"}, %Command{run: "cd macos && swift test --filter" <> _, when: "macos_changed"}] = tests.command
-      assert Enum.all?(steps, &(&1.no_result_limit == 2))
-    end
-
-    test "rework reads the open findings first, then follows the implementation list" do
-      assert [findings | rest] = Phases.default_steps(:rework)
-      assert %Step{id: "findings", mode: "machine", on_fail: "code", timeout_ms: 60_000} = findings
-
-      assert [%Command{run: "symphony:findings", when: "always"}] = findings.command
-      assert Phases.findings_command() == "symphony:findings"
-      assert Enum.map(rest, & &1.id) == ["code", "build", "checks", "tests", "window_tests", "plan_checks", "handoff"]
-      assert rest == Phases.default_steps(:implementation)
-    end
-
-    test "a symphony.yml with no phases key gives ci_fix its list: fix, the implementation checks, the failed check, window tests, hand off" do
-      assert {:ok, system} = SystemSchema.parse(symphony(%{}))
-      steps = Phases.steps(system.phases, :ci_fix)
-      assert steps == Phases.default_steps(:ci_fix)
-
-      assert Enum.map(steps, &{&1.id, &1.mode, &1.on_fail}) == [
-               {"fix", "delegated", nil},
-               {"build", "machine", "fix"},
-               {"checks", "machine", "fix"},
-               {"tests", "machine", "fix"},
-               {"failed_check", "machine", "fix"},
-               {"window_tests", "machine", "fix"},
-               {"handoff", "delegated", nil}
-             ]
-
-      [fix, build, checks, tests, failed_check, window_tests, handoff] = steps
-      assert %Step{title: "Fix the failed check"} = fix
-      assert %Step{title: "The failed check", timeout_ms: 3_600_000} = failed_check
-      assert [%Command{run: "symphony:failed_check", when: "always"}] = failed_check.command
-      assert Phases.failed_check_command() == "symphony:failed_check"
-      assert %Step{title: "Hand off: push the fix"} = handoff
-
-      implementation = Phases.default_steps(:implementation)
-      [_code, i_build, i_checks, i_tests, i_window_tests, _plan_checks, _handoff] = implementation
-
-      pairs = [{build, i_build}, {checks, i_checks}, {tests, i_tests}, {window_tests, i_window_tests}]
-
-      for {ci_fix, implementation} <- pairs do
-        assert %{ci_fix | on_fail: "code"} == implementation
+      for kind <- SymphonyElixir.RunKind.phase_kinds() do
+        assert Phases.steps(system.phases, kind) == [], "#{kind}"
+        assert Phases.default_steps(kind) == [], "#{kind}"
       end
+    end
 
+    test "the coding kinds are not phases': they follow Symphony's central list" do
+      for kind <- ~w(implementation rework ci_fix) do
+        refute kind in Phases.kinds()
+        assert Phases.kind(kind) == nil
+        assert refused(%{kind => %{"steps" => [code()]}}) =~ "unknown symphony.yml key `phases.#{kind}`"
+      end
+    end
+
+    test "Symphony's own commands, and the checks only CI can prove" do
+      assert Phases.checks_command() == "symphony:checks"
+      assert Phases.e2e_tests_command() == "symphony:e2e_tests"
+      assert Phases.findings_command() == "symphony:findings"
+      assert Phases.failed_check_command() == "symphony:failed_check"
       assert Enum.any?(Phases.ci_only_checks(), &(&1.check == "dialyzer" and &1.step == nil))
       assert length(Phases.ci_only_checks()) <= 8
     end
 
-    test "every other kind has none, and a kind the file doesn't set keeps its default" do
-      assert {:ok, system} = parse(%{"rework" => %{"steps" => [code()]}})
+    test "a kind the file doesn't set keeps its default" do
+      assert {:ok, system} = parse(%{"code_review" => %{"steps" => [code()]}})
 
-      assert [%Step{id: "code"}] = Phases.steps(system.phases, :rework)
-      assert length(Phases.steps(system.phases, :implementation)) == 7
+      assert [%Step{id: "code"}] = Phases.steps(system.phases, :code_review)
+      assert Phases.steps(system.phases, :landing) == []
       assert Phases.steps(system.phases, :qa) == []
-      assert Phases.default_steps(:code_review) == []
     end
 
-    test "names the kinds phases takes: every run kind but the Conductor's" do
-      assert "implementation" in Phases.kinds()
-      assert Phases.kinds() == SymphonyElixir.RunKind.names() -- ["conductor"]
+    test "names the kinds phases takes: every run kind but the Conductor's and the coding kinds" do
+      assert "code_review" in Phases.kinds()
+      assert Phases.kinds() == SymphonyElixir.RunKind.names() -- ["conductor", "implementation", "rework", "ci_fix", "review_feedback"]
       assert Phases.kind("conductor") == nil
-      assert Phases.kind("rework") == :rework
+      assert Phases.kind("code_review") == :code_review
       assert Phases.kind(:qa) == :qa
       assert Phases.kind("not_a_kind") == nil
       assert Phases.kind(42) == nil
@@ -138,7 +83,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
   end
 
   describe "a list the file sets" do
-    test "replaces the default: removing a step removes it from the list" do
+    test "is the kind's list, in its order" do
       steps = steps!([code(), machine("build", %{"on_fail" => "code"}), %{"id" => "handoff", "mode" => "delegated", "title" => "Hand off"}])
 
       assert Enum.map(steps, & &1.id) == ["code", "build", "handoff"]
@@ -185,26 +130,26 @@ defmodule SymphonyElixir.ConfigPhasesTest do
   describe "an invalid list is refused at load, naming the step" do
     test "an on_fail naming a step not in the list" do
       message = refused_steps([code(), machine("build", %{"on_fail" => "cod"})])
-      assert message =~ "phases.implementation.steps has no step `cod`, which step `build` returns to on failure"
+      assert message =~ "phases.code_review.steps has no step `cod`, which step `build` returns to on failure"
     end
 
     test "a loop with no delegated step" do
       message = refused_steps([code(), machine("build"), machine("tests", %{"on_fail" => "build"})])
-      assert message =~ "phases.implementation.steps loop `build` → `tests` → `build` has no delegated step"
+      assert message =~ "phases.code_review.steps loop `build` → `tests` → `build` has no delegated step"
 
       assert refused_steps([machine("build", %{"on_fail" => "build"})]) =~ "loop `build` → `build` has no delegated step"
     end
 
     test "a machine step with no command" do
       assert refused_steps([code(), %{"id" => "build", "mode" => "machine"}]) =~
-               "phases.implementation.steps.command is required for machine step `build`"
+               "phases.code_review.steps.command is required for machine step `build`"
 
       assert refused_steps([%{"id" => "build", "mode" => "machine", "command" => []}]) =~ "is required for machine step `build`"
     end
 
     test "an orchestrated step with no prompt" do
       assert refused_steps([%{"id" => "review", "mode" => "orchestrated", "prompt" => " "}]) =~
-               "phases.implementation.steps.prompt is required for orchestrated step `review`"
+               "phases.code_review.steps.prompt is required for orchestrated step `review`"
     end
 
     test "a command, prompt or when on a step of another mode" do
@@ -235,23 +180,23 @@ defmodule SymphonyElixir.ConfigPhasesTest do
       assert refused_steps([%{"id" => "build", "mode" => "manual"}]) =~ "steps.mode of step `build` must be one of: machine, orchestrated, delegated"
       assert refused_steps([%{"mode" => "delegated"}]) =~ "steps.id is required for every step"
       assert refused_steps([%{"id" => "Build it", "mode" => "delegated"}]) =~ "steps.id `Build it` must be lowercase letters"
-      assert refused_steps([code(), code()]) =~ "phases.implementation.steps has two steps with the id `code`"
+      assert refused_steps([code(), code()]) =~ "phases.code_review.steps has two steps with the id `code`"
     end
 
     test "a bad when, timeout or no-result limit" do
       assert refused_steps([machine("build", %{"when" => "sometimes"})]) =~
-               "steps.when of step `build` must be one of: always, macos_changed, elixir_changed, elixir_source_changed"
+               "steps.when of step `build` must be one of: always"
 
       assert refused_steps([machine("build", %{"timeout_ms" => 0})]) =~ "steps.timeout_ms of step `build` must be greater than 0"
       assert refused_steps([machine("build", %{"no_result_limit" => 0})]) =~ "steps.no_result_limit of step `build` must be greater than 0"
     end
 
     test "a command entry with no command or a bad when" do
-      assert refused_steps([machine("build", %{"command" => [%{"when" => "macos_changed"}]})]) =~
+      assert refused_steps([machine("build", %{"command" => [%{"when" => "always"}]})]) =~
                "steps.command.run of step `build` has an entry with no command"
 
       assert refused_steps([machine("build", %{"command" => [%{"run" => "make", "when" => "never"}]})]) =~
-               "steps.command.when of step `build` must be one of: always, macos_changed, elixir_changed, elixir_source_changed"
+               "steps.command.when of step `build` must be one of: always"
     end
 
     test "an unknown key on a step or a command entry" do
@@ -262,20 +207,20 @@ defmodule SymphonyElixir.ConfigPhasesTest do
 
     test "an unknown kind, an unknown key under a kind, and a kind without a list of steps" do
       assert refused(%{"deploy" => %{"steps" => []}}) =~ "unknown symphony.yml key `phases.deploy`"
-      assert refused(%{"implementation" => %{"steps" => [], "parallel" => true}}) =~ "unknown symphony.yml key `phases.implementation.parallel`"
-      assert refused(%{"implementation" => nil}) =~ "`phases.implementation.steps` is required; remove `phases.implementation` to follow the default list"
-      assert refused(%{"implementation" => %{"steps" => "code"}}) =~ "`phases.implementation.steps` must be a list of steps, each an object"
-      assert refused(%{"implementation" => %{"steps" => ["code"]}}) =~ "`phases.implementation.steps` must be a list of steps, each an object"
-      assert refused(%{"implementation" => "code"}) =~ "`phases.implementation` must be an object"
-      assert refused(["implementation"]) =~ "`phases` must be an object"
+      assert refused(%{"code_review" => %{"steps" => [], "parallel" => true}}) =~ "unknown symphony.yml key `phases.code_review.parallel`"
+      assert refused(%{"code_review" => nil}) =~ "`phases.code_review.steps` is required; remove `phases.code_review` to follow the default list"
+      assert refused(%{"code_review" => %{"steps" => "code"}}) =~ "`phases.code_review.steps` must be a list of steps, each an object"
+      assert refused(%{"code_review" => %{"steps" => ["code"]}}) =~ "`phases.code_review.steps` must be a list of steps, each an object"
+      assert refused(%{"code_review" => "code"}) =~ "`phases.code_review` must be an object"
+      assert refused(["code_review"]) =~ "`phases` must be an object"
     end
   end
 
   test "each kind's steps are one setting of symphony.yml, and QA's switch and playbook lists are two more" do
     paths = SystemSchema.operator_key_paths()
 
-    assert "phases.implementation.steps" in paths
-    assert "phases.rework.steps" in paths
+    assert "phases.code_review.steps" in paths
+    refute "phases.implementation.steps" in paths
     assert "phases.qa.stepped" in paths
     assert "phases.qa.playbooks" in paths
   end
@@ -299,19 +244,19 @@ defmodule SymphonyElixir.ConfigPhasesTest do
 
     test "a machine step is refused them, naming the key" do
       for key <- ~w(model effort session repeat) do
-        assert refused_steps([machine("build", %{key => "x"})]) =~ "phases.implementation.steps.#{key} is only for an agent step; step `build` is machine"
+        assert refused_steps([machine("build", %{key => "x"})]) =~ "phases.code_review.steps.#{key} is only for an agent step; step `build` is machine"
       end
     end
 
     test "a bad value is refused, naming the key" do
       assert refused_steps([%{"id" => "code", "mode" => "delegated", "effort" => "huge"}]) =~
-               "phases.implementation.steps.effort of step `code` must be one of: low, medium, high, xhigh, max"
+               "phases.code_review.steps.effort of step `code` must be one of: low, medium, high, xhigh, max"
 
       assert refused_steps([%{"id" => "code", "mode" => "delegated", "session" => "Lead one"}]) =~
-               "phases.implementation.steps.session of step `code` must be `fresh` or a name"
+               "phases.code_review.steps.session of step `code` must be `fresh` or a name"
 
       assert refused_steps([%{"id" => "code", "mode" => "delegated", "repeat" => "always"}]) =~
-               "phases.implementation.steps.repeat of step `code` must be one of: walkthrough"
+               "phases.code_review.steps.repeat of step `code` must be one of: walkthrough"
 
       assert [%Step{model: nil}] = steps!([%{"id" => "code", "mode" => "delegated", "model" => " "}])
     end
@@ -419,7 +364,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
 
     test "only a QA playbook's list runs the QA pass's own commands" do
       assert refused_steps([code(), machine("build", %{"command" => "symphony:qa_build"})]) =~
-               "phases.implementation.steps step `build` runs `symphony:qa_build`, which only a QA playbook's list"
+               "phases.code_review.steps step `build` runs `symphony:qa_build`, which only a QA playbook's list"
 
       assert refused(%{"qa" => %{"steps" => [machine("launch", %{"command" => "symphony:qa_launch"})]}}) =~ "phases.qa.steps step `launch` runs `symphony:qa_launch`"
     end
@@ -427,7 +372,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
 
   test "the step model's modes and conditions" do
     assert Step.modes() == ~w(machine orchestrated delegated)
-    assert Step.conditions() == ~w(always macos_changed elixir_changed elixir_source_changed)
+    assert Step.conditions() == ~w(always)
     assert Step.answer_types() == ~w(string number boolean list object)
     assert %Phase{steps: []} = %Phase{}
   end

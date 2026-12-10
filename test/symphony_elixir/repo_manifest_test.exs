@@ -1,0 +1,328 @@
+defmodule SymphonyElixir.RepoManifestTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+
+  @fixtures Path.expand("../fixtures/manifests", __DIR__)
+
+  defp fixture(name), do: File.read!(Path.join(@fixtures, name))
+
+  @minimal """
+  version: 5
+  status: mapped
+  facts_hash: 0123456789abcdef
+  products: []
+  toolchain:
+    lint:
+      - name: credo
+        check: mix credo --strict {files}
+        files: ["lib/**/*.ex"]
+        cost: fast
+        tool: credo
+        source: "AGENTS.md"
+  """
+
+  defp git!(dir, args), do: {_, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
+
+  defp repo_with(files) do
+    dir = Path.join(System.tmp_dir!(), "manifest-repo-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    git!(dir, ["init", "-q"])
+    git!(dir, ["config", "user.email", "t@example.test"])
+    git!(dir, ["config", "user.name", "t"])
+    File.write!(Path.join(dir, "README.md"), "x")
+
+    for {path, content} <- files do
+      File.mkdir_p!(Path.dirname(Path.join(dir, path)))
+      File.write!(Path.join(dir, path), content)
+    end
+
+    git!(dir, ["add", "."])
+    git!(dir, ["commit", "-q", "-m", "init"])
+    dir
+  end
+
+  describe "parse/1" do
+    test "the gold Symphony manifest parses to its toolchain, linux host, with macos-only checks" do
+      assert {:ok, %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux} = toolchain]} = manifest} =
+               RepoManifest.parse(fixture("symphony.yml"))
+
+      assert %{"elixir" => "1.19.5-otp-28"} = toolchain.runtimes
+      assert Enum.any?(toolchain.tests, &(&1["run"] =~ "mix cover.changed"))
+      assert manifest.raw["status"] == "mapped"
+      assert RepoManifest.host_kind(manifest) == :macos
+    end
+
+    test "a JS monorepo manifest parses and runs on linux" do
+      assert {:ok, %RepoManifest{toolchains: [%Toolchain{host: :linux}]} = manifest} =
+               RepoManifest.parse(fixture("cal_com.yml"))
+
+      assert RepoManifest.host_kind(manifest) == :linux
+    end
+
+    test "a check without cost is invalid and names the path" do
+      yaml = String.replace(@minimal, "      cost: fast\n", "")
+      assert {:error, {:invalid, [message]}} = RepoManifest.parse(yaml)
+      assert message =~ "cost"
+      assert message =~ "toolchain/lint/0"
+    end
+
+    test "a manifest without toolchain has no toolchains" do
+      assert {:ok, %RepoManifest{toolchains: []} = manifest} = RepoManifest.parse("version: 5\nstatus: empty\n")
+      assert RepoManifest.host_kind(manifest) == :linux
+    end
+
+    test "a macos toolchain host makes the manifest macos, and a wrong version is invalid" do
+      assert {:ok, manifest} = RepoManifest.parse("version: 5\nstatus: mapped\nfacts_hash: 0123456789abcdef\nproducts: []\ntoolchain:\n  host: macos\n")
+      assert [%Toolchain{host: :macos}] = manifest.toolchains
+      assert RepoManifest.host_kind(manifest) == :macos
+
+      assert {:error, {:invalid, [_ | _]}} = RepoManifest.parse("version: 4\nstatus: empty\n")
+      assert {:error, {:invalid, [_ | _]}} = RepoManifest.parse("version: 5\nstatus: mapped\n")
+    end
+
+    test "unreadable YAML and a non-mapping document are invalid" do
+      assert {:error, {:invalid, ["yaml: " <> _]}} = RepoManifest.parse("a: [unclosed")
+      assert {:error, {:invalid, [_ | _]}} = RepoManifest.parse("- just\n- a list\n")
+    end
+  end
+
+  # A v6 manifest of `products`, each a YAML flow mapping.
+  defp v6(products), do: "version: 6\nstatus: empty\nproducts:\n" <> Enum.map_join(products, "", &"  - #{&1}\n")
+
+  @web "{name: Web, kind: frontend, platform: web, path: web, source: package.json"
+  @mac "{name: Mac, kind: frontend, platform: macos, path: macos, source: Package.swift"
+
+  describe "macos_app_needs_server?/1" do
+    test "is true when a macOS product's app needs another product started first, as Symphony's own Director does" do
+      assert {:ok, own} = RepoManifest.parse(File.read!(Path.expand("../../.symphony/manifest.yml", __DIR__)))
+      assert RepoManifest.macos_app_needs_server?(own)
+
+      assert {:ok, alone} = RepoManifest.parse(v6([@mac <> "}"]))
+      refute RepoManifest.macos_app_needs_server?(alone)
+    end
+  end
+
+  describe "v6 products" do
+    test "a web product without a test id attribute reads data-testid; one that names it keeps it" do
+      assert {:ok, %RepoManifest{products: [web]}} = RepoManifest.parse(v6([@web <> "}"]))
+      assert %Product{kind: :frontend, platform: :web, ui: %Product.Ui{target: %{test_id_attribute: "data-testid"}}} = web
+      assert Product.default_test_id_attribute() == "data-testid"
+
+      assert {:ok, %RepoManifest{products: [web]}} = RepoManifest.parse(v6([@web <> ", ui: {adapter: web-playwright, target: {test_id_attribute: data-cy, base_url: 'http://localhost:3000'}}}"]))
+      assert %Product.Ui{adapter: "web-playwright", target: %{test_id_attribute: "data-cy", base_url: "http://localhost:3000"}} = web.ui
+    end
+
+    test "a macOS target names the build it starts and its updater's variables; a gallery its draw arguments" do
+      mac =
+        @mac <>
+          ", ui: {target: {bundle_id: dev.app, build: qa app, update: {feed_url_env: APP_UPDATE_URL, relaunch_env: APP_UPDATE_OPEN}}}" <>
+          ", catalog: {kind: gallery, launch_args: [--open, '{component}'], draw_args: [--shot, '{component}', --out, '{out}']}}"
+
+      assert {:ok, %RepoManifest{products: [product]}} = RepoManifest.parse(v6([mac]))
+      assert product.ui.target == %{bundle_id: "dev.app", build: "qa app", update: %{"feed_url_env" => "APP_UPDATE_URL", "relaunch_env" => "APP_UPDATE_OPEN"}}
+      assert product.catalog.draw_args == ["--shot", "{component}", "--out", "{out}"]
+
+      assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {target: {update: {feed_url_env: X}}}}"]))
+      assert {:ok, %RepoManifest{products: [%Product{catalog: %Product.Catalog{draw_args: []}}]}} = RepoManifest.parse(v6([@mac <> ", catalog: {kind: gallery, launch_args: []}}"]))
+    end
+
+    test "a macOS target names its QA root: the variable, its element report and its request logs, each inside the folder" do
+      qa_root = "{env: APP_QA_FOLDER, element_report: 'reports/{pid}.json', request_logs: [moves.jsonl]}"
+      assert {:ok, %RepoManifest{products: [product]}} = RepoManifest.parse(v6([@mac <> ", ui: {target: {bundle_id: dev.app, qa_root: #{qa_root}}}}"]))
+      assert product.ui.target.qa_root == %{"env" => "APP_QA_FOLDER", "element_report" => "reports/{pid}.json", "request_logs" => ["moves.jsonl"]}
+
+      for invalid <- ["{element_report: r.json}", "{env: X, element_report: /tmp/r.json}", "{env: X, request_logs: [../moves.jsonl]}", "{env: X, request_logs: []}"] do
+        assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {target: {qa_root: #{invalid}}}}"])), invalid
+      end
+    end
+
+    test "launch settings are read by name; each sets only what its platform takes at launch, and a pattern must compile" do
+      settings =
+        ", ui: {target: {bundle_id: dev.app}, launch_settings: {" <>
+          "environment: {description: Which API, values: {fixture: {}, live: {env: {CONTROL_URL: 'http://127.0.0.1:8090'}}}}, " <>
+          "fixtures: {description: The fixtures, directory: fixtures, effect: {env: {API_FIXTURES: '{value}'}, arguments: [--fixtures, '{value}']}}}}}"
+
+      assert {:ok, %RepoManifest{products: [mac]}} = RepoManifest.parse(v6([@mac <> settings]))
+
+      assert mac.ui.launch_settings == %{
+               "environment" => %{
+                 description: "Which API",
+                 values: %{
+                   "fixture" => %{env: %{}, arguments: [], route: nil},
+                   "live" => %{env: %{"CONTROL_URL" => "http://127.0.0.1:8090"}, arguments: [], route: nil}
+                 },
+                 pattern: nil,
+                 directory: nil,
+                 effect: nil
+               },
+               "fixtures" => %{
+                 description: "The fixtures",
+                 values: nil,
+                 pattern: nil,
+                 directory: "fixtures",
+                 effect: %{env: %{"API_FIXTURES" => "{value}"}, arguments: ["--fixtures", "{value}"], route: nil}
+               }
+             }
+
+      assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v6([@web <> ", ui: {launch_settings: {page: {description: Where, values: {a: {env: {X: '1'}}}}}}}"]))
+      assert problem == "#/products/0/ui/launch_settings/page: env is taken at launch only by a macos product, not a web one"
+
+      assert {:error, {:invalid, [route, pattern]}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, pattern: '[', effect: {route: /x}}}}}"]))
+      assert route == "#/products/0/ui/launch_settings/page: route is taken at launch only by a web product, not a macos one"
+      assert pattern =~ "pattern \"[\" is not a regular expression"
+
+      assert {:ok, %RepoManifest{products: [%Product{ui: %Product.Ui{launch_settings: %{"ticket" => %{pattern: "[A-Z]+-[0-9]+"}}}}]}} =
+               RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {ticket: {description: T, pattern: '[A-Z]+-[0-9]+', effect: {arguments: ['{value}']}}}}}"]))
+
+      # A setting is closed (values) or open (pattern or directory, with an effect), never both.
+      assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, values: {a: {}}, pattern: a, effect: {}}}}}"]))
+      assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, directory: d}}}}"]))
+    end
+
+    test "a test id attribute on a macOS or Android product is invalid, naming the key" do
+      assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v6([@web <> "}", @mac <> ", ui: {target: {test_id_attribute: data-testid}}}"]))
+      assert problem =~ "#/products/1/ui/target/test_id_attribute: only a web product names its test id attribute"
+
+      android = "{name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, ui: {target: {test_id_attribute: x}}}"
+      assert {:error, {:invalid, [_problem]}} = RepoManifest.parse(v6([android]))
+      assert {:ok, %RepoManifest{products: [%Product{ui: nil}]}} = RepoManifest.parse(v6([@mac <> "}"]))
+    end
+
+    test "an e2e suite is one map: a list of suites is invalid" do
+      assert {:ok, %RepoManifest{products: [%Product{e2e: %Product.E2e{tool: "cypress", run: "npx cypress run", needs: []}}]}} =
+               RepoManifest.parse(v6([@web <> ", e2e: {tool: cypress, run: npx cypress run}}"]))
+
+      assert {:error, {:invalid, problems}} = RepoManifest.parse(v6([@web <> ", e2e: [{tool: cypress, run: npx cypress run}]}"]))
+      assert Enum.any?(problems, &(&1 =~ "#/products/0/e2e"))
+
+      assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@web <> ", e2e: {tool: selenium, run: x}}"]))
+    end
+
+    test "a v5 manifest with qa and no product to start it is invalid, naming products[].app" do
+      v5 =
+        "version: 5\nstatus: mapped\nfacts_hash: 0123456789abcdef\nproducts: []\ntoolchain: {host: linux}\nqa:\n  host: linux\n  start: {run: start.sh, source: start.sh}\n  ready: 'http://localhost:3000/'\n"
+
+      assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v5)
+      assert problem =~ "products[].app"
+    end
+
+    test "a v5 manifest that is invalid as v5 is reported as v5 is, before any upgrade" do
+      assert {:error, {:invalid, [_ | _]}} = RepoManifest.parse("version: 5\nstatus: mapped\nproducts: []\n")
+    end
+
+    test "an Android product's QA run goes to KVM on the Windows host VM, then OrbStack, then a Mac's Hypervisor.framework" do
+      android = "{name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, ui: {target: {app_package: com.example.droid}}}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([@web <> "}", android]))
+
+      assert RepoManifest.placement(manifest, :qa) == [
+               {:linux, %{"android-emulator" => "kvm", "vm_platform" => "hyperv"}},
+               {:linux, %{"android-emulator" => "kvm", "vm_platform" => "orbstack"}},
+               {:macos, %{"android-emulator" => "hvf"}}
+             ]
+
+      assert RepoManifest.placement(manifest, :implementation) == [{:linux, %{}}]
+    end
+
+    test "an Android product whose end-to-end suite needs the emulator places its coding runs in the emulator order too" do
+      android = "{name: Droid, kind: frontend, platform: android, path: android, source: build.gradle, e2e: {tool: maestro, run: maestro test flows, needs: [emulator]}}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([android]))
+
+      assert [{:linux, %{"android-emulator" => "kvm"}} | _rest] = RepoManifest.placement(manifest, :implementation)
+      assert RepoManifest.placement(manifest, :landing) == [{:linux, %{}}]
+    end
+
+    test "a manifest with no Android product keeps its host kind for every run, QA included" do
+      assert {:ok, manifest} = RepoManifest.parse(v6([@mac <> "}"]))
+      assert RepoManifest.placement(manifest, :qa) == [{:linux, %{}}]
+    end
+
+    test "app_order puts what a product's app needs first, and refuses a cycle" do
+      server = "{name: Server, kind: backend, roles: [api], path: server, source: mix.exs, app: {start: {run: start.sh, source: start.sh}, ready: 'http://localhost:4000/'}}"
+      stub = "{name: Stub, kind: backend, roles: [api], path: stub, source: s.go, app: {needs: [Server]}}"
+      app = @mac <> ", app: {needs: [Stub, Server]}}"
+      assert {:ok, manifest} = RepoManifest.parse(v6([app, stub, server]))
+
+      assert {:ok, order} = RepoManifest.app_order(manifest, "Mac")
+      assert Enum.map(order, & &1.name) == ["Server", "Stub", "Mac"]
+      assert {:ok, [%Product{name: "Server"}]} = RepoManifest.app_order(manifest, "Server")
+
+      # A product with no app starts alone; a need no product of the manifest is named is left out.
+      assert {:ok, plain} = RepoManifest.parse(v6([@mac <> "}", @web <> ", app: {needs: [Mac, Gone]}}"]))
+      assert {:ok, [%Product{name: "Mac"}]} = RepoManifest.app_order(plain, "Mac")
+      assert {:ok, [%Product{name: "Mac"}, %Product{name: "Web"}]} = RepoManifest.app_order(plain, "Web")
+
+      looped = "{name: Server, kind: backend, roles: [api], path: server, source: mix.exs, app: {needs: [Mac]}}"
+      assert {:ok, cyclic} = RepoManifest.parse(v6([@mac <> ", app: {needs: [Server]}}", looped]))
+      assert RepoManifest.app_order(cyclic, "Mac") == {:error, {:cycle, ["Mac", "Server", "Mac"]}}
+    end
+  end
+
+  describe "read/2" do
+    test "reads the manifest from the commit, not the working tree" do
+      dir = repo_with(%{".symphony/manifest.yml" => @minimal})
+      File.write!(Path.join(dir, ".symphony/manifest.yml"), "garbage: [")
+
+      assert {:ok, %RepoManifest{toolchains: [%Toolchain{lint: [%{"name" => "credo"}]}]}} =
+               RepoManifest.read(dir, "HEAD")
+    end
+
+    test "a v5 commit's manifest and window tests upgrade to v6: one desktop suite running every test that is on" do
+      v5 = Path.expand("../fixtures/manifests/symphony_v5", __DIR__)
+      dir = repo_with(%{".symphony/manifest.yml" => File.read!(Path.join(v5, "manifest.yml")), "macos/Tests/window-tests.json" => File.read!(Path.join(v5, "window-tests.json"))})
+
+      assert {:ok, %RepoManifest{version: 6, raw: raw} = manifest} = RepoManifest.read(dir, "HEAD")
+      assert raw["version"] == 6
+      refute Map.has_key?(raw, "qa")
+
+      assert %Product{app: %Product.App{start: %{"run" => "scripts/qa-server-start.sh"}}} = Enum.find(manifest.products, &(&1.name == "Symphony server"))
+      assert %Product{e2e: %Product.E2e{tool: "xcuitest", needs: [:desktop], run: run}} = Enum.find(manifest.products, &(&1.name == "Symphony.app"))
+      assert run =~ ~r/^xcodebuild test -project UITests\/SymphonyWindowTests\.xcodeproj -scheme SymphonyWindowTests /
+
+      for class <- ~w(QaScrollTests QaKeyTests QaDragTests QaAppearanceTests HomeDragTests) do
+        assert run =~ "-only-testing:SymphonyWindowTests/#{class}"
+      end
+
+      without_tests = repo_with(%{".symphony/manifest.yml" => File.read!(Path.join(v5, "manifest.yml"))})
+      assert {:ok, %RepoManifest{products: products}} = RepoManifest.read(without_tests, "HEAD")
+      assert Enum.all?(products, &is_nil(&1.e2e))
+
+      broken = repo_with(%{".symphony/manifest.yml" => File.read!(Path.join(v5, "manifest.yml")), "macos/Tests/window-tests.json" => "{"})
+      assert {:error, {:invalid, [problem]}} = RepoManifest.read(broken, "HEAD")
+      assert problem =~ "macos/Tests/window-tests.json"
+    end
+
+    test "no manifest at the commit" do
+      assert {:error, :no_manifest} = RepoManifest.read(repo_with(%{}), "HEAD")
+    end
+
+    test "a commit that does not resolve is a git error, not no manifest" do
+      dir = repo_with(%{".symphony/manifest.yml" => @minimal})
+      assert {:error, {:git, _}} = RepoManifest.read(dir, "deadbeefdeadbeefdeadbeef")
+    end
+
+    test "a clone path that does not exist is a git error" do
+      assert {:error, {:git, _}} = RepoManifest.read("/nonexistent/clone/path", "HEAD")
+    end
+
+    test "an invalid manifest at the commit reports the problems" do
+      dir = repo_with(%{".symphony/manifest.yml" => "version: 4\n"})
+      assert {:error, {:invalid, [_ | _]}} = RepoManifest.read(dir, "HEAD")
+    end
+  end
+end
+
+defmodule SymphonyElixir.RepoManifestMissingGitTest do
+  use ExUnit.Case, async: false
+
+  test "a machine without git is a git error" do
+    path = System.get_env("PATH")
+    System.put_env("PATH", "/nonexistent-bin")
+    on_exit(fn -> System.put_env("PATH", path) end)
+
+    assert {:error, {:git, message}} = SymphonyElixir.RepoManifest.read(System.tmp_dir!(), "HEAD")
+    assert is_binary(message)
+  end
+end

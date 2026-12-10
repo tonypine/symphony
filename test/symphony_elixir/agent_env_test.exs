@@ -86,6 +86,15 @@ defmodule SymphonyElixir.AgentEnvTest do
     end
   end
 
+  describe "build_with/1" do
+    test "adds the overrides to the process environment's allow-listed variables" do
+      result = AgentEnv.build_with(%{"STEP" => "one"})
+
+      assert {~c"STEP", ~c"one"} in result
+      assert {~c"PATH", String.to_charlist(System.fetch_env!("PATH"))} in result
+    end
+  end
+
   describe "build/1" do
     test "passes whitelisted vars through as charlist tuples" do
       env = %{
@@ -94,6 +103,7 @@ defmodule SymphonyElixir.AgentEnvTest do
         "USER" => "symphony",
         "LANG" => "en_US.UTF-8",
         "SSL_CERT_FILE" => "/custom/operator.pem",
+        "HEX_CACERTS_PATH" => "/etc/ssl/cert.pem",
         "MIX_HOME" => "/opt/mise/elixir/.mix",
         "MIX_ARCHIVES" => "/opt/mise/elixir/.mix/archives",
         "HEX_HOME" => "/opt/hex"
@@ -106,9 +116,36 @@ defmodule SymphonyElixir.AgentEnvTest do
       assert {~c"USER", ~c"symphony"} in result
       assert {~c"LANG", ~c"en_US.UTF-8"} in result
       assert {~c"SSL_CERT_FILE", ~c"/custom/operator.pem"} in result
+      assert {~c"HEX_CACERTS_PATH", ~c"/etc/ssl/cert.pem"} in result
       assert {~c"MIX_HOME", ~c"/opt/mise/elixir/.mix"} in result
       assert {~c"MIX_ARCHIVES", ~c"/opt/mise/elixir/.mix/archives"} in result
       assert {~c"HEX_HOME", ~c"/opt/hex"} in result
+    end
+
+    test "passes the proxy variables through when set, and lists none when unset" do
+      env = %{"HTTPS_PROXY" => "http://proxy:3128", "http_proxy" => "http://proxy:3128", "NO_PROXY" => "localhost"}
+      result = AgentEnv.build(env)
+
+      assert {~c"HTTPS_PROXY", ~c"http://proxy:3128"} in result
+      assert {~c"http_proxy", ~c"http://proxy:3128"} in result
+      assert {~c"NO_PROXY", ~c"localhost"} in result
+
+      assert AgentEnv.build(%{"PATH" => "/bin"}) |> Enum.map(&elem(&1, 0)) |> Enum.filter(&(to_string(&1) =~ ~r/proxy/i)) == []
+    end
+
+    test "drops a proxy URL that carries userinfo, as if unset, and keeps a plain one" do
+      result =
+        AgentEnv.build(%{
+          "HTTPS_PROXY" => "http://user:fake-pass@proxy:3128",
+          "https_proxy" => "user@proxy:3128",
+          "HTTP_PROXY" => "http://proxy:3128",
+          "http_proxy" => "proxy:3128"
+        })
+
+      assert {~c"HTTPS_PROXY", false} in result
+      assert {~c"https_proxy", false} in result
+      assert {~c"HTTP_PROXY", ~c"http://proxy:3128"} in result
+      assert {~c"http_proxy", ~c"proxy:3128"} in result
     end
 
     test "always sets SYMPHONY_AGENT_RUNTIME=1" do
@@ -210,6 +247,22 @@ defmodule SymphonyElixir.AgentEnvTest do
       after
         System.delete_env(key)
       end
+    end
+  end
+
+  describe "pass_through/1" do
+    test "a variable Symphony named reaches agent children beside the ones that always do" do
+      name = "SYMPHONY_TEST_SERVICE_URL_#{System.unique_integer([:positive])}"
+      on_exit(fn -> :persistent_term.erase(AgentEnv) end)
+
+      assert {String.to_charlist(name), false} in AgentEnv.build(%{name => "redis://redis:6379"})
+
+      assert AgentEnv.pass_through([]) == :ok
+      assert AgentEnv.pass_through([name]) == :ok
+      assert AgentEnv.pass_through([name]) == :ok
+
+      assert {String.to_charlist(name), ~c"redis://redis:6379"} in AgentEnv.build(%{name => "redis://redis:6379", "GH_TOKEN" => "secret"})
+      assert {~c"GH_TOKEN", false} in AgentEnv.build(%{name => "redis://redis:6379", "GH_TOKEN" => "secret"})
     end
   end
 end

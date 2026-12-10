@@ -59,13 +59,17 @@ struct BlockMark: View {
 /// truncate before anything wraps. Under it, when the ticket went round QA and rework, one line says how often and how
 /// long.
 public struct RunPath: View {
+    public var componentName = "run-path"
+
     let reading: ConductorPathReading
 
     public init(path: ConductorBlock.Path) {
         reading = ConductorPathReading(path)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
             HStack(spacing: DesignTokens.Space.s1) {
                 if let earlier = reading.earlierText {
@@ -143,18 +147,24 @@ public struct RunPath: View {
     }
 }
 
+extension RunPath: NamedComponent {}
+
 // MARK: - Attempts
 
 /// Attempts: one step across its tries, a row each: the state's mark, the line it failed on (or its outcome) in the mono
 /// font on one line, and the time. When every failed try printed the same line, a last line says so in the problem colour.
 public struct AttemptsList: View {
+    public var componentName = "attempts-list"
+
     let attempts: ConductorBlock.Attempts
 
     public init(attempts: ConductorBlock.Attempts) {
         self.attempts = attempts
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s2 - 2) {
             ForEach(Array(attempts.tries.enumerated()), id: \.offset) { _, attempt in
                 HStack(spacing: DesignTokens.Space.s3) {
@@ -200,11 +210,15 @@ public struct AttemptsList: View {
     }
 }
 
+extension AttemptsList: NamedComponent {}
+
 // MARK: - Expected and actual
 
 /// Expected and actual: two equal panes, "Expected" and "QA saw", each a text or a screenshot's thumbnail. Side by side
 /// while the width gives each pane its least width, stacked below that.
 public struct ExpectedAndActual: View {
+    public var componentName = "expected-and-actual"
+
     let compare: ConductorBlock.Compare
     let actualLabel: String
     /// A text pane longer than this many lines is cut there, with "Show more" under it; nil shows every line.
@@ -243,7 +257,9 @@ public struct ExpectedAndActual: View {
         TicketScreenshot(id: artifactID, label: label, path: "api/v1/artifacts/\(artifactID)", available: true)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         EqualPanes(minimum: Self.paneMinimum, gap: DesignTokens.Space.s3 - 2) {
             pane(Self.expectedLabel, compare.expected)
             pane(actualLabel, compare.actual)
@@ -274,6 +290,8 @@ public struct ExpectedAndActual: View {
         .overlay(shape.strokeBorder(DesignTokens.Surface.separator.color, lineWidth: 1))
     }
 }
+
+extension ExpectedAndActual: NamedComponent {}
 
 /// Two panes of one height: side by side with `gap` between, or one over the other when each would be under `minimum`.
 struct EqualPanes: Layout {
@@ -324,6 +342,8 @@ struct EqualPanes: Layout {
 /// The Findings ledger: every finding on the ticket and what became of it. A row is a mark, the finding's title (struck
 /// through and tertiary once resolved) and, at the right, "Fixed" or "Still open".
 public struct FindingsLedger: View {
+    public var componentName = "findings-ledger"
+
     let findings: ConductorBlock.Findings
 
     public init(findings: ConductorBlock.Findings) {
@@ -333,7 +353,9 @@ public struct FindingsLedger: View {
     public static let fixedWord = "Fixed"
     public static let openWord = "Still open"
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s2 - 2) {
             ForEach(Array(findings.items.enumerated()), id: \.offset) { _, item in
                 HStack(spacing: DesignTokens.Space.s2 + 2) {
@@ -359,6 +381,8 @@ public struct FindingsLedger: View {
         .accessibilityLabel("Findings, \(findings.open) open, \(findings.resolved) fixed")
     }
 }
+
+extension FindingsLedger: NamedComponent {}
 
 /// A text that wraps whole, or, past `lines` lines, is cut there with "Show more" under it and "Show less" once open.
 struct ClampedText: View {

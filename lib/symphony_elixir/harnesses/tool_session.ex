@@ -29,6 +29,12 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
       on_tool_call: Keyword.get(opts, :on_tool_call)
     }
 
+    # A remote run's runner answers its workspace's tools and forwards the rest to Symphony
+    # (`SymphonyElixir.Runner.Mcp`).
+    context = if forward = Keyword.get(opts, :forward_tool), do: Map.put(context, :forward_tool, forward), else: context
+    # A remote QA run's runner also answers its own `ui_*` tools (`SymphonyElixir.Runner.UiTools`).
+    context = if runner_tools = Keyword.get(opts, :runner_tools), do: Map.put(context, :runner_tools, runner_tools), else: context
+
     mcp_opts =
       [
         run_id: Keyword.get(opts, :run_id),
@@ -51,14 +57,20 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
       :settings,
       :tool_scope,
       :qa_driver,
-      :qa_android_driver,
       :unlocked_paths,
       :review_verdict_sink,
       :qa_verdict_sink,
       :run_id,
       :run_kind,
       :run_profile,
-      :agent_tmp_dir
+      :agent_tmp_dir,
+      :manifest,
+      # A remote run's runner (`SymphonyElixir.Runner.Mcp`): what its workspace tools record goes
+      # to its report buffer, for the ticket and base branch its spec names.
+      :report_buffer,
+      :repo_key,
+      :base_branch,
+      :secrets
     ])
   end
 

@@ -12,7 +12,7 @@ final class ReadSessionActionTests: XCTestCase {
     func testCallingItOpensTheRunItIsGiven() {
         var opened: [String] = []
         let action = ReadSessionAction("TP-1244") { opened.append($0.id) }
-        action(RunGroupModel(id: "run-1", title: "Implementation run 1", state: .failed, word: "Failed", steps: []))
+        action(RunGroupModel(id: "run-1", title: "Code #1", state: .failed, word: "Failed", steps: []))
         XCTAssertEqual(opened, ["run-1"])
     }
 }

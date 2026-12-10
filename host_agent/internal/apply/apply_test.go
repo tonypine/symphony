@@ -1,0 +1,194 @@
+package apply
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+)
+
+type fake struct {
+	calls   []string
+	fail    string
+	ps      map[string]string
+	fetched []string
+}
+
+func (f *fake) run(_ context.Context, dir string, args ...string) ([]byte, error) {
+	call := filepath.Base(dir) + ": " + strings.Join(args, " ")
+	f.calls = append(f.calls, call)
+	if f.fail != "" && strings.Contains(call, f.fail) {
+		return []byte("no such image"), errors.New("exit status 1")
+	}
+	if len(args) > 3 && args[3] == "ps" {
+		return []byte(f.ps[args[2]]), nil
+	}
+	return nil, nil
+}
+
+func (f *fake) secret(_ context.Context, name string) (string, error) {
+	f.fetched = append(f.fetched, name)
+	if name == "missing" {
+		return "", errors.New("not_found")
+	}
+	return "value-of-" + name, nil
+}
+
+func applier(t *testing.T) (Applier, *fake) {
+	f := &fake{}
+	return Applier{Root: t.TempDir(), Run: f.run, Secret: f.secret}, f
+}
+
+var staging = manifest.Project{
+	Name:     "mayor-profile-staging",
+	Services: []string{"postgres", "redis"},
+	Files:    map[string]string{"compose.yml": `{"name":"mayor-profile-staging"}`},
+	Secrets:  []manifest.Secret{{Name: "mayor-profile/staging/POSTGRES_PASSWORD", File: "secrets/postgres_password"}},
+}
+
+func TestAProjectIsWrittenWithItsSecretsAndBroughtUp(t *testing.T) {
+	a, f := applier(t)
+	if err := a.Apply(context.Background(), manifest.Manifest{ID: "hmf_1", Projects: []manifest.Project{staging}}, true); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.Root, "mayor-profile-staging")
+	compose, _ := os.ReadFile(filepath.Join(dir, "compose.yml"))
+	if string(compose) != `{"name":"mayor-profile-staging"}` {
+		t.Fatalf("compose.yml = %q", compose)
+	}
+	secret := filepath.Join(dir, "secrets", "postgres_password")
+	value, _ := os.ReadFile(secret)
+	if string(value) != "value-of-mayor-profile/staging/POSTGRES_PASSWORD" {
+		t.Fatalf("secret = %q", value)
+	}
+	for path, mode := range map[string]os.FileMode{a.Root: 0o700, dir: 0o700, filepath.Dir(secret): 0o700, secret: 0o644} {
+		info, _ := os.Stat(path)
+		if info.Mode().Perm() != mode {
+			t.Errorf("%s mode = %o, want %o", path, info.Mode().Perm(), mode)
+		}
+	}
+	if want := []string{"mayor-profile-staging: compose -p mayor-profile-staging up -d --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v", f.calls)
+	}
+
+	// A second pass reads a secret again only when told to, or when its file is gone.
+	f.fetched = nil
+	_ = a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, false)
+	if len(f.fetched) != 0 {
+		t.Fatalf("fetched again: %v", f.fetched)
+	}
+	_ = os.Remove(secret)
+	_ = a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, false)
+	if len(f.fetched) != 1 {
+		t.Fatalf("fetched = %v", f.fetched)
+	}
+}
+
+func TestADroppedProjectIsTakenDownKeepingItsVolumes(t *testing.T) {
+	a, f := applier(t)
+	_ = a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, true)
+	f.calls = nil
+	if err := a.Apply(context.Background(), manifest.Manifest{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"mayor-profile-staging: compose -p mayor-profile-staging down --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v", f.calls)
+	}
+	if projects, _ := a.Projects(); len(projects) != 0 {
+		t.Fatalf("projects = %v", projects)
+	}
+}
+
+func TestADroppedServiceLeavesNoSecretBehind(t *testing.T) {
+	a, _ := applier(t)
+	both := staging
+	both.Secrets = append([]manifest.Secret{{Name: "mayor-profile/staging/REDIS_PASSWORD", File: "secrets/redis_password"}}, staging.Secrets...)
+	if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{both}}, true); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.Root, "mayor-profile-staging")
+	if _, err := os.Stat(filepath.Join(dir, "secrets", "redis_password")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets", "redis_password")); !os.IsNotExist(err) {
+		t.Fatalf("redis_password still there: %v", err)
+	}
+	for _, kept := range []string{"compose.yml", "secrets/postgres_password"} {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Errorf("%s: %v", kept, err)
+		}
+	}
+}
+
+func TestAFailureNamesItsProject(t *testing.T) {
+	a, f := applier(t)
+	f.fail = "up -d"
+	err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, true)
+	if err == nil || !strings.Contains(err.Error(), "mayor-profile-staging: docker compose up: exit status 1: no such image") {
+		t.Fatalf("err = %v", err)
+	}
+
+	missing := staging
+	missing.Secrets = []manifest.Secret{{Name: "missing", File: "secrets/x"}}
+	err = a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{missing}}, true)
+	if err == nil || !strings.Contains(err.Error(), "secret missing: not_found") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestNamesThatLeaveTheRootAreRefused(t *testing.T) {
+	a, _ := applier(t)
+	for _, project := range []manifest.Project{
+		{Name: "../etc"},
+		{Name: "p", Files: map[string]string{"../../etc/passwd": "x"}},
+		{Name: "p", Files: map[string]string{"/etc/passwd": "x"}},
+		{Name: "p", Secrets: []manifest.Secret{{Name: "s", File: "../s"}}},
+	} {
+		if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{project}}, true); err == nil {
+			t.Errorf("%+v was applied", project)
+		}
+	}
+}
+
+func TestHealthReadsBothShapesOfComposePs(t *testing.T) {
+	a, f := applier(t)
+	f.ps = map[string]string{
+		"lines": `{"Service":"postgres","State":"running","Health":"healthy"}
+{"Service":"redis","State":"running","Health":"starting"}
+`,
+		"array": `[{"Service":"web","State":"running","Health":""},{"Service":"db","State":"exited","Health":""},{"Service":"cache","State":"running","Health":"unhealthy"}]`,
+		"empty": "",
+	}
+	states, err := a.Health(context.Background(), map[string][]string{
+		"lines": {"postgres", "redis"}, "array": {"web", "db", "cache"}, "empty": {"api"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"lines/postgres": Healthy, "lines/redis": Starting,
+		"array/web": Running, "array/db": Stopped, "array/cache": Unhealthy,
+		"empty/api": Missing,
+	}
+	if !reflect.DeepEqual(states, want) {
+		t.Fatalf("states = %v", states)
+	}
+
+	f.ps["bad"] = "{not json"
+	if _, err := a.Health(context.Background(), map[string][]string{"bad": {"x"}}); err == nil {
+		t.Fatal("bad output parsed")
+	}
+	f.fail = "ps"
+	if _, err := a.Health(context.Background(), map[string][]string{"lines": {"x"}}); err == nil {
+		t.Fatal("failed ps answered")
+	}
+}

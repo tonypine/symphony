@@ -4,7 +4,7 @@ import Foundation
 public enum MacAppQAPlaybookError: LocalizedError, Equatable {
     /// A key on the path holds an inline value (for example `macos_app: {build: make}`) instead of an indented block.
     case notABlock(String)
-    /// A key holds something Settings can't read, such as a port that isn't a whole number.
+    /// A key holds something Settings can't read, such as a size that isn't a whole number.
     case unreadable(key: String, value: String)
 
     public var errorDescription: String? {
@@ -17,36 +17,14 @@ public enum MacAppQAPlaybookError: LocalizedError, Equatable {
     }
 }
 
-/// One variable the app under test gets when QA launches it: `auto_review.playbooks.macos_app.launch_env.<name>`.
-/// Two variables are equal when their names and values are, whatever their row.
-public struct LaunchVariable: Equatable, Identifiable {
-    public let id: UUID
-    public var name: String
-    public var value: String
-
-    public init(id: UUID = UUID(), name: String, value: String) {
-        self.id = id
-        self.name = name
-        self.value = value
-    }
-
-    public static func == (lhs: LaunchVariable, rhs: LaunchVariable) -> Bool {
-        lhs.name == rhs.name && lhs.value == rhs.value
-    }
-}
-
-/// The `macos_app` QA playbook settings that hand the app its environment and set its QA target (window size and
-/// appearance), in the text of a `symphony.yml`: `dev_server_port`, `launch_env`, `window_width`, `window_height` and
-/// `appearance` under `auto_review.playbooks.macos_app`, with the project's own server (`verification.dev_server`),
+/// The `macos_app` QA playbook settings that set its QA target (window size and appearance), in the text of a
+/// `symphony.yml`: `window_width`, `window_height` and `appearance` under `auto_review.playbooks.macos_app`, with the
+/// project's own server (`verification.dev_server`),
 /// which Settings shows in the same block. Only the lines that change are rewritten, or inserted when missing, so the
 /// rest of the file stays as it is.
 public struct MacAppQAPlaybook: Equatable {
     /// The project's own server, `verification.dev_server`: how it runs, and when.
     public var projectServer: ProjectServerSettings
-    /// The port the project's server listens on, as `SYMPHONY_VERIFICATION_PORT`, when it runs on the QA host.
-    public var devServerPort: Int
-    /// The extra variables the app gets, after Symphony's own.
-    public var launchEnv: [LaunchVariable]
     /// The width, in points, of the QA target window: QA sets the app's main window to it for the walkthrough.
     public var windowWidth: Int
     /// The height, in points, of the QA target window: QA sets the app's main window to it for the walkthrough.
@@ -55,7 +33,6 @@ public struct MacAppQAPlaybook: Equatable {
     public var appearance: String
 
     /// What Symphony uses when a key is missing or null.
-    public static let defaultDevServerPort = 8090
     public static let defaultWindowWidth = 2560
     public static let defaultWindowHeight = 1440
     public static let defaultAppearance = "dark"
@@ -67,27 +44,20 @@ public struct MacAppQAPlaybook: Equatable {
 
     public init(
         projectServer: ProjectServerSettings = ProjectServerSettings(),
-        devServerPort: Int = defaultDevServerPort,
-        launchEnv: [LaunchVariable] = [],
         windowWidth: Int = defaultWindowWidth,
         windowHeight: Int = defaultWindowHeight,
         appearance: String = defaultAppearance
     ) {
         self.projectServer = projectServer
-        self.devServerPort = devServerPort
-        self.launchEnv = launchEnv
         self.windowWidth = windowWidth
         self.windowHeight = windowHeight
         self.appearance = appearance
     }
 
-    /// These settings without the variable rows left blank, names trimmed.
+    /// These settings with the project server's text trimmed.
     public func trimmed() -> MacAppQAPlaybook {
         var copy = self
         copy.projectServer = projectServer.trimmed()
-        copy.launchEnv = launchEnv
-            .map { LaunchVariable(id: $0.id, name: $0.name.trimmingWhitespace(), value: $0.value) }
-            .filter { !$0.name.isEmpty || !$0.value.isEmpty }
         return copy
     }
 
@@ -98,8 +68,6 @@ public struct MacAppQAPlaybook: Equatable {
         guard let range = try block(path, in: document) else { return MacAppQAPlaybook(projectServer: projectServer) }
         return MacAppQAPlaybook(
             projectServer: projectServer,
-            devServerPort: try integer(document.child("dev_server_port", in: range), key: "dev_server_port", default: defaultDevServerPort),
-            launchEnv: try launchEnv(document.child("launch_env", in: range), in: document),
             windowWidth: try integer(document.child("window_width", in: range), key: "window_width", default: defaultWindowWidth),
             windowHeight: try integer(document.child("window_height", in: range), key: "window_height", default: defaultWindowHeight),
             appearance: try appearance(document.child("appearance", in: range))
@@ -119,12 +87,6 @@ public struct MacAppQAPlaybook: Equatable {
         ]
         for (key, size) in sizes where new[keyPath: size] != old[keyPath: size] {
             yaml = try setting(key, to: String(new[keyPath: size]), in: yaml)
-        }
-        if new.launchEnv != old.launchEnv {
-            yaml = try settingLaunchEnv(new.launchEnv, in: yaml)
-        }
-        if new.devServerPort != old.devServerPort {
-            yaml = try setting("dev_server_port", to: String(new.devServerPort), in: yaml)
         }
         if new.projectServer != old.projectServer {
             yaml = try ProjectServerSettings.updating(yaml, from: old.projectServer, to: new.projectServer)
@@ -151,7 +113,7 @@ public struct MacAppQAPlaybook: Equatable {
         return range
     }
 
-    /// A whole-number setting such as `dev_server_port` or `window_width`, with `fallback` when it is missing or null.
+    /// A whole-number setting such as `window_width`, with `fallback` when it is missing or null.
     private static func integer(_ key: Document.Key?, key name: String, default fallback: Int) throws -> Int {
         guard let key else { return fallback }
         let value = ValueLine(key.rest).value
@@ -172,28 +134,6 @@ public struct MacAppQAPlaybook: Equatable {
             throw MacAppQAPlaybookError.unreadable(key: "appearance", value: value)
         }
         return text
-    }
-
-    /// The `NAME: value` lines of the `launch_env` block, in file order.
-    private static func launchEnv(_ key: Document.Key?, in document: Document) throws -> [LaunchVariable] {
-        guard let key else { return [] }
-        let value = ValueLine(key.rest).value
-        guard value.isEmpty else {
-            if emptyMaps.contains(value) { return [] }
-            throw MacAppQAPlaybookError.notABlock("launch_env")
-        }
-        let children = document.children(of: key)
-        guard let indent = document.childIndent(in: children) else { return [] }
-        return try children.compactMap { index -> LaunchVariable? in
-            guard let lineIndent = document.indent(at: index) else { return nil }
-            let line = document.lines[index].dropFirst(lineIndent)
-            guard lineIndent == indent, let colon = line.firstIndex(of: ":") else {
-                throw MacAppQAPlaybookError.unreadable(key: "launch_env", value: String(line))
-            }
-            let name = try scalar(String(line[..<colon]).trimmingWhitespace(), key: "launch_env")
-            let value = try scalar(ValueLine(String(line[line.index(after: colon)...])).value, key: "launch_env.\(name)")
-            return LaunchVariable(name: name, value: value)
-        }
     }
 
     /// A plain, `"double-quoted"` or `'single-quoted'` YAML scalar's text.
@@ -228,27 +168,6 @@ public struct MacAppQAPlaybook: Equatable {
 
     private static func setting(_ key: String, to value: String, in yaml: String) throws -> String {
         try blockSection { try ConfigSetting.setting(at: path + [key], to: value, in: opening(path, in: yaml)) }
-    }
-
-    /// Replaces the `launch_env` block, inserting it when missing; an empty list is `launch_env: {}`.
-    private static func settingLaunchEnv(_ variables: [LaunchVariable], in yaml: String) throws -> String {
-        var yaml = try opening(path, in: yaml)
-        var document = Document(yaml)
-        guard let range = try block(path, in: document), let existing = document.child("launch_env", in: range) else {
-            yaml = try setting("launch_env", to: "{}", in: yaml)
-            return variables.isEmpty ? yaml : try settingLaunchEnv(variables, in: yaml)
-        }
-        let value = ValueLine(existing.rest).value
-        guard value.isEmpty || emptyMaps.contains(value) else { throw MacAppQAPlaybookError.notABlock("launch_env") }
-
-        let prefix = String(repeating: " ", count: existing.indent) + "launch_env:"
-        let childIndent = String(repeating: " ", count: existing.indent + ConfigSetting.defaultIndentStep)
-        let lines = variables.isEmpty
-            ? [prefix + " {}"]
-            : [prefix] + variables.map { childIndent + $0.name + ": " + quoted($0.value) }
-        let last = document.lastStructural(in: document.children(of: existing)) ?? existing.index
-        document.lines.replaceSubrange(existing.index...last, with: lines)
-        return document.text
     }
 
     /// `value` as a double-quoted YAML string, so a value such as `yes`, `8090` or `a: b` stays text.

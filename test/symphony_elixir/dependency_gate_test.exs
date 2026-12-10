@@ -140,6 +140,8 @@ defmodule SymphonyElixir.DependencyGateTest do
     assert failure["success"] == false
     assert failure["output"] =~ "ticket_repo_unresolved"
     assert DependencyGate.evaluate_pr_create_tool("linear_update_state", gate) == :allow
+    assert DependencyGate.enforce_pr_create("github_create_pull_request", gate, "test") == {:blocked, failure}
+    assert DependencyGate.enforce_pr_create("linear_update_state", gate, "test") == :allow
     assert RunStore.list_ticket_events(issue.id, []) == []
   end
 

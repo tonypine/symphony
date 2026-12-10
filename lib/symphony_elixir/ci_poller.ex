@@ -16,7 +16,7 @@ defmodule SymphonyElixir.CiPoller do
   use GenServer
   require Logger
 
-  alias SymphonyElixir.{AuditLog, AutoMerge, Config, PrWatch}
+  alias SymphonyElixir.{AuditLog, AutoMerge, Config, ErrorSentence, PrWatch}
   alias SymphonyElixir.Dispatch.Candidates
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.{Issue, Usage}
@@ -464,7 +464,7 @@ defmodule SymphonyElixir.CiPoller do
         {:cleanup, issue_id, reason}
 
       {:error, delete_reason} ->
-        attrs = %{status: "cleanup_error", error: inspect(delete_reason), updated_at: now}
+        attrs = %{status: "cleanup_error", error: ErrorSentence.describe_failure("Symphony could not remove the CI check.", delete_reason), updated_at: now}
         complete_ci_update(opts, record, attrs, {:cleanup_error, issue_id, delete_reason})
     end
   end
@@ -792,7 +792,7 @@ defmodule SymphonyElixir.CiPoller do
     consecutive_errors = consecutive_errors(record) + 1
 
     attrs = %{
-      error: inspect(reason),
+      error: ErrorSentence.describe_failure("Symphony could not read the pull request's CI.", reason),
       consecutive_errors: consecutive_errors,
       updated_at: now
     }
@@ -903,7 +903,7 @@ defmodule SymphonyElixir.CiPoller do
           status: "degraded",
           consecutive_failures: consecutive_failures,
           current_backoff_ms: backoff_ms,
-          reason: inspect(reason)
+          reason: ErrorSentence.describe_failure("The CI poller keeps failing.", reason)
         },
         state.opts
       )

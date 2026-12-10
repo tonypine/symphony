@@ -1,0 +1,637 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symphony.local/repo-manifest/v2",
+  "title": "Symphony repo manifest",
+  "description": "How Symphony prepares, checks and tests one repository. Lives at .symphony/manifest.yml. Written by the setup turn, reviewed as a pull request. Only facts about the repository: secret values, hosts and schedules live in Symphony.",
+  "type": "object",
+  "required": [
+    "version",
+    "status"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 2
+    },
+    "status": {
+      "enum": [
+        "mapped",
+        "empty"
+      ],
+      "description": "empty: the repository has no code to map yet. Symphony scans it again when code lands; the other keys may be left out."
+    },
+    "environments": {
+      "type": "object",
+      "required": [
+        "workspace"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/workspace"
+        },
+        "app": {
+          "$ref": "#/$defs/app"
+        }
+      }
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/project"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/action"
+      },
+      "description": "Commands an agent may ask for by name when its change calls for them: re-record screenshots, regenerate a client, create a migration."
+    },
+    "ci": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ci_check"
+      }
+    },
+    "unmapped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "what",
+          "source",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Checks found but not placed, each with the reason. Nothing is left out silently."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "mapped"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "environments",
+          "projects"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "source": {
+      "type": "string",
+      "description": "Where this was found: a file and the key, job or line in it, as \"frontend/package.json scripts.lint\".",
+      "minLength": 3
+    },
+    "globs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "step": {
+      "type": "object",
+      "required": [
+        "run",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string",
+          "description": "Relative to the repository root; default the root."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "required": [
+        "host"
+      ],
+      "additionalProperties": false,
+      "description": "Where the code loop and the end gate run.",
+      "properties": {
+        "host": {
+          "enum": [
+            "linux",
+            "macos"
+          ],
+          "description": "macos only when a project needs Apple's toolchain."
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What the host must provide beyond runtimes: android-sdk 35, xcode 26.6, chromium."
+        },
+        "runtimes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Language or tool and its version: node: \"24\", python: \"3.14\", bun: \"1.3\"."
+        },
+        "install": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Toolchain and dependency installs, in order, from the root: mise install, the lockfile's frozen install, code generation the checks need first."
+        },
+        "prepare": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Setup that is not an install: copy .env.example to .env, point git at the repo's hooks, write local.properties."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Names of values the checks need that the repository does not hold, such as DATABASE_URL. Symphony provides the values."
+        },
+        "network": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Hosts install and the boxes download from, beyond the language's default registry, each found in a config or lockfile."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "app": {
+      "type": "object",
+      "required": [
+        "host",
+        "start",
+        "ready"
+      ],
+      "additionalProperties": false,
+      "description": "The whole app running, for QA and end-to-end checks.",
+      "properties": {
+        "host": {
+          "enum": [
+            "linux",
+            "macos",
+            "android-emulator"
+          ]
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "postgres 17, redis 7."
+        },
+        "prepare": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Before start: env files, migrations, seed."
+        },
+        "start": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/step"
+            }
+          ],
+          "description": "Brings the app up."
+        },
+        "foreground": {
+          "type": "boolean",
+          "description": "true when start keeps running instead of returning; Symphony runs it in the background."
+        },
+        "ready": {
+          "type": "string",
+          "description": "A URL that answers 2xx, or a command that exits 0, once the app is up."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stop": {
+          "$ref": "#/$defs/step"
+        }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": [
+        "name",
+        "path"
+      ],
+      "additionalProperties": false,
+      "description": "One unit with its own toolchain. A changed file belongs to the project with the deepest path holding it.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "Relative to the repository root; \".\" for the root."
+        },
+        "ignore": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Files no box looks at: generated or vendored code."
+        },
+        "format": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "lint": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "generated": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/generated"
+          }
+        },
+        "tests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tests"
+          }
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "cost",
+        "tool",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "One command of the format, lint or types box. Placeholders: {files} the changed files of this project, {sources} the changed source files, {test_names} names derived from changed test files (a JUnit class, a Swift suite). Paths are relative to the command's dir. Plain {name} joins the items with spaces; {name/SEP} joins them with SEP, as {test_names/|}; {name:TEMPLATE} repeats TEMPLATE for each item with % as the item, as {test_names:--tests %}. A command without a placeholder runs on the whole project.",
+      "anyOf": [
+        {
+          "required": [
+            "check"
+          ]
+        },
+        {
+          "required": [
+            "fix"
+          ]
+        }
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "check": {
+          "type": "string",
+          "description": "Exits non-zero when something is wrong; changes nothing. Leave out for a fixer with no check mode: Symphony then runs fix and keeps what it changes."
+        },
+        "fix": {
+          "type": "string",
+          "description": "Changes the files to fix what it can, with the check's scope. Never an unsafe-fix flag."
+        },
+        "dir": {
+          "enum": [
+            "project",
+            "root"
+          ],
+          "description": "Where the command runs; default project. root for tools the repository only runs from the root, such as Gradle tasks."
+        },
+        "files": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Which changed files it applies to, relative to the project's path. Default every file of the project."
+        },
+        "when": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Relative to the repository root, so it may name other projects. Runs when a changed file matches; default when one of files changed."
+        },
+        "cost": {
+          "enum": [
+            "fast",
+            "slow"
+          ],
+          "description": "fast: after each edit in the code loop. slow: once in the end gate."
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "linux",
+              "macos"
+            ]
+          },
+          "description": "Only on these hosts; default every host."
+        },
+        "tool": {
+          "type": "string",
+          "description": "The tool's name as Symphony knows it, so it can read the output: biome, eslint, prettier, ruff, mypy, ty, tsc, credo, mix-format, mix-compile, swift, swiftlint, ktlint, android-lint, gradle, golangci-lint, clippy, rustfmt. Write the command as the repository runs it; Symphony adds the flags its reader needs. Any other tool: other."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "generated": {
+      "type": "object",
+      "required": [
+        "run",
+        "paths",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "Code generated from other code. Symphony runs it and fails when paths change.",
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "dir": {
+          "enum": [
+            "project",
+            "root"
+          ]
+        },
+        "paths": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ]
+        },
+        "when": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Relative to the repository root."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "required": [
+        "test_files",
+        "run",
+        "tool",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "One test runner of the project. Placeholders: {files} the changed files of this project, {sources} the changed source files, {test_names} names derived from changed test files (a JUnit class, a Swift suite). Paths are relative to the command's dir. Plain {name} joins the items with spaces; {name/SEP} joins them with SEP, as {test_names/|}; {name:TEMPLATE} repeats TEMPLATE for each item with % as the item, as {test_names:--tests %}. A command without a placeholder runs on the whole project.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "test_files": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Which files are tests of this runner, relative to the project's path."
+        },
+        "run": {
+          "type": "string",
+          "description": "Runs the given tests, with {files} or {test_names}; without a placeholder it runs them all."
+        },
+        "related": {
+          "type": "string",
+          "description": "Runs the tests related to changed source files, with {sources}. Only when the runner finds them itself."
+        },
+        "when": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Relative to the repository root. Changes that call for this runner besides its own test files, such as the script a shell test covers, or a module whose dependents' screenshot tests must run."
+        },
+        "dir": {
+          "enum": [
+            "project",
+            "root"
+          ]
+        },
+        "before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Each time before the run: migrate and seed the test database."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Services the tests need, such as postgres 17. Without them in the workspace the box reports these tests as left to CI."
+        },
+        "coverage": {
+          "type": "boolean",
+          "description": "true when run also fails on a coverage gap of what changed."
+        },
+        "wider": {
+          "type": "object",
+          "required": [
+            "run",
+            "when",
+            "source"
+          ],
+          "additionalProperties": false,
+          "description": "A larger run the repository itself asks for when certain paths change. Only from the repository's own words, never a judgment.",
+          "properties": {
+            "run": {
+              "type": "string"
+            },
+            "when": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/globs"
+                }
+              ]
+            },
+            "source": {
+              "$ref": "#/$defs/source"
+            }
+          }
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "linux",
+              "macos"
+            ]
+          }
+        },
+        "tool": {
+          "type": "string",
+          "description": "vitest, jest, pytest, exunit, gradle, swift, go, cargo, playwright, shell, or other. Symphony adds the report flags it needs."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "name",
+        "run",
+        "when_to_use",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "run": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string",
+          "description": "Relative to the repository root; default the root."
+        },
+        "when_to_use": {
+          "type": "string",
+          "description": "One line the agent reads to decide."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "ci_check": {
+      "type": "object",
+      "required": [
+        "name",
+        "box",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "One check a pull request shows, and what in the manifest runs the same thing.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The check's name as a pull request shows it."
+        },
+        "box": {
+          "enum": [
+            "format",
+            "lint",
+            "types",
+            "generated",
+            "tests",
+            "app",
+            "unmapped",
+            "none"
+          ],
+          "description": "app: needs the app running. unmapped: listed under unmapped. none: not a code check."
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "trigger": {
+          "type": "string",
+          "description": "always, label: NAME, or paths: GLOBS, as CI starts it."
+        },
+        "pushes_commits": {
+          "type": "boolean",
+          "description": "true when the job pushes fixes to the branch itself."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    }
+  }
+}

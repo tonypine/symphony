@@ -8,12 +8,18 @@ defmodule SymphonyElixir.PrRun do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Workspace
 
-  @pr_view_fields "number,state,title,body,url,headRefName,baseRefName,headRepository"
+  @pr_view_fields "number,state,title,body,url,headRefName,headRefOid,baseRefName,headRepository"
 
+  @typedoc """
+  A resolved pull request: the run's issue (`issue_for_pr/3`), the pull request as GitHub gave it,
+  the Symphony repository it belongs to, and its GitHub `repository` as `gh` names it
+  (`owner/name`, `host/owner/name` on GitHub Enterprise).
+  """
   @type resolved :: %{
           issue: Issue.t(),
           pr: map(),
-          repo_key: String.t()
+          repo_key: String.t(),
+          repository: String.t()
         }
 
   @spec resolve(String.t()) :: {:ok, resolved()} | {:error, term()}
@@ -29,7 +35,7 @@ defmodule SymphonyElixir.PrRun do
          {:ok, pr} <- fetch_pr(target, origin_repos.gh_repo, opts),
          :ok <- validate_same_repo_pr(pr, origin_repos.repo),
          {:ok, issue} <- issue_for_pr(pr, repo_key, Keyword.get(opts, :intent)) do
-      {:ok, %{issue: issue, pr: pr, repo_key: repo_key}}
+      {:ok, %{issue: issue, pr: pr, repo_key: repo_key, repository: origin_repos.gh_repo}}
     end
   end
 
@@ -118,6 +124,7 @@ defmodule SymphonyElixir.PrRun do
         body: body,
         state: string_value(pr, "state"),
         head_ref: head_ref,
+        head_sha: string_value(pr, "headRefOid"),
         base_ref: base_ref,
         intent: intent
       }

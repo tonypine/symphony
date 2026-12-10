@@ -33,7 +33,7 @@ final class FormValuesTests: XCTestCase {
         var edited = AppSettings()
         edited.restartTimeoutMinutes += 1
         let step = PhaseStep(stepID: "test", mode: .machine, commands: [StepCommand(run: "mix test")])
-        let phases = PhaseSettings(lists: [.implementation: PhaseSteps(steps: [step], isDefault: false)])
+        let phases = PhaseSettings(lists: [.codeReview: PhaseSteps(steps: [step], isDefault: false)])
 
         XCTAssertEqual(read.changes(to: values(edited, phases: phases, key: "lin_api_new")), 3)
     }
@@ -61,8 +61,8 @@ final class FormValuesTests: XCTestCase {
         let read = values(AppSettings())
         var phases = PhaseSettings()
         let step = PhaseStep(stepID: "test", mode: .machine, commands: [StepCommand(run: "mix test")])
-        phases[.implementation] = PhaseSteps(steps: [step], isDefault: false)
-        phases[.rework] = PhaseSteps(steps: [step], isDefault: false)
+        phases[.codeReview] = PhaseSteps(steps: [step], isDefault: false)
+        phases[.landing] = PhaseSteps(steps: [step], isDefault: false)
         XCTAssertEqual(read.changes(to: values(AppSettings(), phases: phases)), 2)
 
         var opened = PhaseSettings()

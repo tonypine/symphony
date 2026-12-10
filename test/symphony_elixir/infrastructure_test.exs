@@ -4,6 +4,7 @@ defmodule SymphonyElixir.InfrastructureTest do
   alias SymphonyElixir.{AgentEnv, Infrastructure}
 
   alias SymphonyElixir.Infrastructure.{
+    ClaudeLogin,
     DomainProvider,
     DomainProviderAccount,
     Entity,
@@ -65,6 +66,10 @@ defmodule SymphonyElixir.InfrastructureTest do
   defp provider_answer(:accept, "api.magalu.cloud", _path, _page), do: {200, fixture("magalu/availability_zones_ok.json")}
   defp provider_answer(:accept, "api.cloudflare.com", "/client/v4/user/tokens/verify", _page), do: {200, fixture("cloudflare/verify_ok.json")}
   defp provider_answer(:accept, "api.cloudflare.com", "/client/v4/zones", page), do: {200, fixture("cloudflare/zones_page_#{page}.json")}
+  defp provider_answer(:accept, "api.tailscale.com", "/api/v2/oauth/token", _page), do: {200, %{"access_token" => "ts-access"}}
+  defp provider_answer(:accept, "api.tailscale.com", "/api/v2/tailnet/-/keys", _page), do: {200, %{"id" => "k1", "key" => "tskey-auth-marker"}}
+  defp provider_answer(:refuse_keys, "api.tailscale.com", "/api/v2/oauth/token", _page), do: {200, %{"access_token" => "ts-access"}}
+  defp provider_answer(:refuse_keys, "api.tailscale.com", "/api/v2/tailnet/-/keys", _page), do: {403, %{"message" => "missing scope"}}
   defp provider_answer(:refuse, "api.magalu.cloud", _path, _page), do: {401, fixture("magalu/refused.json")}
   defp provider_answer(:refuse, "api.cloudflare.com", _path, _page), do: {401, fixture("cloudflare/verify_refused.json")}
 
@@ -113,7 +118,8 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert providers |> Enum.map(&{&1.id, &1.name, &1.driver, &1.role}) |> Enum.sort() == [
                {"prv_locaweb", "Locaweb Cloud", "cloudstack", "host"},
                {"prv_magalu", "Magalu Cloud", "magalu", "host"},
-               {"prv_owned", "Owned", "none", "host"}
+               {"prv_owned", "Owned", "none", "host"},
+               {"prv_tailscale", "Tailscale", "tailscale", "network"}
              ]
 
       magalu = Enum.find(providers, &(&1.id == "prv_magalu"))
@@ -129,6 +135,10 @@ defmodule SymphonyElixir.InfrastructureTest do
       owned = Enum.find(providers, &(&1.id == "prv_owned"))
       assert {owned.credential_fields, owned.regions, owned.sizes} == {[], [], []}
 
+      tailscale = Enum.find(providers, &(&1.id == "prv_tailscale"))
+      assert tailscale.credential_fields == [%{"name" => "oauth_client_id", "secret" => false}, %{"name" => "oauth_client_secret", "secret" => true}]
+      assert {tailscale.api_url, tailscale.regions, tailscale.sizes} == {"https://api.tailscale.com", [], []}
+
       assert [%{id: "dpv_cloudflare", name: "Cloudflare", driver: "cloudflare", credential_fields: [%{"name" => "api_token", "secret" => true}]}] =
                Infrastructure.list_domain_providers()
 
@@ -136,7 +146,7 @@ defmodule SymphonyElixir.InfrastructureTest do
     end
 
     test "the seed is data from its file, written once: a repeat changes nothing" do
-      assert Seed.rows()["providers"] |> Enum.map(& &1["id"]) == ["prv_magalu", "prv_locaweb", "prv_owned"]
+      assert Seed.rows()["providers"] |> Enum.map(& &1["id"]) == ["prv_magalu", "prv_locaweb", "prv_owned", "prv_tailscale"]
       before = Infrastructure.list_providers()
 
       {:ok, :ok, []} = Store.write(fn -> {:ok, Seed.write(DateTime.add(DateTime.utc_now(), 60)), []} end)
@@ -150,7 +160,7 @@ defmodule SymphonyElixir.InfrastructureTest do
 
       restart_run_store()
 
-      assert Infrastructure.list_providers() |> Enum.map(& &1.id) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned"]
+      assert Infrastructure.list_providers() |> Enum.map(& &1.id) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned", "prv_tailscale"]
       assert [%{id: "dpv_cloudflare"}] = Infrastructure.list_domain_providers()
     end
   end
@@ -324,12 +334,18 @@ defmodule SymphonyElixir.InfrastructureTest do
       refute Map.has_key?(account, :require_accepted_check)
     end
 
-    test "refusal_message words a refused credential and an account in use, and nothing else" do
+    test "refusal_message words a refused credential and an account in use, and any other refusal plainly" do
       assert Infrastructure.refusal_message({:credential_refused, "The provider could not be reached."}) == "The provider could not be reached."
       assert Infrastructure.refusal_message({:account_in_use, ["br-se1-a", "sp-a"]}) == "br-se1-a, sp-a still use this account."
-      assert Infrastructure.refusal_message({:account_in_use, []}) == nil
-      assert Infrastructure.refusal_message({:credential_refused, nil}) == nil
-      assert Infrastructure.refusal_message(:not_yet) == nil
+      assert Infrastructure.refusal_message({:account_in_use, []}) == "Symphony couldn't do that."
+      assert Infrastructure.refusal_message({:credential_refused, nil}) == "Symphony couldn't do that."
+      assert Infrastructure.refusal_message(:not_yet) == "Symphony can't do that yet."
+      assert Infrastructure.refusal_message({:something_new, %{detail: 1}}) == "Symphony couldn't do that."
+      assert Infrastructure.refusal_message(:no_machine_facts) =~ "has not said what it has"
+      assert Infrastructure.refusal_message(:expired) =~ "expired"
+      assert Infrastructure.refusal_message(:used) =~ "already used"
+      assert Infrastructure.refusal_message(:unknown) == "Symphony knows no such code."
+      assert Infrastructure.refusal_message(:too_many_attempts) =~ "Too many wrong codes"
     end
 
     test "a caller cannot set the check's result: the driver's is kept" do
@@ -418,7 +434,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       account = magalu_account!()
       now = DateTime.utc_now()
       {:ok, _provider, []} = Store.write(fn -> with {:ok, provider} <- Store.update(Provider, "prv_magalu", %{driver: "aws"}, now), do: {:ok, provider, []} end)
-      assert {:ok, %{credential_check: "refused", credential_check_reason: ~s(No driver is named "aws".)}} = Infrastructure.check_provider_account(account.id)
+      assert {:ok, %{credential_check: "refused", credential_check_reason: "No driver is named “aws”."}} = Infrastructure.check_provider_account(account.id)
 
       {:ok, :ok, []} = Store.write(fn -> {:ok, Store.delete(Provider, "prv_magalu"), []} end)
       assert {:error, {:unknown_provider, "prv_magalu"}} = Infrastructure.check_provider_account(account.id)
@@ -478,9 +494,9 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:ok, minted} = Infrastructure.mint_enrolment_token("pac_owned")
       %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data} = minted
       assert String.starts_with?(token, secret_id <> ".")
-      assert user_data == Infrastructure.enrolment_user_data(token)
+      assert user_data == Infrastructure.enrolment_user_data(token, %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil})
       assert String.starts_with?(user_data, "#cloud-config\n")
-      assert user_data =~ "content: #{token}\n"
+      assert user_data =~ "content: \"#{token}\"\n"
       {:ok, expires, 0} = DateTime.from_iso8601(expires_at)
       assert DateTime.diff(expires, before) in 3_599..3_601
 
@@ -552,10 +568,51 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.repositories_on_host("hst_none") == []
     end
 
+    test "a host whose agent declined a start permanently refuses runs until its agent restarts or the build changes" do
+      host = owned_host!()
+      report = %{status: "live", services: %{}, machine: %{}, agent_started_at: "2026-12-08T09:00:00Z"}
+      {:ok, reported} = Infrastructure.report_host(host.id, report)
+      assert reported.last_report["agent_started_at"] == "2026-12-08T09:00:00Z"
+      assert Infrastructure.run_start_refusal(reported) == nil
+
+      # An agent started after the last report declines before its own first report: the refusal is
+      # keyed on its start, so the report it then sends leaves it standing.
+      events = event_types()
+      assert :ok = Infrastructure.refuse_run_starts(host.id, "run-1", "2026-12-08T09:30:00Z", String.duplicate("x", 1_200))
+      assert event_types() == events
+      [refusing] = Infrastructure.list_hosts()
+      assert Infrastructure.run_start_refusal(refusing) == String.duplicate("x", 1_000)
+      assert Infrastructure.get_host_run_start_refusal(host.id) == {refusing.name, String.duplicate("x", 1_000)}
+      assert Infrastructure.get_host_run_start_refusal("hst_none") == nil
+
+      # The declining agent reports: it still refuses.
+      {:ok, again} = Infrastructure.report_host(host.id, %{report | agent_started_at: "2026-12-08T09:30:00Z"})
+      assert Infrastructure.run_start_refusal(again) == String.duplicate("x", 1_000)
+
+      # Symphony runs another build: what the agent declined may be mended.
+      previous_build = Application.get_env(:symphony_elixir, :build)
+      Application.put_env(:symphony_elixir, :build, runner_tree: String.duplicate("b", 40))
+      on_exit(fn -> restore_build(previous_build) end)
+      assert Infrastructure.run_start_refusal(again) == nil
+      restore_build(previous_build)
+
+      # Its agent restarted.
+      {:ok, restarted} = Infrastructure.report_host(host.id, %{report | agent_started_at: "2026-12-08T10:00:00Z"})
+      assert Infrastructure.run_start_refusal(restarted) == nil
+      assert Infrastructure.get_host_run_start_refusal(host.id) == nil
+
+      # An agent that names no start: the refusal stands until one reports a start of its own.
+      :ok = Infrastructure.refuse_run_starts(host.id, "run-3", nil, "this host has no runner cache")
+      refusal = hd(Infrastructure.list_hosts()).start_refusal
+      assert Infrastructure.run_start_refusal(%{restarted | start_refusal: refusal}) == nil
+      {:ok, unnamed} = Infrastructure.report_host(host.id, Map.delete(report, :agent_started_at))
+      assert Infrastructure.run_start_refusal(unnamed) == "this host has no runner cache"
+
+      assert Infrastructure.refuse_run_starts("hst_none", "run-1", nil, "gone") == {:error, {:unknown_host, "hst_none"}}
+    end
+
     test "the steps that need a driver or the agent wait for them" do
       assert Infrastructure.create_host("pac_owned", %{}) == {:error, :not_yet}
-      assert Infrastructure.report_host("hst_1", %{}) == {:error, :not_yet}
-      assert Infrastructure.manifest_for_host("hst_1") == {:error, :not_yet}
     end
   end
 
@@ -606,6 +663,9 @@ defmodule SymphonyElixir.InfrastructureTest do
       host = owned_host!()
       assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.save_environment("r", "staging", %{host_id: "hst_none"})
       assert {:error, {:unknown_host, nil}} = Infrastructure.save_environment("r", "staging", %{})
+      {:ok, %{host: machine}} = Infrastructure.enrol_machine("pac_owned", %{name: "windows-pc"})
+      assert {:error, {:host_is_a_machine, _id} = refused} = Infrastructure.save_environment("r", "staging", %{host_id: machine.id})
+      assert Infrastructure.refusal_message(refused) =~ "put the environment on its host VM"
       assert {:error, {:unknown_services, ["mongo"]}} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, services: %{"mongo" => %{}, site: %{}}})
       assert {:error, :invalid_services} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, services: ["site"]})
 
@@ -614,6 +674,10 @@ defmodule SymphonyElixir.InfrastructureTest do
 
       assert {:error, :invalid_domain} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, domain: "mayor.com.br"})
       assert Infrastructure.list_environments("r") == []
+
+      # "@" is Symphony's own secrets' scope: no environment's repository is named in it.
+      assert {:error, {:reserved_repository_id, "@symphony"}} = Infrastructure.save_environment("@symphony", "staging", %{host_id: host.id})
+      assert Infrastructure.list_environments("@symphony") == []
     end
 
     test "plan, apply and deploy wait for the drivers and the agent" do
@@ -647,7 +711,181 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:error, {:minted_only, "enrolment_token"}} = Infrastructure.put_secret("enrolment_token", "pac_owned", "v")
       assert {:error, {:invalid_secret_name, "DATABASE_URL"}} = Infrastructure.put_secret("application_secret", "DATABASE_URL", "v")
       assert {:error, {:invalid_secret_name, "/X"}} = Infrastructure.put_secret("application_secret", "/X", "v")
+      # "@" scopes no repository: only Symphony's own, `@symphony`, names anything.
+      assert {:error, {:invalid_secret_name, "@web/X"}} = Infrastructure.put_secret("application_secret", "@web/X", "v")
+      assert {:error, {:invalid_secret_name, "@symphony/"}} = Infrastructure.put_secret("application_secret", "@symphony/", "v")
+      assert {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/X", "v")
       assert {:error, :missing_owner} = Infrastructure.put_secret("opentofu_state", " ", "v")
+    end
+
+    test "the image pull credential is put trimmed, refused blank or flag-like, and read back only as set" do
+      assert Infrastructure.image_pull_credential_state() == :not_set
+      assert {:error, {:invalid_field, "username"}} = Infrastructure.put_image_pull_credential(" ", "fake-pull-token")
+      assert {:error, {:invalid_field, "username"}} = Infrastructure.put_image_pull_credential("-u", "fake-pull-token")
+      assert {:error, {:missing_field, "token"}} = Infrastructure.put_image_pull_credential("puller", "  ")
+      assert Infrastructure.image_pull_credential_state() == :not_set
+
+      assert :ok = Infrastructure.put_image_pull_credential(" puller ", " fake-pull-token ")
+      assert Infrastructure.image_pull_credential_state() == :set
+      assert [%{name: "@symphony/image-pull:ghcr.io", id: id}] = read(fn -> Store.all(Secret) end)
+      assert {:ok, %{"username" => "puller", "token" => "fake-pull-token"}} = Vault.fetch(id)
+    end
+
+    test "a credential ghcr refused is handed out no more, until a person puts another" do
+      host = owned_host!()
+      other = owned_host!("lab")
+      image = SymphonyElixir.BuildInfo.run_image_repository() <> ":tree"
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host.id, ticket: %{repo_key: "web", issue_id: "issue-1"}, image: image})
+      :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      assert {:ok, %{"set_at" => set_at}} = Infrastructure.image_pull_credential(host.id, "run-1")
+
+      # Another host, a run it does not hold, or a credential put since: nothing is refused.
+      assert Infrastructure.refuse_image_pull_credential(other.id, "run-1", set_at) == {:error, :not_found}
+      assert Infrastructure.refuse_image_pull_credential(host.id, "run-1", "2026-01-01T00:00:00Z") == :ok
+      assert Infrastructure.image_pull_credential_state() == :set
+
+      assert Infrastructure.refuse_image_pull_credential(host.id, "run-1", set_at) == :ok
+      assert Infrastructure.image_pull_credential_state() == :refused
+      assert Infrastructure.image_pull_credential(host.id, "run-1") == {:error, :pull_credential_refused}
+      assert Enum.count(event_types(), &(&1 == "infrastructure.secret_refused")) == 1
+
+      # Said again, it is one refusal.
+      assert Infrastructure.refuse_image_pull_credential(host.id, "run-1", set_at) == :ok
+      assert Enum.count(event_types(), &(&1 == "infrastructure.secret_refused")) == 1
+
+      :ok = Infrastructure.put_image_pull_credential("puller", "fake-new-token")
+      assert Infrastructure.image_pull_credential_state() == :set
+      assert {:ok, %{"token" => "fake-new-token"}} = Infrastructure.image_pull_credential(host.id, "run-1")
+    end
+
+    test "the Claude token is Symphony's own secret, expiring a year after it is put, never read back" do
+      assert Infrastructure.claude_connection() == %{connected: false, expired: false, set_at: nil, expires_at: nil}
+      assert Infrastructure.claude_credential_name() == "CLAUDE_CODE_OAUTH_TOKEN"
+
+      assert {:ok, connection} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+      assert %{connected: true, expired: false, set_at: set_at, expires_at: expires_at} = connection
+      refute inspect(connection) =~ "sk-ant-oat01-fake"
+      {:ok, set, _} = DateTime.from_iso8601(set_at)
+      {:ok, expires, _} = DateTime.from_iso8601(expires_at)
+      assert DateTime.diff(expires, set, :day) == 365
+      assert [%{name: "@symphony/CLAUDE_CODE_OAUTH_TOKEN", id: id}] = read(fn -> Store.all(Secret) end)
+      assert {:ok, "sk-ant-oat01-fake"} = Vault.fetch(id)
+
+      # Reconnected: the same secret, the new token.
+      assert {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake-2")
+      assert [%{id: ^id}] = read(fn -> Store.all(Secret) end)
+      assert {:ok, "sk-ant-oat01-fake-2"} = Vault.fetch(id)
+      assert Enum.count(event_types(), &(&1 == "infrastructure.secret_put")) == 2
+      refute inspect(Infrastructure.events()) =~ "sk-ant-oat01"
+
+      # Past its expiry it reads as expired, still connected.
+      assert %{connected: true, expired: true} = Infrastructure.claude_connection(DateTime.add(expires, 1, :day))
+    end
+
+    test "a Claude token stored without an expiry never reads as expired" do
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake")
+      assert %{connected: true, expired: false, expires_at: nil} = Infrastructure.claude_connection()
+    end
+
+    test "disconnecting Claude deletes the token and its index row, once" do
+      assert Infrastructure.disconnect_claude() == :ok
+      refute "infrastructure.secret_removed" in event_types()
+
+      {:ok, %{connected: true}} = Infrastructure.put_claude_token("sk-ant-oat01-fake")
+      [%{id: id}] = read(fn -> Store.all(Secret) end)
+
+      assert Infrastructure.disconnect_claude() == :ok
+      assert read(fn -> Store.all(Secret) end) == []
+      assert Vault.fetch(id) != {:ok, "sk-ant-oat01-fake"}
+      assert Infrastructure.claude_connection().connected == false
+      assert [%{type: "infrastructure.secret_removed", payload: payload}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.secret_removed"))
+      assert payload.name == "@symphony/CLAUDE_CODE_OAUTH_TOKEN"
+
+      assert Infrastructure.disconnect_claude() == :ok
+      assert Enum.count(event_types(), &(&1 == "infrastructure.secret_removed")) == 1
+    end
+
+    test "a login's refusal reads as Claude Code's own words" do
+      assert Infrastructure.refusal_message(:no_code) == ClaudeLogin.reason_message(:no_code)
+    end
+
+    test "every refusal a Claude login can meet reads as a plain sentence, never a reason term" do
+      login_reasons = [
+        :claude_code_not_found,
+        :no_pseudo_terminal,
+        :no_authorization_url,
+        :no_code,
+        :finish_timeout,
+        :replaced,
+        :code_already_sent,
+        {:missing_field, "code"},
+        {:unknown_login, "cll_1"},
+        {:claude_code_exited, 1},
+        {:claude_login_failed, "That code wasn't accepted."}
+      ]
+
+      for reason <- login_reasons do
+        assert Infrastructure.refusal_message(reason) == ClaudeLogin.reason_message(reason)
+      end
+
+      store_sentences = [
+        {{:secret_store_unreadable, :decrypt_failed}, "Symphony can't read its saved secrets: the key it keeps them with has changed."},
+        {{:secret_store_unreadable, :not_a_store}, "Symphony can't read its saved secrets."},
+        {{:secret_store_unreadable, :eacces}, "Symphony can't read its saved secrets."},
+        {:key_missing, "Symphony's saved secrets were locked with a key it can no longer find."},
+        {{:secret_store_unavailable, {:keychain_read_failed, 1}}, "Symphony can't open its saved secrets: the key they are kept with could not be read."},
+        {:secret_store_not_started, "Symphony's secret store isn't running."},
+        {{:key_source_crashed, RuntimeError}, "Symphony couldn't read the key its saved secrets are kept with."}
+      ]
+
+      for {reason, sentence} <- store_sentences do
+        assert Infrastructure.refusal_message(reason) == sentence
+      end
+
+      for {reason, _sentence} <- store_sentences, reason <- login_reasons ++ [reason] do
+        message = Infrastructure.refusal_message(reason)
+        refute message =~ ~r/[{}:]\w|_/, "#{inspect(reason)} reads #{message}"
+      end
+    end
+
+    test "a refusal of a field or a credential field names it in words" do
+      assert Infrastructure.refusal_message({:missing_field, "provider_id"}) == "Enter the provider id."
+      assert Infrastructure.refusal_message({:invalid_field, "default_region"}) == "The default region isn't valid."
+      assert Infrastructure.refusal_message({:missing_credential_fields, ["api_key", :secret_key]}) == "Enter the api key, secret key."
+      assert Infrastructure.refusal_message({:unknown_credential_fields, ["token"]}) == "This provider takes no token."
+      assert Infrastructure.refusal_message({:unknown_services, ["cache"]}) == "An environment's services are site, api, worker, postgres, redis."
+      assert Infrastructure.refusal_message({:unknown_host, "hst_1"}) == "Symphony knows no such host."
+      assert Infrastructure.refusal_message(:not_found) == "Symphony has no such record."
+    end
+
+    test "a pull credential stored before a refusal was recorded reads as set" do
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/image-pull:ghcr.io", %{"username" => "u", "token" => "fake"})
+      [secret] = read(fn -> Store.all(Secret) end)
+      :ok = :mnesia.dirty_write({Secret.table(), secret.id, Map.delete(secret, :refused_at)})
+      assert Infrastructure.image_pull_credential_state() == :set
+    end
+
+    test "a stored pull credential of another shape is no credential" do
+      host = owned_host!()
+      image = SymphonyElixir.BuildInfo.run_image_repository() <> ":tree"
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host.id, ticket: %{repo_key: "web", issue_id: "issue-1"}, image: image})
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/image-pull:ghcr.io", "plain")
+
+      assert Infrastructure.image_pull_credential(host.id, "run-1") == {:error, :no_pull_credential}
+      # What a host could not be handed is no credential to the dispatch gate either.
+      assert Infrastructure.image_pull_credential_state() == :not_set
+    end
+
+    test "a pull credential whose value the secret store no longer holds is not set" do
+      :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+      [secret] = read(fn -> Store.all(Secret) end)
+      :ok = SymphonyElixir.Infrastructure.Secrets.Store.delete(secret.id)
+
+      assert Infrastructure.image_pull_credential_state() == :not_set
+    end
+
+    test "host_capacity is nil for a host that never reported" do
+      assert Infrastructure.host_capacity("hst_none") == nil
     end
 
     test "secret_names_for_host names the application secrets of the repositories on that host" do
@@ -662,6 +900,18 @@ defmodule SymphonyElixir.InfrastructureTest do
 
       assert Infrastructure.secret_names_for_host(host.id) == ["mayor-profile/DATABASE_URL", "mayor-profile/REDIS_URL"]
       assert Infrastructure.secret_names_for_host("hst_none") == []
+    end
+
+    test "an environment stored under Symphony's own scope opens none of Symphony's secrets to its host" do
+      host = owned_host!()
+      {:ok, _} = Infrastructure.put_secret("application_secret", "@symphony/AGENT_TOKEN", "symphony's own")
+      # Written past save_environment/3, which refuses the key: the host's reads must refuse it too.
+      environment = Entity.new(Environment, %{id: "env_symphony", repository_id: "@symphony", name: "staging", host_id: host.id}, DateTime.utc_now())
+      {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write({Environment.table(), environment.id, environment}) end)
+
+      assert Infrastructure.secret_names_for_host(host.id) == []
+      assert Infrastructure.agent_secret(host.id, "@symphony/AGENT_TOKEN") == {:error, :not_found}
+      assert Infrastructure.repositories_on_host(host.id) == []
     end
 
     test "a write whose secret store is down writes nothing" do
@@ -757,4 +1007,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       {:error, :not_found} -> with({:ok, _pid} <- GenServer.start(RunStore, [], name: RunStore), do: :ok)
     end
   end
+
+  defp restore_build(nil), do: Application.delete_env(:symphony_elixir, :build)
+  defp restore_build(build), do: Application.put_env(:symphony_elixir, :build, build)
 end

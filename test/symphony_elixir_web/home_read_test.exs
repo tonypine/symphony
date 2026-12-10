@@ -37,7 +37,6 @@ defmodule SymphonyElixirWeb.HomeReadTest do
     on_exit(fn -> RunStore.clear() end)
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       tracker_terminal_states: ["Done", "Canceled"],
       max_concurrent_agents: 1
     )

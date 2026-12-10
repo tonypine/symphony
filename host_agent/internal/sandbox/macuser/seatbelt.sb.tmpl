@@ -1,0 +1,43 @@
+;; The Seatbelt profile of the Symphony sandbox in {{q .Home}} (sandbox/macuser), applied by
+;; sandbox-exec to its runner and everything the runner starts, or to one of its desktop jobs.
+;; Everything is denied but what is allowed below.
+(version 1)
+(deny default)
+
+;; Processes: the sandbox's own, started from what it reads. Nothing is started through launchd,
+;; LaunchServices (open) or Apple Events (osascript): job-creation, lsopen and appleevent-send stay
+;; denied, and the Mach services reached are the list below alone, so launchd's jobs,
+;; LaunchServices, securityd (the keychains), the pasteboard and the window server are not.
+(allow process-fork)
+(allow process-exec (literal "/"){{range .Reads}} (subpath {{q .}}){{end}})
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+(allow sysctl-read)
+;; Preferences are read (cfprefsd), never written.
+(allow user-preference-read)
+(allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center") (ipc-posix-name-prefix "apple.cfprefs."))
+{{- if .Services}}
+(allow mach-lookup{{range .Services}} (global-name {{q .}}){{end}})
+{{- end}}
+
+;; Files: nothing is read or written outside the paths below. A path's metadata (stat) stays
+;; readable everywhere, which looking a path up needs; a file's content and a folder's listing do not.
+(allow file-read-metadata)
+(allow file-read* file-map-executable (literal "/"){{range .Reads}} (subpath {{q .}}){{end}})
+(allow file-write*{{range .Writes}} (subpath {{q .}}){{end}})
+(allow file-read* file-write-data file-ioctl (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+;; The pseudo terminals xcodebuild starts a test runner in.
+(allow pseudo-tty)
+(allow file-read* file-write-data file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))
+
+;; Network: out only to the sandbox's own egress proxy on the loopback (no DNS: the proxy resolves
+;; names), and the system log.
+(allow network-outbound (remote tcp "localhost:{{.ProxyPort}}") (literal "/private/var/run/syslog"))
+{{- if .ControlDir}}
+;; In only on the runner's control socket.
+(allow network-bind network-inbound (local unix-socket (subpath {{q .ControlDir}})))
+{{- end}}
+{{- if .DesktopSocket}}
+(allow network-outbound (remote unix-socket (path-literal {{q .DesktopSocket}})))
+{{- end}}

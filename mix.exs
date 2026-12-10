@@ -35,7 +35,6 @@ defmodule SymphonyElixir.MixProject do
             "test/symphony_elixir/linear_webhooks_config_test.exs",
             "test/symphony_elixir/qa_agent/playbook_settings_test.exs",
             "test/symphony_elixir/qa_agent_test.exs",
-            "test/symphony_elixir/qa_android/emulator_test.exs",
             "test/symphony_elixir/qa_mode_contract_test.exs",
             "test/symphony_elixir/qa_policy_test.exs",
             "test/symphony_elixir/quality_gate_config_test.exs",
@@ -131,16 +130,20 @@ defmodule SymphonyElixir.MixProject do
           Mix.Tasks.Symphony.Stop,
           SymphonyElixir.Init,
           SymphonyElixir.AgentTools.Linear,
-          SymphonyElixir.AgentTools.Linear.CommentRegistry,
-          SymphonyElixir.QaDriver.Host
+          SymphonyElixir.AgentTools.Linear.CommentRegistry
         ]
       ],
       test_ignore_filters: [
         "test/support/agent_runner_progress_support.exs",
+        "test/support/fake_adapter.exs",
+        "test/support/png_fixture.exs",
         "test/support/pr_watch_support.exs",
         "test/support/qa_verification_support.exs",
         "test/support/snapshot_support.exs",
+        "test/support/store_pass_services.exs",
         "test/support/test_support.exs",
+        "test/support/ui_adapter_conformance.exs",
+        "test/support/ui_adapter_window_checks.exs",
         "test/support/workspace_test_support.exs"
       ],
       dialyzer: [
@@ -162,9 +165,10 @@ defmodule SymphonyElixir.MixProject do
     if System.get_env("SYMPHONY_COVER_MODULES"), do: SymphonyElixir.ChangedCoverage.Runner, else: Mix.Tasks.Test.Coverage
   end
 
-  # `mix cover.changed` runs the tests with --cover, so it needs the test build.
+  # `mix cover.changed` runs the tests with --cover, and `mix ui_adapters.conformance` runs the
+  # conformance suite, so both need the test build.
   def cli do
-    [preferred_envs: ["cover.changed": :test]]
+    [preferred_envs: ["cover.changed": :test, "ui_adapters.conformance": :test]]
   end
 
   # Run "mix help compile.app" to learn about applications.
@@ -180,13 +184,63 @@ defmodule SymphonyElixir.MixProject do
 
   # The release workflow sets these when it builds the binary, so the running app knows the
   # commit it was built from (see `SymphonyElixir.BuildInfo`). A build from a checkout has none.
+  # The runner tree its remote runs run is `SYMPHONY_RUNNER_TREE` (`scripts/build-runner.sh` sets
+  # it, building from an export with no git history), else the tree of `SYMPHONY_BUILD_SHA`. The run
+  # image's tree is that of `images/run` at `SYMPHONY_BUILD_SHA` (`SymphonyElixir.BuildInfo.run_image_tree/0`).
   defp build_env do
+    sha = System.get_env("SYMPHONY_BUILD_SHA")
+
     [
-      sha: System.get_env("SYMPHONY_BUILD_SHA"),
+      sha: sha,
       repo: System.get_env("SYMPHONY_BUILD_REPO"),
-      number: System.get_env("SYMPHONY_BUILD_NUMBER")
+      number: System.get_env("SYMPHONY_BUILD_NUMBER"),
+      runner_tree: System.get_env("SYMPHONY_RUNNER_TREE") || tree_of(sha),
+      run_image_tree: run_image_tree(sha),
+      adapter_trees: adapter_trees(sha)
     ]
   end
+
+  # The tree of each UI adapter's folder (`adapters/<name>`, not `_template`) at `sha`: the tree its
+  # artifact is published under (`SymphonyElixir.BuildInfo.adapter_tree/1`).
+  defp adapter_trees(sha) when is_binary(sha) and sha != "" do
+    for name <- File.ls!("adapters"),
+        not String.starts_with?(name, "_"),
+        tree = folder_tree(sha, "adapters/" <> name),
+        into: %{},
+        do: {name, tree}
+  rescue
+    _no_git_or_folder -> %{}
+  end
+
+  defp adapter_trees(_sha), do: %{}
+
+  defp run_image_tree(sha) when is_binary(sha) and sha != "" do
+    folder_tree(sha, "images/run")
+  rescue
+    _no_git -> nil
+  end
+
+  defp run_image_tree(_sha), do: nil
+
+  defp folder_tree(sha, path) do
+    with {line, 0} <- System.cmd("git", ["ls-tree", "-d", sha, "--", path], stderr_to_stdout: true),
+         [_mode, "tree", tree, ^path] <- String.split(line) do
+      tree
+    else
+      _no_tree -> nil
+    end
+  end
+
+  defp tree_of(sha) when is_binary(sha) and sha != "" do
+    case System.cmd("git", ["rev-parse", "--verify", "--quiet", sha <> "^{tree}"], stderr_to_stdout: true) do
+      {tree, 0} -> String.trim(tree)
+      _no_tree -> nil
+    end
+  rescue
+    _no_git -> nil
+  end
+
+  defp tree_of(_sha), do: nil
 
   # Run "mix help deps" to learn about dependencies.
   defp deps do
@@ -196,7 +250,8 @@ defmodule SymphonyElixir.MixProject do
       {:req, "~> 0.7.4"},
       {:jason, "~> 1.4"},
       {:file_system, "~> 1.1"},
-      {:yaml_elixir, "~> 2.12"},
+      {:yaml_elixir, "~> 2.13"},
+      {:ex_json_schema, "~> 0.10"},
       {:solid, "~> 1.3"},
       {:ecto, "~> 3.14"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
@@ -235,6 +290,25 @@ defmodule SymphonyElixir.MixProject do
         applications: [
           symphony_elixir: :permanent
         ],
+        steps: [:assemble, &prune_release/1]
+      ],
+      # The runner of a remote run (`SymphonyElixir.Runner`), started in its sandbox by
+      # `bin/symphony_runner` (`rel/runner/overlays`). Symphony's application is only loaded, so its
+      # tree (orchestrator, Linear, web endpoint, run store) never starts; the runner starts its
+      # own (`SymphonyElixir.Runner.Application`). It reads no runtime config: everything comes in
+      # its spec and environment.
+      runner: [
+        version: release_version(),
+        include_erts: true,
+        include_executables_for: [:unix],
+        applications: [
+          symphony_elixir: :load,
+          logger: :permanent,
+          jason: :permanent,
+          req: :permanent
+        ],
+        rel_templates_path: "rel/runner",
+        runtime_config_path: false,
         steps: [:assemble, &prune_release/1]
       ]
     ]

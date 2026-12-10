@@ -1,0 +1,224 @@
+defmodule SymphonyElixir.UiDriver.SessionTest do
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias SymphonyElixir.UiDriver.{Adapter, Capabilities, FakeAdapter, Protocol, Session}
+
+  @status_ok {"status", {:result, %{"state" => "running"}}}
+
+  defp hello(protocol \\ Protocol.version()), do: {"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), protocol)}}
+
+  defp open!(script) do
+    fake = FakeAdapter.scripted([hello() | script])
+    {:ok, session} = Session.open(fake.connect)
+    on_exit(fn -> Session.close(session) end)
+    {fake, session}
+  end
+
+  describe "open/2" do
+    test "says hello and keeps what the adapter said" do
+      {fake, session} = open!([])
+      assert %{protocol: 3, adapter: "web-fake", version: "0.0.0", capabilities: %Capabilities{adapter: "web-fake"}} = Session.hello(session)
+      assert [{"hello", %{"protocol" => 3}}] = FakeAdapter.calls(fake)
+    end
+
+    test "refuses at hello an adapter speaking protocol 1, whose finds have no limit, naming the protocol needed" do
+      fake = FakeAdapter.scripted([hello(1)])
+      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 1; Symphony needs protocol 3: update the adapter"}} = Session.open(fake.connect)
+      assert [{"hello", _params}] = FakeAdapter.calls(fake)
+    end
+
+    test "closes the session when the adapter speaks protocol 4" do
+      fake = FakeAdapter.scripted([hello(4)])
+      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 4; " <> _needed}} = Session.open(fake.connect)
+      assert [{"hello", _params}] = FakeAdapter.calls(fake)
+    end
+
+    test "fails when hello fails or brings invalid capabilities" do
+      refused = FakeAdapter.scripted([{"hello", {:error, :environment_fault, "no Accessibility grant", "accessibility-grant"}}])
+
+      assert {:error, {:hello_failed, %{code: :environment_fault, detail: "no Accessibility grant", grant: "accessibility-grant"}}} =
+               Session.open(refused.connect)
+
+      core_missing = FakeAdapter.capabilities(%{"ui_find" => %{"status" => "unsupported", "reason" => "no"}})
+      invalid = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello(core_missing)}}])
+      assert {:error, {:invalid_capabilities, ["ui_find is a core tool and must be supported"]}} = Session.open(invalid.connect)
+
+      other = {"hello", {:result, Map.put(FakeAdapter.hello(), "adapter", "macos-appium")}}
+
+      assert {:error, {:invalid_capabilities, ["the capabilities are web-fake's, the adapter says it is macos-appium"]}} =
+               Session.open(FakeAdapter.scripted([other]).connect)
+    end
+
+    test "fails when the adapter does not answer hello in time, or cannot be reached" do
+      fake = FakeAdapter.scripted([{"hello", :no_answer}])
+      assert {:error, {:hello_failed, %{code: :timeout}}} = Session.open(fake.connect, hello_timeout_ms: 50)
+      assert {:error, :refused} = Session.open(fn -> {:error, :refused} end)
+    end
+  end
+
+  describe "call/4" do
+    test "returns the result" do
+      {_fake, session} = open!([@status_ok])
+      assert {:ok, %{"state" => "running"}} = Session.call(session, "status", %{}, 1_000)
+    end
+
+    test "returns a stale error once and never repeats the call" do
+      {fake, session} = open!([{"click", {:error, :stale, "the view changed"}}, @status_ok])
+      assert {:error, %{code: :stale, detail: "the view changed"}} = Session.call(session, "click", %{"target" => %{"handle" => "1:save"}}, 1_000)
+      assert {:ok, _status} = Session.call(session, "status", %{}, 1_000)
+      assert Enum.count(FakeAdapter.calls(fake), &match?({"click", _params}, &1)) == 1
+    end
+
+    test "refuses params that don't match the method, without sending them" do
+      {fake, session} = open!([])
+      assert {:error, %{code: :invalid_params, detail: detail}} = Session.call(session, "click", %{"target" => %{"css" => "#save"}}, 1_000)
+      assert detail =~ "#"
+      assert {:error, %{code: :invalid_params}} = Session.call(session, "ui_wait_for", %{}, 1_000)
+      assert [{"hello", _params}] = FakeAdapter.calls(fake)
+    end
+
+    test "makes a result outside the protocol an adapter fault" do
+      {_fake, session} = open!([{"find", {:result, %{"elements" => [%{"role" => "AXButton"}]}}}])
+      assert {:error, %{code: :adapter_fault, detail: "the find result does not match the protocol: " <> _}} = Session.call(session, "find", %{"text" => "Save"}, 1_000)
+    end
+
+    test "bounds a call, drops its late answer and goes on" do
+      {fake, session} = open!([{"look", {:later, 300, {:result, %{}}}}, @status_ok])
+      assert {:error, %{code: :timeout, detail: "the adapter did not answer look within 100 ms"}} = Session.call(session, "look", %{}, 100)
+      Process.sleep(300)
+      assert {:ok, %{"state" => "running"}} = Session.call(session, "status", %{}, 1_000)
+      assert FakeAdapter.cancels(fake) == [2], "the adapter is told to run no more of the call it was given up on"
+    end
+
+    test "logs and drops a line that is not an answer" do
+      {_fake, session} = open!([{"status", {:raw, "debug: warming up"}}])
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{code: :timeout}} = Session.call(session, "status", %{}, 200)
+        end)
+
+      assert log =~ "UI adapter sent a line that is not a protocol answer: not JSON: debug: warming up"
+    end
+
+    test "ignores stray messages" do
+      {_fake, session} = open!([@status_ok])
+      send(session, {:call_timeout, 999})
+      send(session, :stray)
+      assert {:ok, _status} = Session.call(session, "status", %{}, 1_000)
+    end
+  end
+
+  describe "framing" do
+    test "reads a line that arrives in pieces, and several lines in one piece" do
+      first = Jason.encode!(%{"jsonrpc" => "2.0", "id" => 2, "result" => %{"state" => "running"}})
+      second = Jason.encode!(%{"jsonrpc" => "2.0", "id" => 3, "result" => %{"state" => "stopped"}})
+      {middle, last} = String.split_at(first, 10)
+      {_fake, session} = open!([{"status", :no_answer}, {"status", :no_answer}])
+      stream = :sys.get_state(session).stream
+      reply = Task.async(fn -> Session.call(session, "status", %{}, 1_000) end)
+      Process.sleep(50)
+      send(session, {:tcp, stream, middle})
+      send(session, {:tcp, stream, last <> "\n\n"})
+      assert {:ok, %{"state" => "running"}} = Task.await(reply)
+
+      both = Task.async(fn -> Session.call(session, "status", %{}, 1_000) end)
+      Process.sleep(50)
+      send(session, {:tcp, stream, second <> "\n" <> first <> "\n"})
+      assert {:ok, %{"state" => "stopped"}} = Task.await(both)
+    end
+
+    test "a line longer than the limit ends the session as an adapter fault naming it" do
+      fake = FakeAdapter.scripted([hello(), {"status", {:raw, String.duplicate("x", 3_000)}}])
+      {:ok, session} = Session.open(fake.connect, max_line_bytes: 2_048)
+      monitor = Process.monitor(session)
+      assert {:error, %{code: :adapter_fault, detail: "the adapter sent a line longer than 2048 bytes"}} = Session.call(session, "status", %{}, 1_000)
+      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_fault}}
+    end
+
+    test "an unfinished line past the limit ends the session too" do
+      fake = FakeAdapter.scripted([hello()])
+      {:ok, session} = Session.open(fake.connect, max_line_bytes: 2_048)
+      monitor = Process.monitor(session)
+      stream = :sys.get_state(session).stream
+      send(session, {:tcp, stream, String.duplicate("x", 1_500)})
+      send(session, {:tcp, stream, String.duplicate("x", 1_500)})
+      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_fault}}
+    end
+  end
+
+  describe "the stream's end" do
+    test "answers the call in flight and every later call with adapter_gone" do
+      {_fake, session} = open!([{"status", :close}])
+      monitor = Process.monitor(session)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter closed its stream"}} = Session.call(session, "status", %{}, 1_000)
+      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_gone}}
+      assert {:error, %{code: :adapter_gone}} = Session.call(session, "status", %{}, 1_000)
+    end
+
+    test "ends the session when its owner ends" do
+      fake = FakeAdapter.scripted([hello()])
+      test = self()
+
+      owner =
+        spawn(fn ->
+          send(test, Session.open(fake.connect))
+          receive do: (:stop -> :ok)
+        end)
+
+      assert_receive {:ok, session}
+      monitor = Process.monitor(session)
+      send(owner, :stop)
+      assert_receive {:DOWN, ^monitor, :process, ^session, :normal}
+    end
+  end
+
+  describe "an adapter process" do
+    setup do
+      folder = Path.join(System.tmp_dir!(), "ui-adapter-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(folder, "bin"))
+      on_exit(fn -> File.rm_rf(folder) end)
+      %{folder: folder}
+    end
+
+    defp write_adapter(folder, body) do
+      hello = Jason.encode!(%{"jsonrpc" => "2.0", "id" => 1, "result" => FakeAdapter.hello()})
+      script = "#!/bin/sh\nread line\nprintf '%s\\n' '#{hello}'\n" <> body
+      path = Adapter.executable(folder)
+      File.write!(path, script)
+      File.chmod!(path, 0o755)
+    end
+
+    test "talks over the adapter's stdio and ends when it exits", %{folder: folder} do
+      write_adapter(folder, "read line\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"state\":\"running\"}}'\nread line\nexit 3\n")
+      assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
+      assert {:ok, %{"state" => "running"}} = Session.call(session, "status", %{}, 5_000)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3"}} = Session.call(session, "status", %{}, 5_000)
+    end
+
+    test "ends when a stream opened without an exit status closes", %{folder: folder} do
+      write_adapter(folder, "read line\nexit 0\n")
+      connect = fn -> {:ok, Port.open({:spawn_executable, Adapter.executable(folder)}, [:binary, :use_stdio])} end
+      assert {:ok, session} = Session.open(connect)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter's stream ended: " <> _}} = Session.call(session, "status", %{}, 5_000)
+    end
+
+    test "the adapter gets the evidence folder and PATH, never Symphony's secrets", %{folder: folder} do
+      assert System.get_env("SYMPHONY_SECRET_KEY_BASE") not in [nil, ""]
+      report = "${SYMPHONY_SECRET_KEY_BASE:-no-secret}-${PATH:+path}"
+      write_adapter(folder, "read line\nprintf '%s\\n' \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"result\\\":{\\\"report\\\":\\\"#{report}\\\"}}\"\n")
+      assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
+      assert {:ok, %{"report" => "no-secret-path"}} = Session.call(session, "sample", %{"seconds" => 1}, 5_000)
+      Session.close(session)
+    end
+
+    test "the adapter's evidence folder is in its environment", %{folder: folder} do
+      write_adapter(folder, "read line\nprintf '%s\\n' \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"result\\\":{\\\"report\\\":\\\"$UI_EVIDENCE_DIR\\\"}}\"\n")
+      assert {:ok, session} = Session.open(Adapter.connect(folder, "evidence/here"))
+      assert {:ok, %{"report" => "evidence/here"}} = Session.call(session, "sample", %{"seconds" => 1}, 5_000)
+      Session.close(session)
+    end
+  end
+end

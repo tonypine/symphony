@@ -17,11 +17,13 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   alias SymphonyElixir.GitHub.{CiLog, CommentMarker, PullRequest}
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Repo.Fetcher
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketPullRequest
   alias SymphonyElixir.Workspace
 
   @merging_state "Merging"
+  @manifest_path ".symphony/manifest.yml"
   @pr_view_fields "number,state,title,body,url,headRefName,baseRefName"
   @failed_conclusions MapSet.new(["ACTION_REQUIRED", "CANCELLED", "FAILURE", "STARTUP_FAILURE", "TIMED_OUT"])
   @max_git_output_bytes 4_096
@@ -37,7 +39,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   @type context :: %{
           optional(:issue) => map() | nil,
           optional(:issue_id) => String.t() | nil,
-          optional(:comment_registry) => pid() | nil,
+          optional(:comment_registry) => CommentRegistry.t() | nil,
           optional(:command_security) => map(),
           optional(:workspace) => Path.t(),
           optional(atom()) => term()
@@ -105,8 +107,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          {:ok, branch} <- current_branch(context, opts),
          {:ok, output} <-
            PullRequest.run_gh(
-             ["pr", "create", "--repo", origin_repo, "--head", branch, "--title", title, "--body", body] ++
-               draft_args(draft?),
+             ["pr", "create", "--repo", origin_repo, "--head", branch] ++
+               base_args(context) ++ ["--title", title, "--body", body] ++ draft_args(draft?),
              github_opts(context, opts)
            ) do
       pr_url = String.trim(output)
@@ -171,15 +173,41 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     else
       with {:ok, workspace} <- workspace(context),
            {:ok, branch} <- current_branch(context, opts),
-           :ok <- verify_current_origin(context, workspace, opts),
-           :ok <- verify_push_urls(context, workspace, opts),
-           :ok <- verify_push_protected_paths(context, workspace, branch, opts),
-           {:ok, push_check} <- push_check_settings(context, opts),
-           :ok <- PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts)),
-           {:ok, output} <- run_git(["push", "origin", branch], workspace, opts),
+           {:ok, output} <- push_branch_to_origin(context, workspace, branch, opts),
            :ok <- record_handoff(context, opts, %{branch: branch}) do
         {:ok, %{"remote" => "origin", "branch" => branch, "output" => String.trim(output)}}
       end
+    end
+  end
+
+  @doc """
+  Pushes `branch` of the repository at `workspace` to its `origin` with Symphony's own git
+  credentials, once the push guards pass: `origin` and every push URL are the session's
+  (`context.command_security.origin_url`); the branch changes no protected path but those a
+  person's decision unlocked (`opts[:unlocked_paths]`) and adds no line matching a secret pattern
+  (`SecretScanner`), both since the remote's base branch and the branch's remote copy; a
+  `.symphony/manifest.yml` the branch changes since the base branch is one Symphony's loader takes
+  (`RepoManifest.parse/1`), else `{:manifest_invalid, problems}` with the loader's problems; and the
+  repo's push check passes (`PushCheck`): from its result file in `workspace`, or, given
+  `opts[:proved_heads]`, at one of those heads (`PushCheck.verify_proved/4`). Git runs through `Workspace.safe_git/2` (or the
+  `:git_runner` option). The push of `github_push_branch` and of a remote run's accepted push
+  (`SymphonyElixir.RemoteRuns.GitEndpoint`).
+  """
+  @spec push_branch_to_origin(context(), Path.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def push_branch_to_origin(context, workspace, branch, opts) when is_binary(workspace) and is_binary(branch) do
+    with :ok <- verify_current_origin(context, workspace, opts),
+         :ok <- verify_push_urls(context, workspace, opts),
+         :ok <- verify_push_contents(context, workspace, branch, opts),
+         {:ok, push_check} <- push_check_settings(context, opts),
+         :ok <- verify_push_check(workspace, branch, push_check, opts) do
+      run_git(["push", "origin", branch], workspace, opts)
+    end
+  end
+
+  defp verify_push_check(workspace, branch, push_check, opts) do
+    case Keyword.fetch(opts, :proved_heads) do
+      {:ok, heads} -> PushCheck.verify_proved(branch, push_check, heads, &run_git(&1, workspace, opts))
+      :error -> PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts))
     end
   end
 
@@ -352,7 +380,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   defp view_current_pull_request(context, opts) do
     with {:ok, origin_repo} <- origin_repo(context),
-         {:ok, branch} <- current_branch(context, opts),
+         {:ok, branch} <- pull_request_branch(context, opts),
          {:ok, output} <-
            PullRequest.run_gh(
              ["pr", "view", branch, "--repo", origin_repo, "--json", @pr_view_fields],
@@ -387,6 +415,27 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
       :missing ->
         current_branch_from_workspace(context, opts)
+    end
+  end
+
+  # The branch of the session's pull request. A workspace on no branch still has one when its
+  # ticket's pull request is recorded: a run on a host pushes the ticket's branch through Symphony
+  # (`SymphonyElixir.RemoteRuns.GitEndpoint`), which leaves the Mac's workspace of the ticket
+  # detached at the head, so the review, QA and landing runs that read the pull request there name
+  # its branch from the ticket's record. A push still needs the workspace on its branch.
+  defp pull_request_branch(context, opts) do
+    case current_branch(context, opts) do
+      {:error, :missing_current_branch} = no_branch -> recorded_pull_request_branch(context) || no_branch
+      answer -> answer
+    end
+  end
+
+  defp recorded_pull_request_branch(context) do
+    with {:ok, %{repo_key: repo_key, issue_id: issue_id}} <- TicketRepo.ticket(context, log: false),
+         %{branch: branch} when is_binary(branch) and branch != "" <- TicketPullRequest.get(repo_key, issue_id) do
+      {:ok, branch}
+    else
+      _no_recorded_branch -> nil
     end
   end
 
@@ -482,11 +531,14 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   # A repository whose remote has no base branch can't tell the branch's own changes apart, so the
   # push goes ahead as it did before the check existed.
-  defp verify_push_protected_paths(context, workspace, branch, opts) do
+  defp verify_push_contents(context, workspace, branch, opts) do
     case remote_heads(context, workspace, branch, opts) do
       {:ok, heads} ->
-        with {:ok, _output} <- run_fetch_origin(workspace, opts) do
-          ProtectedPaths.verify(heads.base_sha, "refs/heads/#{branch}", heads.branch_sha, &run_git(&1, workspace, opts), unlocked_paths(opts))
+        with {:ok, _output} <- run_fetch_origin(workspace, opts),
+             :ok <-
+               ProtectedPaths.verify(heads.base_sha, "refs/heads/#{branch}", heads.branch_sha, &run_git(&1, workspace, opts), unlocked_paths(opts)),
+             :ok <- verify_push_secrets(context, workspace, branch, heads, opts) do
+          verify_manifest(workspace, branch, heads, opts)
         end
 
       {:error, {:base_branch_not_found, _base_ref}} ->
@@ -495,6 +547,53 @@ defmodule SymphonyElixir.AgentTools.GitHub do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # The lines the push adds to what the remote already has (the branch's remote copy, else where
+  # the branch left the base branch) hold no secret pattern.
+  defp verify_push_secrets(context, workspace, branch, heads, opts) do
+    with {:ok, from} <- secret_scan_start(workspace, branch, heads, opts),
+         {:ok, diff} <- run_git(["diff", "--no-color", "--no-ext-diff", "--unified=0", from, "refs/heads/#{branch}"], workspace, opts) do
+      SecretScanner.reject_if_secret_pattern(added_lines(diff), context, "github_push_branch", "diff", opts)
+    end
+  end
+
+  defp secret_scan_start(_workspace, _branch, %{branch_sha: branch_sha}, _opts) when is_binary(branch_sha), do: {:ok, branch_sha}
+
+  defp secret_scan_start(workspace, branch, %{base_sha: base_sha}, opts) do
+    with {:ok, output} <- run_git(["merge-base", base_sha, "refs/heads/#{branch}"], workspace, opts), do: {:ok, String.trim(output)}
+  end
+
+  # A branch that changes the repository's manifest since the base branch pushes one Symphony's
+  # loader takes (`RepoManifest.parse/1`, the read a run's dispatch makes of it): a refused one on
+  # the base branch would hold every run of the repository. A branch that leaves the manifest as
+  # the base has it, or removes it, is not this guard's.
+  defp verify_manifest(workspace, branch, %{base_sha: base_sha}, opts) do
+    ref = "refs/heads/#{branch}"
+
+    with {:ok, changed} <- run_git(["diff", "--name-only", "#{base_sha}...#{ref}", "--", @manifest_path], workspace, opts),
+         true <- String.trim(changed) != "",
+         {:ok, yaml} <- run_git(["show", "#{ref}:#{@manifest_path}"], workspace, opts),
+         {:error, {:invalid, problems}} <- RepoManifest.parse(yaml) do
+      {:error, {:manifest_invalid, problems}}
+    else
+      _unchanged_removed_or_taken -> :ok
+    end
+  end
+
+  # The `+` lines of a diff's hunks; a file's `+++ ` header comes before its first hunk.
+  defp added_lines(diff) do
+    diff
+    |> String.split("\n")
+    |> Enum.reduce({:header, []}, fn
+      "diff --git " <> _rest, {_state, added} -> {:header, added}
+      "@@" <> _rest, {_state, added} -> {:hunk, added}
+      "+" <> line, {:hunk, added} -> {:hunk, [line | added]}
+      _line, acc -> acc
+    end)
+    |> elem(1)
+    |> Enum.reverse()
+    |> Enum.join("\n")
   end
 
   # Read from the remote itself: the agent can rewrite its own `refs/remotes/origin/*`.
@@ -760,9 +859,17 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  # The head the handoff is bound to. A workspace the tool cannot read gives no head, and the
-  # signal then counts for whatever head the runner asks about.
+  # The head the handoff is bound to: the one the session names (a remote run's, read from the
+  # branch it pushed to Symphony), else its workspace's. A workspace the tool cannot read gives no
+  # head, and the signal then counts for whatever head the runner asks about.
   defp workspace_head(context, opts) do
+    case Map.get(command_security(context), :head) do
+      head when is_binary(head) and head != "" -> head
+      _none -> checked_out_head(context, opts)
+    end
+  end
+
+  defp checked_out_head(context, opts) do
     with {:ok, workspace} <- workspace(context),
          {:ok, output} <- run_git(["rev-parse", "HEAD"], workspace, opts) do
       case String.trim(output) do
@@ -771,6 +878,15 @@ defmodule SymphonyElixir.AgentTools.GitHub do
       end
     else
       _error -> nil
+    end
+  end
+
+  # The base a session names (a remote run's, from its ticket's repository); `gh` picks the
+  # repository's default branch otherwise.
+  defp base_args(context) do
+    case Map.get(command_security(context), :base_branch) do
+      base when is_binary(base) and base != "" -> ["--base", base]
+      _none -> []
     end
   end
 

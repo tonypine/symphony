@@ -138,7 +138,7 @@ defmodule SymphonyElixirWeb.MarksReadTest do
     assert %{unread_messages: 0} = read()
 
     for message <- Enum.filter(feed(), &(&1["type"] == "message.sent")) do
-      assert %{"run_id" => "run-2", "run" => "Implementation run 2", "at" => at} = message["read"]
+      assert %{"run_id" => "run-2", "run" => "Code #2", "at" => at} = message["read"]
       assert {:ok, _at, 0} = DateTime.from_iso8601(at)
     end
 
@@ -172,7 +172,7 @@ defmodule SymphonyElixirWeb.MarksReadTest do
 
     conn = look_with(%{"issue_identifier" => @identifier}, write: fn _issue_id, _attrs -> {:error, :disk_full} end)
     assert conn.status == 502
-    assert Jason.decode!(conn.resp_body)["error"] == %{"code" => "store_error", "message" => ":disk_full"}
+    assert Jason.decode!(conn.resp_body)["error"] == %{"code" => "store_error", "message" => "Symphony could not store it. The disk is full."}
 
     conn = look_with(%{"issue_identifier" => @identifier}, write: vanish)
     assert conn.status == 404

@@ -238,8 +238,7 @@ defmodule SymphonyElixir.Linear.Client do
     end
   end
 
-  # Dispatch picks work up from the machine's active states: the tracker's configured active states
-  # plus the phase states.
+  # Dispatch picks work up from the machine's active states: the flow's own plus the phase states.
   defp dispatch_states_for(tracker), do: fn _repo -> StateMachine.tracker_active_states(tracker) end
 
   @spec fetch_issue_by_identifier(String.t()) :: {:ok, Issue.t()} | {:error, term()}

@@ -2,13 +2,19 @@ import Combine
 import Foundation
 
 // Settings › Infrastructure (SY-8), as the prototype draws it (`docs/design/prototypes/repos-infrastructure`, Page =
-// Settings): two lists of List cards, Hosts (every account at a host provider, Owned among them) and Domains (every
-// account at a domain provider), each with its Add…, and beside them the picked account: its name and its check as a
+// Settings): lists of List cards, Hosts (every account at a host provider, Owned among them), Networks (every account
+// at a network provider: the tailnet a machine joins when it enrols) and Domains (every account at a domain provider),
+// each with its Add…, and beside them the picked account: its name and its check as a
 // Situation line, Remove…, its Access (the credential fields, the default region, the last check and Check again), and
 // its hosts or, for Owned, its machines with Add a machine…; a domain account's zones. Everything comes from the last
 // read; the page computes only words and ages.
 
 /// The page drawn from one read of the providers and one of the hosts.
+/// Where the run image's pull credential stands: not set, set, or refused by ghcr until a person replaces it.
+public enum PullCredentialState: Equatable {
+    case notSet, set, refused
+}
+
 public struct InfrastructurePage: Equatable {
     public let providers: InfrastructureProviders
     public let hosts: InfrastructureHosts
@@ -21,8 +27,10 @@ public struct InfrastructurePage: Equatable {
     }
 
     public static let hostsTitle = "Hosts"
+    public static let networksTitle = "Networks"
     public static let domainsTitle = "Domains"
     public static let addHostProviderTitle = "Add a Host Provider…"
+    public static let addNetworkTitle = "Add a Network…"
     public static let addDomainProviderTitle = "Add a Domain Provider…"
     public static let addMachineTitle = "Add a machine…"
     public static let accessTitle = "Access"
@@ -35,6 +43,18 @@ public struct InfrastructurePage: Equatable {
     /// A stored credential is never read back: its field shows it is set.
     public static let storedCredential = "••••••••"
     public static let noHeartbeat = "No heartbeat"
+    public static let runImageTitle = "Run image"
+    public static let pullCredentialLabel = "Pull credential"
+    public static let setTitle = "Set…"
+    public static let replaceTitle = "Replace…"
+    /// The pull credential's one word: the app never holds the credential itself.
+    public static func pullCredentialState(_ state: PullCredentialState) -> String {
+        switch state {
+        case .notSet: "Not set"
+        case .set: "Set"
+        case .refused: "Refused"
+        }
+    }
 
     /// One List card: the account's name, its one fact (its hosts, machines or zones) and its check.
     public struct Card: Equatable, Identifiable {
@@ -48,16 +68,46 @@ public struct InfrastructurePage: Equatable {
     }
 
     /// A host on one line: its heartbeat dot, its name, what the machine is, the repositories on it, and its price or
-    /// when it enrolled with its heartbeat.
+    /// when it enrolled with its heartbeat. A machine's host VM follows its machine, nested, with Restart and Recreate.
     public struct HostRow: Equatable, Identifiable {
         public let id: String
         public let name: String
         public let spec: String?
         public let repositories: String?
         public let trail: String
-        /// It reported: the dot is done and live; else idle.
+        /// It reported: the dot is live.
         public let reporting: Bool
+        /// The engine's status beside the heartbeat ("Restarting host", "Machine offline"), nil when none.
+        public var status: String? = nil
+        /// A machine's host VM: drawn under its machine, with Restart and Recreate.
+        public var hostVM: Bool = false
+        /// A machine's host VM settings ("8 cores · 16 GB · 100 GB"), the ones the VM has (a change waiting or failed
+        /// is the host VM's status), nil before any.
+        public var vmSettings: String? = nil
+        /// A machine whose host VM settings can be changed here: it said what it has.
+        public var vmSettingsEditable: Bool = false
+
+        /// A problem while its machine is offline or a step failed, working while the engine restarts, recreates or
+        /// applies settings to it, done while it reports, else idle.
+        public var dot: DesignTokens.Status {
+            switch status {
+            case let status? where InfrastructurePage.problemStatuses.contains(status): .problem
+            case .some: .working
+            case nil: reporting ? .done : .idle
+            }
+        }
     }
+
+    public static let machineOffline = "Machine offline"
+    public static let restartFailed = "Restart failed"
+    public static let recreateFailed = "Recreate failed"
+    public static let settingsFailed = "Settings failed"
+    /// The engine's statuses for a step that will not proceed: the row shows a problem, not a step under way.
+    public static let problemStatuses: Set<String> = [machineOffline, restartFailed, recreateFailed, settingsFailed]
+    public static let restartHostTitle = "Restart"
+    public static let recreateHostTitle = "Recreate…"
+    public static let recreateConfirmation = "Recreate the host VM from its image? The sandboxes on it are lost."
+    public static let vmSettingsTitle = "VM settings…"
 
     /// One row of Access: a credential field, the default region, or the last check.
     public struct AccessRow: Equatable, Identifiable {
@@ -87,8 +137,15 @@ public struct InfrastructurePage: Equatable {
 
     /// Every account at a host provider, in the read's order: Owned among them, always, with no credential line.
     public var hostCards: [Card] {
-        providers.providers.flatMap { provider in provider.accounts.map { card($0, at: provider, kind: .host) } }
+        providers.providers.filter { !$0.isNetwork }.flatMap { provider in provider.accounts.map { card($0, at: provider, kind: .host) } }
     }
+
+    /// Every account at a network provider: the tailnet a machine joins when it enrols.
+    public var networkCards: [Card] {
+        providers.providers.filter(\.isNetwork).flatMap { provider in provider.accounts.map { card($0, at: provider, kind: .network) } }
+    }
+
+    private var cards: [Card] { hostCards + networkCards + domainCards }
 
     /// Every account at a domain provider.
     public var domainCards: [Card] {
@@ -97,13 +154,12 @@ public struct InfrastructurePage: Equatable {
 
     /// The card shown picked: `selection`, else the first host account.
     public func selected(_ selection: String?) -> Card? {
-        let cards = hostCards + domainCards
-        return cards.first { $0.id == selection } ?? cards.first
+        cards.first { $0.id == selection } ?? cards.first
     }
 
-    /// The id `step` cards from `selection` across both lists, for the arrow keys; nil past either end.
+    /// The id `step` cards from `selection` across the lists, for the arrow keys; nil past either end.
     public func id(after selection: String?, step: Int) -> String? {
-        let ids = (hostCards + domainCards).map(\.id)
+        let ids = cards.map(\.id)
         guard let current = selected(selection), let index = ids.firstIndex(of: current.id) else { return nil }
         let next = index + step
         return ids.indices.contains(next) ? ids[next] : nil
@@ -118,20 +174,24 @@ public struct InfrastructurePage: Equatable {
     /// credential to add).
     public func addChoices(_ kind: InfrastructureKind) -> [InfrastructureProvider] {
         switch kind {
-        case .host: providers.providers.filter { !$0.isOwned }
+        case .host: providers.providers.filter { !$0.isOwned && !$0.isNetwork }
+        case .network: providers.providers.filter(\.isNetwork)
         case .domain: providers.domainProviders
         }
     }
 
     public func provider(_ id: String, kind: InfrastructureKind) -> InfrastructureProvider? {
-        (kind == .host ? providers.providers : providers.domainProviders).first { $0.id == id }
+        rows(kind).first { $0.id == id }
+    }
+
+    private func rows(_ kind: InfrastructureKind) -> [InfrastructureProvider] {
+        kind == .domain ? providers.domainProviders : providers.providers
     }
 
     /// The picked account's page.
     public func detail(_ selection: String?) -> Detail? {
         guard let card = selected(selection) else { return nil }
-        let rows = card.kind == .host ? providers.providers : providers.domainProviders
-        guard let provider = rows.first(where: { $0.accounts.contains { $0.id == card.id } }),
+        guard let provider = rows(card.kind).first(where: { $0.accounts.contains { $0.id == card.id } }),
             let account = provider.accounts.first(where: { $0.id == card.id })
         else { return nil }
         let owned = provider.isOwned
@@ -147,22 +207,25 @@ public struct InfrastructurePage: Equatable {
         return Detail(
             id: account.id, kind: card.kind, name: account.name, provider: provider.name, owned: owned,
             state: owned ? ownedState(hosts) : checkState(account), access: access, lastCheck: owned ? nil : checkLine(account),
-            hosts: hosts.map { hostRow($0, owned: owned, provider: provider) }, zones: account.zones
+            hosts: Self.machinesFirst(hosts).map { hostRow($0, owned: owned, provider: provider) }, zones: account.zones
         )
     }
 
     // MARK: - Words
 
     private func card(_ account: InfrastructureAccount, at provider: InfrastructureProvider, kind: InfrastructureKind) -> Card {
-        if kind == .domain {
+        if kind != .host {
             let status = Self.checkStatus(account)
+            let fact = kind == .domain ? Self.count(account.zones.count, "zone") : nil
             return Card(
-                id: account.id, kind: kind, title: account.name, fact: Self.count(account.zones.count, "zone"), status: status.status,
+                id: account.id, kind: kind, title: account.name, fact: fact, status: status.status,
                 statusLine: checkLine(account), live: status.live
             )
         }
         let hosts = hostsOf(account.id)
         if provider.isOwned {
+            // A machine's host VM is not a machine of its own.
+            let hosts = hosts.filter { $0.machineID == nil }
             return Card(
                 id: account.id, kind: kind, title: account.name, fact: Self.count(hosts.count, "machine"),
                 status: hosts.isEmpty ? .idle : .done, statusLine: hosts.isEmpty ? "No machine yet" : "Enrolled", live: !hosts.isEmpty
@@ -211,7 +274,7 @@ public struct InfrastructurePage: Equatable {
         guard !hosts.isEmpty else {
             return ProvidersPage.State(status: .idle, word: "No machine yet", cause: "", waits: nil, short: "No machine yet", live: false)
         }
-        let word = Self.count(hosts.count, "machine") ?? ""
+        let word = Self.count(hosts.filter { $0.machineID == nil }.count, "machine") ?? ""
         let cause = hosts.allSatisfy { $0.lastReportedAt != nil } ? "every one with a heartbeat" : ""
         return ProvidersPage.State(status: .done, word: word, cause: cause, waits: nil, short: word, live: true)
     }
@@ -221,11 +284,30 @@ public struct InfrastructurePage: Equatable {
         let first: String? = owned
             ? host.enrolledAt.map { "enrolled \(Self.ago($0, now: now))" }
             : host.sizeID.flatMap { provider.prices[$0] }.map(Self.price)
+        let vm = host.isMachine ? host.hostVMState.map { "VM \($0.lowercased())" } : nil
         return HostRow(
             id: host.id, name: host.name, spec: host.machine.map(Self.spec),
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
-            trail: [first, heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil
+            trail: [first, vm, statusValue(host), heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
+            status: host.status, hostVM: host.machineID != nil, vmSettings: host.vmSettings.map { "VM \($0.line)" },
+            vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil
         )
+    }
+
+    /// The engine's status as the row reads it: "Settings failed" carries why its machine's agent could not apply them.
+    private func statusValue(_ host: InfrastructureHost) -> String? {
+        guard host.status == Self.settingsFailed,
+            let reason = hosts.hosts.first(where: { $0.id == host.machineID })?.vmSettingsFailed ?? host.vmSettingsFailed
+        else { return host.status }
+        return "\(Self.settingsFailed): \(reason)"
+    }
+
+    /// The hosts in the read's order, each machine's host VMs right after it (a VM whose machine isn't listed stays in
+    /// its place).
+    static func machinesFirst(_ hosts: [InfrastructureHost]) -> [InfrastructureHost] {
+        let ids = Set(hosts.map(\.id))
+        let nested = { (host: InfrastructureHost) in host.machineID.map(ids.contains) ?? false }
+        return hosts.filter { !nested($0) }.flatMap { host in [host] + hosts.filter { $0.machineID == host.id } }
     }
 
     private func hostsOf(_ accountID: String) -> [InfrastructureHost] {
@@ -289,7 +371,11 @@ public struct InfrastructureAddDraft: Equatable {
 
     public var title: String {
         if phase == .checking, let provider { return "Checking \(provider.name)" }
-        return kind == .host ? "Add a host provider" : "Add a domain provider"
+        switch kind {
+        case .host: return "Add a host provider"
+        case .network: return "Add a network"
+        case .domain: return "Add a domain provider"
+        }
     }
 
     public static let submitTitle = "Check and Add"
@@ -341,16 +427,23 @@ public struct InfrastructureAddDraft: Equatable {
     }
 }
 
-/// Owned's Add a machine…: the token minted under Owned and the user-data to boot a machine with.
+/// Owned's Add a machine…: for a Windows PC, the join address and the pairing code; for a Linux machine, the token
+/// minted under Owned and the user-data to boot it with.
 public enum InfrastructureEnrolmentSheet: Equatable {
     case minting
     case minted(InfrastructureEnrolment)
     case refused(String)
 
     public static let title = "Add a machine"
+    public static let windowsTitle = "On a Windows PC, open this address and type the code"
+    public static let joinLabel = "Address"
+    public static let pairingLabel = "Pairing code"
+    /// The join address's value while Symphony has none a machine can reach, wherever Symphony runs.
+    public static let noJoinAddress = "No address"
+    public static let copyAddressTitle = "Copy address"
     public static let tokenLabel = "Enrolment token"
-    public static let userDataTitle = "Boot an Ubuntu cloud image with this user-data"
-    public static let waitingLine = "Waiting for the machine to enrol…"
+    public static let userDataTitle = "On a Linux machine, boot an Ubuntu cloud image with this user-data"
+    public static let waitingLine = "Waiting for the machine to join…"
     public static let copyTitle = "Copy user-data"
     public static let closeTitle = "Close"
 
@@ -377,17 +470,122 @@ public struct InfrastructureNotice: Equatable {
     }
 }
 
+/// A machine's host VM settings as VM settings… edits them: the machine, the settings it has, the ones chosen, what
+/// each may be, and whether the change is on its way or was refused.
+public struct InfrastructureVMSettingsDraft: Equatable {
+    public enum Phase: Equatable {
+        case editing
+        case saving
+        case refused(String)
+    }
+
+    public let hostID: String
+    public let machineName: String
+    public let current: InfrastructureVMSettings?
+    /// The change waiting for the VM's runs, nil when none waits (a failed one doesn't).
+    public let waiting: InfrastructureVMSettings?
+    public let limits: InfrastructureVMSettingsLimits
+    public var chosen: InfrastructureVMSettings
+    public var phase: Phase = .editing
+
+    public static let cpuLabel = "CPU"
+    public static let memoryLabel = "Memory"
+    public static let diskLabel = "Disk"
+    public static let saveTitle = "Save"
+    public static let savingTitle = "Saving…"
+
+    public init(
+        hostID: String, machineName: String, current: InfrastructureVMSettings?, waiting: InfrastructureVMSettings? = nil,
+        limits: InfrastructureVMSettingsLimits, chosen: InfrastructureVMSettings
+    ) {
+        self.hostID = hostID
+        self.machineName = machineName
+        self.current = current
+        self.waiting = waiting
+        self.limits = limits
+        self.chosen = chosen
+    }
+
+    /// "Host VM · tony-pc".
+    public var title: String { "Host VM · \(machineName)" }
+
+    /// Why Save is off: nothing changed, a value out of what the machine allows, or the change on its way. Nothing
+    /// changed is measured against what the engine will apply: the change waiting, else the VM's settings. So choosing
+    /// the VM's own settings while a change waits withdraws it.
+    public var waitReason: String? {
+        if phase == .saving { return "Saving" }
+        if !limits.allows(chosen) { return "Outside what this machine allows" }
+        if chosen == (waiting ?? current) { return "Nothing changed" }
+        return nil
+    }
+
+    public var canSubmit: Bool { waitReason == nil }
+
+    public var control: InfrastructureControl { .changeVMSettings(hostID: hostID, settings: chosen) }
+
+    /// The engine's refusal, shown under the settings.
+    public var refusal: String? {
+        if case let .refused(reason) = phase { return reason }
+        return nil
+    }
+}
+
+/// The run image's pull credential being entered: a username and a token, sent once and never shown again.
+public struct InfrastructurePullCredentialDraft: Equatable {
+    public enum Phase: Equatable {
+        case editing
+        case saving
+        case refused(String)
+    }
+
+    public var username = ""
+    public var token = ""
+    public var phase: Phase = .editing
+
+    public static let title = "Run image pull credential"
+    public static let usernameLabel = "Username"
+    public static let tokenLabel = "Token"
+    public static let saveTitle = "Save"
+    public static let savingTitle = "Saving…"
+
+    public init() {}
+
+    /// Why Save is off: a field left empty, or the credential on its way.
+    public var waitReason: String? {
+        if phase == .saving { return "Saving" }
+        if username.trimmingWhitespace().isEmpty || token.trimmingWhitespace().isEmpty { return "Enter a username and a token" }
+        return nil
+    }
+
+    public var canSubmit: Bool { waitReason == nil }
+
+    public var control: InfrastructureControl {
+        .setImagePullCredential(username: username.trimmingWhitespace(), token: token.trimmingWhitespace())
+    }
+
+    /// The engine's refusal, shown under the fields.
+    public var refusal: String? {
+        if case let .refused(reason) = phase { return reason }
+        return nil
+    }
+}
+
 /// The sheet over the page.
 public enum InfrastructureSheet: Equatable {
     case add(InfrastructureAddDraft)
     case enrol(InfrastructureEnrolmentSheet)
+    case vmSettings(InfrastructureVMSettingsDraft)
+    case pullCredential(InfrastructurePullCredentialDraft)
 }
 
 // MARK: - The page's reads and writes
 
 /// What the page holds while it shows: the last read of the providers and the hosts, the account picked, the sheet
 /// over it, and the engine's refusal of the last Check again or Remove. Every write is followed by a read, and the page
-/// shows what that read answered: nothing of an earlier read is kept when a read fails.
+/// shows what that read answered: nothing of an earlier read is kept when a read fails. While the page shows, Symphony's
+/// notice of an infrastructure write on the live channel (`EventStream`, the infrastructure stream's `issue_id`) reads
+/// it again at once, as does the channel connecting again: a step the engine finishes on its own (a restart, settings
+/// applied, a machine gone silent) shows without leaving the page.
 @MainActor
 public final class InfrastructureSettings: ObservableObject {
     @Published public private(set) var page: InfrastructurePage?
@@ -397,13 +595,32 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public var sheet: InfrastructureSheet?
     /// The account a Check again or Remove is on its way for.
     @Published public private(set) var acting: String?
+    /// The host VM a Restart or Recreate is on its way for, until the read after it shows the engine's status.
+    @Published public private(set) var actingHost: String?
     /// The engine's refusal of the last Check again or Remove, on the account it was for.
     @Published public private(set) var notice: InfrastructureNotice?
+    /// Where the run image's pull credential stands; nil from a Symphony older than it, which draws no row for it.
+    @Published public private(set) var pullCredential: PullCredentialState?
+    /// The read of whether the pull credential is set, and whether ghcr refused it: `{"set": bool, "refused": bool}`,
+    /// never the credential.
+    public static let pullCredentialPath = "api/v1/infrastructure/image_pull_credential"
+
+    /// The `issue_id` Symphony's live-channel notices carry for a write on the infrastructure stream.
+    nonisolated public static let streamIssueID = "infrastructure"
 
     private let api: InfrastructureAPI
     private let clock: () -> Date
     private let copy: (String) -> Void
-    private var reading = false
+    /// The page is on screen: only then does a notice read it again.
+    public private(set) var shown = false
+    /// A read a notice started is on its way; another notice meanwhile reads once more after it.
+    private var refreshing = false
+    private var refreshAgain = false
+    /// Bumped by each read, so a read that answers after a later one changes nothing.
+    private var readGeneration = 0
+    /// The live channel's state, as it was last told.
+    private var channel: EventStreamState = .stopped
+    private var cancellables = Set<AnyCancellable>()
 
     public init(api: InfrastructureAPI, now: @escaping () -> Date = Date.init, copy: @escaping (String) -> Void) {
         self.api = api
@@ -411,11 +628,17 @@ public final class InfrastructureSettings: ObservableObject {
         self.copy = copy
     }
 
-    /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read.
+    /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read. A read that
+    /// answers after one started later changes nothing.
     public func read() async {
+        readGeneration += 1
+        let generation = readGeneration
         async let providers = api.read(InfrastructureProviders.path)
         async let hosts = api.read(InfrastructureHosts.path)
-        let (providersRead, hostsRead) = await (providers, hosts)
+        async let pullCredential = api.read(Self.pullCredentialPath)
+        let (providersRead, hostsRead, pullCredentialRead) = await (providers, hosts, pullCredential)
+        guard generation == readGeneration else { return }
+        self.pullCredential = (try? pullCredentialRead.get()).flatMap(Self.credentialState)
         switch (providersRead, hostsRead) {
         case let (.success(providersData), .success(hostsData)):
             guard let providers = InfrastructureProviders.decode(providersData), let hosts = InfrastructureHosts.decode(hostsData) else {
@@ -431,6 +654,62 @@ public final class InfrastructureSettings: ObservableObject {
     private func show(_ page: InfrastructurePage?, error: InfrastructureReadError?) {
         self.page = page
         readError = error
+    }
+
+    // MARK: The live channel
+
+    /// The page came on screen: it reads, and notices read it again until it leaves.
+    public func appeared() async {
+        shown = true
+        await read()
+    }
+
+    /// The page left the screen: notices read nothing until it shows again.
+    public func disappeared() {
+        shown = false
+    }
+
+    /// Listens to `stream`: its notices of infrastructure writes and its reconnects.
+    public func listen(to stream: EventStream) {
+        cancellables.removeAll()
+        stream.notices
+            .sink { [weak self] notice in self?.noticed(notice) }
+            .store(in: &cancellables)
+        stream.$state
+            .removeDuplicates()
+            .sink { [weak self] state in self?.channelChanged(state) }
+            .store(in: &cancellables)
+    }
+
+    /// Symphony wrote on the infrastructure stream: the page reads again, when it shows.
+    public func noticed(_ notice: EventStreamNotice) {
+        guard notice.issueId == Self.streamIssueID else { return }
+        refresh()
+    }
+
+    /// The channel connected again: the page reads what was written while it was down, when it shows.
+    public func channelChanged(_ state: EventStreamState) {
+        let wasConnected = channel == .connected
+        channel = state
+        if state == .connected, !wasConnected { refresh() }
+    }
+
+    /// Reads again while the page shows; notices that come during the read read once more after it.
+    @discardableResult
+    public func refresh() -> Task<Void, Never>? {
+        guard shown else { return nil }
+        guard !refreshing else {
+            refreshAgain = true
+            return nil
+        }
+        refreshing = true
+        return Task {
+            repeat {
+                refreshAgain = false
+                await read()
+            } while refreshAgain && shown
+            refreshing = false
+        }
     }
 
     // MARK: Add…
@@ -503,15 +782,29 @@ public final class InfrastructureSettings: ObservableObject {
 
     // MARK: Add a machine…
 
-    /// Add a machine… under Owned: mints an enrolment token and shows it with its user-data.
+    /// Add a machine… under Owned: mints a pairing code (a Windows PC) and an enrolment token (a Linux machine's
+    /// user-data) and shows both. A Symphony that mints no pairing code shows the token alone; the engine's refusal of
+    /// the pairing code shows in its place.
     public func addMachine() async {
         guard let owner = page?.ownedAccountID else { return }
         sheet = .enrol(.minting)
-        let answer = await api.send(.mintEnrolmentToken(ownerID: owner))
+        async let tokenAnswer = api.send(.mintEnrolmentToken(ownerID: owner))
+        async let codeAnswer = api.sendAnswering(.mintPairingCode(ownerID: owner))
+        let (answer, code) = await (tokenAnswer, codeAnswer)
         guard case .enrol = sheet else { return }
         switch answer {
         case let .done(data):
-            sheet = .enrol(InfrastructureEnrolment.decode(data).map(InfrastructureEnrolmentSheet.minted) ?? .refused("Symphony's answer couldn't be read"))
+            guard var enrolment = InfrastructureEnrolment.decode(data) else {
+                sheet = .enrol(.refused("Symphony's answer couldn't be read"))
+                return
+            }
+            switch code {
+            case let (.done(codeData), _): enrolment.pairing = InfrastructurePairing.decode(codeData)
+            // A Symphony older than pairing has no such route: the token alone shows.
+            case (_, 404?): break
+            case let (.refused(message), _), let (.failed(message), _): enrolment.pairingRefusal = message
+            }
+            sheet = .enrol(.minted(enrolment))
         case let .refused(message), let .failed(message):
             sheet = .enrol(.refused(message))
         }
@@ -523,14 +816,136 @@ public final class InfrastructureSettings: ObservableObject {
         copy(enrolment.userData)
     }
 
+    /// Copy address: the sheet's join address on the clipboard.
+    public func copyJoinAddress() {
+        guard case let .enrol(.minted(enrolment)) = sheet, let address = enrolment.pairing?.joinURL else { return }
+        copy(address)
+    }
+
+    // MARK: A machine's host VM settings
+
+    /// VM settings… on a machine: the sheet with its settings (the ones waiting while a change is, the ones that failed
+    /// with why when the last change failed), within what it allows.
+    public func openVMSettings(_ hostID: String) {
+        guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), host.isMachine, let limits = host.vmSettingsLimits else { return }
+        let chosen = host.vmSettingsWanted ?? host.vmSettings
+            ?? InfrastructureVMSettings(cpuCores: limits.cpuCores.lowerBound, memoryGB: limits.memoryGB.lowerBound, diskGB: limits.diskGB.lowerBound)
+        let waiting = host.vmSettingsFailed == nil ? host.vmSettingsWanted : nil
+        var draft = InfrastructureVMSettingsDraft(
+            hostID: hostID, machineName: host.name, current: host.vmSettings, waiting: waiting, limits: limits, chosen: chosen
+        )
+        if let failure = host.vmSettingsFailed { draft.phase = .refused(failure) }
+        sheet = .vmSettings(draft)
+    }
+
+    /// Changes the settings draft in place; nothing while it saves.
+    public func editVMSettings(_ change: (inout InfrastructureVMSettingsDraft) -> Void) {
+        guard case var .vmSettings(draft) = sheet, draft.phase != .saving else { return }
+        change(&draft)
+        if case .refused = draft.phase { draft.phase = .editing }
+        sheet = .vmSettings(draft)
+    }
+
+    /// Save: the engine keeps the settings (the machine's ledger records the Director's move) and applies them once the
+    /// VM holds no run; the sheet closes. A refusal shows its reason and the sheet stays.
+    public func submitVMSettings() async {
+        guard case var .vmSettings(draft) = sheet, draft.canSubmit else { return }
+        draft.phase = .saving
+        sheet = .vmSettings(draft)
+        switch await api.send(draft.control) {
+        case .done:
+            sheet = nil
+        case let .refused(message), let .failed(message):
+            if case var .vmSettings(current) = sheet {
+                current.phase = .refused(message)
+                sheet = .vmSettings(current)
+            }
+        }
+        await read()
+    }
+
+    // MARK: A machine's host VM
+
+    /// Restart on a host VM: the machine restarts it, and the host's ledger records the Director's move.
+    public func restartHost(_ hostID: String) async {
+        await act(.restartHost(hostID: hostID), onHost: hostID)
+    }
+
+    /// Recreate… on a host VM, once confirmed: the machine recreates it from its image, its sandboxes lost.
+    public func recreateHost(_ hostID: String) async {
+        await act(.recreateHost(hostID: hostID), onHost: hostID)
+    }
+
+    /// An action on a host VM: its row shows the working mark until the read after it.
+    private func act(_ control: InfrastructureControl, onHost hostID: String) async {
+        guard acting == nil else { return }
+        actingHost = hostID
+        await act(control, on: accountOf(hostID))
+        actingHost = nil
+    }
+
+    /// The account a host is under, where the page shows a refusal of its action.
+    private func accountOf(_ hostID: String) -> String {
+        page?.hosts.hosts.first { $0.id == hostID }?.accountID ?? hostID
+    }
+
     /// Closes the sheet; the lists read again, so a machine that enrolled meanwhile shows.
     public func closeSheet() async {
-        guard sheet.map({ if case let .add(draft) = $0 { draft.phase != .checking } else { true } }) ?? false else { return }
+        guard let shown = sheet else { return }
+        switch shown {
+        case let .add(draft) where draft.phase == .checking: return
+        case let .vmSettings(draft) where draft.phase == .saving: return
+        case let .pullCredential(draft) where draft.phase == .saving: return
+        default: break
+        }
         sheet = nil
         await read()
     }
 
+    // MARK: The run image's pull credential
+
+    /// Set… beside the pull credential: the sheet with empty fields, since the stored credential is never read back.
+    public func openPullCredential() {
+        sheet = .pullCredential(InfrastructurePullCredentialDraft())
+    }
+
+    /// Changes the credential draft in place; nothing while it saves.
+    public func editPullCredential(_ change: (inout InfrastructurePullCredentialDraft) -> Void) {
+        guard case var .pullCredential(draft) = sheet, draft.phase != .saving else { return }
+        change(&draft)
+        if case .refused = draft.phase { draft.phase = .editing }
+        sheet = .pullCredential(draft)
+    }
+
+    /// Save: Symphony stores the credential and the sheet closes; a refusal shows its reason and the sheet stays.
+    public func submitPullCredential() async {
+        guard case var .pullCredential(draft) = sheet, draft.canSubmit else { return }
+        draft.phase = .saving
+        sheet = .pullCredential(draft)
+        switch await api.send(draft.control) {
+        case .done:
+            sheet = nil
+        case let .refused(message), let .failed(message):
+            if case var .pullCredential(current) = sheet {
+                current.phase = .refused(message)
+                sheet = .pullCredential(current)
+            }
+        }
+        await read()
+    }
+
     public var now: Date { clock() }
+
+    static func credentialState(_ data: Data) -> PullCredentialState? {
+        struct Payload: Decodable {
+            let set: Bool
+            /// Absent from a Symphony older than the refusal.
+            let refused: Bool?
+        }
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return nil }
+        if payload.refused == true { return .refused }
+        return payload.set ? .set : .notSet
+    }
 
     static func accountID(_ data: Data) -> String? {
         struct Payload: Decodable {

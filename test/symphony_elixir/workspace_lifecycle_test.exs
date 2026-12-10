@@ -16,7 +16,6 @@ defmodule SymphonyElixir.WorkspaceLifecycleTest do
 
     write_workflow_file!(Workflow.workflow_file_path(),
       workspace_root: workspace_root,
-      tracker_active_states: @phases,
       workspace_lifecycle: %{max_age_days: 1}
     )
 
@@ -97,7 +96,6 @@ defmodule SymphonyElixir.WorkspaceLifecycleTest do
 
     write_workflow_file!(Workflow.workflow_file_path(),
       workspace_root: ctx.workspace_root,
-      tracker_active_states: @phases,
       workspace_lifecycle: %{max_age_days: 1, orphan_action: "delete"}
     )
 

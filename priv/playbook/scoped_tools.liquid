@@ -46,6 +46,12 @@ walkthrough, in a person's words. `artifacts` are files in the workspace or your
 questions are Symphony's: `ticket_record` refuses them, with the list of what the run
 may record.
 
+A run on a host has its services (a database, a cache, a queue) through two tools:
+`services(service?)` reads them, each with whether it is running and its host, port and
+variables such as `REDIS_URL` and `DATABASE_URL`, and `start_service(service, version?, env?, port?)`
+starts one your work needs. A ticket that introduces a service declares it in
+`.symphony/manifest.yml` in the same change.
+
 Keep a ticket's long-lived artifacts (a domain brief, journeys, a Kano map,
 screens, an ADR draft) in Linear documents rather than comments:
 `linear_create_document(title, content)` creates one in the issue's project,

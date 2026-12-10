@@ -294,7 +294,6 @@ defmodule SymphonyElixir.OrchestratorEpicSlotTest do
 
   defp write_slots_workflow!(ctx, max_total) do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: @active_states,
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(ctx.test_root, "workspaces"),
       agent_kind: "claude",

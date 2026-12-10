@@ -68,13 +68,21 @@ defmodule SymphonyElixir.Conductor.Message do
       same changes (`SymphonyElixir.Conductor.Tree.intent/2`).
 
   A message may be the person's answer, in their own words, to the question the ticket is held on
-  (a dispatch loop's, a quiet handoff's, a park's, a spent budget's or a block report's:
+  (a dispatch loop's, a park's, a spent budget's or a block report's:
   `SymphonyElixir.DirectorMoves.answer_held_question/4`), when it names that question
   (`question_id`). The question goes into the turn's facts (`answers_question`, with `rules` that
   say what to do), and the ticket waits on the turn (`reading_reason/1`) instead of on a person.
   Once the turn ended, `settle/5` leaves the ticket moved, run again (`resume`, or a `steer`), on
   the Conductor's own question, or on the held question asked again, beside the reply: never paused
   with nothing running and nothing asked. A turn that fails 3 times asks the question again too.
+
+  A message may also be the person's answer to a question a run of the ticket asked
+  (`run_question?/1`), an option picked or their own words: the ticket waits on the turn the same
+  way, the facts hold the pick (`answers_question.picked`), and the turn carries out what the answer
+  promises that the run cannot (a waiver, the plan written again, a steer). That answer is final:
+  once the turn ended, failed or could not run now, the wait ends and the run goes on with the
+  answer (a run on a host is sent it then, `SymphonyElixir.RemoteRuns.RunQuestions.release/1`);
+  the question is never asked again.
 
   On a finished ticket (`finished?/1`) only the reply and `new_ticket` are read: the new ticket is
   created in Todo, Urgent, in the ticket's team and project and assigned as it is, as a ticket of
@@ -98,11 +106,12 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Steer, Tree, Watch}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RemoteRuns.RunQuestions
   alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketRecord, TicketState}
   alias SymphonyElixir.TicketEvents.Event
 
   @junction "message"
-  @coding_kinds ["implementation", "rework"]
+  @coding_kinds ["implementation", "rework", "review_feedback"]
   @steer_max 5_500
   @plan_changed "The ticket's plan changed while you work. The plan below replaces the one you were working from: work from this version, and its checks, from now on."
   @grooming "grooming"
@@ -119,6 +128,13 @@ defmodule SymphonyElixir.Conductor.Message do
              "again where it stands (with a `steer` when the run must know something). When the words can be read two " <>
              "ways that lead to different outcomes, ask with `ask_person`. When you cannot tell what they ask, leave " <>
              "`move` null and `resume` false, and say so in `update`: Symphony asks the person the question again."
+  @run_answer "The person answered a question a run of this ticket asked (`answers_question`): `picked` is the option " <>
+                "they chose, or null when `message` is an answer in their own words. The answer is final: never ask it " <>
+                "again, and never ask the person to confirm it. Carry out now, with your own powers, everything the answer " <>
+                "promises that the run cannot do itself: `waive` each check it says is waived, write the `plan` again when " <>
+                "it changes what the ticket must reach, `steer` the run with what it must know, `move` the ticket when it " <>
+                "names a stage. The run that asked is given the answer and goes on as soon as this turn ends, whatever you " <>
+                "answer, so do nothing for what the run does with the answer by itself. Say in `update` what you carried out."
   @reading_condition "conductor_answer"
   @symphony %{kind: :symphony, name: "Symphony"}
   @tries 3
@@ -356,7 +372,10 @@ defmodule SymphonyElixir.Conductor.Message do
 
     with {earlier, [%Event{} = newest]} <- Enum.split(messages, -1) do
       also = Enum.map(earlier, &%{event: &1})
-      Conductor.message(issue, newest, record.repo_key, Keyword.merge(opts, finished: finished?(record), also: also))
+
+      # A run's answered question never waits on a turn that cannot run now: the run goes on with it.
+      with :waiting <- Conductor.message(issue, newest, record.repo_key, Keyword.merge(opts, finished: finished?(record), also: also)),
+           do: let_run_go(%{junction: @junction, repo_key: record.repo_key, issue_id: issue.id, message: %{event: newest, also: also}})
     end
 
     with {earlier, [%{event: newest, child: child}]} <- Enum.split(children, -1),
@@ -439,7 +458,10 @@ defmodule SymphonyElixir.Conductor.Message do
          %{} = question <- Questions.find({:ticket, plan.repo_key, plan.issue_id}, id) do
       options = for option <- question.options, do: %{label: option.label, effect: Map.get(option, :effect)}
       answered = %{question_id: id, title: question.title, question: question.question, why: Map.get(question, :why), options: options}
-      Map.merge(facts, %{answers_question: answered, rules: @answers})
+
+      if run_question?(question),
+        do: Map.merge(facts, %{answers_question: Map.put(answered, :picked, Questions.option_label(question)), rules: @run_answer}),
+        else: Map.merge(facts, %{answers_question: answered, rules: @answers})
     else
       _none -> facts
     end
@@ -565,7 +587,7 @@ defmodule SymphonyElixir.Conductor.Message do
 
     case Steer.enabled?() && working_run(plan.issue_id, opts) do
       %{run_id: working} = run when is_binary(working) ->
-        deliver(asked, version, run, plan, working)
+        deliver(asked, version, run, plan, run_id)
 
       _none ->
         # No run to steer now: the next run reads it as the Conductor's instructions.
@@ -573,12 +595,12 @@ defmodule SymphonyElixir.Conductor.Message do
     end
   end
 
-  defp deliver(asked, version, run, plan, working) do
-    steer = steer_to(asked, version, coding_run?(run), plan)
-
-    if steer do
-      Steer.queue(working, steer)
-      if steer.when == "now" and claude_run?(run), do: Steer.interrupt(working)
+  # A steer the run can't take (a run on a host that ended, or whose host declines it later) is said
+  # on the ticket as not done.
+  defp deliver(asked, version, run, plan, run_id) do
+    with %{} = steer <- steer_to(asked, version, coding_run?(run), plan),
+         {:refused, why} <- Steer.deliver(run, Map.put(steer, :asked_by, %{junction: @junction, run_id: run_id})) do
+      Tree.not_done(plan.repo_key, plan.issue_id, @junction, run_id, ["`steer` was not delivered: #{why}"])
     end
 
     :ok
@@ -612,9 +634,6 @@ defmodule SymphonyElixir.Conductor.Message do
 
   defp coding_run?(%{run_profile: %{kind: kind}}), do: to_string(kind) in @coding_kinds
   defp coding_run?(_run), do: false
-
-  defp claude_run?(%{run_profile: %{harness: harness}}), do: to_string(harness) == "claude"
-  defp claude_run?(_run), do: false
 
   defp working_run(issue_id, opts) do
     running = Keyword.get(opts, :running, fn id -> Enum.find(Watch.running_in(Orchestrator.snapshot()), &(&1.issue_id == id)) end)
@@ -672,6 +691,27 @@ defmodule SymphonyElixir.Conductor.Message do
     %{kind: :environment, waits_on: %{condition: @reading_condition}, text: text, releasable: true}
   end
 
+  @doc """
+  Whether `question` is one a run of the ticket asked (its agent's request, or a step of a run on a
+  host), as opposed to the Conductor's own or one the Director's Unblock answers
+  (`SymphonyElixir.Questions.held_question?/1`). Its answer, an option picked or the person's own
+  words, goes to the ticket's Conductor before the run goes on
+  (`SymphonyElixir.DirectorMoves`): the turn carries out what the answer promises that only it can
+  (a waiver, the plan written again, a steer), and the answer is never asked again.
+  """
+  @spec run_question?(map()) :: boolean()
+  def run_question?(%{asked_by: %{kind: :run}} = question), do: not Conductor.asked?(question) and not Questions.held_question?(question)
+  def run_question?(_question), do: false
+
+  @doc "Whether `ticket` waits on the Conductor reading an answer (`reading_reason/1`)."
+  @spec reading?(Questions.ticket()) :: boolean()
+  def reading?(ticket) do
+    case Pauses.get(ticket) do
+      {:ok, %{reasons: reasons}} -> Enum.any?(reasons, &reading_reason?/1)
+      _none -> false
+    end
+  end
+
   @doc "Whether `reason` is the pause of an answer the Conductor is reading (`reading_reason/1`)."
   @spec reading_reason?(map()) :: boolean()
   def reading_reason?(%{kind: :environment, waits_on: %{condition: @reading_condition}}), do: true
@@ -699,12 +739,13 @@ defmodule SymphonyElixir.Conductor.Message do
   """
   @spec settle(map(), term(), atom(), Issue.t(), keyword()) :: :ok
   def settle(%{junction: @junction, message: %{event: %Event{type: "message.sent"}, finished: false}} = plan, {:ok, answer, _tokens}, held, %Issue{} = issue, opts) do
-    ids = answered_questions(plan)
+    ticket = {:ticket, plan.repo_key, plan.issue_id}
 
-    if ids != [] and reading?({:ticket, plan.repo_key, plan.issue_id}) do
-      settle_answer(plan, ids, answer, held, issue, opts)
-    else
-      :ok
+    case reading?(ticket) && held_questions(ticket, answered_questions(plan)) do
+      false -> :ok
+      # Only answers to questions a run asked: the answer stands whatever the turn did, and the run goes on.
+      [] -> let_run_go(plan)
+      ids -> settle_answer(plan, ids, answer, held, issue, opts)
     end
   end
 
@@ -712,6 +753,27 @@ defmodule SymphonyElixir.Conductor.Message do
 
   defp answered_questions(%{message: %{event: message}} = plan) do
     Enum.uniq(for %Event{} = event <- answered(plan) ++ [message], id = field(event, :question_id), is_binary(id), do: id)
+  end
+
+  # The questions among `ids` the ticket was held on, whose answer in words may be asked again: not
+  # the ones a run asked (`run_question?/1`), whose answer is final.
+  defp held_questions(ticket, ids) do
+    Enum.reject(ids, &run_question?(Questions.find(ticket, &1)))
+  end
+
+  # The turn that read the answer to a run's question ended, ran or not: the ticket no longer waits
+  # on it, the answer goes to the run that asked (a run on a host waits for it), and the ticket is
+  # dispatched at once. Nothing while an answer to a held question is still being read, or once the
+  # ticket no longer waits on the reading.
+  defp let_run_go(%{repo_key: repo_key, issue_id: issue_id} = plan) do
+    ticket = {:ticket, repo_key, issue_id}
+
+    if reading?(ticket) and answered_questions(plan) != [] and held_questions(ticket, answered_questions(plan)) == [] do
+      clear_reading(ticket)
+      Orchestrator.request_refresh(repo_key, due: :now)
+    end
+
+    :ok
   end
 
   defp settle_answer(plan, _ids, _answer, held, _issue, _opts) when held in [:held, :moved], do: clear_reading({:ticket, plan.repo_key, plan.issue_id})
@@ -747,7 +809,8 @@ defmodule SymphonyElixir.Conductor.Message do
     ticket = {:ticket, repo_key, issue_id}
 
     if reading?(ticket) do
-      Enum.each(ids, &reopen(ticket, issue_id, &1))
+      # The answer to a question a run asked is final: only a held question's is taken back.
+      Enum.each(held_questions(ticket, ids), &reopen(ticket, issue_id, &1))
       clear_reading(ticket)
     else
       :ok
@@ -761,19 +824,11 @@ defmodule SymphonyElixir.Conductor.Message do
     end
   end
 
-  # Whether the ticket still waits on the Conductor reading an answer: a move or the Director's
-  # Unblock in the meantime already decided what the answer leads to.
-  defp reading?(ticket) do
-    case Pauses.get(ticket) do
-      {:ok, %{reasons: reasons}} -> Enum.any?(reasons, &reading_reason?/1)
-      _none -> false
-    end
-  end
-
+  # The answers a run on a host waits for go down to it once nothing reads them any more.
   defp clear_reading(ticket) do
     with {:error, reason} <- Pauses.clear_reasons(ticket, &reading_reason?/1, by: @symphony), do: Logger.warning("Could not clear an answer's pause #{inspect(ticket)}: #{inspect(reason)}")
 
-    :ok
+    RunQuestions.release(ticket)
   end
 
   @doc """
@@ -786,7 +841,8 @@ defmodule SymphonyElixir.Conductor.Message do
   def unanswered(%{junction: @junction, message: %{event: %Event{type: type} = event}} = plan, run_id, why) when type in ["message.sent", "ask.recorded"] do
     events = Facts.events(plan.issue_id)
     for %Event{} = owed <- answered(plan) ++ [event], do: count(plan, owed, events, run_id, why)
-    :ok
+    # The answer to a run's question never waits on another try: the run goes on with it now.
+    let_run_go(plan)
   end
 
   def unanswered(_plan, _run_id, _why), do: :ok

@@ -12,8 +12,9 @@ defmodule SymphonyElixir.DependencyGate do
   require Logger
 
   alias SymphonyElixir.AgentTools.TicketRepo
-  alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, Notifications, TicketRecord, TicketSignals}
+  alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, ErrorSentence, Notifications, TicketRecord}
   alias SymphonyElixir.HumanActions.PlainWords
+  alias SymphonyElixir.TicketSignals
 
   @type gate :: %{
           workspace: Path.t(),
@@ -93,6 +94,32 @@ defmodule SymphonyElixir.DependencyGate do
        "Pull request creation is refused because the ticket's record names no configured repository.",
        %{"reason" => inspect(reason)}
      )}
+  end
+
+  @doc """
+  Evaluates `tool` against `gate` (`evaluate_pr_create_tool/2`) and carries out what a block needs:
+  a hold pauses the ticket (`react_to_hold/2`); a failed audit is logged with `source`, the path
+  the call came by, and pauses the ticket (`react_to_audit_error/2`); a refusal does nothing more.
+  `:allow`, or the failure response the caller returns as the tool's result.
+  """
+  @spec enforce_pr_create(term(), gate() | nil, String.t()) :: :allow | {:blocked, map()}
+  def enforce_pr_create(tool, gate, source) do
+    case evaluate_pr_create_tool(tool, gate) do
+      :allow ->
+        :allow
+
+      {:hold, items, failure} ->
+        react_to_hold(gate, items)
+        {:blocked, failure}
+
+      {:refused, _reason, failure} ->
+        {:blocked, failure}
+
+      {:audit_error, reason, failure} ->
+        Logger.error("Dependency audit failed during #{source} github_create_pull_request: #{inspect(reason)}")
+        react_to_audit_error(gate, reason)
+        {:blocked, failure}
+    end
   end
 
   @doc """
@@ -328,7 +355,7 @@ defmodule SymphonyElixir.DependencyGate do
         repo_key: gate.repo_key,
         state: issue_state(issue),
         reason: "dependency_audit_failed",
-        metadata: %{audit_error: inspect(error)}
+        metadata: %{audit_error: ErrorSentence.describe_failure("The dependency audit failed.", error)}
       }
     )
   end

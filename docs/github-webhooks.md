@@ -86,6 +86,14 @@ checks for the update on its next status poll instead of waiting for its own tim
 `workflow_run` that finished on a commit a held ticket waits on checks that commit's release build at
 once (`docs/pr-ci-decisions.md`, "Release builds"), as the poll otherwise does on its next cycle.
 
+A push to a configured repository's base branch (or a pull request merged into it) also fetches
+that base into Symphony's clone of the repository, the one runs on hosts start from, and runs a
+dispatch cycle on the repository at once (`SymphonyElixir.RemoteRuns.BasePush`). The dispatch gate
+reads the base and its `.symphony/manifest.yml` in that clone and never fetches, so this is how a
+ticket held because "its repository has no .symphony/manifest.yml" moves the moment the manifest is
+pushed. No poll fetches the clone for the gate: with the delivery lost, the hold stays until the
+next push to the base.
+
 Webhooks change how soon Symphony acts, never what it does. The timed poll keeps running and
 catches up on any delivery lost while the Mac sleeps, Symphony restarts or the relay drops. While
 deliveries are healthy it is only a safety net, every `github.webhooks.fallback_poll_interval_ms`

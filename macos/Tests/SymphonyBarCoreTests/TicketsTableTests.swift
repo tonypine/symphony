@@ -169,7 +169,7 @@ final class TicketsTableTests: XCTestCase {
             "title": .text("The Situation line everywhere"), "repo": .text("symphony"), "epic": .text("Phase 3b"),
             "phase": .text("In Progress"), "situation": .text("working"), "situation_since": .time(since), "priority": .number(1),
         ])
-        let situation = Situation(kind: .working, cause: "Implementation run 1 is writing the code.", since: since)
+        let situation = Situation(kind: .working, cause: "Code #1 is writing the code.", since: since)
         let details = try XCTUnwrap(TicketDetails(identifier: "TP-1441", tracked: nil, row: row, situation: situation, pullRequest: 812, reference: now))
         XCTAssertEqual(details.title, "The Situation line everywhere")
         XCTAssertEqual(details.repo, "symphony")
@@ -191,7 +191,7 @@ final class TicketsTableTests: XCTestCase {
         let list = TicketList(state: state, now: designedNow, timeZone: TimeZone(identifier: "UTC")!)
         let tracked = try XCTUnwrap(list.row("TP-1441"))
         let details = try XCTUnwrap(TicketDetails(identifier: "TP-1441", tracked: tracked, row: nil, reference: designedNow))
-        XCTAssertEqual(details.situation.cause, "Implementation run 1 is writing the code.")
+        XCTAssertEqual(details.situation.cause, "Code #1 is writing the code.")
         XCTAssertEqual(details.facts.map(\.label), ["Since", "Phase", "Tokens"])
         XCTAssertEqual(details.facts.first { $0.label == "Tokens" }?.value, "1.8M")
         XCTAssertEqual(details.repo, "symphony")

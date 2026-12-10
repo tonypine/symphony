@@ -43,7 +43,6 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
           agent_kind: "claude",
           agent_command: ctx.fake_claude,
           max_turns: 1,
-          tracker_active_states: ["Todo", "In Progress", "Rework", "Merging"],
           execution_providers: %{anthropic: %{reserve: 0.9}}
         ],
         overrides
@@ -480,12 +479,11 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     write_headroom_workflow!(%{ctx | fake_claude: fake_claude},
       agent_usage_limit: %{resume_margin_seconds: 0},
       execution_providers: %{anthropic: %{reserve: 0.9}},
-      tracker_active_states: ["Todo", "In Progress"],
       poll_interval_ms: 250
     )
 
-    first = issue("issue-headroom-walk", "MT-WALK", %{state: "Todo"})
-    queued = issue("issue-headroom-queued", "MT-QUEUED", %{state: "Todo"})
+    first = issue("issue-headroom-walk", "MT-WALK", %{state: "Merging"})
+    queued = issue("issue-headroom-queued", "MT-QUEUED", %{state: "Merging"})
     tracked!([first])
     name = Module.concat(__MODULE__, :WalkthroughOrchestrator)
     runs_for = fn issue_id -> Enum.filter(RunStore.list_runs(:all), &(&1.issue_id == issue_id)) end
@@ -659,6 +657,11 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
   end
 
   describe "a fresh read before a run starts (TP-1735)" do
+    # The tickets these tests start are coding runs, which start on a host: the stand-in takes them.
+    setup do
+      SymphonyElixir.HostDispatchDouble.install()
+    end
+
     # A reader whose reads wait for the test's answer: each read tells the test it started.
     defp gated_reader do
       test = self()
@@ -685,7 +688,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     # ticket waits for it. OpenCode Go's boot read answers no key. Returns the orchestrator, the
     # ticket and the Anthropic read, which the test answers.
     defp waiting_for_read!(ctx, name) do
-      write_headroom_workflow!(ctx, tracker_active_states: ["Todo", "In Progress"], poll_interval_ms: 60_000)
+      write_headroom_workflow!(ctx, poll_interval_ms: 60_000)
       ticket = issue("issue-fresh-#{name}", "MT-FRESH-#{name}", %{state: "Todo"})
       tracked!([ticket])
       pid = start_orchestrator(ctx, name, provider_usage: start_reader!(gated_reader()))
@@ -855,7 +858,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
 
     test "the wait for a read ends by itself: a read that never answers lets the run start", ctx do
       capture_log(fn ->
-        write_headroom_workflow!(ctx, tracker_active_states: ["Todo", "In Progress"], poll_interval_ms: 60_000)
+        write_headroom_workflow!(ctx, poll_interval_ms: 60_000)
         ticket = issue("issue-fresh-timer", "MT-FRESH-TIMER", %{state: "Todo"})
         tracked!([ticket])
         reader = start_reader!(gated_reader())
@@ -886,7 +889,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
 
     test "a reader that restarts after boot still answers the read before a start, and holds at the reserve", ctx do
       capture_log(fn ->
-        write_headroom_workflow!(ctx, tracker_active_states: ["Todo", "In Progress"], poll_interval_ms: 60_000)
+        write_headroom_workflow!(ctx, poll_interval_ms: 60_000)
         tracked!([])
         name = Module.concat(__MODULE__, RestartedReader)
         start_supervised!({SymphonyElixir.ProviderUsage, name: name, reader: &failed_read/1}, id: name)
@@ -901,7 +904,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
 
     test "a reader not running at boot that starts later answers the read before a start, and holds at the reserve", ctx do
       capture_log(fn ->
-        write_headroom_workflow!(ctx, tracker_active_states: ["Todo", "In Progress"], poll_interval_ms: 60_000)
+        write_headroom_workflow!(ctx, poll_interval_ms: 60_000)
         tracked!([])
         name = Module.concat(__MODULE__, LateReader)
         pid = start_orchestrator(ctx, :LateReaderOrchestrator, provider_usage: name)
@@ -1140,7 +1143,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     # The 2026-11-25 case end to end: the hold at 70% held a ticket; the reserve raised in Settings
     # starts it, with the poll ten minutes away.
     test "a ticket held on the reserve starts as soon as the raised reserve is saved, with no poll due", ctx do
-      settings = [tracker_active_states: ["Todo"], poll_interval_ms: 600_000]
+      settings = [poll_interval_ms: 600_000]
       write_headroom_workflow!(ctx, settings ++ [execution_providers: %{anthropic: %{reserve: 0.7}}])
       hold = headroom_hold(ctx, %{window: "seven_day", reserve: 0.7, utilization: 0.72})
       :ok = RunStore.put_usage_limits(%{@anthropic => hold})

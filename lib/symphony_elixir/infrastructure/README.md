@@ -12,15 +12,21 @@ Symphony agent runs on, and each repository's environments, saved as immutable r
 `SymphonyElixir.Infrastructure` (`lib/symphony_elixir/infrastructure.ex`), is the only module callers use;
 the control API, the agent tools and the Mac pages are thin callers of its functions.
 
-Built so far: the entities and their tables, the seeded providers, the secret store, the four drivers with
+Built so far: the entities and their tables, the seeded providers, the secret store, the five drivers with
 their credential checks, and the context's functions over them. An account's credential is checked when the
-account is added and on `check_provider_account/1` / `check_domain_provider_account/1`.
+account is added and on `check_provider_account/1` / `check_domain_provider_account/1`. A machine you own
+enrols itself: cloud-init installs the host agent (`host_agent/`, Go), which trades its token for a credential
+on the agent channel (`/agent/*`), fetches its manifest (`manifest_for_host/1`: one Compose project per
+environment on the host, postgres and redis so far, `compose.ex`), reads its secrets, runs the projects with
+Docker Compose and reports (`report_host/2`): every report is the host's heartbeat, and settles the
+environments it applied (live, applying, failed with its cause). With a Tailscale account (a network provider),
+the machine joins the tailnet first, with a single-use key minted for it.
 
 Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `resources/1` (OpenTofu
 modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so do the context's functions that
-need OpenTofu, cloud-init, the host agent, a plan, an apply, a deploy or a rendered manifest
-(`create_host/2`, `report_host/2`, `plan_environment/1`, `apply_environment/1`, `publish_deploy/2`,
-`manifest_for_host/1`). The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
+need OpenTofu, a plan, an apply or a deploy (`create_host/2`, `plan_environment/1`, `apply_environment/1`,
+`publish_deploy/2`). A manifest renders postgres and redis only; an environment's other services (site, api,
+worker) render nothing yet. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
 removes accounts and mints enrolment tokens; the Repos page's Infrastructure section walks a repository from no
 environment to a saved revision (an account, a host, the services, the domain, the rollout) and saves it through the
 control API, and draws an environment's apply steps, its services' health and its failure's cause from the reads. There
@@ -41,6 +47,8 @@ agent-credential hash.
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
 | `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
 | `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its apply's `steps` and its failure's `cause` (null until the apply ticket) | `environments/1` (`:all`) |
+| `GET /api/v1/infrastructure/image_pull_credential` | `set`: whether the image pull credential is set, `refused`: whether ghcr refused it (until it is replaced), never its value | `image_pull_credential_state/0` |
+| `GET /api/v1/infrastructure/claude` | `connected`, `expired`, `set_at`, `expires_at`: where Symphony's Claude connection stands, never the token | `claude_connection/1` |
 
 **Control API**, behind the control token as every `/api/v1/control` route. `kind` is `host` (an account at a
 host provider) or `domain` (at a domain provider). The router keeps Phoenix from logging these routes'
@@ -56,9 +64,44 @@ still uses an account) is the message.
 | `POST /api/v1/control/infrastructure/provider_accounts` | `kind`, `provider_id`, `name`, `default_region`, `credentials`, `zones`, `require_accepted_check` | `add_provider_account/2`, `add_domain_provider_account/2` |
 | `POST …/provider_accounts/:id/check` | `kind` | `check_provider_account/1`, `check_domain_provider_account/1` |
 | `POST …/provider_accounts/:id/remove` | `kind` | `remove_provider_account/1`, `remove_domain_provider_account/1` |
-| `POST …/hosts/enrolment_tokens` | `owner_id` | `mint_enrolment_token/1` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/1`) |
+| `POST …/hosts/enrolment_tokens` | `owner_id`, `agent_url` | `mint_enrolment_token/2` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/2`). The agent's address is `agent_url`, else `:host_agent` `url`, else this Mac's tailnet name (`agent_url.ex`); with none, `422` `no_agent_url`. With a Tailscale account, the `user_data` also carries a single-use auth key and joins the tailnet before it downloads the agent; a key Tailscale refuses is `422` `credential_refused` and no token is minted |
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
+| `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
+| `POST …/hosts/:id/recreate` | none | `recover_host_vm/3` (`:recreate`, by `director`): the host VM recreated from its image, the sandboxes it held recorded as lost, each run ended as `lost` |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
+| `POST …/image_pull_credential` | `username`, `token` | `put_image_pull_credential/2`: the GitHub token (`read:packages`) hosts pull the private run image with, kept as the application secret `@symphony/image-pull:ghcr.io`; write-only, `GET /api/v1/infrastructure/image_pull_credential` answers only `set` and `refused`; a put clears a refusal and runs a dispatch cycle at once |
+| `POST …/claude/login` | none | `start_claude_login/0` → `login_id`, `url`: Connect Claude. `ClaudeLogin` starts Claude Code's own `claude setup-token` (`claude` on Symphony's `PATH`) in a pseudo-terminal it owns (`script`), with `BROWSER` set to `true` so it opens no browser and prints the sign-in address instead; the person opens `url` and signs in. One login at a time: a new one ends the one before it. Claude Code missing is `422` `claude_code_not_found` |
+| `POST …/claude/login/:id/code` | `code` | `submit_claude_login_code/2`: the code the sign-in page showed is typed into the login; the long-lived token Claude Code prints is kept as the application secret `@symphony/CLAUDE_CODE_OAUTH_TOKEN` with `expires_at` a year after it is put (`put_claude_token/1`), and the answer is the connection; a dispatch cycle runs at once. A wrong code, Claude Code exiting, or no code for 10 minutes ends the login with its reason (`422`) and stores nothing; a login that ended or never was is `404` `unknown_login`. Reading Claude Code's output is confined to `ClaudeLogin.Output`; the token is in no log, event, answer or error |
+| `POST …/claude/disconnect` | none | `disconnect_claude/0`: the token is deleted from the secret store and the index (`infrastructure.secret_removed`); answers the connection, not connected |
+
+**Agent channel** (`lib/symphony_elixir_web/controllers/agent_channel_controller.ex`), the host agent's
+routes, apart from the control API because the caller is a machine. Every route but the enrolment and the
+binary needs `Authorization: Bearer <agent credential>` (`plugs/agent_credential.ex`: one `401` for a missing,
+malformed or unknown credential). Phoenix logs none of their parameters (`log: false`). On the Mac, Tailscale
+Serve publishes `/agent` to the tailnet only, never to the internet: Symphony has it publish `/agent`,
+`/join` and `/run-api` at every start (`agent_url.ex`, `AgentUrl.publish/2`). A refusal is `{"error": {"code",
+"message"}}`. The contract the Go agent and these routes share is a pair of fixtures,
+`test/support/fixtures/host_agent/manifest.json` and `report.json`: the server's tests render the one and
+accept the other, the agent's tests decode the one and emit the other.
+
+| Route | Body or answer | Context |
+| --- | --- | --- |
+| `POST /agent/enrol` | `token`, `name`, `agent_version`, `kind` (`machine` for a Windows PC's or a Mac's machine agent) → `host_id`, `agent_credential` (once) | `enrol_host/2` |
+| `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`) | `manifest_for_host/1` |
+| `GET /agent/secrets?name=` | → `name`, `value`: only a secret of an environment on the caller's host, else `404` | `agent_secret/2` |
+| `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`; `CLAUDE_CODE_OAUTH_TOKEN`, which every run on a host names, is the token Connect Claude stored (`@symphony/CLAUDE_CODE_OAUTH_TOKEN`) when the repository has none of its own; a dispatch holds `Claude not connected` while there is none and `Claude connection expired` once it is past `expires_at`; else `404` | `run_secret/3` |
+| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `error`, `agent_started_at`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`); a machine's also `host_vm` (`state`, `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
+| `GET /agent/runner/:tree/:platform` | the runner release tarball of runner tree `tree` for the platform `linux-amd64`, `linux-arm64` or `darwin-arm64`, with the agent credential: a host reports its `platform` in `capacity` (on Linux the Docker daemon's architecture), and `run.start` carries `runner`: `tree`, `platform`, `sha256` of that one tarball; the host checks it, caches it by tree and checks its cache against the digest again at each use; `run.start` also carries `claude_code`: `version`, `platform`, `sha256` of the Claude Code Symphony pins (`ClaudeCode.Release`), which the host fetches from Anthropic's native releases, checks and caches by version the same way; the host fetches the pinned version ahead of its runs (the report's answer names it, `claude_code`) and reports how it stands in `capacity.claude_code`, and a dispatch to it holds `No Claude Code` until that reads `ready` for the pinned version (`Claude Code checksum mismatch` on a mismatch); `404` when Symphony holds no such tarball, and a dispatch to a host whose platform has none holds: from a source checkout Symphony builds it itself (`scripts/build-runner.sh <platform>` into `_build/runner-dist`, one build per runner tree and platform, `RunnerBuild`), the hold reading `Building the runner` (since when) or `Runner build failed` (why in a plain sentence: uncommitted changes, Docker not running, past its 20-minute deadline, else "see the Symphony log", which has its output; tried again ten minutes later, at a restart, or once uncommitted changes are gone), and the build's end runs a dispatch cycle at once; a release builds none and holds `No runner in this build` ("Update Symphony") | `RunnerTarball.path/2`, `RunnerTarball.digest/2` |
+| `GET /agent/image_pull_credential?run_id=` | → `username`, `token`: the credential a host pulls the private run image (`ghcr.io/tonypine/symphony-run`) with, only for run `run_id` placed on the caller's host with a run image, asked when the image is not on the host; `404` `not_found` for any other run, `404` `no_pull_credential` when none is set, `409` `pull_credential_refused` once ghcr refused it; `set_at` names this credential for a refusal | `image_pull_credential/2` |
+| `POST /agent/image_pull_credential/refused` | `run_id`, `set_at` → `refused: true`: ghcr refused the credential set at `set_at` for run `run_id`'s pull; Symphony records it on the secret (`refused_at`, event `infrastructure.secret_refused`), hands it out no more and holds the runs that need a pull (`Image pull credential refused`) until a person replaces it; one replaced since is left as it is | `refuse_image_pull_credential/3` |
+| `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), a machine only → `host_id`, `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine` | `enrol_host_vm/2` |
+| `POST /agent/pairing` | `code`, `name`, `agent_version`, `cpu_cores`, `memory_gb`, `disk_free_gb`, no credential → `host_id`, `agent_credential` (once), `vm_settings`; `422` `expired`/`used`/`unknown`, `429` `too_many_attempts` | `Pairing.redeem/3` |
+| `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
+| `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, macOS `darwin-arm64` or Windows `windows-amd64`, no credential (`agent_binary.ex`) | none |
+| `GET /agent/binary/:arch/sha256` | that binary's SHA-256 in lowercase hex, no credential: the Windows installer compares it with the running agent's (`AgentBinary.sha256/1`) | none |
+| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate` with its `host_id` and `reason`, or `vm.reconfigure` with its `cpu_cores`, `memory_gb`, `disk_gb`, and its fields, or `agent.update` with its `host_id`, `arch` and `sha256`) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
+| `POST /agent/commands/:id/ack` | → `id`, once the agent's driver accepted the command; `404` for one not waiting | `RemoteRuns.Control.acknowledge/2` |
+| `POST /agent/commands/:id/decline` | `reason`, `permanent`?, `agent_started_at`?, `step`? → `id`: no runner on the host will take the command; a `run.start` names the setup step that failed (`step`), recorded as a failed `run.setup_step` and read in the run's loss; a `run.start` declined with `permanent: true` (no try can succeed until a person acts) makes the host refuse runs until its agent restarts or Symphony runs another build (keyed on the declining agent's `agent_started_at`: `Infrastructure.refuse_run_starts/4`, `run_start_refusal/1`); the declined run's ticket is held, not retried; `404` for one not waiting, `422` without a reason | `RemoteRuns.Control.decline/5` |
 
 **Agent tools** (`lib/symphony_elixir/agent_tools/infrastructure.ex`), offered to coding runs by Symphony's MCP
 server and the codex harness (`SymphonyElixir.Codex.DynamicTool`), never to the reviewer, the Conductor or QA.
@@ -95,12 +138,12 @@ save an environment.
 | Provider account | `provider_accounts` | `provider_account.ex` | `pac_` | our credentials at one provider (as `credential_secret_id`), and the last credential check: `credential_check` (`ok` or `refused`), `credential_check_reason` ("The API key was refused (401).") and `credential_checked_at` |
 | Domain provider | `domain_providers` | `domain_provider.ex` | `dpv_` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
 | Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, the last credential check, and the zones it sees (set by a check that passes) |
-| Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report |
+| Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report. `kind` `machine` is a Windows PC whose agent owns a host VM and takes no run; the host VM is a `host` row with that machine's `machine_id`, and its `recovery` (`step`, `at`, `by`, `reason`) while Symphony restarts or recreates it; `start_refusal` (`reason`, `runner_tree`, `agent_started_at`, `run_id`, `at`) once its agent declined a run's start permanently |
 | Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, and while an apply runs its `steps`, once one failed its `cause` |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
-| Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it (rendering comes later) |
-| Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said on one loop |
-| Secret | `secrets` | `secret.ex` | `sec_` | the store's index (kind, owner or name); values live only in the encrypted store |
+| Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it: its Compose projects and their digest. A new row only when the digest changes |
+| Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said when it said something new (another manifest, status, services or error); every report, new or not, is the host's heartbeat (`last_reported_at`, `last_report`, with the run slots its agent reported as `capacity`: `host_kind`, `slots_total`, `slots_used`, `platform` (`linux-amd64`, `linux-arm64`, `darwin-arm64`), `run_images` (the run images it holds) and `claude_code` (how it stands with the pinned Claude Code: `version`, `state` (`fetching`, `ready`, `retrying`, `mismatch`), `error` and `next_attempt_at`), and the runs it reported as `runs`, which Symphony's startup checks again) |
+| Secret | `secrets` | `secret.ex` | `sec_` | the store's index (kind, owner or name, and `refused_at` once the service it is for refused it, cleared by the next put); values live only in the encrypted store |
 
 Every table's Mnesia name is `:symphony_infrastructure_<table>`, listed in `@infrastructure_tables` in
 `lib/symphony_elixir/run_store.ex`. A row is `{table, id, record}`; a record is a map holding its entity's
@@ -116,8 +159,163 @@ Other pieces:
 - `seed.ex` and `priv/infrastructure/seed.json`: the rows the tables start with; `write/2` takes other rows of the
   same shape (the QA seed's accounts and hosts).
 - `secrets/`: the secret store (`store.ex`) and the sources of its key (`key_source.ex`, `keychain.ex`,
-  `memory_key.ex`).
-- `drivers/`: the driver behaviour (`driver.ex`) and the four drivers (see "Drivers" below).
+  `key_file.ex`, `memory_key.ex`).
+- `drivers/`: the driver behaviour (`driver.ex`) and the five drivers (see "Drivers" below).
+- `compose.ex`: renders an environment's services into one Compose project (postgres and redis, each reading
+  its password from a file).
+- `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
+- `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
+  host VM's cores, memory and disk, and the limits that keep the machine usable; `pairing.ex`: the codes a
+  machine joins with.
+
+## A machine and its host VM
+
+A Windows PC joins as a **machine** from an onboarding page. It must be on the tailnet first: the person
+installs Tailscale on it and signs in to the same tailnet as Symphony's Mac, since `/join` and `/agent`
+are published to the tailnet only and nothing installs Tailscale on the PC. A person then opens Symphony's `/join` on it
+(`SymphonyElixirWeb.OnboardingController`, tailnet only: Symphony publishes `/join` with Tailscale Serve at start) and downloads the unsigned installer (`GET /join/windows/installer.exe`): the
+built `symphony-agent-installer` with Symphony's address appended after it (the exe, the address, its size as
+4 big-endian bytes, `SYMPHONY-ADDRESS`), no secret. The installer is a native Win32 window
+(`host_agent/internal/installui`, its window in `installui/gui`; a GUI-subsystem program, so no console ever
+shows): it shows the address it joins, takes the pairing code (checked for its form before anything runs)
+and, at Install, asks once for administrator rights (UAC) and runs the install hidden as administrator. The
+install enables Hyper-V, installs `qemu-img`, downloads the agent, writes the address into
+`C:\ProgramData\Symphony\agent` (SYSTEM and administrators only), installs the `symphony-agent` service
+(automatic start, restarted on failure) and its tray icon at every login, copies the installer into
+`C:\Program Files\Symphony\symphony-agent-setup.exe` behind a Start menu shortcut ("Symphony agent") and
+adds an Add/Remove Programs entry (`HKLM\...\Uninstall\SymphonyAgent`); its progress and its error come
+back to the window as event lines in a file the window reads. The window then sends the code through the
+agent's setup page (`http://127.0.0.1:47100/setup/pair`, bound to localhost, a POST only with that Host and
+Origin; asked for JSON it answers 204 or the refusal's `code` and message, which the window says in plain
+words) and shows the agent's own progress from its status page (`/status.json`: paired, the VM's settings,
+`vm_stage` while it makes the VM with the image's bytes as they download, `vm_error`, the VM's state, and
+`host_vm_reported`: whether the host VM's agent has reported since the agent made the VM, or since the agent
+started for a VM made before): agent installed, machine enrolled, VM size chosen ("Choose VM size in
+Symphony" only once Symphony says none is chosen; "Asking Symphony" while a just-started agent has not heard
+its settings), host VM image, VM created, VM booting, host agent reporting. It says "This PC is
+joined" only once `host_vm_reported` is true, the VM runs and Symphony says nothing wrong of the host; it may
+be closed earlier (not while the install or the code's trade runs), and the agent goes on. A window opened
+while the service exists but does not answer (just after a restart) waits for it, keeping the agent's last
+answer, and never offers the install again. The window asks Symphony which agent build it serves
+(`GET /agent/binary/windows-amd64/sha256`) and compares it with the running agent's own (`agent_digest` on its
+status page, the SHA-256 of its program file): an agent of another build, or one too old to name its build, is
+shown "Agent out of date" and nothing more of it is read, and Update runs the same install (one UAC prompt),
+"Updating" on the agent's step; no code is needed for it. Symphony's build is asked again at every read and
+after each install (Symphony hashes a file once, until its size, time or inode change), and the install
+script puts the downloaded agent in place only when its SHA-256 is Symphony's, else it fails on the step
+and leaves the agent as it was. The server row shows Symphony's address without the channel's `/agent` path,
+and the code row is shown only while a code is wanted. The uninstall (Add/Remove Programs) stops and deletes the
+service, the tray icon and any window opened from the Start menu, and removes the agent's files, its
+shortcut and its entry; the host VM, its disks and network stay unless the person ticks "Also remove the
+host VM". It is built (`scripts/build-agent-installer.sh`) and tested for its logic, never run here.
+
+On the installer's window (or the setup page) the person types the **pairing code** Settings › Infrastructure shows (Add a machine…,
+`POST /api/v1/control/infrastructure/pairing_codes`): `Pairing` keeps only its hash, in memory, 10 minutes,
+one use; five wrong codes from one address refuse it for 10 minutes. The agent posts it to
+`POST /agent/pairing` with the machine's cores, memory and free disk, and gets its credential (kept in a 0600
+file) and the **host VM's settings** (`HostVmSettings`): the limits leave 2 cores, 4 GB and 20 GB to the
+machine, and the VM's disk only grows. The setup page offers suggested settings; the VM is made once they are
+chosen there or in the Mac app. A change later, from the page (`PUT /agent/vm_settings`, `by` `machine_page`) or from the Mac app's
+VM settings… (`PUT /api/v1/control/infrastructure/hosts/:id/vm_settings`, `by` `mac_app`), goes through
+`Infrastructure.change_host_vm_settings/3` (a `person.action` `change_host_vm_settings`): it waits on the
+machine's row until the host VM holds no run, then goes as `vm.reconfigure`; the machine stops the VM, sets
+its cores, memory and disk, starts it, and its next report clears the change or records it failed. The VM
+drains until then, sent or not. A change whose outcome was lost (a restart of either side) settles from the
+VM's cores, memory and disk the machine reports (`host_vm`); the command is sent again whenever the machine's
+stream connects (an agent leaves a VM that has the settings running); a decline, or 15 minutes with no word
+after the send, records it failed ("The machine never said how it went."), so recovery and later changes go on.
+
+The machine's agent enrols with `kind: machine` and owns the **host VM**: Ubuntu's pinned cloud image with the
+cloud-init of `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`,
+the machine `.1`, the guest `.10` static) and NAT, never the Default Switch, started with Windows. The VM's
+folder (`C:\ProgramData\Symphony\agent\vm` by default) is locked down to SYSTEM and administrators, the
+switch, the NAT and the auto start are asserted again at every agent start. The VM's Hyper-V notes name the
+enrolment it was made for (`symphony-machine=<the machine's host id> symphony-host=<the host VM's host id>`);
+at every start a VM of that name whose notes name another machine, or none (an earlier pairing, another
+Symphony, one made by hand, or one made by an agent from before owners were written: upgrading such a machine
+replaces its VM once, and its runs end `lost`), is replaced: once the settings are chosen the agent enrols the
+host VM and recreates the VM with the fresh cloud-init, as a `vm.recreate` would. Until then the machine
+reports that VM's `state` as `Foreign`, with none of its figures. A `vm.recreate` that arrived before the VM
+was made leaves the new VM as it is. A machine whose identity names no host prepares no VM. The cloud-init seed carries the
+host's enrolment token and tailnet key: its files are removed once the seed disk is built, and the seed disk
+is detached and deleted once the host has reported after the VM was made. Each Hyper-V step is one
+PowerShell script block that stops at its first failure, run with no window on the person's screen
+(`CREATE_NO_WINDOW`, `-WindowStyle Hidden`), as is the install itself. Inside the VM the host agent enrols the
+VM's own host row (`machine_id` set) and takes runs like any Linux host. The machine reports the VM's state
+(Hyper-V's state, its heartbeat, whether the guest answers) and its own CPU and memory use, which Windows
+answers (`GetSystemTimes`, `GlobalMemoryStatusEx`); the machine takes no run (no `capacity`).
+
+**The Mac Symphony runs on is a machine too**, with no pairing: at every start Symphony enrols it itself
+(`ThisMac`, `kind` `machine`, `created_by` `symphony`, under Owned, with the Mac's hardware UUID as its
+`machine_identity`) when the credential it keeps in `<state root>/machine-agent/state/credential.json` no
+longer authenticates one; a machine Symphony already made for that hardware gets a new credential instead
+(`infrastructure.machine_credential_reissued`), so the Mac is never two machines. `SYMPHONY_THIS_MAC=off` in
+Symphony's environment turns all of it off (`Config.this_mac_enabled?/1`): nothing touches launchd or tart.
+It writes the channel's loopback
+address beside it, copies the `darwin-arm64` agent there and loads its launchd job (kept alive; started again
+when its identity, address or program changed). It needs tart and the agent built; without either it is
+skipped. Its agent runs the same machine mode with tart in place of Hyper-V (`host_agent/internal/tart`): the
+VM `symphony-host` is cloned from a macOS image (`ghcr.io/cirruslabs/macos-tahoe-xcode`, pulled before the
+enrolment so the first boot window does not time the download), given its cores, memory and disk with
+`tart set` (the disk only grows), run headless by a launchd job of its own (`tart run --no-graphics`), and
+provisioned through the guest agent (`tart exec`) with the script of `POST /agent/host_vm/enrolment`
+(`platform` `macos`): it writes the token and address, installs mise at `/opt/homebrew/bin/mise` when
+missing, joins the tailnet, downloads the agent, has it make the desktop user (`symphony-desktop`, a
+standard hidden user macOS logs in at boot, which desktop jobs and UI sessions run as) and installs it as
+a launchd daemon; the machine then restarts the VM, so the desktop user logs in and the daemon starts at
+that boot. The agent keeps the desktop user and its auto-login at every start too. The VM's owner is kept in a
+file beside it in place of Hyper-V's notes. The disk setting never goes below the image's disk nor the disk
+the VM reports (the report's `host_vm` `image_disk_gb` and `disk_gb`, `HostVmSettings.limits/1`): tart only
+grows a disk, so a Reconfigure never asks it to shrink one. The same row, settings, status, Restart and Recreate show in
+Settings › Infrastructure, and the same recovery decisions apply.
+
+**Symphony decides recovery**, on each machine report (`HostVm.after_machine_report/3`, one transaction with
+the step's event), never the agent:
+
+- the machine reports but its host VM has been silent past the staleness window (Placement's 180 s; 900 s for
+  a VM that never reported, its first boot) → `vm.restart` on the machine's command stream;
+- still silent 300 s after the restart → `vm.recreate` once, the run sandboxes the host held recorded as lost
+  (`lost_run_ids`), each run ended with a `run.finished` of outcome `lost`, as its runner's own end would be;
+- then nothing more until the host reports from an agent started after the step (`agent_started_at`), which
+  ends the episode (`infrastructure.host_recovered`).
+
+Each step is an `infrastructure.host_vm_recovery` event on the host's ledger (`by` `symphony` or `director`,
+with the reason). The machine's agent acks a command when it takes it and reports how it ended with its next
+report (`host_vm.last_command`: `type`, `ok`, `error`); a step it could not carry out is recorded on the host
+(`recovery.failed`) and its ledger (`infrastructure.host_vm_step_failed`). A failed restart is still followed by
+the recreate; after a failed recreate Symphony waits, and the machine prepares the VM again by itself. The
+host's `status` in the hosts read is `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed`,
+or `Machine offline` when the machine itself is silent. The Director's Restart and Recreate… on the host VM's
+row are Director moves (`DirectorMoves.recover_host/3`): the same step, with a `director_move` audit record and
+a `person.action` (`restart_host`, `recreate_host`) on the infrastructure stream in the step's transaction.
+
+## The agent's own build
+
+Symphony keeps every agent on the build it serves (`agent_update.ex`). Each report carries the agent's
+`agent_digest` (the SHA-256 of its program, read at its start) and `agent_arch`; when the digest is not the
+one `AgentBinary.sha256/1` gives for that architecture (`amd64`, `arm64`, `windows-amd64`; `darwin-arm64` only
+for the Mac's own machine and a machine's host VM, whose agents launchd keeps alive under Symphony's job: any
+other macOS host has no supervisor in this repository to start it again, and is left alone) and the host holds no run (no run spec
+placed on it, or on a machine's host VM, and no reported run starting or with its runner alive), Symphony
+sends `agent.update` on the host's command stream, deciding and recording it in one transaction, so a host
+has one update in flight (`agent_update` on the host: `to`, `from`, `sent_at`, `attempts`). It decides after
+each report and after each run's end on the host. While it is in flight placement drains the host.
+
+The agent declines it while a run is starting or a sandbox's runner is running (Symphony tries again at the
+next report), else holds its runs, downloads `GET /agent/binary/:arch`, checks it against the command's
+`sha256`, puts it in place of its program keeping the old one aside (`host_agent/internal/selfupdate`), acks,
+and exits with code 75: systemd (`Restart=always`) or the Windows service manager (its recovery actions, for a
+service process that ends without stopping) starts the new build. The new build is on trial until Symphony
+has taken one of its reports and its command stream has heard from Symphony, the only way a later
+`agent.update` reaches it. A build still on trial after 10 minutes exits for its supervisor to start it
+again, and one that starts three times without ending its trial is rolled back to the old program.
+
+The update ends `updated` at the first report carrying the served digest; `failed` when the agent reports
+again from a start after the send on its old build, or after 10 minutes with no report on the new one; and
+`refused` when the agent declines it. A failed or refused update is retried after a backoff (60 s, doubled
+per attempt, at most an hour); a newer served build is sent at once. Each outcome is an
+`infrastructure.agent_update` event on the host's ledger (`from`, `to`, `outcome`, `error`) and an
+`agent_update` log line.
 
 ## Invariants
 
@@ -128,6 +326,9 @@ Other pieces:
   environments (`Infrastructure.repositories_on_host/1`).
 - **A revision is immutable.** Environment revisions and host reports are append-only: `Store.insert/2`
   refuses an id the table holds, and `Store.update/4` and `Store.delete/2` refuse them.
+- **A secret reaches a host only over the agent channel, and only its own.** The `user_data` carries the
+  enrolment token and, with a tailnet, a single-use key, nothing else; the agent reads an application secret
+  by name, and only one of an environment on its host.
 - **OpenTofu creates provider resources only, and the agent applies manifests only.** OpenTofu never logs
   into a machine and never deploys; the agent never creates provider resources.
 - **No confirmation gate.** The author (a person in the app, or an agent through the control API) is the
@@ -150,9 +351,17 @@ Four kinds, one store: `provider_credential`, `enrolment_token`, `application_se
 
 - The store is one AES-256-GCM file, `<state root>/infrastructure/secrets.enc` (the state root is
   `~/Library/Application Support/symphony`), written whole and renamed into place, mode 0600.
-- Its key is a generic password in the macOS Keychain (service `Symphony infrastructure secrets`), made on
-  the first start, read once at boot by `Secrets.Store` and held only in that process's memory (redacted
-  from its status). The new key reaches `security` on its standard input (`security -i`), never on a
+- Its key is a generic password in the macOS Keychain (service `Symphony infrastructure secrets`) on a
+  Mac, and a file, `<state root>/infrastructure/secrets.key` (mode 0600, the key in hex), on any other
+  machine (`Secrets.KeyFile`). The boot environment variable `SYMPHONY_SECRETS_KEY_SOURCE` (`keychain`
+  or `file`) overrides that choice, read before the application starts in every environment but test
+  (`SymphonyElixir.CLI`, and `config/runtime.exs` in a release); any other value stops the boot, saying so. The key is read once at
+  boot by `Secrets.Store` and held only in that process's memory (redacted from its status), never
+  logged.
+- A key is made, at random, only while no store file exists. When the store file is there and its key is
+  not (the Keychain item or the key file deleted), the store makes no new key and writes nothing: every
+  call answers `:key_missing` ("Symphony's saved secrets were locked with a key it can no longer
+  find."), and the file stays as it was. The new key reaches `security` on its standard input (`security -i`), never on a
   command line. A key source that fails or raises leaves the store unavailable (every call answers why)
   and the engine running. Tests configure `Secrets.MemoryKey` (`config/config.exs`) and never touch the
   Keychain.
@@ -160,8 +369,10 @@ Four kinds, one store: `provider_credential`, `enrolment_token`, `application_se
   the value is taken back out of the store (or the id gets its previous value back).
 - An enrolment token is single use and expires in an hour; it is the only secret cloud-init will carry. The
   agent trades it for its own credential, which Symphony keeps as a SHA-256 only.
-- An application secret is named `<repository>/<NAME>`; `secret_names_for_host/1` answers the names of the
-  repositories with an environment on that host.
+- An application secret is named `<repository>/<environment>/<NAME>` (`mayor-profile/staging/POSTGRES_PASSWORD`).
+  A manifest that needs one that does not exist yet generates it (32 random bytes) when it renders. Only the
+  host the environment is on reads it, over the agent channel (`agent_secret/2`); the agent writes it to the
+  project's `secrets/` folder (its root's alone, 0700) as the file Compose mounts.
 - Losing the Mac loses the store: an export the person keeps elsewhere is a later ticket.
 
 ## How to add a provider
@@ -178,7 +389,8 @@ A driver is the code that talks to one API family. A provider row names its driv
 `Drivers.Driver.module/1` finds the module from that name out of a closed map (a name it lacks is an error,
 never an atom made from the row). Each implements one behaviour (`drivers/driver.ex`): `check/1` (an
 account's credential), `sizes/0`, `resources/1` (an OpenTofu module and its variables) and `user_data/1`
-(cloud-init). Only `check/1` is built; the other three answer `{:error, :not_yet}`.
+(cloud-init). Only `check/1` is built; the other three answer `{:error, :not_yet}`. The `tailscale`
+driver adds `auth_key/1`, the key a machine joins the tailnet with.
 
 What each check calls:
 
@@ -187,6 +399,7 @@ What each check calls:
 | `magalu` | Magalu Cloud | `GET <api_url>/<first region>/compute/v1/availability-zones` with header `x-api-key` (`api_url` defaults to `https://api.magalu.cloud`) |
 | `cloudstack` | Locaweb Cloud and every CloudStack cloud | `GET <api_url>?command=listZones&response=json&apikey=…&signature=…`, signed with the account's `secret_key` as CloudStack's developer guide says. The address is the provider row's `api_url`: a row without one is refused before any request. Locaweb's row has none yet; set it when its CloudStack address is known |
 | `cloudflare` | Cloudflare | `GET <api_url>/user/tokens/verify` with `Authorization: Bearer`; a token that is `active` then lists `GET <api_url>/zones` (50 a page, at most 20 pages) and the check answers the zones' names (`api_url` defaults to `https://api.cloudflare.com/client/v4`) |
+| `tailscale` | Tailscale (a network provider: `role` `network`) | `POST <api_url>/api/v2/oauth/token` with the account's OAuth client id and secret (`api_url` defaults to `https://api.tailscale.com`). A mint also calls `POST …/api/v2/tailnet/-/keys` for a single-use, pre-authorized key tagged `tag:symphony-host` (`auth_key/1`), which only the `user_data` carries |
 | `none` | Owned | nothing to call: always ok |
 
 The Magalu and Cloudflare paths follow the providers' public documentation; the first check with a real
@@ -218,8 +431,18 @@ the credential.
   secrets in the encrypted file under Application Support.
 - **OpenTofu (later):** run by the engine with a module and variables; its state lives in the secret store,
   never in a file on disk.
-- **The host agent (later):** a Go binary on every host, installed by cloud-init. It pulls its manifest,
-  applies it with Docker Compose and reports, over a tunnel to the engine.
+- **The host agent:** a Go binary (`host_agent/`) on every host, installed by cloud-init as a systemd
+  service. Every 30 seconds it pulls its manifest, writes each project under `/var/lib/symphony-agent/projects/`,
+  runs `docker compose up -d --remove-orphans` and reports. A file the project no longer names (the secret
+  of a service the environment dropped) is deleted once the project is up. A project the manifest dropped is taken down
+  without `-v`: its volumes, an environment's data, stay. `make host-agent` cross-compiles it into
+  `host_agent/dist/`; `make release` copies it into the release's `priv/host_agent/`, which the engine serves.
+- **A machine's agent:** the same binary, built for `windows/amd64`, as the `symphony-agent` Windows service
+  with its tray icon (`fyne.io/systray`) and a read-only status page on `127.0.0.1:47100` only, which answers
+  while Symphony doesn't. It drives Hyper-V through PowerShell (`host_agent/internal/hyperv`).
+- **The Mac's machine agent:** the same binary, built for `darwin/arm64`, run in machine mode as the launchd
+  job `com.tonypine.symphony.machine-agent` of the person's session, which Symphony writes and loads itself
+  (`this_mac.ex`); it drives tart (`host_agent/internal/tart`).
 - **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`) and the Repos page's Infrastructure section (`macos/Sources/SymphonyBarCore/RepoInfrastructure.swift`), reading
   through the read API and acting through the control API (see "Ways in").
 
@@ -228,4 +451,5 @@ the credential.
 - Design: [`docs/design/infrastructure.md`](../../../docs/design/infrastructure.md) (sections 3.1 entities,
   3.2 the scenario as rows, 3.4 secrets, 3.5 the codebase).
 - Prototype: [`docs/design/prototypes/repos-infrastructure`](../../../docs/design/prototypes/repos-infrastructure/README.md).
-- The host agent's code: not written yet (a later ticket, in Go).
+- The host agent's code: [`host_agent/`](../../../host_agent) (`cmd/symphony-agent`, and `internal/` by
+  concern: channel, manifest, apply, machine, state, agent; a machine's hyperv, status, tray, service).

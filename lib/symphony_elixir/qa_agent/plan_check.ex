@@ -16,7 +16,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
       server. A tool the driver does not offer, a fixture directory that is absent, or the server on
       a pass without one marks the step.
 
-  The pass's facts (`t:facts/0`) are the QA driver's tool names (`SymphonyElixir.QaDriver.tools/0`),
+  The pass's facts (`t:facts/0`) are the QA driver's tool names (`opts[:qa_tools]` of `SymphonyElixir.QaAgent.Steps.run/6`),
   whether the pass runs the live server (its `macos_app` playbook marked `live: true`,
   `SymphonyElixir.QaPolicy`), why not, and the worktree the fixtures are read from.
 
@@ -154,7 +154,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
 
   defp unmet(%{"kind" => "tool", "name" => name}, facts) do
     name = String.trim(name)
-    if name in facts.tools, do: [], else: ["the QA tool `#{name}`, which the QA driver does not have"]
+    if name in facts.tools, do: [], else: ["the QA tool `#{name}`, which the runner does not have"]
   end
 
   defp unmet(%{"kind" => "fixture_page", "fixture" => fixture} = need, facts), do: missing_fixture(fixture, Map.get(need, "page"), facts)

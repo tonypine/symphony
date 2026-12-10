@@ -16,7 +16,7 @@
           "situation": {
             "kind": "working",
             "word": "Working on the tests step",
-            "cause": "Implementation run 2 is answering QA's finding.",
+            "cause": "Code #2 is answering QA's finding.",
             "since": "2026-10-08T10:15:06Z"
           },
           "since": "2026-10-08T10:15:06Z",
@@ -39,7 +39,7 @@
           "situation": {
             "kind": "waiting_on_you",
             "word": "Waiting on you",
-            "cause": "Implementation run 2 asked how the paused line's times should read.",
+            "cause": "Code #2 asked how the paused line's times should read.",
             "since": "2026-10-08T10:04:31Z"
           },
           "since": "2026-10-08T10:04:31Z",

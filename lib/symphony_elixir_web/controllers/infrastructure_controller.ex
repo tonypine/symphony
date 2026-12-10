@@ -5,15 +5,25 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   them: a record shows a secret's id (`*_secret_id`), never its value.
 
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
-      GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories]}
+      GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision]}
+      GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
+      GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
 
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/remove {kind} -> {"account": account}
-      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id} -> {"token", "secret_id", "expires_at", "user_data"}
-      POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?} -> {"host": host, "agent_credential"}
+      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data"}
+      POST /api/v1/control/infrastructure/pairing_codes                {owner_id} -> {"code", "expires_at", "join_url"}: a machine joins from join_url with the code
+      PUT  /api/v1/control/infrastructure/hosts/:id/vm_settings        {cpu_cores, memory_gb, disk_gb} -> {"host": host}: the Director changes a machine's host VM
+      POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}
+      POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
+      POST /api/v1/control/infrastructure/hosts/:id/recreate           {} -> {"host": host}: the Director recreates it
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
+      POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
+      POST /api/v1/control/infrastructure/claude/login                 {} -> {"login_id", "url"}: Connect Claude; the person opens url and signs in
+      POST /api/v1/control/infrastructure/claude/login/:id/code        {code} -> the Claude connection once its token is stored; a dispatch cycle runs at once
+      POST /api/v1/control/infrastructure/claude/disconnect            {} -> the Claude connection, not connected: the token is deleted
 
   `kind` is `host` (an account at a host provider: Magalu, Locaweb, Owned) or `domain` (an account at a
   domain provider: Cloudflare). The reads need no token; the writes need the control token, as every
@@ -21,6 +31,11 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   `credentials` go to the secret store through the context and are in no log line, event or answer. A
   refusal is `404` for an id nothing has, `409` for an account a host or an environment still uses, and
   `422` for the rest, as `{"error": {"code", "message"}}`; the message names ids and fields, never a value.
+  A machine's host (`kind: machine`) also carries `vm_settings_limits`: what its host VM's settings
+  may be (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before it says what it has.
+  A pairing code is answered once, in the body, never in a URL or a log line. A Claude login that
+  ended is `422` with why (the CLI's words for a refused code), `404` `unknown_login` for a login
+  Symphony has no record of.
   An add with `require_accepted_check: true` whose credential the driver refuses is `422`
   `credential_refused`, and nothing is kept. A refusal the module words for a person
   (`Infrastructure.refusal_message/1`: the driver's reason, what still uses an account) is the message.
@@ -29,8 +44,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.Payload
+  alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
+  alias SymphonyElixir.Infrastructure.{AgentUrl, HostVmSettings, Payload}
 
   @kinds %{
     "host" => %{
@@ -48,7 +63,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       fields: ~w(name credentials zones require_accepted_check)
     }
   }
-  @not_found ~w(unknown_provider not_found unknown_owner)a
+  @not_found ~w(unknown_provider not_found unknown_owner unknown_login)a
 
   # Reads. A store error raises, as the other reads' do.
 
@@ -67,12 +82,36 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec hosts(Conn.t(), map()) :: Conn.t()
   def hosts(conn, _params) do
-    hosts = for host <- Infrastructure.list_hosts(), do: Payload.host(host, Infrastructure.repositories_on_host(host.id))
+    hosts =
+      for host <- Infrastructure.list_hosts() do
+        host
+        |> Payload.host(Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
+        |> Map.put(:vm_settings_limits, vm_settings_limits(host))
+      end
+
     json(conn, %{hosts: hosts})
   end
 
+  defp vm_settings_limits(%{kind: "machine"} = machine) do
+    case HostVmSettings.facts(machine) do
+      nil -> nil
+      facts -> facts |> HostVmSettings.limits() |> HostVmSettings.limits_json()
+    end
+  end
+
+  defp vm_settings_limits(_host), do: nil
+
   @spec environments(Conn.t(), map()) :: Conn.t()
   def environments(conn, _params), do: json(conn, %{environments: Enum.map(Infrastructure.environments(:all), &Payload.environment/1)})
+
+  @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def image_pull_credential(conn, _params) do
+    state = Infrastructure.image_pull_credential_state()
+    json(conn, %{set: state != :not_set, refused: state == :refused})
+  end
+
+  @spec claude_connection(Conn.t(), map()) :: Conn.t()
+  def claude_connection(conn, _params), do: json(conn, Infrastructure.claude_connection())
 
   # Control
 
@@ -108,7 +147,34 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec mint_enrolment_token(Conn.t(), map()) :: Conn.t()
   def mint_enrolment_token(conn, params) do
     with {:ok, owner_id} <- field(params, "owner_id") do
-      Infrastructure.mint_enrolment_token(owner_id)
+      Infrastructure.mint_enrolment_token(owner_id, Enum.reject([agent_url: params["agent_url"]], &is_nil(elem(&1, 1))))
+    end
+    |> answer(conn)
+  end
+
+  @spec mint_pairing_code(Conn.t(), map()) :: Conn.t()
+  def mint_pairing_code(conn, params) do
+    with {:ok, owner_id} <- field(params, "owner_id"),
+         {:ok, %{code: code, expires_at: expires_at}} <- Infrastructure.mint_pairing_code(owner_id) do
+      {:ok, %{code: code, expires_at: expires_at, join_url: join_url()}}
+    end
+    |> answer(conn)
+  end
+
+  # The onboarding page beside the agent channel, which Tailscale Serve publishes the same way.
+  defp join_url do
+    case AgentUrl.resolve() do
+      nil -> nil
+      agent_url -> String.replace_suffix(agent_url, "/agent", "") <> "/join"
+    end
+  end
+
+  # The Director's change of a machine's host VM settings from the Mac app, a Director move
+  # (`SymphonyElixir.DirectorMoves.change_host_vm_settings/4`): the machine's page makes the same.
+  @spec change_host_vm_settings(Conn.t(), map()) :: Conn.t()
+  def change_host_vm_settings(conn, %{"id" => id} = params) do
+    with {:ok, machine} <- DirectorMoves.change_host_vm_settings(id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "mac_app") do
+      {:ok, %{host: Payload.host(machine)}}
     end
     |> answer(conn)
   end
@@ -116,8 +182,24 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec enrol_host(Conn.t(), map()) :: Conn.t()
   def enrol_host(conn, params) do
     with {:ok, token} <- field(params, "token"),
-         {:ok, %{host: host, agent_credential: credential}} <- Infrastructure.enrol_host(token, Map.take(params, ~w(name ingress_mode agent_version))) do
+         {:ok, %{host: host, agent_credential: credential}} <- Infrastructure.enrol_host(token, Map.take(params, ~w(name ingress_mode agent_version kind))) do
       {:ok, %{host: Payload.host(host), agent_credential: credential}}
+    end
+    |> answer(conn)
+  end
+
+  # The Director's Restart and Recreate of a host VM, a Director move
+  # (`SymphonyElixir.DirectorMoves.recover_host/3`): the same step Symphony takes for a silent one,
+  # carried out by its machine's agent.
+  @spec restart_host(Conn.t(), map()) :: Conn.t()
+  def restart_host(conn, %{"id" => id}), do: recover_host(conn, id, :restart)
+
+  @spec recreate_host(Conn.t(), map()) :: Conn.t()
+  def recreate_host(conn, %{"id" => id}), do: recover_host(conn, id, :recreate)
+
+  defp recover_host(conn, id, step) do
+    with {:ok, host} <- DirectorMoves.recover_host(id, step) do
+      {:ok, %{host: Payload.host(host)}}
     end
     |> answer(conn)
   end
@@ -129,6 +211,42 @@ defmodule SymphonyElixirWeb.InfrastructureController do
          attrs = Map.take(params, ~w(host_id services domain rollout saved_by status)),
          {:ok, revision} <- Infrastructure.save_environment(repository_id, name, attrs) do
       {:ok, %{revision: Payload.revision(revision)}}
+    end
+    |> answer(conn)
+  end
+
+  @spec put_image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def put_image_pull_credential(conn, params) do
+    with {:ok, username} <- field(params, "username"),
+         {:ok, token} <- field(params, "token"),
+         :ok <- Infrastructure.put_image_pull_credential(username, token) do
+      # The runs it held (none set, or one refused) start without waiting for a poll.
+      _cycle = Orchestrator.queue_changed()
+      {:ok, %{set: true}}
+    end
+    |> answer(conn)
+  end
+
+  # Connect Claude (`SymphonyElixir.Infrastructure.ClaudeLogin`): the address, then the code; the
+  # token goes from Claude Code to the secret store and is in no answer.
+  @spec start_claude_login(Conn.t(), map()) :: Conn.t()
+  def start_claude_login(conn, _params), do: answer(Infrastructure.start_claude_login(), conn)
+
+  @spec submit_claude_login_code(Conn.t(), map()) :: Conn.t()
+  def submit_claude_login_code(conn, %{"id" => id} = params) do
+    with {:ok, code} <- field(params, "code"),
+         {:ok, connection} <- Infrastructure.submit_claude_login_code(id, code) do
+      # The runs held for want of a Claude token start without waiting for a poll.
+      _cycle = Orchestrator.queue_changed()
+      {:ok, connection}
+    end
+    |> answer(conn)
+  end
+
+  @spec disconnect_claude(Conn.t(), map()) :: Conn.t()
+  def disconnect_claude(conn, _params) do
+    with :ok <- Infrastructure.disconnect_claude() do
+      {:ok, Infrastructure.claude_connection()}
     end
     |> answer(conn)
   end
@@ -158,7 +276,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
     conn
     |> put_status(status(reason))
-    |> json(%{error: %{code: code, message: Infrastructure.refusal_message(reason) || "The infrastructure module refused the request (#{code}): #{inspect(reason)}."}})
+    |> json(%{error: %{code: code, message: Infrastructure.refusal_message(reason)}})
   end
 
   defp tag(reason), do: if(is_tuple(reason), do: elem(reason, 0), else: reason)

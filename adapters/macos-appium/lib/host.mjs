@@ -1,0 +1,308 @@
+// What the adapter starts on the Mac besides the app: WebDriverAgentMac (the XCTest runner that
+// drives the app, prebuilt once at a pinned path and signed with the host's own certificate, so the
+// Accessibility and Screen Recording grants pinned to its signature hold) and the Appium server
+// with the Mac2 driver, which talks to it.
+// Both bind the loopback, on ports free at start, and live in this process's group, so they end
+// with the adapter. The grants they need are checked first: one missing is an environment_fault
+// naming it, never a hang.
+import { execFile, spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { basename, dirname, join } from "node:path";
+import { AdapterError } from "./errors.mjs";
+
+// Where scripts/qa-vm/provision.sh builds WebDriverAgentMac, from the Mac2 driver this folder pins
+// (package.json): one build per driver version, never rebuilt.
+export const WDA_ROOT = "/opt/symphony/wda-mac/5.3.0";
+const STARTUP_TIMEOUT_MS = 90_000;
+const POLL_MS = 500;
+const PROVISION = "provision it with scripts/qa-vm/provision.sh";
+// The grants the host's provisioning recorded (scripts/qa-vm/provision.sh): each true, false, or
+// {"unknown": <why>} when it could not read the system TCC database.
+export const GRANTS_FILE = "/var/db/symphony-agent/grants.json";
+
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+export function run(file, args, { timeout = 30_000, env = process.env } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { timeout, env, maxBuffer: 16 << 20 }, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(error, { stdout, stderr }));
+      else resolve(String(stdout));
+    });
+  });
+}
+
+// Automation Mode lets an XCTest runner drive the desktop; without it, or with it asking for a
+// password, WebDriverAgentMac waits on a prompt no one answers.
+export async function checkAutomationMode(runTool = run) {
+  let answer;
+  try {
+    answer = await runTool("/usr/bin/automationmodetool", []);
+  } catch (error) {
+    answer = `${error?.stdout ?? ""}${error?.stderr ?? ""}`;
+  }
+  if (/automation mode is enabled/i.test(answer) || /does not require user authentication/i.test(answer)) return;
+  throw new AdapterError(
+    "environment_fault",
+    `Automation Mode needs a password on this Mac (automationmodetool: ${answer.trim() || "no answer"}); ` +
+      `run automationmodetool enable-automationmode-without-authentication, or ${PROVISION}`,
+    "automation-mode-grant",
+  );
+}
+
+export async function grants(file = GRANTS_FILE) {
+  try {
+    return JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+// Without Screen Recording, WebDriverAgentMac's screenshots come back with no error but show only
+// the desktop: the app's windows are not drawn. Nothing in the picture says so, so the grant is
+// read from what the host's provisioning recorded, and a session never starts without it.
+export function checkScreenCapture(recorded) {
+  const state = recorded?.["screen-capture"];
+  if (state === true) return;
+  const why =
+    state?.unknown !== undefined
+      ? `its provisioning could not read the grant (${state.unknown}); give it by hand in System Settings, then run provision.sh --record-grant screen-capture`
+      : PROVISION;
+  throw new AdapterError(
+    "environment_fault",
+    `WebDriverAgentMac has no Screen Recording grant on this Mac, so its pictures would show only the desktop: ${why}`,
+    "screen-capture-grant",
+  );
+}
+
+// The prebuilt runner's test run file, or an environment_fault when the host has none.
+export async function xctestrun(root = WDA_ROOT) {
+  const products = join(root, "Build", "Products");
+  const files = await readdir(products).catch(() => []);
+  const found = files.find((file) => file.endsWith(".xctestrun"));
+  if (!found) throw new AdapterError("environment_fault", `WebDriverAgentMac is not built at ${root}: ${PROVISION}`, "webdriveragent-mac");
+  return join(products, found);
+}
+
+// The prebuilt test run with the runner's environment set to listen on host:port, written to
+// folder. The prebuilt file holds USE_PORT and USE_HOST empty (they were expanded from the build's
+// environment), and xcodebuild hands the runner only the file's environment, not its own: without
+// this, WebDriverAgentMac listens on its default port 10100, never on the port the adapter waits on.
+// __TESTROOT__ (the file's own folder) becomes the prebuilt products' folder, so the copy runs from
+// anywhere.
+export async function testRunOnPort({ testRun, host, port, folder, runTool = run }) {
+  const products = dirname(testRun);
+  const plan = JSON.parse(await runTool("/usr/bin/plutil", ["-convert", "json", "-o", "-", testRun]));
+  const rooted = (value) =>
+    typeof value === "string"
+      ? value.replaceAll("__TESTROOT__", products)
+      : Array.isArray(value)
+        ? value.map(rooted)
+        : value && typeof value === "object"
+          ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key, rooted(each)]))
+          : value;
+  const planned = rooted(plan);
+  for (const [name, target] of Object.entries(planned)) {
+    if (name === "__xctestrun_metadata__" || !target || typeof target !== "object") continue;
+    target.EnvironmentVariables = { ...target.EnvironmentVariables, USE_PORT: String(port), USE_HOST: host };
+  }
+  const json = join(folder, `${basename(testRun)}.json`);
+  const copy = join(folder, basename(testRun));
+  await writeFile(json, JSON.stringify(planned));
+  await runTool("/usr/bin/plutil", ["-convert", "xml1", "-o", copy, json]);
+  return copy;
+}
+
+// A log of where `start` got to, one timestamped line per stage, in folder/stage.log; the
+// conformance suite prints its last lines when a start times out.
+export function stageLog(folder) {
+  const file = join(folder, "stage.log");
+  return (line) => appendFile(file, `${new Date().toISOString()} ${line}\n`).catch(() => {});
+}
+
+async function answers(url) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor(url, child, what, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new AdapterError("environment_fault", `${what} ended as it started (status ${child.exitCode})`);
+    if (await answers(url)) return;
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+  throw new AdapterError("environment_fault", `${what} did not answer within ${timeoutMs / 1000} s`);
+}
+
+// A child the adapter owns: its output goes to the file log (appended), never to the protocol's
+// stream.
+function child(file, args, env, log) {
+  const output = openSync(log, "a");
+  try {
+    return spawn(file, args, { env, stdio: ["ignore", output, output] });
+  } finally {
+    closeSync(output);
+  }
+}
+
+// Starts WebDriverAgentMac and the Appium server, and answers where Appium listens, where
+// WebDriverAgentMac listens, and how to stop both. Their output, the test run they were given and
+// xcodebuild's result bundle are kept in logs.
+// The Appium server's command line: on loopback, its log filtered by the adapter's
+// appium-log-filters.json (`--log-filters`, which Appium applies itself), as android-appium's is.
+// The rules write **SECURE** in place of what a request's body types: the text sent to an element
+// (`elementSendKeys`'s `text` and `value`), the keys pressed (`performActions`' keyDown and keyUp
+// values) and the keys `macos: keys` presses (each one's `key`); each stops at the end of the line
+// too, since Appium shortens a long body.
+export function appiumArguments({ folder, appiumPort }) {
+  return [
+    join(folder, "node_modules", "appium", "index.js"),
+    "server",
+    "--address",
+    "127.0.0.1",
+    "--port",
+    String(appiumPort),
+    "--log-level",
+    "info",
+    "--log-no-colors",
+    "--log-filters",
+    join(folder, "appium-log-filters.json"),
+  ];
+}
+
+export async function startServers({ folder, logs, stage = () => {}, wdaRoot = WDA_ROOT, timeoutMs = STARTUP_TIMEOUT_MS }) {
+  stage("servers: checking Automation Mode");
+  await checkAutomationMode();
+  const testRun = await xctestrun(wdaRoot);
+  const wdaPort = await freePort();
+  const startedAt = Date.now();
+  const planned = await testRunOnPort({ testRun, host: "127.0.0.1", port: wdaPort, folder: logs });
+  const results = join(logs, `wda-${startedAt}.xcresult`);
+  stage(`servers: starting WebDriverAgentMac on 127.0.0.1:${wdaPort} (${planned})`);
+  const wda = child(
+    "/usr/bin/xcodebuild",
+    ["test-without-building", "-xctestrun", planned, "-destination", "platform=macOS", "-resultBundlePath", results],
+    process.env,
+    join(logs, "xcodebuild.log"),
+  );
+  const children = [wda];
+  const stop = () => children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+  try {
+    await waitFor(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
+    stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
+    const appiumPort = await freePort();
+    const appium = child(
+      process.execPath,
+      appiumArguments({ folder, appiumPort }),
+      { ...process.env, APPIUM_HOME: folder },
+      join(logs, "appium.log"),
+    );
+    children.push(appium);
+    await waitFor(`http://127.0.0.1:${appiumPort}/status`, appium, "The Appium server", timeoutMs);
+    stage(`servers: the Appium server answered on 127.0.0.1:${appiumPort} after ${Date.now() - startedAt} ms`);
+    return { appiumPort, wdaUrl: `http://127.0.0.1:${wdaPort}`, stop };
+  } catch (error) {
+    stage(`servers: failed: ${error?.detail ?? error?.message ?? error}`);
+    stop();
+    throw error;
+  }
+}
+
+// Every running copy of the app with bundleId, {pid, path}, as Launch Services lists them
+// (`lsappinfo list`; `lsappinfo info <bundle id>` answers for another app on some releases): one
+// copy per registered build can run at once, and the driver ends them all.
+export async function appInstances(bundleId, runTool = run) {
+  const answer = await runTool("/usr/bin/lsappinfo", ["list"]).catch(() => "");
+  return answer
+    .split(/^\s*\d+\) /m)
+    .filter((block) => block.includes(`bundleID="${bundleId}"`))
+    .map((block) => ({ pid: /\bpid = (\d+)/.exec(block)?.[1], path: /bundle path="([^"]*)"/.exec(block)?.[1] ?? null }))
+    .filter((instance) => instance.pid)
+    .map((instance) => ({ ...instance, pid: Number(instance.pid) }));
+}
+
+export async function appPids(bundleId, runTool = run) {
+  return (await appInstances(bundleId, runTool)).map((instance) => instance.pid);
+}
+
+// The pid of the app with bundleId, the copy launched last; null when it does not run.
+export async function appPid(bundleId, runTool = run) {
+  return (await appPids(bundleId, runTool)).at(-1) ?? null;
+}
+
+export function alive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+// The name of pid's program, as its crash reports are named.
+export async function processName(pid, runTool = run) {
+  const answer = await runTool("/bin/ps", ["-o", "comm=", "-p", String(pid)]).catch(() => "");
+  const path = answer.trim();
+  return path ? path.split("/").pop() : null;
+}
+
+// The path of pid's executable; null when it does not run.
+export async function executablePath(pid, runTool = run) {
+  const answer = await runTool("/bin/ps", ["-o", "comm=", "-p", String(pid)]).catch(() => "");
+  return answer.trim() || null;
+}
+
+// The main screen's width in points: a screenshot's pixels over it is the screen's scale.
+export async function screenWidthPoints(runTool = run) {
+  const answer = await runTool("/usr/bin/osascript", ["-l", "JavaScript", "-e", "ObjC.import('AppKit'); $.NSScreen.mainScreen.frame.size.width"]).catch(() => "");
+  const width = Number(answer.trim());
+  return width > 0 ? width : null;
+}
+
+export function kill(pid) {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+}
+
+// Starts the servers at once, so they are up by the first `start` (the suite and QA give a call
+// 30 s, about what WebDriverAgentMac takes to start). `get` gives them: the same servers each time,
+// or, after a start that failed, a new start. `stop` stops what started, if anything did.
+export function startedEarly(start) {
+  let pending = null;
+  const get = () => {
+    pending ??= start().catch((error) => {
+      pending = null;
+      throw error;
+    });
+    return pending;
+  };
+  get().catch(() => {});
+  return {
+    get,
+    async stop() {
+      const started = await pending?.catch(() => null);
+      pending = null;
+      started?.stop();
+    },
+  };
+}

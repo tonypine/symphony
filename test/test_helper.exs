@@ -8,8 +8,14 @@ Code.require_file("support/test_support.exs", __DIR__)
 Code.require_file("support/workspace_test_support.exs", __DIR__)
 Code.require_file("support/pr_watch_support.exs", __DIR__)
 Code.require_file("support/pr_watch_parity.exs", __DIR__)
+Code.require_file("support/png_fixture.exs", __DIR__)
+Code.require_file("support/store_pass_services.exs", __DIR__)
+Code.require_file("support/host_dispatch_double.exs", __DIR__)
 Code.require_file("support/qa_verification_support.exs", __DIR__)
 Code.require_file("support/agent_runner_progress_support.exs", __DIR__)
+Code.require_file("support/fake_adapter.exs", __DIR__)
+Code.require_file("support/ui_adapter_conformance.exs", __DIR__)
+Code.require_file("support/ui_adapter_window_checks.exs", __DIR__)
 
 System.put_env(
   "SYMPHONY_SECRET_KEY_BASE",
@@ -96,6 +102,10 @@ end
 # `mix test --include qa_dashboard_e2e`.
 ExUnit.configure(exclude: [:qa_dashboard_e2e | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
+# The UI driver conformance suite runs against a real adapter, only through
+# `mix ui_adapters.conformance <adapter>`, which includes it.
+ExUnit.configure(exclude: [:ui_adapter_conformance | Keyword.get(ExUnit.configuration(), :exclude, [])])
+
 # Tests never reach openrouter.ai: a test that needs the models API stubs this itself.
 offline_models_request = fn _url, _opts -> {:error, :network_disabled_in_tests} end
 Application.put_env(:symphony_elixir, :openrouter_models_request, offline_models_request)
@@ -108,6 +118,10 @@ end)
 # The ticket pull request lookup a repo poll starts never reaches GitHub in tests: a test that
 # needs it passes `:gh_runner` itself.
 Application.put_env(:symphony_elixir, :ticket_pull_request_gh_runner, fn _args, _opts -> {"gh is offline in tests", 1} end)
+
+# The comment that ends a pull request's run on a host never reaches GitHub in tests: a test that
+# reads it puts its own runner.
+Application.put_env(:symphony_elixir, :pull_request_run_gh_runner, fn _args, _opts -> {"gh is offline in tests", 1} end)
 
 # QA passes in tests find no leftover processes; a test that needs the real
 # process table passes `:table` itself.

@@ -1,0 +1,218 @@
+version: 2
+status: mapped
+
+environments:
+  workspace:
+    host: linux
+    requires:
+      - "android-sdk platform 37.0"
+    runtimes:
+      java: "21"
+      gradle: "9.8.0"
+    install:
+      - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0"'
+        source: ".github/workflows/ci.yml job build, step Install the Android SDK platform"
+      - run: "./gradlew --quiet assembleDebug writeRobolectricDeps"
+        source: "WORKFLOW.md hooks.after_create"
+    prepare:
+      - run: "git config core.hooksPath .githooks"
+        source: "WORKFLOW.md hooks.after_create; AGENTS.md Validation"
+      - run: |
+          if [ ! -f local.properties ]; then
+            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+            [ -d "$sdk" ] && echo "sdk.dir=$sdk" > local.properties
+          fi
+        source: "WORKFLOW.md hooks.after_create"
+    network:
+      - maven.google.com
+      - plugins.gradle.org
+      - services.gradle.org
+      - api.foojay.io
+    # Keep in step with compileSdk (gradle/libs.versions.toml) and the workflow files, as the repo says.
+
+projects:
+  - name: root
+    path: "."
+    ignore:
+      - gradle/wrapper/gradle-wrapper.jar
+    format:
+      - name: ktlint
+        check: "./gradlew ktlintCheck"
+        fix: "./gradlew ktlintFormat"
+        dir: root
+        when:
+          - "**/*.kt"
+          - "**/*.kts"
+          - "build-logic/**"
+          - ".editorconfig"
+          - "gradle/libs.versions.toml"
+        cost: fast
+        tool: ktlint
+        source: ".githooks/pre-push needs_ktlint; AGENTS.md Validation; ci.yml job build"
+    lint:
+      - name: android lint
+        check: "./gradlew lint"
+        dir: root
+        when:
+          - "**/*"
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml job build, step Lint, test, verify screenshots and build"
+    types:
+      - name: assemble debug
+        check: "./gradlew assembleDebug"
+        dir: root
+        when:
+          - "**/*"
+        cost: slow
+        tool: gradle
+        source: "AGENTS.md Validation (assembleDebug builds app and app-catalog and runs checkNoMaterialDependencies)"
+    tests:
+      - name: changelog script test
+        test_files:
+          - "scripts/release/changelog_test.sh"
+        run: "scripts/release/changelog_test.sh"
+        when:
+          - "scripts/release/changelog.sh"
+        tool: shell
+        source: ".github/workflows/ci.yml job build, step Test the release scripts"
+      - name: linear update script test
+        test_files:
+          - "scripts/release/linear_update_test.sh"
+        run: "scripts/release/linear_update_test.sh"
+        when:
+          - "scripts/release/linear_update.sh"
+        tool: shell
+        source: ".github/workflows/ci.yml job build, step Test the release scripts"
+      - name: pre-push hook test
+        test_files:
+          - ".githooks/pre-push_test.sh"
+        run: ".githooks/pre-push_test.sh"
+        when:
+          - ".githooks/pre-push"
+        tool: shell
+        source: ".github/workflows/ci.yml job build, step Test the git hooks"
+
+  - name: app
+    path: app
+    tests:
+      - name: unit and screenshot tests
+        test_files:
+          - "src/test/**"
+        run: "./gradlew :app:verifyRoborazziDebug"
+        dir: root
+        when:
+          - "core/designsystem/**"
+          - "core/ui/**"
+        tool: gradle
+        source: "ci.yml job build (testDebugUnitTest, verifyRoborazziDebug); AGENTS.md: verifyRoborazziDebug runs the module's unit tests; AGENTS.md dependency map"
+
+  - name: app-catalog
+    path: app-catalog
+    tests:
+      - name: unit and screenshot tests
+        test_files:
+          - "src/test/**"
+        run: "./gradlew :app-catalog:verifyRoborazziDebug"
+        dir: root
+        when:
+          - "core/designsystem/**"
+        tool: gradle
+        source: "ci.yml job build; AGENTS.md Validation and dependency map"
+
+  - name: core/designsystem
+    path: core/designsystem
+    tests:
+      - name: unit and screenshot tests
+        test_files:
+          - "src/test/**"
+        run: "./gradlew :core:designsystem:verifyRoborazziDebug"
+        dir: root
+        tool: gradle
+        source: "ci.yml job build; AGENTS.md Validation"
+
+  - name: core/ui
+    path: core/ui
+    tests:
+      - name: unit tests
+        test_files:
+          - "src/test/**"
+        run: "./gradlew :core:ui:testDebugUnitTest"
+        dir: root
+        when:
+          - "core/designsystem/**"
+        tool: gradle
+        source: "ci.yml job build; AGENTS.md Validation (no tests exist yet)"
+
+  - name: core/model
+    path: core/model
+    tests:
+      - name: unit tests
+        test_files:
+          - "src/test/**"
+        run: "./gradlew :core:model:testDebugUnitTest"
+        dir: root
+        tool: gradle
+        source: "ci.yml job build; AGENTS.md Validation (pure Kotlin module, alias of test)"
+
+  - name: core/domain
+    path: core/domain
+    tests:
+      - name: unit tests
+        test_files:
+          - "src/test/**"
+        run: "./gradlew :core:domain:testDebugUnitTest"
+        dir: root
+        when:
+          - "core/model/**"
+        tool: gradle
+        source: "ci.yml job build; AGENTS.md Validation and dependency map"
+
+  - name: core/data
+    path: core/data
+    ignore:
+      - "schemas/**"
+    tests:
+      - name: unit tests
+        test_files:
+          - "src/test/**"
+        run: "./gradlew :core:data:testDebugUnitTest"
+        dir: root
+        when:
+          - "core/model/**"
+          - "core/domain/**"
+        tool: gradle
+        source: "ci.yml job build; AGENTS.md Validation and dependency map"
+
+actions:
+  - name: record-screenshots
+    run: "./gradlew :core:designsystem:recordRoborazziDebug :app-catalog:recordRoborazziDebug :app:recordRoborazziDebug"
+    dir: "."
+    when_to_use: "After an intended UI change in core:designsystem, to re-record its screenshot references, then commit them."
+    source: "AGENTS.md Validation (re-record the touched modules and their dependents)"
+
+ci:
+  - name: build
+    box: tests
+    projects:
+      - root
+      - app
+      - app-catalog
+      - core/data
+      - core/designsystem
+      - core/domain
+      - core/model
+      - core/ui
+    trigger: always
+    source: ".github/workflows/ci.yml job build: lint, ktlint, unit tests, screenshots, assembleDebug, release script tests, hook test"
+  - name: release
+    box: none
+    projects:
+      - root
+    trigger: "workflow_run: CI completed on main, and manual workflow_dispatch for the Linear update"
+    source: ".github/workflows/release.yml (not a code check; signs and publishes APKs)"
+
+unmapped:
+  - what: "actionlint on changed .github/workflows files"
+    source: "AGENTS.md Validation"
+    reason: "The repository asks for it but gives no command and CI does not run it."

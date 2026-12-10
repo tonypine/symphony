@@ -76,6 +76,8 @@ public struct QueueRowModel: Equatable, Identifiable {
 }
 
 public struct QueueRow: View {
+    public var componentName: String
+
     /// How a row is drawn: at rest, under the pointer, or dragged.
     public enum Look: String, CaseIterable, Equatable {
         case rest, hover, dragged
@@ -119,6 +121,7 @@ public struct QueueRow: View {
         onOpen: ((String) -> Void)? = nil
     ) {
         self.row = row
+        self.componentName = Self.accessibilityIdentifier(row.identifier)
         self.numberWidth = numberWidth
         self.fractionWidth = fractionWidth
         self.look = look
@@ -226,7 +229,7 @@ public struct QueueRow: View {
         // The label also says it is dragged: a combined element's value does not always reach the tree mid-drag.
         .accessibilityLabel(Self.accessibilityLabel(row, picked: picked))
         .accessibilityValue(Self.accessibilityState(look, reorderable: reorderable, picked: picked))
-        .qaName(Self.accessibilityIdentifier(row.identifier))
+        .qaName(componentName)
         .accessibilityAction(named: "Start") { onStart() }
         .modifier(EpicActions(epic: row.epic, toggle: onToggle, toggleDone: onToggleDone))
     }
@@ -339,6 +342,8 @@ public struct QueueRow: View {
     }
 }
 
+extension QueueRow: NamedComponent {}
+
 /// A click on an epic's row opens and closes it (TP-1645); any other row takes no click. A click on the title opens the
 /// ticket's page instead (TP-1647): the title's own tap wins over the row's.
 private struct EpicToggle: ViewModifier {
@@ -375,6 +380,8 @@ private struct EpicActions: ViewModifier {
 /// both ends, in the 2 pt between the row above and the one below. A sub-row's line (`.drop-line.sub`) starts `indent`
 /// further in, at the sub-row's step (`indent(numberCell:)`).
 public struct QueueDropLine: View {
+    public var componentName = QAElementNames.queueDropLine
+
     let indent: CGFloat
 
     public init(indent: CGFloat = 0) {
@@ -398,13 +405,15 @@ public struct QueueDropLine: View {
             .allowsHitTesting(false)
             .accessibilityElement()
             .accessibilityLabel(Self.accessibilityLabel)
-            .qaName(Self.accessibilityIdentifier)
+            .qaName(componentName)
     }
 
     /// The line in the accessibility tree (TP-1610): where a drop would land, which a window test reads mid-drag.
     public static let accessibilityLabel = "Drop here"
     public static let accessibilityIdentifier = QAElementNames.queueDropLine
 }
+
+extension QueueDropLine: NamedComponent {}
 
 /// `--accent-glow` around `shape`, outside it only, as a CSS box-shadow draws.
 struct AccentGlow<S: Shape>: View {

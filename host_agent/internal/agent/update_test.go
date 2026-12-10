@@ -1,0 +1,336 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
+)
+
+const newBuild = "the new build"
+
+func sha(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// updating is an agent whose program is a file of its own, with a fake Symphony serving newBuild
+// as the agent's binary for this architecture, and the host's runs; exits keeps the codes it exited
+// with.
+func updating(t *testing.T) (*Agent, *Runs, *sandboxes, *[]int, *bytes.Buffer) {
+	t.Helper()
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "symphony-agent")
+	if err := os.WriteFile(executable, []byte("the old build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent/binary/"+selfupdate.Arch() {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(newBuild))
+	}))
+	t.Cleanup(server.Close)
+	runs, driver, _, _ := newRuns(t, filepath.Join(dir, "runs"))
+	var logs bytes.Buffer
+	exits := &[]int{}
+	a := &Agent{
+		Executable: executable, Digest: sha("the old build"), Log: log.New(&logs, "", 0),
+		Exit:   func(code int) { *exits = append(*exits, code) },
+		client: channel.New(server.URL+"/agent", "agc_1.secret"), runs: runs,
+	}
+	return a, runs, driver, exits, &logs
+}
+
+func update(t *testing.T, arch, digest string) commands.Command {
+	return command(t, map[string]any{"id": 7, "type": "agent.update", "arch": arch, "sha256": digest})
+}
+
+func program(t *testing.T, a *Agent) string {
+	t.Helper()
+	data, err := os.ReadFile(a.Executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// sandboxOf puts a ticket's sandbox on the host, as a started run leaves it.
+func sandboxOf(t *testing.T, runs *Runs, key string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(runs.Dir, "tickets", key), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnIdleAgentSwapsItsProgramAndExitsOnceSymphonyHasTheAck(t *testing.T) {
+	a, runs, driver, exits, logs := updating(t)
+	// A sandbox kept with no runner in it does not hold the update.
+	sandboxOf(t, runs, "formbricks-SY-1")
+	driver.state = sandbox.StateIdle
+	command := update(t, selfupdate.Arch(), sha(newBuild))
+	if err := a.handleHostCommand(context.Background(), command); err != nil {
+		t.Fatal(err)
+	}
+	if program(t, a) != newBuild {
+		t.Fatal("the program was not swapped")
+	}
+	if len(*exits) != 0 {
+		t.Fatal("the agent exited before Symphony had the ack")
+	}
+	// Until it exits, a run.start is refused: it comes again to the new build.
+	if err := runs.Handle(context.Background(), start(t, "run-2", runSpec)); err == nil || declined(err) || !strings.Contains(err.Error(), "updating itself") {
+		t.Fatalf("run.start = %v", err)
+	}
+	// The same update again changes nothing.
+	if err := a.handleHostCommand(context.Background(), command); err != nil {
+		t.Fatal(err)
+	}
+	a.restartAfterUpdate(command, nil)
+	if len(*exits) != 1 || (*exits)[0] != selfupdate.ExitCode {
+		t.Fatalf("exits = %v", *exits)
+	}
+	if !strings.Contains(logs.String(), "outcome=installed") {
+		t.Fatalf("logs: %s", logs.String())
+	}
+}
+
+func TestADownloadWhoseDigestIsNotTheOneSentIsDeclinedAndRunsGoOn(t *testing.T) {
+	a, runs, _, exits, logs := updating(t)
+	command := update(t, selfupdate.Arch(), sha("another build"))
+	if err := a.handleHostCommand(context.Background(), command); !declined(err) || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("err = %v", err)
+	}
+	if program(t, a) != "the old build" || runs.updating {
+		t.Fatal("a refused update changed the agent")
+	}
+	a.restartAfterUpdate(command, nil)
+	if len(*exits) != 0 {
+		t.Fatal("the agent exited with no update installed")
+	}
+	if !strings.Contains(logs.String(), "outcome=declined") {
+		t.Fatalf("logs: %s", logs.String())
+	}
+}
+
+func TestAnUpdateCutShortByTheAgentsStopIsRefused(t *testing.T) {
+	a, runs, _, _, _ := updating(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := a.handleHostCommand(ctx, update(t, selfupdate.Arch(), sha(newBuild))); err == nil || declined(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if runs.updating {
+		t.Fatal("the hold stayed")
+	}
+}
+
+func TestAnAgentWithARunnerRunningRefusesTheUpdate(t *testing.T) {
+	a, runs, driver, _, _ := updating(t)
+	sandboxOf(t, runs, "formbricks-SY-1")
+	driver.state = sandbox.StateRunning
+	err := a.handleHostCommand(context.Background(), update(t, selfupdate.Arch(), sha(newBuild)))
+	if !declined(err) || !strings.Contains(err.Error(), "a runner is running in sandbox formbricks-SY-1") {
+		t.Fatalf("err = %v", err)
+	}
+	if program(t, a) != "the old build" || runs.updating {
+		t.Fatal("a busy agent changed")
+	}
+}
+
+// unreadable is a sandbox driver whose sandboxes' state cannot be read.
+type unreadable struct{ *sandboxes }
+
+func (unreadable) Health(context.Context, sandbox.Sandbox) (sandbox.State, error) {
+	return "", errors.New("docker is not answering")
+}
+
+func TestASandboxWhoseStateIsUnknownHoldsTheUpdate(t *testing.T) {
+	a, runs, driver, _, _ := updating(t)
+	sandboxOf(t, runs, "formbricks-SY-1")
+	runs.Sandboxes = unreadable{driver}
+	if err := a.handleHostCommand(context.Background(), update(t, selfupdate.Arch(), sha(newBuild))); !declined(err) || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestARunStartingHoldsTheUpdate(t *testing.T) {
+	a, runs, driver, _, _ := updating(t)
+	driver.creating, driver.release = make(chan string), make(chan struct{})
+	done := make(chan error)
+	go func() { done <- runs.Handle(context.Background(), start(t, "run-1", runSpec)) }()
+	<-driver.creating
+	if err := a.handleHostCommand(context.Background(), update(t, selfupdate.Arch(), sha(newBuild))); !declined(err) || !strings.Contains(err.Error(), "run run-1 is starting") {
+		t.Fatalf("err = %v", err)
+	}
+	close(driver.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARunsCommandBeingCarriedOutHoldsTheUpdate(t *testing.T) {
+	a, runs, _, _, _ := updating(t)
+	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	if err := a.handleHostCommand(context.Background(), update(t, selfupdate.Arch(), sha(newBuild))); !declined(err) || !strings.Contains(err.Error(), "carrying out a run's command") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAnUpdateItCannotCarryOutIsDeclined(t *testing.T) {
+	a, _, _, _, _ := updating(t)
+	ctx := context.Background()
+	if err := a.handleHostCommand(ctx, update(t, "riscv64", sha(newBuild))); !declined(err) || !strings.Contains(err.Error(), "not riscv64") {
+		t.Fatalf("another architecture: %v", err)
+	}
+	if err := a.handleHostCommand(ctx, command(t, map[string]any{"id": 7, "type": "agent.update"})); !declined(err) {
+		t.Fatalf("no fields: %v", err)
+	}
+	if err := a.handleHostCommand(ctx, update(t, selfupdate.Arch(), a.Digest)); err != nil {
+		t.Fatalf("the build it runs: %v", err)
+	}
+	a.Executable = ""
+	if err := a.handleHostCommand(ctx, update(t, selfupdate.Arch(), sha(newBuild))); !declined(err) {
+		t.Fatalf("no program: %v", err)
+	}
+}
+
+func TestOnlyAnInstalledUpdateEndsTheAgent(t *testing.T) {
+	a, _, _, exits, _ := updating(t)
+	a.updateInstalled.Store(true)
+	a.restartAfterUpdate(commands.Command{Type: "run.stop"}, nil)
+	a.restartAfterUpdate(commands.Command{Type: commandAgentUpdate}, commands.Decline("busy"))
+	if len(*exits) != 0 {
+		t.Fatalf("exits = %v", *exits)
+	}
+}
+
+func TestAMachineDeclinesTheUpdateWhileItsVMChanges(t *testing.T) {
+	a, _, _, exits, _ := updating(t)
+	a.machine.changing.Lock()
+	err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha(newBuild)))
+	if !declined(err) || !strings.Contains(err.Error(), "a change of the host VM is going") {
+		t.Fatalf("err = %v", err)
+	}
+	a.machine.changing.Unlock()
+	// Idle, it updates, and holds the VM unchanged until it exits.
+	if err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha(newBuild))); err != nil {
+		t.Fatal(err)
+	}
+	if program(t, a) != newBuild || a.machine.changing.TryLock() {
+		t.Fatal("the machine did not update holding its VM")
+	}
+	a.restartAfterUpdate(update(t, selfupdate.Arch(), sha(newBuild)), nil)
+	if len(*exits) != 1 {
+		t.Fatalf("exits = %v", *exits)
+	}
+}
+
+func TestAMachineReleasesItsVMWhenTheUpdateFails(t *testing.T) {
+	a, _, _, _, _ := updating(t)
+	if err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha("another build"))); !declined(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if !a.machine.changing.TryLock() {
+		t.Fatal("the VM stayed held")
+	}
+}
+
+func TestTheReportCarriesTheBuildAndTheTrialEndsOnceAReportWasTakenAndTheStreamHeard(t *testing.T) {
+	a, _, _, _, logs := updating(t)
+	if err := selfupdate.Install(context.Background(), a.Executable, sha(newBuild), func(_ context.Context, out io.Writer) error {
+		_, err := out.Write([]byte(newBuild))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var report manifest.Report
+	a.putBuild(&report)
+	if report.AgentDigest != a.Digest || report.AgentArch != selfupdate.Arch() {
+		t.Fatalf("report = %+v", report)
+	}
+	a.commitUpdate()
+	if _, err := os.Stat(a.Executable + ".old"); err != nil {
+		t.Fatal("not on trial: the commit removed the old program")
+	}
+	a.OnTrial = true
+	a.reportTaken()
+	if _, err := os.Stat(a.Executable + ".old"); err != nil {
+		t.Fatal("a report alone ended the trial: the command stream was never heard")
+	}
+	a.commandStreamHeard()
+	a.reportTaken()
+	if _, err := os.Stat(a.Executable + ".old"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the trial did not end")
+	}
+	if strings.Count(logs.String(), "outcome=committed") != 1 {
+		t.Fatalf("logs: %s", logs.String())
+	}
+	// An agent that did not read its program reports no build.
+	var bare manifest.Report
+	(&Agent{}).putBuild(&bare)
+	if bare.AgentDigest != "" || bare.AgentArch != "" {
+		t.Fatalf("bare = %+v", bare)
+	}
+}
+
+func TestAnEndOfTrialThatFailsIsLogged(t *testing.T) {
+	a, _, _, _, logs := updating(t)
+	if err := os.Mkdir(a.Executable+".update", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a.OnTrial = true
+	a.commandStreamHeard()
+	a.reportTaken()
+	if !strings.Contains(logs.String(), "ending the new build's trial") {
+		t.Fatalf("logs: %s", logs.String())
+	}
+}
+
+func TestANewBuildWhoseTrialDidNotEndInTimeExitsToBeStartedAgain(t *testing.T) {
+	a, _, _, exits, logs := updating(t)
+	a.OnTrial, a.TrialTimeout = true, time.Millisecond
+	a.reportTaken()
+	a.watchTrial(context.Background())
+	if fmt.Sprint(*exits) != fmt.Sprint([]int{selfupdate.ExitCode}) || !strings.Contains(logs.String(), "trial did not end within 1ms") {
+		t.Fatalf("exits %v logs %s", *exits, logs.String())
+	}
+
+	ended, _, _, endedExits, _ := updating(t)
+	ended.OnTrial, ended.TrialTimeout = true, time.Millisecond
+	ended.reportTaken()
+	ended.commandStreamHeard()
+	ended.watchTrial(context.Background())
+	if len(*endedExits) != 0 {
+		t.Fatalf("an ended trial exited: %v", *endedExits)
+	}
+
+	stopped, _, _, stoppedExits, _ := updating(t)
+	stopped.OnTrial = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stopped.watchTrial(ctx)
+	(&Agent{}).watchTrial(ctx)
+	if len(*stoppedExits) != 0 {
+		t.Fatalf("a stopped agent exited: %v", *stoppedExits)
+	}
+}

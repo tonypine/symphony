@@ -296,7 +296,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     release = fn _ticket, _held -> {:error, :boom} end
 
     assert error(post(:unblock, %{"issue_identifier" => "MOT-60"}, [release: release] ++ moves)) ==
-             {502, "store_error", "couldn't lift the pause on MOT-60: :boom"}
+             {502, "store_error", "Symphony could not lift the pause on MOT-60. Its log has the details."}
   end
 
   test "undo takes the last move back", %{moves: moves} do
@@ -355,7 +355,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
                [github: __MODULE__.RefusingCloseGitHub, workspace: __MODULE__.FakeWorkspace] ++ moves
              )
            ) ==
-             {502, "restart_incomplete", "MOT-40 was not restarted: GitHub refused to close #{pr_url} (:forbidden)"}
+             {502, "restart_incomplete", "MOT-40 was not restarted: GitHub refused to close the pull request. Symphony's GitHub token lacks the permission."}
   end
 
   defmodule OpenGitHub do
@@ -401,7 +401,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     assert error(post(:backlog, %{"issue_identifier" => "MOT-404"}, moves)) == {404, "issue_not_found", "MOT-404 has no record in Symphony"}
 
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
-    assert error(post(:backlog, %{"issue_identifier" => "MOT-40"}, moves)) == {502, "linear_error", "Linear request failed: :boom"}
+    assert error(post(:backlog, %{"issue_identifier" => "MOT-40"}, moves)) == {502, "linear_error", "The Linear request failed. Its log has the details."}
     # The record keeps the move Linear refused; the next one starts from In Progress again.
     put_issues([%Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}])
 
@@ -421,7 +421,8 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :boom}])
 
     assert error(post(:backlog, %{"issue_identifier" => "MOT-40", "note" => "Later"}, moves)) ==
-             {502, "move_incomplete", "posted the comment on MOT-40 and moved it to Backlog in Symphony, but Linear refused the move (:boom); Symphony moves it in Linear again on its own"}
+             {502, "move_incomplete",
+              "posted the comment on MOT-40 and moved it to Backlog in Symphony, but Linear refused the move; Symphony moves it in Linear again on its own. Symphony hit an error it has no words for yet; its log has the details."}
   end
 
   # Told of a release build's answer, as `SymphonyElixir.ReleaseBuild.delivered/2` is.
@@ -482,7 +483,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     {:ok, %{id: id}} = Questions.ask(:symphony, request)
 
     assert DirectorMoves.decide_subject(%{picks: picks, question_id: id}, questions: AnsweredFirst) ==
-             {:error, {:conflict, "Could not answer the question #{id}: {:question_not_open, :answered}"}}
+             {:error, {:conflict, "Symphony could not answer the question. Its log has the details."}}
   end
 
   defp post(action, params, moves) do

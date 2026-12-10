@@ -631,7 +631,7 @@ defmodule SymphonyElixir.PrWatch.LifecycleTest do
       pid = start_by_record!()
       tick!(pid)
 
-      :ok = IdlePark.hold({:ticket, @repo_key, idle}, "TP-46", "In Progress", 2, watch(idle))
+      :ok = IdlePark.hold({:ticket, @repo_key, idle}, "TP-46", "In Progress", :changed_nothing, watch(idle))
       pr!("46", head_sha: "head-46-2", ci: :green)
       tick!(pid, 2)
 

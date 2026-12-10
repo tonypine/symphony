@@ -18,6 +18,7 @@ defmodule SymphonyElixir.TestSupport do
       alias SymphonyElixir.Codex.AppServer
       alias SymphonyElixir.Config
       alias SymphonyElixir.Config.Cache
+      alias SymphonyElixir.FirstTurnPrompt
       alias SymphonyElixir.HttpServer
       alias SymphonyElixir.Linear.Client
       alias SymphonyElixir.Linear.Issue
@@ -44,6 +45,7 @@ defmodule SymphonyElixir.TestSupport do
           put_ticket_record: 1,
           put_ticket_record: 2,
           on_ticket_record: 1,
+          local_run_profile: 0,
           restore_env: 2,
           linear_tracker: 0,
           linear_tracker: 1,
@@ -70,6 +72,8 @@ defmodule SymphonyElixir.TestSupport do
           ticket_verdicts: 1,
           ticket_dispatches: 1,
           ticket_records_unreadable: 1,
+          run_specs_unreadable: 1,
+          run_store_table_unreadable: 2,
           unix_socket_bind_probe: 0,
           unix_socket_bind_probe: 1,
           unix_socket_bind_supported?: 0,
@@ -103,6 +107,9 @@ defmodule SymphonyElixir.TestSupport do
         :ok = SymphonyElixir.TestSupport.clear_run_store!()
         stop_verification_port_pool()
         stop_default_http_server()
+        # The test repository names no clone, which holds every run on a host (`:no_clone`): a
+        # coding run goes to the stand-in dispatcher, unless a test of the real one opts out.
+        SymphonyElixir.HostDispatchDouble.install()
 
         on_exit(fn ->
           stop_verification_port_pool()
@@ -427,6 +434,14 @@ defmodule SymphonyElixir.TestSupport do
   end
 
   @doc """
+  The run profile of a `landing` run under the test's workflow: a kind that runs on this Mac.
+  The coding kinds go to a host's sandbox (`SymphonyElixir.RunKind.host_kinds/0`), so a test of
+  what a run does in its workspace here (its turns, its tools, how it ends) runs the ticket as this
+  kind, passed to `SymphonyElixir.AgentRunner.run/3` as `run_profile`.
+  """
+  def local_run_profile, do: hd(SymphonyElixir.Config.runs(SymphonyElixir.Config.settings!(), :landing))
+
+  @doc """
   Puts the ticket `issue_id`'s record in Symphony's store, belonging to `repo_key` (the test's
   configured repository when none is given), and keeps a record it already has. A run's tools find
   their repository through it (`SymphonyElixir.AgentTools.TicketRepo`), as in production.
@@ -497,6 +512,30 @@ defmodule SymphonyElixir.TestSupport do
     after
       definition = [attributes: [:issue_id, :repo_key, :record], disc_copies: [node()]]
       {:atomic, :ok} = :mnesia.create_table(:symphony_run_store_ticket_index, definition)
+    end
+  end
+
+  # Runs `fun` while the store can't read the runs on hosts' specs (their table, the totals, is
+  # gone), as a store refusal looks to every reader, then puts the table and its rows back.
+  def run_specs_unreadable(fun), do: run_store_table_unreadable(:symphony_run_store_totals, fun)
+
+  @doc "Runs `fun` with the run store's mnesia `table` gone, so every read of it fails; the table and its rows come back after."
+  def run_store_table_unreadable(table, fun) do
+    create_opts = [
+      attributes: :mnesia.table_info(table, :attributes),
+      type: :mnesia.table_info(table, :type),
+      index: :mnesia.table_info(table, :index),
+      disc_copies: [node()]
+    ]
+
+    rows = :mnesia.dirty_select(table, [{:_, [], [:"$_"]}])
+    {:atomic, :ok} = :mnesia.delete_table(table)
+
+    try do
+      fun.()
+    after
+      {:atomic, :ok} = :mnesia.create_table(table, create_opts)
+      Enum.each(rows, &:mnesia.dirty_write/1)
     end
   end
 
@@ -918,7 +957,6 @@ defmodule SymphonyElixir.TestSupport do
           tracker_team: nil,
           tracker_labels: [],
           tracker_assignee: nil,
-          tracker_active_states: ["Todo", "In Progress"],
           tracker_terminal_states: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"],
           tracker_phase_names: nil,
           tickets: nil,
@@ -1001,7 +1039,6 @@ defmodule SymphonyElixir.TestSupport do
     tracker_team = Keyword.get(config, :tracker_team)
     tracker_labels = Keyword.get(config, :tracker_labels)
     tracker_assignee = Keyword.get(config, :tracker_assignee)
-    tracker_active_states = Keyword.get(config, :tracker_active_states)
     tracker_terminal_states = Keyword.get(config, :tracker_terminal_states)
     tracker_phase_names = Keyword.get(config, :tracker_phase_names)
     tickets = Keyword.get(config, :tickets)
@@ -1076,7 +1113,6 @@ defmodule SymphonyElixir.TestSupport do
           team: tracker_team,
           labels: tracker_labels,
           assignee: tracker_assignee,
-          active_states: tracker_active_states,
           terminal_states: tracker_terminal_states,
           phase_names: tracker_phase_names,
           interval_ms: poll_interval_ms
@@ -1237,7 +1273,6 @@ defmodule SymphonyElixir.TestSupport do
       "      labels: #{yaml_value(config.labels)}",
       config.memory_issues_file && "  memory:\n    issues_file: #{yaml_value(config.memory_issues_file)}",
       "  states:",
-      "    active: #{yaml_value(config.active_states)}",
       "    terminal: #{yaml_value(config.terminal_states)}",
       phase_names_yaml(config.phase_names)
     ]
@@ -1535,6 +1570,7 @@ defmodule SymphonyElixir.TestSupport do
     |> maybe_put(:runs, repo_runs(repo_field(repo, :agent)))
     |> maybe_put(:acceptance_gate, repo_field(repo, :acceptance_gate))
     |> maybe_put(:manual_review, repo_field(repo, :manual_review))
+    |> maybe_put(:internet_access, repo_field(repo, :internet_access))
     |> maybe_put(:prefix, repo_field(repo, :prefix))
   end
 

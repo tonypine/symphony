@@ -1,0 +1,17 @@
+{
+  "name": "symphony-ui-adapter-web-playwright",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Symphony's web UI adapter: the UI driver protocol on stdio, driving Chromium through the Playwright library.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "prepare-artifact": "playwright install --only-shell chromium"
+  },
+  "dependencies": {
+    "playwright": "1.65.2"
+  }
+}

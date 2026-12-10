@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.IdlePark do
   @moduledoc """
-  The park of an idle run: the agent runner holds a ticket whose last turns made no new commit and
-  no state change in the phase it is in (`SymphonyElixir.AgentRunner`, `hold/6`). It never leaves
+  The park of an idle run: Symphony holds a ticket whose run made no new commit and no state change
+  in the phase it is in, or whose run's end waited on GitHub past its hour without a decision
+  (`SymphonyElixir.RunEnd`, `hold/7`). It never leaves
   the phase, so the PR and CI watcher keeps watching it (TP-1175). A Rework a person answered a
   question in is not parked when its run changes nothing: the runner hands its unchanged PR head
   back to Code Review with the answer as the reason (TP-1596), as an answered QA rework goes back to
@@ -9,7 +10,7 @@ defmodule SymphonyElixir.IdlePark do
   nothing after "Run it again" is parked again.
 
   A hold is a stop like a dispatch loop's (`SymphonyElixir.DispatchLoop`), so it asks its question
-  through the one path (`SymphonyElixir.Questions`, `hold_question_attrs/3`): "Run it again"
+  through the one path (`SymphonyElixir.Questions`, `hold_question_attrs/4`): "Run it again"
   (recommended), "Start it over from main" or "Keep it paused". The answer's option is Unblock,
   Restart or nothing (`SymphonyElixir.DispatchLoop.answer_move/1`). Beside the question the ticket's
   pause holds an `:environment` reason the Director may release (`reason/1`), which says why in plain
@@ -44,13 +45,16 @@ defmodule SymphonyElixir.IdlePark do
   @said_max 300
   @ended_outcomes ["skipped", "failed"]
 
+  @typedoc "Why a run is parked: it changed nothing, or its end waited on GitHub past its hour (on what, in plain words)."
+  @type cause :: :changed_nothing | {:waited, String.t()}
+
   @typedoc "What the idle run said on the ticket's history: its last note and its last skipped or failed step's reason."
   @type said :: %{optional(:note) => String.t(), optional(:step) => String.t()}
 
   @typedoc "The watcher's record of a ticket's PR, as far as a hold reads it."
   @type watch :: %{optional(:head_sha) => String.t() | nil, optional(:facts) => map(), optional(atom()) => term()}
 
-  @doc "How many turns in a row that change nothing park a run: its last #{@idle_turns}."
+  @doc "How many turns in a row that change nothing park a run: its last #{@idle_turns}; the backfill of an older park says it."
   @spec idle_turns() :: pos_integer()
   def idle_turns, do: @idle_turns
 
@@ -63,22 +67,22 @@ defmodule SymphonyElixir.IdlePark do
   def silent_bound, do: @silent_bound
 
   @doc """
-  The question a hold asks on the ticket `name` (its identifier), held in `phase` after `turns` idle
-  turns: a `SymphonyElixir.Questions.ask/3` request whose options are Unblock
+  The question a hold asks on the ticket `name` (its identifier), held in `phase` for `cause`
+  (`t:cause/0`): a `SymphonyElixir.Questions.ask/3` request whose options are Unblock
   ("#{DispatchLoop.option_label(:unblock)}", recommended), Restart
   ("#{DispatchLoop.option_label(:restart)}") and nothing ("#{DispatchLoop.option_label(:keep)}").
   Its `why` quotes what the run said (`said/2`): its last note and the reason of its last skipped or
   failed step, so the person reads the run's own reason (MOT-104, TP-1566).
   """
-  @spec hold_question_attrs(String.t(), String.t(), pos_integer(), said()) :: map()
-  def hold_question_attrs(name, phase, turns, said \\ %{}) when is_binary(name) and is_binary(phase) and is_integer(turns) and is_map(said) do
-    title = "#{name} is paused in #{phase}: its last #{turns} turns changed nothing"
+  @spec hold_question_attrs(String.t(), String.t(), cause(), said()) :: map()
+  def hold_question_attrs(name, phase, cause, said \\ %{}) when is_binary(name) and is_binary(phase) and is_map(said) do
+    title = "#{name} is paused in #{phase}: #{hold_title_cause(cause)}"
 
     %{
       title: title,
       question: "#{title}. Should Symphony run it again where it stopped, start it over from main, or keep it paused?",
       why:
-        "The last #{turns} turns on #{name} made no new commit, changed no file and moved it nowhere, so another turn would repeat them. " <>
+        hold_why_cause(name, cause) <>
           "Symphony keeps it in #{phase} with its work and goes on watching its pull request; the comment on the ticket says what it committed and pushed." <>
           said_why(said),
       if_unanswered: "#{name} stays paused in #{phase} until its pull request gets a new commit or its checks report.",
@@ -95,10 +99,20 @@ defmodule SymphonyElixir.IdlePark do
     }
   end
 
+  defp hold_title_cause(:changed_nothing), do: "its run changed nothing"
+  defp hold_title_cause({:waited, _wait}), do: "its run's end waited on GitHub for an hour"
+
+  defp hold_why_cause(name, :changed_nothing),
+    do: "The run on #{name} made no new commit, changed no file and moved it nowhere, so another run would repeat it. "
+
+  # What the wait was on is the hold's reason and the park's note; a question says it in plain words.
+  defp hold_why_cause(name, {:waited, _wait}),
+    do: "The run on #{name} ended, and for an hour GitHub gave Symphony nothing to decide what comes next from. "
+
   @doc """
-  Holds the ticket (named `name`) in `phase` after `turns` idle turns: its pause gets the reason
+  Holds the ticket (named `name`) in `phase` for `cause` (`t:cause/0`): its pause gets the reason
   that says why and what the PR read (`watch`, the watcher's record, nil when it has none), and the
-  hold's question (`hold_question_attrs/3`), which the Inbox lists. A question the store refuses is
+  hold's question (`hold_question_attrs/4`), which the Inbox lists. A question the store refuses is
   logged: the reason, which the Director releases with Unblock, holds the ticket on its own.
 
   `run_id` is the idle run's: its question quotes what that run said (`said/2`), nothing when nil.
@@ -108,20 +122,23 @@ defmodule SymphonyElixir.IdlePark do
   `head`, the record's head as its `earlier_head` and no CI, so neither the park's own push nor a
   late read of the older head lifts the hold (`settle/3`).
   """
-  @spec hold(Questions.ticket(), String.t(), String.t(), pos_integer(), watch() | nil, String.t() | nil, String.t() | nil) :: :ok
-  def hold({:ticket, _repo_key, issue_id} = ticket, name, phase, turns, watch, left_head \\ nil, run_id \\ nil)
-      when is_binary(name) and is_binary(phase) and is_integer(turns) do
-    text = "No progress: the last #{turns} turns in #{phase} made no new commit and no state change"
+  @spec hold(Questions.ticket(), String.t(), String.t(), cause(), watch() | nil, String.t() | nil, String.t() | nil) :: :ok
+  def hold({:ticket, _repo_key, issue_id} = ticket, name, phase, cause, watch, left_head \\ nil, run_id \\ nil)
+      when is_binary(name) and is_binary(phase) do
+    text = hold_text(phase, cause)
     waits_on = watch |> read_at() |> left_on(left_head) |> Map.put(:condition, @signal_reason)
     _ = Pauses.set(ticket, %{kind: :environment, waits_on: waits_on, text: String.slice(text, 0, 300), releasable: true})
 
-    case Questions.ask(ticket, hold_question_attrs(name, phase, turns, said(issue_id, run_id))) do
+    case Questions.ask(ticket, hold_question_attrs(name, phase, cause, said(issue_id, run_id))) do
       {:ok, _question} -> :ok
       {:error, reason} -> Logger.warning("Failed to ask the hold's question for #{name}: #{inspect(reason)}")
     end
 
     :ok
   end
+
+  defp hold_text(phase, :changed_nothing), do: "No progress: the run in #{phase} made no new commit and no state change"
+  defp hold_text(phase, {:waited, wait}), do: "No decision: the run's end in #{phase} waited an hour on GitHub (#{wait})"
 
   @doc """
   What the run `run_id` said on the ticket `issue_id`'s history: the text of its newest note and

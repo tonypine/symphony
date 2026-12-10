@@ -1,0 +1,232 @@
+defmodule SymphonyElixir.StepList do
+  @moduledoc """
+  The step list an Implementation, Rework, CI Fix or Review Feedback run follows (`kinds/0`):
+  Symphony's own, the same for every repository, which no repository and no `symphony.yml` can
+  change. A repository supplies only the commands, through its manifest's boxes
+  (`SymphonyElixir.RepoManifest`).
+
+  An Implementation run prepares the workspace (`prepare`: the toolchain's `install` and `prepare`
+  commands), writes the code (`code`, delegated), runs the code loop's fast checks on the changed
+  files (`fast_checks`: the `format` and `lint` entries whose `cost` is `fast`), then the end gate:
+  the `types` box with the slow `format` and `lint` entries (`types`), the build
+  (`build`: the `generated` box) and the tests in four tiers (`tests_last_failures`,
+  `tests_changed`, `tests_related`, `tests_wider`, `SymphonyElixir.TestRunner`), the end-to-end
+  suites of a repository whose manifest's products declare one (`e2e_tests`, `e2e_products/1`), the
+  plan's checks (`plan_checks`) and the handoff (`handoff`, delegated). Every machine step returns
+  to `code` on failure, as the handoff does when GitHub refuses the branch Symphony pushes there. A Rework run reads the open findings first (`findings`) and enters at
+  `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
+  Fix run enters at its own agent step (`fix`), runs again what failed on GitHub after the wider
+  tests (`failed_check`), and hands off with no plan check, as before.
+
+  A step bound to a box runs when an entry of that box applies to the changed files on the run's
+  host (`skip_reason/4`, through `SymphonyElixir.StaticChecks.entries/4` and
+  `SymphonyElixir.TestRunner.planned_commands/4`); a box the manifest leaves empty keeps its step,
+  which the walker ends as empty (`empty_reason/2`), never as passed or skipped.
+  """
+
+  alias SymphonyElixir.{RepoManifest, RunKind, StaticChecks, TestRunner}
+  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.StepList.Step
+
+  @manifest_path ".symphony/manifest.yml"
+  @static_checks %{
+    fast: [format: "fast", lint: "fast"],
+    types: [types: nil, format: "slow", lint: "slow"],
+    generated: [generated: nil]
+  }
+  @empty_words %{
+    fast: "fast format or lint check",
+    types: "types or slow format or lint check",
+    generated: "generated check",
+    tests: "test runner",
+    wider: "wider test run"
+  }
+  @tier_words %{last_failures: "last failures", changed: "changed tests", related: "related tests"}
+
+  @doc "The run kinds that follow the central list: Implementation, Rework, CI Fix and Review Feedback."
+  @spec kinds() :: [RunKind.t()]
+  def kinds, do: RunKind.coding_kinds()
+
+  @doc "Whether a run of `kind` follows the central list."
+  @spec coding_kind?(term()) :: boolean()
+  def coding_kind?(kind), do: kind in kinds()
+
+  @doc """
+  The steps a run of `kind` follows for a repository with `manifest`, in order (see the
+  moduledoc). The End-to-end tests step is in the list only when a product of the manifest declares
+  an end-to-end suite.
+  """
+  @spec steps(RunKind.t(), RepoManifest.t()) :: [Step.t()]
+  def steps(:implementation, %RepoManifest{} = manifest), do: [prepare() | coding_steps(manifest, "code")]
+  def steps(kind, %RepoManifest{} = manifest) when kind in [:rework, :review_feedback], do: [findings() | coding_steps(manifest, "code")]
+  def steps(:ci_fix, %RepoManifest{} = manifest), do: ci_fix_steps(manifest)
+
+  @doc "The products of `manifest` that declare an end-to-end suite (`e2e`), whose suites the End-to-end tests step runs."
+  @spec e2e_products(RepoManifest.t()) :: [Product.t()]
+  def e2e_products(%RepoManifest{products: products}), do: Enum.filter(products, &match?(%Product{e2e: %Product.E2e{}}, &1))
+
+  @doc """
+  The products whose whole end-to-end suite a change to `files` (relative to the workspace) runs:
+  those with a suite whose path a file is under (a product at `.` holds every file), and every one
+  with a suite when the manifest itself changed.
+  """
+  @spec e2e_products(RepoManifest.t(), [String.t()]) :: [Product.t()]
+  def e2e_products(%RepoManifest{} = manifest, files) do
+    products = e2e_products(manifest)
+    if @manifest_path in files, do: products, else: Enum.filter(products, fn product -> Enum.any?(files, &under?(&1, product.path)) end)
+  end
+
+  defp under?(_file, "."), do: true
+  defp under?(file, path), do: file == path or String.starts_with?(file, String.trim_trailing(path, "/") <> "/")
+
+  @doc """
+  The static checks of the manifest a step runs (`SymphonyElixir.StaticChecks`): each box with the
+  `cost` of its entries that run (nil for any); none for any other step.
+  """
+  @spec checks(Step.t()) :: [{StaticChecks.box(), String.t() | nil}]
+  def checks(%Step{box: box}), do: Map.get(@static_checks, box, [])
+
+  @doc """
+  Whether `step` has nothing to run in `manifest` at all, whatever changed: a box step whose box
+  the manifest leaves empty, or `prepare` with no `install` or `prepare` command. Its run is
+  empty, never passed.
+  """
+  @spec empty?(Step.t(), RepoManifest.t()) :: boolean()
+  def empty?(%Step{} = step, %RepoManifest{} = manifest) do
+    if manifest_step?(step) do
+      case toolchain(manifest) do
+        nil -> true
+        toolchain -> entries(step, toolchain) == []
+      end
+    else
+      false
+    end
+  end
+
+  @doc "Why `step` is empty in `manifest` (`empty?/2`): what the manifest lacks; nil when it is not."
+  @spec empty_reason(Step.t(), RepoManifest.t()) :: String.t() | nil
+  def empty_reason(%Step{} = step, %RepoManifest{} = manifest) do
+    if empty?(step, manifest), do: "the repository's manifest has no #{empty_words(step)}"
+  end
+
+  @doc """
+  Why `step`, not empty (`empty_reason/2`), does not run for `files` (the changed files, relative
+  to the workspace) on the run's host: no entry of its box applies to them; nil when it runs or is
+  empty. `opts`: `:host` (`:linux` or `:macos`, default the toolchain's) and `:last_failures` (the
+  test files the last run failed). A step of Symphony's own or an agent step is never the
+  manifest's to skip.
+  """
+  @spec skip_reason(Step.t(), RepoManifest.t(), [String.t()], keyword()) :: String.t() | nil
+  def skip_reason(%Step{} = step, %RepoManifest{} = manifest, files, opts) do
+    if manifest_step?(step) and not empty?(step, manifest) and command_lines(step, manifest, files, opts) == [],
+      do: not_applying(step)
+  end
+
+  @doc """
+  The manifest's commands `step` runs for `files` on the run's host, as the manifest writes them
+  (`opts` as `skip_reason/4`'s): each applying check's `check` (else its `fix`), a `generated`
+  entry's `run`, each planned test command, or `prepare`'s `install` and `prepare` commands. None
+  for a step of Symphony's own or an agent step.
+  """
+  @spec command_lines(Step.t(), RepoManifest.t(), [String.t()], keyword()) :: [String.t()]
+  def command_lines(%Step{} = step, %RepoManifest{} = manifest, files, opts) do
+    case {manifest_step?(step), toolchain(manifest)} do
+      {true, %Toolchain{} = toolchain} -> applying_commands(step, toolchain, files, opts)
+      _none -> []
+    end
+  end
+
+  defp applying_commands(%Step{id: "prepare"} = step, toolchain, _files, _opts), do: Enum.map(entries(step, toolchain), & &1["run"])
+
+  defp applying_commands(%Step{box: box, tier: tier}, toolchain, files, opts) when box in [:tests, :wider],
+    do: TestRunner.planned_commands(toolchain, tier, files, opts)
+
+  defp applying_commands(%Step{} = step, toolchain, files, opts) do
+    for {box, cost} <- checks(step),
+        entry <- StaticChecks.entries(toolchain, box, files, host: Keyword.get(opts, :host), cost: cost),
+        do: entry["check"] || entry["fix"] || entry["run"]
+  end
+
+  @doc "Whether `step` runs commands the manifest names: `prepare`, or a step bound to one of its boxes."
+  @spec manifest_step?(Step.t()) :: boolean()
+  def manifest_step?(%Step{id: "prepare"}), do: true
+  def manifest_step?(%Step{box: box}), do: box != nil
+
+  @doc """
+  Every entry of `manifest` that `step` may run, on any host and whatever changed, as the manifest
+  writes it: `prepare`'s `install` and `prepare` commands, the checks of the step's boxes at its
+  cost, the test runners or the wider runs. None for a step of Symphony's own, an agent step or a
+  manifest with no toolchain.
+  """
+  @spec manifest_entries(Step.t(), RepoManifest.t()) :: [map()]
+  def manifest_entries(%Step{} = step, %RepoManifest{} = manifest) do
+    case {manifest_step?(step), toolchain(manifest)} do
+      {true, %Toolchain{} = toolchain} -> entries(step, toolchain)
+      _none -> []
+    end
+  end
+
+  defp toolchain(%RepoManifest{toolchains: [toolchain | _rest]}), do: toolchain
+  defp toolchain(%RepoManifest{}), do: nil
+
+  # Every entry of the step's box, on any host.
+  defp entries(%Step{id: "prepare"}, toolchain), do: toolchain.install ++ toolchain.prepare
+  defp entries(%Step{box: :tests}, toolchain), do: toolchain.tests
+  defp entries(%Step{box: :wider}, toolchain), do: toolchain.wider
+
+  defp entries(%Step{} = step, toolchain) do
+    for {box, cost} <- checks(step), entry <- Map.fetch!(toolchain, box), cost in [nil, entry["cost"]], do: entry
+  end
+
+  defp empty_words(%Step{id: "prepare"}), do: "install or prepare command"
+  defp empty_words(%Step{box: box}), do: Map.fetch!(@empty_words, box)
+
+  defp not_applying(%Step{box: :tests, tier: tier}), do: "no test of the repository's manifest runs in the #{Map.fetch!(@tier_words, tier)} tier"
+  defp not_applying(%Step{box: :wider}), do: "no wider test run of the repository's manifest applies to the changed files"
+  defp not_applying(%Step{box: box}), do: "no #{box} check of the repository's manifest applies to the changed files"
+
+  defp coding_steps(manifest, agent_step) do
+    [code_step(agent_step) | check_steps(agent_step)] ++
+      e2e_tests(manifest, agent_step) ++
+      [plan_checks(agent_step), handoff("Hand off: push and open the pull request", agent_step)]
+  end
+
+  defp ci_fix_steps(manifest) do
+    [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | check_steps("fix")] ++
+      [
+        %Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}
+        | e2e_tests(manifest, "fix")
+      ] ++ [handoff("Hand off: push the fix", "fix")]
+  end
+
+  defp code_step(agent_step), do: %Step{id: agent_step, title: "Write the code", mode: "delegated"}
+
+  defp handoff(title, agent_step), do: %Step{id: "handoff", title: title, mode: "delegated", on_fail: agent_step}
+
+  defp prepare, do: %Step{id: "prepare", title: "Prepare the workspace", mode: "machine", timeout_ms: 1_800_000}
+
+  defp findings, do: %Step{id: "findings", title: "Read the open findings", mode: "machine", timeout_ms: 60_000, on_fail: "code"}
+
+  defp check_steps(agent_step) do
+    [
+      %Step{id: "fast_checks", title: "Format and lint", mode: "machine", box: :fast, timeout_ms: 600_000},
+      %Step{id: "types", title: "Types and slow checks", mode: "machine", box: :types, timeout_ms: 1_800_000},
+      %Step{id: "build", title: "Build", mode: "machine", box: :generated, timeout_ms: 900_000},
+      %Step{id: "tests_last_failures", title: "Tests that failed last", mode: "machine", box: :tests, tier: :last_failures, timeout_ms: 1_800_000},
+      %Step{id: "tests_changed", title: "Changed tests", mode: "machine", box: :tests, tier: :changed, timeout_ms: 1_800_000},
+      %Step{id: "tests_related", title: "Related tests", mode: "machine", box: :tests, tier: :related, timeout_ms: 1_800_000},
+      %Step{id: "tests_wider", title: "Wider tests", mode: "machine", box: :wider, tier: :wider, timeout_ms: 3_600_000}
+    ]
+    |> Enum.map(&Map.put(&1, :on_fail, agent_step))
+  end
+
+  # A suite on the host's desktop waits for the desktop lock while a QA pass holds it, within the step's time.
+  defp e2e_tests(manifest, agent_step) do
+    if e2e_products(manifest) == [],
+      do: [],
+      else: [%Step{id: "e2e_tests", title: "End-to-end tests", mode: "machine", timeout_ms: 7_200_000, on_fail: agent_step}]
+  end
+
+  # The guard reads the ticket's events and runs no shell: a ticket with no plan passes it at once.
+  defp plan_checks(agent_step), do: %Step{id: "plan_checks", title: "The plan's checks are proved", mode: "machine", timeout_ms: 60_000, on_fail: agent_step}
+end

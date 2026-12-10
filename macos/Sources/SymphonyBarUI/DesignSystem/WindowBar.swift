@@ -70,6 +70,8 @@ public struct WindowBarActions {
 /// needs the Director, and Refresh. The window drags by it, and a double-click on it does what one on a title bar does.
 /// VoiceOver reads it as one group, "Toolbar", in that order, which is also the keyboard's.
 public struct WindowBar<Switch: View, Results: View>: View {
+    public var componentName = "window-bar"
+
     let controls: WindowBarControls
     let actions: WindowBarActions
     @Binding var findText: String
@@ -98,7 +100,9 @@ public struct WindowBar<Switch: View, Results: View>: View {
         self.findResults = findResults()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let bar = DesignTokens.WindowBar.self
         HStack(spacing: bar.gap) {
             IconButton(bar.sidebarSymbol, help: WindowBarText.sidebar(shown: controls.sidebarShown), size: bar.control, action: actions.toggleSidebar)
@@ -163,6 +167,8 @@ public struct WindowBar<Switch: View, Results: View>: View {
     }
 
 }
+
+extension WindowBar: NamedComponent {}
 
 /// The window's glass bars' material (`--material-glass` with `--material-blur`): the window bar over the page's top
 /// and the status line under it (TP-1498). Solid under Reduce Transparency and offscreen, which draws no material.

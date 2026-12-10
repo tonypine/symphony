@@ -261,7 +261,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     assert log =~ "Async Linear task retry_refresh exited before replying: :killed"
     state = get_orchestrator_state(pid)
-    assert %{attempt: 2, error: "retry issue refresh failed: {:task_exit, :killed}"} = state.retry_attempts[issue.id]
+    assert %{attempt: 2, error: "Symphony could not read the ticket from Linear before its retry. Its process was killed."} = state.retry_attempts[issue.id]
     assert MapSet.member?(state.claimed, issue.id)
     Process.cancel_timer(state.retry_attempts[issue.id].timer_ref)
 
@@ -691,7 +691,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
   test "orchestrator keeps transcript available when running issue becomes watched" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -811,7 +810,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
   test "orchestrator serves a tracked ticket's connected tickets, keeping what its run read once it is watched" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -2168,7 +2166,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     run_record = wait_for_run_record(&(&1.run_id == run_id))
     assert run_record.status == "budget_exhausted"
-    assert run_record.error =~ "token budget exhausted"
+    assert run_record.error =~ "The run spent its token budget"
 
     assert run_record.tokens == %{
              input_tokens: 7,
@@ -2279,7 +2277,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
               snapshot.running == [] and get_in(snapshot, [:workspace_lifecycle, :quota_paused]) == true
             end)
 
-          assert snapshot.workspace_lifecycle.quota_reason =~ "workspace free space below threshold"
+          assert snapshot.workspace_lifecycle.quota_reason =~ "has less free space than the minimum Symphony needs"
           assert snapshot.workspace_lifecycle.min_free_bytes == 9_000_000_000_000_000
 
           # The startup lifecycle check can mark the quota paused before the poll
@@ -3200,7 +3198,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert File.read!(uncommitted) == "work in progress\n"
     assert SymphonyElixir.TicketEvents.query(issue.id, types: ["workspace.removed"]) == []
 
-    assert [%{run_id: ^run_id, status: "stopped", error: "agent stopped by operator"}] =
+    assert [%{run_id: ^run_id, status: "stopped", error: "You stopped the run."}] =
              RunStore.list_runs()
 
     assert {:ok, %{stopped: false, issue_id: "MT-STOP"}} =
@@ -3251,7 +3249,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     send(cleanup_pid, :release_slow_stop_session)
     assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :shutdown}, 5_000
 
-    assert [%{run_id: ^run_id, status: "stopped", error: "agent stopped by operator"}] =
+    assert [%{run_id: ^run_id, status: "stopped", error: "You stopped the run."}] =
              RunStore.list_runs()
   end
 
@@ -3366,13 +3364,13 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert %{status: "stopped", error: error} =
              wait_for_run_record(fn
                %{run_id: ^run_id, error: error} when is_binary(error) ->
-                 String.contains?(error, "stop_session cleanup failed")
+                 String.contains?(error, "Symphony could not close the agent's session.")
 
                _record ->
                  false
              end)
 
-    assert error =~ ":remote_cleanup_failed"
+    assert error =~ "Symphony could not close the agent's session. The cleanup on the host failed."
   end
 
   test "stop_running records stop_session cleanup start failures in run history" do
@@ -3422,13 +3420,13 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert %{status: "stopped", error: error} =
              wait_for_run_record(fn
                %{run_id: ^run_id, error: error} when is_binary(error) ->
-                 String.contains?(error, "cleanup_task_start_failed")
+                 String.contains?(error, "Symphony could not start the cleanup.")
 
                _record ->
                  false
              end)
 
-    assert error =~ ":task_supervisor_unavailable"
+    assert error =~ "Symphony could not start the cleanup."
   end
 
   test "stop_running succeeds before agent session metadata arrives" do
@@ -3470,7 +3468,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     refute_receive :agent_stop_session_called, 50
     assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :shutdown}, @min_wait_ms
 
-    assert [%{run_id: ^run_id, status: "stopped", error: "agent stopped by operator"}] =
+    assert [%{run_id: ^run_id, status: "stopped", error: "You stopped the run."}] =
              RunStore.list_runs()
   end
 
@@ -3607,7 +3605,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
   test "active state set includes the phase states, but never Plan Review" do
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       repos: [
         [key: "default", workflow: Workflow.workflow_file_path(), team: "Test"]
       ]
@@ -3830,7 +3827,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert due_in_ms > 0
   end
 
-  test "orchestrator retry error includes local codex stderr from port exits" do
+  test "a port exit retries saying the exit status, and its stderr goes to the log" do
     write_workflow_file!(Workflow.workflow_file_path())
 
     issue = %Issue{
@@ -3861,24 +3858,33 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     put_running_run!(issue, run_id, started_at)
     put_running_entry(pid, issue, running_entry)
 
-    send(pid, {:DOWN, worker_ref, :process, worker_pid, {:port_exit, 1, %{stderr: "fatal: missing --verbose flag"}}})
+    log =
+      capture_log(fn ->
+        send(pid, {:DOWN, worker_ref, :process, worker_pid, {:port_exit, 1, %{stderr: "fatal: missing --verbose flag"}}})
 
-    snapshot =
-      wait_for_snapshot(pid, fn
-        %{retrying: [%{issue_id: "issue-port-exit-stderr"}]} -> true
-        _ -> false
+        send(
+          self(),
+          {:snapshot,
+           wait_for_snapshot(pid, fn
+             %{retrying: [%{issue_id: "issue-port-exit-stderr"}]} -> true
+             _ -> false
+           end)}
+        )
       end)
+
+    assert_received {:snapshot, snapshot}
+    assert log =~ "fatal: missing --verbose flag"
 
     assert [
              %{
                issue_id: "issue-port-exit-stderr",
                identifier: "MT-STDERR",
-               error: "agent exited: port_exit 1; stderr: fatal: missing --verbose flag"
+               error: "The agent's process exited with status 1."
              }
            ] = snapshot.retrying
   end
 
-  test "orchestrator retry error includes claude diagnostic output from exit statuses" do
+  test "an exit status retries saying it, and the agent's diagnostic output goes to the log" do
     write_workflow_file!(Workflow.workflow_file_path())
 
     issue = %Issue{
@@ -3909,19 +3915,28 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     put_running_run!(issue, run_id, started_at)
     put_running_entry(pid, issue, running_entry)
 
-    send(pid, {:DOWN, worker_ref, :process, worker_pid, {:exit_status, 7, %{stderr: "fatal: bad claude flag"}}})
+    log =
+      capture_log(fn ->
+        send(pid, {:DOWN, worker_ref, :process, worker_pid, {:exit_status, 7, %{stderr: "fatal: bad claude flag"}}})
 
-    snapshot =
-      wait_for_snapshot(pid, fn
-        %{retrying: [%{issue_id: "issue-exit-status-stderr"}]} -> true
-        _ -> false
+        send(
+          self(),
+          {:snapshot,
+           wait_for_snapshot(pid, fn
+             %{retrying: [%{issue_id: "issue-exit-status-stderr"}]} -> true
+             _ -> false
+           end)}
+        )
       end)
+
+    assert_received {:snapshot, snapshot}
+    assert log =~ "fatal: bad claude flag"
 
     assert [
              %{
                issue_id: "issue-exit-status-stderr",
                identifier: "MT-CLAUDE-STDERR",
-               error: "agent exited: exit_status 7; stderr: fatal: bad claude flag"
+               error: "The agent's process exited with status 7."
              }
            ] = snapshot.retrying
   end
@@ -3943,7 +3958,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     }
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -4160,7 +4174,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     pull_request_url = "https://github.com/example/repo/pull/789"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -4302,7 +4315,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     started_at = DateTime.add(ended_at, -120, :second)
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -4377,7 +4389,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     run_id = "run-terminal-restart"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -4498,7 +4509,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     run_id = "run-shipped-rollover"
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_active_states: ["Todo", "In Progress"],
       tracker_terminal_states: ["Done", "Canceled"]
     )
 
@@ -5223,7 +5233,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
              attempt: 1,
              due_at_ms: due_at_ms,
              identifier: "MT-STALL",
-             error: "stalled for " <> _
+             error: "The agent showed no activity for " <> _
            } = state.retry_attempts[issue_id]
 
     # The first failure retry backs off 10 s from when the stall check ran.
@@ -5232,7 +5242,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     send(pid, :watchdog_tick)
 
-    assert %{attempt: 1, error: "stalled for " <> _} = get_orchestrator_state(pid).retry_attempts[issue_id]
+    assert %{attempt: 1, error: "The agent showed no activity for " <> _} = get_orchestrator_state(pid).retry_attempts[issue_id]
   end
 
   test "a workspace hook holds the first-turn stall check and the watchdog until its own deadline" do
@@ -5319,7 +5329,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     refute Map.has_key?(state.running, issue_id)
     refute Process.alive?(worker_pid)
-    assert %{attempt: 1, error: "stalled for " <> _} = state.retry_attempts[issue_id]
+    assert %{attempt: 1, error: "The agent showed no activity for " <> _} = state.retry_attempts[issue_id]
   end
 
   test "the watchdog alone waits out a workspace hook's deadline, whatever the last transcript event" do
@@ -5401,7 +5411,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
       assert_receive :agent_stop_session_called, @min_wait_ms
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :shutdown}, @min_wait_ms
-      assert %{error: "stalled for " <> _} = wait_for_retry!(pid, issue)
+      assert %{error: "The agent showed no activity for " <> _} = wait_for_retry!(pid, issue)
     end
 
     test "do not restart as stuck a run waiting on Linear between turns past the no-progress threshold" do
@@ -5453,7 +5463,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       run_stall_check(pid)
 
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :shutdown}, @min_wait_ms
-      assert %{error: "stalled for " <> _} = wait_for_retry!(pid, issue)
+      assert %{error: "The agent showed no activity for " <> _} = wait_for_retry!(pid, issue)
 
       pid =
         start_linear_wait_orchestrator!(:LinearNoWaitWatchdogOrchestrator,
@@ -5562,7 +5572,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       run_stall_check(pid)
 
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :shutdown}, @min_wait_ms
-      assert %{error: "stalled for " <> _} = wait_for_retry!(pid, issue)
+      assert %{error: "The agent showed no activity for " <> _} = wait_for_retry!(pid, issue)
     end
   end
 

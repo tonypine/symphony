@@ -1,0 +1,115 @@
+defmodule SymphonyElixirWeb.RunApiController do
+  @moduledoc """
+  The Run API: what a runner in a remote sandbox calls, authenticated by its run token
+  (`SymphonyElixirWeb.Plugs.RunCredential`) and reached over the tailnet like the agent channel.
+
+      POST /run-api/:run_id/reports  {protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}
+                                         -> {"applied_through"}
+      POST /run-api/:run_id/questions {step_id, title, question, why, if_unanswered, recommendation_reason, options}
+                                         -> {"question_id", "answer"}
+      POST /run-api/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}
+      GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer", "proof_claims"}
+
+  The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
+  last `seq` applied in a row, which the runner resends from. A `protocol` other than this
+  engine's or the one before it (`SymphonyElixir.RemoteRuns.RunSpec.accepted_protocols/0`) is `426`.
+  A refusal is `{"error": {"code", "message"}}`: `401` for a token that does not open the run (the
+  plug), `404` for a run Symphony has no record of, `422` for a malformed body or any invalid report
+  (`error.reports` names each one's `seq` and reasons; nothing of the batch is applied) and `503`
+  when storage failed (what was applied stays; `error.applied_through` is where to resend from). The router keeps
+  Phoenix from logging the parameters (`log: false`): reports carry output.
+
+  A question goes through the one decision path (`SymphonyElixir.RemoteRuns.RunQuestions`):
+  `answer` is null while it is open, and the Director's answer (`text`, `option`, `label`) once the
+  run asks again a question it answered; `422`
+  (`invalid_question`) for a body of the wrong shape or one the writing standard refuses, with the
+  standard's message, `404` for a run Symphony has no spec of and `503` when it could not be stored.
+  A forwarded tool (`SymphonyElixir.RemoteRuns.ForwardedTools`) answers `200` with its MCP result,
+  a refusal of the tool's own included (`isError`); `404` (`not_forwarded`) for a tool the runner
+  answers itself or no tool at all, `404` (`not_found`) for a run with no spec and `422`
+  (`invalid_arguments`) for a body that is not a JSON object.
+
+  The open checks are read now from the ticket's ledger, as the plan's checks step reads them on the
+  Mac (`SymphonyElixir.PhaseSteps.LocalSink`), with what a refusal of them would answer
+  (`SymphonyElixir.ChecksHold.refusal_answer/3`, `retry` or `ask`): the spec's copy is as old as
+  the dispatch. `proof_claims` are the proved checks whose proof the step judges before the handoff
+  (`SymphonyElixir.TicketJourney.proof_claims/1`). `404` for a run Symphony has no spec of.
+  """
+
+  use Phoenix.Controller, formats: [:json]
+
+  alias Plug.Conn
+  alias SymphonyElixir.{ChecksHold, RunStore}
+  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
+
+  @spec reports(Conn.t(), map()) :: Conn.t()
+  def reports(conn, %{"protocol" => protocol, "reports" => reports}) when is_integer(protocol) and is_list(reports) do
+    cond do
+      protocol not in RunSpec.accepted_protocols() -> refuse(conn, 426, "upgrade_required", "Run API protocol #{RunSpec.protocol()} is required")
+      not Enum.all?(reports, &report?/1) -> refuse(conn, 422, "invalid_reports", "Every report needs an integer seq of 1 or more, a type and a payload object")
+      true -> apply_reports(conn, reports)
+    end
+  end
+
+  def reports(conn, _params), do: refuse(conn, 422, "invalid_reports", "A body of protocol and reports is required")
+
+  defp apply_reports(conn, reports) do
+    case Report.apply(conn.assigns.run_id, reports) do
+      {:ok, applied_through} -> json(conn, %{applied_through: applied_through})
+      {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
+      {:error, {:invalid, problems}} -> refuse(conn, 422, "invalid_reports", "Nothing was applied", reports: problems)
+      {:error, {:unavailable, applied_through}} -> refuse(conn, 503, "unavailable", "Resend from applied_through", applied_through: applied_through)
+    end
+  end
+
+  @spec questions(Conn.t(), map()) :: Conn.t()
+  def questions(conn, _params) do
+    case RunQuestions.ask(conn.assigns.run_id, conn.body_params) do
+      {:ok, %{id: question_id, answer: answer}} -> json(conn, %{question_id: question_id, answer: answer})
+      {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
+      {:error, {:invalid, message}} -> refuse(conn, 422, "invalid_question", message)
+      {:error, _reason} -> refuse(conn, 503, "unavailable", "The question could not be stored; ask again")
+    end
+  end
+
+  # The body is the MCP arguments, a JSON object; any other JSON comes wrapped in `_json`.
+  @spec tools(Conn.t(), map()) :: Conn.t()
+  def tools(conn, %{"name" => name}) do
+    arguments = if Map.has_key?(conn.body_params, "_json"), do: :not_an_object, else: conn.body_params
+
+    case ForwardedTools.call(conn.assigns.run_id, name, arguments) do
+      {:ok, result} -> json(conn, result)
+      {:error, :not_forwarded} -> refuse(conn, 404, "not_forwarded", "#{name} is not a tool Symphony answers for a run")
+      {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
+      {:error, :invalid_arguments} -> refuse(conn, 422, "invalid_arguments", "The body must be the tool's arguments as a JSON object")
+    end
+  end
+
+  @spec unproved_checks(Conn.t(), map()) :: Conn.t()
+  def unproved_checks(conn, _params) do
+    run_id = conn.assigns.run_id
+
+    case RunSpec.stored(run_id) do
+      {:ok, %{ticket: ticket} = spec} ->
+        events = with {:error, _reason} <- RunStore.list_ticket_events(ticket.issue_id, []), do: []
+        checks = LocalSink.unproved_checks(%{issue_id: ticket.issue_id})
+        answer = ChecksHold.refusal_answer(events, run_id, to_string(spec.kind))
+        claims = TicketContext.encode_checks(LocalSink.proof_claims(%{issue_id: ticket.issue_id}))
+        open = TicketContext.encode_checks(checks)
+        json(conn, %{unproved_checks: open, refused_checks_answer: answer, proof_claims: claims})
+
+      {:error, :unknown_run} ->
+        refuse(conn, 404, "not_found", "No such run")
+    end
+  end
+
+  defp report?(%{"seq" => seq, "type" => type, "payload" => payload}), do: is_integer(seq) and seq >= 1 and is_binary(type) and is_map(payload)
+  defp report?(_report), do: false
+
+  defp refuse(conn, status, code, message, details \\ []) do
+    conn
+    |> put_status(status)
+    |> json(%{error: Map.merge(%{code: code, message: message}, Map.new(details))})
+  end
+end

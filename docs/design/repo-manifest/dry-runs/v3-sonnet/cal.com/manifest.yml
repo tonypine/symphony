@@ -1,0 +1,853 @@
+version: 3
+status: mapped
+environments:
+  workspace:
+    runtimes:
+      node: '22'
+      yarn: 4.12.0
+    install:
+    - run: yarn install --inline-builds
+      env:
+        HUSKY: '0'
+        YARN_ENABLE_IMMUTABLE_INSTALLS: 'false'
+      source: .github/actions/yarn-install/action.yml (Install dependencies, env block); package.json packageManager
+    - run: yarn prisma generate
+      source: .github/workflows/unit-tests.yml; package.json scripts.prisma
+    prepare:
+    - run: cp .env.example .env
+      source: README.md Setup step 4
+    secrets:
+    - DATABASE_URL
+    - DATABASE_DIRECT_URL
+    - NEXTAUTH_SECRET
+    - CALENDSO_ENCRYPTION_KEY
+  app:
+    host: linux
+    requires:
+    - docker
+    prepare:
+    - run: cp .env.example .env
+      source: README.md Setup step 4
+    start:
+      run: yarn dx
+      source: README.md Quick start with yarn dx; package.json scripts.dx; packages/prisma/package.json scripts.dx (db-up, db-deploy, db-seed); apps/web/package.json scripts.dx
+    foreground: true
+    ready: http://localhost:3000
+    secrets:
+    - NEXTAUTH_SECRET
+    - CALENDSO_ENCRYPTION_KEY
+projects:
+- name: calcom-monorepo
+  path: .
+  host: linux
+  produces:
+  - kind: tooling
+    name: calcom-monorepo
+    source: package.json name; turbo.json
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+- name: '@calcom/web'
+  path: apps/web
+  host: linux
+  produces:
+  - kind: frontend
+    name: '@calcom/web'
+    source: apps/web/package.json name
+    platform: web
+    port: 3000
+    build: Dockerfile
+    artifact: calcom.docker.scarf.sh/calcom/cal.diy
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: apps/web/package.json scripts.lint
+    fix: biome lint --write {files}
+  types:
+  - name: type-check:ci
+    check: yarn type-check:ci --filter=@calcom/web
+    dir: root
+    cost: slow
+    tool: tsc
+    source: apps/web/package.json scripts.type-check:ci; turbo.json tasks.type-check:ci dependsOn @calcom/trpc#build
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+  - name: vitest timezone
+    test_files:
+    - '**/*.timezone.test.ts'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    env:
+      TZ: America/Los_Angeles
+      VITEST_MODE: timezone
+    source: .github/workflows/unit-tests.yml (TZ=America/Los_Angeles VITEST_MODE=timezone yarn test -- --no-isolate); vitest.workspace.ts timeZoneDependentTestsOnly
+  ignore:
+  - public/embed/**
+  - .next/**
+- name: '@calcom/api-v2'
+  path: apps/api/v2
+  host: linux
+  produces:
+  - kind: backend
+    name: '@calcom/api-v2'
+    source: apps/api/v2/package.json name
+    roles:
+    - api
+    port: 80
+    build: apps/api/v2/Dockerfile
+  format:
+  - name: biome format
+    check: biome format src test
+    fix: biome format --write src test
+    cost: fast
+    tool: biome
+    source: apps/api/v2/package.json scripts.format
+  tests:
+  - name: jest unit
+    test_files:
+    - '**/*.spec.ts'
+    run: yarn test {files}
+    tool: jest
+    source: apps/api/v2/package.json scripts.test; apps/api/v2/jest.config.ts testRegex; .github/workflows/api-v2-unit-tests.yml
+  - name: jest e2e
+    test_files:
+    - '**/*.e2e-spec.ts'
+    run: yarn test:e2e:ci {files}
+    tool: jest
+    before:
+    - run: yarn turbo run build --filter=@calcom/platform-constants --filter=@calcom/platform-enums --filter=@calcom/platform-utils --filter=@calcom/platform-types --filter=@calcom/platform-libraries --filter=@calcom/trpc
+      source: .github/workflows/e2e-api-v2.yml step Build platform packages with Turbo
+    - run: yarn db-seed
+      source: .github/workflows/e2e-api-v2.yml (cache-db restores a seeded DB); .github/actions/cache-db/action.yml
+    secrets:
+    - DATABASE_URL
+    - DATABASE_READ_URL
+    - DATABASE_WRITE_URL
+    - DATABASE_DIRECT_URL
+    - NEXTAUTH_SECRET
+    - JWT_SECRET
+    - CALENDSO_ENCRYPTION_KEY
+    - STRIPE_API_KEY
+    - STRIPE_WEBHOOK_SECRET
+    - STRIPE_PRIVATE_KEY
+    - STRIPE_CLIENT_ID
+    - API_KEY_PREFIX
+    - VAPID_PRIVATE_KEY
+    - NEXT_PUBLIC_VAPID_PUBLIC_KEY
+    env:
+      REDIS_URL: redis://localhost:6379
+      IS_E2E: 'true'
+    source: apps/api/v2/package.json scripts.test:e2e:ci; apps/api/v2/jest-e2e.ts testRegex; .github/workflows/e2e-api-v2.yml
+- name: '@calcom/ui'
+  path: packages/ui
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/ui'
+    source: packages/ui/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/ui/package.json scripts.lint
+    fix: biome lint --write {files}
+  types:
+  - name: type-check:ci
+    check: yarn type-check:ci --filter=@calcom/ui
+    dir: root
+    cost: slow
+    tool: tsc
+    source: packages/ui/package.json scripts.type-check:ci; turbo.json tasks.type-check:ci dependsOn @calcom/trpc#build
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+- name: '@coss/ui'
+  path: packages/coss-ui
+  host: linux
+  produces:
+  - kind: library
+    name: '@coss/ui'
+    source: packages/coss-ui/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/coss-ui/package.json scripts.lint (biome lint src)
+    fix: biome lint --write {files}
+  types:
+  - name: type-check:ci
+    check: yarn type-check:ci --filter=@coss/ui
+    dir: root
+    cost: slow
+    tool: tsc
+    source: packages/coss-ui/package.json scripts.type-check:ci; turbo.json tasks.type-check:ci dependsOn @calcom/trpc#build
+- name: '@calcom/app-store'
+  path: packages/app-store
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/app-store'
+    source: packages/app-store/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/app-store/package.json scripts.lint
+    fix: biome lint --write {files}
+  types:
+  - name: type-check:ci
+    check: yarn type-check:ci --filter=@calcom/app-store
+    dir: root
+    cost: slow
+    tool: tsc
+    source: packages/app-store/package.json scripts.type-check:ci; turbo.json tasks.type-check:ci dependsOn @calcom/trpc#build
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+  ignore:
+  - '*.generated.ts'
+  - '*.generated.tsx'
+  generated:
+  - run: yarn app-store:build
+    dir: root
+    paths:
+    - '*.generated.*'
+    source: .husky/pre-commit (yarn app-store:build && git add packages/app-store/*.generated.*); package.json scripts.app-store:build; AGENTS.md (generated by app-store-cli)
+- name: '@calcom/features'
+  path: packages/features
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/features'
+    source: packages/features/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/features/package.json scripts.lint
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+  - name: vitest timezone
+    test_files:
+    - '**/*.timezone.test.ts'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    env:
+      TZ: America/Los_Angeles
+      VITEST_MODE: timezone
+    source: .github/workflows/unit-tests.yml (TZ=America/Los_Angeles VITEST_MODE=timezone yarn test -- --no-isolate); vitest.workspace.ts timeZoneDependentTestsOnly
+  - name: vitest integration
+    test_files:
+    - '**/*.integration-test.ts'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    env:
+      VITEST_MODE: integration
+      INTEGRATION_TESTS: 'true'
+    before:
+    - run: yarn db-seed
+      source: .github/actions/cache-db/action.yml (yarn db-seed); turbo.json @calcom/prisma#db-seed dependsOn db-deploy
+    secrets:
+    - DATABASE_URL
+    - DATABASE_DIRECT_URL
+    - CALENDSO_ENCRYPTION_KEY
+    - NEXTAUTH_SECRET
+    source: .github/workflows/integration-tests.yml (VITEST_MODE=integration yarn test); vitest.workspace.ts integrationTestsOnly
+- name: '@calcom/lib'
+  path: packages/lib
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/lib'
+    source: packages/lib/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/lib/package.json scripts.lint
+    fix: biome lint --write {files}
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+  - name: vitest timezone
+    test_files:
+    - '**/*.timezone.test.ts'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    env:
+      TZ: America/Los_Angeles
+      VITEST_MODE: timezone
+    source: .github/workflows/unit-tests.yml (TZ=America/Los_Angeles VITEST_MODE=timezone yarn test -- --no-isolate); vitest.workspace.ts timeZoneDependentTestsOnly
+- name: '@calcom/testing'
+  path: packages/testing
+  host: linux
+  produces:
+  - kind: tooling
+    name: '@calcom/testing'
+    source: packages/testing/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/testing/package.json scripts.lint
+    fix: biome lint --write {files}
+- name: '@calcom/trpc'
+  path: packages/trpc
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/trpc'
+    source: packages/trpc/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/trpc/package.json scripts.lint
+    fix: biome lint --write {files}
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+  - name: vitest integration
+    test_files:
+    - '**/*.integration-test.ts'
+    run: yarn test {files}
+    dir: root
+    tool: vitest
+    env:
+      VITEST_MODE: integration
+      INTEGRATION_TESTS: 'true'
+    before:
+    - run: yarn db-seed
+      source: .github/actions/cache-db/action.yml (yarn db-seed); turbo.json @calcom/prisma#db-seed dependsOn db-deploy
+    secrets:
+    - DATABASE_URL
+    - DATABASE_DIRECT_URL
+    - CALENDSO_ENCRYPTION_KEY
+    - NEXTAUTH_SECRET
+    source: .github/workflows/integration-tests.yml (VITEST_MODE=integration yarn test); vitest.workspace.ts integrationTestsOnly
+- name: '@calcom/prisma'
+  path: packages/prisma
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/prisma'
+    source: packages/prisma/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+  ignore:
+  - zod/**
+  - enums/**
+- name: '@calcom/embed-core'
+  path: packages/embeds/embed-core
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/embed-core'
+    source: packages/embeds/embed-core/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/embeds/embed-core/package.json scripts.lint
+    fix: biome lint --write {files}
+  types:
+  - name: type-check:ci
+    check: yarn type-check:ci --filter=@calcom/embed-core
+    dir: root
+    cost: slow
+    tool: tsc
+    source: packages/embeds/embed-core/package.json scripts.type-check:ci; turbo.json tasks.type-check:ci dependsOn @calcom/trpc#build
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+  ignore:
+  - dist/**
+- name: '@calcom/embed-react'
+  path: packages/embeds/embed-react
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/embed-react'
+    source: packages/embeds/embed-react/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/embeds/embed-react/package.json scripts.lint
+  types:
+  - name: type-check:ci
+    check: yarn type-check:ci --filter=@calcom/embed-react
+    dir: root
+    cost: slow
+    tool: tsc
+    source: packages/embeds/embed-react/package.json scripts.type-check:ci; turbo.json tasks.type-check:ci dependsOn @calcom/trpc#build
+  tests:
+  - name: vitest unit
+    test_files:
+    - '**/*.{test,spec}.{ts,tsx,js,jsx}'
+    run: yarn test --no-isolate {files}
+    dir: root
+    tool: vitest
+    source: .github/workflows/unit-tests.yml (yarn test -- --no-isolate); package.json scripts.test; vitest.workspace.ts
+  ignore:
+  - dist/**
+- name: '@calcom/embed-snippet'
+  path: packages/embeds/embed-snippet
+  host: linux
+  produces:
+  - kind: library
+    name: '@calcom/embed-snippet'
+    source: packages/embeds/embed-snippet/package.json name
+  format:
+  - name: biome format
+    check: biome format {files}
+    fix: biome format --write {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: package.json scripts.format (biome format --write .); biome.json formatter; lint-staged.config.mjs glob
+  lint:
+  - name: biome lint
+    check: biome lint {files}
+    files:
+    - '**/*.{js,jsx,ts,tsx}'
+    cost: fast
+    tool: biome
+    source: packages/embeds/embed-snippet/package.json scripts.lint
+  types:
+  - name: type-check:ci
+    check: yarn type-check:ci --filter=@calcom/embed-snippet
+    dir: root
+    cost: slow
+    tool: tsc
+    source: packages/embeds/embed-snippet/package.json scripts.type-check:ci; turbo.json tasks.type-check:ci dependsOn @calcom/trpc#build
+  ignore:
+  - dist/**
+actions:
+- name: prisma-migrate-dev
+  run: yarn workspace @calcom/prisma db-migrate
+  when_to_use: After editing packages/prisma/schema.prisma, to create and apply a migration locally.
+  source: README.md Manual setup step 3; packages/prisma/package.json scripts.db-migrate
+- name: prisma-generate
+  run: yarn prisma generate
+  when_to_use: After a schema.prisma change, to regenerate the Prisma client types.
+  source: AGENTS.md Commands; .github/workflows/unit-tests.yml
+- name: db-seed
+  run: yarn db-seed
+  when_to_use: To seed the local database with test users before running Playwright tests or the app.
+  source: README.md; package.json scripts.db-seed; agents/commands.md
+- name: app-store-build
+  run: yarn app-store:build
+  when_to_use: After adding, removing or editing an app-store integration, to regenerate the *.generated.* files.
+  source: .husky/pre-commit; package.json scripts.app-store:build
+- name: prisma-format
+  run: yarn prisma format
+  dir: packages/prisma
+  when_to_use: After editing schema.prisma, to format it as the pre-commit hook does.
+  source: 'lint-staged.config.mjs (packages/prisma/schema.prisma: prisma format)'
+ci:
+- name: Linters
+  boxes:
+  - lint
+  projects:
+  - '@calcom/web'
+  - '@calcom/ui'
+  - '@coss/ui'
+  - '@calcom/app-store'
+  - '@calcom/features'
+  - '@calcom/lib'
+  - '@calcom/testing'
+  - '@calcom/trpc'
+  - '@calcom/embed-core'
+  - '@calcom/embed-react'
+  - '@calcom/embed-snippet'
+  trigger: always
+  source: .github/workflows/lint.yml (yarn lint = turbo lint)
+- name: Type Checks
+  boxes:
+  - types
+  projects:
+  - '@calcom/web'
+  - '@calcom/ui'
+  - '@coss/ui'
+  - '@calcom/app-store'
+  - '@calcom/embed-core'
+  - '@calcom/embed-react'
+  - '@calcom/embed-snippet'
+  trigger: always
+  source: .github/workflows/check-types.yml (yarn type-check:ci)
+- name: Unit
+  boxes:
+  - tests
+  projects:
+  - calcom-monorepo
+  - '@calcom/web'
+  - '@calcom/ui'
+  - '@calcom/app-store'
+  - '@calcom/features'
+  - '@calcom/lib'
+  - '@calcom/trpc'
+  - '@calcom/prisma'
+  - '@calcom/embed-core'
+  - '@calcom/embed-react'
+  trigger: always
+  source: .github/workflows/unit-tests.yml
+- name: API v2 Unit
+  boxes:
+  - tests
+  projects:
+  - '@calcom/api-v2'
+  trigger: always
+  source: .github/workflows/api-v2-unit-tests.yml
+- name: Security Audit
+  boxes:
+  - unmapped
+  trigger: always
+  source: .github/workflows/security-audit.yml
+- name: Check Prisma Migrations
+  boxes:
+  - unmapped
+  projects:
+  - '@calcom/prisma'
+  trigger: 'paths: packages/prisma/schema.prisma, packages/prisma/migrations/**'
+  source: .github/workflows/check-prisma-migrations.yml; pr.yml filter-inclusions has-prisma-changes
+- name: Production builds (web)
+  boxes:
+  - unmapped
+  projects:
+  - '@calcom/web'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/production-build-without-database.yml; pr.yml run-e2e
+- name: Production builds (api-v2)
+  boxes:
+  - unmapped
+  projects:
+  - '@calcom/api-v2'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/api-v2-production-build.yml
+- name: Production builds (atoms)
+  boxes:
+  - unmapped
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/atoms-production-build.yml
+- name: Integration
+  boxes:
+  - tests
+  projects:
+  - '@calcom/features'
+  - '@calcom/trpc'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/integration-tests.yml
+- name: E2E
+  boxes:
+  - app
+  projects:
+  - '@calcom/web'
+  trigger: 'label: ready-for-e2e'
+  shards: 8
+  source: .github/workflows/e2e.yml
+- name: E2E API v2
+  boxes:
+  - tests
+  projects:
+  - '@calcom/api-v2'
+  trigger: 'label: ready-for-e2e'
+  shards: 4
+  source: .github/workflows/e2e-api-v2.yml
+- name: E2E App Store
+  boxes:
+  - app
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/e2e-app-store.yml
+- name: E2E Embed Core
+  boxes:
+  - app
+  projects:
+  - '@calcom/embed-core'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/e2e-embed.yml
+- name: E2E Embed React
+  boxes:
+  - app
+  projects:
+  - '@calcom/embed-react'
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/e2e-embed-react.yml
+- name: Analyze Build
+  boxes:
+  - none
+  trigger: 'label: ready-for-e2e'
+  source: .github/workflows/nextjs-bundle-analysis.yml; pr.yml job analyze
+- name: Semantic Pull Request
+  boxes:
+  - none
+  trigger: always
+  source: .github/workflows/semantic-pull-requests.yml
+unmapped:
+- what: Playwright e2e (yarn e2e, 8 shards)
+  source: .github/workflows/e2e.yml
+  reason: 'needs the app running: belongs to QA'
+- what: Playwright e2e app-store (yarn e2e:app-store)
+  source: .github/workflows/e2e-app-store.yml
+  reason: 'needs the app running: belongs to QA'
+- what: Playwright e2e embed-core (yarn e2e:embed)
+  source: .github/workflows/e2e-embed.yml
+  reason: 'needs the app running: belongs to QA'
+- what: Playwright e2e embed-react (yarn e2e:embed-react, then yarn workspace @calcom/embed-react packaged:tests)
+  source: .github/workflows/e2e-embed-react.yml
+  reason: 'needs the app running: belongs to QA'
+- what: E2E Atoms (yarn test:e2e in packages/platform/examples/base)
+  source: .github/workflows/e2e-atoms.yml
+  reason: 'needs the app running: belongs to QA; workflow is also not called from pr.yml or all-checks.yml'
+- what: 'Security audit: yarn npm audit --all --recursive --severity critical'
+  source: .github/workflows/security-audit.yml
+  reason: dependency audit, not a lint/type/test box; result depends on the advisory feed, not the diff
+- what: 'Prisma migrations match schema: npx prisma migrate diff --exit-code --from-migrations ./migrations --to-schema-datamodel ./schema.prisma --shadow-database-url $DATABASE_URL'
+  source: .github/workflows/check-prisma-migrations.yml
+  reason: needs a postgres shadow database and a CI secret URL; no box fits a check that compares migrations to the schema
+- what: 'Production build of web: turbo build of @calcom/web (yarn build)'
+  source: .github/workflows/production-build-without-database.yml
+  reason: build only; no box for builds
+- what: 'Production build of api-v2: yarn turbo run build --filter=@calcom/api-v2'
+  source: .github/workflows/api-v2-production-build.yml
+  reason: build only; no box for builds
+- what: 'Production build of atoms: yarn build-npm in packages/platform/atoms'
+  source: .github/workflows/atoms-production-build.yml
+  reason: build only; no box for builds
+- what: biome lint with biome-staged.json (nursery useExplicitType) on staged files
+  source: lint-staged.config.mjs; biome-staged.json
+  reason: commit hook only, stricter than CI lint; not run in CI, left out so agents are not held to a rule CI does not enforce
+- what: prisma format on schema.prisma (lint-staged)
+  source: lint-staged.config.mjs
+  reason: commit hook only; offered as action prisma-format, no format box for a .prisma file
+- what: jest tests of @calcom/platform-enums and @calcom/platform-utils (jest ./tests)
+  source: packages/platform/enums/package.json scripts.test; packages/platform/utils/package.json scripts.test
+  reason: not run by any CI workflow; not verified, left out
+- what: jest of @calcom/atoms (jest)
+  source: packages/platform/atoms/package.json scripts.test; packages/platform/atoms/jest.config.json
+  reason: no .spec.ts file found for its testRegex; not run in CI
+- what: k6 performance tests
+  source: .github/workflows/performance-tests.yml
+  reason: runs against a deployed environment on issue-comment/manual trigger, not a pull request check
+- what: type checks of @calcom/features, @calcom/lib, @calcom/trpc, @calcom/api-v2
+  source: packages/features/tsconfig.json; packages/lib/tsconfig.json; apps/api/v2/tsconfig.json
+  reason: these packages have no type-check script and CI runs none for them (api-v2 is only compiled by nest build)
+services:
+- name: postgres
+  version: '18'
+  port: 5432
+  required_by:
+  - stage: tests
+    projects:
+    - '@calcom/features'
+    - '@calcom/trpc'
+    - '@calcom/api-v2'
+  - stage: qa
+  source: .github/workflows/integration-tests.yml services.postgres; e2e-api-v2.yml; packages/prisma/docker-compose.yml (postgres:18, host port 5450 for dev)
+- name: redis
+  version: latest
+  port: 6379
+  required_by:
+  - stage: tests
+    projects:
+    - '@calcom/api-v2'
+  - stage: qa
+  source: .github/workflows/e2e-api-v2.yml services.redis; docker-compose.yml redis; apps/api/v2/docker-compose.yaml
+- name: mailhog
+  version: v1.0.1
+  port: 1025
+  required_by:
+  - stage: qa
+  source: .github/workflows/e2e.yml services.mailhog (SMTP 1025, UI 8025); README.md Manual setup step 4

@@ -39,22 +39,8 @@ push_check:
   command: .githooks/pre-push --head
   result_file: tmp/push-check
   paths: ["*.ex", "*.exs", "*.heex", "*.eex", "mix.lock"]
-# Symphony's own server, described once (TP-1663). `runs: live_qa_pass` starts it beside the
-# Director on the QA host for a QA pass whose plan walks a check on the live server (`qa:live`
-# forces it, `qa:fixture` keeps it off); other passes read the app's committed fixtures. The
-# app's build command, the app and the port stay in the operator's symphony.yml
-# (docs/configuration.md, "Two environments").
-verification:
-  dev_server:
-    build_cmd: scripts/qa-server-build.sh
-    start_cmd: scripts/qa-server-start.sh
-    health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state"
-    health_timeout_ms: 600000
-    runs: live_qa_pass
-auto_review:
-  playbooks:
-    macos_app:
-      requires: [mise]
+# Symphony's server for QA is the `Symphony server` product in `.symphony/manifest.yml`, which the
+# Director's app needs (`app.needs`); QA starts it beside the app.
 playbook:
   lockfile: mix.lock
 prompts:

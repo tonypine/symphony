@@ -28,7 +28,6 @@ defmodule SymphonyElixir.StartIssueTest do
     end)
 
     workflow_opts = [
-      tracker_active_states: @active_states,
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(test_root, "workspaces"),
       agent_kind: "claude",

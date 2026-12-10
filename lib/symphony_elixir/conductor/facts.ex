@@ -73,7 +73,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   On a groomed ticket the other junctions' `ticket` is read through `SymphonyElixir.TicketJourney`
   (`problem` is what was asked, `acceptance` the plan's outcome checks, `walkthrough` its QA
   checks, `proved_steps` the checks a test proved), and the document also holds `checks` (each
-  check of the plan with where it stands, how a proved one was proved, and the reason of a waived one), `check_notes` (the
+  check of the plan with where it stands, how a proved one was proved, the reason of a waived one, and for an open one whose proof Symphony found not to hold, why, as `reopened`), `check_notes` (the
   newest notes the runs wrote, which is where a run says a check cannot be proved) and `waive`
   (the rule for waiving one). Every other junction's document also holds `earlier_tries`
   (`turn_tries/1`), and, on a ticket with sub-tickets, its `sub_tickets` as the tree's, since every
@@ -93,7 +93,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents}
-  alias SymphonyElixir.QaDriver.Pages
+  alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixir.{TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
 
@@ -109,7 +109,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   @max_qa_passes 10
   @max_blocked_steps 4
   @step_text_max 500
-  @coding_kinds ["implementation", "rework"]
+  @coding_kinds ["implementation", "rework", "review_feedback"]
   @qa_blocked "after_qa_blocked"
   @grooming "grooming"
   @tree_junctions ["sub_ticket_ended", "final_check"]
@@ -133,7 +133,7 @@ defmodule SymphonyElixir.Conductor.Facts do
                "merge can settle. What a person does with the app once the work shipped is not the ticket's business; " <>
                "when something is wrong later, they file a ticket."
   @waive "A check that is open and that nobody can prove the way the plan says (a `test` check for something no test can " <>
-           "reach, an `attached` check for a file that cannot exist) holds the handoff for good. When a run's notes or its " <>
+           "reach, a `removed` check for text that has to stay) holds the handoff for good. When a run's notes or its " <>
            "failed `plan_checks` step say so and you agree, waive it: " <>
            ~s(`waive: [{"check_id": ..., "reason": ...}]`, ) <>
            "with the reason in plain words. Never waive a check only because it is hard or still unproved. " <>
@@ -193,7 +193,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     "before_merge" =>
       "QA passed or was skipped; the pull request merges next. When checks of the plan are still open (`open_checks`), prove each one the record of a QA pass already proves (`prove`, naming the QA event it rests on), and say in your instructions what is still missing for the others: the ticket goes to Rework with them.",
     "before_park" =>
-      "The run's last turns changed nothing, and Symphony is about to pause the ticket and ask the person (`parking` says the stage and why). Route it when you can: move it to the stage it belongs in, or prove a check QA's own record proves (`prove`). Leave it, and the person is asked.",
+      "The run changed nothing, or its end waited on GitHub past its hour, and Symphony is about to pause the ticket and ask the person (`parking` says the stage and why). Route it when you can: move it to the stage it belongs in, or prove a check QA's own record proves (`prove`). Leave it, and the person is asked.",
     "during_run" => "A run is working on the ticket now; its live state is under `live`."
   }
   @problem_heading ~r/\A(problem|why|context|background|summary|goal|what)\b/i
@@ -386,14 +386,18 @@ defmodule SymphonyElixir.Conductor.Facts do
         id: check.id,
         kind: check.kind,
         statement: check.statement,
-        proof: check.proof,
+        type: Map.get(check, :type),
+        search: Map.get(check, :search),
+        path: Map.get(check, :path),
         # Where a QA check is walked and on what state, so a turn writing the checks again keeps them;
         # a page from a plan written before it, free text, is given as the data it reads as.
-        setting: Pages.started(Map.get(check, :setting)),
+        setting: QaPages.started(Map.get(check, :setting)),
         walked_on: Map.get(check, :walked_on),
         state: Atom.to_string(check.state),
         proved_by: proved_by(check.proved_by),
-        waived: check.waived && check.waived.reason
+        waived: check.waived && check.waived.reason,
+        # Why Symphony found the proof of an open check not to hold (`SymphonyElixir.CheckProof`).
+        reopened: check.reopened && drop_nil(%{reason: check.reopened.reason, text: cut(check.reopened.text, @text_max)})
       })
     end
   end
@@ -469,7 +473,7 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # Before the merge of a groomed ticket's own pull request, the checks nobody proved or waived.
   defp put_open_checks(facts, junction) when junction in ["before_merge", "before_park"] do
-    case for(%{state: "open"} = check <- Map.get(facts, :checks, []), do: Map.take(check, [:id, :kind, :statement, :proof])) do
+    case for(%{state: "open"} = check <- Map.get(facts, :checks, []), do: Map.take(check, [:id, :kind, :statement, :type])) do
       [] -> facts
       open -> Map.put(facts, :open_checks, %{rule: @open_checks, checks: open})
     end
@@ -965,7 +969,7 @@ defmodule SymphonyElixir.Conductor.Facts do
         at: iso8601(event.at),
         text: cut(payload(event, :text), @text_max)
       }
-      |> Map.merge(drop_nil(%{route: payload(event, :route), when: payload(event, :when), trigger: payload(event, :trigger)}))
+      |> Map.merge(drop_nil(%{route: payload(event, :route), when: payload(event, :when), trigger: payload(event, :trigger), undelivered: payload(event, :undelivered)}))
     end)
   end
 

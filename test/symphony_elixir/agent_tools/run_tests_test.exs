@@ -3,10 +3,18 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
   alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.Runner.ReportBuffer
   alias SymphonyElixir.TicketEvents
 
   @repo_key "default"
   @issue_id "issue-run-tests"
+
+  @exunit %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
+  @app_exunit %{"name" => "app tests", "test_files" => ["app/test/**/*_test.exs"], "run" => "mix test {files}", "dir" => "app", "when" => ["test/**"], "tool" => "exunit", "source" => "s"}
+  @swift %{"name" => "swift tests", "test_files" => ["macos/Tests/**/*.swift"], "run" => "swift test", "hosts" => ["macos"], "tool" => "swift", "source" => "s"}
+  @manifest %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [@exunit, @app_exunit, @swift]}]}
 
   @failing """
     1) test adds (AppTest)
@@ -24,7 +32,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     :ok = put_ticket_record(@issue_id, @repo_key)
 
     workspace = Path.join(System.tmp_dir!(), "run-tests-#{System.unique_integer([:positive])}")
-    for path <- ["mix.exs", "test/a_test.exs", "test/b_test.exs", "lib/app.ex"], do: write!(workspace, path)
+    for path <- ["mix.exs", "test/a_test.exs", "test/b_test.exs", "lib/app.ex", "macos/Tests/AppTests.swift"], do: write!(workspace, path)
     on_exit(fn -> File.rm_rf(workspace) end)
 
     test_pid = self()
@@ -43,7 +51,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   end
 
   defp session(ctx, extra \\ []) do
-    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", test_command_runner: ctx.runner]
+    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", test_command_runner: ctx.runner, manifest: @manifest]
     |> Keyword.merge(extra)
   end
 
@@ -65,6 +73,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   test "it runs the files, returns the failures only and records tests.ran with the files", ctx do
     assert {true, result} = call(%{"files" => ["test/a_test.exs", "test/a_test.exs"]}, session(ctx))
     assert_received {:ran, "mix test test/a_test.exs"}
+    # The app's runner matched by `when` only, with none of its tests: it would run its whole suite, so it does not run.
+    refute_received {:ran, _command}
 
     assert %{"passed" => 1, "failed" => 1, "skipped" => 1, "excluded" => 0, "duration_ms" => 200, "ran" => ["test/a_test.exs"], "recorded" => event_id} = result
     assert result["failures"] == [%{"test" => "test adds (AppTest)", "location" => "test/a_test.exs:4", "lines" => ["Assertion with == failed", "left:  1", "right: 2"]}]
@@ -119,9 +129,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert message =~ "test/a_test.exs failed 4 times"
     end
 
-    test "a failure names its file by a path relative to its project or to the workspace; a failure naming none fails no file of a many-file call", ctx do
+    test "a failure names its file by a path relative to its runner's directory or to the workspace; a failure naming none fails no file of a many-file call", ctx do
       write!(ctx.workspace, "app/test/c_test.exs")
-      write!(ctx.workspace, "app/mix.exs")
       Process.put(:test_output, "  1) test x (CTest)\n     test/c_test.exs:4\n     boom\n\n  2) test y (Other)\n     nowhere\n\n3 tests, 2 failures\n")
 
       assert {true, %{"failed" => 4}} = call(%{"files" => ["app/test/c_test.exs", "test/b_test.exs"]}, session(ctx))
@@ -131,10 +140,10 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     end
   end
 
-  test "a group that reaches no results is reported with its lines and recorded nowhere", ctx do
+  test "a runner that reaches no results is reported with its lines and recorded nowhere", ctx do
     Process.put(:test_output, "== Compilation error in file lib/app.ex ==\n** (CompileError) lib/app.ex:3: undefined function x/0\n")
 
-    assert {true, %{"ran" => false, "recorded" => nil, "errors" => [%{"project" => ".", "lines" => [_header, "** (CompileError) lib/app.ex:3: undefined function x/0"]}]}} =
+    assert {true, %{"ran" => false, "recorded" => nil, "errors" => [%{"runner" => "exunit", "lines" => [_header, "** (CompileError) lib/app.ex:3: undefined function x/0"]}]}} =
              call(%{"files" => ["test/a_test.exs"]}, session(ctx))
 
     assert RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]) == []
@@ -154,7 +163,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     write!(ctx.workspace, long)
 
     log = capture_log(fn -> assert {true, %{"failed" => 1, "recorded" => nil}} = call(%{"files" => [long]}, session(ctx)) end)
-    assert log =~ "run_tests could not record tests.ran"
+    assert log =~ "tests.ran could not be recorded"
   end
 
   test "it refuses what it cannot run, naming why", ctx do
@@ -170,10 +179,25 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert message =~ "is not a file in the workspace"
     assert {"invalid_files", _message} = refused.(%{"files" => ["test"]}, session(ctx))
     assert {"invalid_files", _message} = refused.(%{"files" => ["test/a_test.exs:4"]}, session(ctx))
-    assert {"invalid_files", ~s("lib/app.ex" is not a test file of the ExUnit project at ".".)} = refused.(%{"files" => ["lib/app.ex"]}, session(ctx))
+    assert {"invalid_files", message} = refused.(%{"files" => ["lib/app.ex"]}, session(ctx))
+    assert message =~ ~s("lib/app.ex" is not a test file of any test runner in the repository's manifest.)
+    assert message =~ "a `toolchain.tests` entry whose `test_files` globs match the file"
 
-    File.rm!(Path.join(ctx.workspace, "mix.exs"))
-    assert {"no_test_runner", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx))
+    assert message =~
+             "The manifest's runners: exunit takes test/**/*_test.exs; app tests takes app/test/**/*_test.exs, dir app; swift tests takes macos/Tests/**/*.swift, hosts macos."
+
+    assert message =~ "Call manifest_check"
+
+    no_runners = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}]}
+    assert {"invalid_files", message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: no_runners))
+    assert message =~ "The manifest's runners: none (`toolchain.tests` is empty)."
+
+    assert {"no_test_runner", message} = refused.(%{"files" => ["macos/Tests/AppTests.swift"]}, session(ctx))
+    assert message =~ "No test runner of the repository's manifest runs macos/Tests/AppTests.swift on this host."
+    assert message =~ "runs on a linux host (`hosts`)"
+    assert message =~ "swift tests takes macos/Tests/**/*.swift, hosts macos"
+    assert {"no_manifest", message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: nil))
+    assert message =~ "Call manifest_check"
 
     assert {"unsupported_for_ssh_worker", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, command_security: %{worker_host: "w1"}))
     assert {"no_workspace", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, workspace: nil))
@@ -183,5 +207,45 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     end)
 
     assert {false, %{"error" => %{"code" => "tool_scope_rejected"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, tool_scope: :read_only))
+  end
+
+  describe "in a remote run's runner" do
+    setup ctx do
+      buffer = :"run_tests_buffer_#{System.unique_integer([:positive])}"
+      start_supervised!({ReportBuffer, directory: Path.join(ctx.workspace, ".buffer"), name: buffer}, id: buffer)
+      test_pid = self()
+
+      runner = fn command, _dir, env, _timeout_ms ->
+        send(test_pid, {:ran, command, env})
+        {:ok, {"3 tests, 0 failures\n", 0}}
+      end
+
+      # The runner's ticket has no record in Symphony's stores: it is the spec's.
+      remote = [issue: %Issue{id: "issue-remote", identifier: "SY-9"}, report_buffer: buffer, repo_key: "remote-repo", test_command_runner: runner]
+      %{buffer: buffer, remote: remote}
+    end
+
+    test "it records tests.ran as a report of the run, and counts its round from the run's own reports", ctx do
+      assert {true, %{"recorded" => "runner:run-1:1"}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+      assert [%{"type" => "tests.ran", "payload" => %{"passed" => 3, "files" => ["test/a_test.exs"]}}] = ReportBuffer.journal(ctx.buffer)
+      assert RunStore.list_ticket_events("issue-remote", types: ["tests.ran"]) == []
+
+      assert {false, %{"error" => %{"reason" => "already_ran"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+
+      ReportBuffer.append("step.started", %{step_id: "code", title: "Code", mode: "delegated"}, nil, server: ctx.buffer)
+      assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+    end
+
+    test "the secrets its runner names are read with the session's reader", ctx do
+      with_secret = Map.put(@exunit, "secrets", ["API_KEY"])
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [with_secret]}]}
+      secrets = fn name -> if name == "API_KEY", do: "api-value" end
+
+      assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote ++ [manifest: manifest, secrets: secrets]))
+      assert_received {:ran, "mix test test/a_test.exs" <> _flags, %{"API_KEY" => "api-value"}}
+
+      assert {true, %{"errors" => [%{"reason" => "the secret API_KEY the manifest names has no value in this run"}]}} =
+               call(%{"files" => ["test/b_test.exs"]}, session(ctx, ctx.remote ++ [manifest: manifest, secrets: fn _name -> nil end]))
+    end
   end
 end

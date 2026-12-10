@@ -146,26 +146,6 @@ defmodule SymphonyElixir.Setup.Checks.StatusesTest do
     assert problem.fix.after == "In Progress"
   end
 
-  test "an active state no state of the team has is an error naming the key and the value" do
-    states!()
-    route!([%{key: "app", team: "TP"}], tracker_active_states: ["Todo", "In Progres"])
-
-    assert %{problems: [problem]} = check()
-    assert problem.id == "statuses:unknown:TP:issues.states.active:In Progres"
-    assert problem.severity == "error"
-    assert problem.title == ~s(issues.states.active names "In Progres", which team TP has no state for)
-    assert problem.consequence =~ ~s(Symphony never picks up tickets from "In Progres")
-
-    assert problem.details == [
-             %{label: "Key", value: "issues.states.active"},
-             %{label: "Value", value: "In Progres"},
-             %{label: "Team", value: "TP"},
-             %{label: "Closest state", value: "In Progress"}
-           ]
-
-    assert problem.fix == %{kind: "open", target: "settings", url: nil}
-  end
-
   test "a terminal list is judged once it is set, never as the default spellings" do
     states!()
     assert %{problems: []} = check()

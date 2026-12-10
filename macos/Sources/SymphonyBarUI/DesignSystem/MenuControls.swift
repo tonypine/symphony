@@ -329,6 +329,8 @@ struct MenuTrigger: View {
 /// destructive item sits last, under a separator, in the problem colour. `quiet` is the bar's form with no surface
 /// and accent words ("Filter"). While `disabledReason` is set it is off, and the reason shows under it.
 public struct MenuButton: View {
+    public var componentName = "menu-button"
+
     let content: MenuControlContent
     let title: String
     var size: DesignTokens.Control
@@ -378,7 +380,9 @@ public struct MenuButton: View {
         self.items = items
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let trigger = MenuTrigger(
             content: content, size: size, quiet: quiet, alignment: alignment, label: title,
             drawnOpen: drawnOpen && disabledReason == nil, spokenLabel: accessibilityText, reason: disabledReason
@@ -395,6 +399,8 @@ public struct MenuButton: View {
         }
     }
 }
+
+extension MenuButton: NamedComponent {}
 
 // MARK: - Pop-up
 
@@ -418,6 +424,8 @@ public struct PopUpChoice<Value: Hashable> {
 /// it lit, Up and Down move, Return picks. VoiceOver reads it as a pop-up button with its value. While
 /// `disabledReason` is set it is off, and the reason shows under it.
 public struct PopUp<Value: Hashable>: View {
+    public var componentName = "pop-up"
+
     let label: String?
     @Binding var selection: Value
     let choices: [PopUpChoice<Value>]
@@ -467,7 +475,9 @@ public struct PopUp<Value: Hashable>: View {
     private var shown: String { value ?? choices.first { $0.value == selection }?.title ?? "" }
     private var spoken: String { accessibilityText ?? label ?? "" }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let trigger = MenuTrigger(
             content: .popUp(label: label, value: shown), size: size, quiet: false, inheritedValue: inherited, alignment: .leading,
             label: spoken.isEmpty ? shown : spoken, drawnOpen: drawnOpen && disabledReason == nil, role: .popUpButton,
@@ -485,6 +495,8 @@ public struct PopUp<Value: Hashable>: View {
         }
     }
 }
+
+extension PopUp: NamedComponent {}
 
 /// A filter's choices: `all` (nil, every value) first, a separator, then each of `values`.
 public func popUpChoices(all: String, _ values: [String]) -> [PopUpChoice<String?>] {

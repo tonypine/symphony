@@ -17,29 +17,22 @@ public enum PhaseSettingsError: LocalizedError, Equatable {
     }
 }
 
-/// A run kind that takes a step list under `phases`, as `symphony.yml` names it: every kind Symphony runs, in
-/// `SymphonyElixir.RunKind`'s order.
+/// A run kind that takes a step list under `phases`, as `symphony.yml` names it, in `SymphonyElixir.RunKind`'s
+/// order: every kind Symphony runs but the coding kinds (Implementation, Rework, CI Fix, Review Feedback), whose step list is
+/// Symphony's own (`SymphonyElixir.StepList`), with the commands of the repository's manifest.
 public enum PhaseKind: String, CaseIterable, Identifiable {
-    case implementation
-    case rework
     case landing
     case codeReview = "code_review"
     case epicReview = "epic_review"
-    case ciFix = "ci_fix"
-    case reviewFeedback = "review_feedback"
     case qa
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .implementation: return "Implementation"
-        case .rework: return "Rework"
         case .landing: return "Landing"
         case .codeReview: return "Code review"
         case .epicReview: return "Epic review"
-        case .ciFix: return "CI fix"
-        case .reviewFeedback: return "Review feedback"
         case .qa: return "QA"
         }
     }
@@ -169,33 +162,17 @@ public enum StepMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// When a machine step, or one of its commands, runs.
+/// When a machine step, or one of its commands, runs: always. The conditions on changed files went with the coding
+/// kinds' lists, whose steps run when the repository's manifest has a command for the changed files.
 public enum StepCondition: String, CaseIterable, Identifiable {
     case always
-    case macosChanged = "macos_changed"
-    case elixirChanged = "elixir_changed"
-    case elixirSourceChanged = "elixir_source_changed"
 
     public var id: String { rawValue }
 
-    public var title: String {
-        switch self {
-        case .always: return "Always"
-        case .macosChanged: return "When macos/ changed"
-        case .elixirChanged: return "When Elixir files changed"
-        case .elixirSourceChanged: return "When Elixir source files changed"
-        }
-    }
+    public var title: String { "Always" }
 
-    /// As `symphony workflow preview` writes it, nil for always.
-    var previewText: String? {
-        switch self {
-        case .always: return nil
-        case .macosChanged: return "when macos/ changed"
-        case .elixirChanged: return "when Elixir files changed"
-        case .elixirSourceChanged: return "when Elixir source files changed"
-        }
-    }
+    /// As `symphony workflow preview` writes it: nothing for always.
+    var previewText: String? { nil }
 }
 
 /// One command of a machine step: the shell line it runs and when. `id` only keeps a SwiftUI row stable.
@@ -425,35 +402,14 @@ public struct PhaseSteps: Equatable {
     }
 }
 
-/// The default step lists, as `Config.Schema.Phases.default_steps/1` gives them (decision 2 of TP-1085):
-/// `implementation` writes, builds, checks, tests, runs the window tests in the QA VM and hands off; `rework` reads the
-/// open findings first; `ci_fix` fixes the failed check, runs the same checks, then what failed on GitHub (TP-1555);
-/// every other kind has none.
+/// The default step lists, as `Config.Schema.Phases.default_steps/1` gives them: a kind `phases` takes has none,
+/// and a QA playbook's list is `qaSteps(for:)`'s.
 public enum PhaseDefaults {
-    public static func steps(for kind: PhaseKind) -> [PhaseStep] {
-        switch kind {
-        case .implementation:
-            return implementation
-        case .rework:
-            let findings = PhaseStep(
-                stepID: "findings",
-                title: "Read the open findings",
-                mode: .machine,
-                commands: [StepCommand(run: "symphony:findings")],
-                timeoutMs: 60_000,
-                onFail: "code"
-            )
-            return [findings] + implementation
-        case .ciFix:
-            return ciFix
-        default:
-            return []
-        }
-    }
+    public static func steps(for kind: PhaseKind) -> [PhaseStep] { [] }
 
-    /// The machine step command Symphony runs itself for the Window tests step: the window tests the change selects, in
-    /// the QA VM (`Config.Schema.Phases.window_tests_command/0`).
-    public static let windowTestsCommand = "symphony:window_tests"
+    /// The machine step command Symphony runs itself for the End-to-end tests step: the end-to-end suite of each
+    /// product the change touches (`Config.Schema.Phases.e2e_tests_command/0`).
+    public static let e2eTestsCommand = "symphony:e2e_tests"
 
     /// The machine step command Symphony runs itself for the step that guards the handoff of a ticket with a plan: it
     /// fails while a check of the plan that a test or an attachment proves is open, and passes at once for a ticket with
@@ -464,10 +420,6 @@ public enum PhaseDefaults {
     /// again on the run's commit (`Config.Schema.Phases.failed_check_command/0`).
     public static let failedCheckCommand = "symphony:failed_check"
 
-    /// The machine step command Symphony runs itself for the step that checks the changed files: each formatter's check
-    /// and each fast static check their projects declare (`Config.Schema.Phases.static_checks_command/0`).
-    public static let staticChecksCommand = "symphony:static_checks"
-
     /// The checks only CI can prove, which the failed-check step leaves to CI (`Config.Schema.Phases.ci_only_checks/0`):
     /// a check, or one step of it, and why.
     public static let ciOnlyChecks: [CIOnlyCheck] = [
@@ -475,6 +427,7 @@ public enum PhaseDefaults {
         CIOnlyCheck(check: "protected-paths-check", why: "it reads the pull request's author and reviews on GitHub"),
         CIOnlyCheck(check: "pr-description-check", why: "it reads the pull request's description on GitHub"),
         CIOnlyCheck(check: "macos-ci", why: "it only sums up the Mac checks, which the step runs itself"),
+        CIOnlyCheck(check: "ui-adapters-ci", why: "it only sums up the UI adapters' conformance jobs, which the step runs itself"),
         CIOnlyCheck(check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"),
         CIOnlyCheck(
             check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"
@@ -530,83 +483,6 @@ public enum PhaseDefaults {
             ),
             PhaseStep(stepID: "review", title: "Review and verdict", mode: .orchestrated, effort: .high, session: "lead"),
         ]
-    }
-
-    private static var implementation: [PhaseStep] {
-        [PhaseStep(stepID: "code", title: "Write the code", mode: .delegated)] + checks(returningTo: "code")
-            + [
-                windowTests(returningTo: "code"),
-                PhaseStep(
-                    stepID: "plan_checks",
-                    title: "The plan's checks are proved",
-                    mode: .machine,
-                    commands: [StepCommand(run: checksCommand)],
-                    timeoutMs: 60_000,
-                    onFail: "code"
-                ),
-                PhaseStep(stepID: "handoff", title: "Hand off: push and open the pull request", mode: .delegated),
-            ]
-    }
-
-    private static var ciFix: [PhaseStep] {
-        [PhaseStep(stepID: "fix", title: "Fix the failed check", mode: .delegated)] + checks(returningTo: "fix") + [
-            PhaseStep(
-                stepID: "failed_check",
-                title: "The failed check",
-                mode: .machine,
-                commands: [StepCommand(run: failedCheckCommand)],
-                timeoutMs: 3_600_000,
-                onFail: "fix"
-            ),
-            windowTests(returningTo: "fix"),
-            PhaseStep(stepID: "handoff", title: "Hand off: push the fix", mode: .delegated),
-        ]
-    }
-
-    private static func checks(returningTo agentStep: String) -> [PhaseStep] {
-        [
-            PhaseStep(
-                stepID: "build",
-                title: "Build",
-                mode: .machine,
-                commands: [
-                    StepCommand(run: "cd macos && make build", when: .macosChanged),
-                    StepCommand(run: "mix compile --warnings-as-errors", when: .elixirChanged),
-                ],
-                timeoutMs: 900_000,
-                onFail: agentStep
-            ),
-            PhaseStep(
-                stepID: "checks",
-                title: "Format and static checks",
-                mode: .machine,
-                commands: [StepCommand(run: staticChecksCommand)],
-                timeoutMs: 600_000,
-                onFail: agentStep
-            ),
-            PhaseStep(
-                stepID: "tests",
-                title: "Tests and coverage",
-                mode: .machine,
-                commands: [
-                    StepCommand(run: "mix cover.changed $SYMPHONY_CHANGED_TEST_FILES", when: .elixirSourceChanged),
-                    StepCommand(run: "cd macos && swift test --filter \"$SYMPHONY_CHANGED_SWIFT_TEST_FILTER\"", when: .macosChanged),
-                ],
-                timeoutMs: 1_800_000,
-                onFail: agentStep
-            ),
-        ]
-    }
-
-    private static func windowTests(returningTo agentStep: String) -> PhaseStep {
-        PhaseStep(
-            stepID: "window_tests",
-            title: "Window tests",
-            mode: .machine,
-            commands: [StepCommand(run: windowTestsCommand)],
-            timeoutMs: 7_200_000,
-            onFail: agentStep
-        )
     }
 }
 
@@ -1380,7 +1256,7 @@ struct StepsReader {
     private func condition(_ value: String?, line: Int) throws -> StepCondition {
         guard let value else { return .always }
         guard let condition = StepCondition(rawValue: value) else {
-            throw unsupported(line, "`when: \(value)` is not always, macos_changed, elixir_changed or elixir_source_changed")
+            throw unsupported(line, "`when: \(value)` is not always")
         }
         return condition
     }

@@ -969,7 +969,7 @@ defmodule SymphonyElixir.McpServerTest do
                       }},
                      500
 
-      assert audit_error =~ "git_failed"
+      assert audit_error == "The dependency audit failed. A git command failed."
     after
       close_socket(socket)
       File.rm_rf(workspace)
@@ -1401,28 +1401,6 @@ defmodule SymphonyElixir.McpServerTest do
 
       assert {[%{"id" => 2, "result" => %{"isError" => false}}, %{"id" => 3, "result" => %{"tools" => [_ | _]}}], ""} =
                read_responses!(socket, "", 2)
-    after
-      close_socket(socket)
-      McpServer.stop_session(session, server: server)
-    end
-  end
-
-  test "QA tools run without the tool call timeout" do
-    server = unique_server()
-    start_supervised!({McpServer, name: server})
-
-    test_pid = self()
-    on_tool_call = fn event -> send(test_pid, {:tool_call, event}) end
-    context = %{workspace: System.tmp_dir!(), tool_scope: :qa, mcp_tool_timeout_ms: 0, on_tool_call: on_tool_call}
-    session = start_transport_session!(context, server)
-    socket = connect_session!(session)
-
-    try do
-      response = request!(socket, 1, "tools/call", %{"name" => "qa_build", "arguments" => %{}})
-      [content] = response["result"]["content"]
-      assert content["text"] =~ "qa_driver_unavailable"
-      assert_received {:tool_call, {:started, call_id, %{name: "qa_build", deadline: nil}}}
-      assert_received {:tool_call, {:finished, ^call_id}}
     after
       close_socket(socket)
       McpServer.stop_session(session, server: server)

@@ -34,8 +34,9 @@ defmodule SymphonyElixir.HumanActions.Request do
   `## Action needed:` comment, with its `**Steps:**` list, which a supervisor or a person may still
   write by hand. Only the heading is required; `parse/1` reads whatever else is there. A request
   is closed once a person answers it — see `SymphonyElixir.HumanActions.Collector.open_requests/2` —
-  or once a person moves its issue on: after the request, the issue leaves a state outside
-  `issues.states.active` (`Code Review` to `Rework`, `Backlog` back to `Todo`).
+  or once a person moves its issue on: after the request, the issue leaves a state outside the
+  flow's active states (`SymphonyElixir.StateMachine.flow_active_states/0`) and the waiting state
+  (`Code Review` to `Rework`, `Backlog` back to `Todo`).
 
   A request is also closed once it is withdrawn: a reply under it that starts with
   `## Action withdrawn`, which `linear_withdraw_human_action` posts with its reason.

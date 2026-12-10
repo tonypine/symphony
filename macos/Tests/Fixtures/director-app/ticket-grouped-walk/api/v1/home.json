@@ -16,7 +16,7 @@
           "situation": {
             "kind": "working",
             "word": "Working",
-            "cause": "QA run 1 walked the pass; Step 2 failed.",
+            "cause": "QA #1 walked the pass; Step 2 failed.",
             "since": "2026-10-18T10:45:00Z"
           },
           "since": "2026-10-18T10:45:00Z",

@@ -1,0 +1,33 @@
+;; The Seatbelt profile of a runtime fill in {{q .Fresh}} (sandbox/macuser, runtimes.go), applied by
+;; sandbox-exec to the host's mise and everything it starts, as the fill's own account.
+;; Everything is denied but what is allowed below.
+(version 1)
+(deny default)
+
+;; Processes: mise and what it starts from what it reads: a runtime's own check (node -v) or build.
+;; Nothing is started through launchd, LaunchServices or Apple Events.
+(allow process-fork)
+(allow process-exec (literal "/"){{range .Reads}} (subpath {{q .}}){{end}})
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+(allow sysctl-read)
+(allow user-preference-read)
+(allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center") (ipc-posix-name-prefix "apple.cfprefs."))
+(allow mach-lookup{{range .Services}} (global-name {{q .}}){{end}})
+
+;; Files: the system's tools and the runtime cache are read, the fill's own folder alone is written.
+(allow file-read-metadata)
+(allow file-read* file-map-executable (literal "/"){{range .Reads}} (subpath {{q .}}){{end}})
+(allow file-write* (subpath {{q .Fresh}}))
+(allow file-read* file-write-data file-ioctl (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (subpath "/dev/fd"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+(allow network-outbound (literal "/private/var/run/syslog"))
+{{- if .Network}}
+
+;; Network: the host's mise binary alone, by its path, reaches the download hosts (HTTPS, through
+;; the system's resolver, with the system's certificates). No program it starts does: a runtime's
+;; code runs with no network at all.
+(allow network-outbound (require-all (process-path {{q .Mise}}) (remote tcp "*:443")))
+(allow network-outbound (require-all (process-path {{q .Mise}}) (literal "/private/var/run/mDNSResponder")))
+(allow mach-lookup (require-all (process-path {{q .Mise}}) (require-any (global-name "com.apple.dnssd.service") (global-name "com.apple.SecurityServer"))))
+{{- end}}

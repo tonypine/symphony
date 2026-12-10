@@ -360,7 +360,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
           optional(:issue) => Issue.t() | map(),
           optional(:issue_id) => String.t(),
           optional(:workspace) => Path.t(),
-          optional(:comment_registry) => pid() | nil,
+          optional(:comment_registry) => CommentRegistry.t() | nil,
           optional(:command_security) => map(),
           optional(atom()) => term()
         }
@@ -893,7 +893,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
         }
 
         case DecisionRequest.check(request) do
-          :ok -> {:ok, describe_unlocks(request)}
+          :ok -> {:ok, PathUnlock.describe_unlocks(request)}
           {:error, message} -> {:error, {:invalid_human_action, message}}
         end
     end
@@ -924,6 +924,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
            "It may only name the protected paths: #{Enum.join(AgentSandboxConfig.workspace_protected_paths(), ", ")}, " <>
            "or one path inside #{Enum.join(AgentSandboxConfig.file_grant_folders(), ", ")}."
        end},
+      {fn -> Enum.all?(decision["options"], &valid_unlocks?(&1["waives"])) end, "Each option's `waives` must be a list of check ids, as strings."},
       {fn -> optional_string?(decision["recommendation_reason"]) end, "`decision.recommendation_reason` must be a string."},
       {fn -> optional_string?(unblocks) end, "`unblocks` must be a string."},
       {fn -> optional_string?(if_unanswered) end, "`if_unanswered` must be a string."}
@@ -963,25 +964,18 @@ defmodule SymphonyElixir.AgentTools.Linear do
       tradeoffs: for(tradeoff <- List.wrap(option["tradeoffs"]), do: %{kind: tradeoff["kind"], text: tradeoff["text"]})
     }
     |> put_option_unlocks(PathUnlock.protected(option["unlocks"]))
+    |> put_option_waives(List.wrap(option["waives"]))
     |> put_back_to_review(option["back_to_review"])
   end
 
   defp put_back_to_review(option, true), do: Map.put(option, :back_to_review, true)
   defp put_back_to_review(option, _none), do: option
 
+  defp put_option_waives(option, []), do: option
+  defp put_option_waives(option, ids), do: Map.put(option, :waives, ids)
+
   defp put_option_unlocks(option, []), do: option
   defp put_option_unlocks(option, unlocks), do: Map.put(option, :unlocks, unlocks)
-
-  # The Director never reads a path: the Why names what each unlocking option lets the ticket change
-  # by its plain description (`PathUnlock.describe/1`).
-  defp describe_unlocks(%{options: options, why: why} = request) do
-    sentences =
-      for %{unlocks: [_path | _more] = unlocks} = option <- options do
-        "“#{Request.label(option)}” lets this ticket change #{PathUnlock.describe_all(unlocks)}."
-      end
-
-    %{request | why: Enum.join([String.trim(why) | sentences], " ")}
-  end
 
   defp reject_human_action_secrets(request, context, opts) do
     options = Enum.map_join(request.options, "\n", fn option -> Enum.join(["#{option.label}: #{option.effect}" | Enum.map(option.tradeoffs, & &1.text)], "\n") end)

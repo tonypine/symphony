@@ -1,9 +1,11 @@
 defmodule SymphonyElixir.ConductorTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, TicketEvents, TicketState}
+  alias SymphonyElixir.{Conductor, TicketEvents, TicketServices, TicketState}
   alias SymphonyElixir.Conductor.{Answer, Facts, Steer}
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.RemoteRuns.Control
 
   @on %Schema.Conductor{enabled: true}
 
@@ -244,6 +246,27 @@ defmodule SymphonyElixir.ConductorTest do
   describe "run/3" do
     test "nil runs nothing" do
       assert Conductor.run(nil, %Issue{}, []) == :ok
+    end
+
+    test "attaches the services its answer names to the ticket's runs, and says which name is none", ctx do
+      reply = {:ok, [answer(%{"services" => ["redis", "sqlite"]})], 10}
+
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn(reply), facts: %{}) == :ok
+
+      assert TicketServices.attached(ctx.issue_id) == ["redis"]
+      assert [%{payload: %{services: ["redis"], junction: "after_coding"}, run_id: "conductor-" <> _id}] = events(ctx.issue_id, "services.attached")
+      assert Enum.any?(events(ctx.issue_id, "note"), &(&1.payload.text =~ "a service was not attached: sqlite is a file"))
+
+      # An answer that names none leaves them; a list the record refuses is logged.
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{})], 10}), facts: %{}) == :ok
+      assert TicketServices.attached(ctx.issue_id) == ["redis"]
+
+      log =
+        capture_log(fn ->
+          assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"services" => [String.duplicate("a", 80) <> "/" <> String.duplicate("b", 40)]})], 10}), facts: %{}) == :ok
+        end)
+
+      assert log =~ "Conductor's services were not attached"
     end
 
     test "records its run, its instructions and its update with the refs the facts carry", ctx do
@@ -980,10 +1003,10 @@ defmodule SymphonyElixir.ConductorTest do
         {:ok, [answer(%{"instructions" => "Leave it."})], 10}
       end
 
-      parking = %{stage: "Rework", head: "abc1234", why: "its last 2 turns changed nothing"}
+      parking = %{stage: "Rework", head: "abc1234", why: "its run changed nothing"}
       assert Conductor.before_park(ctx.issue, "default", parking, turn: turn, settings: @on) == {:none, "Leave it."}
       assert_received {:turn, "before_park", prompt}
-      assert prompt =~ "its last 2 turns changed nothing"
+      assert prompt =~ "its run changed nothing"
       assert prompt =~ "Symphony is about to pause the ticket and ask the person"
 
       # The same park on the same head asks the person: no second turn.
@@ -999,7 +1022,7 @@ defmodule SymphonyElixir.ConductorTest do
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [ctx.issue])
       Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
       move = %{"stage" => "In Progress", "reason" => "Every finding is answered."}
-      parking = %{stage: "Code Review", head: "abc1234", why: "its last 2 turns changed nothing"}
+      parking = %{stage: "Code Review", head: "abc1234", why: "its run changed nothing"}
 
       capture_log(fn -> assert Conductor.before_park(ctx.issue, "default", parking, turn: turn({:ok, [answer(%{"move" => move})], 10}), settings: @on) == :moved end)
       assert_received {:memory_tracker_state_update, _id, "In Progress"}
@@ -1048,6 +1071,113 @@ defmodule SymphonyElixir.ConductorTest do
       assert [_waived, %{id: "c2", state: :waived}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
     end
 
+    test "an outcome's waiver Symphony refuses is said first in the update and the instructions, so neither tells of a waiver that did not happen", ctx do
+      outcome = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}]
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: outcome, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "The ask changed", by: "grooming"}))
+
+      answered =
+        answer(%{
+          "instructions" => "Both checks are waived now: hand off.",
+          "update" => "I waived both checks.",
+          "waive" => [%{"check_id" => "c1", "reason" => "Only CI shows it."}, %{"check_id" => "c2", "reason" => "x"}]
+        })
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answered], 10})) == :ok end)
+
+      assert [%{id: "c1", state: :open}, %{id: "c2", state: :waived}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+
+      said = "Symphony did not waive check c1: an outcome of the plan is waived by the person only, so the handoff still waits on it. What follows was written as if it were waived."
+      assert [%{payload: %{text: update}}] = events(ctx.issue_id, "conductor.update")
+      assert update == said <> "\n\nI waived both checks."
+
+      assert [%{payload: %{text: instructions}}] = events(ctx.issue_id, "conductor.instructions")
+      assert instructions == said <> "\n\nBoth checks are waived now: hand off."
+
+      # The next turn reads why, and what to do instead.
+      assert Enum.any?(
+               Facts.turn_tries(Facts.events(ctx.issue_id)),
+               &(&1.reason =~ "the waiver of check c1 was refused: it is an outcome of the plan, which only the person waives. Ask the person with an option that `waives` it")
+             )
+    end
+
+    test "an answer Symphony refuses goes back to the Conductor in the same turn, with why, and the second answer is the one carried out", ctx do
+      outcome = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}]
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: outcome, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "The ask changed", by: "grooming"}))
+      test = self()
+      {:ok, asked} = Agent.start_link(fn -> 0 end)
+
+      answers = [
+        answer(%{"update" => "I waived c1.", "waive" => [%{"check_id" => "c1", "reason" => "Only CI shows it."}]}),
+        "not an answer at all",
+        answer(%{"update" => "c1 stays: the run proves it with a test.", "instructions" => "Write the test for c1."})
+      ]
+
+      turn = fn _plan, _issue, run_id, prompt ->
+        place = Agent.get_and_update(asked, &{&1, &1 + 1})
+        send(test, {:asked, run_id, prompt})
+        {:ok, [Enum.at(answers, place)], 10}
+      end
+
+      # A refused waiver first: the second prompt is the first with the refusal after it.
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn) == :ok end)
+      assert_received {:asked, run_id, first}
+      assert_received {:asked, ^run_id, second}
+
+      assert second ==
+               first <>
+                 "\n\n## Symphony refused your answer\n\nSymphony refused your answer to this turn, and nothing of it was recorded or sent: " <>
+                 "the waiver of check c1 was refused: it is an outcome of the plan, which only the person waives. Ask the person with an option that `waives` it, " <>
+                 "or write the plan again when it is proved another way.\n\nAnswer again, whole, as one JSON object in the same form.\n"
+
+      # The second answer could not be read either: the first is carried out without its waiver, and says so.
+      assert [%{payload: %{text: "Symphony did not waive check c1:" <> _rest}}] = events(ctx.issue_id, "conductor.update")
+      assert [%{payload: %{tokens: 20}}] = events(ctx.issue_id, "run.ended")
+      assert [%{id: "c1", state: :open}, _c2] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+
+      # An answer that cannot be read goes back the same way, and the answer that follows is carried out whole.
+      Agent.update(asked, fn _count -> 1 end)
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn) == :ok end)
+      assert_received {:asked, again_id, _first}
+      assert_received {:asked, ^again_id, given_back}
+      assert given_back =~ "## Symphony refused your answer"
+      assert [_earlier, %{payload: %{text: "c1 stays: the run proves it with a test."}}] = events(ctx.issue_id, "conductor.update")
+      assert [_earlier, %{payload: %{text: "Write the test for c1."}}] = events(ctx.issue_id, "conductor.instructions")
+      assert [_first, %{payload: %{tokens: 20, exit: "answered"}}] = events(ctx.issue_id, "run.ended")
+    end
+
+    test "an outcome's waiver is recorded as the person's when their answer picked an option that waives it, and needs nothing once it is waived", ctx do
+      outcome = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}]
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: outcome, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "The ask changed", by: "grooming"}))
+      ticket = {:ticket, "default", ctx.issue_id}
+
+      request = %{
+        title: "Set the CI checks aside",
+        question: "Should the checks only CI can show be set aside until CI runs?",
+        why: "The pull request opens after the handoff. Its CI run shows them.",
+        if_unanswered: "The ticket waits.",
+        recommendation_reason: "CI shows them after the push.",
+        options: [%{label: "Set them aside until CI runs", effect: "The ticket hands off.", recommended: true, waives: ["c1", "c2"]}, %{label: "Keep them", effect: "The ticket waits."}]
+      }
+
+      {:ok, %{id: id}} = SymphonyElixir.Questions.ask(ticket, request)
+      {:ok, _answered} = SymphonyElixir.Questions.answer(ticket, id, "1")
+      assert [%{id: "c1", state: :waived}, %{id: "c2", state: :waived}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+
+      # The plan words c2 again, as an outcome, so it is open again: the person's pick still stands for it.
+      reworded = List.replace_at(outcome, 1, %{id: "c2", kind: "outcome", statement: "It signs in with a key.", proof: "test"})
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(%{plan | checks: reworded}, %{reason: "Reworded", by: "grooming"}))
+      assert [%{id: "c1", state: :waived}, %{id: "c2", state: :open}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+
+      waive = [%{"check_id" => "c1", "reason" => "The person set it aside."}, %{"check_id" => "c2", "reason" => "The person set it aside."}]
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"update" => "Both are set aside.", "waive" => waive})], 10})) == :ok
+
+      assert [%{id: "c1", state: :waived}, %{id: "c2", state: :waived, waived: %{reason: "The person set it aside."}}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+      assert [%{payload: %{text: "Both are set aside."}}] = events(ctx.issue_id, "conductor.update")
+    end
+
     test "a single ticket's turn after coding waives a check and drops the outcome that rested on it, with its reason", ctx do
       checks = [
         %{id: "c1", kind: "outcome", statement: "The list exports.", proof: "test"},
@@ -1064,7 +1194,7 @@ defmodule SymphonyElixir.ConductorTest do
         "shape" => "single",
         "summary" => "s",
         "text" => "t",
-        "checks" => [%{"id" => "c2", "kind" => "evidence", "statement" => "It signs in.", "proof" => "test"}, %{"id" => "c3", "kind" => "outcome", "statement" => "The list shows.", "proof" => "test"}],
+        "checks" => [%{"id" => "c2", "kind" => "evidence", "statement" => "It signs in.", "type" => "test"}, %{"id" => "c3", "kind" => "outcome", "statement" => "The list shows.", "type" => "test"}],
         "size" => %{"tokens" => 1, "runs" => 1}
       }
 
@@ -1089,7 +1219,7 @@ defmodule SymphonyElixir.ConductorTest do
       assert told =~ "I changed the plan: " <> reason
 
       # With its reason a plan may reword an outcome, at any turn; without one the outcomes bind.
-      reworded = fn attrs -> Map.merge(written, Map.put(attrs, "checks", [%{"id" => "c3", "kind" => "outcome", "statement" => "The list shows every ticket.", "proof" => "test"}])) end
+      reworded = fn attrs -> Map.merge(written, Map.put(attrs, "checks", [%{"id" => "c3", "kind" => "outcome", "statement" => "The list shows every ticket.", "type" => "test"}])) end
       unreasoned = turn({:ok, [answer(%{"plan" => reworded.(%{}) |> Map.delete("reason")})], 10})
       log = capture_log(fn -> assert Conductor.run(plan(ctx, %{junction: "after_qa_fail"}), ctx.issue, turn: unreasoned) == :ok end)
       assert log =~ "outcome check c3 was reworded"
@@ -1098,6 +1228,34 @@ defmodule SymphonyElixir.ConductorTest do
       reasoned = turn({:ok, [answer(%{"plan" => reworded.(%{"reason" => "QA showed the list must hold every ticket."})})], 10})
       assert Conductor.run(plan(ctx, %{junction: "after_qa_fail"}), ctx.issue, turn: reasoned) == :ok
       assert %{reason: "QA showed the list must hold every ticket.", checks: [%{id: "c3", statement: "The list shows every ticket."}]} = SymphonyElixir.TicketPlan.current(ctx.issue_id)
+    end
+
+    test "a waiver of a check the same answer's plan drops needs nothing, and nothing is said about it (MA-9)", ctx do
+      checks = [
+        %{id: "c1", kind: "outcome", statement: "The list exports.", proof: "test"},
+        %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}
+      ]
+
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
+
+      written = %{
+        "reason" => "No test can reach the sign-in.",
+        "shape" => "single",
+        "summary" => "s",
+        "text" => "t",
+        "checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The list exports.", "type" => "test"}],
+        "size" => %{"tokens" => 1, "runs" => 1}
+      }
+
+      waive = [%{"check_id" => "c2", "reason" => "No test can reach the sign-in."}]
+      log = capture_log([level: :info], fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"plan" => written, "waive" => waive})], 10})) == :ok end)
+
+      assert log =~ "Conductor's waiver of c2 needs nothing"
+      assert [%{id: "c1"}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+      refute Enum.any?(events(ctx.issue_id, "note"), &(&1.payload.text =~ "Symphony did not carry out"))
+      assert [%{payload: %{text: told}}] = events(ctx.issue_id, "conductor.update")
+      refute told =~ "Symphony did not carry out"
     end
 
     test "a watch turn may waive one too, and its prompt says so", ctx do
@@ -1171,12 +1329,15 @@ defmodule SymphonyElixir.ConductorTest do
     setup ctx do
       Steer.create_table()
       run = %{issue_id: ctx.issue_id, run_id: "run-watched-#{System.unique_integer([:positive])}", repo_key: "default", started_at: DateTime.utc_now()}
-      %{run: Map.put(run, :run_profile, %{kind: :implementation, model: "m", harness: "claude"})}
+      # A run on this Mac: its steers wait in its queue (a ticket's coding run is on a host).
+      %{run: Map.put(run, :run_profile, %{kind: :landing, model: "m", harness: "claude"})}
     end
 
     defp watch_answer(attrs), do: {:ok, [Jason.encode!(Map.merge(%{"instructions" => nil}, attrs))], 5}
 
     defp steers(issue_id), do: events(issue_id, "conductor.steer")
+
+    defp status_notes(issue_id), do: for(%{type: "note", payload: %{status: true, text: text}} <- Facts.events(issue_id), do: text)
 
     test "a steer for the next turn waits on the run, and its turn reads the run's live state", ctx do
       test = self()
@@ -1195,6 +1356,23 @@ defmodule SymphonyElixir.ConductorTest do
       Steer.drop(ctx.run.run_id)
       assert [%{run_id: run_id, payload: %{text: "Read the build error first.", when: "next_turn", trigger: "step_failed"}}] = steers(ctx.issue_id)
       assert run_id == ctx.run.run_id
+    end
+
+    test "a steer written with a waiver Symphony refused opens by saying the check is not waived", ctx do
+      checks = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}]
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
+
+      answered = watch_answer(%{"waive" => [%{"check_id" => "c1", "reason" => "Only CI shows it."}], "steer" => %{"message" => "Both are now waived: hand off.", "when" => "next_turn"}})
+      capture_log(fn -> assert Conductor.watch(ctx.run, "step_failed_twice", turn: turn(answered), settings: %{@on | watch: %{@on.watch | enabled: true}}) == :ok end)
+
+      Steer.drop(ctx.run.run_id)
+      assert [%{payload: %{text: text}}] = steers(ctx.issue_id)
+
+      assert text ==
+               "Symphony did not waive check c1: an outcome of the plan is waived by the person only, so the handoff still waits on it. What follows was written as if it were waived.\n\nBoth are now waived: hand off."
+
+      assert [%{payload: %{text: "Symphony did not waive check c1:" <> _rest}}] = events(ctx.issue_id, "conductor.update")
     end
 
     test "a watch update names the run, the trigger and whether the answer steered or stopped", ctx do
@@ -1256,6 +1434,48 @@ defmodule SymphonyElixir.ConductorTest do
       assert [%{payload: %{blocks: [%{type: "steps", run_id: "run-last", run_kind: "implementation"}]}}] = events(ctx.issue_id, "conductor.update")
     end
 
+    test "a steer of a coding run goes down its host's command stream, and one for a run that ended is not done, saying why", ctx do
+      host_id = "hst_watch_#{System.unique_integer([:positive])}"
+      run = %{ctx.run | run_profile: %{kind: :implementation, model: "m", harness: "claude"}}
+      ticket = %{repo_key: "default", issue_id: ctx.issue_id}
+      :ok = RunStore.put_run_spec(run.run_id, %{run_id: run.run_id, host_id: host_id, ticket: ticket})
+      {:ok, []} = Control.connect(host_id, nil)
+      turn = turn(watch_answer(%{"steer" => %{"message" => "Read the build error first.", "when" => "now"}}))
+
+      assert Conductor.watch(run, "step_failed", turn: turn) == :ok
+      run_id = run.run_id
+      assert_receive {CommandStream, :command, %{id: id, type: "run.steer", run_id: ^run_id, steer_id: "steer-" <> _n, text: "Read the build error first."}}
+      refute_received {:conductor_interrupt, _run_id, _sent_ms}
+      assert :ets.lookup(:symphony_conductor_steer, {:queue, run_id}) == []
+      assert steers(ctx.issue_id) == []
+
+      assert {:ok, _command} = Control.acknowledge(host_id, id)
+      assert [%{run_id: ^run_id, payload: %{when: "now", trigger: "step_failed", delivered: %{how: "next_turn"}}}] = steers(ctx.issue_id)
+
+      # The host's agent declines one no runner of the run will take: undelivered, with its reason.
+      assert Conductor.watch(run, "step_failed", turn: turn) == :ok
+      assert_receive {CommandStream, :command, %{id: declined, type: "run.steer"}}
+      assert {:ok, _command} = Control.decline(host_id, declined, "no runner of the run on this host")
+      assert [_delivered, %{run_id: ^run_id, payload: %{undelivered: "no runner of the run on this host"} = payload}] = steers(ctx.issue_id)
+      refute Map.has_key?(payload, :delivered)
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: no runner of the run on this host"))
+
+      :ok = RunStore.delete_run_spec(run_id)
+      assert Conductor.watch(run, "step_failed", turn: turn) == :ok
+      refute_receive {CommandStream, :command, _command}
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} has ended on its host"))
+
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: nil, ticket: ticket})
+      assert Conductor.watch(run, "step_failed", turn: turn) == :ok
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} is on no host yet"))
+      :ok = RunStore.delete_run_spec(run_id)
+
+      # A pull request's run of a coding kind is on a host too: nothing is queued here for it.
+      pr_run = Map.put(run, :run_kind, :pr)
+      assert Conductor.watch(pr_run, "step_failed", turn: turn) == :ok
+      assert :ets.lookup(:symphony_conductor_steer, {:queue, run_id}) == []
+    end
+
     test "a steer for now interrupts the run's live Claude turn", ctx do
       :ets.insert(:symphony_conductor_steer, {{:turn, ctx.run.run_id}, self()})
       turn = turn(watch_answer(%{"steer" => %{"message" => "Stop retrying; read the error.", "when" => "now"}}))
@@ -1265,7 +1485,7 @@ defmodule SymphonyElixir.ConductorTest do
       assert_received {:conductor_interrupt, ^run_id, _sent_ms}
 
       # The orchestrator's running snapshot holds the profile as its struct.
-      live = %{ctx.run | run_profile: %SymphonyElixir.Config.Runs.Run{kind: :implementation, harness: "claude", command: "claude", provider: "anthropic", model: "m"}}
+      live = %{ctx.run | run_profile: %SymphonyElixir.Config.Runs.Run{kind: :landing, harness: "claude", command: "claude", provider: "anthropic", model: "m"}}
       assert Conductor.watch(live, "step_failed_twice", turn: turn) == :ok
       assert_received {:conductor_interrupt, ^run_id, _sent_ms}
 

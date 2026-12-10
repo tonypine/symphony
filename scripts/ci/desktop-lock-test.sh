@@ -164,5 +164,21 @@ contains "it says what it stopped" "stopping the desktop apps left running" "$ou
 bash "$lock" -- perl -e "$detach" "$root/bin/SymphonyBar" 63
 check "an app the command left running is stopped on exit" "" "$(none_within "^$root/bin/SymphonyBar 63$" 3)"
 
+# DESKTOP_LOCK_FILE names the lock file itself (the macOS host's /var/run/symphony-desktop.lock),
+# and a lock file another user owns is taken through a read-only descriptor.
+named="$tmp/named/symphony-desktop.lock"
+mkdir -p "$tmp/named"
+DESKTOP_LOCK_FILE="$named" bash "$lock" -- sh -c "touch '$tmp/named-ran'"
+check "a named lock file is the lock" "yes yes" "$([ -f "$named" ] && echo yes) $([ -f "$tmp/named-ran" ] && echo yes)"
+chmod 0444 "$named"
+DESKTOP_LOCK_FILE="$named" bash "$lock" -- true
+check "a read-only lock file is still taken" 0 "$?"
+perl -e '$| = 1; use Fcntl qw(:flock); open(my $f, "<", $ARGV[0]) or die; flock($f, LOCK_EX) or die; print "held\n"; sleep 2' "$named" > "$tmp/named-holder" &
+holder=$!
+for _ in $(seq 1 100); do grep -q held "$tmp/named-holder" && break; sleep 0.05; done
+DESKTOP_LOCK_FILE="$named" bash "$lock" --wait 0.01 -- true 2> /dev/null
+check "another process's flock on the named file holds it" 75 "$?"
+wait "$holder"
+
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "desktop-lock-test: all passed"

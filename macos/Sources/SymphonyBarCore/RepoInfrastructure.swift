@@ -538,11 +538,14 @@ public struct RepoInfrastructure: Equatable {
         public let disabledReason: String?
     }
 
-    /// Every account at a host provider, in the read's order: a refused one, and Owned with no machine, can't be chosen.
+    /// Every account at a host provider, in the read's order: a refused one, and Owned with no host to run on, can't
+    /// be chosen. A network account is no place to run hosts: it isn't offered. Owned counts its machines (a Windows
+    /// PC or a Mac, not the host VM it owns) and offers their host VMs.
     public var accountCards: [AccountCard] {
-        providers.providers.flatMap { provider in
+        providers.providers.filter { !$0.isNetwork }.flatMap { provider in
             provider.accounts.map { account in
                 let hosts = hostsOf(account.id)
+                let machines = self.hosts.hosts.filter { $0.accountID == account.id && $0.machineID == nil }
                 let status: DesignTokens.Status
                 let line: String
                 var reason: String?
@@ -552,8 +555,8 @@ public struct RepoInfrastructure: Equatable {
                     reason = account.credentialCheckReason ?? "Its credential was refused."
                 } else if provider.isOwned {
                     status = hosts.isEmpty ? .idle : .done
-                    line = hosts.isEmpty ? "No machine enrolled" : hosts.count == 1 ? "1 machine enrolled" : "\(hosts.count) machines enrolled"
-                    if hosts.isEmpty { reason = "No machine enrolled" }
+                    line = machines.isEmpty ? "No machine enrolled" : machines.count == 1 ? "1 machine enrolled" : "\(machines.count) machines enrolled"
+                    if machines.isEmpty { reason = "No machine enrolled" } else if hosts.isEmpty { reason = "No host yet" }
                 } else {
                     status = .done
                     line = account.defaultRegion ?? provider.regions.first ?? provider.name
@@ -611,6 +614,8 @@ public struct RepoInfrastructure: Equatable {
         public let line: String
     }
 
+    /// The hosts an environment can be put on: a machine's agent owns its host VM and applies no manifest, so a machine
+    /// is not offered, its host VM is.
     public func hostCards(_ accountID: String) -> [HostCard] {
         let provider = account(accountID)?.provider
         return hostsOf(accountID).map { host in
@@ -866,8 +871,9 @@ public struct RepoInfrastructure: Equatable {
         "\(environment.name) on \(host(environment.hostID)?.name ?? "a new host")"
     }
 
+    /// The hosts of `accountID` an environment can run on: every one but a machine.
     private func hostsOf(_ accountID: String) -> [InfrastructureHost] {
-        hosts.hosts.filter { $0.accountID == accountID }
+        hosts.hosts.filter { $0.accountID == accountID && !$0.isMachine }
     }
 
     /// "production", "production and staging", "a, b and c".

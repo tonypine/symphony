@@ -319,6 +319,6 @@ final class SetupConfigEditTests: XCTestCase {
         let text = try String(contentsOf: url, encoding: .utf8)
         let edited = try SetupConfigEdit.apply(path: "auto_review.enabled", action: .remove, value: .null, to: text)
         XCTAssertEqual(edited, text.replacingOccurrences(of: "auto_review:\n  enabled: true\n", with: ""))
-        XCTAssertEqual(text.components(separatedBy: "\n").firstIndex(of: "  enabled: true").map { $0 + 1 }, 10)
+        XCTAssertEqual(text.components(separatedBy: "\n").firstIndex(of: "  enabled: true").map { $0 + 1 }, 9)
     }
 }

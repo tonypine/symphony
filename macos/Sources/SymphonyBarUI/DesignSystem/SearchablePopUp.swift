@@ -12,6 +12,8 @@ import SymphonyBarCore
 /// When nothing matches, one line says so in the list's place. While `disabledReason` is set it is off, and the
 /// reason shows under it.
 public struct SearchablePopUp<Value: Hashable>: View {
+    public var componentName = "searchable-pop-up"
+
     let label: String?
     @Binding var selection: Value
     let choices: [PopUpChoice<Value>]
@@ -69,7 +71,9 @@ public struct SearchablePopUp<Value: Hashable>: View {
 
     private var shown: String { choices.first { $0.value == selection }?.title ?? "" }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         let control = DesignTokens.SearchableList.control
         let trigger = MenuTrigger(
             content: .popUp(label: label, value: shown), size: control, quiet: false, monoValue: mono, inheritedValue: inherited,
@@ -84,6 +88,8 @@ public struct SearchablePopUp<Value: Hashable>: View {
         }
     }
 }
+
+extension SearchablePopUp: NamedComponent {}
 
 /// The search field at the top of a searchable list, as the catalog draws it focused: the sunken capsule lifted to
 /// the content colour with the accent edge and halo, the search glyph, then what is typed with the caret after it,

@@ -20,32 +20,23 @@ defmodule SymphonyElixir.QaAgent.Selection do
   definition, no window size by hand); a repo's own `prompt` is used as it is.
 
   The built-in `macos_app` playbook is on only when its config names the `build`
-  command and the `app` bundle (relative to the repo root) that the host-side
-  `qa_*` tools of `SymphonyElixir.QaDriver` build and launch. The built-in `web`
+  command and the `app` bundle (relative to the repo root); its pass runs on a host, where the
+  product's `app` in `.symphony/manifest.yml` is what is built and launched. The built-in `web`
   playbook is on only when `verification.enabled` is on and `verification.dev_server`
-  is configured (`dev_server?: true`), since its pass drives that server on this host
-  in a browser; its optional `browser_mcp` replaces the default Playwright MCP server.
-  The project's server is described once, in `verification.dev_server`, and its `runs` rule says
-  when it runs (`dev_server_runs:`, TP-1663): `symphony_host` keeps it on this host, for agent
-  runs and `web` passes; `every_qa_pass` runs it on the QA host beside every `macos_app` pass
-  (the playbook is carried with `dev_server: true`); `live_qa_pass` runs it there beside a
-  `macos_app` pass `live/1` says is live (the playbook is carried with `live_server: true`). Both
-  need only `verification.dev_server` (`dev_server_command?: true`), never `verification.enabled`,
-  which turns on this host's server. The `macos_app` playbook's server listens on its
-  `dev_server_port`, and its `launch_env` reaches the app (see
-  `SymphonyElixir.PlaybookSettings`), which also gives it the QA target, its `:window_size` and
-  `:appearance`. When `live/1` says a live server should run (the plan sets a QA check QA walks on
-  the live server), the playbook is selected even for a diff outside its own paths, and
-  `SymphonyElixir.QaPolicy` marks the pass `live: true`. No word in a ticket or a walkthrough and
-  no changed path decides it. The built-in
-  `android_app` playbook is on only when its config names the `build` command the
-  QA agent runs in its sandbox, the APKs it writes (`apk_paths`, or one
-  `apk_path`) and the apps' `application_ids`, and `auto_review.android.avd` names the emulator that the
-  host-side `qa_android_*` tools of `SymphonyElixir.QaAndroid.Driver` drive.
-
-  Any playbook may list `requires`, the executables its pass needs on the QA host
-  (default none). `SymphonyElixir.QaDriver` checks the `macos_app` playbook's with
-  `command -v` when the pass starts.
+  is configured (`dev_server?: true`). Its pass runs on a host, where the product's `app` in
+  `.symphony/manifest.yml` starts the server and the `web-playwright` adapter drives it through the
+  `ui_*` tools.
+  A repository whose manifest gives its macOS app a server to start first (`app.needs`,
+  `SymphonyElixir.RepoManifest.macos_app_needs_server?/1`, passed as `live_server?: true`) carries
+  the `macos_app` playbook with `live_server: true`: `ui_start_app` starts that server beside the
+  app on a live pass. The `macos_app` playbook also carries its QA target, `:window_size` and
+  `:appearance` (see `SymphonyElixir.PlaybookSettings`). When `live/1` says the plan asks for the live server (it sets a
+  QA check QA walks on the live server), a playbook with `live_server: true` is selected even for a
+  diff outside its own paths, and `SymphonyElixir.QaPolicy` marks the pass `live: true`. No word in
+  a ticket or a walkthrough and no changed path decides it. The built-in
+  `android_app` playbook is on only when its config names the app's `build` command. Its pass runs on a host,
+  where the product's `app` in `.symphony/manifest.yml` runs on the host's emulator and the
+  `android-appium` adapter drives it through the `ui_*` tools.
   """
 
   alias SymphonyElixir.Linear.Issue
@@ -146,16 +137,8 @@ defmodule SymphonyElixir.QaAgent.Selection do
           required(:prompt) => String.t(),
           optional(:build) => String.t(),
           optional(:app) => String.t(),
-          optional(:build_timeout_ms) => pos_integer() | nil,
-          optional(:dev_server_port) => pos_integer(),
-          optional(:launch_env) => %{optional(String.t()) => String.t()},
           optional(:window_size) => {pos_integer(), pos_integer()},
           optional(:appearance) => String.t(),
-          optional(:apk_paths) => [String.t()],
-          optional(:application_ids) => [String.t()],
-          optional(:browser_mcp) => map() | nil,
-          optional(:dev_server) => true,
-          optional(:requires) => [String.t()],
           optional(:scope) => :none,
           optional(:live_server) => true,
           optional(:live) => true,
@@ -166,11 +149,9 @@ defmodule SymphonyElixir.QaAgent.Selection do
   @doc """
   Selects playbooks for `issue` given the PR's changed paths and `auto_review` config.
   `dev_server?: true` says `verification` is on and `verification.dev_server` is configured to run
-  on this host, which the `web` playbook needs (`verification_enabled?:` says whether `verification`
-  is on, so the reason names the switch or the `runs` rule); `dev_server_command?: true` says
-  `verification.dev_server` is configured, which is all the `macos_app` playbook needs when
-  `dev_server_runs:` (its `runs` rule) runs it on the QA host. The `android_app` playbook
-  reads `auto_review.android.avd`.
+  on this host, which the `web` playbook needs; `dev_server_command?: true` says
+  `verification.dev_server` is configured, so the reason names the switch or the server.
+  `live_server?: true` says the repository's manifest gives its macOS app a server to start first.
   """
   @spec decide(Issue.t(), [String.t()], map(), keyword()) :: decision()
   def decide(%Issue{} = issue, changed_paths, auto_review, opts \\ []) when is_list(changed_paths) do
@@ -282,10 +263,8 @@ defmodule SymphonyElixir.QaAgent.Selection do
 
     host = %{
       dev_server?: dev_server?,
-      verification_enabled?: Keyword.get(opts, :verification_enabled?, dev_server?),
       dev_server_command?: Keyword.get(opts, :dev_server_command?, dev_server?),
-      dev_server_runs: Keyword.get(opts, :dev_server_runs, "symphony_host"),
-      android_avd?: android_avd?(auto_review)
+      live_server?: Keyword.get(opts, :live_server?, false)
     }
 
     {stringify_keys(Map.get(auto_review, :playbooks) || %{}), host}
@@ -308,26 +287,9 @@ defmodule SymphonyElixir.QaAgent.Selection do
     end
   end
 
-  defp android_avd?(auto_review) do
-    case Map.get(auto_review, :android) do
-      %{avd: avd} -> string_value(avd) != nil
-      _unset -> false
-    end
-  end
-
   defp build_playbook(kind, override, host) do
     playbook = %{kind: kind, paths: paths(kind, override), prompt: prompt(kind, override)}
-    playbook = if dev_server?(kind, host), do: Map.put(playbook, :dev_server, true), else: playbook
-    playbook = put_requires(playbook, override)
     put_host_settings(playbook, kind, override, host)
-  end
-
-  # The executables the pass needs on the QA host, trimmed and without repeats.
-  defp put_requires(playbook, override) do
-    case override |> Map.get("requires") |> string_list() |> List.wrap() |> Enum.flat_map(&List.wrap(string_value(&1))) do
-      [] -> playbook
-      requires -> Map.put(playbook, :requires, requires |> Enum.map(&String.trim/1) |> Enum.uniq())
-    end
   end
 
   defp prompt(kind, override), do: string_value(Map.get(override, "prompt")) || Map.get(@built_in_prompts, kind)
@@ -344,7 +306,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
       is_nil(prompt(kind, override)) ->
         "no `prompt`"
 
-      (missing = missing_settings(kind, override, host) ++ missing_dev_server(kind, override, host)) != [] ->
+      (missing = missing_settings(kind, override) ++ missing_dev_server(kind, override, host)) != [] ->
         "needs " <> Enum.map_join(missing, ", ", &"`#{&1}`")
 
       true ->
@@ -352,86 +314,35 @@ defmodule SymphonyElixir.QaAgent.Selection do
     end
   end
 
-  # The `android_app` playbook also needs an APK, the app's IDs and an emulator to run it on.
-  defp missing_settings("android_app", override, host) do
-    named = missing_named_settings("android_app", override)
-    # Either key will do; the reason wraps each entry in backticks.
-    apks = if apk_paths(override) == [], do: ["auto_review.playbooks.android_app.apk_path` or `auto_review.playbooks.android_app.apk_paths"], else: []
-    ids = if application_ids(override) == [], do: ["auto_review.playbooks.android_app.application_ids"], else: []
-    avd = if host.android_avd?, do: [], else: ["auto_review.android.avd"]
-    named ++ apks ++ ids ++ avd
-  end
-
-  defp missing_settings(kind, override, _host), do: missing_named_settings(kind, override)
-
-  defp missing_named_settings(kind, override) do
+  defp missing_settings(kind, override) do
     for key <- Map.get(@required_settings, kind, []), is_nil(string_value(Map.get(override, key))), do: "auto_review.playbooks.#{kind}.#{key}"
   end
 
-  # A playbook that drives the project's server needs one configured: the `web` one on this host,
-  # which `verification.enabled` and `runs: symphony_host` turn on, and the `macos_app` one with
-  # `runs: every_qa_pass` on the QA host, which reads only `verification.dev_server`. With
-  # verification on, a `web` playbook whose server runs on the QA host names the rule instead.
-  defp missing_dev_server(kind, _override, host) do
+  # The `web` playbook has the project's server, which `verification.enabled` and
+  # `verification.dev_server` turn on.
+  defp missing_dev_server("web", _override, host) do
     cond do
-      not dev_server?(kind, host) -> []
       not host.dev_server_command? -> ["verification.dev_server"]
-      kind == "macos_app" -> []
       host.dev_server? -> []
-      not host.verification_enabled? -> ["verification.enabled"]
-      true -> ["verification.dev_server.runs: symphony_host"]
+      true -> ["verification.enabled"]
     end
   end
 
-  defp dev_server?("web", _host), do: true
-  defp dev_server?("macos_app", host), do: host.dev_server_runs == "every_qa_pass"
-  defp dev_server?(_kind, _host), do: false
-
-  defp application_ids(override) do
-    override |> Map.get("application_ids") |> string_list() |> List.wrap() |> Enum.filter(&string_value/1)
-  end
-
-  # `apk_path` is a one-item `apk_paths`; a playbook may set both.
-  defp apk_paths(override) do
-    paths = [Map.get(override, "apk_path") | override |> Map.get("apk_paths") |> string_list() |> List.wrap()]
-    paths |> Enum.filter(&string_value/1) |> Enum.uniq()
-  end
+  defp missing_dev_server(_kind, _override, _host), do: []
 
   defp put_host_settings(playbook, "macos_app", override, host) do
-    timeout = Map.get(override, "build_timeout_ms")
-    port = Map.get(override, "dev_server_port")
-    launch_env = Map.get(override, "launch_env")
-
     playbook =
       Map.merge(playbook, %{
         build: Map.fetch!(override, "build"),
         app: Map.fetch!(override, "app"),
-        build_timeout_ms: if(is_integer(timeout) and timeout > 0, do: timeout),
-        dev_server_port: if(is_integer(port) and port in 1..65_535, do: port, else: PlaybookSettings.default_port()),
-        launch_env: if(is_map(launch_env), do: stringify_keys(launch_env), else: %{}),
         window_size: PlaybookSettings.window_size(override),
         appearance: PlaybookSettings.appearance(override)
       })
 
-    if host.dev_server_runs == "live_qa_pass" and host.dev_server_command?,
-      do: Map.put(playbook, :live_server, true),
-      else: playbook
+    if host.live_server?, do: Map.put(playbook, :live_server, true), else: playbook
   end
 
-  defp put_host_settings(playbook, "android_app", override, _host) do
-    Map.merge(playbook, %{
-      build: Map.fetch!(override, "build"),
-      apk_paths: apk_paths(override),
-      application_ids: application_ids(override)
-    })
-  end
-
-  defp put_host_settings(playbook, "web", override, _host) do
-    case Map.get(override, "browser_mcp") do
-      %{} = browser_mcp -> Map.put(playbook, :browser_mcp, stringify_keys(browser_mcp))
-      _default -> playbook
-    end
-  end
+  defp put_host_settings(playbook, "android_app", override, _host), do: Map.put(playbook, :build, Map.fetch!(override, "build"))
 
   defp put_host_settings(playbook, _kind, _override, _host), do: playbook
 

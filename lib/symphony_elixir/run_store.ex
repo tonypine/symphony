@@ -359,14 +359,20 @@ defmodule SymphonyElixir.RunStore do
   def restart_interrupted?(%{status: "failure", error: @restart_error}), do: true
   def restart_interrupted?(_record), do: false
 
-  @spec interrupt_running_runs(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def interrupt_running_runs(repo_key, error) when is_binary(error) do
+  @doc """
+  Ends as failed, with `error`, every run of `repo_key` still `running`: the runs Symphony was
+  working on when it stopped. The runs whose ids `keep` names are left as they are: a run on a host
+  goes on through Symphony's restart, and the orchestrator takes it back
+  (`SymphonyElixir.RemoteRuns.HostRun.kept/0`). Answers how many it ended.
+  """
+  @spec interrupt_running_runs(String.t(), String.t(), [String.t()]) :: {:ok, non_neg_integer()} | {:error, term()}
+  def interrupt_running_runs(repo_key, error, keep) when is_binary(error) and is_list(keep) do
     now = DateTime.utc_now()
 
     with {:ok, repo_key} <- normalize_repo_key(repo_key),
          :ok <- ensure_started() do
       durable_transaction(fn ->
-        {:ok, interrupt_running_records(repo_key, error, now)}
+        {:ok, interrupt_running_records(repo_key, error, now, keep)}
       end)
       |> unwrap_nested_error()
       |> index_interrupted_runs()
@@ -374,7 +380,11 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
-  def interrupt_running_runs(_repo_key, _error), do: {:error, :invalid_error}
+  def interrupt_running_runs(_repo_key, _error, _keep), do: {:error, :invalid_error}
+
+  @doc "`interrupt_running_runs/3`, keeping none."
+  @spec interrupt_running_runs(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def interrupt_running_runs(repo_key, error), do: interrupt_running_runs(repo_key, error, [])
 
   @spec interrupt_running_runs(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def interrupt_running_runs(error) when is_binary(error), do: {:error, :missing_repo_key}
@@ -603,6 +613,215 @@ defmodule SymphonyElixir.RunStore do
   def delete_merged_wait(_issue_id), do: {:error, :invalid_issue_id}
 
   @doc """
+  Keeps the SHA-256 `digest` of the bearer token a remote run reports with
+  (`SymphonyElixir.RemoteRuns.RunToken`); the token itself is never stored.
+  """
+  @spec put_run_token_digest(String.t(), String.t()) :: :ok | {:error, term()}
+  def put_run_token_digest(run_id, digest) when is_binary(run_id) and is_binary(digest) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, run_token_key(run_id), digest})
+        :ok
+      end)
+    end
+  end
+
+  @doc "The digest of the run token of `run_id`, nil when none is minted or it was revoked."
+  @spec get_run_token_digest(String.t()) :: String.t() | nil | {:error, term()}
+  def get_run_token_digest(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_token_digest(run_id) end)
+    end
+  end
+
+  @spec delete_run_token_digest(String.t()) :: :ok | {:error, term()}
+  def delete_run_token_digest(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.delete({@totals_table, run_token_key(run_id)})
+        :ok
+      end)
+    end
+  end
+
+  @doc """
+  Keeps how far a remote run's reports were applied (`SymphonyElixir.RemoteRuns.Report`): the last
+  `seq` applied (`applied_through`) and the ticket the run belongs to, so a restart neither applies
+  a report twice nor searches the runs again.
+  """
+  @spec put_run_reports(String.t(), map()) :: :ok | {:error, term()}
+  def put_run_reports(run_id, %{applied_through: seq} = progress) when is_binary(run_id) and is_integer(seq) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, run_reports_key(run_id), progress})
+        :ok
+      end)
+    end
+  end
+
+  @doc "How far the reports of `run_id` were applied (`put_run_reports/2`), nil when none was."
+  @spec get_run_reports(String.t()) :: map() | nil | {:error, term()}
+  def get_run_reports(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_reports(run_id) end)
+    end
+  end
+
+  @doc """
+  Keeps the spec a remote run was dispatched with (`SymphonyElixir.RemoteRuns.RunSpec.encode/1`),
+  which the Run API reads by `run_id`: the git endpoint serves the repository it names and guards
+  the push to its branch (`SymphonyElixir.RemoteRuns.GitEndpoint`).
+  """
+  @spec put_run_spec(String.t(), map()) :: :ok | {:error, term()}
+  def put_run_spec(run_id, %{} = spec) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, run_spec_key(run_id), spec})
+        :ok
+      end)
+    end
+  end
+
+  @doc "The spec of `run_id` (`put_run_spec/2`), nil when none was kept."
+  @spec get_run_spec(String.t()) :: map() | nil | {:error, term()}
+  def get_run_spec(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_spec(run_id) end)
+    end
+  end
+
+  @doc """
+  Forgets the spec of `run_id` (`put_run_spec/2`) once the run finished: its host frees the slot the
+  spec held and the Run API no longer serves the run.
+  """
+  @spec delete_run_spec(String.t()) :: :ok | {:error, term()}
+  def delete_run_spec(run_id) when is_binary(run_id), do: delete_totals_key(run_spec_key(run_id))
+
+  @doc "Forgets how far the reports of `run_id` were applied (`put_run_reports/2`) once the run finished."
+  @spec delete_run_reports(String.t()) :: :ok | {:error, term()}
+  def delete_run_reports(run_id) when is_binary(run_id), do: delete_totals_key(run_reports_key(run_id))
+
+  @doc "Every remote run's spec (`put_run_spec/2`)."
+  @spec list_run_specs() :: [map()] | {:error, term()}
+  def list_run_specs do
+    with :ok <- ensure_started() do
+      transaction(fn -> :mnesia.select(@totals_table, [{{@totals_table, {:run_spec, :_}, :"$1"}, [], [:"$1"]}]) end)
+    end
+  end
+
+  @doc """
+  Records that the host agent of remote run `run_id` acked the answer to its question
+  `question_id` (`SymphonyElixir.RemoteRuns.Control.acknowledge/2`), so a connect does not send it
+  again.
+  """
+  @spec put_answer_delivered(String.t(), String.t()) :: :ok | {:error, term()}
+  def put_answer_delivered(run_id, question_id) when is_binary(run_id) and is_binary(question_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        delivered = Enum.uniq([question_id | read_answers_delivered(run_id)])
+        :mnesia.write({@totals_table, answers_delivered_key(run_id), delivered})
+      end)
+    end
+  end
+
+  @doc "The questions of remote run `run_id` whose answers its host agent acked (`put_answer_delivered/2`)."
+  @spec get_answers_delivered(String.t()) :: [String.t()] | {:error, term()}
+  def get_answers_delivered(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_answers_delivered(run_id) end)
+    end
+  end
+
+  @doc """
+  Reads and writes in one step what the tools of remote run `run_id` remember of the run
+  (`SymphonyElixir.AgentTools.Linear.CommentRegistry`): `fun` gets it, nil before the first write,
+  and answers `{reply, registry}`; the registry is kept and the reply returned. A remote run's tool
+  calls each arrive in a session of their own, so this is where the run's memory is.
+  """
+  @spec update_run_registry(String.t(), (map() | nil -> {reply, map()})) :: reply | {:error, term()} when reply: term()
+  def update_run_registry(run_id, fun) when is_binary(run_id) and is_function(fun, 1) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        {reply, registry} = fun.(read_run_registry(run_id))
+        :mnesia.write({@totals_table, run_registry_key(run_id), registry})
+        reply
+      end)
+    end
+  end
+
+  @doc "What the tools of run `run_id` remember of it (`update_run_registry/2`), nil when nothing."
+  @spec get_run_registry(String.t()) :: map() | nil | {:error, term()}
+  def get_run_registry(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_registry(run_id) end)
+    end
+  end
+
+  @doc "Forgets what the tools of run `run_id` remember of it (`update_run_registry/2`) once its end is decided."
+  @spec delete_run_registry(String.t()) :: :ok | {:error, term()}
+  def delete_run_registry(run_id) when is_binary(run_id), do: delete_totals_key(run_registry_key(run_id))
+
+  @doc """
+  Keeps `pending`, a steer sent to remote run `run_id` that its host's agent has not answered yet
+  (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), after the ones already kept: it is sent again
+  from here at startup and when the host connects, until the agent acks or declines it or the run ends.
+  """
+  @spec put_pending_steer(String.t(), %{required(:steer_id) => String.t(), optional(atom()) => term()}) ::
+          :ok | {:error, term()}
+  def put_pending_steer(run_id, %{steer_id: steer_id} = pending) when is_binary(run_id) and is_binary(steer_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        kept = Enum.reject(read_pending_steers(run_id), &(&1.steer_id == steer_id))
+        :mnesia.write({@totals_table, pending_steers_key(run_id), kept ++ [pending]})
+      end)
+    end
+  end
+
+  @doc "Takes the steer `steer_id` of remote run `run_id` off the pending ones (`put_pending_steer/2`): it, or nil when none is kept."
+  @spec take_pending_steer(String.t(), String.t()) :: map() | nil | {:error, term()}
+  def take_pending_steer(run_id, steer_id) when is_binary(run_id) and is_binary(steer_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        {taken, kept} = Enum.split_with(read_pending_steers(run_id), &(&1.steer_id == steer_id))
+        write_pending_steers(run_id, kept)
+        List.first(taken)
+      end)
+    end
+  end
+
+  @doc "Takes every pending steer of remote run `run_id` (`put_pending_steer/2`), in the order they were sent: the run ended."
+  @spec take_pending_steers(String.t()) :: [map()] | {:error, term()}
+  def take_pending_steers(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        taken = read_pending_steers(run_id)
+        :mnesia.delete({@totals_table, pending_steers_key(run_id)})
+        taken
+      end)
+    end
+  end
+
+  @doc "The pending steers of every remote run (`put_pending_steer/2`), by run id."
+  @spec list_pending_steers() :: %{String.t() => [map()]} | {:error, term()}
+  def list_pending_steers do
+    with :ok <- ensure_started() do
+      transaction(fn ->
+        @totals_table
+        |> :mnesia.select([{{@totals_table, {:pending_steers, :"$1"}, :"$2"}, [], [{{:"$1", :"$2"}}]}])
+        |> Map.new()
+      end)
+    end
+  end
+
+  @doc "The record of run `run_id` in any repository, nil when there is none."
+  @spec find_run(String.t()) :: map() | nil | {:error, term()}
+  def find_run(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> select_run(run_id) end)
+    end
+  end
+
+  @doc """
   Deletes the forced-ticket queue a release before TP-1611 kept for the repo, so a store written by
   that release carries no row nothing reads. Run once at start.
   """
@@ -826,6 +1045,24 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
+  @doc """
+  The records of `repo_key` that hold the PR and CI watcher's fact record (`pr_watch`), newest
+  first as `list_ticket_states/1` gives them. Only those records are read out of the table: the
+  watcher's reads cost what is watched, not every ticket the repository ever had.
+  """
+  @spec list_watched_ticket_states(String.t()) :: [map()] | {:error, term()}
+  def list_watched_ticket_states(repo_key) when is_binary(repo_key) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      transaction(fn -> repo_key |> watched_ticket_records() |> Enum.sort_by(&datetime_sort_key(Map.get(&1, :updated_at)), :desc) end)
+    end
+  end
+
+  defp watched_ticket_records(repo_key) do
+    spec = [{{@ticket_index_table, :_, repo_key, %{pr_watch: :"$1"}}, [{:is_map, :"$1"}], [:"$_"]}]
+    for {_table, _issue_id, _repo, record} <- :mnesia.select(@ticket_index_table, spec), do: record
+  end
+
   @spec list_all_ticket_states() :: [map()] | {:error, term()}
   def list_all_ticket_states do
     with :ok <- ensure_started() do
@@ -934,16 +1171,69 @@ defmodule SymphonyElixir.RunStore do
 
   @doc """
   The events of the ticket `issue_id`, oldest first by `at`, then `seq`. `opts`: `types:` (the
-  types to keep) and `run_id:` (the run to keep).
+  types to keep) and `run_id:` (the run to keep). With either, only the rows of those types and
+  that run are read out of the table, so the read costs what it returns, not what the ticket holds.
   """
   @spec list_ticket_events(String.t(), keyword()) :: [Event.t()] | {:error, term()}
   def list_ticket_events(issue_id, opts) when is_binary(issue_id) and is_list(opts) do
     with :ok <- ensure_started() do
-      transaction(fn -> issue_id |> read_ticket_events() |> filter_ticket_events(opts) end)
+      transaction(fn -> issue_id |> read_ticket_events(opts) |> filter_ticket_events(opts) end)
     end
   end
 
   def list_ticket_events(_issue_id, _opts), do: {:error, :invalid_issue_id}
+
+  @doc """
+  The event of the ticket `issue_id` written last (its highest `seq`), or nil when it holds none.
+  Only that one event's record is read out of the table.
+  """
+  @spec last_ticket_event(String.t()) :: Event.t() | nil | {:error, term()}
+  def last_ticket_event(issue_id) when is_binary(issue_id) do
+    with :ok <- ensure_started(), do: transaction(fn -> read_last_ticket_event(issue_id) end)
+  end
+
+  defp read_last_ticket_event(issue_id) do
+    seqs = :mnesia.select(@ticket_events_table, [{{@ticket_events_table, issue_id, :_, :_, :_, :_, :"$1", :_}, [{:is_integer, :"$1"}], [:"$1"]}])
+
+    with [_ | _] <- seqs,
+         [record | _] <- :mnesia.select(@ticket_events_table, [{{@ticket_events_table, issue_id, :_, :_, :_, :_, Enum.max(seqs), :"$1"}, [], [:"$1"]}]) do
+      Event.normalize(record)
+    else
+      [] -> nil
+    end
+  end
+
+  @doc """
+  Deletes the ticket's `workspace.removed` events that repeat the one written just before them: the
+  same reason, with no other event of the ticket between the two in the order they were written.
+  The first of each such run stays, so the ticket's record still says when and why its workspace
+  was removed. One durable transaction; returns how many it deleted. A one-time cleanup of what an
+  earlier release wrote at every start (`SymphonyElixir.TicketEvents.RepeatedRemovals`).
+  """
+  @spec delete_repeated_workspace_removals(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def delete_repeated_workspace_removals(issue_id) when is_binary(issue_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        {_last, repeats} =
+          @ticket_events_table
+          |> :mnesia.read(issue_id, :write)
+          |> Enum.sort_by(&elem(&1, 6))
+          |> Enum.reduce({nil, []}, &repeated_removal/2)
+
+        Enum.each(repeats, &:mnesia.delete_object/1)
+        {:ok, length(repeats)}
+      end)
+    end
+  end
+
+  defp repeated_removal({@ticket_events_table, _key, _repo_key, _issue_id, _run_id, "workspace.removed", _seq, %{payload: %{} = payload}} = row, {last, repeats}) do
+    case {:removed, Map.get(payload, :reason, Map.get(payload, "reason"))} do
+      ^last -> {last, [row | repeats]}
+      removal -> {removal, repeats}
+    end
+  end
+
+  defp repeated_removal(_row, {_last, repeats}), do: {nil, repeats}
 
   @doc """
   The events of every ticket, and of Symphony's own stream (`list_subject_events/2`), in no
@@ -3304,11 +3594,35 @@ defmodule SymphonyElixir.RunStore do
     write_ticket_event_row(%{event | artifacts: Enum.uniq(event.artifacts ++ artifact_ids)})
   end
 
-  defp read_ticket_events(issue_id) do
-    @ticket_events_table
-    |> :mnesia.read(issue_id)
-    |> Enum.map(fn {@ticket_events_table, _key, _repo_key, _issue_id, _run_id, _type, _seq, record} -> Event.normalize(record) end)
+  defp read_ticket_events(issue_id, opts \\ []) do
+    issue_id
+    |> ticket_event_records(Keyword.get(opts, :types), Keyword.get(opts, :run_id))
+    |> Enum.map(&Event.normalize/1)
     |> Enum.sort_by(&{datetime_sort_key(&1.at), &1.seq})
+  end
+
+  defp ticket_event_records(issue_id, nil, nil) do
+    for {@ticket_events_table, _key, _repo_key, _issue_id, _run_id, _type, _seq, record} <- :mnesia.read(@ticket_events_table, issue_id), do: record
+  end
+
+  # A row keeps its event's type and run in columns of their own (`write_ticket_event_row/1`), so
+  # the table hands out only the records asked for; the others are never copied or normalized.
+  defp ticket_event_records(issue_id, types, run_id) do
+    case column_guards(types, run_id) do
+      :none -> []
+      guards -> :mnesia.select(@ticket_events_table, [{{@ticket_events_table, issue_id, :_, :_, :"$1", :"$2", :_, :"$3"}, guards, [:"$3"]}])
+    end
+  end
+
+  defp column_guards(types, run_id) do
+    run_guard = if is_nil(run_id), do: [], else: [{:"=:=", :"$1", {:const, run_id}}]
+
+    case if(is_nil(types), do: :any, else: Enum.map(List.wrap(types), &{:"=:=", :"$2", {:const, &1}})) do
+      :any -> run_guard
+      [] -> :none
+      [type_guard] -> [type_guard | run_guard]
+      type_guards -> [List.to_tuple([:orelse | type_guards]) | run_guard]
+    end
   end
 
   defp journal_event_row({@ticket_events_table, key, _repo_key, _issue_id, _run_id, _type, _seq, record}, acc)
@@ -3734,6 +4048,75 @@ defmodule SymphonyElixir.RunStore do
   defp scoped_key(repo_key, id), do: {repo_key, id}
 
   defp rework_base_key(repo_key, issue_id), do: {:rework_base, repo_key, issue_id}
+  defp run_token_key(run_id), do: {:run_token, run_id}
+  defp run_reports_key(run_id), do: {:run_reports, run_id}
+  defp run_spec_key(run_id), do: {:run_spec, run_id}
+
+  defp delete_totals_key(key) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.delete({@totals_table, key})
+        :ok
+      end)
+    end
+  end
+
+  defp answers_delivered_key(run_id), do: {:answers_delivered, run_id}
+  defp run_registry_key(run_id), do: {:run_registry, run_id}
+  defp pending_steers_key(run_id), do: {:pending_steers, run_id}
+
+  defp read_pending_steers(run_id) do
+    case :mnesia.read(@totals_table, pending_steers_key(run_id)) do
+      [{@totals_table, _key, pending}] when is_list(pending) -> pending
+      _none -> []
+    end
+  end
+
+  defp write_pending_steers(run_id, []), do: :mnesia.delete({@totals_table, pending_steers_key(run_id)})
+  defp write_pending_steers(run_id, pending), do: :mnesia.write({@totals_table, pending_steers_key(run_id), pending})
+
+  defp read_run_token_digest(run_id) do
+    case :mnesia.read(@totals_table, run_token_key(run_id)) do
+      [{@totals_table, _key, digest}] when is_binary(digest) -> digest
+      _none -> nil
+    end
+  end
+
+  defp read_run_spec(run_id) do
+    case :mnesia.read(@totals_table, run_spec_key(run_id)) do
+      [{@totals_table, _key, %{} = spec}] -> spec
+      _none -> nil
+    end
+  end
+
+  defp read_run_registry(run_id) do
+    case :mnesia.read(@totals_table, run_registry_key(run_id)) do
+      [{@totals_table, _key, %{} = registry}] -> registry
+      _none -> nil
+    end
+  end
+
+  defp read_answers_delivered(run_id) do
+    case :mnesia.read(@totals_table, answers_delivered_key(run_id)) do
+      [{@totals_table, _key, delivered}] when is_list(delivered) -> delivered
+      _none -> []
+    end
+  end
+
+  defp read_run_reports(run_id) do
+    case :mnesia.read(@totals_table, run_reports_key(run_id)) do
+      [{@totals_table, _key, %{} = progress}] -> progress
+      _none -> nil
+    end
+  end
+
+  defp select_run(run_id) do
+    case :mnesia.select(@runs_table, [{{@runs_table, :_, :_, run_id, :"$1"}, [], [:"$1"]}]) do
+      [record | _rest] -> record
+      [] -> nil
+    end
+  end
+
   defp qa_pass_key(repo_key, issue_id), do: {:qa_pass, repo_key, issue_id}
 
   defp read_qa_pass(repo_key, issue_id) do
@@ -3936,9 +4319,10 @@ defmodule SymphonyElixir.RunStore do
 
   defp limit_eval_logs(records, _limit), do: records
 
-  defp interrupt_running_records(repo_key, error, now) do
+  defp interrupt_running_records(repo_key, error, now, keep) do
     @runs_table
     |> scoped_records(repo_key)
+    |> Enum.reject(&(Map.get(&1, :run_id) in keep))
     |> Enum.reduce([], &interrupt_running_record(&1, error, now, &2))
   end
 

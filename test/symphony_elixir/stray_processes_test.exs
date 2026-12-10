@@ -276,4 +276,44 @@ defmodule SymphonyElixir.StrayProcessesTest do
         wait_until(fun, attempts - 1)
     end
   end
+
+  test "looks up only the temp folders a process over the threshold names, however many exist", ctx do
+    for n <- 1..200, do: File.mkdir_p!(Path.join(ctx.tmp_dir, "symphony-run-#{n}"))
+    spaced = Path.join(ctx.tmp_dir, "symphony-with a blank")
+    File.mkdir_p!(spaced)
+    test_pid = self()
+
+    dir? = fn path ->
+      send(test_pid, {:looked_up, path})
+      File.dir?(path)
+    end
+
+    entries = [
+      entry(201, cwd: Path.join(ctx.tmp_dir, "symphony-run-7/build"), cpu_time: "20:00.00"),
+      entry(202, command: "sh -c 'tail -f #{spaced}/log' 2>#{ctx.tmp_dir}/symphony-gone/err", cpu_time: "30:00.00"),
+      entry(203, command: "cat #{ctx.tmp_dir}/symphony-notes.txt", cpu_time: "40:00.00"),
+      entry(204, cwd: Path.join(ctx.tmp_dir, "other/symphony-run-1"), command: "x#{ctx.tmp_dir}/symphony-run-2", cpu_time: "50:00.00"),
+      entry(205, cwd: Path.join(ctx.tmp_dir, "symphony-run-9"), cpu_time: "0:01.00"),
+      entry(206, cwd: nil, cpu_time: "60:00.00")
+    ]
+
+    server = start_server(ctx, table: fn -> {:ok, entries} end, dir?: dir?, running_workspaces: fn -> {:ok, []} end)
+
+    capture_log(fn -> assert [%{pid: 202}, %{pid: 201}] = StrayProcesses.check(server) end)
+
+    looked_up = collect_looked_up([])
+    assert Path.join(ctx.tmp_dir, "symphony-run-7") in looked_up
+    assert spaced in looked_up
+    # Not one lookup per folder: only the paths the processes over the threshold name.
+    assert length(looked_up) < 20
+    refute Path.join(ctx.tmp_dir, "symphony-run-9") in looked_up
+  end
+
+  defp collect_looked_up(paths) do
+    receive do
+      {:looked_up, path} -> collect_looked_up([path | paths])
+    after
+      0 -> paths
+    end
+  end
 end

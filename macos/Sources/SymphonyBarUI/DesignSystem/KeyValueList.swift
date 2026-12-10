@@ -32,6 +32,8 @@ extension EnvironmentValues {
 /// The catalog's Key-value list: its `KeyValueRow`s in two columns, or stacked. `heading` names a group of them in
 /// small capitals (the catalog's Grouped story); put groups one under the other with `KeyValueGroups`.
 public struct KeyValueList<Content: View>: View {
+    public var componentName = "key-value-list"
+
     let layout: DesignTokens.KeyValue.Layout
     let style: DesignTokens.TypeStyle
     let rowGap: Double
@@ -51,7 +53,9 @@ public struct KeyValueList<Content: View>: View {
         self.content = content()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.KeyValue.groupHeadingGap) {
             if let heading {
                 Text(heading.uppercased())
@@ -78,23 +82,33 @@ public struct KeyValueList<Content: View>: View {
     }
 }
 
+extension KeyValueList: NamedComponent {}
+
 /// Groups of facts one under the other, `DesignTokens.KeyValue.groupGap` apart: each a `KeyValueList` with a heading.
 public struct KeyValueGroups<Content: View>: View {
+    public var componentName = "key-value-groups"
+
     @ViewBuilder let content: Content
 
     public init(@ViewBuilder content: () -> Content) {
         self.content = content()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         VStack(alignment: .leading, spacing: DesignTokens.KeyValue.groupGap) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
+extension KeyValueGroups: NamedComponent {}
+
 /// One fact of a `KeyValueList`: its label, then its value, any view. VoiceOver reads it as a group named by the label,
 /// its value inside, so a button or a link in the value stays its own.
 public struct KeyValueRow<Value: View>: View {
+    public var componentName = "key-value-row"
+
     let label: String
     let value: Value
     /// An unknown fact: the row draws nothing.
@@ -107,7 +121,9 @@ public struct KeyValueRow<Value: View>: View {
         self.value = value()
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         if !leftOut { row }
     }
 
@@ -147,6 +163,8 @@ public struct KeyValueRow<Value: View>: View {
     }
 }
 
+extension KeyValueRow: NamedComponent {}
+
 extension KeyValueRow where Value == KeyValueText {
     /// A fact in words; left out (nothing drawn) when `text` is nil or empty: an unknown fact is never a dash.
     public init(_ label: String, text: String?) {
@@ -158,20 +176,28 @@ extension KeyValueRow where Value == KeyValueText {
 
 /// A value in words, selectable.
 public struct KeyValueText: View {
+    public var componentName = "key-value-text"
+
     let text: String
 
     public init(_ text: String) {
         self.text = text
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentElement(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         Text(text).textSelection(.enabled)
     }
 }
 
+extension KeyValueText: NamedComponent {}
+
 /// A value that is a path: in the monospaced style, selectable, with a quiet Copy button beside it that says Copied
 /// once it put the path on the pasteboard.
 public struct KeyValuePath: View {
+    public var componentName = "key-value-path"
+
     public static let copyTitle = "Copy"
     public static let copiedTitle = "Copied"
 
@@ -189,7 +215,9 @@ public struct KeyValuePath: View {
         _copied = State(initialValue: copied)
     }
 
-    public var body: some View {
+    public var body: some View { componentBody.componentGroup(named: componentName) }
+
+    @ViewBuilder private var componentBody: some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.KeyValue.valueGap) {
             Text(path)
                 .textStyle(.mono)
@@ -205,3 +233,5 @@ public struct KeyValuePath: View {
         }
     }
 }
+
+extension KeyValuePath: NamedComponent {}

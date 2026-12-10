@@ -16,6 +16,8 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
   @sources %{
     # A ticket summary over its size limit, before the run's agent starts.
     "lib/symphony_elixir/agent_runner.ex" => [:ask],
+    # A coding run refused a handoff twice in a row for its plan's open checks.
+    "lib/symphony_elixir/run_end.ex" => [:ask],
     # An agent's `linear_request_human_action`: a run's own question, a plan's open choices, a
     # rework that failed the same way twice.
     "lib/symphony_elixir/agent_tools/linear.ex" => [:ask],
@@ -51,16 +53,20 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
     # (`SymphonyElixir.IdlePark.hold/5`, the agent runner's), and one an older build parked in
     # Backlog (`SymphonyElixir.IdlePark.ask/4`, the start-up backfill's).
     "lib/symphony_elixir/idle_park.ex" => [:idle_park],
-    # The dispatch-loop guard (`SymphonyElixir.DispatchLoop`) and the quiet handoff: "<id> ran N
-    # times in M minutes without finishing" and "<id>'s last two runs ended without a handoff".
-    "lib/symphony_elixir/orchestrator.ex" => [:dispatch_loop, :quiet_handoff],
+    # The dispatch-loop guard (`SymphonyElixir.DispatchLoop`): "<id> ran N times in M minutes
+    # without finishing".
+    "lib/symphony_elixir/orchestrator.ex" => [:dispatch_loop],
     # The questions the backfill finds in the holds and decisions already recorded.
     "lib/symphony_elixir/pauses/backfill.ex" => [:backfill],
-    # A machine step with no result twice: the output and the ways forward (go on, retry, own words).
-    "lib/symphony_elixir/phase_steps.ex" => [:step_no_result],
+    # A machine step with no result twice (the output and the ways forward: go on, retry, own
+    # words), or an agent's question at its step, asked by the step walker's sink on the Mac.
+    "lib/symphony_elixir/phase_steps/local_sink.ex" => [:step_no_result],
     # The issue-scoping quality gate's clarification: its questions for a ticket scored below the
     # threshold, answered in the Inbox.
     "lib/symphony_elixir/quality_gate/question.ex" => [:quality_gate],
+    # A remote run's question at a step, posted by its runner to the Run API, its answer sent down
+    # its host's command stream.
+    "lib/symphony_elixir/remote_runs/run_questions.ex" => [:remote_run_step],
     # A run that spent its per-issue token budget: the spend, the limit and the ways forward.
     "lib/symphony_elixir/token_budget.ex" => [:token_budget],
     # A run's block report that names no blocker: "The run on <id> cannot continue on its own".
@@ -97,20 +103,20 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
 
   test "the modules named here are every one that asks a Question directly" do
     writers = ["lib/symphony_elixir/questions.ex", @writer]
-    callers = for {path, text} <- lib_files(), path not in writers, text =~ "Questions.ask(", into: MapSet.new(), do: path
+    # `Questions.ask(` itself, not a call of another module whose name ends in it (`RunQuestions.ask(`).
+    callers = for {path, text} <- lib_files(), path not in writers, text =~ ~r/(?<!\w)Questions\.ask\(/, into: MapSet.new(), do: path
     assert callers == MapSet.new(Map.keys(@question_sources))
 
     orchestrator = Map.new(lib_files())["lib/symphony_elixir/orchestrator.ex"]
     assert orchestrator =~ "DispatchLoop.question_attrs(loop,"
-    assert orchestrator =~ "DispatchLoop.question_attrs({:quiet_handoff,"
 
     idle_park = Map.new(lib_files())["lib/symphony_elixir/idle_park.ex"]
-    assert idle_park =~ "Questions.ask(ticket, hold_question_attrs(name, phase, turns, said(issue_id, run_id)))"
+    assert idle_park =~ "Questions.ask(ticket, hold_question_attrs(name, phase, cause, said(issue_id, run_id)))"
     assert idle_park =~ "Questions.ask(ticket, question_attrs(name, turns))"
 
-    runner = Map.new(lib_files())["lib/symphony_elixir/agent_runner.ex"]
-    assert runner =~ "IdlePark.hold("
-    refute runner =~ "IdlePark.ask("
+    run_end = Map.new(lib_files())["lib/symphony_elixir/run_end.ex"]
+    assert run_end =~ "IdlePark.hold("
+    refute run_end =~ "IdlePark.ask("
 
     backfill = Map.new(lib_files())["lib/symphony_elixir/idle_park/backfill.ex"]
     assert backfill =~ "IdlePark.ask("

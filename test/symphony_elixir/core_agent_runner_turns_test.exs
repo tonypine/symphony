@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentRunner.RunFailedError
+
   defmodule TerminalGuardDependencyAudit do
     @spec audit(Path.t(), keyword()) :: {:ok, []} | {:hold, [map()]} | {:error, term()}
     def audit(workspace, _opts) do
@@ -161,7 +163,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       put_ticket_phase("default", "issue-continue", "In Progress")
 
-      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
 
       lines = File.read!(trace_file) |> String.split("\n", trim: true)
 
@@ -263,7 +265,6 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       File.chmod!(codex_binary, 0o755)
 
       write_workflow_file!(Workflow.workflow_file_path(),
-        tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
         workspace_root: workspace_root,
         agent_command: "#{codex_binary} app-server",
         max_turns: 2
@@ -399,7 +400,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       Application.put_env(:symphony_elixir, :pause_projector, true)
       on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)
 
-      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, workspace_path: workspace)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile(), workspace_path: workspace)
 
       assert_receive {:memory_tracker_label_added, "issue-dep-hold", "Needs Decision"}, 5_000
       refute_received {:memory_tracker_state_update, "issue-dep-hold", _state}
@@ -490,7 +491,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       write_terminal_guard_workflow!(context.test_root)
       Application.put_env(:symphony_elixir, :terminal_guard_audit_result, {:error, :base_ref_unavailable})
 
-      assert_raise RuntimeError, ~r/dependency_audit_failed/, fn ->
+      assert_raise RunFailedError, ~r/dependency_audit_failed/, fn ->
         run_terminal_guard_issue(context.issue, context.workspace, "In Progress")
       end
     end
@@ -519,7 +520,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
     run_mcp_restart_issue!(
       [{:ok, %{session_id: "sess-1"}}, {:error, {:turn_failed, "boom"}}],
       fn result ->
-        assert {:raise, %RuntimeError{message: message}} = result
+        assert {:raise, %RunFailedError{message: message}} = result
         assert message =~ "boom"
         refute_receive {:mcp_restart_start_session, 2, _workspace, _opts}, 50
       end
@@ -549,7 +550,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       result =
         try do
-          AgentRunner.run(on_ticket_record(issue), self(), workspace_path: workspace, agent_module: McpRestartAgent)
+          AgentRunner.run(on_ticket_record(issue), self(), run_profile: local_run_profile(), workspace_path: workspace, agent_module: McpRestartAgent)
         rescue
           error -> {:raise, error}
         catch
@@ -643,7 +644,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       put_ticket_phase("default", issue.id, "In Progress")
 
-      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
 
       trace = File.read!(trace_file)
       assert length(String.split(trace, "RUN", trim: true)) == 1
@@ -766,7 +767,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         labels: labels
       }
 
-      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
 
       trace = File.read!(trace_file)
       assert length(String.split(trace, "RUN", trim: true)) == 1
