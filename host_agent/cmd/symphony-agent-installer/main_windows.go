@@ -12,6 +12,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/installer"
 	"github.com/tonypine/symphony/host_agent/internal/installui"
 	"github.com/tonypine/symphony/host_agent/internal/installui/gui"
+	"github.com/tonypine/symphony/host_agent/internal/trust"
 )
 
 func main() {
@@ -38,11 +39,24 @@ func main() {
 			gui.Alert(err.Error())
 			os.Exit(1)
 		}
+		ca, err := installer.ReadCA(self)
+		if err != nil {
+			gui.Alert(err.Error())
+			os.Exit(1)
+		}
+		// The installer's own calls to Symphony trust the CA it carries, as the agent will.
+		served, err := trust.FromPEM(ca)
+		if err != nil {
+			gui.Alert(err.Error())
+			os.Exit(1)
+		}
+		client := &http.Client{}
+		served.Apply(client)
 		gui.RunInstall(address, &installui.Flow{
 			Agent:          installui.NewAgentPage(),
 			Install:        installui.ElevatedInstaller(self),
 			AgentInstalled: installui.AgentInstalled,
-			ServedDigest:   installui.ServedDigest(&http.Client{}, address),
+			ServedDigest:   installui.ServedDigest(client, address),
 			AfterInstall:   startTray,
 			Every:          time.Second,
 		})
