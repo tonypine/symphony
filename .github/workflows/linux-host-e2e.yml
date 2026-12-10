@@ -7,9 +7,9 @@ name: linux-host-e2e
 # and GitHub (a bare repo as origin, test/support/stubs/github.py behind the fake gh) are stand-ins.
 # Each stage is asserted from the control API; scripts/ci/linux-host-e2e.sh says how.
 #
-# Manual until seams B (the model's address), C (Symphony over HTTPS) and D (Claude connected),
-# named in the script's header, land in the engine: the run fails at its first stage before then.
-# Once they do, switch on the triggers below (and release.yml's `remote-run-e2e` gate):
+# Manual until a run of it is green end to end: the engine now has what it needs (the model's
+# endpoint as a setting, Symphony's own HTTPS listener and authority, Claude's token at start).
+# Then switch on the triggers below (and release.yml's `remote-run-e2e` gate):
 #
 # on:
 #   pull_request:
@@ -75,12 +75,13 @@ jobs:
       - name: Install dependencies
         run: mix deps.get
 
-      - name: Pull the run image of this tree
-        run: |
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker pull "ghcr.io/tonypine/symphony-run:$(git rev-parse HEAD:images/run)"
-
+      # The run image is built from this tree by the script (a PR that changes images/run never
+      # races its publish); the job's token is stored as the pull credential through the API, as a
+      # person stores theirs, for anything the host must still pull.
       - name: Run a ticket to Done on this host
+        env:
+          E2E_REGISTRY_USER: ${{ github.actor }}
+          E2E_REGISTRY_TOKEN: ${{ github.token }}
         run: scripts/ci/linux-host-e2e.sh "$E2E_WORK"
 
       - name: Teardown, failing on sandbox leftovers

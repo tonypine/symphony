@@ -6,8 +6,11 @@ naming this server; every turn it asks for is answered with the next reply of th
 agent's tools (Bash, Symphony's MCP tools) run for real.
 
     scripts/ci/host-e2e/scripted_model.py --script <replies.json> --log <requests.jsonl> [--port 0]
+        [--host 127.0.0.1] [--tls-cert <pem> --tls-key <pem>]
 
-prints `scripted model listening on http://127.0.0.1:<port>` once it listens.
+prints `scripted model listening on <scheme>://<host>:<port>` once it listens. A sandbox reaches
+it only through its egress proxy, which tunnels HTTPS and nothing else: the job serves it over TLS
+(`--tls-cert`, `--tls-key`, a certificate the sandbox trusts) on an address the host reaches.
 
 The script is a JSON list of replies; each reply is a list of content blocks as the Messages API
 returns them: `{"type": "text", "text": ...}` or `{"type": "tool_use", "name": ..., "input": {...}}`
@@ -21,6 +24,7 @@ job's assertions.
 """
 
 import argparse
+import ssl
 import json
 import sys
 import threading
@@ -179,14 +183,23 @@ def main(argv=None):
     parser.add_argument("--script", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--tls-cert")
+    parser.add_argument("--tls-key")
     args = parser.parse_args(argv)
     with open(args.script, encoding="utf-8") as file:
         script = json.load(file)
     if not isinstance(script, list) or not all(isinstance(reply, list) for reply in script):
         print("scripted_model: the script must be a list of replies, each a list of content blocks", file=sys.stderr)
         return 2
-    server = serve(script, args.log, args.port)
-    print(f"scripted model listening on http://127.0.0.1:{server.server_address[1]}", flush=True)
+    server = serve(script, args.log, args.port, args.host)
+    scheme = "http"
+    if args.tls_cert:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(args.tls_cert, args.tls_key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
+    print(f"scripted model listening on {scheme}://{args.host}:{server.server_address[1]}", flush=True)
     server.serve_forever()
     return 0
 

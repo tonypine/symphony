@@ -14,22 +14,26 @@
 #      (test/support/stubs/fake-gh, first on the engine's PATH as `gh`), and the scripted model
 #      (scripts/ci/host-e2e/scripted_model.py, replies in scripts/ci/host-e2e/linux-run.json);
 #   3. a headless Symphony: bin/symphony-app over the memory tracker, with the environment the Mac
-#      app gives it (state and logs roots, webhook secrets, the control token) and
-#      SYMPHONY_AGENT_URL naming its agent channel;
-#   4. the host: mint an enrolment token, install the agent the release serves as root, wait for
-#      its enrolment and capacity;
+#      app gives it (state and logs roots, webhook secrets, the control token), Claude's token at
+#      start (SYMPHONY_CLAUDE_TOKEN, a stand-in the scripted model never checks), and no Tailscale
+#      and no SYMPHONY_AGENT_URL: hosts reach its own HTTPS listener (SYMPHONY_HOSTS_PORT) on this
+#      machine's address, under its own certificate authority. Through the control API: the model's
+#      endpoint (execution.providers.anthropic.base_url, the scripted model over TLS under a
+#      certificate that authority signs, so every sandbox trusts it) and the run image's pull
+#      credential (the job's token on GitHub; the image itself is built from this tree before the
+#      run, so a PR that changes images/run never waits on, or races, its publish);
+#   4. the host: mint an enrolment token, write its address and Symphony's authority (the mint's
+#      agent_url and ca_pem) where the agent reads them, install the agent the release serves (its
+#      download trusting that authority) as root, wait for its enrolment and capacity;
 #   5. file a ticket and follow it from the control API through each stage: dispatched to the host,
 #      setup steps, agent turn, machine checks, pushed, PR opened, code review, merged, Done. A
 #      stage that does not come in time fails with its name and the ticket's events;
 #   6. teardown: no sandbox container, network or volume left.
 #
-# Seams the run waits on (product changes; each fails the run at its stage with the reason):
-#   B. The model's address: the runner's agent env is an allow list (SymphonyElixir.AgentEnv) that
-#      drops ANTHROPIC_BASE_URL, and no route sets a repository's secrets.
-#   C. Symphony over HTTPS: a sandbox's runner reaches Symphony only at an https:// address
-#      (Runner.run/2, Dispatcher.https_address/1) and trusts only the run image's CA bundle.
-#   D. Claude connected: dispatch holds every run until Connect Claude stored a token, reachable
-#      only through `claude setup-token` behind POST /control/infrastructure/claude/login.
+# Environment: E2E_RELEASE (a built release to use), E2E_ENGINE_PORT (the loopback HTTP port,
+# 4777), E2E_HOSTS_PORT (the hosts' HTTPS port, 4443), E2E_STAGE_TIMEOUT (seconds a stage may take,
+# 300), E2E_REGISTRY_USER and E2E_REGISTRY_TOKEN (the run image's pull credential; unset, a
+# placeholder: the host already holds the image built from this tree).
 set -eu
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -133,10 +137,10 @@ run() {
   gh_url="$(wait_line "$work/logs/github.log" 's/^github stub on \(http[^ ]*\).*/\1/p' "$(cat "$work/github.pid")")"
   cp "$repo/test/support/stubs/fake-gh" "$work/bin/gh"
 
-  python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/linux-run.json" \
-    --log "$work/logs/model-requests.jsonl" >"$work/logs/model.log" 2>&1 &
-  echo $! >"$work/model.pid"
-  model_url="$(wait_line "$work/logs/model.log" 's/^scripted model listening on //p' "$(cat "$work/model.pid")")"
+  # The run image of this tree, built here: the host finds it and pulls nothing.
+  image="ghcr.io/tonypine/symphony-run:$(git -C "$repo" rev-parse HEAD:images/run)"
+  sudo docker image inspect "$image" >/dev/null 2>&1 \
+    || sudo docker build -q -t "$image" "$repo/images/run" >"$work/logs/run-image-build.log" 2>&1
 
   # 3. A headless Symphony.
   (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/state/control_token")
@@ -177,8 +181,8 @@ YAML
     SYMPHONY_STATE_ROOT="$work/state" SYMPHONY_LOGS_ROOT="$work/logs/symphony" \
     SYMPHONY_GITHUB_WEBHOOK_SECRET=e2e-github SYMPHONY_LINEAR_WEBHOOK_SECRET=e2e-linear \
     SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
-    SYMPHONY_AGENT_URL="${E2E_AGENT_URL:-$engine}" \
-    E2E_MODEL_URL="$model_url" \
+    SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
+    SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
       exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
         >"$work/logs/engine.log" 2>&1
   ) &
@@ -187,14 +191,36 @@ YAML
   curl -fsS "$engine/api/v1/state" >/dev/null || { log "Symphony did not start:"; tail -50 "$work/logs/engine.log" >&2; exit 1; }
   log "Symphony up at $engine"
 
-  # 4. The host: this machine, enrolled against the local Symphony.
-  enrolment="$(control POST infrastructure/hosts/enrolment_tokens \
-    -d "{\"owner_id\":\"pac_owned\",\"agent_url\":\"$engine/agent\"}")"
+  # The model, over TLS on this machine's address, under a certificate Symphony's own authority
+  # signs (the sandboxes trust it), named as Anthropic's endpoint.
+  address="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+  tls="$work/state/hosts-tls"
+  openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -subj "/CN=$address" \
+    -keyout "$work/model-key.pem" -out "$work/model.csr" 2>/dev/null
+  printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$address" >"$work/model.ext"
+  openssl x509 -req -in "$work/model.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial \
+    -days 2 -extfile "$work/model.ext" -out "$work/model.pem" 2>/dev/null
+  python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/linux-run.json" \
+    --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
+    >"$work/logs/model.log" 2>&1 &
+  echo $! >"$work/model.pid"
+  model_url="$(wait_line "$work/logs/model.log" 's/^scripted model listening on //p' "$(cat "$work/model.pid")")"
+  control POST providers/anthropic/base_url -d "{\"base_url\":\"$model_url\"}" >/dev/null
+  control POST infrastructure/image_pull_credential \
+    -d "{\"username\":\"${E2E_REGISTRY_USER:-e2e}\",\"token\":\"${E2E_REGISTRY_TOKEN:-unused}\"}" >/dev/null
+  log "model at $model_url"
+
+  # 4. The host: this machine, enrolled against the local Symphony at its own HTTPS listener.
+  enrolment="$(control POST infrastructure/hosts/enrolment_tokens -d '{"owner_id":"pac_owned"}')"
+  agent_url="$(echo "$enrolment" | jq -r .agent_url)"
+  case "$agent_url" in https://*) ;; *) log "the enrolment names no https address: $enrolment"; exit 1 ;; esac
   sudo mkdir -p /etc/symphony-agent
   printf '%s' "$(echo "$enrolment" | jq -r .token)" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
   sudo chmod 600 /etc/symphony-agent/enrolment-token
-  printf '%s' "$engine/agent" | sudo tee /etc/symphony-agent/url >/dev/null
-  curl -fsS -o "$work/symphony-agent" "$engine/agent/binary/$(dpkg --print-architecture)"
+  printf '%s' "$agent_url" | sudo tee /etc/symphony-agent/url >/dev/null
+  echo "$enrolment" | jq -er .ca_pem | sudo tee /etc/symphony-agent/ca.pem >/dev/null
+  log "agent channel at $agent_url"
+  curl -fsS --cacert /etc/symphony-agent/ca.pem -o "$work/symphony-agent" "$agent_url/binary/$(dpkg --print-architecture)"
   sudo install -m 0755 "$work/symphony-agent" /usr/local/bin/symphony-agent
   sudo sh -c "/usr/local/bin/symphony-agent -config-dir /etc/symphony-agent -max-slots 1 >/var/log/symphony-agent.log 2>&1 & echo \$! >'$work/agent.pid'"
   for _ in $(seq 120); do
