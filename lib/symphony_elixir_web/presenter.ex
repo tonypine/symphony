@@ -535,7 +535,11 @@ defmodule SymphonyElixirWeb.Presenter do
 
     %{
       plan: plan && plan |> Map.delete(:checks) |> stamped(),
-      checks: for(check <- TicketChecks.list(events), do: %{check | state: Atom.to_string(check.state), proved_by: stamped(check.proved_by), waived: stamped(check.waived)}),
+      checks:
+        for(
+          check <- TicketChecks.list(events),
+          do: %{check | state: Atom.to_string(check.state), proved_by: stamped(check.proved_by), waived: stamped(check.waived), reopened: stamped(check.reopened)}
+        ),
       asks: events |> TicketPlan.ask() |> Enum.map(&stamped/1)
     }
   end

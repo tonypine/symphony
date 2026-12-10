@@ -72,16 +72,17 @@ defmodule SymphonyElixir.TicketEvents.Types do
   as a Conductor turn's when a person picks its option to send the ticket to Rework,
   `SymphonyElixir.DecisionMove`, and as its own when the QA seed and fixtures on a head miss a QA
   check's walked-on state, `SymphonyElixir.QaState`); `finding.resolved`,
-  `step.started`, `step.completed`, `evidence`, `tests.ran`, `checklist.answered`, `check.proved` and `note` in any run. Every other type is the
+  `step.started`, `step.completed`, `evidence`, `checklist.answered`, `check.proved` and `note` in any run. Every other type is the
   machine's or a person's (a question is asked through the question tool), and a legacy type is
   never an agent's.
 
-  `tests.ran` is a run's test result, recorded as data: how many tests `passed` and how many
-  `failed` (both required), and, when it knows them, how many were `skipped`, how long they took
-  (`duration_ms`), the test `files` that ran and the `failed_files` among them. The `run_tests` tool records it for the run
-  (`SymphonyElixir.AgentTools.RunTests`), with the counts its test framework's results state and the
-  files it ran and the ones that failed, which is how it lets a file whose last run passed run once per round of the `code` step, and a failed one run again up to 3 times; a run that ran
-  tests another way records the counts itself, never pasted output.
+  `tests.ran` is one call of the `run_tests` tool (`SymphonyElixir.AgentTools.RunTests`), which
+  records it for the run and never through `ticket_record` (`tool: false`), so each one is a test
+  run Symphony saw: how many tests `passed` and how many `failed` (both required), how many were
+  `skipped` (skipped or excluded), how long they took (`duration_ms`), the test `files` that ran and
+  the `failed_files` among them. The tool reads them to let a file whose last run passed run once
+  per round of the `code` step, and a failed one run again up to 3 times, and a proof by a test
+  counts only on such a run or a test step's (`SymphonyElixir.CheckProof`).
 
   `checks.ran` is one call of the `run_checks` tool (`SymphonyElixir.AgentTools.RunChecks`), which
   records it for the run and never through `ticket_record` (`tool: false`): how many `findings` its
@@ -126,7 +127,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
   why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
   empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
-  the central list names the test files that failed (`failed_files`). Those fields are `conditional`: each is
+  the central list names the test files that failed (`failed_files`). A test step of the central list that ran names the test files it was given (`test_files`, at most 100) and how many tests it skipped or excluded (`tests_skipped`): what a proof by a test rests on (`SymphonyElixir.CheckProof`). Those fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
   by mode. A machine step's output is kept as an artifact of the `step_output` kind
   (`SymphonyElixir.Artifacts`) on its `step.completed`; an agent step's slice of the session
@@ -293,7 +294,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
   (`check_id`) proved `by` a `test`, `qa`, the `design`, something `attached`
   or its `sub_tickets` (the machine's, when a split ticket's final check passed on them), with the `test`
   that proves it (at most 500), the event that is its `evidence` and `details` (at most 2,000). It
-  is recorded once per check and head (`SymphonyElixir.TicketChecks`). `check.waived` is
+  is recorded once per check and head (`SymphonyElixir.TicketChecks`). `check.reopened` is
+  machine-only: a proved check (`check_id`) whose proof Symphony found not to hold, with the
+  `reason` (`skipped`, `never_ran`, `failed`, `test_not_found`, `attachment_removed`,
+  `nothing_attached`: `SymphonyElixir.CheckProof`) and its `text` (at most 600); the check is open
+  again until a later proof names it. `check.waived` is
   machine-only: a check (`check_id`) nobody has to prove any more, and why (`reason`, at most
   1,000). `conductor.intervention` is machine-only: what the Conductor of the ticket `by` did to
   this one (`action`: `stopped`, `replanned`, `canceled`, `replaced`, `added`, `reordered` (put at
@@ -475,6 +480,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   # How a check of a plan is proved (`SymphonyElixir.TicketChecks`).
   @check_proofs ~w(test qa design attached)
+  # `SymphonyElixir.CheckProof.reasons/0`: why a proof by a test or an attachment does not hold.
+  @unproved_reasons ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached)
   # How a check was proved: as a plan says, or by the sub-tickets a split ticket finished through
   # (the machine's, when its final check passed on them).
   @proved_by_kinds @check_proofs ++ ~w(sub_tickets)
@@ -874,6 +881,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
           reason: {:string, 300},
           duration_ms: :non_neg_integer,
           failed_files: {:list, {:string, 500}, 100},
+          test_files: {:list, {:string, 500}, 100},
+          tests_skipped: :non_neg_integer,
           result: @step_answer,
           results: {:list, {:map, [step: :non_neg_integer] ++ @step_answer_fields}, 20},
           plan:
@@ -925,10 +934,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
         ] ++ @signal,
       idempotency: :writer
     },
-    # A run's test result: its counts, and the test files `run_tests` ran.
+    # A `run_tests` call's result: its counts, and the test files it ran. The tool records it for the
+    # run; `ticket_record` never takes it, so every one is a run Symphony saw (`SymphonyElixir.CheckProof`).
     "tests.ran" => %{
       writers: [:agent],
       run_kinds: :any,
+      tool: false,
       required: [passed: :non_neg_integer, failed: :non_neg_integer],
       optional: [
         skipped: :non_neg_integer,
@@ -1458,6 +1469,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: :any,
       required: [check_id: {:string, 20}, by: {:enum, @proved_by_kinds}],
       optional: [test: {:string, 500}, evidence: {:string, 200}, details: {:string, 2_000}] ++ @signal,
+      idempotency: :writer
+    },
+    # A proof Symphony found not to hold: the check is open again (`SymphonyElixir.TicketChecks.reopen/4`).
+    "check.reopened" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [check_id: {:string, 20}, reason: {:enum, @unproved_reasons}, text: {:string, 600}],
+      optional: @signal,
       idempotency: :writer
     },
     "check.waived" => %{

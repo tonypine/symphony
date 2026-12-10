@@ -91,7 +91,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, ChecksHold, PromptSafety, Questions, TicketJourney}
+  alias SymphonyElixir.{Artifacts, CheckProof, ChecksHold, PromptSafety, Questions, TicketJourney}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
@@ -686,12 +686,18 @@ defmodule SymphonyElixir.PhaseSteps do
     report = tests_report(outcome)
 
     cond do
-      failures != [] -> {:failed, report, %{failed_files: Enum.take(TestRunner.failed_files(outcome), @failed_files_max)}}
+      failures != [] -> {:failed, report, Map.put(tests_seen(outcome), :failed_files, Enum.take(TestRunner.failed_files(outcome), @failed_files_max))}
       Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report, %{}}
       errors != [] -> {:no_result, report, %{}}
-      true -> {:passed, report, %{}}
+      true -> {:passed, report, tests_seen(outcome)}
     end
   end
+
+  # What a test step whose every command reached results saw, on its `step.completed`: the test files it was given
+  # and how many tests did not run (skipped or excluded). A proof by a test rests on it
+  # (`SymphonyElixir.CheckProof`).
+  defp tests_seen(%{counts: %{skipped: skipped, excluded: excluded}, ran: ran}),
+    do: %{test_files: Enum.take(ran, @failed_files_max), tests_skipped: skipped + excluded}
 
   defp tests_report(%{counts: counts, failures: failures, errors: errors}) do
     counted = if counts, do: "#{counts.passed} passed, #{counts.failed} failed, #{counts.skipped} skipped\n", else: ""
@@ -704,12 +710,23 @@ defmodule SymphonyElixir.PhaseSteps do
 
   # A refusal is recorded, and the second run in a row that meets one asks the person
   # (`SymphonyElixir.ChecksHold`): a check nobody can prove must not send the ticket around for good.
+  # A proved check counts only while what its proof rests on holds (`SymphonyElixir.CheckProof`):
+  # a test file Symphony ran, with no test skipped, or an attached file the checkout still holds.
   defp read_checks(context) do
-    case sink(context).unproved_checks(context) do
+    case sink(context).unproved_checks(context) ++ failed_proofs(context) do
       [] -> {:ok, {"No check of the plan waits on a test or an attachment.\n", 0}}
       checks -> refused_checks(checks, context, TicketJourney.unproved_message(checks) <> "\n")
     end
   end
+
+  defp failed_proofs(context) do
+    case sink(context).proof_claims(context) do
+      [] -> []
+      claims -> CheckProof.unproved(claims, sink(context).step_events(context), &in_checkout?(context, &1))
+    end
+  end
+
+  defp in_checkout?(context, path), do: File.regular?(Path.join(Path.expand(context.workspace), path))
 
   defp refused_checks(checks, context, output) do
     case sink(context).refuse_checks(context, checks) do
@@ -736,7 +753,8 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case outcome do
       :passed ->
-        record(context, "step.completed", Map.put(timed, :outcome, "passed"), artifacts, head_sha: clean_head(context))
+        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:test_files, :tests_skipped]))
+        record(context, "step.completed", passed, artifacts, head_sha: clean_head(context))
         :passed
 
       :failed ->

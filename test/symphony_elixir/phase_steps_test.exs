@@ -147,6 +147,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
     def unproved_checks(%{sink_store: store}), do: Agent.get(store, & &1.unproved)
 
     @impl true
+    def proof_claims(_context), do: []
+
+    @impl true
     def refuse_checks(%{sink_store: store}, checks), do: Agent.get_and_update(store, &{:retry, %{&1 | refused: &1.refused ++ [checks]}})
 
     @impl true
@@ -505,6 +508,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert run_box(context, "tests_changed") == :passed
       assert ["run-tests test/a_test.exs"] = Enum.map(box_runs(), &elem(&1, 0))
       assert [%{payload: %{command: "run-tests {files}"}}] = events("step.started")
+      # What the step saw is on its end: the files it was given and how many tests did not run.
+      assert [%{payload: %{outcome: "passed", test_files: ["test/a_test.exs"], tests_skipped: 0}}] = events("step.completed")
 
       RunStore.clear()
       context = box_context(ctx, fn _command -> {:ok, {"boom\n", 2}} end)
@@ -676,13 +681,89 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert %{to: "Code Review", waive: [%{check_id: "c1"}, %{check_id: "c3"}]} = move
     end
 
-    test "passes once each of them is proved or waived, whatever QA still owes", ctx do
+    defp prove_guard!(proof), do: SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, proof, actor: {:agent, "run-steps", "implementation"}) |> elem(1)
+
+    defp tests_ran!(payload) do
+      payload = Map.merge(%{passed: 3, failed: 0, skipped: 0, files: ["test/guard_test.exs"], failed_files: []}, payload)
+      {:ok, event} = TicketEvents.record(@repo_key, @issue_id, "tests.ran", payload, actor: {:agent, "run-steps", "implementation"}, run_id: "run-steps")
+      event
+    end
+
+    defp guard_states, do: Map.new(SymphonyElixir.TicketChecks.list(@issue_id), &{&1.id, &1.state})
+
+    test "passes once each of them is proved or waived, whatever QA still owes: the test ran, the attached file is on the branch", ctx do
       {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
-      proof = %{check_id: "c1", by: "test", test: "test/guard_test.exs"}
-      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, proof, actor: {:agent, "run-steps", "implementation"})
-      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
+      tests_ran!(%{})
+      prove_guard!(%{check_id: "c1", by: "test", test: "test/guard_test.exs: the guard fails"})
+      File.mkdir_p!(Path.join(ctx.workspace, "docs"))
+      File.write!(Path.join(ctx.workspace, "docs/design.md"), "the design")
+      prove_guard!(%{check_id: "c3", by: "attached", evidence: "docs/design.md"})
 
       assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
+      assert guard_states() == %{"c1" => :proved, "c2" => :open, "c3" => :proved}
+      assert events("check.reopened") == []
+    end
+
+    test "an attachment Symphony keeps, as an evidence event of the ticket, proves its check whatever the branch holds", ctx do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
+      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c1", "Nothing can test it.", by: :person)
+      {:ok, evidence} = TicketEvents.record(@repo_key, @issue_id, "evidence", %{caption: "The design"}, actor: {:agent, "run-steps", "implementation"})
+      prove_guard!(%{check_id: "c3", by: "attached", evidence: evidence.id})
+
+      assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
+    end
+
+    test "a check proved by a test that was skipped is not proved: the step fails with the reason and the check is open again", ctx do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
+      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
+      tests_ran!(%{passed: 0, skipped: 3})
+      prove_guard!(%{check_id: "c1", by: "test", test: "test/guard_test.exs: the guard fails", details: "Requires Redis: skipped in this sandbox."})
+
+      assert {:turn, %Step{id: "code"}, %{step: %Step{id: "plan_checks"}, output: output}} = run_guard(ctx)
+
+      assert output =~ "- [c1] The guard fails. (proof: test). Its proof does not hold: skipped: the `run_tests` call that ran `test/guard_test.exs` skipped 3 test(s)"
+      assert [%{payload: %{check_id: "c1", reason: "skipped"}}] = events("check.reopened")
+      assert %{"c1" => :open} = guard_states()
+      assert [%{payload: %{step_id: "plan_checks", outcome: "failed", returns_to: "code"}}] = events("step.completed")
+
+      # The check is open on the record now, so the next refusal names it as any open check, with why.
+      assert {:turn, %Step{id: "code"}, %{output: again}} = run_guard(ctx)
+      assert again =~ "- [c1] The guard fails. (proof: test). Its proof did not hold: skipped:"
+      assert [_one] = events("check.reopened")
+
+      # Run again with what it needs, and proved again, it passes.
+      tests_ran!(%{})
+      prove_guard!(%{check_id: "c1", by: "test", test: "test/guard_test.exs: the guard fails"})
+      assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
+    end
+
+    test "a check proved by a test Symphony never ran is not proved, and a manifest with no test runner is named as why", ctx do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
+      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
+      empty = %{step_id: "tests_changed", title: "Changed tests", mode: "machine", outcome: "empty", reason: "the repository's manifest has no test runner"}
+      {:ok, _empty} = TicketEvents.record(@repo_key, @issue_id, "step.completed", empty, run_id: "run-steps")
+      prove_guard!(%{check_id: "c1", by: "test", test: "test/guard_test.exs: the guard fails"})
+
+      assert {:turn, %Step{id: "code"}, %{output: output}} = run_guard(ctx)
+
+      assert output =~ "Its proof does not hold: never ran: the repository's manifest has no test runner, so Symphony ran no test of `test/guard_test.exs`."
+      assert [%{payload: %{check_id: "c1", reason: "never_ran"}}] = events("check.reopened")
+    end
+
+    test "a check proved by an attached file that left the branch is not proved", ctx do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
+      {:ok, _waived} = SymphonyElixir.TicketChecks.waive(@repo_key, @issue_id, "c1", "Nothing can test it.", by: :person)
+      File.mkdir_p!(Path.join(ctx.workspace, ".github/workflows"))
+      File.write!(Path.join(ctx.workspace, ".github/workflows/ci.yml"), "name: ci")
+      prove_guard!(%{check_id: "c3", by: "attached", evidence: ".github/workflows/ci.yml"})
+      assert {:turn, %Step{id: "handoff"}, nil} = run_guard(ctx)
+
+      File.rm!(Path.join(ctx.workspace, ".github/workflows/ci.yml"))
+      assert {:turn, %Step{id: "code"}, %{output: output}} = run_guard(ctx)
+
+      assert output =~ "- [c3] The design is attached. (proof: attached). Its proof does not hold: the attached file `.github/workflows/ci.yml` is not on the branch any more."
+      assert [%{payload: %{check_id: "c3", reason: "attachment_removed"}}] = events("check.reopened")
+      assert %{"c3" => :open} = guard_states()
     end
   end
 

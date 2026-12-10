@@ -257,6 +257,28 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert text =~ "[c1] It works."
     end
 
+    test "of a proof that does not hold reopens the check: a test judged from Symphony's own record, an attached file on the runner's word" do
+      agent = {:agent, @run_id, "implementation"}
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test", test: "test/it_test.exs: it works"}, actor: agent)
+      ran = %{passed: 0, failed: 0, skipped: 2, files: ["test/it_test.exs"], failed_files: []}
+      {:ok, _ran} = TicketEvents.record(@repo_key, @issue_id, "tests.ran", ran, actor: agent, run_id: @run_id)
+
+      assert Report.apply(@run_id, [report(1), report(2, "checks.refused", %{"check_ids" => ["c1"], "head" => @sha, "missing_files" => []})]) == {:ok, 2}
+
+      assert [%{payload: %{check_id: "c1", reason: "skipped"}}] = events(["check.reopened"])
+      assert [%{state: :open, reopened: %{reason: "skipped"}}] = SymphonyElixir.TicketChecks.list(@issue_id)
+      assert [%{payload: %{text: text}}] = events(["note"])
+      assert text =~ "[c1] It works. (proof: test). Its proof does not hold: skipped:"
+
+      # The same file run with nothing skipped, and proved again: a refusal that names it finds it proved.
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "attached", evidence: "docs/it.md"}, actor: agent)
+      assert Report.apply(@run_id, [report(3, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => ["docs/other.md"]})]) == {:ok, 3}
+      assert [_one] = events(["check.reopened"])
+
+      assert Report.apply(@run_id, [report(4, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => ["docs/it.md"]})]) == {:ok, 4}
+      assert [_skipped, %{payload: %{check_id: "c1", reason: "attachment_removed"}}] = events(["check.reopened"])
+    end
+
     test "naming no check the plan still holds open records nothing" do
       assert Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["gone"]})]) == {:ok, 1}
       assert events(["note"]) == []
@@ -265,6 +287,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     test "with no check ids, or a head that is not a sha, is refused" do
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => []})])
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "head" => "main"})])
+      assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => [1]})])
     end
   end
 

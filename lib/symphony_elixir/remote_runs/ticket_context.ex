@@ -34,7 +34,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.TicketEvents.Event
 
-  @walker_event_types ~w(step.started step.completed phase.entered ticket.moved finding.recorded finding.resolved finding.confirmed)
+  @walker_event_types ~w(step.started step.completed phase.entered ticket.moved finding.recorded finding.resolved finding.confirmed tests.ran)
   @marks ~w(step.started step.completed phase.entered ticket.moved)
   @check_states %{"open" => :open, "proved" => :proved, "waived" => :waived}
   # `ledger.artifact_max_bytes`'s default, for a context that does not say.

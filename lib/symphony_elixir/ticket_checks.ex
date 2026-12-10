@@ -11,10 +11,16 @@ defmodule SymphonyElixir.TicketChecks do
   before the branch's last change still counts. It is `:waived` when no proof names it and a
   `check.waived` does, and `:open` otherwise.
 
-  `prove/4` and `waive/5` record those events, and refuse an id the plan does not hold
+  A proof stops counting when Symphony finds that what it rests on does not hold (its test was
+  skipped or never ran, its attached file left the branch: `SymphonyElixir.CheckProof`) and records
+  a `check.reopened` for the check (`reopen/4`): only the proofs recorded after it count, so the
+  check is `:open` again, with why (`reopened`), until it is proved anew.
+
+  `prove/4`, `reopen/4` and `waive/5` record those events, and refuse an id the plan does not hold
   (`{:unknown_check, id}`), so nothing is ever proved that the plan does not ask for. An `outcome`
   check binds: `waive/5` refuses it (`:outcome_binds`) unless the person decided it. A proof is
-  recorded once per check and head: a second one on the same head returns the first.
+  recorded once per check and head: a second one on the same head returns the first, unless the
+  check was reopened in between.
 
   A check that changes state is shown in Linear at once: the ticket's description is projected
   again (`SymphonyElixir.TicketProjection`).
@@ -26,7 +32,7 @@ defmodule SymphonyElixir.TicketChecks do
   alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketProjection}
   alias SymphonyElixir.TicketEvents.Event
 
-  @types ["plan.written", "check.proved", "check.waived"]
+  @types ["plan.written", "check.proved", "check.waived", "check.reopened"]
   # A plan stored while a check could be proved by the pull request's own CI run (`proof: ci`) still
   # holds such checks. That proof no longer exists: the merge waits on CI itself, so a stored check
   # of it is never owed by any step (`open/2`), and still shows as stored in `list/1`.
@@ -37,7 +43,9 @@ defmodule SymphonyElixir.TicketChecks do
   `expect`, `size` and `story`, which here sit under the keys the plan gives them but for `state`:
   the app state a `qa` check needs is `needs`), with where it stands (`state`), the newest proof
   (`proved_by`: how, the test, the evidence event, the details, and the proof's event, time, head
-  and run) and the waiver (`waived`: the reason, and the waiver's event and time).
+  and run), the waiver (`waived`: the reason, and the waiver's event and time) and, for an open
+  check whose proof Symphony found not to hold, why (`reopened`: the `reason`, the `text` and the
+  event).
   """
   @type check :: %{
           required(:id) => String.t(),
@@ -47,15 +55,17 @@ defmodule SymphonyElixir.TicketChecks do
           required(:state) => :open | :proved | :waived,
           required(:proved_by) => map() | nil,
           required(:waived) => map() | nil,
+          required(:reopened) => map() | nil,
           optional(atom()) => term()
         }
 
   @doc "The current plan's checks, in the plan's order, each with where it stands. None for a ticket that is not groomed."
   @spec list(TicketPlan.ticket()) :: [check()]
-  def list(ticket), do: for({check, _since, proof, waiver} <- standing(events(ticket)), do: check(check, proof, waiver))
+  def list(ticket), do: for({check, _since, proof, waiver, reopening} <- standing(events(ticket)), do: check(check, proof, waiver, reopening))
 
   # Each check of the current plan with the plan version that last changed it (its statement, or
-  # put it on the plan) and the newest proof and waiver recorded since that version.
+  # put it on the plan), the newest waiver and reopening recorded since that version, and the
+  # newest proof recorded since both: a proof a reopening follows no longer counts.
   defp standing(events) do
     plans = events |> Enum.filter(&(&1.type == "plan.written")) |> Enum.reverse()
 
@@ -67,10 +77,15 @@ defmodule SymphonyElixir.TicketChecks do
         for check <- plan.checks do
           since = changed_in(plans, check)
           later = events |> Enum.drop_while(&(&1.id != since.id)) |> Enum.drop(1)
-          {check, field(since.payload, :version), newest(later, "check.proved", check.id), newest(later, "check.waived", check.id)}
+          reopening = newest(later, "check.reopened", check.id)
+          proof = later |> since(reopening) |> newest("check.proved", check.id)
+          {check, field(since.payload, :version), proof, newest(later, "check.waived", check.id), reopening}
         end
     end
   end
+
+  defp since(events, nil), do: events
+  defp since(events, %Event{id: id}), do: events |> Enum.drop_while(&(&1.id != id)) |> Enum.drop(1)
 
   # The oldest of the newest versions in a row that hold the check as it reads now.
   defp changed_in(plans, check) do
@@ -103,12 +118,34 @@ defmodule SymphonyElixir.TicketChecks do
   @spec prove(String.t() | nil, String.t(), map(), keyword()) ::
           {:ok, Event.t()} | {:error, {:unknown_check, String.t()} | term()}
   def prove(repo_key, issue_id, proof, opts \\ []) when is_binary(issue_id) and is_map(proof) do
-    with {:ok, check_id, since} <- known(issue_id, Map.get(proof, :check_id, Map.get(proof, "check_id"))),
-         opts = Keyword.put_new(opts, :idempotency, proof_key(check_id, since, Keyword.get(opts, :head_sha))),
+    with {:ok, check_id, since, reopening} <- known(issue_id, Map.get(proof, :check_id, Map.get(proof, "check_id"))),
+         opts = Keyword.put_new(opts, :idempotency, proof_key(check_id, since, Keyword.get(opts, :head_sha), reopening)),
          {:ok, event} <- TicketEvents.record(repo_key, issue_id, "check.proved", proof, opts) do
       TicketProjection.changed(repo_key, issue_id)
       {:ok, event}
     end
+  end
+
+  @doc """
+  Records that the proof of the check `check_id` of `repo_key`'s ticket `issue_id` does not hold,
+  and why (`fault`: a `reason` of `SymphonyElixir.CheckProof.reasons/0` and its `text`): the check
+  is open again until a later proof names it. An id the plan does not hold is refused
+  (`{:unknown_check, id}`), and a check that is not proved has nothing to reopen (`:not_proved`).
+  """
+  @spec reopen(String.t() | nil, String.t(), String.t(), %{reason: String.t(), text: String.t()}) ::
+          {:ok, Event.t()} | {:error, term()}
+  def reopen(repo_key, issue_id, check_id, %{reason: reason, text: text}) when is_binary(issue_id) do
+    with {:ok, check_id, _since, _reopening} <- known(issue_id, check_id),
+         :ok <- proved(issue_id, check_id),
+         payload = %{check_id: check_id, reason: reason, text: String.slice(text, 0, 600)},
+         {:ok, event} <- TicketEvents.record(repo_key, issue_id, "check.reopened", payload) do
+      TicketProjection.changed(repo_key, issue_id)
+      {:ok, event}
+    end
+  end
+
+  defp proved(issue_id, check_id) do
+    if Enum.any?(list(issue_id), &(&1.id == check_id and &1.state == :proved)), do: :ok, else: {:error, :not_proved}
   end
 
   @doc """
@@ -120,7 +157,7 @@ defmodule SymphonyElixir.TicketChecks do
   @spec waive(String.t() | nil, String.t(), String.t(), String.t(), by: :person | :machine) ::
           {:ok, Event.t()} | {:error, term()}
   def waive(repo_key, issue_id, check_id, reason, opts \\ []) when is_binary(issue_id) do
-    with {:ok, check_id, _since} <- known(issue_id, check_id),
+    with {:ok, check_id, _since, _reopening} <- known(issue_id, check_id),
          :ok <- waivable(issue_id, check_id, Keyword.get(opts, :by, :machine)),
          {:ok, event} <- TicketEvents.record(repo_key, issue_id, "check.waived", %{check_id: check_id, reason: reason}) do
       TicketProjection.changed(repo_key, issue_id)
@@ -134,24 +171,25 @@ defmodule SymphonyElixir.TicketChecks do
     if Enum.any?(list(issue_id), &(&1.id == check_id and &1.kind == "outcome")), do: {:error, :outcome_binds}, else: :ok
   end
 
-  # The check's id and the plan version that last changed it.
+  # The check's id, the plan version that last changed it and its newest reopening.
   defp known(issue_id, check_id) do
-    case Enum.find(standing(events(issue_id)), fn {check, _since, _proof, _waiver} -> check.id == check_id end) do
-      {_check, since, _proof, _waiver} -> {:ok, check_id, since}
+    case Enum.find(standing(events(issue_id)), fn {check, _since, _proof, _waiver, _reopening} -> check.id == check_id end) do
+      {_check, since, _proof, _waiver, reopening} -> {:ok, check_id, since, reopening}
       nil -> {:error, {:unknown_check, check_id}}
     end
   end
 
   # One proof per check, head and wording of the check: a check whose statement a later version
-  # changed is proved again, on the same head too.
-  defp proof_key(check_id, 1, head) when is_binary(head) and head != "", do: "check.proved:#{check_id}:#{head}"
-  defp proof_key(check_id, since, head) when is_binary(head) and head != "", do: "check.proved:#{check_id}:v#{since}:#{head}"
-  defp proof_key(_check_id, _since, _head), do: nil
+  # changed is proved again, on the same head too, and so is one Symphony reopened.
+  defp proof_key(check_id, since, head, %Event{id: reopening}) when is_binary(head) and head != "", do: proof_key(check_id, since, head, nil) <> ":" <> reopening
+  defp proof_key(check_id, 1, head, _reopening) when is_binary(head) and head != "", do: "check.proved:#{check_id}:#{head}"
+  defp proof_key(check_id, since, head, _reopening) when is_binary(head) and head != "", do: "check.proved:#{check_id}:v#{since}:#{head}"
+  defp proof_key(_check_id, _since, _head, _reopening), do: nil
 
-  defp check(check, proof, waiver) do
+  defp check(check, proof, waiver, reopening) do
     check
     |> Map.delete(:state)
-    |> Map.merge(%{state: state(proof, waiver), proved_by: proved_by(proof), waived: waived(waiver)})
+    |> Map.merge(%{state: state(proof, waiver), proved_by: proved_by(proof), waived: waived(waiver), reopened: if(is_nil(proof), do: reopened(reopening))})
     |> put_present(:needs, Map.get(check, :state))
   end
 
@@ -176,6 +214,9 @@ defmodule SymphonyElixir.TicketChecks do
 
   defp waived(nil), do: nil
   defp waived(%Event{payload: payload} = event), do: %{reason: field(payload, :reason), event_id: event.id, at: event.at}
+
+  defp reopened(nil), do: nil
+  defp reopened(%Event{payload: payload} = event), do: %{reason: field(payload, :reason), text: field(payload, :text), event_id: event.id, at: event.at}
 
   defp newest(events, type, check_id) do
     events |> Enum.filter(&(&1.type == type and field(&1.payload, :check_id) == check_id)) |> List.last()

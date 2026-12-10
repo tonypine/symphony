@@ -177,6 +177,34 @@ defmodule SymphonyElixir.TicketChecksTest do
     assert states() == %{"c1" => :proved, "c2" => :open}
   end
 
+  test "a proof Symphony found not to hold is reopened: the check is open, with why, until it is proved anew" do
+    plan!()
+    agent = {:agent, "run-1", "implementation"}
+    proof = %{check_id: "c1", by: "test", test: "test/plan_test.exs: shows the plan"}
+    fault = %{reason: "skipped", text: "skipped: the step `tests_changed` that ran `test/plan_test.exs` skipped 1 test(s)."}
+
+    assert {:error, {:unknown_check, "c9"}} = TicketChecks.reopen(@repo_key, @issue_id, "c9", fault)
+    assert {:error, :not_proved} = TicketChecks.reopen(@repo_key, @issue_id, "c1", fault)
+
+    {:ok, first} = TicketChecks.prove(@repo_key, @issue_id, proof, actor: agent, head_sha: "abc1234")
+    assert %{state: :proved, reopened: nil} = hd(TicketChecks.list(@issue_id))
+
+    assert {:ok, %{type: "check.reopened", payload: %{check_id: "c1", reason: "skipped"}} = reopening} = TicketChecks.reopen(@repo_key, @issue_id, "c1", fault)
+    assert %{state: :open, proved_by: nil, reopened: %{reason: "skipped", text: "skipped: the step" <> _rest, event_id: event_id}} = hd(TicketChecks.list(@issue_id))
+    assert event_id == reopening.id
+    assert [%{id: "c1"} | _others] = TicketChecks.open(@issue_id, proof: ["test"])
+    # Reopened once: an open check has no proof to reopen.
+    assert {:error, :not_proved} = TicketChecks.reopen(@repo_key, @issue_id, "c1", fault)
+
+    # The same head proves it again: the reopening is between the two proofs.
+    assert {:ok, again} = TicketChecks.prove(@repo_key, @issue_id, proof, actor: agent, head_sha: "abc1234")
+    assert again.id != first.id
+    assert %{state: :proved, proved_by: %{event_id: proved_by}, reopened: nil} = hd(TicketChecks.list(@issue_id))
+    assert proved_by == again.id
+    assert {:ok, same} = TicketChecks.prove(@repo_key, @issue_id, proof, actor: agent, head_sha: "abc1234")
+    assert same.id == again.id
+  end
+
   test "a stored proof whose payload kept string keys still reads" do
     plan = plan!()
     stored = %TicketEvents.Event{id: "evt-old", type: "check.proved", payload: %{"check_id" => "c1", "by" => "test"}, at: at(1)}

@@ -32,6 +32,12 @@ defmodule SymphonyElixir.PhaseSteps.StepSink do
   @callback unproved_checks(context :: map()) :: [map()]
 
   @doc """
+  The proved checks of the plan whose proof is a run's claim, by a test or an attached file, each
+  with what it rests on (`SymphonyElixir.TicketJourney.proof_claims/1`).
+  """
+  @callback proof_claims(context :: map()) :: [map()]
+
+  @doc """
   Records that the run met `checks` nobody can prove, and answers what to do: `:retry` the first
   time, `:ask` the person when the run before it met the same.
   """

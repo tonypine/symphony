@@ -17,9 +17,12 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   cannot report them. Two reports are not ticket
   events but what the walker's sink does on the Mac, applied the same way here:
 
-    * `checks.refused` (`check_ids`, the open checks of the plan the run met, and the `head` it met
-      them on): the refusal `SymphonyElixir.ChecksHold.refused/4` records, on the checks of those
-      ids that are still open;
+    * `checks.refused` (`check_ids`, the checks of the plan the run met open or with a proof that
+      does not hold, the `head` it met them on, and `missing_files`, the attached files of the
+      repository its checkout no longer holds): the refusal `SymphonyElixir.ChecksHold.refused/4`
+      records, on the checks of those ids that are still open and on those whose proof Symphony
+      finds not to hold (`SymphonyElixir.CheckProof.unproved/3`, the proofs by a test judged again
+      from its own record);
     * `step.transcript` (`event_id`, the `step.completed` the agent recorded, and its `step_id`),
       with the transcript as its artifact: the artifact is kept and put on that event
       (`SymphonyElixir.TicketEvents.attach_artifacts/2`).
@@ -50,7 +53,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
+  alias SymphonyElixir.{Artifacts, CheckProof, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun, RefusedReports, RunSpec}
   alias SymphonyElixir.TicketEvents.Types
@@ -299,10 +302,15 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   end
 
   defp keep(run_id, progress, %{type: "checks.refused", payload: payload}) do
-    open = TicketJourney.unproved(progress.issue_id)
+    events = with {:error, _reason} <- RunStore.list_ticket_events(progress.issue_id, []), do: []
+    claims = Enum.filter(TicketJourney.proof_claims(progress.issue_id), &(&1.id in payload.check_ids))
+    # Reports are applied in order, so the record holds every test run the runner saw before it
+    # refused: the proofs are judged here again, and only the checkout's files on the runner's word.
+    failing = CheckProof.unproved(claims, events, &(&1 not in payload.missing_files))
+    open = Enum.filter(TicketJourney.unproved(progress.issue_id), &(&1.id in payload.check_ids))
 
     # What follows a refusal (`:retry` or `:ask`) the runner reads from `GET unproved_checks`.
-    case Enum.filter(open, &(&1.id in payload.check_ids)) do
+    case open ++ failing do
       [] -> :ok
       checks -> _answer = ChecksHold.refused(progress.repo_key, progress.issue_id, checks, %{run_id: run_id, head: payload.head})
     end
@@ -420,9 +428,11 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   defp check_payload(_run_id, "checks.refused", %{"check_ids" => [_ | _] = ids} = payload, _actor) do
     head = Map.get(payload, "head")
 
-    if Enum.all?(ids, &is_binary/1) and (is_nil(head) or (is_binary(head) and Regex.match?(@head_sha, head))),
-      do: {:ok, %{check_ids: ids, head: head}},
-      else: {:error, ["payload needs check_ids as strings and head as 40 hex digits or nothing"]}
+    missing = Map.get(payload, "missing_files") || []
+
+    if Enum.all?(ids, &is_binary/1) and (is_nil(head) or (is_binary(head) and Regex.match?(@head_sha, head))) and is_list(missing) and Enum.all?(missing, &is_binary/1),
+      do: {:ok, %{check_ids: ids, head: head, missing_files: missing}},
+      else: {:error, ["payload needs check_ids as strings, head as 40 hex digits or nothing, and missing_files as strings or nothing"]}
   end
 
   defp check_payload(_run_id, "step.transcript", %{"event_id" => event_id, "step_id" => step_id}, _actor) when is_binary(event_id) and is_binary(step_id),
