@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -145,9 +146,11 @@ type Driver struct {
 	KcpasswordFile         string
 	Log                    *log.Logger
 
-	mu        sync.Mutex
-	desktops  map[string]*http.Server
-	desktopMu sync.Mutex
+	mu       sync.Mutex
+	desktops map[string]*http.Server
+	// runnerEnds is how each ticket's last runner ended (RunnerEnd), until its next one starts.
+	runnerEnds map[string]sandbox.RunnerEnd
+	desktopMu  sync.Mutex
 	// desktopUser names the desktop user EnsureDesktopUser keeps in place of DesktopUser: a proof's
 	// scratch account.
 	desktopUser string
@@ -192,6 +195,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 }
 
 var _ sandbox.Driver = (*Driver)(nil)
+var _ sandbox.RunnerEnds = (*Driver)(nil)
 
 // userPrefix starts every sandbox user's name; no other user is ever deleted.
 const userPrefix = "symphony-run-"
@@ -819,10 +823,17 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	if err != nil {
 		return fmt.Errorf("writing the spec: %w", err)
 	}
-	output, err := os.OpenFile(filepath.Join(d.stateDir(ticket), runnerLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	logPath := filepath.Join(d.stateDir(ticket), runnerLog)
+	output, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
+	// Where this runner's output starts in the log, which every runner of the ticket appends to.
+	var logStart int64
+	if info, err := output.Stat(); err == nil {
+		logStart = info.Size()
+	}
+	d.forgetRunnerEnd(ticket)
 	argv := append([]string{"asuser", user.uid}, d.AsUser...)
 	argv = append(argv, user.uid, user.gid, "--",
 		d.Tools.Taskpolicy, "-c", "utility",
@@ -852,9 +863,55 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	go func() {
 		err := command.Wait()
 		output.Close()
-		d.Log.Printf("sandbox %s: the runner ended (%v)", ticket, err)
+		status := "exit status 0"
+		if err != nil {
+			status = err.Error()
+		}
+		d.Log.Printf("sandbox %s: the runner ended (%s)", ticket, status)
+		end := sandbox.RunnerEnd{Status: status, Output: sandbox.OutputTail(readFrom(logPath, logStart), start.Env)}
+		d.mu.Lock()
+		if d.runnerEnds == nil {
+			d.runnerEnds = map[string]sandbox.RunnerEnd{}
+		}
+		d.runnerEnds[ticket] = end
+		d.mu.Unlock()
+		if start.Ended != nil {
+			start.Ended()
+		}
 	}()
 	return nil
+}
+
+// RunnerEnd is how the ticket's last runner ended: its exit status and the end of what it printed
+// into its log since it started. False while it runs, and for a runner this agent did not start.
+func (d *Driver) RunnerEnd(box sandbox.Sandbox) (sandbox.RunnerEnd, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	end, ended := d.runnerEnds[box.Key]
+	return end, ended
+}
+
+func (d *Driver) forgetRunnerEnd(ticket string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.runnerEnds, ticket)
+}
+
+// readFrom is the file's text from offset on, its last 64 KB at most; "" when it cannot be read.
+func readFrom(path string, offset int64) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err == nil && info.Size()-offset > 64<<10 {
+		offset = info.Size() - 64<<10
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	text, _ := io.ReadAll(file)
+	return string(text)
 }
 
 // writeSpec writes spec into a new file of the home, readable by the user alone; a name already

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 )
@@ -34,6 +35,57 @@ type Driver interface {
 	Health(ctx context.Context, sandbox Sandbox) (State, error)
 }
 
+// RunnerEnds is a driver that knows how the runner it started last in a sandbox ended: a host
+// reports it with the run, so a runner that ended without reporting its run's end says why.
+type RunnerEnds interface {
+	// RunnerEnd is how the sandbox's last runner ended, false while it runs, before any was
+	// started, and after an agent's restart (the agent that started it saw it end).
+	RunnerEnd(sandbox Sandbox) (RunnerEnd, bool)
+}
+
+// RunnerEnd is how a runner's process ended: its exit status as the system says it ("exit status
+// 1", "signal: killed") and the end of what it printed, standard output and error (OutputTail).
+type RunnerEnd struct {
+	Status string
+	Output string
+}
+
+// The most of a runner's output its end keeps: its last lines, and bytes.
+const (
+	RunnerEndLines = 40
+	RunnerEndBytes = 4000
+)
+
+// OutputTail is the end of output, a runner's: its last RunnerEndLines lines, RunnerEndBytes at
+// most (whole lines when they fit), with each value of secrets (the variables the runner got)
+// replaced by its name, so no token leaves the host with it.
+func OutputTail(output string, secrets map[string]string) string {
+	names := make([]string, 0, len(secrets))
+	for name := range secrets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if value := secrets[name]; len(value) >= 8 {
+			output = strings.ReplaceAll(output, value, "["+name+"]")
+		}
+	}
+	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	if len(lines) > RunnerEndLines {
+		lines = lines[len(lines)-RunnerEndLines:]
+	}
+	tail := strings.Join(lines, "\n")
+	for len(tail) > RunnerEndBytes {
+		cut := strings.IndexByte(tail, '\n')
+		if cut < 0 || len(lines) == 1 {
+			return strings.ToValidUTF8(tail[len(tail)-RunnerEndBytes:], "")
+		}
+		lines = lines[1:]
+		tail = tail[cut+1:]
+	}
+	return tail
+}
+
 // Sandbox is one sandbox, named by its key (Spec.SandboxKey): a ticket's is keyed by the ticket
 // ("<repo_key>-<issue_id>") and lives across its runs, a pull request's run's by the run
 // ("run-<run_id>").
@@ -50,6 +102,9 @@ type RunStart struct {
 	Env               map[string]string
 	RunnerTree        string
 	ClaudeCodeVersion string
+	// Ended, when set, is told the runner ended, by a driver that sees it end (RunnerEnds), so the
+	// host reports the end at once rather than at its next heartbeat.
+	Ended func()
 }
 
 // ImagePruner is a driver whose sandboxes run from images it pulls (Docker): PruneImages removes
