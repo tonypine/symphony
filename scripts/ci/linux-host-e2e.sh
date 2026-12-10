@@ -129,9 +129,14 @@ run() {
   git init -q --bare -b main "$bare"
   git clone -q "$bare" "$work/checkout"
   cp -R "$repo/test/fixtures/remote_run_e2e/repo/." "$work/checkout/"
+  printf -- '---\n---\nThe remote-run end-to-end test'"'"'s fixture repository.\n' >"$work/checkout/WORKFLOW.md"
   git -C "$work/checkout" add -A
   git -C "$work/checkout" -c user.name=e2e -c user.email=e2e@example.test commit -qm "chore: the fixture repository"
   git -C "$work/checkout" push -q origin HEAD:main
+  # Symphony's own clone of it (`workspace.source`), made here from the bare origin, so it never
+  # clones from github.com; it fetches the clone's origin before each dispatch.
+  mkdir -p "$work/clones/e2e"
+  git clone -q --no-checkout "$bare" "$work/clones/$owner_repo"
 
   python3 -B "$repo/test/support/stubs/github.py" --repo "$owner_repo=$bare" --port 0 \
     --log "$work/logs/github-requests.jsonl" >"$work/logs/github.log" 2>&1 &
@@ -149,11 +154,6 @@ run() {
   # 3. A headless Symphony.
   (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/state/control_token")
   printf '{"issues": []}\n' >"$work/issues.json"
-  cat >"$work/WORKFLOW.md" <<'WORKFLOW'
----
----
-The remote-run end-to-end test's fixture repository.
-WORKFLOW
   cat >"$work/symphony.yml" <<YAML
 issues:
   provider: memory
@@ -163,17 +163,27 @@ issues:
 repositories:
   - key: $repo_key
     prefix: GR
-    workflow: $work/WORKFLOW.md
+    workflow: WORKFLOW.md
     route:
       team: E2E
-workspace:
-  repo: $work/checkout
-  github: $owner_repo
+    workspace:
+      source: $owner_repo
 workspaces:
   root: $work/workspaces
-pr_review:
-  mode: polling
+  clones_root: $work/clones
+pull_requests:
   poll_interval_ms: 2000
+execution:
+  harnesses:
+    claude:
+      command: claude --dangerously-skip-permissions --verbose
+      small_model:
+        anthropic: claude-haiku-4-5
+runs:
+  default:
+    harness: claude
+    provider: anthropic
+    model: claude-opus-5-5
 YAML
   port="${E2E_ENGINE_PORT:-4777}"
   engine="http://127.0.0.1:$port"
