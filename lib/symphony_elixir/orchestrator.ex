@@ -8598,7 +8598,7 @@ defmodule SymphonyElixir.Orchestrator do
         |> Map.put(:host_run, %{host_id: kept.host_id, host_name: kept.host_name, setup: SetupSteps.view(kept.setup)})
         |> Map.put(:conductor_turn, false)
 
-      state = take_slot(state, issue, repo_key)
+      state = state |> delete_persisted_retry(issue_id, repo_key) |> take_slot(issue, repo_key)
 
       %{
         state
