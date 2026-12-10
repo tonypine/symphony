@@ -8,7 +8,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   alias SymphonyElixir.Dispatch.Slots
   alias SymphonyElixir.Inbox.{FromRecord, Item}
   alias SymphonyElixir.Linear.Client
-  alias SymphonyElixir.{Pauses, Questions, RunStore, SelfHeal, SubIssueWait}
+  alias SymphonyElixir.{Pauses, Questions, RunStore, SelfHeal, Situation, SubIssueWait}
   alias SymphonyElixir.PhaseSteps.EndToEndTests
   alias SymphonyElixir.PrWatch.Competitors
   alias SymphonyElixir.Routing.Resolver
@@ -411,6 +411,24 @@ defmodule SymphonyElixir.DirectorMovesTest do
     end
   end
 
+  describe "a cancel lifts the waits on the cancelled ticket in the same call" do
+    test "the self-heal fix ticket's cancel: its dependent no longer reads blocked, with no poll", %{opts: opts} do
+      put_issues([%{pr("In Progress") | id: "fix", identifier: "MOT-26", repo_key: "repo-cancel"}])
+      dependent = {:ticket, "repo-cancel", "held"}
+      :ok = RunStore.put_ticket_state(%{repo_key: "repo-cancel", issue_id: "held", issue_identifier: "MOT-17", phase: "Code Review"})
+      {:ok, _pause} = Pauses.set(dependent, Pauses.ticket_reason(:fix_ticket, "MOT-26"), set_by: Pauses.Dependencies.setter(:fix_ticket))
+      live = %{running: %{}, retrying: %{}, slot_waiting: %{}, skipped: %{}, limit: 4, symphony_pause: nil}
+      live = Map.merge(live, %{max_tries: 3, terminal_states: ["Done", "Canceled"]})
+      assert %{kind: "blocked_by_ticket"} = Situation.read(RunStore.get_ticket_state("held"), live)
+
+      assert {:ok, %{to_state: "Canceled"}} = DirectorMoves.move(:cancel, "MOT-26", %{}, opts)
+
+      refute Pauses.paused?(dependent)
+      assert [_cleared] = ticket_events("repo-cancel", "held", "pause.cleared")
+      refute Situation.read(RunStore.get_ticket_state("held"), live).kind == "blocked_by_ticket"
+    end
+  end
+
   describe "backlog" do
     test "posts the note when there is one, then moves an open ticket to Backlog", %{opts: opts} do
       put_issues([pr("In Progress")])
@@ -697,6 +715,16 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       refute Pauses.stopped?({:ticket, "repo-director", "pr"})
       assert_received {:memory_tracker_comment, "pr", "Unblocked by the Director: MOT-40 continues in place."}
+      assert [{"pause.cleared", %{by: %{kind: :person, name: "Director"}}}] = ticket_events("repo-director", "pr", "pause.cleared")
+    end
+
+    test "lifts a self-heal fix ticket's hold: the Inbox's Unblock is the Director's way past it", %{opts: opts} do
+      put_issues([%{pr("Code Review") | repo_key: "repo-director"}])
+      {:ok, _pause} = Pauses.set({:ticket, "repo-director", "pr"}, Pauses.ticket_reason(:fix_ticket, "MOT-26"), set_by: Pauses.Dependencies.setter(:fix_ticket))
+
+      assert {:ok, %{move: "unblock", moved: false}} = DirectorMoves.move(:unblock, "MOT-40", %{}, opts)
+
+      refute Pauses.paused?({:ticket, "repo-director", "pr"})
       assert [{"pause.cleared", %{by: %{kind: :person, name: "Director"}}}] = ticket_events("repo-director", "pr", "pause.cleared")
     end
 

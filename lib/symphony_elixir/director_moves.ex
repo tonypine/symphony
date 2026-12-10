@@ -48,8 +48,9 @@ defmodule SymphonyElixir.DirectorMoves do
     longer waits on those pull requests. A ticket an idle run parked in Backlog
     (`SymphonyElixir.IdlePark`) goes back to the phase it was parked from first, with its workspace
     and branch as they are, then its question is answered "Run it again", and it is dispatched at
-    once. A wait on a blocker or a fix ticket lifts on its own and stays; a ticket with nothing to
-    release is refused;
+    once. A wait on a self-heal fix ticket is released too (`SymphonyElixir.Pauses.person_releasable?/1`),
+    so the Inbox's Unblock is the Director's way past a self-heal hold; a wait on a blocker lifts on
+    its own and stays; a ticket with nothing to release is refused;
   - `:decide`: a ticket waiting on a decision request's Question (`SymphonyElixir.Questions.deciding/1`,
     or the open one `question_id` names) has the Director's answer written to that Question first
     (`SymphonyElixir.Questions.answer/4`: `question_id`, the Inbox row's, else the Question the row
@@ -1006,7 +1007,8 @@ defmodule SymphonyElixir.DirectorMoves do
   # projects the `Blocked` label), so the ticket keeps its phase and the next poll dispatches it
   # again — for a loop, with its count started again. A wait on competing pull requests first has the
   # PR watcher release its competitors, so the next read doesn't wait on them again. A wait on a
-  # blocker or a fix ticket lifts on its own and stays. A ticket with nothing to release is refused,
+  # self-heal fix ticket is released too (`Pauses.person_releasable?/1`); a wait on a blocker lifts on
+  # its own and stays. A ticket with nothing to release is refused,
   # unless the Director has just answered its question (`answered?`). A ticket an idle run parked
   # goes back to its phase first (`resume_parked/4`).
   defp unblock(%Issue{} = issue, opts, answered?) do
@@ -1055,7 +1057,7 @@ defmodule SymphonyElixir.DirectorMoves do
   # The held question first: its answer is what the Director picked, then the reasons they release.
   defp release(ticket, held) do
     with :ok <- answer_held(ticket, held, unblock_label(held)),
-         {:ok, _pause} <- Pauses.clear_reasons(ticket, & &1.releasable, by: Pauses.director()),
+         {:ok, _pause} <- Pauses.clear_reasons(ticket, &Pauses.person_releasable?/1, by: Pauses.director()),
          # An answer the Conductor was reading for a run on a host goes down to it now.
          do: RunQuestions.release(ticket)
   end

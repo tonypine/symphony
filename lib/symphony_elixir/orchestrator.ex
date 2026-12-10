@@ -9439,7 +9439,8 @@ defmodule SymphonyElixir.Orchestrator do
   run never starts on a PR that conflicts with its base (`SymphonyElixir.StartNow.follow/2`). A named
   slot outside the slot count, or no slot to take (every one used by a pull request's run), is
   refused too, and a refused start changes no slot and no place in the queue. The Linear calls run
-  in the caller, not in the orchestrator.
+  in the caller, not in the orchestrator. The holds a person's start overrides
+  (`SymphonyElixir.Pauses.overridden_by_start?/1`) are cleared before the run starts.
   """
   @spec start_issue(String.t(), String.t() | nil) :: {:ok, map()} | :unavailable | {:error, term()}
   def start_issue(identifier, note), do: start_issue(__MODULE__, identifier, note)
@@ -9453,6 +9454,7 @@ defmodule SymphonyElixir.Orchestrator do
            :ok <- refute_start(server, issue),
            {:ok, issue} <- StartNow.follow(issue, fetch: &fetch_issue_to_start/1),
            {:ok, issue} <- claim_for_start(issue) do
+        :ok = clear_holds_overridden_by_start(issue)
         GenServer.call(server, start_message(issue, note, Keyword.get(opts, :slot)))
       end
     else
@@ -9461,6 +9463,23 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   def start_issue(_server, _identifier, _note, _opts), do: {:error, :invalid_issue_id}
+
+  # A person's start overrides the holds that kept the ticket from starting
+  # (`SymphonyElixir.Pauses.overridden_by_start?/1`: a self-heal fix ticket's wait, a block report's
+  # wait on another ticket, a reason the Director may release), so they are cleared through Pauses,
+  # by the Director, each with its event, before the run starts: no hold is left standing over it. A
+  # clear that fails is logged; the start goes on.
+  defp clear_holds_overridden_by_start(%Issue{id: issue_id, repo_key: repo_key, identifier: identifier}) when is_binary(repo_key) do
+    ticket = {:ticket, repo_key, issue_id}
+
+    with {:error, reason} <- Pauses.clear_reasons(ticket, &Pauses.overridden_by_start?/1, by: Pauses.director()) do
+      Logger.warning("Start now could not clear the holds of #{identifier}: #{inspect(reason)}")
+    end
+
+    :ok
+  end
+
+  defp clear_holds_overridden_by_start(_issue), do: :ok
 
   defp start_message(issue, note, nil), do: {:start_issue, issue, note}
   defp start_message(issue, note, slot), do: {:start_issue, issue, note, slot}
