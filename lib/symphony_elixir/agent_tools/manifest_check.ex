@@ -1,0 +1,225 @@
+defmodule SymphonyElixir.AgentTools.ManifestCheck do
+  @moduledoc """
+  The `manifest_check` agent tool: reads the repository manifest of the session's workspace
+  (`.symphony/manifest.yml`, the file on disk, committed or not) with Symphony's own loader
+  (`SymphonyElixir.RepoManifest.parse/1`) and answers what Symphony makes of it, so a run that
+  writes or changes a manifest knows before it ends whether Symphony takes it. It also serves the
+  manifest's format, which a run in another repository cannot read from Symphony's own.
+
+  `show` picks the answer:
+
+    * `check` (the default): `accepted`, and for a manifest Symphony refuses its `errors`, each the
+      place in the document (`at`, a JSON pointer such as `#/toolchain/lint/0`) and the `problem`
+      there. For one it takes, `derived`: the `toolchain` (its host, runtimes, what it requires, its
+      secrets' names and network), the `steps` of a coding run's step list that the manifest gives
+      commands (`SymphonyElixir.StepList`), each with its entries or why it is `empty`, what
+      `run_checks` and `run_tests` pick from (`run_checks`: the fast `format`, `lint` and `types`
+      entries; `run_tests`: the test runners with their `test_files`), the `products` (their app
+      environment's commands, services and builds, their UI adapter and end-to-end suite) and the
+      `services`. `in_use` says whether the run's tools and steps already use this manifest: they use
+      the one the run started with (the session's `manifest`), so a manifest the run changed takes
+      effect for the runs that start after it reaches the base branch.
+    * `format`: the manifest's reference (`docs/design/repo-manifest/README.md`), as text.
+    * `schema`: its JSON schema (`priv/manifest.schema.json`), which the loader validates against.
+
+  It only reads, so every run kind has it. `check` needs a workspace on Symphony's host (or the
+  runner's sandbox); `format` and `schema` need none. Both documents are read when this module is
+  compiled, so the runner's release in a sandbox holds them.
+  """
+
+  alias SymphonyElixir.AgentTools.CodeStep
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.{Product, Schema, Toolchain}
+  alias SymphonyElixir.StepList
+
+  @manifest_path ".symphony/manifest.yml"
+  @reference_path Path.expand("../../../docs/design/repo-manifest/README.md", __DIR__)
+  @external_resource @reference_path
+  @reference File.read!(@reference_path)
+  @shows ~w(check format schema)
+  @entry_keys ~w(name tool run check fix related before files test_files when paths dir hosts cost secrets)
+  @app_keys [:prepare, :start, :ready, :stop, :services, :needs, :builds, :secrets, :requires]
+
+  @type error :: {:manifest_check, %{String.t() => String.t()}}
+
+  @doc "The tool's input schema, as `SymphonyElixir.Codex.DynamicTool` lists it."
+  @spec tool_spec() :: map()
+  def tool_spec do
+    %{
+      "name" => "manifest_check",
+      "description" =>
+        "Check the workspace's repository manifest (#{@manifest_path}) as Symphony reads it, or read the manifest's format. " <>
+          "With no argument: whether Symphony accepts the file as it is on disk, the errors with the place of each, and what Symphony derives from it " <>
+          "(the toolchain, the commands of each step, what run_checks and run_tests pick from, the products and their services). " <>
+          "`show: \"format\"` returns the format's reference, `show: \"schema\"` its JSON schema. It changes nothing and has no call limit.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{
+          "show" => %{"type" => "string", "enum" => @shows, "description" => "`check` (default), `format` or `schema`."}
+        }
+      }
+    }
+  end
+
+  @doc "The manifest's reference, as `show: \"format\"` returns it."
+  @spec reference() :: String.t()
+  def reference, do: @reference
+
+  @doc "Answers `args`' `show` for the session `context` (see the moduledoc)."
+  @spec run(map(), map()) :: {:ok, map()} | {:error, error()}
+  def run(context, args) do
+    case Map.get(args, "show", "check") do
+      "check" -> check(context)
+      "format" -> {:ok, %{"format" => @reference, "schema_note" => "The JSON schema the loader validates against: manifest_check with show: \"schema\"."}}
+      "schema" -> {:ok, %{"schema" => Schema.document(6)}}
+      other -> refusal("invalid_show", "#{inspect(other)} is not one of #{Enum.join(@shows, ", ")}.")
+    end
+  end
+
+  defp check(context) do
+    with {:ok, workspace} <- local_workspace(context) do
+      path = Path.join(workspace, @manifest_path)
+
+      case File.read(path) do
+        {:ok, yaml} -> {:ok, checked(RepoManifest.parse(yaml), context)}
+        {:error, :enoent} -> {:ok, rejected([%{"at" => @manifest_path, "problem" => "the workspace has no such file: Symphony reads the manifest from this path at the repository root"}])}
+        {:error, reason} -> {:ok, rejected([%{"at" => @manifest_path, "problem" => "the file cannot be read (#{:file.format_error(reason)})"}])}
+      end
+    end
+  end
+
+  defp local_workspace(context) do
+    case CodeStep.local_workspace(context) do
+      {:ok, workspace} ->
+        {:ok, workspace}
+
+      {:error, {:ssh_worker, worker_host}} ->
+        refusal("unsupported_for_ssh_worker", "manifest_check reads a local workspace; this run's is on #{worker_host}. `show: \"format\"` and `show: \"schema\"` need none.")
+
+      {:error, :no_workspace} ->
+        refusal("no_workspace", "This session has no workspace to read #{@manifest_path} from. `show: \"format\"` and `show: \"schema\"` need none.")
+    end
+  end
+
+  defp checked({:ok, %RepoManifest{} = manifest}, context) do
+    %{"accepted" => true, "path" => @manifest_path, "version" => manifest.version, "in_use" => in_use(manifest, Map.get(context, :manifest)), "derived" => derived(manifest)}
+  end
+
+  defp checked({:error, {:invalid, problems}}, _context), do: rejected(Enum.map(problems, &error_json/1))
+
+  defp rejected(errors) do
+    %{
+      "accepted" => false,
+      "path" => @manifest_path,
+      "errors" => errors,
+      "next" => "Fix each error at its place and call manifest_check again. The format: manifest_check with show: \"format\"."
+    }
+  end
+
+  # A problem is `<place>: <what is wrong>` (`SymphonyElixir.RepoManifest.Schema`), the place a JSON
+  # pointer into the document, or `yaml` for text that does not parse.
+  defp error_json(problem) do
+    [what | at] = problem |> String.split(": ", parts: 2) |> Enum.reverse()
+    %{"at" => List.first(at, "#"), "problem" => what}
+  end
+
+  # The run's tools and steps use the manifest the run started with.
+  defp in_use(%RepoManifest{raw: raw}, %RepoManifest{raw: raw}), do: %{"by_this_run" => true}
+
+  defp in_use(_manifest, %RepoManifest{}) do
+    %{
+      "by_this_run" => false,
+      "note" =>
+        "This run's steps, run_checks and run_tests use the manifest the run started with, which differs from the workspace's. " <>
+          "The workspace's takes effect for the runs that start after it is on the base branch."
+    }
+  end
+
+  defp in_use(_manifest, _none) do
+    %{"by_this_run" => false, "note" => "This session started with no manifest. The workspace's takes effect for the runs that start after it is on the base branch."}
+  end
+
+  defp derived(%RepoManifest{toolchains: toolchains, products: products, raw: raw} = manifest) do
+    toolchain = List.first(toolchains)
+
+    %{
+      "toolchain" => toolchain && toolchain_json(toolchain),
+      "steps" => steps_json(manifest),
+      "run_checks" => toolchain && run_checks_json(toolchain),
+      "run_tests" => toolchain && run_tests_json(toolchain),
+      "products" => Enum.map(products, &product_json/1),
+      "services" => Map.get(raw, "services", [])
+    }
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp toolchain_json(%Toolchain{} = toolchain) do
+    %{
+      "host" => Atom.to_string(toolchain.host),
+      "runtimes" => toolchain.runtimes,
+      "requires" => toolchain.requires,
+      "secrets" => toolchain.secrets,
+      "network" => toolchain.network,
+      "ignore" => toolchain.ignore
+    }
+  end
+
+  # The steps of an Implementation run the manifest gives commands, in the list's order.
+  defp steps_json(manifest) do
+    for step <- StepList.steps(:implementation, manifest), StepList.manifest_step?(step) do
+      base = %{"step" => step.id, "title" => step.title}
+
+      case StepList.empty_reason(step, manifest) do
+        nil -> Map.put(base, "entries", step |> StepList.manifest_entries(manifest) |> Enum.map(&entry_json/1))
+        reason -> Map.put(base, "empty", reason)
+      end
+    end
+  end
+
+  defp run_checks_json(toolchain) do
+    entries = for box <- [:format, :lint, :types], entry <- Map.fetch!(toolchain, box), entry["cost"] == "fast", do: entry |> entry_json() |> Map.put("box", Atom.to_string(box))
+
+    %{
+      "runs" => "the entries below whose `files` (default every file) or `when` globs match a file the run changed, each with its `fix`, else its `check`",
+      "entries" => entries
+    }
+  end
+
+  defp run_tests_json(toolchain) do
+    %{
+      "runs" => "the runners below on the files given that match their `test_files` globs and sit under their `dir`",
+      "entries" => Enum.map(toolchain.tests, &entry_json/1)
+    }
+  end
+
+  defp entry_json(entry), do: Map.take(entry, @entry_keys)
+
+  defp product_json(%Product{} = product) do
+    %{
+      "name" => product.name,
+      "kind" => Atom.to_string(product.kind),
+      "platform" => product.platform && Atom.to_string(product.platform),
+      "path" => product.path,
+      "app" => product.app && app_json(product.app),
+      "ui" => product.ui && %{"adapter" => product.ui.adapter, "version" => product.ui.version},
+      "e2e" => product.e2e && %{"tool" => product.e2e.tool, "run" => product.e2e.run, "needs" => Enum.map(product.e2e.needs, &Atom.to_string/1)}
+    }
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp app_json(%Product.App{} = app) do
+    app
+    |> Map.take(@app_keys)
+    |> Map.new(fn {key, value} -> {Atom.to_string(key), plain(value)} end)
+    |> Map.put("host", app.host && Atom.to_string(app.host))
+    |> Map.reject(fn {_key, value} -> value in [nil, []] end)
+  end
+
+  # A value of the product's app with string keys, as the answer's other maps have.
+  defp plain(%{} = value), do: Map.new(value, fn {key, inner} -> {to_string(key), plain(inner)} end)
+  defp plain(values) when is_list(values), do: Enum.map(values, &plain/1)
+  defp plain(value), do: value
+
+  defp refusal(reason, message), do: {:error, {:manifest_check, %{"reason" => reason, "message" => message}}}
+end

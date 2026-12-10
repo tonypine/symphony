@@ -57,6 +57,34 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert TicketEvents.query(@other_issue_id, types: ["note"]) == []
   end
 
+  test "the files a run attaches arrive as bytes, are kept with the event, and leave no file behind" do
+    root = Path.join(System.tmp_dir!(), "forwarded-artifacts-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(root) end)
+    files = [%{"name" => "out.txt", "bytes" => Base.encode64("first")}, %{"name" => "out.txt", "bytes" => Base.encode64("second")}]
+    # A path the sandbox names itself is never read here.
+    arguments = %{"type" => "note", "payload" => %{"text" => "The output"}, "artifact_files" => files, "artifacts" => ["/etc/hosts"]}
+
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "ticket_record", arguments, artifact_root: root)
+    assert %{"event" => %{"artifacts" => [%{"id" => first, "label" => "out.txt", "kind" => "log"}, %{"id" => second, "label" => "out.txt"}]}} = output(result)
+    assert {:ok, "first"} = first |> SymphonyElixir.Artifacts.path() |> then(fn {:ok, path} -> File.read(path) end)
+    assert {:ok, "second"} = second |> SymphonyElixir.Artifacts.path() |> then(fn {:ok, path} -> File.read(path) end)
+    assert File.ls!(root) == []
+  end
+
+  test "files of the wrong shape are refused, a path with no bytes reads nothing, and nothing is written" do
+    note = %{"type" => "note", "payload" => %{"text" => "x"}}
+
+    for files <- ["out.txt", [%{"name" => "out.txt"}], [%{"name" => "../out.txt", "bytes" => Base.encode64("x")}], [%{"name" => "out.txt", "bytes" => "***"}]] do
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "ticket_record", Map.put(note, "artifact_files", files))
+      assert %{"error" => %{"reason" => "invalid_artifact", "message" => "`artifact_files` must be a list of files" <> _rest}} = output(result)
+    end
+
+    assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "ticket_record", Map.put(note, "artifacts", ["/etc/hosts"]))
+    assert %{"error" => %{"reason" => "invalid_artifact", "message" => message}} = output(result)
+    assert message =~ "this session has no workspace or $TMPDIR"
+    assert TicketEvents.query(@issue_id, types: ["note"]) == []
+  end
+
   test "the ledger tool keeps today's writer rules: a type a run may not record is refused and nothing is written" do
     arguments = %{"type" => "verdict.recorded", "payload" => %{"kind" => "qa", "outcome" => "pass"}}
 
@@ -154,7 +182,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     local = McpServer.local_tool_names()
     forwarded = McpServer.forwarded_tool_names()
 
-    assert local == ["run_checks", "run_tests"]
+    assert local == ["run_checks", "run_tests", "manifest_check"]
     assert Enum.all?(~w(linear_add_comment ticket_record ticket_events ticket_plan ticket_repo infrastructure_status github_get_pull_request), &(&1 in forwarded))
     assert "github_create_pull_request" in forwarded
     refute Enum.any?(~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file run_tests code_search code_read), &(&1 in forwarded))

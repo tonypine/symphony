@@ -5806,6 +5806,18 @@ Scoped GitHub tool extension contract:
   does not have is unavailable, not a failure. It MUST run at most three times per round of the
   run's `code` step, counted from the `checks.ran` it records on the ticket for each call. The step
   list's own static-checks command MUST use the same definition, in check-only mode.
+- `manifest_check`, if exposed, MUST only read, so every run kind MAY have it. With no argument it
+  MUST validate the repository manifest of the session's workspace, as the file is on disk, with
+  the loader Symphony reads a manifest with, and return whether it is accepted, each error with its
+  place in the document, and for an accepted manifest what Symphony derives from it (the toolchain,
+  the entries of each step of the coding step list, the products and their services). It MUST be
+  able to return the manifest's format reference and schema with no workspace. A `run_checks` or
+  `run_tests` answer that ran nothing because no manifest entry applies MUST say what it looked for
+  and SHOULD name this tool.
+- A file a run on a host attaches with `ticket_record` (`artifacts`) MUST be checked where the file
+  is: the runner accepts a regular file under the run's workspace or the sandbox's temp folder, and
+  its bytes, never its path, travel to Symphony with the call. Symphony MUST keep them under the
+  size and type checks of any artifact and MUST NOT read a path the sandbox names.
 - `ticket_events`, `ticket_record`, `ticket_plan` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
   and take no ticket argument; every run kind gets all four. `ticket_repo` MUST read the repository
   through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,

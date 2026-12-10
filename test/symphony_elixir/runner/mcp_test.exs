@@ -199,6 +199,92 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Map.delete(remembered, "received_at") == event
   end
 
+  describe "the files the ledger tool attaches, with the docker sandbox's own folders" do
+    # The Linux sandbox as a run sees it: the clone in ~/workspace, and /tmp as its $TMPDIR.
+    setup context do
+      sandbox = Path.join(context.workspace, "sandbox")
+      workspace = Path.join(sandbox, "home/runner/workspace")
+      tmp_dir = Path.join(sandbox, "tmp")
+
+      for {path, text} <- [{Path.join(workspace, ".turbo/ma9-evidence/build.txt"), "built"}, {Path.join(tmp_dir, "ma9/lint.txt"), "linted"}, {Path.join(sandbox, "home/runner/.ssh/key"), "secret"}] do
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, text)
+      end
+
+      %{sandbox: sandbox, sandbox_workspace: workspace, sandbox_tmp: tmp_dir}
+    end
+
+    defp attach(context, artifacts, answer \\ tool_result(~s({"event":{"id":"event-1"}}))) do
+      client = :"#{context.client}_#{System.unique_integer([:positive])}"
+      forwarding = start_client(%{context | client: client}, answer)
+      forwarding = Map.merge(forwarding, %{workspace: context.sandbox_workspace, tmp_dir: context.sandbox_tmp})
+      Mcp.forward_tool("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => artifacts}, forwarding)
+    end
+
+    test "a file by its path in the workspace, absolute or relative, and one under $TMPDIR travel as bytes", context do
+      absolute = Path.join(context.sandbox_workspace, ".turbo/ma9-evidence/build.txt")
+      in_tmp = Path.join(context.sandbox_tmp, "ma9/lint.txt")
+
+      assert %{"success" => true} = attach(context, [absolute, ".turbo/ma9-evidence/build.txt", in_tmp])
+      assert_receive {:request, "POST", "/run-api/run-1/tools/ticket_record", body}
+      refute Map.has_key?(body, "artifacts")
+      assert %{"type" => "note", "payload" => %{"text" => "x"}} = body
+
+      assert body["artifact_files"] == [
+               %{"name" => "build.txt", "bytes" => Base.encode64("built")},
+               %{"name" => "build.txt", "bytes" => Base.encode64("built")},
+               %{"name" => "lint.txt", "bytes" => Base.encode64("linted")}
+             ]
+
+      assert [%{"id" => "event-1"}] = ReportBuffer.remembered(context.buffer)
+    end
+
+    test "a file outside both folders is refused in the sandbox, naming them, and nothing is sent", context do
+      {:ok, workspace} = SymphonyElixir.PathSafety.canonicalize(context.sandbox_workspace)
+      {:ok, tmp_dir} = SymphonyElixir.PathSafety.canonicalize(context.sandbox_tmp)
+      File.ln_s!(Path.join(context.sandbox, "home/runner/.ssh/key"), Path.join(context.sandbox_workspace, "link.txt"))
+      File.write!(Path.join(context.sandbox_tmp, "big.bin"), "")
+      {:ok, big} = :file.open(Path.join(context.sandbox_tmp, "big.bin"), [:write])
+      {:ok, _position} = :file.position(big, 26_214_401)
+      :ok = :file.truncate(big)
+      :ok = :file.close(big)
+
+      for {artifacts, why} <- [
+            {["../.ssh/key"], "it is outside the workspace and $TMPDIR (#{workspace}, #{tmp_dir})"},
+            {["link.txt"], "it is outside the workspace and $TMPDIR"},
+            {[".turbo"], "it is not a regular file"},
+            {["missing.txt"], "it cannot be read"},
+            {[Path.join(context.sandbox_tmp, "big.bin")], "it is larger than 25 MB"},
+            {[1], "it is not a path"},
+            {"build.txt", "artifacts must be a list of file paths"}
+          ] do
+        assert %{"success" => false, "output" => output} = attach(context, artifacts)
+        assert %{"error" => %{"reason" => "invalid_artifact", "message" => message, "path" => _path}} = Jason.decode!(output)
+        assert message =~ why
+      end
+
+      refute_receive {:request, _method, _path, _body}
+    end
+
+    test "files too large together for one call are refused as files, and a call with none is forwarded as it is", context do
+      assert %{"success" => false, "output" => output} = attach(context, ["../../../tmp/ma9/lint.txt"], fn _method, _path, _body -> {413, %{}} end)
+      assert %{"error" => %{"reason" => "invalid_artifact", "message" => "The files are larger together" <> _rest}} = Jason.decode!(output)
+
+      assert %{"success" => true} = attach(context, nil)
+      assert_receive {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"artifacts" => nil}}
+    end
+
+    test "a session's forwarding knows the run's workspace and the sandbox's temp folder", context do
+      forwarding = start_client(context, fn "POST", "/run-api/run-1/tools/ticket_record", body -> {200, %{"content" => [%{"type" => "text", "text" => Jason.encode!(body)}], "isError" => false}} end)
+      folders = [workspace: context.sandbox_workspace, tmp_dir: context.sandbox_tmp]
+      clients = [run_api: forwarding.run_api, report_buffer: forwarding.report_buffer]
+      options = Mcp.session_options(@spec_map, "code", clients ++ folders)
+
+      assert %{"success" => true, "output" => sent} = options[:forward_tool].("ticket_record", %{"artifacts" => [Path.join(context.sandbox_tmp, "ma9/lint.txt")]})
+      assert %{"artifact_files" => [%{"name" => "lint.txt"}]} = Jason.decode!(sent)
+    end
+  end
+
   test "a ledger tool that refused or answered no event remembers nothing", context do
     forwarding = start_client(context, tool_result("not json"))
     assert %{"success" => true} = Mcp.forward_tool("ticket_record", %{}, forwarding)

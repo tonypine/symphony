@@ -21,21 +21,39 @@ defmodule SymphonyElixir.Runner.Mcp do
     * an event the ledger tool (`ticket_record`) recorded is kept in the report buffer
       (`SymphonyElixir.Runner.ReportBuffer.remember/2`), so the walk reads the agent's end of a step
       as it reads the ledger on the Mac.
+    * the files the ledger tool attaches (`artifacts`) are in the sandbox, which Symphony cannot
+      read: the runner checks each path here, where the workspace and the temp folder are (a regular
+      file under the run's workspace or the sandbox's `$TMPDIR`, `System.tmp_dir/0`, at most
+      25 MB), reads it, and sends its name and bytes in place of the path (`artifact_files`,
+      `SymphonyElixir.RemoteRuns.ForwardedTools`). A path it refuses is the tool's own
+      `invalid_artifact` refusal, naming the two folders, and nothing is sent.
   """
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.{PathSafety, RepoManifest}
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
 
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
   @ledger_tool "ticket_record"
+  # The largest artifact Symphony keeps by default (`ledger.artifact_max_bytes`); Symphony checks its own limit again.
+  @artifact_max_bytes 26_214_400
 
   @typedoc "The result `SymphonyElixir.McpServer` takes from a tool: its text `output` and whether it `success`ed."
   @type tool_result :: %{String.t() => term()}
 
-  @typedoc "Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the `report_buffer`."
-  @type forwarding :: %{step_id: String.t(), run_api: GenServer.server(), report_buffer: GenServer.server()}
+  @typedoc """
+  Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the
+  `report_buffer`, and the folders a file may be attached from: the run's `workspace` and the
+  sandbox's `tmp_dir`.
+  """
+  @type forwarding :: %{
+          required(:step_id) => String.t(),
+          required(:run_api) => GenServer.server(),
+          required(:report_buffer) => GenServer.server(),
+          optional(:workspace) => Path.t() | nil,
+          optional(:tmp_dir) => Path.t() | nil
+        }
 
   @doc """
   The options a harness session (`SymphonyElixir.ClaudeCode.AppServer.start_session/2`) of the agent
@@ -51,14 +69,17 @@ defmodule SymphonyElixir.Runner.Mcp do
   (`SymphonyElixir.Runner.UiSessions`). Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`)
   through the `agent_socket`, in the `workspace`, and `services` and `start_service`
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
-  `report_buffer`, `ui_sessions`, `agent_socket`, `workspace` and `run_services`.
+  `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services` and `tmp_dir` (the
+  sandbox's temp folder, `System.tmp_dir/0` by default).
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
   def session_options(spec, step_id, options \\ []) do
     forwarding = %{
       step_id: step_id,
       run_api: Keyword.get(options, :run_api, RunApiClient),
-      report_buffer: Keyword.get(options, :report_buffer, ReportBuffer)
+      report_buffer: Keyword.get(options, :report_buffer, ReportBuffer),
+      workspace: Keyword.get(options, :workspace),
+      tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir()
     }
 
     [
@@ -152,7 +173,16 @@ defmodule SymphonyElixir.Runner.Mcp do
     end
   end
 
-  def forward_tool(name, arguments, forwarding) do
+  def forward_tool(@ledger_tool, %{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
+    case artifact_files(paths, forwarding) do
+      {:ok, files} -> forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
+      {:error, path, why} -> artifact_refusal(path, why)
+    end
+  end
+
+  def forward_tool(name, arguments, forwarding), do: forward(name, arguments, forwarding)
+
+  defp forward(name, arguments, forwarding) do
     case RunApiClient.call_tool(name, arguments, forwarding.run_api) do
       {:ok, %{"content" => content, "isError" => error?}} ->
         output = Enum.map_join(content, "\n", &Map.get(&1, "text", ""))
@@ -162,6 +192,51 @@ defmodule SymphonyElixir.Runner.Mcp do
       other ->
         failure(other)
     end
+  end
+
+  # Each attached file's name and bytes, every path checked before any is sent.
+  defp artifact_files(paths, forwarding) when is_list(paths) do
+    workspace = Map.get(forwarding, :workspace)
+    roots = roots([workspace, Map.get(forwarding, :tmp_dir)])
+
+    Enum.reduce_while(paths, {:ok, []}, fn path, {:ok, files} ->
+      case artifact_file(path, workspace, roots) do
+        {:ok, file} -> {:cont, {:ok, files ++ [file]}}
+        {:error, why} -> {:halt, {:error, path, why}}
+      end
+    end)
+  end
+
+  defp artifact_files(paths, _forwarding), do: {:error, paths, "artifacts must be a list of file paths"}
+
+  defp artifact_file(path, workspace, roots) when is_binary(path) and path != "" do
+    expanded = if is_binary(workspace), do: Path.expand(path, workspace), else: Path.expand(path)
+
+    with {:ok, canonical} <- PathSafety.canonicalize(expanded),
+         true <- Enum.any?(roots, &under?(canonical, &1)) || {:error, "it is outside the workspace and $TMPDIR (#{Enum.join(roots, ", ")})"},
+         {:ok, %File.Stat{type: :regular, size: size}} when size <= @artifact_max_bytes <- File.lstat(expanded),
+         {:ok, bytes} <- File.read(expanded) do
+      {:ok, %{"name" => Path.basename(expanded), "bytes" => Base.encode64(bytes)}}
+    else
+      {:ok, %File.Stat{type: :regular}} -> {:error, "it is larger than 25 MB"}
+      {:ok, %File.Stat{}} -> {:error, "it is not a regular file"}
+      {:error, why} when is_binary(why) -> {:error, why}
+      {:error, _reason} -> {:error, "it cannot be read"}
+    end
+  end
+
+  defp artifact_file(_path, _workspace, _roots), do: {:error, "it is not a path"}
+
+  defp roots(folders) do
+    for folder <- folders, is_binary(folder) and folder != "", {:ok, canonical} <- [PathSafety.canonicalize(Path.expand(folder))], do: canonical
+  end
+
+  defp under?(path, root), do: String.starts_with?(path, String.trim_trailing(root, "/") <> "/")
+
+  # The ledger tool's own refusal of a file (`SymphonyElixir.AgentTools.TicketLedger`).
+  defp artifact_refusal(path, why) do
+    error = %{"reason" => "invalid_artifact", "message" => "The artifact #{inspect(path)} is refused: #{why}.", "path" => path}
+    %{"output" => Jason.encode!(%{"error" => error}), "success" => false}
   end
 
   defp question(arguments, step_id) do
@@ -186,6 +261,12 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   defp success(body), do: %{"output" => Jason.encode!(body), "success" => true}
+
+  # A body past the Run API's limit: the files of one `ticket_record` call together.
+  defp failure({:error, {:status, 413, _body}}) do
+    error = %{"reason" => "invalid_artifact", "message" => "The files are larger together than Symphony takes in one call: record them on separate events, or attach smaller files."}
+    %{"output" => Jason.encode!(%{"error" => error}), "success" => false}
+  end
 
   defp failure({:error, {:status, _status, %{"error" => error}}}), do: %{"output" => Jason.encode!(%{error: error}), "success" => false}
   defp failure(other), do: %{"output" => Jason.encode!(%{error: %{code: "run_api_unreachable", message: "Symphony did not answer the tool: #{inspect(other)}"}}), "success" => false}

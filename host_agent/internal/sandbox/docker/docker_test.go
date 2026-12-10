@@ -297,6 +297,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
 		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
 		"-e HTTPS_PROXY=http://127.0.0.1:",
+		"-e TMPDIR=/tmp ",
 		"--pull never ",
 		"ghcr.io/tonypine/symphony-run:abc infinity",
 	} {

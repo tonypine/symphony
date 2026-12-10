@@ -484,7 +484,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     expanded = if is_binary(workspace), do: Path.expand(path, workspace), else: Path.expand(path)
 
     with {:ok, canonical} <- PathSafety.canonicalize(expanded),
-         true <- Enum.any?(roots, &under?(canonical, &1)) || {:error, "it is outside the workspace and $TMPDIR"},
+         true <- Enum.any?(roots, &under?(canonical, &1)) || {:error, outside(roots)},
          {:ok, %File.Stat{type: :regular}} <- File.lstat(expanded) do
       {:ok, expanded}
     else
@@ -495,6 +495,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   defp source(_path, _workspace, _roots), do: {:error, "it is not a path"}
+
+  # The folders a file may be attached from, named, so the next call can put it there.
+  defp outside([]), do: "this session has no workspace or $TMPDIR to attach a file from"
+  defp outside(roots), do: "it is outside the workspace and $TMPDIR (#{Enum.join(roots, ", ")})"
 
   defp roots(context) do
     [Map.get(context, :workspace), Map.get(context, :agent_tmp_dir)]
