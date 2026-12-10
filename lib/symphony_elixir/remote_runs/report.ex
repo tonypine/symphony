@@ -65,13 +65,13 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   # What the step walker records through its sink, the runner's own events and what the agent's
   # tools run in the sandbox record. Nothing else a machine may write to a ticket (a verdict, a
   # proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed question.answer_corrected note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
+  @reportable_types ~w(step.started step.completed question.answer_delivered question.answer_corrected note run.prepared run.setup_step runtime.added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
   # The reportable types the run's agent records, through the tools the runner runs for it.
   @agent_types ~w(checks.ran tests.ran)
   # The reportable types that are not ticket events but what the walker's sink does on the Mac.
   @sink_actions ~w(checks.refused checks.searched step.transcript agent.usage agent.activity)
   # The reportable types whose payload names the run: set from the path, never from the body.
-  @run_types ~w(question.answer_corrected run.prepared run.setup_step runtime.added service.started agent.event run.finished)
+  @run_types ~w(question.answer_delivered question.answer_corrected run.prepared run.setup_step runtime.added service.started agent.event run.finished)
   # The reportable types of the run's setup, which its waiting task follows (`HostRun.notify_setup/3`).
   @setup_types ~w(run.prepared run.setup_step)
   # The token counts a runner reports of its agent's turns (`SymphonyElixir.Runner.Walk`).

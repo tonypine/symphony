@@ -26,9 +26,15 @@
 #      agent_url and ca_pem) where the agent reads them, install the agent the release serves (its
 #      download trusting that authority) as root, wait for its enrolment and capacity;
 #   5. file a ticket and follow it from the control API through each stage: dispatched to the host,
-#      setup steps, agent turn (the code step recorded), machine checks, pushed to the origin, PR
-#      opened, the handoff step passed. A stage that does not come in time fails with its name and
-#      the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
+#      setup steps; the agent's edit of a protected path (.github/workflows/greet.yml) refused, its
+#      question to the Director (whose option unlocks that path) and the step paused on it; the
+#      answer given through the control API (decide), taken by the run (question.answer_delivered)
+#      and the step resumed on it; while that turn runs, the answer taken back (Undo) and given
+#      again in other words, which the host agent delivers to the runner; the edit allowed, the code
+#      step recorded, machine checks, pushed to the origin with the protected file (the push gate
+#      accepts the granted path), PR opened, the next turn opened with the changed answer
+#      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
+#      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
 #      own tests cover them, and the scripted model has no reviewer's replies;
 #   6. teardown: no sandbox container, network or volume left.
 #
@@ -221,8 +227,9 @@ YAML
   printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$address" >"$work/model.ext"
   openssl x509 -req -in "$work/model.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial \
     -days 2 -extfile "$work/model.ext" -out "$work/model.pem" 2>/dev/null
+  mkdir -p "$work/signals"
   python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/linux-run.json" \
-    --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
+    --signals "$work/signals" --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
     >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"
   model_url="$(wait_line "$work/logs/model.log" 's/^scripted model listening on //p' "$(cat "$work/model.pid")")"
@@ -257,13 +264,41 @@ YAML
   log "filed $ticket"
   stage "dispatched to the host" '[.. | objects | .host_id? // empty] | length > 0'
   stage "setup steps" '[.. | objects | select(.type? == "run.prepared")] | length > 0'
-  stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code")] | length > 0'
+  stage "its question to the Director" '[.. | objects | select(.type? == "question.asked")] | length > 0'
+  grep -q '"reply": 1, "last_tool_error": true' "$work/logs/model-requests.jsonl" \
+    || { log "STAGE FAILED: the protected edit refused (the Write of .github/workflows/greet.yml was not refused)"; exit 1; }
+  stage "the step paused on its question" \
+    '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "paused")] | length > 0'
+  question_id="$(ticket_events | jq -r '[.. | objects | select(.type? == "question.asked") | .payload.question_id] | first')"
+  decide() {
+    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add .github/workflows/greet.yml?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null
+  }
+  decide ""
+  stage "the run took the answer" \
+    "[.. | objects | select(.type? == \"question.answer_delivered\" and .payload.delivery_id? == \"$question_id\")] | length > 0"
+  # The resumed turn is under way (the model holds its first reply): the answer is taken back
+  # within Undo's window and given again in other words.
+  for _ in $(seq 300); do [ -f "$work/signals/waiting-answer-changed" ] && break; sleep 0.2; done
+  [ -f "$work/signals/waiting-answer-changed" ] || { log "STAGE FAILED: the resumed turn reached the model"; exit 1; }
+  control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null \
+    || { log "STAGE FAILED: Undo of the answer within its window"; ticket_events >&2; exit 1; }
+  decide ',\"text\":\"Allow it, and name the job greet.\"'
+  log "stage: the host agent delivered the changed answer to the runner"
+  for _ in $(seq "$stage_timeout"); do sudo grep -q "answer $question_id:1 delivered to run" /var/log/symphony-agent.log && break; sleep 1; done
+  sudo grep -q "answer $question_id:1 delivered to run" /var/log/symphony-agent.log \
+    || { log "STAGE FAILED: the host agent delivered the changed answer to the runner"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
+  touch "$work/signals/answer-changed"
+  stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "passed")] | length > 0'
   stage "pushed" '[.. | objects | .head_sha? // .pushed_sha? // empty] | length > 0'
   stage "PR opened" '[.. | strings] | any(test("https://github.com/e2e/greet/pull/[0-9]+"))'
+  stage "the next turn opened with the changed answer" \
+    "[.. | objects | select(.type? == \"question.answer_corrected\" and .payload.delivery_id? == \"$question_id:1\")] | length > 0"
   stage "handoff passed" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "handoff" and .payload.outcome? == "passed")] | length > 0'
 
   git --git-dir "$bare" show auto/GR-1:greet.sh | grep -q "changed by the scripted agent" \
     || { log "the origin's auto/GR-1 does not carry the agent's change"; exit 1; }
+  git --git-dir "$bare" show auto/GR-1:.github/workflows/greet.yml | grep -q "sh test/greet_test.sh" \
+    || { log "the origin's auto/GR-1 does not carry the protected file the Director's answer unlocked"; exit 1; }
   log "the ticket went from filed to an open pull request, run on the host"
 
   # The ticket is cancelled: its sandbox (container, network, volume) goes, which teardown checks.

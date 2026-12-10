@@ -1169,3 +1169,50 @@ func TestHostPlatformIsTheAgentsOwnWhenTheDriverKnowsNone(t *testing.T) {
 
 // plainDriver is a driver that reports no platform and pulls no image.
 type plainDriver struct{ sandbox.Driver }
+
+// The contract Symphony's tests hold to (test/support/fixtures/host_agent/question_commands.json):
+// the answer and question.ended commands Symphony sends become the socket lines the runner reads.
+func TestTheContractsAnswerAndQuestionEndReachTheRunnerAsItsSocketLines(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "support", "fixtures", "host_agent", "question_commands.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		t.Fatal(err)
+	}
+	decode := func(name string) commands.Command {
+		var c commands.Command
+		if err := json.Unmarshal(contract[name], &c); err != nil {
+			t.Fatal(err)
+		}
+		c.Data = contract[name]
+		return c
+	}
+	same := func(got sandbox.ControlMessage, name string) {
+		t.Helper()
+		var gotFields, wantFields any
+		line, _ := json.Marshal(got)
+		_ = json.Unmarshal(line, &gotFields)
+		_ = json.Unmarshal(contract[name], &wantFields)
+		if !reflect.DeepEqual(gotFields, wantFields) {
+			t.Fatalf("%s: wrote %s, want %s", name, line, contract[name])
+		}
+	}
+
+	ctx := context.Background()
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-contract", strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-contract"`, 1)))
+	driver.state = sandbox.StateRunning
+	if err := runs.Handle(ctx, decode("answer_command")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Handle(ctx, decode("question_ended_command")); err != nil {
+		t.Fatal(err)
+	}
+	if len(driver.delivered) != 2 {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
+	same(driver.delivered[0], "answer_socket_line")
+	same(driver.delivered[1], "question_ended_socket_line")
+}

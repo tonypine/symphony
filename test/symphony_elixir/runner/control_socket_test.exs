@@ -56,6 +56,18 @@ defmodule SymphonyElixir.Runner.ControlSocketTest do
     assert_receive {:answer, "q-2", {:ended, "The question was withdrawn."}}
   end
 
+  # The contract the Go host agent's tests hold to (`test/support/fixtures/host_agent/question_commands.json`):
+  # the lines it writes for an answer and a question's end are the ones the runner reads.
+  test "the host agent's answer and question_ended lines, as the contract fixture has them, reach the run's question", %{path: path, options: options} do
+    contract = Path.expand("../../support/fixtures/host_agent/question_commands.json", __DIR__) |> File.read!() |> Jason.decode!()
+    start_supervised!({ControlSocket, options})
+    socket = connect(path)
+
+    :ok = :gen_tcp.send(socket, Jason.encode!(contract["answer_socket_line"]) <> "\n" <> Jason.encode!(contract["question_ended_socket_line"]) <> "\n")
+    assert_receive {:answer, "q-contract", %{"delivery_id" => "q-contract:1", "was" => "Replace it now", "text" => "Run both for a week"}}
+    assert_receive {:answer, "q-contract", {:ended, "The ticket was cancelled."}}
+  end
+
   test "a steer line hands the Conductor's text to the steer callback", %{path: path, options: options} do
     start_supervised!({ControlSocket, options})
     socket = connect(path)

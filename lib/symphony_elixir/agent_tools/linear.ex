@@ -843,7 +843,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, repo_key} <- TicketRepo.resolve(context),
          {:ok, settings} <- human_actions_settings(repo_key, opts),
          :ok <- reserve_human_action(registry, {context, repo_key}, issue_id, request) do
-      case post_human_action(issue_id, repo_key, request, settings, opts) do
+      case post_human_action(issue_id, repo_key, request, settings, Keyword.put(opts, :run_id, Map.get(context, :run_id))) do
         {:ok, %{"requested" => true}} = result ->
           CommentRegistry.record_human_action_request(registry)
           Keyword.get(opts, :refresh_human_actions, &HumanActions.refresh/0).()
@@ -1092,7 +1092,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
     # The request already passed `validate_human_action/1`, so the writer's error is the post's or
     # the question's, returned as the tool returned it before.
-    ask_opts = [post: &post_request(issue_id, &1, opts), asked_by: @asking_run]
+    # The question names the run that asked it, as a run on a host's does: a step pauses only on its own run's question.
+    ask_opts = [post: &post_request(issue_id, &1, opts), asked_by: Map.put(@asking_run, :run_id, Keyword.get(opts, :run_id))]
 
     # A question open before was asked before, its comment posted or waiting to be. While the pause
     # projector posts the comment, a question not open before is a new request.

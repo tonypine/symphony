@@ -328,7 +328,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
     end
 
     # SY-17: the agent ended its step paused on an id it made up, then asked; the run waited on the made-up id.
-    test "a step ends paused only on an open question this run asked: an id the agent made up, or another run's or an answered question, is refused", ctx do
+    test "a step ends paused only on a question this run asked, open or answered: an id the agent made up, or another run's, is refused", ctx do
       ticket = {:ticket, @repo_key, @issue_id}
       paused = fn id -> %{"step_id" => "fix", "title" => "Fix", "mode" => "delegated", "outcome" => "paused", "question_id" => id} end
       record = fn id -> call("ticket_record", %{"type" => "step.completed", "payload" => paused.(id)}, session(ctx)) end
@@ -350,18 +350,19 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
       {:ok, other_run} = Questions.ask(ticket, request.("Another run's question"), asked_by: %{kind: :run, name: "The run", run_id: "run-2"})
       assert {false, %{"error" => %{"reason" => "unknown_question", "message" => message}}} = record.(other_run.id)
-      assert message =~ "is not a question this run asked that is still open"
+      assert message =~ "is not a question this run asked that is still open or answered"
 
       {:ok, asked} = Questions.ask(ticket, request.("This run's question"), asked_by: %{kind: :run, name: "The run", run_id: "run-1"})
       assert {true, %{"event" => %{"payload" => %{"question_id" => question_id}}}} = record.(asked.id)
       assert question_id == asked.id
 
-      # A run on the Mac names no run on its questions.
-      {:ok, local} = Questions.ask(ticket, request.("A question of the run on the Mac"), asked_by: %{kind: :run, name: "The run"})
-      assert {true, _event} = record.(local.id)
+      # A question that names no run is no run's: the check is per run on the Mac too.
+      {:ok, unnamed} = Questions.ask(ticket, request.("A question that names no run"), asked_by: %{kind: :run, name: "The run"})
+      assert {false, %{"error" => %{"reason" => "unknown_question"}}} = record.(unnamed.id)
 
+      # Answered between the ask and the record: accepted, and the step resumes on it at once; never asked again.
       {:ok, _answered} = Questions.answer(ticket, asked.id, "1")
-      assert {false, %{"error" => %{"reason" => "unknown_question"}}} = record.(asked.id)
+      assert {true, _event} = record.(asked.id)
 
       {:ok, symphony} = Questions.ask(ticket, request.("Symphony's question"))
       assert {false, %{"error" => %{"reason" => "unknown_question"}}} = record.(symphony.id)

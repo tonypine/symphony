@@ -14,7 +14,8 @@
 // failure that may pass) is logged and handled again after a backoff, on this connection or the
 // next; after maxRefusals it is declined, saying why. A later command of the same run (or, for the
 // host's own commands, of the host) waits behind it, so a run's commands are carried out in the
-// order they were sent; other runs' go on.
+// order they were sent; other runs' go on. A refused answer or question.ended holds nothing
+// (passedWhileRefused): it waits for a runner that listens, and its run's stop never waits on it.
 package commands
 
 import (
@@ -102,6 +103,12 @@ type queuedCommand struct {
 	handled  bool
 	outcome  error
 }
+
+// passedWhileRefused are the commands that, while refused, do not hold their run's later commands:
+// an answer or a question's end waits for a runner that listens, and a run.stop or run.remove of
+// the same run must not wait behind it (each is handled again on its own backoff, and dropped once
+// its run is gone).
+var passedWhileRefused = map[string]bool{"answer": true, "question.ended": true}
 
 // maxRefusals is how many times a command is refused before it is declined: one the handler keeps
 // refusing (an unknown type, a runner that never answers its control socket) does not wait forever.
@@ -324,10 +331,12 @@ func (s *Stream) carryOut(ctx context.Context, handler func(Command) error) (tim
 	var failed error
 	for _, queued := range s.queue {
 		key := queued.command.RunID
+		holds := true
 		switch {
 		case failed != nil || waiting[key]:
 		case queued.due.After(now):
 			dueAt(queued.due)
+			holds = !passedWhileRefused[queued.command.Type]
 		default:
 			err := s.carryOutOne(ctx, queued, handler)
 			if err == nil {
@@ -337,9 +346,12 @@ func (s *Stream) carryOut(ctx context.Context, handler func(Command) error) (tim
 				failed = err
 			} else {
 				dueAt(queued.due)
+				holds = !passedWhileRefused[queued.command.Type]
 			}
 		}
-		waiting[key] = true
+		if holds {
+			waiting[key] = true
+		}
 		kept = append(kept, queued)
 	}
 	clear(s.queue[len(kept):])

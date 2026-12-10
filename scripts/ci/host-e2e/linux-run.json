@@ -2,13 +2,72 @@
   [
     {
       "type": "text",
-      "text": "Greeting with a comma-free name, then recording the step."
+      "text": "Adding the workflow the ask needs."
     },
+    {
+      "type": "tool_use",
+      "name": "Write",
+      "input": {
+        "file_path": "{{cwd}}/.github/workflows/greet.yml",
+        "content": "name: greet\non: push\njobs:\n  greet:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: sh test/greet_test.sh\n"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__linear_request_human_action",
+      "input": {
+        "title": "Add the greet workflow",
+        "why": "The ask needs a CI workflow, and .github is a protected path only you can open.",
+        "if_unanswered": "The code step waits on this question.",
+        "decision": {
+          "question": "May this ticket add .github/workflows/greet.yml?",
+          "recommendation_reason": "The workflow only runs the shell test.",
+          "options": [
+            {
+              "label": "Allow the workflow file",
+              "effect": "The run writes .github/workflows/greet.yml.",
+              "recommended": true,
+              "unlocks": [
+                ".github/workflows/greet.yml"
+              ]
+            },
+            {
+              "label": "No workflow",
+              "effect": "The run changes greet.sh only."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  [
+    {
+      "type": "text",
+      "text": "Asked the Director; the step waits on the answer."
+    }
+  ],
+  [
+    {
+      "type": "wait",
+      "signal": "answer-changed"
+    },
+    {
+      "type": "tool_use",
+      "name": "Write",
+      "input": {
+        "file_path": "{{cwd}}/.github/workflows/greet.yml",
+        "content": "name: greet\non: push\njobs:\n  greet:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: sh test/greet_test.sh\n"
+      }
+    }
+  ],
+  [
     {
       "type": "tool_use",
       "name": "Bash",
       "input": {
-        "command": "printf '#!/bin/sh\\n# Greets the name given, or the world.\\necho \"Hello, ${1:-world}!\"\\n# e2e: changed by the scripted agent\\n' > greet.sh && git add greet.sh && git commit -qm 'feat: mark the greeting as changed by the scripted agent'"
+        "command": "printf '#!/bin/sh\\n# Greets the name given, or the world.\\necho \"Hello, ${1:-world}!\"\\n# e2e: changed by the scripted agent\\n' > greet.sh && git add -A && git commit -qm 'feat: mark the greeting as changed and add its workflow'"
       }
     }
   ],
@@ -46,7 +105,7 @@
       "name": "mcp__symphony__github_create_pull_request",
       "input": {
         "title": "Mark the greeting as changed",
-        "body": "The scripted agent of the remote-run end-to-end test changed greet.sh."
+        "body": "The scripted agent of the remote-run end-to-end test changed greet.sh and added its workflow."
       }
     }
   ],

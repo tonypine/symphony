@@ -73,7 +73,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Asked you: Ship TP-12 today", detail: "Should TP-12 ship before the release?"}},
     {"question.answered", %{question_id: "q-1", title: "Ship TP-12 today", answer: "2", option: "Wait for the release"}, [],
      %{title: "You answered: Wait for the release", detail: "Ship TP-12 today"}},
-    {"question.answer_delivered", %{question_id: "q-1", run_id: "run-1", delivery_id: "q-1"}, [], %{title: "Your answer reached the run", detail: nil}},
+    {"question.answer_delivered", %{question_id: "q-1", run_id: "run-1", delivery_id: "q-1"}, [], %{title: "The run took your answer", detail: nil}},
     {"question.answer_corrected", %{question_id: "q-1", run_id: "run-1", delivery_id: "q-1:1"}, [], %{title: "The run took your changed answer and redoes what depended on it", detail: nil}},
     {"question.withdrawn", %{question_id: "q-1", title: "Ship TP-12 today", reason: "TP-12 was cancelled"}, [], %{title: "Question withdrawn: TP-12 was cancelled", detail: "Ship TP-12 today"}},
     {"question.reopened", %{question_id: "q-1", title: "Ship TP-12 today"}, [], %{title: "You took back your answer: Ship TP-12 today", detail: nil}},

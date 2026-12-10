@@ -3179,7 +3179,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "pauses the ticket in its phase on its Question, whose label is the projector's, and moves nothing" do
       :ok = SymphonyElixir.RunStore.clear()
-      context = designed_context()
+      context = Map.put(designed_context(), :run_id, "run-mac-1")
       opts = designed_opts(human_action_client(self()))
 
       assert {:ok,
@@ -3204,7 +3204,10 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       refute body =~ "then move the issue out of"
 
       # The request is asked as a Question, by the run: its event and its pause, and nothing else.
-      assert [%{id: id, asked_by: %{kind: :run}, title: "Add the release signing secrets"}] = SymphonyElixir.Questions.open({:ticket, "repo-a", "issue-24"})
+      # It names the run that asked it, so a step pauses only on its own run's question, on the Mac as on a host.
+      assert [%{id: id, asked_by: %{kind: :run, run_id: "run-mac-1"}, title: "Add the release signing secrets"}] =
+               SymphonyElixir.Questions.open({:ticket, "repo-a", "issue-24"})
+
       assert body =~ "<!-- symphony:question #{id} -->"
 
       assert [{"question.asked", %{title: "Add the release signing secrets", question: "Add the signing secrets, or ship unsigned builds?"}}, {"pause.set", _pause}] =

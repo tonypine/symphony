@@ -3477,19 +3477,27 @@ does.
 
 Any step may pause on a Question. A delegated or orchestrated step whose agent asked one through the
 question tool during its turn (an open Question a run asked since the step started) ends `paused`
-with the Question's id before any other rule reads the turn; so does a machine step at its
+with the Question's id before any other rule reads the turn (an agent that records the paused end
+itself names a Question its own run asked, open or answered since; an answered one resumes the step
+at once); so does a machine step at its
 no-result limit. The run waits on the Questions it knows it asked in the turn (the question tool's
 own results), never on an id the agent typed, and resumes once every one is answered, the resumed
 turn reading each Question with the option picked and the words written. A turn that ends `paused`
 having asked nothing fails the step with that cause. On a host, the answer carries the ticket's
 grants of protected paths (as the run spec does), a withdrawn Question ends the runner's wait with
-`question.ended` (stored and sent again at each connect of the host until its agent acks it), an
-answer given again after Undo is delivered again, and the ticket reads "Waiting on the run to pick
-up your answer" until the step runs again. A run that is gone leaves the next run of the ticket every
-Question it asked at the paused step: it resumes once all are answered, waiting for the ones still
-open (their answers go to it). An answer changed after the step went on from it opens the run's next
-agent turn as a correction, recorded on the ticket (`question.answer_corrected`); a run that ended
-before taking it leaves it to the ticket's next run, whose first turn opens with it. The run stops its agent session and tells the orchestrator, which marks its running
+`question.ended` (stored and sent again at each connect of the host until its agent acks it; a
+Question that lapsed with a Cancel, a Backlog move or a Restart is not sent, since the run's stop ends
+the run as stopped), an answer given again after Undo is delivered again, and the ticket reads
+"Waiting on the run to pick up your answer" until the run takes it (`question.answer_delivered`, its
+walk going on from it) and while no Undo took it back. A run that is gone leaves the next run of the
+ticket every Question it asked in the paused step's last pause: it resumes once all are answered,
+waiting for the ones still open (their answers go to it). An answer changed while the run waited on
+another Question of the same pause is taken as it stands. An answer changed after the walk went on
+from it opens the run's next agent turn as a correction, recorded on the ticket
+(`question.answer_corrected`) once that turn's session started with it; a run that ended before
+taking it leaves it to the ticket's next run of the same kind (the coding kinds are one), whose first
+turn opens with it unless it resumes on that answer. On this Mac the same holds, through the same
+record; a Question names the run that asked it on both. The run stops its agent session and tells the orchestrator, which marks its running
 entry on the step waiting for the `answer` (`question_id`), with no session, and with neither
 watchdog's clock; the ticket keeps its slot, since it waits on the person. The ticket's pause is the Question's own `question` reason, so the
 Director shows it waiting on the person and the Inbox lists the Question. The answer is the

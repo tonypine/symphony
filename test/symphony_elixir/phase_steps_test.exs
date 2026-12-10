@@ -1412,6 +1412,47 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.resume_point(steps, context) == nil
     end
 
+    test "a step paused twice resumes on its last pause's questions only", ctx do
+      steps = steps()
+      context = context(ctx, %{})
+      ticket = {:ticket, @repo_key, @issue_id}
+      asked_by = %{kind: :run, name: "The run", run_id: "run-steps"}
+      code = step(steps, "code")
+
+      :ok = PhaseSteps.record_turn_started(code, context)
+      {:ok, earlier} = Questions.ask(ticket, request("Pick a layout"), asked_by: asked_by, step: "code")
+      :ok = PhaseSteps.record_turn_completed(code, context, %{outcome: "paused", question_id: earlier.id}, 5)
+      {:ok, _answered} = Questions.answer(ticket, earlier.id, "1")
+      Process.sleep(2)
+
+      # It resumed on that answer and paused again on a new question.
+      :ok = PhaseSteps.record_turn_started(code, context)
+      Process.sleep(2)
+      {:ok, later} = Questions.ask(ticket, request("Pick a colour"), asked_by: asked_by, step: "code")
+      :ok = PhaseSteps.record_turn_completed(code, context, %{outcome: "paused", question_id: later.id}, 5)
+      {:ok, _answered} = Questions.answer(ticket, later.id, "2")
+
+      assert {%Step{id: "code"}, [%{id: id}]} = PhaseSteps.resume_point(steps, context)
+      assert id == later.id
+    end
+
+    test "a run with no id is given no changed answer, and says so", ctx do
+      context = Map.delete(context(ctx, %{}), :run_id)
+      ticket = {:ticket, @repo_key, @issue_id}
+      {:ok, question} = Questions.ask(ticket, request("Pick a layout"), asked_by: %{kind: :run, name: "The run", run_id: "run-gone"}, step: "code")
+      {:ok, _answered} = Questions.answer(ticket, question.id, "1")
+      taken = %{question_id: question.id, run_id: "run-gone", delivery_id: question.id}
+      {:ok, _event} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "question.answer_delivered", taken, run_id: "run-gone")
+      {:ok, _reopened} = Questions.reopen(ticket, question.id)
+      {:ok, _answered} = Questions.answer(ticket, question.id, "2")
+
+      assert [%{question_id: id}] = PhaseSteps.owed_corrections(Map.put(context, :run_id, "run-next"), nil)
+      assert id == question.id
+      log = ExUnit.CaptureLog.capture_log(fn -> assert PhaseSteps.owed_corrections(context, nil) == [] end)
+      assert log =~ "Changed answers not given to a run with no id"
+      assert PhaseSteps.owed_corrections(context, "code_review") == []
+    end
+
     # c7 (TP-1590): a run Symphony's restart interrupted goes on from where it stopped, and no
     # step that ended runs again.
     test "after a restart mid-run, the next run goes on at the step that run stopped at", ctx do

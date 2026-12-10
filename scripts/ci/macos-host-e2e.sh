@@ -13,8 +13,13 @@
 #      test command and a desktop e2e suite with grants [accessibility, screen-capture]);
 #   4. mint an enrolment token, write it and the agent channel's address into
 #      /etc/symphony-agent, install the agent as a launchd daemon and wait for its first report;
-#   5. file a ticket; the scripted agent writes a file, runs `run_tests`, and ends its step; the walk
-#      runs the manifest's test and e2e steps; the run is stopped before the handoff's push;
+#   5. file a ticket; the scripted agent's edit of a protected path is refused, it asks the Director
+#      (an option unlocks the path) and the step pauses; the job answers through the control API
+#      (decide), the run takes the answer and resumes, and while that turn runs the job takes the
+#      answer back (Undo) and gives it again, which the host agent delivers to the runner; the edit
+#      is allowed, the agent writes a file, runs `run_tests`, and ends its step; the walk runs the
+#      manifest's test and e2e steps, and the next turn opens with the changed answer
+#      (question.answer_corrected); the run is stopped before the handoff's push;
 #   6. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
 #      rendered Seatbelt profile and the proxy port while the run lives; prepare's runtimes from the
 #      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
@@ -218,8 +223,9 @@ YAML
   printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$address" >"$work/model.ext"
   openssl x509 -req -in "$work/model.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial \
     -days 2 -extfile "$work/model.ext" -out "$work/model.pem" 2>/dev/null
+  mkdir -p "$work/signals"
   python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/macos-run.json" \
-    --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
+    --signals "$work/signals" --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
     >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"
   model_url="$(wait_line "$work/logs/model.log" 's/^scripted model listening on //p' "$(cat "$work/model.pid")")"
@@ -287,9 +293,22 @@ PLIST
   stage "prepare ran: runtimes, Hex over the proxy, xcodegen" \
     "curl -fsS $events | grep -q '\"run.prepared\"' && sudo test -d $sandbox_home/workspace/deps/jason && sudo test -d $sandbox_home/workspace/App/Hello.xcodeproj"
   stage "the agent turn reached the model" "[ -s $work/logs/model-requests.jsonl ]"
+  stage "the protected edit refused" "grep -q '\"reply\": 1, \"last_tool_error\": true' $work/logs/model-requests.jsonl"
+  stage "the step paused on its question" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"outcome\")==\"paused\" for e in json.load(sys.stdin)[\"events\"]))'"
+  question_id="$(curl -fsS "$events" | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
+  decide() {
+    control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add .github/workflows/greet.yml?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null
+  }
+  decide ""
+  stage "the run took the answer" "curl -fsS $events | grep -q '\"question.answer_delivered\"'"
+  stage "the resumed turn reached the model" "[ -f $work/signals/waiting-answer-changed ]"
+  control POST undo -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null || fail "Undo of the answer within its window"
+  decide ',\"text\":\"Allow it, and name the job greet.\"'
+  stage "the host agent delivered the changed answer to the runner" "sudo grep -q 'answer $question_id:1 delivered to run' $agent_log"
+  touch "$work/signals/answer-changed"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
-  stage "run_tests ran" "grep -q '\"assistant_messages\": 2' $work/logs/model-requests.jsonl"
-  stage "the code step passed" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" for e in json.load(sys.stdin)[\"events\"]))'"
+  stage "run_tests ran" "grep -q '\"assistant_messages\": 5' $work/logs/model-requests.jsonl"
+  stage "the code step passed" "curl -fsS $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
   stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
   stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
   tcc_left="$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
@@ -302,6 +321,7 @@ PLIST
     fail "Claude Code wrote under /tmp, not CLAUDE_CODE_TMPDIR"
   fi
   [ "$(shasum -a 256 /etc/ssl/cert.pem)" = "$(cat "$work/cert.pem.sha256")" ] || fail "/etc/ssl/cert.pem changed"
+  stage "the next turn opened with the changed answer" "curl -fsS $events | grep -q '\"question.answer_corrected\"'"
   log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop grants"
 
   # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run

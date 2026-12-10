@@ -969,7 +969,10 @@ defmodule SymphonyElixir.AgentRunner do
 
     run_id = Keyword.get(opts, :run_id)
     # The Conductor's steers waiting for this run open its prompt (`SymphonyElixir.Conductor.Steer`).
-    prompt = Steer.turn_prompt(run_id, Map.get(run_context, :steer_now), fn -> walk_turn_prompt(run_context, turn_number, max_turns) end)
+    # An answer the person changed after the run went on from it opens the turn, as on a host; the
+    # run takes it once the turn ran with it.
+    owed = owed_corrections(run_context)
+    prompt = PhaseSteps.corrections_section(owed) <> Steer.turn_prompt(run_id, Map.get(run_context, :steer_now), fn -> walk_turn_prompt(run_context, turn_number, max_turns) end)
     audit_prompt_sent(issue, run_id, prompt, turn_number, max_turns, agent_module, opts)
     run_context = start_walk_turn(run_context)
 
@@ -987,6 +990,7 @@ defmodule SymphonyElixir.AgentRunner do
 
       {:ok, turn_session} ->
         Logger.info("Completed agent run for #{issue_context(issue)} session_id=#{turn_session[:session_id]} workspace=#{workspace} turn=#{turn_number}/#{max_turns}")
+        took_corrections(run_context, opts, owed)
 
         run_context =
           run_context
@@ -1474,11 +1478,18 @@ defmodule SymphonyElixir.AgentRunner do
 
   # The run took the answers it resumes its step on, recorded as a run on a host's are once its host
   # acks them: a change to one after this is owed to the run as a correction.
-  defp took_answers(%{issue: issue, opts: opts}, questions) do
-    ticket = %{repo_key: run_repo_key(issue, opts), issue_id: issue.id}
-    run_id = Keyword.get(opts, :run_id) || "unknown"
-    Enum.each(questions, &Control.record_answer_reached(ticket, run_id, &1.id, Control.delivery_id(&1)))
-  end
+  defp took_answers(%{opts: opts} = run_context, questions),
+    do: PhaseSteps.record_taken(step_context(run_context), run_kind(opts), Enum.map(questions, &{&1.id, Control.delivery_id(&1)}))
+
+  # The changed answers a walking run's next turn opens with (`PhaseSteps.owed_corrections/2`).
+  defp owed_corrections(%{walk: %{}, opts: opts} = run_context), do: PhaseSteps.owed_corrections(step_context(run_context), run_kind(opts))
+  defp owed_corrections(_run_context), do: []
+
+  defp run_kind(opts), do: profile_kind(Keyword.get(opts, :run_profile))
+
+  # The turn ran with the changed answers it opened with: the run took them.
+  defp took_corrections(_run_context, _opts, []), do: :ok
+  defp took_corrections(run_context, opts, owed), do: PhaseSteps.record_corrections(step_context(run_context), run_kind(opts), owed)
 
   # A machine step resumes on its one question; an agent step on all of them.
   defp resumed_on(%{mode: "machine"}, [question]), do: question
@@ -1691,10 +1702,8 @@ defmodule SymphonyElixir.AgentRunner do
 
     case run_context do
       %{walk: %{step: step, carry: carry} = walk} ->
-        context = step_context(run_context)
-        notes = Map.merge(walk.notes, %{answers: walk.answers, answer_path: PhaseSteps.answer_path(step, context)})
-        # An answer the person changed after the run went on from it opens the turn (shared with runs on hosts).
-        PhaseSteps.take_corrections(context) <> prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+        notes = Map.merge(walk.notes, %{answers: walk.answers, answer_path: PhaseSteps.answer_path(step, step_context(run_context))})
+        prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
 
       _one_session ->
         prompt

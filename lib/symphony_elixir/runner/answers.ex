@@ -13,8 +13,10 @@ defmodule SymphonyElixir.Runner.Answers do
 
   An answer the walk already went on from (a wait returned it, or the run resumed on it from its
   spec, `took/2`) that changes after (a new `delivery_id`: the Director took it back and gave
-  another) is a correction: it waits for the walk's next agent turn (`take_corrections/1`), which
-  opens with it.
+  another) is a correction: it waits for the walk's next agent turn (`corrections/1`), which opens
+  with it and takes it once its session started (`took_corrections/2`). A correction to an answer
+  the walk takes again before that turn (`current/2`: it waited on another question of the same
+  pause meanwhile) is no correction: the walk goes on from the answer as it stands.
   """
 
   use GenServer
@@ -45,9 +47,21 @@ defmodule SymphonyElixir.Runner.Answers do
   @spec took([map()], GenServer.server()) :: :ok
   def took(answers, server \\ __MODULE__) when is_list(answers), do: GenServer.call(server, {:took, answers})
 
-  @doc "The changed answers to questions the walk already went on from, oldest first, taken off the queue."
-  @spec take_corrections(GenServer.server()) :: [map()]
-  def take_corrections(server \\ __MODULE__), do: GenServer.call(server, :take_corrections)
+  @doc "The changed answers to questions the walk already went on from, oldest first, still owed to its next turn."
+  @spec corrections(GenServer.server()) :: [map()]
+  def corrections(server \\ __MODULE__), do: GenServer.call(server, :corrections)
+
+  @doc "Takes the `corrections` (as `corrections/1` gave them) off the queue: a turn's session started with them."
+  @spec took_corrections([map()], GenServer.server()) :: :ok
+  def took_corrections(corrections, server \\ __MODULE__) when is_list(corrections), do: GenServer.call(server, {:took_corrections, corrections})
+
+  @doc """
+  The answers kept now to the questions of `answers` (each naming its `question_id`), in their
+  order: an answer taken back and given again while the walk waited on another question is given as
+  it stands, and owed as no correction. One no answer is kept for stays as it was.
+  """
+  @spec current([map()], GenServer.server()) :: [map()]
+  def current(answers, server \\ __MODULE__) when is_list(answers), do: GenServer.call(server, {:current, answers})
 
   @impl true
   def init(:ok), do: {:ok, %{waiting: %{}, answers: %{}, taken: %{}, corrections: []}}
@@ -79,7 +93,28 @@ defmodule SymphonyElixir.Runner.Answers do
     {:reply, :ok, Enum.reduce(answers, state, fn answer, state -> take(state, answer["question_id"], answer) end)}
   end
 
-  def handle_call(:take_corrections, _from, state), do: {:reply, state.corrections, %{state | corrections: []}}
+  def handle_call(:corrections, _from, state), do: {:reply, state.corrections, state}
+
+  def handle_call({:took_corrections, taken}, _from, state), do: {:reply, :ok, %{state | corrections: state.corrections -- taken}}
+
+  def handle_call({:current, answers}, _from, state) do
+    current = Enum.map(answers, &kept(state, &1))
+    ids = for %{"question_id" => id} <- current, do: id
+    state = Enum.reduce(current, state, fn answer, state -> take(state, question_id(answer), answer) end)
+    {:reply, current, %{state | corrections: Enum.reject(state.corrections, &(&1["question_id"] in ids))}}
+  end
+
+  defp question_id(%{"question_id" => id}), do: id
+  defp question_id(_answer), do: nil
+
+  defp kept(state, %{"question_id" => id} = answer) do
+    case Map.get(state.answers, id) do
+      %{} = kept -> kept
+      _none_or_ended -> answer
+    end
+  end
+
+  defp kept(_state, answer), do: answer
 
   defp take(state, question_id, answer) when is_binary(question_id), do: %{state | taken: Map.put(state.taken, question_id, answer)}
   defp take(state, _question_id, _answer), do: state

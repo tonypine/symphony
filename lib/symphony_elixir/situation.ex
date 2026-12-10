@@ -1302,7 +1302,7 @@ defmodule SymphonyElixir.Situation do
   defp running_signature(_running), do: true
 
   # A run whose step paused on a question the Director answered since, and that has not started the
-  # step again: the answer is on its way to the run, or reached it (`question.answer_delivered`).
+  # step again: the answer is on its way to the run, or the run took it (`question.answer_delivered`).
   defp picking_up(running, started, %{step: step, answered: answered, delivered: delivered}) do
     run_kind = run_kind(started, running)
     label = run_label(started, run_kind)
@@ -1326,7 +1326,9 @@ defmodule SymphonyElixir.Situation do
     steps = Enum.filter(events, &(&1.run_id == run_id and &1.type in ["step.started", "step.completed"]))
 
     with %Event{type: "step.completed", payload: %{outcome: "paused", question_id: question_id} = paused} = pause <- List.last(steps),
-         %Event{} = answered <- event_after(events, pause, "question.answered", question_id) do
+         %Event{} = answered <- event_after(events, pause, "question.answered", question_id),
+         # An answer taken back since (the Director's Undo) leaves the question open: no answer is on its way.
+         nil <- event_after(events, answered, "question.reopened", question_id) do
       %{
         step: %{id: paused.step_id, title: Map.get(paused, :title)},
         answered: answered,

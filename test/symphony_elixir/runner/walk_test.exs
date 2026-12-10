@@ -13,7 +13,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
   # A harness that runs no agent: each turn calls the test's `script` with the prompt, the session's
   # options (the forwarded tools among them) and the turn's.
   defmodule FakeHarness do
-    def start_session(workspace, options), do: {:ok, %{workspace: workspace, options: options}}
+    def start_session(workspace, options) do
+      case options[:start] do
+        nil -> {:ok, %{workspace: workspace, options: options}}
+        start -> with :ok <- start.(), do: {:ok, %{workspace: workspace, options: options}}
+      end
+    end
 
     def run_turn(session, prompt, _issue, turn_options) do
       send(session.options[:test], {:turn, step_of(prompt), turn_options[:resume_session_id], prompt})
@@ -1068,6 +1073,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     assert [%{"question_id" => "q-1", "delivery_id" => "q-1:1"}] =
              for(%{"type" => "question.answer_corrected", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload)
+
+    # The resumed answer and the changed one are each recorded as taken, with the run's kind.
+    assert [%{"delivery_id" => "q-1", "kind" => kind}, %{"delivery_id" => "q-1:1"}] =
+             for(%{"type" => "question.answer_delivered", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload)
+
+    assert kind == context.spec["kind"]
   end
 
   test "a changed answer a run before this one never took opens its first turn", context do
@@ -1084,6 +1095,58 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:turn_prompt, prompt}
     assert prompt =~ "Answer taken back: (not kept)"
     assert [_corrected] = for(%{"type" => "question.answer_corrected"} <- ReportBuffer.journal(context.names.buffer), do: :corrected)
+  end
+
+  test "a changed answer is taken only once a turn's session started with it", context do
+    changed = %{"text" => "Use B", "label" => "B", "option" => 2, "question" => "Which layout?", "question_id" => "q-1", "delivery_id" => "q-1:1", "was" => "Use A"}
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("corrections", [changed])
+    script = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
+    options = walk_options(%{context | spec: spec}, script)
+    options = Keyword.update!(options, :session_options, &Keyword.put(&1, :start, fn -> {:error, :no_harness} end))
+
+    assert {:failed, "code", _why} = Walk.run(spec, options)
+    assert for(%{"type" => type} <- ReportBuffer.journal(context.names.buffer), type in ["question.answer_corrected", "question.answer_delivered"], do: type) == []
+  end
+
+  test "the walk records each answer it takes, as it stands when it goes on: one changed while it waited on another is no correction", context do
+    script = fn
+      "code", prompt, session, _turn_options ->
+        if prompt =~ "Answer: " do
+          record_step(session, "code", %{outcome: "passed"})
+        else
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", question_arguments())
+          %{"success" => true} = session.options[:forward_tool].("linear_request_human_action", put_in(question_arguments(), ["decision", "question"], "Which colour?"))
+          record_step(session, "code", %{outcome: "paused", question_id: "q-1"})
+        end
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    task = start_walk(context, script)
+    assert_receive {:turn, "code", _session, _asking}, 5_000
+    assert_receive {:question, _first}, 5_000
+    assert_receive {:question, _second}, 5_000
+
+    # q-1 is answered, taken back and answered again while the walk still waits on q-2.
+    first = %{text: "A", option: 1, label: "A", question: "Which wording?", question_id: "q-1", delivery_id: "q-1"}
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: first})
+    Process.sleep(100)
+    changed = %{first | text: "B", option: 2, label: "B", delivery_id: "q-1:1"}
+    send_line(context.control, %{type: "answer", question_id: "q-1", answer: changed})
+    Process.sleep(100)
+    green = %{text: "Green", question: "Which colour?", question_id: "q-2", delivery_id: "q-2"}
+    send_line(context.control, %{type: "answer", question_id: "q-2", answer: green})
+
+    assert_receive {:turn, "code", _session, prompt}, 5_000
+    assert prompt =~ "Question: Which wording?\n\nAnswer: B"
+    refute prompt =~ "Answer: A"
+    refute prompt =~ "The person changed an answer"
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+
+    taken = for %{"type" => "question.answer_delivered", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload["delivery_id"]
+    assert taken == ["q-1:1", "q-2"]
+    assert for(%{"type" => "question.answer_corrected"} <- ReportBuffer.journal(context.names.buffer), do: :corrected) == []
   end
 
   test "a spec that resumes a machine step's question hands the person's words to the step it fails to", context do

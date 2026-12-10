@@ -411,11 +411,15 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert corrected =~ "Picked: Two columns"
     assert corrected =~ "Answer taken back: 1"
 
-    corrections = RunStore.list_ticket_events(@issue_id, types: ["question.answer_corrected"])
+    # Taken once the turn that opened with it ran: as a correction, and as the answer the run goes on from.
+    corrections = recorded("question.answer_corrected")
     assert [%{run_id: @run_id, payload: %{question_id: ^question_id, delivery_id: delivery_id}}] = corrections
     assert delivery_id == "#{question_id}:1"
     delivered = RunStore.list_ticket_events(@issue_id, types: ["question.answer_delivered"])
-    assert [%{payload: %{run_id: @run_id, delivery_id: ^question_id}}] = delivered
+
+    assert [%{payload: %{run_id: @run_id, delivery_id: ^question_id, kind: "code_review"}}, %{payload: changed}] = delivered
+    assert changed.delivery_id == delivery_id
+
     Task.shutdown(task, :brutal_kill)
   end
 
@@ -423,14 +427,35 @@ defmodule SymphonyElixir.AgentRunnerTest do
     ctx = Map.put(ctx, :orchestrator, self())
     {:ok, question} = Questions.ask(@ticket, layout_request(), asked_by: %{kind: :run, name: "The run", run_id: "run-gone"}, step: "code", request: true)
     {:ok, _answered} = Questions.answer(@ticket, question.id, "1")
-    {:ok, _event} = TicketEvents.record("default", @issue_id, "question.answer_delivered", %{question_id: question.id, run_id: "run-gone", delivery_id: question.id}, run_id: "run-gone")
+    taken = %{question_id: question.id, run_id: "run-gone", delivery_id: question.id, kind: "code_review"}
+    {:ok, _event} = TicketEvents.record("default", @issue_id, "question.answer_delivered", taken, run_id: "run-gone")
     {:ok, _reopened} = Questions.reopen(@ticket, question.id)
     {:ok, _answered} = Questions.answer(@ticket, question.id, "2")
+
+    # A coding run's changed answer is that kind's: this Code Review run never takes it.
+    {:ok, coding} =
+      Questions.ask(@ticket, %{layout_request() | title: "Pick the accent colour", question: "Which accent colour?"},
+        asked_by: %{kind: :run, name: "The run", run_id: "run-coding"},
+        step: "code",
+        request: true
+      )
+
+    {:ok, _answered} = Questions.answer(@ticket, coding.id, "1")
+
+    {:ok, _event} =
+      TicketEvents.record("default", @issue_id, "question.answer_delivered", %{taken | question_id: coding.id, run_id: "run-coding", delivery_id: coding.id, kind: "rework"}, run_id: "run-coding")
+
+    {:ok, _reopened} = Questions.reopen(@ticket, coding.id)
+    {:ok, _answered} = Questions.answer(@ticket, coding.id, "2")
 
     task = start_run(ctx, [], 5)
     assert_receive {:turn, 1, 1, first}, 5_000
     assert first =~ "Redo what depended on the earlier answer"
-    assert [%{run_id: @run_id}] = RunStore.list_ticket_events(@issue_id, types: ["question.answer_corrected"])
+    [corrections | _rest] = String.split(first, "Symphony runtime context:")
+    refute corrections =~ "Which accent colour?"
+    corrected = recorded("question.answer_corrected")
+    assert [%{run_id: @run_id, payload: %{question_id: question_id}}] = corrected
+    assert question_id == question.id
     Task.shutdown(task, :brutal_kill)
   end
 
@@ -857,6 +882,16 @@ defmodule SymphonyElixir.AgentRunnerTest do
       assert layout.reason =~ "The Pick a layout step's answer was refused twice: no answer was written to "
       assert TicketEvents.query(@issue_id, types: ["note"]) == []
     end
+  end
+
+  # The ticket's events of `type` once there is one (`eventually/1`).
+  defp recorded(type) do
+    eventually(fn ->
+      case RunStore.list_ticket_events(@issue_id, types: [type]) do
+        [] -> nil
+        events -> events
+      end
+    end)
   end
 
   defp code_review_profile do

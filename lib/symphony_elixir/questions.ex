@@ -179,7 +179,7 @@ defmodule SymphonyElixir.Questions do
           state: :open | :answered | :withdrawn,
           answer: answer() | nil,
           asked_at: DateTime.t(),
-          withdrawn: %{reason: String.t(), at: DateTime.t()} | nil,
+          withdrawn: withdrawal() | nil,
           legacy_event: String.t() | nil,
           reopened_at: DateTime.t() | nil,
           taken_back: [String.t()],
@@ -240,7 +240,12 @@ defmodule SymphonyElixir.Questions do
   """
   @type cause :: String.t()
 
+  @typedoc "Why and when a question was withdrawn, and its `t:cause/0` when one was given."
+  @type withdrawal :: %{required(:reason) => String.t(), required(:at) => DateTime.t(), optional(:cause) => cause()}
+
   @causes ~w(ticket_moved restarted hold_cleared superseded superseded_by_move run_ended settled)
+  # The causes `withdraw_lapsed/3` withdraws with.
+  @lapse_causes ~w(restarted run_ended ticket_moved)
 
   @typedoc """
   What ended what a question belonged to (`lapsed?/2`): a Restart, a move to Backlog, a merge
@@ -360,7 +365,8 @@ defmodule SymphonyElixir.Questions do
   Withdraws the open question `id` on `ticket`, which nobody answers now, for `reason`. Records
   `question.withdrawn` with the reason, which history keeps, and `opts[:cause]` (`t:cause/0`) when
   given, and clears the question's pause reason. A remote run waiting on it is told it ended
-  (`SymphonyElixir.RemoteRuns.RunQuestions.send_ended/1`).
+  (`SymphonyElixir.RemoteRuns.RunQuestions.send_ended/1`) when the withdrawal ends it
+  (`ends_run?/1`).
   """
   @spec withdraw(subject(), String.t(), String.t(), [end_opt()]) :: {:ok, question()} | {:error, term()}
   def withdraw(subject, id, reason, opts \\ []) do
@@ -370,11 +376,22 @@ defmodule SymphonyElixir.Questions do
          {:ok, by} <- actor(Keyword.get(opts, :by, @symphony)),
          {:ok, at} <- at(opts) do
       with {:ok, question} <- update(subject, at, &withdrawn(subject, &1, &2, id, {reason, cause}, by, at)) do
-        RunQuestions.send_ended(question)
+        tell_run(question)
         {:ok, question}
       end
     end
   end
+
+  defp tell_run(question), do: if(ends_run?(question), do: RunQuestions.send_ended(question))
+
+  @doc """
+  Whether the withdrawal of `question` is what ends the run that waits on it, so the run is told
+  (`question.ended`): not when it lapsed with a Restart, a move or its run ending
+  (`withdraw_lapsed/3`), where the run is stopped or over and its stop, not the withdrawal, ends it.
+  """
+  @spec ends_run?(question()) :: boolean()
+  def ends_run?(%{withdrawn: %{cause: cause}}), do: cause not in @lapse_causes
+  def ends_run?(_question), do: true
 
   @doc """
   Settles the open question `id` on `ticket` for `reason`: something else answered what it asked,
@@ -769,7 +786,7 @@ defmodule SymphonyElixir.Questions do
 
   defp withdrawn(ticket, questions, pause, id, {reason, cause}, by, at) do
     with {:ok, question} <- open_question(questions, id) do
-      question = %{question | state: :withdrawn, withdrawn: %{reason: reason, at: at}}
+      question = %{question | state: :withdrawn, withdrawn: put_present(%{reason: reason, at: at}, :cause, cause)}
       payload = %{question_id: id, title: question.title, reason: reason, by: by} |> put_present(:cause, cause)
       write(ticket, question, {"question.withdrawn", payload, [at: at]}, unpaused(ticket, pause, id, by, at))
     end

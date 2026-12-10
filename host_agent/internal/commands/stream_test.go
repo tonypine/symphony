@@ -179,8 +179,8 @@ func TestADroppedStreamResumesFromTheLastEventAndEachCommandIsHandledOnce(t *tes
 func TestARefusedCommandIsHandledAgainAfterABackoffAndLaterCommandsOfItsRunWaitBehindIt(t *testing.T) {
 	fake := &symphony{serve: func(n int, w http.ResponseWriter) bool {
 		if n == 1 {
-			// 7 and 9 are run-7's (an answer, then a stop); 8 is another run's.
-			_, _ = fmt.Fprint(w, event(7, "answer")+"data: {not json\n\n"+event(8, "run.stop")+
+			// 7 and 9 are run-7's (a start, then a stop); 8 is another run's.
+			_, _ = fmt.Fprint(w, event(7, "run.start")+"data: {not json\n\n"+event(8, "run.stop")+
 				"data: {\"id\":9,\"type\":\"run.stop\",\"run_id\":\"run-7\"}\n\n")
 		}
 		return true
@@ -205,9 +205,48 @@ func TestARefusedCommandIsHandledAgainAfterABackoffAndLaterCommandsOfItsRunWaitB
 	if fmt.Sprint(acks) != "[8 7 9]" || len(connections) != 1 {
 		t.Fatalf("acks %v connections %q", acks, connections)
 	}
-	if !strings.Contains(logs.String(), "command 7 (answer, run run-7) refused: the control socket did not answer; again in 1ms") ||
+	if !strings.Contains(logs.String(), "command 7 (run.start, run run-7) refused: the control socket did not answer; again in 1ms") ||
 		!strings.Contains(logs.String(), "again in 2ms") || !strings.Contains(logs.String(), "unreadable command") {
 		t.Fatalf("logs %q", logs.String())
+	}
+}
+
+// An answer for a run whose runner does not listen yet is refused and tried again; the run's stop
+// and removal never wait behind it.
+func TestARefusedAnswerOrQuestionEndNeverHoldsItsRunsStopOrRemoval(t *testing.T) {
+	fake := &symphony{serve: func(n int, w http.ResponseWriter) bool {
+		if n == 1 {
+			_, _ = fmt.Fprint(w,
+				"data: {\"id\":1,\"type\":\"answer\",\"run_id\":\"run-7\"}\n\n"+
+					"data: {\"id\":2,\"type\":\"question.ended\",\"run_id\":\"run-7\"}\n\n"+
+					"data: {\"id\":3,\"type\":\"run.stop\",\"run_id\":\"run-7\"}\n\n"+
+					"data: {\"id\":4,\"type\":\"run.remove\",\"run_id\":\"run-7\"}\n\n")
+		}
+		return true
+	}}
+	var mu sync.Mutex
+	stopped := false
+	handler := func(command Command) error {
+		mu.Lock()
+		defer mu.Unlock()
+		switch command.Type {
+		case "run.stop":
+			stopped = true
+		case "answer", "question.ended":
+			// The runner never listens until the run is stopped; then the run is gone and it is dropped.
+			if !stopped {
+				return errors.New("the sandbox is stopped, its runner does not listen yet")
+			}
+		}
+		return nil
+	}
+	_, cancel, done := start(t, fake, handler)
+
+	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 4 })
+	cancel()
+	<-done
+	if _, acks := fake.seen(); fmt.Sprint(acks[:2]) != "[3 4]" {
+		t.Fatalf("the stop and removal waited behind the refused answer: acks %v", acks)
 	}
 }
 

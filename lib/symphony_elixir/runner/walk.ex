@@ -381,6 +381,7 @@ defmodule SymphonyElixir.Runner.Walk do
       step ->
         answers = resumed_answers(resume)
         :ok = Answers.took(answers, context.answers)
+        record_taken(context, answers)
         {:resume, step, answers, List.wrap(resume["awaiting"]), Map.get(resume, "session_id")}
     end
   end
@@ -620,13 +621,15 @@ defmodule SymphonyElixir.Runner.Walk do
         context.session_options
       )
 
-    {corrected, context} = corrected(step, context)
+    {corrections, from_spec} = corrections(context)
 
     prompt =
       steered(context) <>
-        corrected <> context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+        correction_section(step, corrections) <>
+        context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
+      context = took_corrections(context, corrections, from_spec)
       on_message = &on_message(&1, owner, context)
       # The turn launches with the session's settings, the runner's own: it reads no Symphony config.
       turn_options = [
@@ -648,21 +651,31 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   # The answers the person changed after the walk went on from them, which open this turn: the ones
-  # a run before this one never took (the spec's `corrections`, at the first turn) and the ones that
-  # came since (`Answers.take_corrections/1`), each recorded on the ticket as taken.
-  defp corrected(step, context) do
-    {from_spec, spec} = Map.pop(context.spec, "corrections")
-    corrections = List.wrap(from_spec) ++ Answers.take_corrections(context.answers)
+  # a run before this one never took (the spec's `corrections`, until a turn's session started) and
+  # the ones that came since (`Answers.corrections/1`).
+  defp corrections(context) do
+    from_spec = List.wrap(context.spec["corrections"])
+    {from_spec ++ Answers.corrections(context.answers), from_spec}
+  end
 
+  defp correction_section(step, corrections), do: corrections |> Enum.map(&correction(step, &1)) |> PhaseSteps.correction_section()
+
+  defp correction(step, answer), do: Map.put(resume_note(step, answer), :was, Map.get(answer, "was"))
+
+  # The turn's session started with `corrections`: each is recorded on the ticket as taken
+  # (`question.answer_corrected`) and as the answer the walk goes on from now, and none is owed again.
+  defp took_corrections(context, [], _from_spec), do: context
+
+  defp took_corrections(context, corrections, from_spec) do
     for %{"question_id" => question_id, "delivery_id" => delivery_id} <- corrections do
       :ok = context.sink.record_event(context, "question.answer_corrected", %{question_id: question_id, delivery_id: delivery_id}, [])
     end
 
-    section = corrections |> Enum.map(&correction(step, &1)) |> PhaseSteps.correction_section()
-    {section, %{context | spec: spec}}
+    record_taken(context, corrections)
+    :ok = Answers.took_corrections(corrections -- from_spec, context.answers)
+    :ok = Answers.took(corrections, context.answers)
+    %{context | spec: Map.delete(context.spec, "corrections")}
   end
-
-  defp correction(step, answer), do: Map.put(resume_note(step, answer), :was, Map.get(answer, "was"))
 
   # The protected paths a person's decision lets this ticket change (`SymphonyElixir.PathUnlock`), as
   # a run on the Mac's prompt names them.
@@ -769,15 +782,35 @@ defmodule SymphonyElixir.Runner.Walk do
     question_ids
     |> Enum.reduce_while([], fn question_id, answers ->
       case await_answer(question_id, context) do
-        {:ok, answer} -> {:cont, answers ++ [answer]}
+        {:ok, answer} -> {:cont, answers ++ [named(answer, question_id)]}
         {:ended, reason} -> {:halt, {:ended, reason}}
       end
     end)
     |> case do
-      {:ended, reason} -> {:failed, step.id, "The question the #{step.title} step waited on was withdrawn, so nobody answers it: #{reason}"}
-      answers -> go_on.(answers, granted(context, answers))
+      {:ended, reason} ->
+        {:failed, step.id, "The question the #{step.title} step waited on was withdrawn, so nobody answers it: #{reason}"}
+
+      awaited ->
+        # One taken back and given again while the walk waited on the next goes on as it stands now.
+        answers = Answers.current(awaited, context.answers)
+        record_taken(context, answers)
+        go_on.(answers, granted(context, answers))
     end
   end
+
+  # The walk went on from `answers`: Symphony records that the run took each
+  # (`question.answer_delivered`), so a later change to one is owed as a correction.
+  defp record_taken(context, answers) do
+    for %{"question_id" => question_id} = answer <- answers do
+      payload = %{question_id: question_id, delivery_id: Map.get(answer, "delivery_id") || question_id, kind: context.spec["kind"]}
+      :ok = context.sink.record_event(context, "question.answer_delivered", Map.reject(payload, &is_nil(elem(&1, 1))), [])
+    end
+
+    :ok
+  end
+
+  # The answer names its question, as Symphony's do; one that is no map (a bare word) stays as it came.
+  defp named(answer, question_id), do: if(is_map(answer), do: Map.put_new(answer, "question_id", question_id), else: answer)
 
   defp granted(context, answers) do
     case for(%{"path_unlocks" => grants} <- answers, is_list(grants), do: grants) do

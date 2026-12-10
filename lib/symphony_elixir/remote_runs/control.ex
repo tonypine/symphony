@@ -30,7 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, CommandStream, HostVm}
-  alias SymphonyElixir.{PathUnlock, Questions, RunStore, TicketEvents}
+  alias SymphonyElixir.{PathUnlock, Questions, RunKind, RunStore, TicketEvents}
   alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
   @typedoc """
@@ -181,30 +181,20 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   end
 
   @doc """
-  Records on `ticket` (`repo_key`, `issue_id`) that answer `delivery_id` (`delivery_id/1`) to
-  question `question_id` reached run `run_id` (`question.answer_delivered`): its host's agent acked
-  it, or a run on this Mac resumed its step on it. A later change to the answer is then owed as a
-  correction (`corrections/1`).
+  The changed answers `ticket` (a run spec's ticket) owes a run of `kind` (a run kind's name): each
+  question a run asked at a step whose earlier answer a run of the same kind's family took
+  (`question.answer_delivered`: its walk went on from it; the coding kinds,
+  `SymphonyElixir.RunKind.coding_kinds/0`, are one family, so a coding question's correction never
+  goes to a Code Review, QA or landing run), taken back and given again since (`delivery_id/1`), that
+  no run took as it stands now, as a correction (`question.answer_corrected`) or as its answer. A
+  run's agent opens its next turn with them (`SymphonyElixir.PhaseSteps.owed_corrections/1` on this
+  Mac, the run spec's `corrections` on a host) and redoes what depended on the earlier answers.
   """
-  @spec record_answer_reached(map(), String.t(), String.t(), String.t()) :: :ok
-  def record_answer_reached(%{repo_key: repo_key, issue_id: issue_id}, run_id, question_id, delivery_id) do
-    payload = %{question_id: question_id, run_id: run_id, delivery_id: delivery_id}
-    read("the record of answer #{delivery_id} reaching run #{run_id}", fn -> TicketEvents.record(repo_key, issue_id, "question.answer_delivered", payload, run_id: run_id) end)
-    :ok
-  end
-
-  @doc """
-  The changed answers `ticket` (a run spec's ticket) owes its next run: each question a run asked at
-  a step whose earlier answer reached a run (`question.answer_delivered`), taken back and given again
-  since (`delivery_id/1`), that no run's agent took yet (`question.answer_corrected`). A run's agent
-  opens its next turn with them (`SymphonyElixir.PhaseSteps.take_corrections/1` on this Mac, the
-  run spec's `corrections` on a host) and redoes what depended on the earlier answers.
-  """
-  @spec corrections(map()) :: [answer()]
-  def corrections(%{repo_key: repo_key, issue_id: issue_id}) when is_binary(repo_key) and is_binary(issue_id) do
+  @spec corrections(map(), String.t() | nil) :: [answer()]
+  def corrections(%{repo_key: repo_key, issue_id: issue_id}, kind) when is_binary(repo_key) and is_binary(issue_id) do
     events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["question.answer_delivered", "question.answer_corrected"], limit: :all), do: []
     corrected = for %{type: "question.answer_corrected", payload: %{delivery_id: id}} <- events, do: id
-    delivered = for %{type: "question.answer_delivered", payload: payload} <- events, do: {payload.question_id, Map.get(payload, :delivery_id) || payload.question_id}
+    taken = for %{type: "question.answer_delivered", payload: payload} <- events, do: {payload.question_id, Map.get(payload, :delivery_id) || payload.question_id, Map.get(payload, :kind)}
 
     answered = Questions.answered({:ticket, repo_key, issue_id})
 
@@ -212,18 +202,25 @@ defmodule SymphonyElixir.RemoteRuns.Control do
         is_binary(step) and is_binary(run_id),
         current = delivery_id(question),
         current not in corrected,
-        Enum.any?(delivered, fn {question_id, delivery} -> question_id == question.id and delivery != current end),
+        not Enum.any?(taken, &match?({_question_id, ^current, _kind}, &1)),
+        Enum.any?(taken, fn {question_id, delivery, taker} -> question_id == question.id and delivery != current and family(taker) == family(kind) end),
         do: answer_of(question)
   end
 
-  def corrections(_ticket), do: []
+  def corrections(_ticket, _kind), do: []
+
+  # The coding kinds are one family; a taker no kind was recorded for is a run on a host, a coding run.
+  @coding_kinds Enum.map(RunKind.coding_kinds(), &Atom.to_string/1)
+  defp family(kind) when kind in [nil | @coding_kinds], do: :coding
+  defp family(kind), do: kind
 
   @doc """
   Connects the calling process as `host_id`'s stream (`CommandStream.connect/3`): the commands not
   yet acked after `last_event_id`. The answers its runs' questions got that its agent never acked,
   and its runs' pending steers, are then sent down it, and a machine's settings change sent and not
   settled (`HostVm.resend_settings/1`). A store that cannot be read sends none of them and is logged:
-  the stream connects all the same. `opts[:run_store]` overrides the store the runs are read from.
+  the stream connects all the same. `opts[:run_store]` overrides the store the runs and the answers
+  their agents acked are read from.
   """
   @spec connect(String.t(), integer() | nil, keyword()) :: {:ok, [CommandStream.command()]}
   def connect(host_id, last_event_id, opts \\ []) when is_binary(host_id) do
@@ -279,16 +276,11 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   defp refuse_run_starts(_host_id, _command, _why, _permanence), do: :ok
 
-  # An answer the host's agent acked reached the run's runner: the run's store and the ticket's
-  # history say so.
+  # An answer the host's agent acked reached the run's runner, which keeps it: the run's store says
+  # so, and it is not sent again. The ticket's history says the run took it once its walk did
+  # (`question.answer_delivered`, reported by the runner).
   defp record_delivered(%{type: "answer", run_id: run_id, question_id: question_id} = command) do
-    delivery_id = Map.get(command, :delivery_id) || question_id
-    :ok = RunStore.put_answer_delivered(run_id, delivery_id)
-
-    with %{ticket: ticket} <- RunStore.get_run_spec(run_id),
-         do: record_answer_reached(ticket, run_id, question_id, delivery_id)
-
-    :ok
+    :ok = RunStore.put_answer_delivered(run_id, Map.get(command, :delivery_id) || question_id)
   end
 
   defp record_delivered(%{type: "question.ended", run_id: run_id, question_id: question_id}),
@@ -330,27 +322,28 @@ defmodule SymphonyElixir.RemoteRuns.Control do
         Logger.warning("Answers to the runs on host #{host_id} were not sent on its connect: the runs on hosts could not be read reason=#{inspect(reason)}")
 
       specs ->
-        send_to_runs(host_id, specs)
+        send_to_runs(host_id, specs, run_store)
     end
 
     :ok
   end
 
-  defp send_to_runs(host_id, specs) do
+  defp send_to_runs(host_id, specs, run_store) do
     send_pending_steers(host_id, specs)
 
     # An answer the ticket's Conductor still reads goes once that turn ended (`RunQuestions.release/1`).
     for %{host_id: ^host_id, run_id: run_id, ticket: ticket} = spec <- specs,
         not RunQuestions.held?(ticket),
-        delivered = answers_delivered(run_id),
+        delivered = answers_delivered(run_store, run_id),
         question <- answered(spec),
         delivery_id(question) not in delivered do
       {:ok, _id} = send_answer(host_id, run_id, question)
     end
 
     for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
-        delivered = answers_delivered(run_id),
+        delivered = answers_delivered(run_store, run_id),
         question <- asked_at_steps(Questions.withdrawn(ticket_of(ticket)), run_id),
+        Questions.ends_run?(question),
         ended_delivery(question.id) not in delivered do
       {:ok, _id} = send_question_ended(host_id, run_id, question.id, question.withdrawn.reason)
     end
@@ -360,7 +353,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   # The answers of run `run_id` its host's agent acked; none when the store cannot be read, so the
   # stream still connects and the answers go again (the runner takes each once).
-  defp answers_delivered(run_id), do: read("the answers delivered to run #{run_id}", fn -> RunStore.get_answers_delivered(run_id) end) || []
+  defp answers_delivered(run_store, run_id), do: read("the answers delivered to run #{run_id}", fn -> run_store.get_answers_delivered(run_id) end) || []
 
   defp send_pending_steers(host_id, specs) do
     pending_by_run = read("the pending steers of the runs on host #{host_id}", &RunStore.list_pending_steers/0) || %{}

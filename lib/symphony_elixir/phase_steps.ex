@@ -1027,21 +1027,71 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   @doc """
-  The changed answers the ticket of `context` owes its runs
-  (`SymphonyElixir.RemoteRuns.Control.corrections/1`), taken by the run of `context` for its next
-  turn: each recorded on the ticket as taken (`question.answer_corrected`, as a run on a host
-  records it), and the turn's opening section (`correction_section/1`), empty for none.
+  The changed answers the ticket of `context` owes its run of `kind`
+  (`SymphonyElixir.RemoteRuns.Control.corrections/2`), for its next turn to open with
+  (`correction_section/1`); the run takes them once its session started with them
+  (`record_corrections/3`). A run with no id could not record taking them, so it is given none,
+  and says so.
   """
-  @spec take_corrections(ticket_reader()) :: String.t()
-  def take_corrections(context) do
-    owed = Control.corrections(%{repo_key: context.repo_key, issue_id: context.issue_id})
+  @spec owed_corrections(ticket_reader(), String.t() | nil) :: [Control.answer()]
+  def owed_corrections(%{run_id: run_id} = context, kind) when is_binary(run_id),
+    do: Control.corrections(%{repo_key: context.repo_key, issue_id: context.issue_id}, kind)
 
-    for %{question_id: question_id, delivery_id: delivery_id} <- owed do
+  def owed_corrections(context, kind) do
+    case Control.corrections(%{repo_key: context.repo_key, issue_id: context.issue_id}, kind) do
+      [] ->
+        []
+
+      owed ->
+        Logger.warning("Changed answers not given to a run with no id issue_id=#{context.issue_id} questions=#{Enum.map_join(owed, ",", & &1.question_id)}")
+        []
+    end
+  end
+
+  @doc """
+  The section a turn opens with for the changed answers `owed` (`owed_corrections/2`, or on a host
+  the runner's), as `correction_section/1` gives it. Each answer carries `question`, `was`, `text`
+  and `label`, by atom or string key.
+  """
+  @spec corrections_section([map()]) :: String.t()
+  def corrections_section(owed) do
+    owed
+    |> Enum.map(&%{question: field(&1, :question), was: field(&1, :was), answer: %{text: field(&1, :text) || "", label: field(&1, :label)}})
+    |> correction_section()
+  end
+
+  defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
+
+  @doc """
+  Records that the run of `context`, of `kind`, took the answers `taken` (each `{question_id,
+  delivery_id}`): its walk went on from them (`question.answer_delivered`). A later change to one is
+  then owed to a run of its kind as a correction (`SymphonyElixir.RemoteRuns.Control.corrections/2`).
+  """
+  @spec record_taken(ticket_reader(), String.t() | nil, [{String.t(), String.t()}]) :: :ok
+  def record_taken(context, kind, taken) do
+    for {question_id, delivery_id} <- taken do
+      payload = Map.reject(%{question_id: question_id, delivery_id: delivery_id, run_id: context.run_id, kind: kind}, fn {_key, value} -> is_nil(value) end)
+      :ok = sink(context).record_event(context, "question.answer_delivered", payload, [])
+    end
+
+    :ok
+  end
+
+  @doc """
+  Records that the run of `context`, of `kind`, took the changed answers `owed` (as
+  `owed_corrections/2` gives them, by atom or string key): its session started with them
+  (`question.answer_corrected`), and it took each as the answer it now goes on from (`record_taken/3`).
+  """
+  @spec record_corrections(ticket_reader(), String.t() | nil, [map()]) :: :ok
+  def record_corrections(context, kind, owed) do
+    taken = Enum.map(owed, &{field(&1, :question_id), field(&1, :delivery_id)})
+
+    for {question_id, delivery_id} <- taken do
       payload = %{question_id: question_id, delivery_id: delivery_id, run_id: context.run_id}
       :ok = sink(context).record_event(context, "question.answer_corrected", payload, [])
     end
 
-    owed |> Enum.map(&%{question: &1.question, was: &1.was, answer: %{text: &1.text, label: &1.label}}) |> correction_section()
+    record_taken(context, kind, taken)
   end
 
   defp answered(%{question: question, answer: %{text: words} = answer} = asked) do
@@ -1213,24 +1263,44 @@ defmodule SymphonyElixir.PhaseSteps do
   def resume_point(steps, context) when is_list(steps) do
     with [_ | _] = events <- sink(context).step_events(context),
          [_ | _] = step_events <- Enum.filter(events, &(&1.type in ["step.started", "step.completed"])),
-         %{type: "step.completed", payload: %{outcome: "paused", step_id: id, question_id: question_id}} <-
-           Enum.max_by(step_events, &{DateTime.to_unix(&1.at, :microsecond), &1.seq}),
+         %{type: "step.completed", payload: %{outcome: "paused", step_id: id, question_id: question_id}} = paused <-
+           Enum.max_by(step_events, &event_order/1),
          %_{} = step <- Enum.find(steps, &(&1.id == id)),
          ticket = {:ticket, context.repo_key, context.issue_id},
          %{state: :answered} = question <- Questions.find(ticket, question_id) do
-      {step, step_questions(ticket, step.id, question)}
+      {step, step_questions(ticket, step.id, question, pause_started(step_events, paused))}
     else
       _none -> nil
     end
   end
 
-  # Every question the run that asked `question` asked at the step, answered or open, oldest first.
-  defp step_questions(ticket, step_id, %{asked_by: %{run_id: run_id}} = question) when is_binary(run_id) do
-    asked = for %{step: ^step_id, asked_by: %{run_id: ^run_id}} = asked <- Questions.answered(ticket) ++ Questions.open(ticket), do: asked
+  # Every question the run that asked `question` asked at the step in its last pause (since the step
+  # last started), answered or open, oldest first: an earlier pause's questions were gone on from.
+  defp step_questions(ticket, step_id, %{asked_by: %{run_id: run_id}} = question, since) when is_binary(run_id) do
+    asked =
+      for %{step: ^step_id, asked_by: %{run_id: ^run_id}} = asked <- Questions.answered(ticket) ++ Questions.open(ticket),
+          since == nil or DateTime.compare(asked.asked_at, since) != :lt,
+          do: asked
+
     [question | asked] |> Enum.uniq_by(& &1.id) |> Enum.sort_by(& &1.asked_at, DateTime)
   end
 
-  defp step_questions(_ticket, _step_id, question), do: [question]
+  defp step_questions(_ticket, _step_id, question, _since), do: [question]
+
+  defp event_order(event), do: {DateTime.to_unix(event.at, :microsecond), event.seq}
+
+  # When the paused step last started before it paused; nil when no start of it was recorded.
+  defp pause_started(step_events, %{payload: %{step_id: id}} = paused) do
+    started =
+      for %{type: "step.started", payload: %{step_id: ^id}} = event <- step_events,
+          event_order(event) < event_order(paused),
+          do: event
+
+    case started do
+      [] -> nil
+      _some -> Enum.max_by(started, &event_order/1).at
+    end
+  end
 
   @typedoc """
   Where a run goes on after Symphony restarted mid-run (`restart_point/2`): the step, what a

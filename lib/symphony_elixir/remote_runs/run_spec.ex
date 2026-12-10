@@ -16,7 +16,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   stores. It carries the ticket's grants of protected paths (`path_unlocks`,
   `SymphonyElixir.PathUnlock.for_run/2`), so the run's agent may edit them as a run on this Mac does,
   and the changed answers a run before it never took (`corrections`,
-  `SymphonyElixir.RemoteRuns.Control.corrections/1`), which its agent's first turn opens with.
+  `SymphonyElixir.RemoteRuns.Control.corrections/2`), which its agent's first turn opens with.
   A ticket's run whose last run is gone while its question waited goes on at the question's
   step with its answer (`resume`, `resume/3`), and asks nothing again. It carries the name and
   email the run's commits are made with (`commit_identity`, `commit_identity/2`): a sandbox has
@@ -226,6 +226,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
     subject = Keyword.get(opts, :subject, {:ticket, issue_id})
     steps = steps(kind, manifest, opts)
     services = services(subject, manifest)
+    ticket = %{repo_key: repo_key, issue_id: issue_id}
+    resume = Keyword.get_lazy(opts, :resume, fn -> resume(subject, ticket, steps) end)
 
     %__MODULE__{
       run_id: Keyword.fetch!(opts, :run_id),
@@ -256,12 +258,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       services: services,
       adapters: opts |> Keyword.get(:adapters, []) |> Enum.map(&adapter/1),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
-      resume:
-        Keyword.get_lazy(opts, :resume, fn ->
-          resume(subject, %{repo_key: repo_key, issue_id: issue_id}, steps)
-        end),
+      resume: resume,
       path_unlocks: Keyword.get_lazy(opts, :path_unlocks, fn -> PathUnlock.for_run(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, Keyword.fetch!(opts, :run_id)) end),
-      corrections: corrections(subject, %{repo_key: repo_key, issue_id: issue_id}),
+      corrections: corrections(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, resume),
       qa: Keyword.get(opts, :qa),
       ci_failure: Keyword.get(opts, :ci_failure),
       host_id: Keyword.get(opts, :host_id),
@@ -340,10 +339,15 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
 
   defp session_of(_issue_id, _asker), do: nil
 
-  # The changed answers a ticket's run takes at its first turn (`Control.corrections/1`); a pull
+  # The changed answers a ticket's run takes at its first turn (`Control.corrections/2`); a pull
   # request's run has no ticket questions.
-  defp corrections({:ticket, _issue_id}, ticket), do: Control.corrections(ticket)
-  defp corrections({:pull_request, _pull_request}, _ticket), do: []
+  # The ones its resume already gives as answers are not corrections: the run goes on from them as they are.
+  defp corrections({:ticket, _issue_id}, ticket, kind, resume) do
+    resumed = for %{question_id: id} <- List.wrap(resume && resume.answers), do: id
+    ticket |> Control.corrections(Atom.to_string(kind)) |> Enum.reject(&(&1.question_id in resumed))
+  end
+
+  defp corrections({:pull_request, _pull_request}, _ticket, _kind, _resume), do: []
 
   # The services attached to the ticket's runs (`SymphonyElixir.TicketServices`); a pull request's run has none.
   defp services({:ticket, issue_id}, manifest), do: TicketServices.for_run(issue_id, manifest)

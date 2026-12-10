@@ -259,6 +259,12 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert [%{question_id: ^question_id, label: "B", was: "1"}] = RunSpec.build(@ticket, :implementation, manifest, options()).corrections
     pull_request = {:pull_request, %{repository: "acme/web", number: 7, head_sha: nil}}
     assert RunSpec.build(@ticket, :implementation, manifest, options(subject: pull_request)).corrections == []
+
+    # A QA run never takes a coding run's changed answer, and a run that resumes on it takes it as
+    # its answer, not as a correction.
+    assert RunSpec.build(@ticket, :qa, manifest, options()).corrections == []
+    resume = %{entry_step: "code", answer: nil, answers: [%{question_id: question_id}], awaiting: [], session_id: nil}
+    assert RunSpec.build(@ticket, :implementation, manifest, options(resume: resume)).corrections == []
   end
 
   test "a spec runs the runner tree of this build, in this build's run image", %{manifest: manifest} do

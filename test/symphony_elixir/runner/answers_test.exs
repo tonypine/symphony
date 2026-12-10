@@ -51,6 +51,27 @@ defmodule SymphonyElixir.Runner.AnswersTest do
     assert Answers.await("q-4", server: server, timeout: 20) == {:error, :timeout}
   end
 
+  test "a changed answer the walk went on from is owed until a turn takes it; one the walk takes again as it stands is not", %{server: server} do
+    first = %{"question_id" => "q-7", "delivery_id" => "q-7", "text" => "A"}
+    changed = %{first | "delivery_id" => "q-7:1", "text" => "B"}
+    :ok = Answers.took([first], server)
+    :ok = Answers.deliver("q-7", first, server)
+    assert Answers.corrections(server) == []
+
+    :ok = Answers.deliver("q-7", changed, server)
+    assert Answers.corrections(server) == [changed]
+    # Still owed until a turn's session started with it.
+    assert Answers.corrections(server) == [changed]
+    :ok = Answers.took_corrections([changed], server)
+    assert Answers.corrections(server) == []
+
+    # Changed again, then taken as the answer the walk goes on from now: no correction.
+    again = %{changed | "delivery_id" => "q-7:2", "text" => "C"}
+    :ok = Answers.deliver("q-7", again, server)
+    assert Answers.current([first, %{"question_id" => "q-none"}, "words"], server) == [again, %{"question_id" => "q-none"}, "words"]
+    assert Answers.corrections(server) == []
+  end
+
   defp eventually_waiting(server, question_id, count \\ 1) do
     if length(Map.get(:sys.get_state(server).waiting, question_id, [])) >= count,
       do: :ok,

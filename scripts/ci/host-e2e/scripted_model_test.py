@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 
@@ -74,6 +75,51 @@ class ScriptedModelTest(unittest.TestCase):
         partial = [d["delta"]["partial_json"] for d in datas if d["type"] == "content_block_delta" and d["delta"]["type"] == "input_json_delta"]
         self.assertEqual(json.loads(partial[0]), {"command": "echo hi"})
         self.assertEqual(datas[-2]["delta"]["stop_reason"], "tool_use")
+
+    def test_a_wait_holds_its_reply_until_the_job_signals_and_is_no_content(self):
+        signals = tempfile.mkdtemp()
+        script = [[{"type": "wait", "signal": "go"}, {"type": "text", "text": "after"}]]
+        server = scripted_model.serve(script, self.log, signals=signals)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/v1/messages"
+        answers = []
+
+        def ask():
+            request = urllib.request.Request(url, data=json.dumps({"tools": TOOLS, "messages": []}).encode(), headers={"content-type": "application/json"})
+            with urllib.request.urlopen(request) as response:
+                answers.append(json.loads(response.read()))
+
+        asking = threading.Thread(target=ask)
+        asking.start()
+        for _ in range(50):
+            if os.path.exists(os.path.join(signals, "waiting-go")):
+                break
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(os.path.join(signals, "waiting-go")))
+        self.assertEqual(answers, [])
+        open(os.path.join(signals, "go"), "w").close()
+        asking.join(5)
+        self.assertEqual(answers[0]["content"], [{"type": "text", "text": "after"}])
+
+    def test_a_refused_tool_call_is_logged_as_the_last_tool_error(self):
+        messages = [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "denied"}]},
+        ]
+        self.post({"tools": TOOLS, "messages": messages})
+        self.assertTrue(self.logged()[-1]["last_tool_error"])
+        self.post({"tools": TOOLS, "messages": [{"role": "user", "content": "go"}]})
+        self.assertFalse(self.logged()[-1]["last_tool_error"])
+
+    def test_cwd_in_a_tool_input_is_the_working_directory_the_system_prompt_names(self):
+        request = {"system": [{"type": "text", "text": "<env>\nPrimary working directory: /work/workspace\n</env>"}]}
+        script = [[{"type": "tool_use", "name": "Write", "input": {"file_path": "{{cwd}}/a.txt", "lines": ["{{cwd}}"]}}]]
+        blocks, _index = scripted_model.content_for(dict(request, tools=TOOLS, messages=[]), script)
+        self.assertEqual(blocks[0]["input"], {"file_path": "/work/workspace/a.txt", "lines": ["/work/workspace"]})
+        self.assertEqual(scripted_model.working_directory({"system": "Working directory: /tmp/x"}), "/tmp/x")
+        self.assertIsNone(scripted_model.working_directory({}))
 
     def test_count_tokens_is_answered(self):
         _type, body = self.post({"messages": []}, path="/v1/messages/count_tokens")

@@ -1287,6 +1287,14 @@ defmodule SymphonyElixir.SituationTest do
       assert %{word: "Waiting on the run to pick up your answer", cause: "Rework #2 got your answer at " <> _rest} =
                compute(record(), events ++ [answered, delivered], running)
 
+      # Taken back (Undo) after it reached the run: the question is open again, nothing is on its way.
+      reopened = event("question.reopened", %{question_id: "q-1"}, %{at: @later})
+      refute compute(record(), events ++ [answered, delivered, reopened], running).word == "Waiting on the run to pick up your answer"
+
+      # Answered again: on its way again.
+      again_answered = event("question.answered", %{question_id: "q-1", answer: "Stop"}, %{at: @later})
+      assert %{cause: "Your answer is on its way to the run."} = compute(record(), events ++ [answered, delivered, reopened, again_answered], running)
+
       # The step runs again: working.
       again = event("step.started", code, %{run_id: "run-3", at: @later})
       assert %{word: "Working on the code step"} = compute(record(), events ++ [answered, delivered, again], running)
