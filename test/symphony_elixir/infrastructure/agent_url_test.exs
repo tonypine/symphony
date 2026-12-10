@@ -38,6 +38,8 @@ defmodule SymphonyElixir.Infrastructure.AgentUrlTest do
     Application.put_env(:symphony_elixir, :host_agent, url: "https://mac.example/agent")
 
     assert AgentUrl.set_url_from_env(nil) == :ok
+    # Read from the process environment, where tests set no SYMPHONY_AGENT_URL.
+    assert AgentUrl.set_url_from_env() == :ok
     assert AgentUrl.set_url_from_env("  ") == :ok
     assert {:error, message} = AgentUrl.set_url_from_env("ci.example")
     assert message =~ "SYMPHONY_AGENT_URL"

@@ -58,13 +58,14 @@ defmodule SymphonyElixir.Infrastructure.HostsTls do
 
   @doc """
   Makes the authority in `directory` when it has none, then signs a new server certificate for
-  `names` (`machine_names/0` by default), as the moduledoc says.
+  `names` (`machine_names/0` by default), as the moduledoc says. `opts`' `ca_days`: how long a new
+  authority is valid (20 years by default).
   """
-  @spec ensure(Path.t(), [String.t()]) :: {:ok, material()} | {:error, term()}
-  def ensure(directory \\ directory(), names \\ machine_names()) do
+  @spec ensure(Path.t(), [String.t()], keyword()) :: {:ok, material()} | {:error, term()}
+  def ensure(directory \\ directory(), names \\ machine_names(), opts \\ []) do
     with :ok <- File.mkdir_p(directory),
          :ok <- File.chmod(directory, 0o700),
-         {:ok, ca_cert, ca_key} <- authority(directory) do
+         {:ok, ca_cert, ca_key} <- authority(directory, Keyword.get(opts, :ca_days, @ca_days)) do
       server_key = new_key()
       server_cert = sign(server_subject(names), server_key, ca_cert, ca_key, server_extensions(names), @server_days)
       certfile = Path.join(directory, "server.pem")
@@ -113,7 +114,7 @@ defmodule SymphonyElixir.Infrastructure.HostsTls do
   defp link_local?(_ipv4), do: false
 
   # The authority kept in `directory`, made when there is none.
-  defp authority(directory) do
+  defp authority(directory, ca_days) do
     cert_path = Path.join(directory, "ca.pem")
     key_path = Path.join(directory, "ca-key.pem")
 
@@ -123,12 +124,12 @@ defmodule SymphonyElixir.Infrastructure.HostsTls do
          [{:ECPrivateKey, _der, :not_encrypted} = key_entry] <- :public_key.pem_decode(key_pem) do
       {:ok, cert, :public_key.pem_entry_decode(key_entry)}
     else
-      {:error, :enoent} -> new_authority(cert_path, key_path)
+      {:error, :enoent} -> new_authority(cert_path, key_path, ca_days)
       other -> {:error, {:unreadable_authority, directory, other}}
     end
   end
 
-  defp new_authority(cert_path, key_path) do
+  defp new_authority(cert_path, key_path, ca_days) do
     key = new_key()
     subject = name("Symphony hosts CA")
 
@@ -137,7 +138,7 @@ defmodule SymphonyElixir.Infrastructure.HostsTls do
       extension(extnID: @key_usage, critical: true, extnValue: [:keyCertSign, :cRLSign, :digitalSignature])
     ]
 
-    cert = sign(subject, key, nil, key, extensions, @ca_days)
+    cert = sign(subject, key, nil, key, extensions, ca_days)
 
     with :ok <- write(key_path, pem(:ECPrivateKey, :public_key.der_encode(:ECPrivateKey, key)), 0o600),
          :ok <- write(cert_path, pem(:Certificate, cert), 0o644) do

@@ -56,6 +56,13 @@ defmodule SymphonyElixir.Infrastructure.HostsTlsTest do
     assert alt_names(renewed) == [{:dNSName, ~c"other"}]
   end
 
+  test "an authority valid past 2049 says so in GeneralizedTime, and still signs", %{tmp_dir: dir} do
+    assert {:ok, material} = HostsTls.ensure(dir, ["mac"], ca_days: 40 * 365)
+    {:OTPCertificate, tbs, _algorithm, _signature} = :public_key.pkix_decode_cert(certificate(Path.join(dir, "ca.pem")), :otp)
+    assert {:Validity, {:utcTime, _from}, {:generalTime, _until}} = elem(tbs, 5)
+    assert {:ok, _result} = :public_key.pkix_path_validation(certificate(Path.join(dir, "ca.pem")), [certificate(material.certfile)], [])
+  end
+
   test "no names still makes a certificate", %{tmp_dir: dir} do
     assert {:ok, %{names: []}} = HostsTls.ensure(dir, [])
   end

@@ -58,7 +58,7 @@ defmodule SymphonyElixir.Infrastructure.HostsListenerTest do
     assert HostsListener.start_link(port: false) == :ignore
     assert HostsListener.start_link(port: nil) == :ignore
     Application.put_env(:symphony_elixir, :host_agent, tls_port: false)
-    assert HostsListener.start_link([]) == :ignore
+    assert HostsListener.start_link() == :ignore
 
     {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
     {:ok, taken} = :inet.port(socket)
@@ -81,6 +81,17 @@ defmodule SymphonyElixir.Infrastructure.HostsListenerTest do
   test "not running: no port and no address" do
     assert HostsListener.port(:hosts_listener_not_running) == nil
     assert HostsListener.agent_url(:hosts_listener_not_running) == nil
+    # The app's own, which tests do not start.
+    assert HostsListener.port() == nil
+  end
+
+  test "a process under the name that is no listener has no port" do
+    empty = {Supervisor, :start_link, [[], [strategy: :one_for_one, name: :hosts_listener_empty]]}
+    start_supervised!(%{id: :empty, start: empty})
+    assert HostsListener.port(:hosts_listener_empty) == nil
+
+    start_supervised!(%{id: :agent, start: {Agent, :start_link, [fn -> nil end, [name: :hosts_listener_agent]]}})
+    capture_log(fn -> assert HostsListener.port(:hosts_listener_agent) == nil end)
   end
 
   test "the agent channel's address is on the machine's network address and the listener's port", %{tmp_dir: dir} do
@@ -132,6 +143,8 @@ defmodule SymphonyElixir.Infrastructure.HostsListenerTest do
     Application.put_env(:symphony_elixir, :host_agent, url: "https://mac.example/agent")
 
     assert HostsListener.set_port_from_env(nil) == :ok
+    # Read from the process environment, where tests set no SYMPHONY_HOSTS_PORT.
+    assert HostsListener.set_port_from_env() == :ok
     assert HostsListener.set_port_from_env(" ") == :ok
     assert Application.get_env(:symphony_elixir, :host_agent) == [url: "https://mac.example/agent"]
 
