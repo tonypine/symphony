@@ -2,6 +2,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AuditLog, CiWait, Conductor}
+  alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.Conductor.{Answer, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{DecisionMove, DirectorMoves, DispatchLoop, IdlePark}
@@ -192,6 +193,20 @@ defmodule SymphonyElixir.DirectorMovesTest do
              ]
 
       assert [%{"run_stopped" => false}] = audit_records()
+    end
+
+    test "leaves nothing of what Code Review asked the closed pull request for", %{opts: opts} do
+      github_activity(state: "OPEN")
+      RunStore.delete_ticket_state("pr")
+      put_issues([restart_issue()])
+      for n <- 1..4, do: SymphonyElixir.TicketSignals.record_verdict("repo-restart", "pr", "code_review", "head-#{n}", "request_changes", %{}, facts: %{comments: ["Rename it."]})
+      {:ok, before} = ChangeRequests.events("pr")
+      assert length(ChangeRequests.open(before)) == 4 and ChangeRequests.unsettled_count(before) == 4
+
+      assert {:ok, _result} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
+
+      {:ok, restarted} = ChangeRequests.events("pr")
+      assert ChangeRequests.open(restarted) == [] and ChangeRequests.unsettled_count(restarted) == 0
     end
 
     test "answers a dispatch loop's question, so the ticket starts again with its count at zero", %{opts: opts} do

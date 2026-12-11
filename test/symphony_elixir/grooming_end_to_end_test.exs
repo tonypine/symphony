@@ -300,9 +300,8 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert earlier =~ missing
   end
 
-  test "a ticket whose plan the Conductor's provider can't write now waits at its gate, with no try counted, though the run's provider is free", ctx do
-    %{issue: issue, issue_id: issue_id} = ctx
-
+  # The Conductor on a provider of its own, which takes no run; the runs' provider is free.
+  defp conductor_held!(ctx) do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_terminal_states: ["Done", "Canceled"],
       workspace_root: Path.join(ctx.root, "workspaces"),
@@ -314,7 +313,28 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     )
 
     append_symphony_yml!("conductor:\n  enabled: true\n")
-    held = %{orchestrator_state() | paused_providers: MapSet.new(["opencode-go"])}
+    %{orchestrator_state() | paused_providers: MapSet.new(["opencode-go"])}
+  end
+
+  test "a traced draft is published, and its run starts, while the Conductor's provider is held", ctx do
+    %{issue: issue, issue_id: issue_id} = ctx
+    grooming_answers!(ctx.root, plan())
+    step_through(issue, 1)
+    held = conductor_held!(ctx)
+    # The draft still needs its reviewer's turn.
+    assert Orchestrator.dispatch_chosen_issues_for_test([issue], held).running == %{}
+
+    {:ok, _traced} = SymphonyElixir.TicketEvents.record(@repo, issue_id, "plan.traced", %{draft_id: hd(events(issue_id, "plan.drafted")).id, segments: [], gaps: [], earlier: []})
+    state = Orchestrator.dispatch_chosen_issues_for_test([issue], held)
+    assert %{pid: _pid} = state.running[issue_id]
+    assert {_spec, {run_id, :normal}} = dispatched_and_decided(state, issue)
+    assert TicketPlan.groomed?(issue_id)
+    assert started_runs(issue_id) == [run_id]
+  end
+
+  test "a ticket whose plan the Conductor's provider can't write now waits at its gate, with no try counted, though the run's provider is free", ctx do
+    %{issue: issue, issue_id: issue_id} = ctx
+    held = conductor_held!(ctx)
     state = Orchestrator.dispatch_chosen_issues_for_test([issue], held)
     assert state.running == %{} and state.retry_attempts == %{}
     assert %{rule: :usage_limit, reason: reason} = state.dispatch_skipped[issue_id]

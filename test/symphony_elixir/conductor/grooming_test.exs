@@ -698,9 +698,23 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert groom(ctx, planned()) == :again
 
       {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_only)
-      capture_log(fn -> assert {:wait, "the ticket's record could not be written" <> _why} = groom(ctx, planned()) end)
+      assert {:wait, "its plan could not be recorded" <> _why} = groom(ctx, planned())
       {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_write)
+      assert events(ctx.issue_id, "plan.publish_refused") == []
       assert groom(ctx, planned()) == :ok
+    end
+
+    test "a refused draft whose refusal the store will not write waits", ctx do
+      split = planned(%{"shape" => "split", "sub_tickets" => subs()})
+      for _step <- 1..2, do: assert(groom(ctx, split) == :again)
+      sub = "sub-#{ctx.issue_id}"
+      parent = %{id: ctx.issue_id, identifier: ctx.issue.identifier}
+      ticket = %{repo_key: "default", issue_id: sub, issue_identifier: "SUB-1", phase: "Todo", title: "One"}
+      :ok = RunStore.put_ticket_state(Map.put(ticket, :parent, parent))
+
+      on_exit(fn -> :mnesia.change_table_access_mode(@events_table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_only)
+      capture_log(fn -> assert {:wait, "the ticket's record could not be written" <> _why} = groom(ctx, split) end)
     end
 
     test "a session on the earlier gaps that marks none is a step that failed", ctx do
@@ -892,6 +906,11 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert note =~ "Symphony could not run the turn"
 
       assert {:error, _reason} = Grooming.failed(nil, "issue-grooming-nowhere", "the turn failed")
+    end
+
+    test "a draft the ledger refuses is refused, not published later", ctx do
+      draft = %TicketEvents.Event{id: "d1", type: "plan.drafted", payload: %{shape: "single", summary: 1}}
+      assert {:error, {:refused, "its plan could not be recorded: {:invalid_payload" <> _fields}} = Grooming.publish("default", ctx.issue, draft, [])
     end
 
     test "a plan that can't be recorded says so" do

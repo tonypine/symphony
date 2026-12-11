@@ -2361,7 +2361,7 @@ A review MUST judge the change before it is shown what earlier reviews found: it
 given neither the Conductor's instructions nor an earlier review's findings, and its tools read
 neither the ticket's events nor the pull request's comments. The ask, the plan and the path the plan
 traced, its checks, the Director's decisions and messages, the pull request's text and the diff are
-given. While a change request stands (no approval and no QA verdict came since), a second turn of the
+given. While a change request stands (no approval, QA verdict or Restart came since), a second turn of the
 same session is given what the standing change requests asked for, their findings and major gaps less
 the ones a later review marked closed, and marks each one in its trace's `earlier`; the second turn's
 verdict is the review's, and the first's is never recorded. One left unmarked is asked about once
@@ -4169,8 +4169,9 @@ Rules:
   hold recommending QA; otherwise the approval routes at once. A deepened verdict an earlier version
   recorded (a second pass with no move) on a head no move has routed since MUST be routed once by
   the next dispatch, without reviewing again. A reviewer `block`, an inconclusive review that ran out of retries, and the
-  fifth change request since the last approval or decision of the Director MUST pause the ticket on a
-  `Needs Decision` hold recommending `Rework`. Every escalation hold's confirmation continues into
+  fifth change request since the last approval, decision of the Director or Restart MUST pause the ticket on a
+  `Needs Decision` hold recommending `Rework`. After that fifth one, only a pick of the confirmation may
+  carry the head into QA unreviewed; any other answer that leaves the ticket in `Code Review` gets it a new review. Every escalation hold's confirmation continues into
   the QA state; its redirect sends the ticket to `Rework`. The Code Review reviewer judges the code
   and the change against the ticket's acceptance criteria, scope and intent; no reviewer runs
   before the push.

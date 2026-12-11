@@ -26,6 +26,7 @@ defmodule SymphonyElixir.CodeReview.ChangeRequestsTest do
       assert ChangeRequests.standing([first, verdict("inconclusive"), event("note", %{}), second]) == [first, second]
       assert ChangeRequests.standing([first, verdict("approve"), second]) == [second]
       assert ChangeRequests.standing([first, qa("fail")]) == []
+      assert ChangeRequests.standing([first, event("phase.entered", %{signal: "restart", to: "In Progress"}), second]) == [second]
     end
 
     test "leaves out a signal that says a verdict" do
@@ -88,7 +89,7 @@ defmodule SymphonyElixir.CodeReview.ChangeRequestsTest do
     assert ChangeRequests.render([%{id: "r1c1", missing: "Rename it."}]) == "- [r1c1] Rename it."
   end
 
-  test "events/1 of a ticket that cannot be read is empty" do
-    assert ChangeRequests.events(nil) == []
+  test "events/1 of a ticket that cannot be read says so" do
+    assert ChangeRequests.events(nil) == {:error, :invalid_issue_id}
   end
 end

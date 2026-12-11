@@ -1557,11 +1557,12 @@ outside the diff, where no finding can quote a line.
 
 The reviewer judges the change on its own first: its prompt leaves out the Conductor's instructions,
 and it has no `ticket_events` tool and none that read the pull request's comments. While an earlier
-review's change request stands (nothing approved the change and QA did not judge it since), a second
+review's change request stands (nothing approved the change, QA did not judge it and the ticket was not restarted since), a second
 turn of the same session is given what it asked for and marks each item `closed`, `partly` or
 `open`; that turn's verdict is the review's, and one item still open keeps it from approving. The
-fifth change request since the last approval or decision of the Director pauses the ticket on a
-question instead of sending it to Rework again.
+fifth change request since the last approval, decision of the Director or Restart pauses the ticket on a
+question instead of sending it to Rework again. Only picking its "Continue to QA" sends that head to QA;
+an answer in other words gets it a new review.
 
 The reviewer is told to read the whole change before it decides and to list every finding it would
 block on in one verdict, so the rework run answers them together. A reviewer that runs out of time
@@ -3068,7 +3069,7 @@ exactly as before.
   because Grooming failed.
 - What cannot run now is waited for, and is no try. While no provider of `runs.conductor` can take a
   run (a paused provider, a usage limit), the dispatch gate holds the ticket and says so, even when the
-  run's own provider is free. A model API that cannot be reached is tried again later, as a failed
+  run's own provider is free. A traced draft with no major gap open is published all the same. A model API that cannot be reached is tried again later, as a failed
   run is.
 - Once a ticket has a plan, its description in Linear is Symphony's to write, and no run reads it:
   `## Ask` (every ask, word for word, oldest first), `## Plan` (the plan's summary) and `## Checks`

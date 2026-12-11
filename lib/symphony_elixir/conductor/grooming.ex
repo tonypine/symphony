@@ -197,7 +197,8 @@ defmodule SymphonyElixir.Conductor.Grooming do
   `TicketPlan.write/4`'s.
   """
   @spec write_plan(String.t(), Issue.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, String.t()}
-  def write_plan(repo_key, %Issue{} = issue, plan, opts \\ []), do: record_plan(&TicketPlan.write/4, repo_key, issue, plan, opts)
+  def write_plan(repo_key, %Issue{} = issue, plan, opts \\ []),
+    do: (&TicketPlan.write/4) |> record_plan(repo_key, issue, plan, opts) |> why_only()
 
   @doc """
   Records a Grooming turn's `plan`, with a draft's own fields (`SymphonyElixir.TicketPlan.draft/4`),
@@ -206,15 +207,21 @@ defmodule SymphonyElixir.Conductor.Grooming do
   """
   @spec write_draft(String.t(), Issue.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, String.t()}
   def write_draft(repo_key, %Issue{id: issue_id} = issue, plan, opts),
-    do: record_plan(&TicketPlan.draft/4, repo_key, issue, Tree.fit(repo_key, issue_id, plan), opts)
+    do: (&TicketPlan.draft/4) |> record_plan(repo_key, issue, Tree.fit(repo_key, issue_id, plan), opts) |> why_only()
+
+  defp why_only({:error, {_kind, why}}), do: {:error, why}
+  defp why_only(recorded), do: recorded
 
   @doc """
   Records `draft` (a `plan.drafted`) as the plan of `issue` (`write_plan/4`), its checks under the
-  ids the draft gave them. It may be refused by now: the ticket's sub-tickets can have changed.
+  ids the draft gave them. It may be refused by now (`{:error, {:refused, why}}`): the ticket's
+  sub-tickets can have changed. `{:error, {:unrecorded, why}}` says nothing of the draft: the store
+  did not take it.
   """
-  @spec publish(String.t(), Issue.t(), Event.t(), keyword()) :: {:ok, Event.t()} | {:error, String.t()}
+  @spec publish(String.t(), Issue.t(), Event.t(), keyword()) ::
+          {:ok, Event.t()} | {:error, {:refused | :unrecorded, String.t()}}
   def publish(repo_key, %Issue{} = issue, %Event{type: "plan.drafted", payload: draft, id: id}, opts),
-    do: write_plan(repo_key, issue, Map.drop(draft, @draft_fields), [idempotency: "plan.written:#{id}", ids_kept: true] ++ opts)
+    do: record_plan(&TicketPlan.write/4, repo_key, issue, Map.drop(draft, @draft_fields), [idempotency: "plan.written:#{id}", ids_kept: true] ++ opts)
 
   defp record_plan(record, repo_key, %Issue{id: issue_id} = issue, plan, opts) do
     {split_opts, opts} = Keyword.split(opts, [:repo])
@@ -223,11 +230,15 @@ defmodule SymphonyElixir.Conductor.Grooming do
          {:ok, event} <- record.(repo_key, issue_id, Map.merge(plan, %{reason: @reason, by: "grooming"}), opts) do
       {:ok, event}
     else
-      {:error, {:invalid_plan, reasons}} -> {:error, "its plan was refused: " <> Enum.join(reasons, "; ")}
-      {:error, {:refused, why}} -> {:error, "its plan was refused: " <> why}
-      {:error, reason} -> {:error, "its plan could not be recorded: #{inspect(reason)}"}
+      {:error, {:invalid_plan, reasons}} -> {:error, {:refused, "its plan was refused: " <> Enum.join(reasons, "; ")}}
+      {:error, {:refused, why}} -> {:error, {:refused, "its plan was refused: " <> why}}
+      # A payload the ledger refuses is refused again however often it is written.
+      {:error, {:invalid_payload, _fields} = reason} -> {:error, {:refused, unrecorded(reason)}}
+      {:error, reason} -> {:error, {:unrecorded, unrecorded(reason)}}
     end
   end
+
+  defp unrecorded(reason), do: "its plan could not be recorded: #{inspect(reason)}"
 
   defp shaped(repo_key, issue, %{shape: "split"} = plan, opts) do
     entries = Map.get(plan, :sub_tickets, [])

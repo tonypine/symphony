@@ -2,7 +2,8 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
   @moduledoc """
   The change requests of a ticket's Code Reviews, read from its events (oldest first).
 
-  A change request stands until a review approves the change or QA judges it. What the standing ones
+  A change request stands until a review approves the change, QA judges it, or the Director restarts
+  the ticket, which starts a new change. What the standing ones
   asked for is what the next review checks (`SymphonyElixir.ReviewAgent.EarlierReview`) and what the
   rework run's findings step prints (`SymphonyElixir.PhaseSteps.Findings`): their findings and the
   major gaps of their traces, less what a later review marked closed.
@@ -12,6 +13,7 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
 
   @decision_signal "decision returned"
+  @restart_signal "restart"
   @event_types ["verdict.recorded", "phase.entered", "note"]
   @segment_chars 200
   @text_chars 1_500
@@ -29,12 +31,12 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
           optional(atom()) => String.t()
         }
 
-  @doc "The ticket's events the other functions read, from Symphony's store; `[]` when it cannot be read."
-  @spec events(String.t() | nil) :: [Event.t()]
+  @doc "The ticket's events the other functions read, from Symphony's store."
+  @spec events(String.t() | nil) :: {:ok, [Event.t()]} | {:error, term()}
   def events(issue_id) do
     case RunStore.list_ticket_events(issue_id, types: @event_types) do
-      events when is_list(events) -> events
-      {:error, _reason} -> []
+      events when is_list(events) -> {:ok, events}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -55,10 +57,10 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
     end)
   end
 
-  @doc "How many change requests the reviews made since the last approval or decision of the Director."
+  @doc "How many change requests the reviews made since the last approval, decision of the Director or restart."
   @spec unsettled_count([Event.t()]) :: non_neg_integer()
   def unsettled_count(events) do
-    events |> Enum.reverse() |> Enum.take_while(&(not (approval?(&1) or decision?(&1)))) |> Enum.count(&change_request?/1)
+    events |> Enum.reverse() |> Enum.take_while(&(not (approval?(&1) or decision?(&1) or restart?(&1)))) |> Enum.count(&change_request?/1)
   end
 
   @doc "The requested changes as a list, one line each."
@@ -71,7 +73,7 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
     "- [#{id}] #{missing}#{where}#{fix}"
   end
 
-  defp settled?(event), do: approval?(event) or verdict_of?(event, "qa")
+  defp settled?(event), do: approval?(event) or verdict_of?(event, "qa") or restart?(event)
 
   defp approval?(event), do: verdict_of?(event, "code_review") and field(event.payload, :outcome) == "approve"
 
@@ -81,6 +83,8 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
   defp verdict_of?(_event, _kind), do: false
 
   defp decision?(%Event{payload: payload}), do: field(payload, :signal) == @decision_signal
+
+  defp restart?(%Event{payload: payload}), do: field(payload, :signal) == @restart_signal
 
   defp closed_ids(%Event{payload: payload}) do
     for mark <- field(trace(payload), :earlier) || [], field(mark, :state) == "closed", do: field(mark, :id)

@@ -603,6 +603,36 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     end
   end
 
+  describe "a run that started after the Conductor's turn and ended with its ticket held" do
+    setup do
+      :ok = RunStore.clear()
+    end
+
+    test "is completed in the run history though the ticket's events cannot be read" do
+      pid = start_orchestrator(:HeldUnreadable)
+      run = %{run_id: "run-held", repo_key: @repo_key, issue_id: @issue_id}
+      :ok = RunStore.put_run(Map.merge(run, %{status: "running", started_at: DateTime.utc_now()}))
+
+      request = %{
+        title: "Which list?",
+        question: "Is it the ticket list or the run list?",
+        why: "The ask names no list.",
+        if_unanswered: "The ticket stays paused.",
+        recommendation_reason: "It has the filter.",
+        options: [%{label: "The ticket list", effect: "It goes on.", recommended: true}, %{label: "The run list", effect: "It goes on.", recommended: false}]
+      }
+
+      {:ok, _question} = Questions.ask({:ticket, @repo_key, @issue_id}, request, [])
+
+      run_store_table_unreadable(:symphony_run_store_ticket_events, fn ->
+        assert send_down(pid, "run-held", "In Progress", :normal, conductor_turn: true) =~ "reason=:held"
+        :sys.get_state(pid)
+      end)
+
+      assert [%{status: "success"}] = RunStore.list_runs(@repo_key, :all)
+    end
+  end
+
   describe "a step of a ticket's plan that cannot run now" do
     setup do
       :ok = RunStore.clear()

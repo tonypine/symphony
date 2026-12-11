@@ -943,7 +943,7 @@ defmodule SymphonyElixir.Conductor do
 
   `:again` when another step follows at once. Nothing runs, and `:ok` is returned, while another turn
   holds the ticket's lock, while no provider of `runs.conductor`
-  can take the turn, or while Symphony or the repository is paused: the message stays owed. A step
+  can take the turn (publishing a traced draft needs none), or while Symphony or the repository is paused: the message stays owed. A step
   that failed counts on the loop (`Grooming.failed/3`), never as a try of the message. `opts`:
   `plan/4`'s, `run/3`'s and `Grooming.workspace/3`'s.
   """
@@ -952,7 +952,7 @@ defmodule SymphonyElixir.Conductor do
     due = &if(Grooming.due?(:implementation, &1), do: @grooming)
 
     with %{} = plan <- plan_with(issue_id, repo_key, opts, due),
-         false <- Map.has_key?(plan, :unavailable) or dispatch_paused?(repo_key, opts),
+         false <- dispatch_paused?(repo_key, opts),
          {:ok, groomed} <- exclusive(issue_id, :skip, fn -> groom_early(plan, issue, opts) end) do
       groomed
     else
@@ -1097,7 +1097,8 @@ defmodule SymphonyElixir.Conductor do
   defp waiting(_reason), do: nil
 
   # The draft becomes the ticket's plan, with the update its turn wrote for the person and the
-  # services it asked for. One refused by now is recorded, and the next draft reads why.
+  # services it asked for. One refused by now is recorded, and the next draft reads why; one the store
+  # did not take is published later.
   defp publish(%Event{payload: draft} = drafted, plan, issue, opts) do
     case Grooming.publish(plan.repo_key, issue, drafted, [run_id: drafted.run_id] ++ Keyword.take(opts, [:repo])) do
       {:ok, _event} ->
@@ -1105,9 +1106,12 @@ defmodule SymphonyElixir.Conductor do
         attach_services(draft[:services], plan, issue, drafted.run_id)
         after_grooming(plan, issue, opts)
 
-      {:error, why} ->
+      {:error, {:refused, why}} ->
         Logger.warning("Grooming's plan was not published #{context(issue, plan)}: #{why}")
         publish_refused(plan, drafted, why)
+
+      {:error, {:unrecorded, why}} ->
+        {:wait, why}
     end
   end
 

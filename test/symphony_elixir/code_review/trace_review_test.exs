@@ -97,6 +97,17 @@ defmodule SymphonyElixir.CodeReview.TraceReviewTest do
     assert {:turn, _code, nil} = host_findings(ctx)
   end
 
+  test "an approve is no verdict while what the earlier reviews asked for cannot be read", ctx do
+    assert :ok = review(ctx, [%{"verdict" => "request_changes", "trace" => ReviewTrace.trace_with_gap()}])
+    assert_received {:moved, _issue_id, "Rework"}
+
+    run_store_table_unreadable(:symphony_run_store_ticket_events, fn ->
+      assert {:error, {:code_review_failed, {:earlier_reviews_unreadable, _reason}}} = review(ctx, [approve()])
+    end)
+
+    refute_received {:moved, _issue_id, _state}
+  end
+
   test "an id the reviewer marks that nobody asked for is left out, whichever turn marks it", ctx do
     finding = %{"summary" => "Untested.", "file" => "feature.txt", "line_range" => [1, 1], "quoted_snippet" => "a change", "suggested_fix" => "Test it."}
     verdict = %{"verdict" => "request_changes", "findings" => [finding], "trace" => ReviewTrace.trace()}

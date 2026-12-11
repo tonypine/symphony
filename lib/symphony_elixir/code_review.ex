@@ -37,7 +37,9 @@ defmodule SymphonyElixir.CodeReview do
   An escalation never moves the ticket: it posts a `## Decision needed:` request and sets a Needs
   Decision hold (`SymphonyElixir.DecisionRequest.ask/4`), whose confirmation continues into the
   QA state and whose redirect sends the ticket to `Rework`. A head whose escalation a person decided
-  is never reviewed again: a dispatch on it performs the continue move into QA instead.
+  is never reviewed again: a dispatch on it performs the continue move into QA instead. The one
+  exception is a head whose reviews kept asking for changes, which only a pick of that option
+  carries into QA.
 
   The repo's escalation rules (`SymphonyElixir.EscalationRules`, the retired acceptance gate's
   deterministic rules) are checked before the reviewer starts, per the design's "escalation rules
@@ -74,6 +76,7 @@ defmodule SymphonyElixir.CodeReview do
     PrWatch,
     QaPolicy,
     QaState,
+    Questions,
     ReviewAgent,
     RunStore,
     TicketPullRequest,
@@ -198,15 +201,24 @@ defmodule SymphonyElixir.CodeReview do
   # that moved it elsewhere since, is one whose decided move did not land (Linear refused it, or the
   # answer picked neither option): the run performs the escalation's continue move into QA rather than
   # a second review that could reverse the person's decision. That move records its own signal, so it
-  # is performed once.
+  # is performed once. A head whose reviews kept asking for changes goes into QA only when the person
+  # picked that: any other answer gets it a fresh review.
   defp decided_escalation?(issue, workspace, opts, settings) do
     head = workspace_head(workspace, opts)
+    newest = issue |> signals(opts) |> Enum.find(&(&1.name == @verdict_kind or moved_by_decision?(&1, settings)))
 
-    is_binary(head) and
-      issue
-      |> signals(opts)
-      |> Enum.find(&(&1.name == @verdict_kind or moved_by_decision?(&1, settings)))
-      |> escalation_for_head?(head)
+    is_binary(head) and escalation_for_head?(newest, head) and
+      (not changes_requested?(issue, opts, head) or continue_picked?(issue, opts, settings, newest))
+  end
+
+  defp changes_requested?(issue, opts, head),
+    do: match?(%{outcome: "request_changes"}, verdict_for_head(repo_key(issue, opts), issue.id, head))
+
+  # Whether the person, asked by `escalation`, picked its option to go on into QA.
+  defp continue_picked?(issue, opts, settings, escalation) do
+    {:ticket, repo_key(issue, opts), issue.id}
+    |> Questions.answered()
+    |> Enum.any?(&(Questions.option_label(&1) == continue_label(settings.tracker.qa_state) and DateTime.after?(&1.answer.at, escalation.at)))
   end
 
   defp moved_by_decision?(%{name: @decision_signal} = signal, settings),
@@ -568,12 +580,20 @@ defmodule SymphonyElixir.CodeReview do
 
   # The change request goes to Rework, or to a person once reviews and reworks stop converging.
   defp request_changes(issue, opts, settings, head, %{reason: reason} = judged) do
-    if issue.id |> ChangeRequests.events() |> ChangeRequests.unsettled_count() >= @max_change_requests do
+    if unsettled_count(issue) >= @max_change_requests do
       post_findings(issue, opts, head, Map.put(judged, :next, "The ticket waits for a person: the reviews and the reworks are not converging."))
       escalate(issue, opts, settings, head, "Code Review asked for changes #{@max_change_requests} times without approving. The newest: #{reason}", :rework)
     else
       post_findings(issue, opts, head, Map.put(judged, :next, "The ticket moves to Rework, and the rework run addresses these on the same pull request."))
       move(issue, opts, settings, :code_review_rework, %{reason: reason})
+    end
+  end
+
+  # Events that cannot be read hold nothing up: the change request goes to Rework, as any does.
+  defp unsettled_count(issue) do
+    case ChangeRequests.events(issue.id) do
+      {:ok, events} -> ChangeRequests.unsettled_count(events)
+      {:error, _reason} -> 0
     end
   end
 
@@ -816,13 +836,15 @@ defmodule SymphonyElixir.CodeReview do
       question: "Code Review could not settle #{issue_mention(issue)} on its own. How should it continue?",
       why: PlainWords.scrub(reason),
       options: [
-        %{label: "Continue to #{qa_state}", effect: "the ticket moves to #{qa_state} and its QA run starts", recommended: recommend == :continue},
+        %{label: continue_label(qa_state), effect: "the ticket moves to #{qa_state} and its QA run starts", recommended: recommend == :continue},
         %{label: "Send to Rework", effect: "the ticket moves to Rework with these reasons", recommended: recommend == :rework}
       ],
       if_unanswered: "#{issue_label(issue)} stays in Code Review and goes no further.",
       recommendation_reason: escalation_recommendation(recommend)
     }
   end
+
+  defp continue_label(qa_state), do: "Continue to #{qa_state}"
 
   defp escalation_recommendation(:continue), do: "The reviewer approved the change; only a rule that asks for a person stopped it."
   defp escalation_recommendation(:rework), do: "The reviewer did not approve the change, so it needs another pass before QA."

@@ -601,13 +601,17 @@ defmodule SymphonyElixir.ReviewAgent do
   # The review's second turn, when the newest review of the pull request asked for changes the code has
   # not been past since (`EarlierReview`): only now is the reviewer given what that review asked for,
   # and it marks each one closed or not. The first turn's verdict was provisional; this turn's is the
-  # review's. A turn that leaves one unmarked is asked once more, and one still unmarked is open.
+  # review's. A turn that leaves one unmarked is asked once more, and one still unmarked is open. When
+  # what was asked for cannot be read, the review fails and runs again.
   defp compare_earlier(agent_module, session, issue, verdict, message_collector, turn_opts) do
     case EarlierReview.requested_changes(issue.id) do
-      [] ->
+      {:error, reason} ->
+        {:error, {:earlier_reviews_unreadable, reason}}
+
+      {:ok, []} ->
         {:ok, EarlierReview.settle(verdict, [])}
 
-      requested ->
+      {:ok, requested} ->
         turn = &review_or_nudge(agent_module, session, &1, issue, message_collector, turn_opts)
 
         with {:ok, compared} <- turn.(earlier_review_prompt(verdict, requested)),

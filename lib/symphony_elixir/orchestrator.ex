@@ -79,6 +79,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Conductor.Facts, as: ConductorFacts
   alias SymphonyElixir.Conductor.Grooming
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
+  alias SymphonyElixir.Conductor.PlanTrace
   alias SymphonyElixir.Conductor.Tree, as: ConductorTree
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, HostRunHold, Order, Queue, Settings, Settle, Slots}
@@ -1023,7 +1024,7 @@ defmodule SymphonyElixir.Orchestrator do
               handle_held_agent_exit(state, issue_id, running_entry, session_id)
 
             :groom_again ->
-              state |> handle_held_agent_exit(issue_id, running_entry, session_id) |> request_cycle()
+              state |> release_unstarted_run(issue_id) |> request_cycle()
 
             {:groom_wait, why} ->
               wait_to_groom(state, issue_id, running_entry, why)
@@ -1200,13 +1201,24 @@ defmodule SymphonyElixir.Orchestrator do
   # by the lift itself. Its claim is released, so nothing else waits on it.
   defp handle_held_agent_exit(%State{} = state, issue_id, running_entry, session_id) do
     if never_started?(issue_id, running_entry),
-      do: release_issue_claim(%{state | retry_attempts: Map.delete(state.retry_attempts, issue_id)}, issue_id),
+      do: release_unstarted_run(state, issue_id),
       else: complete_held_run(state, issue_id, running_entry, session_id)
   end
 
+  defp release_unstarted_run(%State{} = state, issue_id),
+    do: release_issue_claim(%{state | retry_attempts: Map.delete(state.retry_attempts, issue_id)}, issue_id)
+
   # A run the Conductor's turn came before, and which that turn kept from starting: it left no
-  # record of a run (`spawn_allocated_agent_on_worker_host/3`), so none is completed.
-  defp never_started?(issue_id, %{conductor_turn: true, run_id: run_id}), do: run_events(issue_id, "run.started", &(&1[:run_id] == run_id)) == []
+  # record of a run (`spawn_allocated_agent_on_worker_host/3`), so none is completed. When the
+  # ticket's events cannot be read the run counts as started: completing one with no record writes
+  # nothing, while one left out would read as running for good.
+  defp never_started?(issue_id, %{conductor_turn: true, run_id: run_id}) do
+    case RunStore.list_ticket_events(issue_id, types: ["run.started"]) do
+      events when is_list(events) -> not Enum.any?(events, &(&1.payload[:run_id] == run_id))
+      {:error, _reason} -> false
+    end
+  end
+
   defp never_started?(_issue_id, _running_entry), do: false
 
   # While the Conductor's own provider can take no turn, the dispatch gate holds the ticket and says
@@ -4872,13 +4884,18 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A ticket whose next run Grooming comes before, while no provider of `runs.conductor` can take its
   # turn: the run's own provider may be free, and the ticket would be dispatched into the same wait.
+  # A traced draft is published without a turn, so it goes on.
   defp groom_gate(%Issue{id: issue_id} = issue, %State{} = state) do
     conducting = conductor_opts(state, issue)
 
     # Nil for a repository symphony.yml no longer names too, so its run's profile is never read.
     with why when is_binary(why) <- Conductor.unavailable(hold_repo_key(issue), conducting[:available?], conducting),
          %{kind: :implementation} <- run_profile_for_issue(state, issue, false),
-         true <- "grooming" in Config.conductor_settings().junctions and Grooming.due?(:implementation, ConductorFacts.read_events(issue_id)) do
+         true <- "grooming" in Config.conductor_settings().junctions,
+         {:ok, events} <- ConductorFacts.read_events(issue_id),
+         true <- Grooming.due?(:implementation, events),
+         ticket = {:ticket, hold_repo_key(issue), issue_id},
+         false <- PlanTrace.next_step(events, Questions.open(ticket) ++ Questions.answered(ticket)) == :publish do
       closed_gate(why, :usage_limit)
     else
       _open -> nil

@@ -4,6 +4,7 @@ defmodule SymphonyElixir.CodeReviewTest do
   alias SymphonyElixir.CiFix
   alias SymphonyElixir.CodeReview
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.DirectorMoves
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.MergeConfirmation
@@ -158,6 +159,14 @@ defmodule SymphonyElixir.CodeReviewTest do
     %{id: id} = deciding()
     {:ok, _question} = Questions.answer({:ticket, @repo_key, @issue_id}, id, "1")
     :ok
+  end
+
+  defp flush_moves do
+    receive do
+      {kind, _id, _what} when kind in [:reviewed, :moved, :commented] -> flush_moves()
+    after
+      0 -> :ok
+    end
   end
 
   # A reviewer result carrying the diff it judged, the way `ReviewAgent.evaluate/4` returns one.
@@ -563,6 +572,48 @@ defmodule SymphonyElixir.CodeReviewTest do
       answer_deciding()
       assert :ok = run(workspace, settings: designed_settings())
       assert_received {:moved, @issue_id, "Rework"}
+    end
+
+    test "a change request goes to Rework though how many came before cannot be read" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, comments: ["Wrong."], reason: "wrong"}})
+
+      run_store_table_unreadable(:symphony_run_store_ticket_events, fn ->
+        run(workspace, settings: designed_settings())
+      end)
+
+      assert_received {:moved, @issue_id, "Rework"}
+    end
+
+    test "what the person answers the fifth change request sends the head to QA only when it picks that" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, comments: ["Still wrong."], reason: "still wrong"}})
+      ticket = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-815"}
+      :ok = RunStore.put_ticket_state(Map.merge(ticket, %{phase: "Code Review", title: "Land it"}))
+      for _round <- 1..5, do: assert(:ok = run(workspace, settings: designed_settings()))
+      flush_moves()
+
+      # In words of their own, which move nothing: the head is reviewed again.
+      decide = %{picks: [%{question: "How?", answer: "The second finding is not real, look again."}], question_id: deciding().id}
+      assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "TP-815", decide, [])
+      assert :ok = run(workspace, settings: designed_settings())
+      assert_received {:reviewed, @issue_id, "Code Review"}
+      assert_received {:moved, @issue_id, "Rework"}
+      refute_received {:moved, @issue_id, "QA"}
+
+      # A pick of Rework Linear refused is no pick of QA either.
+      for _round <- 1..4, do: assert(:ok = run(workspace, settings: designed_settings()))
+      flush_moves()
+      {:ok, _question} = Questions.answer({:ticket, @repo_key, @issue_id}, deciding().id, "Send to Rework")
+      assert :ok = run(workspace, settings: designed_settings())
+      assert_received {:reviewed, @issue_id, "Code Review"}
+
+      # The pick of QA, whose move Linear refused, is carried out without a review.
+      flush_moves()
+      {:ok, _question} = Questions.answer({:ticket, @repo_key, @issue_id}, deciding().id, "Continue to QA")
+      assert :ok = run(workspace, settings: designed_settings())
+      assert_received {:moved, @issue_id, "QA"}
+      refute_received {:reviewed, _, _}
     end
 
     # TP-892: the person deferred the legacy partials to TP-891, and the reviewer flagged them again.

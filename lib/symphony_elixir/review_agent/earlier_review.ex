@@ -10,8 +10,10 @@ defmodule SymphonyElixir.ReviewAgent.EarlierReview do
   alias SymphonyElixir.TraceRecord
 
   @doc "What the standing change requests of the ticket asked for (`ChangeRequests.open/1`)."
-  @spec requested_changes(String.t() | nil) :: [ChangeRequests.requested_change()]
-  def requested_changes(issue_id), do: issue_id |> ChangeRequests.events() |> ChangeRequests.open()
+  @spec requested_changes(String.t() | nil) :: {:ok, [ChangeRequests.requested_change()]} | {:error, term()}
+  def requested_changes(issue_id) do
+    with {:ok, events} <- ChangeRequests.events(issue_id), do: {:ok, ChangeRequests.open(events)}
+  end
 
   @doc "The ids of the `requested` changes `verdict` does not mark."
   @spec unmarked(map(), [ChangeRequests.requested_change()]) :: [String.t()]

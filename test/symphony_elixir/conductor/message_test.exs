@@ -810,6 +810,17 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       refute TicketPlan.groomed?(id)
     end
 
+    test "a traced draft is published while no provider can take a turn, and only the reply waits", %{fresh: fresh, fresh_id: id} do
+      conductor_on!()
+      message = say!(id)
+      answers = %{"grooming" => groomed(), "plan_trace" => traced()}
+      for _step <- 1..2, do: assert(Message.tend(id, fresh_opts(answers)) == :again)
+
+      assert Message.tend(id, fresh_opts(%{}, available?: fn _profile -> false end)) == :owed
+      assert TicketPlan.groomed?(fresh.issue_id)
+      assert replies_to(id, message.id) == []
+    end
+
     test "a model API a Grooming cannot reach is held as a run's is, so no turn runs again until the hold is over", %{fresh_id: id} do
       conductor_on!()
       say!(id)
