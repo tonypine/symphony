@@ -4149,7 +4149,7 @@ the files themselves, whatever the files are called, with comments and strings l
 - a file that is gone from the workspace is left out;
 - a file with no test (a helper) is left to the runner's `related` command, or, for a runner with
   none, makes the command run without names;
-- a file whose tests cannot all be read (a class that inherits its tests, a name made as it runs)
+- a file whose tests cannot all be read (a class that may inherit tests, a name made as it runs)
   makes the command run without names: every word of it that holds `{test_names}` is dropped, with
   the option before it, so the whole target runs;
 - a file this machine does not build (a `_windows_test.go`, a `//go:build` line, a Swift file wholly

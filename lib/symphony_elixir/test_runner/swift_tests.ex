@@ -11,14 +11,15 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
 
   @parens ~S"(?<parens>\((?:[^()]++|(?&parens))*+\))"
   @token ~r/
-    (?<type>(?<![.\w])(?:class|struct|enum|actor|extension)\s+(?!func\b|var\b|let\b|subscript\b)(?<kind_name>[A-Za-z_][\w.]*)(?<head>[^{}]*)\{)
+    (?<import>\bimport\s+(?:class|struct|enum)\s+[\w.]+)
+    |(?<type>(?<![.\w])(?:class|struct|enum|actor|extension)\s+(?!func\b|var\b|let\b|subscript\b)(?<kind_name>[A-Za-z_][\w.]*)(?<head>[^{}]*)\{)
     |(?<testing>@Test\b(?:\s*#{@parens})?[^{}]*?\bfunc\s+(?<test>[A-Za-z_]\w*|`))
     |(?<suite>@Suite\b)
     |(?<xctest>(?<before>(?:\b(?:private|fileprivate|static|class)\s+)*)\bfunc\s+(?<method>test\w*)\s*\(\s*\))
     |(?<brace>[{}])
   /x
   @systems %{"darwin" => "macOS", "linux" => "Linux", "windows" => "Windows"}
-  # A type of its own file's that may hold tests though none is read in it.
+  # The name of a file that may hold tests though none is read in it.
   @test_type ~r/(?:Tests?|TestCase|Spec|Suite)$/
 
   @doc """
@@ -54,6 +55,7 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
 
   defp token("{", _offset, state), do: %{state | scopes: [:other | state.scopes]}
   defp token("}", _offset, state), do: %{state | scopes: Enum.drop(state.scopes, 1)}
+  defp token("import" <> _type, _offset, state), do: state
   defp token("@Suite", _offset, state), do: %{state | doubtful: true}
 
   defp token(text, offset, state) do
@@ -71,8 +73,8 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
     [kind | _rest] = String.split(text)
     base = base(head)
     xctest? = kind == "class" and base == "XCTestCase"
-    # Its tests may be its base's.
-    inherits? = kind == "class" and base != nil and not xctest? and Enum.any?([name, base], &Regex.match?(@test_type, &1))
+    # Its tests may be its base's, which is a class of tests or not, or a protocol: the file cannot say.
+    inherits? = kind == "class" and base not in [nil, "XCTestCase", "NSObject"]
     scope = %{kind: if(xctest?, do: "XCTestCase", else: kind), name: name, base: base}
     %{state | scopes: [scope | state.scopes], doubtful: state.doubtful or xctest?, unsure: state.unsure or inherits?}
   end

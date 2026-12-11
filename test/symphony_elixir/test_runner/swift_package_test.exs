@@ -43,6 +43,7 @@ defmodule SymphonyElixir.TestRunner.SwiftPackageTest do
 
     for {why, source} <- [
           inherited: "class BaseTests: XCTestCase { func testA() {} }\nclass MoreTests: BaseTests {}\n",
+          inherited_of_any_name: "class Checks: BaseCase {}\nclass MoreTests: XCTestCase { func testA() {} }\n",
           inherits_with_tests: "class Shifts: Base { func testA() {} }\n",
           extension: "class ATests: XCTestCase {}\nextension ATests { func testA() {} }\n",
           extension_testing: "extension A { @Test func a() {} }\n",
@@ -60,6 +61,13 @@ defmodule SymphonyElixir.TestRunner.SwiftPackageTest do
     # Named as a file of tests, yet none is read in it; and outside the package's test targets.
     assert read("let one = 1\n", "Tests/Core/ShiftTests.swift") == :unknown
     assert read("@Test func a() {}\n", "Sources/Core/A.swift") == :unknown
+  end
+
+  test "an import of one type hides no class after it, and a class of no base or NSObject's takes no doubt" do
+    for imported <- ["import struct Foundation.URL", "@testable import  class Core.Clock", "import enum Core.Day"] do
+      source = "#{imported}\n\nclass ATests: XCTestCase { func testA() {} }\nclass BTests: XCTestCase { func testB() {} }\nclass Spy: NSObject {}\nclass Box {}\n"
+      assert {:ok, %{select: ["^\\w+\\.ATests/", "^\\w+\\.BTests/"]}} = read(source), imported
+    end
   end
 
   test "a file wholly inside an #if for another system has no source on the machine" do

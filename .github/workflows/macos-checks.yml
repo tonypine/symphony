@@ -390,6 +390,7 @@ jobs:
           bash scripts/ci/build-store.sh room "$RUNNER_TEMP" "$runner_work" "$(dirname "$runner_work")/_diag"
 
       - name: Run tests
+        id: run_tests
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.unit }}
         working-directory: macos
         run: |
@@ -401,9 +402,10 @@ jobs:
           swift test list --skip-build ${scratch:+--scratch-path "$scratch"} > "$RUNNER_TEMP/swift-tests.txt"
 
       # Symphony picks a Swift file's tests from what it reads in the file: it reads the ones Swift
-      # itself has, here and in a small package with the kinds of test the app has none of.
+      # itself has, here and in a small package with the kinds of test the app has none of. The step
+      # above lists Swift's tests once they passed.
       - name: Check the tests Symphony picks
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.unit }}
+        if: ${{ !cancelled() && steps.run_tests.outcome == 'success' }}
         run: |
           elixir scripts/ci/swift-tests-check.exs macos "$RUNNER_TEMP/swift-tests.txt"
           swift test list --package-path test/fixtures/swift_tests --scratch-path "$RUNNER_TEMP/swift-tests" > "$RUNNER_TEMP/swift-tests-package.txt"
