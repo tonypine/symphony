@@ -193,6 +193,16 @@ public struct TimelineEntry: Equatable, Identifiable {
     public static let planWritten = "Plan written"
     public static let planChanged = "Plan changed"
 
+    /// "Plan drafted", "Plan drafted again" (`plan.drafted`).
+    static func draftTitle(_ payload: TicketEventsPayload.Payload) -> String {
+        (payload.version ?? 1) > 1 ? "Plan drafted again" : "Plan drafted"
+    }
+
+    /// "Plan traced: 3 major gaps", "Plan traced: no major gaps" (`plan.traced`).
+    static func traceTitle(_ payload: TicketEventsPayload.Payload) -> String {
+        "Plan traced: " + TraceGap.majorsText(payload.gaps.count(where: \.isMajor) + payload.earlierMajorsOpen)
+    }
+
     /// "Plan written" for a plan's first version, "Plan changed: <reason>" for a later one.
     public static func planTitle(_ payload: TicketEventsPayload.Payload) -> String {
         guard (payload.version ?? 1) > 1 else { return planWritten }
@@ -609,7 +619,9 @@ public struct TimelineModel: Equatable {
     /// The events whose payload `text` is the entry's body, whole: the summary's detail is their first line only.
     static let wholeTextTypes: Set<String> = ["conductor.update", "conductor.instructions"]
     /// The plan's events, each one line of the timeline with no detail under it: the Plan panel holds the rest.
-    static let oneLineTypes: Set<String> = ["plan.written", "check.proved", "check.waived", "conductor.intervention", "ask.recorded"]
+    static let oneLineTypes: Set<String> = [
+        "plan.drafted", "plan.traced", "plan.written", "check.proved", "check.waived", "conductor.intervention", "ask.recorded",
+    ]
     /// A ticket is groomed once its history holds a plan.
     static let planType = "plan.written"
     /// How long a groomed ticket's message stays on top with no reply: past it, the Conductor's next update or the next
@@ -738,7 +750,7 @@ public struct TimelineModel: Equatable {
                 draft.entry.isMechanical = true
             }
             // Each message is its own entry, the same words written twice too.
-            // So is each check proved or waived, whatever its line says.
+            // So is each check proved or waived, and each write of a plan, whatever its line says.
             if let last = entries.indices.last, draft.slot == nil, entries[last].kind != .pause, entries[last].kind != .message,
                !distinctKinds.contains(draft.entry.kind), entries[last].sameWrite(as: draft.entry) {
                 entries[last].eventIDs += draft.entry.eventIDs
@@ -756,7 +768,7 @@ public struct TimelineModel: Equatable {
     }
 
     /// The classes whose entries never fold into the one before, the same words or not.
-    static let distinctKinds: Set<TimelineEntry.Kind> = [.checkProved, .checkWaived]
+    static let distinctKinds: Set<TimelineEntry.Kind> = [.checkProved, .checkWaived, .plan]
 
     /// A note Symphony wrote itself, which folds behind "Show all events": a wait or status message ("Waiting for CI",
     /// "Waiting for GitHub to pick up …"), as the note's own `status` field says, never its words; or, under a run, one
@@ -824,6 +836,8 @@ public struct TimelineModel: Equatable {
         init(_ event: TicketEventsPayload.Event, at: Date, order: Int, kind: TimelineEntry.Kind, actor: String) {
             let title: String = switch event.type {
             case "conductor.update": TimelineEntry.updateTitle
+            case "plan.drafted": TimelineEntry.draftTitle(event.payload)
+            case "plan.traced": TimelineEntry.traceTitle(event.payload)
             case TimelineModel.planType: TimelineEntry.planTitle(event.payload)
             default: event.summary?.title?.trimmedNonEmpty ?? event.type
             }
@@ -889,7 +903,7 @@ public struct TimelineModel: Equatable {
         case "conductor.update": return .update
         case "ticket.filed", "ticket.filed_from": return .ticket
         case "situation.changed": return .situation
-        case "plan.written": return .plan
+        case "plan.drafted", "plan.traced", "plan.written": return .plan
         case "ask.recorded": return .ask
         case "check.proved": return .checkProved
         case "check.waived": return .checkWaived

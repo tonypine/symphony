@@ -1095,149 +1095,159 @@
       }
     },
     {
-      "issue": "QA-120",
-      "minutes_ago": 14,
+      "issue": "QA-126",
+      "minutes_ago": 30,
       "type": "plan.drafted",
+      "minutes_ago_fields": {
+        "began_at": 34
+      },
       "payload": {
         "version": 1,
         "reason": "Grooming",
         "by": "grooming",
         "shape": "single",
         "layers": [
-          "logic",
+          "api",
           "screen"
         ],
-        "size": {
-          "tokens": 2000000,
-          "runs": 2
-        },
-        "began_at": "2026-12-10T00:00:00Z",
-        "summary": "A repository's card warns once its spend passes the monthly budget.",
-        "text": "Approach: compare each repository's spend with its budget and show a warning on its card.",
+        "summary": "Each branch gets its own copy of the site at an address of its own.",
+        "text": "## Approach\n\nStart a copy per push.",
         "checks": [
           {
             "id": "c1",
             "kind": "outcome",
-            "type": "test",
-            "statement": "A repository over its budget shows a warning on its card.",
-            "proof": "test"
+            "statement": "A pushed branch's copy answers on its own address",
+            "proof": "test",
+            "type": "test"
           }
-        ]
+        ],
+        "size": {
+          "tokens": 4000000,
+          "runs": 3
+        }
       }
     },
     {
-      "issue": "QA-120",
-      "minutes_ago": 8,
+      "issue": "QA-126",
+      "minutes_ago": 22,
       "type": "plan.traced",
       "payload": {
-        "draft_id": "qa-seed-draft-1",
         "segments": [
           {
             "id": "p1",
-            "name": "Each run's spend is stored by repository",
-            "where": "the run history",
+            "name": "A push to a branch",
+            "where": "GitHub",
             "exists": "yes",
-            "evidence": "The run history holds each run's tokens and its repository.",
+            "evidence": "Read in the seed.",
             "owner": "none needed",
-            "tested_by": "the run store's tests"
+            "tested_by": "The push tests"
           },
           {
             "id": "p2",
-            "name": "The repository's monthly budget",
-            "where": "Settings",
+            "name": "Starting a copy on the host",
+            "where": "the host",
             "exists": "no",
-            "evidence": "No setting holds a budget.",
-            "owner": null,
-            "tested_by": "nothing"
+            "evidence": "Read in the seed.",
+            "owner": "c1",
+            "tested_by": "A run on the host"
           },
           {
             "id": "p3",
-            "name": "The warning on the repository's card",
-            "where": "the Repositories page",
+            "name": "The preview's address",
+            "where": "Cloudflare",
             "exists": "no",
-            "evidence": "The card shows no spend.",
-            "owner": "c1",
-            "tested_by": "c1's test"
+            "evidence": "Read in the seed."
           }
         ],
         "gaps": [
           {
             "id": "g1",
-            "segment": "p2",
-            "missing": "Nothing holds a repository's budget, and no part of the plan adds it.",
-            "would_cause": "The warning has no number to compare the spend with.",
-            "suggested_fix": "Add a budget to each repository's settings.",
+            "segment": "p3",
+            "missing": "Nothing creates the address a preview answers on",
+            "would_cause": "The preview would not open.",
+            "suggested_fix": "Add it to the plan.",
             "severity": "major",
             "needs_director": false
           },
           {
             "id": "g2",
-            "segment": "p1",
-            "missing": "The plan does not say which month the spend is of.",
-            "would_cause": "The warning shows on the wrong day.",
-            "suggested_fix": "Say that it is the calendar month.",
+            "segment": "p2",
+            "missing": "A copy has no database to read",
+            "would_cause": "The preview would not open.",
+            "suggested_fix": "Add it to the plan.",
             "severity": "major",
             "needs_director": false
           },
           {
             "id": "g3",
-            "segment": "p3",
-            "missing": "The warning's words are not said.",
-            "would_cause": "Each reader of the plan writes its own.",
-            "suggested_fix": "Write them in the plan.",
+            "segment": "p2",
+            "missing": "Nobody takes a copy down when its branch is deleted",
+            "would_cause": "The preview would not open.",
+            "suggested_fix": "Add it to the plan.",
+            "severity": "major",
+            "needs_director": false
+          },
+          {
+            "id": "g4",
+            "segment": "p1",
+            "missing": "The push's author is not shown",
+            "would_cause": "The preview would not open.",
+            "suggested_fix": "Add it to the plan.",
             "severity": "minor",
             "needs_director": false
           }
         ],
         "earlier": []
+      },
+      "newest": {
+        "draft_id": "plan.drafted"
       }
     },
     {
-      "issue": "QA-120",
-      "minutes_ago": 3,
+      "issue": "QA-126",
+      "minutes_ago": 14,
       "type": "plan.drafted",
+      "minutes_ago_fields": {
+        "began_at": 21
+      },
       "payload": {
         "version": 2,
         "reason": "Grooming",
         "by": "grooming",
         "shape": "single",
         "layers": [
-          "logic",
+          "api",
           "screen"
-        ],
-        "size": {
-          "tokens": 2000000,
-          "runs": 2
-        },
-        "began_at": "2026-12-10T00:00:00Z",
-        "summary": "Each repository has a monthly budget in Settings, and its card warns once its spend passes it.",
-        "text": "Approach: add a budget to each repository's settings, compare its spend of the calendar month with it, and show a warning on its card.",
-        "checks": [
-          {
-            "id": "c1",
-            "kind": "outcome",
-            "type": "test",
-            "statement": "A repository over its budget shows a warning on its card.",
-            "proof": "test"
-          },
-          {
-            "id": "c2",
-            "kind": "outcome",
-            "type": "test",
-            "statement": "A repository's monthly budget is set in Settings.",
-            "proof": "test"
-          }
         ],
         "answers": [
           {
             "gap": "g1",
-            "answer": "The plan adds the budget to each repository's settings (c2)."
+            "answer": "The plan now creates the address."
           },
           {
             "gap": "g2",
-            "answer": "The month is the calendar month, in the Mac's time zone."
+            "answer": "Each copy starts with a database of its own."
+          },
+          {
+            "gap": "g3",
+            "answer": "A deleted branch takes its copy down."
           }
-        ]
+        ],
+        "summary": "Each branch gets its own copy of the site at an address of its own.",
+        "text": "## Approach\n\nStart a copy per push, with its own database, and create its address.",
+        "checks": [
+          {
+            "id": "c1",
+            "kind": "outcome",
+            "statement": "A pushed branch's copy answers on its own address",
+            "proof": "test",
+            "type": "test"
+          }
+        ],
+        "size": {
+          "tokens": 4000000,
+          "runs": 3
+        }
       }
     }
   ]
