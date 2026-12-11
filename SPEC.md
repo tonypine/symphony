@@ -693,10 +693,22 @@ Symphony makes through the Director's free move and its guards, asking nothing, 
 run that moved the ticket keeps that run from starting;
 at `grooming`, before the first run of a ticket with no plan and no run of its own, the turn runs
 in the ticket's workspace with read-only tools and its answer holds the ticket's plan, which
-Symphony records as `plan.written` after recording the ask as `ask.recorded`: a try that writes
-neither a plan nor a question is counted in a status note that says why, the ticket is groomed
-again at its next dispatch with that reason in its facts, and after 2 such tries it starts without
-a plan; a plan of shape `split` is carried out
+Symphony records as a draft (`plan.drafted`) after recording the ask as `ask.recorded`; a draft is
+not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh read-only session with
+none of Symphony's tools traces the newest draft from end to end (`plan.traced`: the segments of its
+path and its gaps, `major` or `minor`, with each major gap of the trace before marked closed, partly
+closed or open), a draft with an open major gap is drafted again, and one with none is written as
+`plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
+next draft reads). An ask, a message or an answer in a person's own words that comes after the newest
+draft's turn began is drafted again before anything is published. After 5 traces, or two in a row that
+left 2 or more open major gaps and no fewer than the trace before, Symphony asks the person one question
+(go on with the plan as it stands, trace it again, or their own words). No step that stops before the
+plan is written leaves a run behind, in the run history or on the ticket. A step that writes neither a
+draft, a trace nor a question is counted in a status note that says why and taken again at the next
+dispatch with that reason in its facts, and after 2 in a row Symphony asks the person; a provider at its
+usage limit (which the dispatch gate reads), an unreachable model API, a record that cannot be read and a
+Symphony about to restart are waited for and counted as nothing. Only an ask too long to record starts a
+run without a plan; a plan of shape `split` is carried out
 instead of a first run: its sub-tickets are created under the ticket, which then waits on them; on
 such a ticket the junctions `sub_ticket_ended` and `final_check` run outside any dispatch (and
 `sub_ticket_ended` on any ticket a sub-ticket that blocked it ended on, whatever its state and
@@ -7655,8 +7667,9 @@ Minimum endpoints:
     (`junction: "message"`) whose `parent` is the message. A ticket that has no plan and never ran
     (with the `grooming` junction on, not finished, no question open) is groomed first, outside any
     dispatch, and the message is answered once its plan exists; its first run then works from that
-    plan and is not given the message. A Grooming there that writes no plan is a failed try of the
-    message, never one of the dispatch's Grooming tries. A message is the only way a filed ticket's
+    plan and is not given the message. Its steps are the same loop a dispatch takes (Section 4.1.11),
+    each starting at once after the one before; the message stays owed, is in the facts of each of
+    them, and a step that fails is no failed try of the message. A message is the only way a filed ticket's
     ask changes: Symphony never reads its Linear description, title or comments back into it. That turn may record a new plan version and the message as an ask, steer or stop the
     working run, change the ticket's sub-tickets or waive a check; on a finished ticket it may only
     reply or have a new, related ticket created. A turn that fails is tried again with the reason

@@ -2980,7 +2980,8 @@ run is recorded on the ticket (`run.started`, `run.ended` with its model and tok
 so the dispatch-loop guard ignores it), and its tokens count toward the ticket under the phase it ran
 in. A dispatch pause stops it as it stops any run. Read on each dispatch, so a change applies without
 a restart. The prompt lives in `priv/conductor/prompt.md` (Grooming's in
-`priv/conductor/grooming_prompt.md`).
+`priv/conductor/grooming_prompt.md`, its reviewer's in `priv/conductor/plan_trace_prompt.md` and
+`priv/conductor/earlier_gaps_prompt.md`).
 
 **Grooming** (`grooming`). The Conductor's first turn on a ticket, before any run works on it: it
 reads what was asked and writes the ticket's plan. It is due when a ticket's first run is about to
@@ -2993,7 +2994,7 @@ exactly as before.
   Symphony's own blocks (the summary, and a Decisions section an older description still carries), as an `ask.recorded` event
   (`source: linear`), once. A ticket with no description asks its title. The words are never cut:
   an ask longer than 100,000 characters is not recorded, and the ticket starts without a plan,
-  with one status note that says so. An ask the store refuses stops the turn: the try failed.
+  with one status note that says so. An ask the store refuses stops the turn until it can be recorded.
 - The turn differs from the others. It runs in the ticket's workspace, which Symphony creates as the
   run would and the run then reuses, with read-only tools: it can read and search the code and
   cannot change it. It is not held to one model turn, and it may take `grooming_timeout_ms`. When
@@ -3006,17 +3007,36 @@ exactly as before.
   ticket's title, identifier, repo and labels, the person's decisions, notes and answers, the layer
   names a plan may use (`screen`, `gallery`, `api`, `logic`, `config`, `tests`, `tooling`, `docs`),
   the reason of each earlier try that wrote no plan, and, for a sub-ticket, the parent's current
-  plan and tagged notes and the tagged notes of its sibling tickets.
+  plan and tagged notes, the parts of its traced path this sub-ticket owns, and the tagged notes of
+  its sibling tickets. They also hold the person's messages and, past the first draft, the last
+  draft, its trace and the major gaps still open. The turn itself also reads every repository Symphony manages
+  (its clone and the base ref to read it at) and what runs now: the hosts, the environments and Symphony's address.
 - Its answer holds a `plan`: `shape` (`single` or `split`), `layers` (any of the names, or none:
   Symphony drops a name it does not know, so layers never refuse a plan), `summary`, `text`, `checks`,
   `size` (`tokens`, `runs`) and, for a split, `sub_tickets`. A plan holds at most 30 checks and 12
   sub-tickets: one with more is an answer Symphony refuses. Symphony names the checks `c1`, `c2`
   and so on (a later version's new check gets an id no version used), cuts a text that is too
-  long, and records the plan as `plan.written` (version 1, `by: grooming`) with the turn's update as a `conductor.update` (`junction: grooming`). The run
-  then starts, in the same task.
+  long, and records the plan as a draft, `plan.drafted`. A draft is not the ticket's plan: no run
+  reads it, it files no sub-ticket, and the person gets no update yet.
+- **The trace.** Each draft is traced by a fresh session that has read none of the turn's reasoning,
+  with the same read-only tools and the turn's time limit, and with none of Symphony's own: it
+  follows the path the result takes through the real parts, and lists its segments and its gaps
+  (`plan.traced`). It is never told that there were drafts before. When the trace before left major
+  gaps, a second session marks each one closed, partly closed or open. A draft with an open major gap is
+  drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
+  question. One with none is published: it is recorded as `plan.written` (version 1, `by: grooming`) with
+  the checks' ids it had, its update as a `conductor.update` (`junction: grooming`), and the run
+  starts in the same dispatch.
+- Each step (a draft, a trace, the publishing) is one dispatch, and the next dispatch starts at once:
+  a simple ticket takes a draft, a trace and its publishing. An ask or a message that comes meanwhile is
+  in the next draft, before anything is published. While it goes on the ticket reads "Tracing the plan", with
+  the round, and the ticket's `trace` (`docs/control-api.md`) holds the draft, the segments and the gaps.
+- After 5 traces, or two in a row that left 2 or more major gaps and no fewer than the one before, the person is asked: go on
+  with the plan as it stands, trace it again, or say what to change. Any answer starts the count again.
 - A `split` of a ticket that already has sub-tickets names every one that has not ended by its
   `identifier` (Symphony keeps it instead of creating a second one); a split that leaves one out
-  is refused, a try that failed, and the reason names the ones left out.
+  is refused, a try that failed, and the reason names the ones left out. A draft refused only when it
+  is published (a sub-ticket was filed meanwhile) is drafted again with the reason.
 - A `split` is carried out once the plan is recorded, and the run does not start (**The tree**,
   below). Where the waiting state is off (`issues.states.waiting_on_sub_issues`), the plan is
   recorded as a `single` one, with a warning in the log, and the run starts.
@@ -3026,14 +3046,17 @@ exactly as before.
 - A question (`ask_person`) holds the ticket as any other question does, and no plan is written;
   once it is answered, the ticket is groomed again with the answer in its facts. Its options take
   the actions `continue` and `cancel`.
-- A try that wrote neither a plan nor a question is counted, in a status note that says why: the
-  turn ran past its time limit, failed, answered outside the schema, wrote a plan Symphony refuses
-  (two checks with one id, a QA check with no action), or no provider of `runs.conductor` could
-  take a run (a paused provider, a usage limit). After the first such try the run does not start
-  and the ticket is groomed again at its next dispatch, which Symphony starts at once, with the note's
-  reason in its facts (`earlier_tries`) so the turn does not repeat it. After the second the
-  run starts without a plan, as it did before plans, and the note says so. A ticket never waits on
-  Grooming.
+- A step that wrote nothing (no draft, no trace, no question) is counted, in a status note that says why: the
+  turn ran past its time limit, failed, answered outside the schema, or wrote a plan Symphony refuses
+  (two checks with one id, a QA check with no action). The run does not start, and the step is taken
+  again at the next dispatch, which Symphony starts at once, with the note's
+  reason in its facts (`earlier_tries`) so the turn does not repeat it. After two such steps in a row
+  the person is asked: try again, or go on with the draft there is. No run starts without a plan
+  because Grooming failed.
+- What cannot run now is waited for, and is no try. While no provider of `runs.conductor` can take a
+  run (a paused provider, a usage limit), the dispatch gate holds the ticket and says so, even when the
+  run's own provider is free. A model API that cannot be reached is tried again later, as a failed
+  run is.
 - Once a ticket has a plan, its description in Linear is Symphony's to write, and no run reads it:
   `## Ask` (every ask, word for word, oldest first), `## Plan` (the plan's summary) and `## Checks`
   (one line per check: `[open]`, `[proved]` or `[waived]`, its id and its statement), above
