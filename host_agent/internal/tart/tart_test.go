@@ -226,7 +226,7 @@ func TestCreate(t *testing.T) {
 		"tart stop symphony-host",
 		"tart clone " + Image + " symphony-host",
 		get,
-		"tart set symphony-host --cpu 6 --memory 12288 --disk-size 120",
+		"tart set symphony-host --cpu 6 --memory 12288 --display 2560x1440 --disk-size 120",
 		"launchctl print gui/501/" + Label,
 		"launchctl bootstrap gui/501 " + filepath.Join(vm.LaunchAgents, Label+".plist"),
 		"tart exec symphony-host /usr/bin/true",
@@ -237,6 +237,7 @@ func TestCreate(t *testing.T) {
 		"tart exec symphony-host /bin/sync",
 		"launchctl bootout gui/501/" + Label,
 		"tart stop symphony-host",
+		"tart set symphony-host --display 2560x1440",
 		"launchctl bootstrap gui/501 " + filepath.Join(vm.LaunchAgents, Label+".plist"),
 		"tart exec symphony-host /usr/bin/true",
 	}
@@ -268,7 +269,7 @@ func TestCreateKeepsALargerImageDisk(t *testing.T) {
 	if err := vm.Create(context.Background(), "x", small, owner); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(run.seen(), "tart set symphony-host --cpu 2 --memory 4096\n") {
+	if !strings.Contains(run.seen(), "tart set symphony-host --cpu 2 --memory 4096 --display 2560x1440\n") {
 		t.Fatalf("commands %s", run.seen())
 	}
 }
@@ -329,13 +330,15 @@ func TestEnsureAutoStartLoadsTheJobOnlyWhenItIsNot(t *testing.T) {
 	}
 }
 
-func TestRestartStopsTheJobAndStartsItAgain(t *testing.T) {
-	run := &fakeRunner{fail: map[string]int{"tart stop": -1}}
+// Restart gives a stopped VM its screen, which one made before has not; a tart that refuses it stops
+// no restart.
+func TestRestartStopsTheJobSetsTheScreenAndStartsTheJobAgain(t *testing.T) {
+	run := &fakeRunner{fail: map[string]int{"tart stop": -1, "tart set": -1}}
 	vm := testVM(t, run)
 	if err := vm.Restart(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if run.seen() != "launchctl bootout gui/501/"+Label+"\ntart stop symphony-host\nlaunchctl bootstrap gui/501 "+filepath.Join(vm.LaunchAgents, Label+".plist") {
+	if run.seen() != "launchctl bootout gui/501/"+Label+"\ntart stop symphony-host\ntart set symphony-host --display 2560x1440\nlaunchctl bootstrap gui/501 "+filepath.Join(vm.LaunchAgents, Label+".plist") {
 		t.Fatalf("commands:\n%s", run.seen())
 	}
 	run.fail = map[string]int{"launchctl bootstrap": -1}
@@ -396,7 +399,7 @@ func TestReconfigureSetsTheVMAndGivesTheGuestAGrownDisk(t *testing.T) {
 		"launchctl bootout gui/501/" + Label,
 		"tart stop symphony-host",
 		get,
-		"tart set symphony-host --cpu 6 --memory 12288 --disk-size 120",
+		"tart set symphony-host --cpu 6 --memory 12288 --display 2560x1440 --disk-size 120",
 		"launchctl bootstrap gui/501 " + filepath.Join(vm.LaunchAgents, Label+".plist"),
 		"tart exec symphony-host /usr/bin/true",
 		"tart exec -i symphony-host /usr/bin/sudo -n /bin/sh -s",

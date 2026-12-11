@@ -15,14 +15,11 @@ import (
 )
 
 // Request is what a runner asks for at POST /run/desktop: the command, the folder it runs in, how
-// long it may run once it holds the desktop, in seconds, and the grants its tests need.
+// long it may run once it holds the desktop, in seconds.
 type Request struct {
 	Argv    []string `json:"argv"`
 	Cwd     string   `json:"cwd"`
 	Timeout int      `json:"timeout"`
-	// Grants are the OS grants the job's tests need (accessibility, screen-capture: the manifest's
-	// e2e.grants), which the host gives the test runner while they run.
-	Grants []string `json:"grants,omitempty"`
 }
 
 // TimeoutDuration is the request's timeout.

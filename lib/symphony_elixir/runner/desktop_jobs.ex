@@ -14,9 +14,8 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   `run/5` to the step as its way to run them (`SymphonyElixir.Runner.Walk`).
 
   Each suite's `run` line is split into its words and sent to `POST /run/desktop` on the socket as
-  `{argv, cwd, timeout, grants}`, with the product's path in the workspace as `cwd`, what is left of
-  the step's time as `timeout` and the suite's `e2e.grants` (the OS grants its UI test runner needs,
-  which the host gives it while the tests run) as `grants`; the job's output and exit status are the suite's. The host runs only
+  `{argv, cwd, timeout}`, with the product's path in the workspace as `cwd` and what is left of the
+  step's time as `timeout`; the job's output and exit status are the suite's. The host runs only
   what an XCUITest suite is, `xcodebuild test -project <a project in the sandbox's repo>` (for
   Symphony.app the project the manifest's prepare makes with XcodeGen, `macos/UITests`): a suite
   whose line it refuses (422), or a socket that does not answer, could not run, and the step stops
@@ -58,8 +57,7 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
     job = %{
       argv: OptionParser.split(product.e2e.run),
       cwd: Path.join(workspace, product.path),
-      timeout: div(remaining + 999, 1_000),
-      grants: product.e2e.grants
+      timeout: div(remaining + 999, 1_000)
     }
 
     case post(socket, job, remaining + @slack_ms, options) do

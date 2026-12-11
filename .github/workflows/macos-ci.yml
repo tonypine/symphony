@@ -38,6 +38,7 @@ jobs:
       update: ${{ steps.groups.outputs.update }}
       smoke: ${{ steps.groups.outputs.smoke }}
       installer: ${{ steps.groups.outputs.installer }}
+      window: ${{ steps.groups.outputs.window }}
 
     steps:
       - name: Checkout
@@ -73,6 +74,7 @@ jobs:
       update: ${{ needs.changes.outputs.update == 'true' }}
       smoke: ${{ needs.changes.outputs.smoke == 'true' }}
       installer: ${{ needs.changes.outputs.installer == 'true' }}
+      window: ${{ needs.changes.outputs.window == 'true' }}
 
   # The required check. It passes when no group was needed or the checks passed, and fails when
   # choosing the groups or a check failed. It does not run when the run is cancelled (a newer push

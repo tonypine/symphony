@@ -78,9 +78,6 @@ type Tools struct {
 	Dseditgroup   string
 	// Mise is the host's mise, which runtime fills run (runtimes.go).
 	Mise string
-	// Sqlite3 writes the TCC database and Plutil reads a test runner's bundle identifier (tcc.go).
-	Sqlite3 string
-	Plutil  string
 }
 
 // SystemTools are macOS's own.
@@ -101,8 +98,6 @@ func SystemTools() Tools {
 		Createhomedir: "/usr/sbin/createhomedir",
 		Dseditgroup:   "/usr/sbin/dseditgroup",
 		Mise:          "/opt/homebrew/bin/mise",
-		Sqlite3:       "/usr/bin/sqlite3",
-		Plutil:        "/usr/bin/plutil",
 	}
 }
 
@@ -146,8 +141,6 @@ type Driver struct {
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
-	// TCCDatabase is the system's TCC database, where a desktop job's grants go (tcc.go).
-	TCCDatabase string
 	// AndroidSDK is the host's Android SDK, whose emulator an Android adapter starts (emulator.go);
 	// Android reads whether the host offers it.
 	AndroidSDK string
@@ -223,7 +216,6 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRegistry:        adapterRegistry,
 		EvidenceRoot:           "/var/db/symphony-agent/ui-evidence",
 		GrantsFile:             "/var/db/symphony-agent/grants.json",
-		TCCDatabase:            DefaultTCCDatabase,
 		AndroidSDK:             DefaultAndroidSDK,
 		Android:                androidEmulatorProbe(DefaultAndroidSDK),
 		DesktopProcesses:       desktop.UserProcesses(DesktopUser),
@@ -966,14 +958,6 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		if err != nil {
 			return desktop.Job{}, err
 		}
-		services, err := tccGrantServices(request.Grants)
-		if err != nil {
-			return desktop.Job{}, err
-		}
-		if len(services) > 0 && !d.tccWritable() {
-			return desktop.Job{}, fmt.Errorf("the desktop job needs %s, and this host cannot grant them: its TCC database (%s) is not writable (System Integrity Protection is on)",
-				strings.Join(request.Grants, ", "), d.TCCDatabase)
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
 		console, found, err := d.consoleUser(ctx)
@@ -1027,9 +1011,6 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		build = append(build, user.uid, user.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
 		test := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
 		test = append(test, console.uid, console.gid, "--")
-		// The runners the grants go to are the ones the build made, found once it has.
-		var runners []string
-		openHome := d.openHome(ticket, home)
 		return desktop.Job{
 			Build: append(build, command.build...), BuildEnv: env(user),
 			Argv: append(test, command.test...), Env: env(console),
@@ -1038,31 +1019,10 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 				if err != nil {
 					return nil, err
 				}
-				if len(services) > 0 {
-					ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-					defer cancel()
-					if runners, err = d.testRunners(ctx, home, filepath.Dir(run)); err != nil {
-						return nil, err
-					}
-				}
 				return append(argv, "-xctestrun", run), nil
 			},
 			Dir: cwd, Timeout: request.TimeoutDuration(),
-			// The home, then the grants, once the job holds the lock; taken back in turn after it.
-			Open: func() (func(), error) {
-				closeHome, err := openHome()
-				if err != nil || len(runners) == 0 {
-					return closeHome, err
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-				defer cancel()
-				revoke, err := d.grantTCC(ctx, userName(ticket), services, runners)
-				if err != nil {
-					closeHome()
-					return nil, err
-				}
-				return func() { revoke(); closeHome() }, nil
-			},
+			Open: d.openHome(ticket, home),
 		}, nil
 	}
 }

@@ -122,8 +122,7 @@ has its own case (`tool ui_install`, `tool ui_update_feed`, `tool ui_requests`, 
 `tool ui_update_feed` runs the whole update flow: install N with the feed of N+1, an up-to-date check
 (`none`), a refused one (`forbidden`, 403), then an update the app installs itself and the relaunch it
 asks for, followed to N+1. The old QA
-driver's window tests (`macos/UITests/SymphonyWindowTests/Qa{Scroll,Key,Drag,Appearance}Tests.swift`)
-are cases too, one each (`test/support/ui_adapter_window_checks.exs`), on the fixture's
+driver's window tests are cases too, one each (`test/support/ui_adapter_window_checks.exs`), on the fixture's
 `window_pads`; `priv/ui_driver/window_test_mapping.json` maps each window test to its case.
 
 `macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,

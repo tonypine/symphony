@@ -22,12 +22,8 @@
 #     window, logged in automatically at boot (its password is random, made on the VM, kept only in
 #     /etc/kcpassword for the auto-login and never printed), with no keychain items added. Developer
 #     mode and UI automation are on for it (DevToolsSecurity, the _developer group,
-#     automationmodetool), and the window tests' runner
-#     (com.tonypine.symphony.SymphonyWindowTests.xctrunner) gets the Accessibility and Screen
-#     Recording grants in the system TCC database. Writing that database needs SIP off or Full Disk
-#     Access for sshd: when it can't, the script says so and the grants are given once by hand in
-#     System Settings › Privacy & Security, logged in as symphony-desktop. The auto-login takes
-#     effect at the next boot: restart the VM once after the first run.
+#     automationmodetool); the window tests are plain XCUITest, which needs no other grant. The
+#     auto-login takes effect at the next boot: restart the VM once after the first run.
 #   * symphony-desktop's network: a pf anchor (com.apple/symphony.desktop, which the system's
 #     pf.conf already evaluates through its com.apple/* anchor) lets its TCP and UDP out only on the
 #     loopback, where the host agent's egress proxy listens, and refuses everything else, so a
@@ -114,7 +110,6 @@ valid_grant() {
 # The desktop user window tests run as (symphony-desktop): created once, then kept as it is.
 desktop_user() {
   user=symphony-desktop
-  runner=com.tonypine.symphony.SymphonyWindowTests.xctrunner
 
   # A password made here and never printed: the auto-login reads it from /etc/kcpassword, and no
   # person logs in as this user. Made only while the auto-login is not this user's yet.
@@ -168,23 +163,6 @@ desktop_user() {
     note_installed "developer mode"
   fi
   automation_mode
-
-  # The runner is signed ad hoc, so its code changes with every build: the grant names its bundle
-  # identifier, which is the window tests' own.
-  tcc="/Library/Application Support/com.apple.TCC/TCC.db"
-  csreq_file=$(mktemp)
-  printf 'identifier "%s"\n' "$runner" | csreq -r- -b "$csreq_file"
-  csreq=$(xxd -p "$csreq_file" | tr -d '\n')
-  rm -f "$csreq_file"
-  for service in kTCCServiceAccessibility kTCCServiceScreenCapture; do
-    if sudo -n sqlite3 "$tcc" "SELECT 1 FROM access WHERE service = '$service' AND client = '$runner' AND auth_value = 2" 2>/dev/null | grep -q 1; then
-      note_skipped "$service for the window tests' runner" "granted"
-    elif sudo -n sqlite3 "$tcc" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('$service', '$runner', 0, 2, 4, 1, X'$csreq', 0, CAST(strftime('%s', 'now') AS INTEGER))" 2>/dev/null; then
-      note_installed "$service for the window tests' runner"
-    else
-      echo "note: the system TCC database can't be written here (SIP); grant $service to $runner by hand in System Settings, logged in as $user"
-    fi
-  done
 
   desktop_network "$user"
   desktop_qa_folder "$user"
