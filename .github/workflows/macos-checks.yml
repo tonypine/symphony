@@ -110,7 +110,7 @@ jobs:
     # in .xcode-version, which the runner has beside the image's own.
     runs-on: [self-hosted, macOS, tahoe]
     # Room for the desktop steps to wait for the other runner's.
-    timeout-minutes: 100
+    timeout-minutes: 115
     env:
       SYMPHONY_CI_REF: ${{ inputs.ref }}
       CLEAN: ${{ inputs.clean }}
@@ -276,8 +276,8 @@ jobs:
       # there fails here first: before the merge, and on main before a release.
       - name: Test the app's window
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.window && steps.window-tests.outcome == 'success' }}
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 15 -- bash -e {0}
-        timeout-minutes: 30
+        shell: bash scripts/ci/desktop-lock.sh --wait 30 --limit 15 -- bash -e {0}
+        timeout-minutes: 45
         run: |
           cd macos
           rm -rf "$RUNNER_TEMP/window-tests.xcresult"
@@ -381,7 +381,7 @@ jobs:
     if: ${{ inputs.unit || inputs.build || inputs.sandbox }}
     runs-on: [self-hosted, macOS, tahoe]
     # Room for the desktop steps to wait for the other runner's.
-    timeout-minutes: 100
+    timeout-minutes: 115
     env:
       SYMPHONY_CI_REF: ${{ inputs.ref }}
       CLEAN: ${{ inputs.clean }}
