@@ -238,6 +238,10 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     odd = start_client(buffer, fn _conn -> {200, %{"asked" => true}} end)
     assert RemoteSink.ask_question(%{context | run_api: odd}, %{}, "code") == {:error, {:unexpected_answer, %{"asked" => true}}}
 
+    # Reports that cannot be delivered do not keep the question from being asked.
+    gone = catch_exit(RemoteSink.ask_question(%{context | run_api: :no_client}, %{}, "code"))
+    assert {:noproc, {GenServer, :call, [:no_client, :connection | _timeout]}} = gone
+
     refusing = start_client(buffer, fn _conn -> {422, %{"error" => "no"}} end)
     assert RemoteSink.ask_question(%{context | run_api: refusing}, %{}, "code") == {:error, {:status, 422, %{"error" => "no"}}}
   end

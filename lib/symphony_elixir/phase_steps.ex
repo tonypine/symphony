@@ -899,13 +899,10 @@ defmodule SymphonyElixir.PhaseSteps do
   passes by default (`EndToEndTests.timeout_question/3`).
   """
   @spec question(step(), context(), String.t()) :: map()
-  def question(%_{} = step, context, output) do
-    if commands(step, context) == [Phases.e2e_tests_command()],
-      do: EndToEndTests.timeout_question(context, step.no_result_limit, output_excerpt(output)),
-      else: no_result_question(step, context, output)
-  end
+  def question(%_{id: "e2e_tests"} = step, context, output),
+    do: EndToEndTests.timeout_question(context, step.no_result_limit, output_excerpt(output))
 
-  defp no_result_question(step, context, output) do
+  def question(%_{} = step, context, output) do
     name = ticket_name(context)
     title = PlainWords.scrub(step.title)
     times = step.no_result_limit

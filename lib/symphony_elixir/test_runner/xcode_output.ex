@@ -18,9 +18,11 @@ defmodule SymphonyElixir.TestRunner.XcodeOutput do
 
     case Enum.split_while(reversed, &(&1 != "Failing tests:")) do
       {_lines, []} -> nil
-      {after_it, _before} -> after_it |> Enum.reverse() |> Enum.take_while(&(&1 != "" and not String.starts_with?(&1, "**"))) |> listed()
+      {after_it, _before} -> after_it |> Enum.reverse() |> Enum.take_while(&test?/1) |> listed()
     end
   end
+
+  defp test?(line), do: line != "" and not String.starts_with?(line, "**")
 
   defp listed([]), do: nil
   defp listed(tests), do: Enum.uniq(tests)

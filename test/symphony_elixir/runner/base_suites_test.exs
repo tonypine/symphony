@@ -25,7 +25,8 @@ defmodule SymphonyElixir.Runner.BaseSuitesTest do
     - {name: Other, kind: frontend, platform: macos, path: macos, source: Package.swift}
   """
 
-  @app %Product{name: "App", kind: :frontend, platform: :macos, path: "macos", e2e: %Product.E2e{tool: "xcuitest", run: "xcodebuild test -scheme Ticket", needs: [:desktop]}}
+  @e2e %Product.E2e{tool: "xcuitest", run: "xcodebuild test -scheme Ticket", needs: [:desktop]}
+  @app %Product{name: "App", kind: :frontend, platform: :macos, path: "macos", e2e: @e2e}
 
   setup do
     home = Path.join(System.tmp_dir!(), "base suites #{System.unique_integer([:positive])}")
@@ -94,7 +95,8 @@ defmodule SymphonyElixir.Runner.BaseSuitesTest do
   test "a command that cannot start is why it did not run, and a worktree that stays is logged", ctx do
     log =
       capture_log(fn ->
-        options = [desktop_jobs: fn _context, _products, _deadline -> flunk("a suite ran") end, run_command: fn _line, _directory, _env, _timeout -> {:error, :enoent} end]
+        never = fn _context, _products, _deadline -> flunk("a suite ran") end
+        options = [desktop_jobs: never, run_command: fn _line, _directory, _env, _timeout -> {:error, :enoent} end]
         assert BaseSuites.run(%{workspace: ctx.workspace, run_id: "run-1"}, @app, deadline(), options) == {:not_run, "it could not be checked out: :enoent"}
       end)
 

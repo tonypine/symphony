@@ -170,9 +170,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   # The manifest's `prepare` commands, in the workspace, before its desktop suites.
   defp prepare(context, [_ | _], shell, deadline, output) do
-    if option(context, :desktop_jobs),
-      do: context.manifest |> RepoManifest.prepare_commands() |> Enum.reduce_while({:ok, output}, &prepare_with(&1, &2, shell, deadline)),
-      else: {:ok, output}
+    commands = if option(context, :desktop_jobs), do: RepoManifest.prepare_commands(context.manifest), else: []
+    Enum.reduce_while(commands, {:ok, output}, &prepare_with(&1, &2, shell, deadline))
   end
 
   defp prepare(_context, [], _shell, _deadline, output), do: {:ok, output}
@@ -212,8 +211,11 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
       jobs ->
         started_ms = System.monotonic_time(:millisecond)
 
-        case jobs.(context, products, deadline) do
-          {:ok, ran, printed} -> {:ok, results ++ ran, output <> printed, System.monotonic_time(:millisecond) - started_ms}
+        ran = jobs.(context, products, deadline)
+        took_ms = System.monotonic_time(:millisecond) - started_ms
+
+        case ran do
+          {:ok, ran, printed} -> {:ok, results ++ ran, output <> printed, took_ms}
           {:timeout, printed} -> {:timeout, output <> printed}
           {:could_not_run, why, printed} -> {:could_not_run, why, output <> printed}
         end
@@ -231,10 +233,12 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
     case {failing, Enum.reject(failing, &match?({:same, _tests}, &1.on_base))} do
       {[], []} -> {:ok, {output, 0}}
-      {failing, []} -> {:ask, output <> summary(failing), base_question(context, Enum.flat_map(failing, &elem(&1.on_base, 1)))}
+      {failing, []} -> {:ask, output <> summary(failing), base_question(context, same_tests(failing))}
       {failing, own} -> {:ok, {output <> summary((failing -- own) ++ own), 1}, details(failures(own))}
     end
   end
+
+  defp same_tests(failing), do: for(%{on_base: {:same, tests}} <- failing, test <- tests, do: test)
 
   defp passed?(%Product{e2e: %{tool: "xcuitest"}}, 0, printed), do: ran_a_test?(printed)
   defp passed?(_product, status, _printed), do: status == 0

@@ -89,7 +89,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
 
   # A change to the App, whose desktop suite prints `printed`, and what it does where the ticket branched.
   defp failing_app(ctx, printed, base) do
-    context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {65, printed}}), base_suite: fn _context, %{name: "App"}, _deadline -> base end)
+    base_suite = fn _context, %{name: "App"}, _deadline -> base end
+    context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {65, printed}}), base_suite: base_suite)
   end
 
   defp question(id), do: Questions.find({:ticket, @repo_key, @issue_id}, id)
@@ -305,8 +306,9 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
 
       for {printed, base, note} <- [
             {ours, {:ran, 0, executed(4)}, "These tests do not fail where the ticket branched:\n    HomeTests.testDrag(): testDrag broke"},
-            {xcode(~w(testDrag), 2), {:ran, 65, xcode(~w(testDrag), 4)}, "It fails where the ticket branched too, but the two runs' failing tests could not be compared."},
+            {xcode(~w(testDrag), 2), {:ran, 65, xcode(~w(testDrag), 4)}, "It fails where the ticket branched too, but"},
             {"built\nno list\n", {:ran, 65, xcode(~w(testDrag), 4)}, "It fails where the ticket branched too, but"},
+            {ours, {:ran, 65, "Failing tests:\n\tHomeTests.testDrag()\n"}, "the two runs' failing tests could not be compared."},
             {"built\nno list\n", {:ran, 0, executed(4)}, "It passes where the ticket branched.\n    built\n    no list\n"},
             {ours, {:not_run, "it has no such suite"}, "It was not run where the ticket branched, to tell whose failure it is: it has no such suite."}
           ] do
@@ -321,14 +323,17 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
         {:ok, [{app, 65, xcode(~w(testDrag), 4)}], ""}
       end
 
-      context = context(ctx, ["macos/a.swift"], desktop_jobs: slow, base_suite: fn _context, _product, _deadline -> flunk("run where the ticket branched") end)
+      never = fn _context, _product, _deadline -> flunk("run where the ticket branched") end
+      context = context(ctx, ["macos/a.swift"], desktop_jobs: slow, base_suite: never)
       assert {:ok, {output, 1}, _details} = EndToEndTests.run(context, 600, fn _line, _timeout -> {:ok, {"", 0}} end)
       assert output =~ "to tell whose failure it is: the step's time left is too short."
     end
 
     test "another suite of the ticket's own sends the step to the code with that one alone", ctx do
       web_suite!(ctx.repo, "echo it broke; exit 3\n")
-      context = %{failing_app(ctx, xcode(~w(testDrag), 4), {:ran, 65, xcode(~w(testDrag), 4)}) | changes: %{changed: ["web/a.ts", "macos/a.swift"], existing: [], tests: []}}
+      printed = xcode(~w(testDrag), 4)
+      changes = %{changed: ["web/a.ts", "macos/a.swift"], existing: [], tests: []}
+      context = %{failing_app(ctx, printed, {:ran, 65, printed}) | changes: changes}
       assert {:turn, %{id: "code"}, _carry} = walk(context)
       assert [%{failures: [%{product: "Web"}], reason: "Failed: the Web suite (playwright) exited 3: it broke"}] = completed()
     end
@@ -361,6 +366,10 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       context = context(ctx, ["web/a.ts"], desktop_jobs: jobs())
       assert {:ok, {output, 0}} = EndToEndTests.run(context, 1_000, fn _line, _timeout -> {:ok, {"", 0}} end)
       refute output =~ "Prepare"
+    end
+
+    test "a manifest with no toolchain prepares nothing" do
+      assert RepoManifest.prepare_commands(%RepoManifest{version: 6}) == []
     end
 
     test "a prepare command that fails sends the step back to the code with its output", ctx do

@@ -61,8 +61,9 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, AppServices, BaseSuites, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{KnownFacts, QaSteps, RunServices, Steers, UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{Answers, AppServices, BaseSuites, DesktopJobs, Git, Mcp, Prepare}
+  alias SymphonyElixir.Runner.{KnownFacts, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
+  alias SymphonyElixir.Runner.{UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.UsageLimit
 
