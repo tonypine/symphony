@@ -19,9 +19,9 @@ defmodule SymphonyElixir.TraceRecord do
   that does not exist, or only partly, and that nobody owns is a major gap, whatever the reviewer
   called it.
 
-  A string longer than its field holds is cut, and one that only explains (the evidence, the proof)
-  may be left out, which reads as what could not be read: a trace is a long turn's work, never refused
-  for it.
+  Nothing of a trace is cut: a string longer than its field holds, or a longer list, refuses the
+  trace with why. A string that only explains (the evidence, the proof) may be left out, which reads
+  as what could not be read.
   """
 
   @exists ~w(yes partly no)
@@ -29,14 +29,16 @@ defmodule SymphonyElixir.TraceRecord do
   @marks ~w(closed partly open)
   @max_segments 60
   @max_gaps 40
-  @short 300
-  @long 1_500
+  # Far over what a real trace holds.
+  @id 200
+  @short 1_000
+  @long 5_000
   @no_owner ~r/\A\s*(|-|none|none needed|not needed|nobody|no one|no owner|unowned|unknown|n\/a)\s*\.?\s*\z/i
 
   @unread "The reviewer could not read it."
   # A field is how long its text may be, with what it reads as when it is left out, for one that may be.
-  @segment_texts [id: 20, name: 200, where: @short, evidence: {@long, @unread}]
-  @gap_texts [segment: 200, missing: @long, would_cause: @long, suggested_fix: @long]
+  @segment_texts [id: @id, name: @short, where: @short, evidence: {@long, @unread}]
+  @gap_texts [segment: @id, missing: @long, would_cause: @long, suggested_fix: @long]
   @gap_fields [:segment, :missing, :would_cause, :suggested_fix, :severity, :needs_director]
 
   @earlier_schema %{
@@ -102,7 +104,7 @@ defmodule SymphonyElixir.TraceRecord do
   }
 
   @event_gap [
-    segment: {:string, 200},
+    segment: {:string, @id},
     missing: {:string, @long},
     would_cause: {:string, @long},
     suggested_fix: {:string, @long},
@@ -114,8 +116,8 @@ defmodule SymphonyElixir.TraceRecord do
       {:list,
        {:map,
         [
-          id: {:string, 20},
-          name: {:string, 200},
+          id: {:string, @id},
+          name: {:string, @short},
           where: {:string, @short},
           exists: {:enum, @exists},
           evidence: {:string, @long},
@@ -126,7 +128,7 @@ defmodule SymphonyElixir.TraceRecord do
     earlier:
       {:list,
        {:map,
-        [id: {:string, 20}, state: {:enum, @marks}, proof: {:string, @long}] ++
+        [id: {:string, @id}, state: {:enum, @marks}, proof: {:string, @long}] ++
           for({name, spec} <- @event_gap, do: {name, {:optional, spec}})}}
   ]
 
@@ -236,7 +238,13 @@ defmodule SymphonyElixir.TraceRecord do
   end
 
   defp collect(entries, name, read) do
-    read_entries = entries |> Enum.take(most(name)) |> Enum.map(&if(is_map(&1), do: read.(&1), else: {:error, "must be an object"}))
+    if length(entries) > most(name),
+      do: {:error, "`#{name}` lists #{length(entries)} entries, and it may list at most #{most(name)}"},
+      else: read_each(entries, name, read)
+  end
+
+  defp read_each(entries, name, read) do
+    read_entries = Enum.map(entries, &if(is_map(&1), do: read.(&1), else: {:error, "must be an object"}))
 
     case List.keyfind(read_entries, :error, 0) do
       nil -> {:ok, Enum.map(read_entries, &elem(&1, 1))}
@@ -253,8 +261,10 @@ defmodule SymphonyElixir.TraceRecord do
 
   defp segment(entry) do
     with {:ok, texts} <- texts(entry, @segment_texts),
-         {:ok, exists} <- choice(entry, :exists, @exists) do
-      {:ok, Map.merge(texts, %{exists: exists, owner: optional_text(entry, :owner), tested_by: optional_text(entry, :tested_by)})}
+         {:ok, exists} <- choice(entry, :exists, @exists),
+         {:ok, owner} <- text(entry, :owner, @short),
+         {:ok, tested_by} <- text(entry, :tested_by, @short) do
+      {:ok, Map.merge(texts, %{exists: exists, owner: owner, tested_by: tested_by})}
     end
   end
 
@@ -266,7 +276,7 @@ defmodule SymphonyElixir.TraceRecord do
   end
 
   defp mark(entry) do
-    with {:ok, texts} <- texts(entry, id: 20, proof: {@long, @unread}),
+    with {:ok, texts} <- texts(entry, id: @id, proof: {@long, @unread}),
          {:ok, state} <- choice(entry, :state, @marks) do
       {:ok, Map.put(texts, :state, state)}
     end
@@ -304,21 +314,22 @@ defmodule SymphonyElixir.TraceRecord do
     Enum.reduce_while(fields, {:ok, %{}}, fn {name, field}, {:ok, texts} ->
       {max, left_out} = if is_tuple(field), do: field, else: {field, nil}
 
-      case text(entry, name, max) || left_out do
-        nil -> {:halt, {:error, "needs a non-empty `#{name}`"}}
-        text -> {:cont, {:ok, Map.put(texts, name, text)}}
+      case text(entry, name, max) do
+        {:ok, nil} when is_nil(left_out) -> {:halt, {:error, "needs a non-empty `#{name}`"}}
+        {:ok, text} -> {:cont, {:ok, Map.put(texts, name, text || left_out)}}
+        {:error, _why} = refused -> {:halt, refused}
       end
     end)
   end
 
-  defp optional_text(entry, name), do: text(entry, name, @short)
-
+  # The text a field holds, nil for none.
   defp text(entry, name, max) do
-    with text when is_binary(text) <- field(entry, name),
-         text when text != "" <- String.trim(text) do
-      String.slice(text, 0, max)
-    else
-      _blank -> nil
+    text = with text when is_binary(text) <- field(entry, name), do: String.trim(text)
+
+    cond do
+      not is_binary(text) or text == "" -> {:ok, nil}
+      String.length(text) > max -> {:error, "holds #{String.length(text)} characters in `#{name}`, which may hold at most #{max}"}
+      true -> {:ok, text}
     end
   end
 

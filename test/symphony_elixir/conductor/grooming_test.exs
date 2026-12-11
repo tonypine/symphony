@@ -401,7 +401,10 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     test "creates the sub-tickets in the record and parks the ticket, whose run does not start, with Linear down", ctx do
       # Linear refuses every create: the split is made in Symphony's record and its copies come later.
       Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, {:error, :linear_down})
-      capture_log(fn -> assert groom_through(ctx, planned(%{"shape" => "split", "sub_tickets" => subs()})) == :again end)
+      # As long as the ask a real draft lost the end of.
+      long = String.pad_trailing("Add the filter.", 4_830, " It keeps the sort.") <> "!"
+      entries = List.update_at(subs(), 0, &Map.put(&1, "ask", long))
+      capture_log(fn -> assert groom_through(ctx, planned(%{"shape" => "split", "sub_tickets" => entries})) == :again end)
 
       assert_received {:memory_tracker_state_update, parent_id, "Waiting on sub-tickets"}
       assert parent_id == ctx.issue_id
@@ -414,6 +417,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       parent_identifier = ctx.issue.identifier
       api_record = record_of(api)
       assert %{phase: "Todo", title: "The API", depends_on: [], parent: %{identifier: ^parent_identifier}} = api_record
+      assert [%{source: "parent", text: ^long}] = TicketPlan.ask(api_record.issue_id)
       assert %{phase: "Todo", title: "The list", depends_on: [%{issue_id: api_id}]} = list_record = record_of(list)
       assert api_id == api_record.issue_id
       assert TicketState.linear_behind?(api_record) and TicketState.linear_behind?(list_record)
@@ -614,17 +618,18 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert length(events(ctx.issue_id, "plan.drafted")) == 6
     end
 
-    test "words of the Director's own go to the next draft and to its reviewer, as what is asked", ctx do
+    test "words of the Director's own go whole to the next draft and to its reviewer, as what is asked", ctx do
       rounds(ctx, [2, 2, 2])
       assert step(ctx, 0) == :held
-      answer!(ctx, open_question(ctx), "Keep the sort order too.")
+      words = String.duplicate("Mind the empty list. ", 100) <> "Keep the sort order too."
+      answer!(ctx, open_question(ctx), words)
       flush()
 
       assert step(ctx, 0) == :again
       assert_received {:drafting, facts}
       assert Jason.encode!(facts) =~ "Keep the sort order too."
       assert step(ctx, 0) == :again
-      assert_received {:review, %{"messages" => ["Keep the sort order too."]}}
+      assert_received {:review, %{"messages" => [^words]}}
       assert step(ctx, 0) == :ok
     end
 
@@ -715,6 +720,42 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       on_exit(fn -> :mnesia.change_table_access_mode(@events_table, :read_write) end)
       {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_only)
       capture_log(fn -> assert {:wait, "the ticket's record could not be written" <> _why} = groom(ctx, split) end)
+    end
+
+    test "a draft whose text is too long goes back to its turn with the field and the limit, and nothing of it is cut", ctx do
+      test = self()
+      removed = %{"kind" => "evidence", "statement" => "The old call is gone.", "type" => "removed", "search" => String.duplicate("x", 201)}
+      checks = written()["checks"]
+
+      turn = fn _plan, _issue, run_id, prompt ->
+        send(test, {:asked, run_id, prompt})
+        planned(%{"checks" => if(prompt =~ "Symphony refused your answer", do: checks, else: checks ++ [removed])})
+      end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :again end)
+      assert_received {:asked, run_id, _prompt}
+      assert_received {:asked, ^run_id, given_back}
+      assert given_back =~ "`plan.checks[3].search` holds 201 characters, and it may hold at most 200"
+      assert [%{payload: %{checks: [_outcome, _evidence]}}] = events(ctx.issue_id, "plan.drafted")
+      assert status_notes(ctx.issue_id) == []
+    end
+
+    test "a trace whose gap is too long is a step that failed, with the field and the limit", ctx do
+      assert step(ctx, 0) == :again
+      long = trace([%{major(1) | "missing" => String.duplicate("x", 5_001)}])
+      review = fn _plan, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(long)], 1} end
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: review, worker_host: "elsewhere") == :again end)
+      assert events(ctx.issue_id, "plan.traced") == []
+      assert [note] = status_notes(ctx.issue_id)
+      assert note =~ "an entry of `gaps` holds 5001 characters in `missing`, which may hold at most 5000"
+
+      # One as long as a trace holds is kept whole, and the next draft reads it.
+      whole = trace([%{major(1) | "missing" => String.duplicate("x", 5_000)}])
+      assert Conductor.run(plan(ctx), ctx.issue, turn: fn _plan, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(whole)], 1} end, worker_host: "elsewhere") == :again
+      flush()
+      assert step(ctx, 0) == :again
+      assert_received {:drafting, %{"open_gaps" => [%{"missing" => missing}]}}
+      assert String.length(missing) == 5_000
     end
 
     test "a session on the earlier gaps that marks none is a step that failed", ctx do

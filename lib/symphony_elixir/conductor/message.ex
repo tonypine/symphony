@@ -422,7 +422,7 @@ defmodule SymphonyElixir.Conductor.Message do
   defp capped(facts), do: facts
 
   defp about(facts, %{message: %{event: %Event{type: "ask.recorded"} = ask}}) do
-    new_ask = %{event_id: ask.id, source: field(ask, :source), from: field(ask, :from), text: Facts.cut(field(ask, :text), 6_000)}
+    new_ask = %{event_id: ask.id, source: field(ask, :source), from: field(ask, :from), text: Facts.cut(field(ask, :text), @message_max)}
     Map.merge(facts, %{new_ask: new_ask, rules: @new_ask})
   end
 

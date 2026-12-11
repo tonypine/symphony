@@ -163,7 +163,8 @@ defmodule SymphonyElixir.Conductor.Facts do
   @spec plan_rule() :: String.t()
   def plan_rule, do: @plan_rule
 
-  @plan_text_max 6_000
+  # What was asked and the plan reach a turn whole: at least as long as both may be.
+  @plan_text_max 100_000
   @max_siblings 20
   # The key `SymphonyElixir.Conductor.Grooming` counts a failed try under: `grooming.try:<n>`.
   @grooming_try_key "grooming.try:"
@@ -579,7 +580,7 @@ defmodule SymphonyElixir.Conductor.Facts do
         payload(answered, :question_id) in asked,
         is_nil(payload(answered, :option)),
         text = payload(answered, :answer),
-        do: cut(text, @text_max)
+        do: cut(text, @message_text_max)
   end
 
   defp loop_questions(events) do
@@ -807,7 +808,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       %{
         event_id: answered.id,
         question: payload(answered, :title) || Map.get(titles, payload(answered, :question_id)),
-        answer: cut(payload(answered, :answer), @text_max),
+        answer: cut(payload(answered, :answer), @message_text_max),
         option: payload(answered, :option)
       }
     end)

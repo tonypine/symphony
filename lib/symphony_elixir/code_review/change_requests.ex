@@ -16,7 +16,8 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
   @restart_signal "restart"
   @event_types ["verdict.recorded", "phase.entered", "note"]
   @segment_chars 200
-  @text_chars 1_500
+  # As long as a trace keeps them (`SymphonyElixir.TraceRecord`).
+  @text_chars 5_000
 
   @typedoc """
   One thing a change request asked for, in the shape of a trace's gap

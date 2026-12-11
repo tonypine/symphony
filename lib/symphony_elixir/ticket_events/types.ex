@@ -293,7 +293,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `height` and the `appearance`, `light` or `dark`) and the state it is walked on (`walked_on`: each
   repo-relative seed or fixture `path` and whether it `holds` it already, `present`, or the change
   adds it, `added`). Both are optional, so a plan written before them still reads. A sub-ticket entry has a `key` (`s1`), a `title` (at most 120),
-  an `ask` (at most 4,000), the sibling keys whose merge it waits on (`after`), a `repo` when it is
+  an `ask` (at most 20,000), the sibling keys whose merge it waits on (`after`), a `repo` when it is
   not the parent's and the `identifier` Symphony fills once the ticket exists.
 
   Three types, all machine-only, are the loop a first plan goes through before it is written
@@ -560,7 +560,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
                     [
                       key: {:string, 20},
                       title: {:string, 120},
-                      ask: {:string, 4_000},
+                      ask: {:string, 20_000},
                       after: {:optional, {:list, {:string, 20}}},
                       repo: {:optional, {:string, 200}},
                       identifier: {:optional, {:string, 50}}
@@ -1577,7 +1577,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional:
         [
           sub_tickets: {:list, @plan_sub_ticket, 12},
-          answers: {:list, {:map, [gap: {:string, 20}, answer: {:string, 1_000}]}, 100},
+          answers: {:list, {:map, [gap: {:string, 20}, answer: {:string, 3_000}]}, 100},
           update: {:string, 1_200},
           services: {:list, {:string, 100}, 8}
         ] ++ @signal,

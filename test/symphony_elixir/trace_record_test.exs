@@ -111,9 +111,15 @@ defmodule SymphonyElixir.TraceRecordTest do
     assert [%{state: "closed", proof: "The reviewer could not read it."}] = trace.earlier
   end
 
-  test "a long string is cut, never refused" do
-    assert {:ok, %{gaps: [%{missing: missing}]}} = TraceRecord.parse(answer(%{"gaps" => [gap(%{"missing" => String.duplicate("a", 5_000)})]}))
-    assert String.length(missing) == 1_500
+  test "nothing is cut: a string or a list over its limit refuses the trace" do
+    long = String.duplicate("a", 5_000)
+    assert {:ok, %{gaps: [%{missing: ^long}]}} = TraceRecord.parse(answer(%{"gaps" => [gap(%{"missing" => long})]}))
+
+    assert {:error, "an entry of `gaps` holds 5001 characters in `missing`, which may hold at most 5000"} =
+             TraceRecord.parse(answer(%{"gaps" => [gap(%{"missing" => long <> "a"})]}))
+
+    assert {:error, "an entry of `segments` holds 1001 characters in `owner`" <> _} = TraceRecord.parse(answer(%{"segments" => [segment(%{"owner" => String.duplicate("a", 1_001)})]}))
+    assert {:error, "`gaps` lists 41 entries, and it may list at most 40"} = TraceRecord.parse(answer(%{"gaps" => List.duplicate(gap(), 41)}))
   end
 
   test "the schema asks for the fields the trace reads" do

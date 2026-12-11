@@ -1202,14 +1202,16 @@ defmodule SymphonyElixir.Conductor.MessageTest do
     end
 
     test "a new ask from the parent makes a ticket with a plan write it again", ctx do
-      {:ok, ask} = TicketPlan.record_ask("default", ctx.issue_id, "Read the renamed field.", source: "parent", from: ctx.parent.issue_identifier)
+      asked = String.duplicate("Read the renamed field. ", 300) <> "Keep the old one."
+      {:ok, ask} = TicketPlan.record_ask("default", ctx.issue_id, asked, source: "parent", from: ctx.parent.issue_identifier)
       written = {:ok, [Jason.encode!(%{"plan" => Map.delete(answered_plan(), "reason"), "update" => nil})], 100}
 
       assert Message.recalibrate(ctx.issue_id, ask, opts(%{"message" => written})) == :ok
 
       assert_received {:turn, "message", prompt}
       facts = prompt |> String.split("carries that event's id):\n\n") |> List.last() |> Jason.decode!()
-      assert %{"event_id" => _id, "source" => "parent", "from" => _from, "text" => "Read the renamed field."} = facts["new_ask"]
+      assert %{"event_id" => _id, "source" => "parent", "from" => _from, "text" => ^asked} = facts["new_ask"]
+      assert asked in Enum.map(facts["conversation"], & &1["text"])
       assert facts["rules"] =~ "Write the plan again"
       refute Map.has_key?(facts, "message")
       assert %{version: 2, by: "recalibration", reason: reason} = TicketPlan.current(ctx.issue_id)

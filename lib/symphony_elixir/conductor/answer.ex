@@ -40,16 +40,16 @@ defmodule SymphonyElixir.Conductor.Answer do
       `shape` (`single` or `split`), `layers` (the names of `layers/0` it gives, each once: a name
       outside it is dropped, `engine` reads as `logic`, its older name, and a missing or empty
       list reads as none, so layers never refuse a plan), `summary` (for a person,
-      cut to 600 characters), `text` (for agents, cut to 12,000), `checks` (at least one, at most 30,
+      cut to 600 characters), `text` (for agents, at most 12,000), `checks` (at least one, at most 30,
       and at least one of kind `outcome`), `size` (`tokens` and `runs`, whole numbers) and, for a
       split, `sub_tickets` (at least one, at most 12). A check holds a `kind` (`outcome` or `evidence`), a
-      `statement` (cut to 600) and its `type`, one of `SymphonyElixir.CheckType.types/0` (`test`,
+      `statement` (at most 600) and its `type`, one of `SymphonyElixir.CheckType.types/0` (`test`,
       `qa_step`, `design_match`, `removed`), which fixes how it is proved: the stored check's
       `proof` is the type's (`SymphonyElixir.CheckType.proof/1`). A `removed` check also gives
-      the text to `search` for (one line, cut to 200) and may give the repo-relative `path` to
+      the text to `search` for (one line, at most 200) and may give the repo-relative `path` to
       search under; a `qa_step` check
       also the `action` and what to `expect`, and any check may say the app `state` it needs (each
-      cut to 400), the `size` it is walked at (`normal`, `wide`) and a Gallery `story`. A `qa_step` check also says, in fixed shapes read as data, where it is
+      at most 400), the `size` it is walked at (`normal`, `wide`) and a Gallery `story`. A `qa_step` check also says, in fixed shapes read as data, where it is
       walked, `setting`: `{"source": "fixture" | "live", "fixture": <the repo-relative path of the
       fixture directory, only with "fixture">, "page": <where the walk starts: `{"view": <a page of
       the window, by the name or title `SymphonyElixir.QaPages.named/1` reads, stored as
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       Grooming's answer (`qa_setting: true`) must give both on every `qa_step` check; any turn's answer
       that gives one in another shape is refused, with the field's path
       (`plan.checks[2].setting.appearance`). Other types carry neither. A sub-ticket
-      holds a `title` (cut to 120) and an `ask` (cut to 4,000), the sibling keys it waits `after`,
+      holds a `title` (cut to 120) and an `ask` (at most 20,000), the sibling keys it waits `after`,
       a `repo`, and the `identifier` of a sub-ticket the ticket already has, which is adopted
       instead of created. A check keeps the `id` it gives and is left without one otherwise:
       `SymphonyElixir.TicketPlan.write/4` names the checks. A sub-ticket with no `key` gets
@@ -103,7 +103,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       and no `ask`. `plan: :optional` reads a plan when the
       answer holds one (`child_message`). Its `instructions` may be null;
     * `new_ticket` (`new_ticket: true`, a message on a finished ticket): null, or the ticket to
-      create for what the message asks: a `title` (cut to 120), an `ask` (cut to 4,000) and
+      create for what the message asks: a `title` (cut to 120), an `ask` (at most 20,000) and
       optionally a `repo`. One that misses its shape is dropped and logged;
     * `waive` (`waive: true`): the checks of the plan nobody can prove the way the plan says, each
       `{"check_id": ..., "reason": ...}` (the reason cut to 1,000 characters); an entry that misses
@@ -116,8 +116,8 @@ defmodule SymphonyElixir.Conductor.Answer do
       null.
 
     * `answers` (`gap_answers: true`, Grooming's): what the plan answers to each major gap of the
-      last trace of its draft, each `{"gap": <the gap's id>, "answer": ...}`; an entry that misses
-      its shape is dropped.
+      last trace of its draft, each `{"gap": <the gap's id>, "answer": ...}` (the answer at most 3,000
+      characters); an entry that misses its shape is dropped.
 
     * `prove` (`prove: true`, every turn's): the open checks of the plan that a QA pass's
       own record already proves, each `{"check_id": ..., "evidence": ..., "details": ...}`: the id
@@ -146,9 +146,12 @@ defmodule SymphonyElixir.Conductor.Answer do
       blank or missing stage or reason) is refused with why, as a malformed `route` is, since it
       decides a move.
 
-  A text longer than its limit is cut to it at a sentence or word boundary (`Facts.fit/2`) and
-  logged, never refused; only an answer that is not readable (not JSON, a wrong type, a blank
-  required text) is.
+  A text an agent builds from or Symphony matches (a plan's `text`, its checks, a sub-ticket's `ask`
+  and `key`, a new ticket's `ask`, the `answers` to a trace's gaps) is never cut: one over its limit
+  refuses the answer, with the field and the limit, so the turn writes it again (a `tree` operation
+  is left out instead, as one that misses its shape is). Any other text longer than its limit is cut
+  to it at a sentence or word boundary (`Facts.fit/2`) and logged. Besides, only an answer that is
+  not readable (not JSON, a wrong type, a blank required text) is refused.
 
   A watch turn (`watch: true`) may leave `instructions` null. An answer that misses the schema is
   refused with why, in plain words: a malformed `route` too, since it decides a move.
@@ -189,6 +192,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   @check_sizes ~w(normal wide)
   @check_statement_max 600
   @check_walk_max 400
+  # What a check may say besides its statement, and how long each may be.
+  @check_texts [id: 20, state: @check_walk_max, action: @check_walk_max, expect: @check_walk_max, story: 200]
   # A QA check's `setting`: a committed fixture directory or Symphony's live server.
   @setting_sources ~w(fixture live)
   # Whether the seed and fixtures hold a state a QA check is walked on (`present`), or the change adds it (`added`).
@@ -200,14 +205,15 @@ defmodule SymphonyElixir.Conductor.Answer do
     "setting" => "where it is walked: its `source`, `page`, `window` and `appearance`",
     "walked_on" => "the state it is walked on: each seed or fixture path and what it `holds`"
   }
-  @sub_ticket_ask_max 4_000
+  # Far over what a real sub-ticket is asked: the whole ask is what its runs build from.
+  @sub_ticket_ask_max 20_000
   @id_max 20
   @operations ~w(add cancel rewrite stop reorder depend)
   @places ~w(first last)
   @operations_max 10
   @reason_max 1_000
   @max_gap_answers 100
-  @gap_answer_max 1_000
+  @gap_answer_max 3_000
   @waivers_max 20
 
   @type t :: %{
@@ -352,15 +358,17 @@ defmodule SymphonyElixir.Conductor.Answer do
          {:ok, move} <- move(Map.get(answer, "move")),
          asks? = message == true and Map.get(answer, "ask") == true and is_nil(ask_person),
          read_plan = {Keyword.get(opts, :sub_tickets, :required), Keyword.get(opts, :qa_setting, false)},
+         {:ok, gap_answers} <- if(Keyword.get(opts, :gap_answers, false), do: gap_answers(Map.get(answer, "answers")), else: {:ok, []}),
+         {:ok, new_ticket} <- if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket")), else: {:ok, nil}),
          {:ok, plan} <- plan(Map.get(answer, "plan"), plan_read(plan_opt, asks?, answer), ask_person, read_plan) do
       read = %{instructions: instructions, update: update, refs: refs, ask_person: ask_person, steer: steer, stop: stop, blocks: blocks(Map.get(answer, "blocks"))}
       resume? = message == true and Map.get(answer, "resume") == true and is_nil(ask_person)
-      read = read |> Map.merge(%{route: route, move: move, plan: plan, ask: asks?, resume: resume?}) |> Map.merge(extras(answer, opts))
+      read = read |> Map.merge(%{route: route, move: move, plan: plan, ask: asks?, resume: resume?, answers: gap_answers, new_ticket: new_ticket}) |> Map.merge(extras(answer, opts))
       {:ok, read}
     end
   end
 
-  # What only some turns' answers are read for: the tree, a new ticket, the waivers, the hold.
+  # What only some turns' answers are read for: the tree, the waivers, the hold.
   defp extras(answer, opts) do
     tree? = Keyword.get(opts, :tree, false)
     {operations, dropped} = if tree?, do: operations(Map.get(answer, "tree")), else: {[], []}
@@ -369,24 +377,31 @@ defmodule SymphonyElixir.Conductor.Answer do
       done: tree? and Map.get(answer, "done") == true,
       tree: operations,
       dropped: dropped,
-      new_ticket: if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket"))),
       waive: if(Keyword.get(opts, :waive, false), do: waivers(Map.get(answer, "waive")), else: []),
       settle: if(Keyword.get(opts, :settle, false), do: settlements(Map.get(answer, "settle")), else: []),
       prove: if(Keyword.get(opts, :prove, false), do: proofs(Map.get(answer, "prove")), else: []),
       services: services(Map.get(answer, "services")),
-      answers: if(Keyword.get(opts, :gap_answers, false), do: gap_answers(Map.get(answer, "answers")), else: []),
       hold: if(Keyword.get(opts, :hold, false), do: hold(Map.get(answer, "hold")))
     }
   end
 
   # What the plan answers to each gap of the last trace. One that misses its shape is dropped.
+  defp gap_answers(answers) when is_list(answers) and length(answers) > @max_gap_answers,
+    do: {:error, "`answers` lists #{length(answers)} entries, and an answer holds at most #{@max_gap_answers}"}
+
   defp gap_answers(answers) when is_list(answers) do
-    for %{"gap" => gap} = answer when is_binary(gap) <- Enum.take(answers, @max_gap_answers),
-        text = optional_text(answer, "answer", @gap_answer_max, "answers"),
-        do: %{gap: String.slice(String.trim(gap), 0, @id_max), answer: text}
+    Enum.reduce_while(answers, {:ok, []}, fn answer, {:ok, read} ->
+      with %{} <- answer,
+           {:ok, %{gap: gap, answer: text}} <- whole_texts(answer, [gap: @id_max, answer: @gap_answer_max], "answers") do
+        {:cont, {:ok, read ++ [%{gap: gap, answer: text}]}}
+      else
+        {:error, _why} = refused -> {:halt, refused}
+        _malformed -> {:cont, {:ok, read}}
+      end
+    end)
   end
 
-  defp gap_answers(_none), do: []
+  defp gap_answers(_none), do: {:ok, []}
 
   # The services the ticket's runs start with: the names of a list, nil for anything else.
   defp services(services) when is_list(services), do: services |> names() |> Enum.take(TicketServices.max())
@@ -417,13 +432,14 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp plan_read(_opt, _asks?, _answer), do: false
 
   # The ticket a message on a finished ticket asks for; one that misses its shape is dropped.
-  defp new_ticket(nil), do: nil
+  defp new_ticket(nil), do: {:ok, nil}
 
   defp new_ticket(%{} = ticket) do
     with title when is_binary(title) <- optional_text(ticket, "title", @ticket_title_max, "new_ticket"),
-         ask when is_binary(ask) <- optional_text(ticket, "ask", @sub_ticket_ask_max, "new_ticket") do
-      put_text(%{title: title, ask: ask}, :repo, ticket, 200, "new_ticket")
+         {:ok, ask} when is_binary(ask) <- whole_text(ticket, "ask", @sub_ticket_ask_max, "new_ticket") do
+      {:ok, put_text(%{title: title, ask: ask}, :repo, ticket, 200, "new_ticket")}
     else
+      {:error, _why} = refused -> refused
       _malformed -> dropped_new_ticket()
     end
   end
@@ -432,7 +448,7 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp dropped_new_ticket do
     Logger.warning("Conductor answer's `new_ticket` was dropped: it needs a `title` and an `ask`")
-    nil
+    {:ok, nil}
   end
 
   # The waivers that are well formed, one per check; the rest are dropped one by one and logged.
@@ -532,7 +548,7 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp operation("add", operation, where) do
     with {:ok, title} <- needed(operation, "title", @ticket_title_max, where, "an `add` needs a `title` and an `ask`"),
-         {:ok, ask} <- needed(operation, "ask", @sub_ticket_ask_max, where, "an `add` needs a `title` and an `ask`") do
+         {:ok, ask} <- needed_ask(operation, where, "an `add` needs a `title` and an `ask`") do
       %{title: title, ask: ask, after: names(Map.get(operation, "after"))}
       |> put_text(:repo, operation, 200, where)
       |> put_text(:before, operation, 50, where)
@@ -543,7 +559,7 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp operation("rewrite", operation, where) do
     with {:ok, ticket} <- needed(operation, "ticket", 50, where, "a `rewrite` needs the `ticket` and its new `ask`"),
-         {:ok, ask} <- needed(operation, "ask", @sub_ticket_ask_max, where, "a `rewrite` needs the `ticket` and its new `ask`") do
+         {:ok, ask} <- needed_ask(operation, where, "a `rewrite` needs the `ticket` and its new `ask`") do
       {:ok, %{ticket: ticket, ask: ask, stop: Map.get(operation, "stop") == true}}
     end
   end
@@ -578,6 +594,10 @@ defmodule SymphonyElixir.Conductor.Answer do
     end
   end
 
+  defp needed_ask(operation, where, why) do
+    with {:ok, nil} <- whole_text(operation, "ask", @sub_ticket_ask_max, where), do: {:error, why}
+  end
+
   # The names a list gives, each trimmed once; anything but a non-blank string is dropped.
   defp names(names), do: for(name <- List.wrap(names), is_binary(name), String.trim(name) != "", uniq: true, do: String.trim(name))
 
@@ -592,7 +612,7 @@ defmodule SymphonyElixir.Conductor.Answer do
     with {:ok, shape} <- one_of(plan, "shape", @plan_shapes, "plan"),
          layers = plan_layers(Map.get(plan, "layers")),
          {:ok, summary} <- required_text(plan, "summary", @plan_summary_max, "plan"),
-         {:ok, text} <- required_text(plan, "text", @plan_text_max, "plan"),
+         {:ok, text} <- required_whole(plan, "text", @plan_text_max, "plan"),
          {:ok, checks} <- entries(Map.get(plan, "checks"), "plan.checks", TicketPlan.max_checks(), &check(&1, &2, qa_setting?)),
          :ok <- with_outcome(checks),
          {:ok, size} <- plan_size(Map.get(plan, "size")),
@@ -625,19 +645,16 @@ defmodule SymphonyElixir.Conductor.Answer do
     where = "plan.checks[#{place}]"
 
     with {:ok, kind} <- one_of(check, "kind", @check_kinds, where),
-         {:ok, statement} <- required_text(check, "statement", @check_statement_max, where),
+         {:ok, statement} <- required_whole(check, "statement", @check_statement_max, where),
          {:ok, type} <- one_of(check, "type", CheckType.types(), where),
-         :ok <- walkable(check, type, where),
+         {:ok, texts} <- whole_texts(check, @check_texts, where),
+         :ok <- walkable(texts, type, where),
          {:ok, searched} <- searched(check, type, where),
          {:ok, placed} <- placed(check, type, where, qa_setting?) do
       %{kind: kind, statement: statement, type: type, proof: CheckType.proof(type)}
       |> Map.merge(searched)
       |> Map.merge(placed)
-      |> put_text(:id, check, @id_max, where)
-      |> put_text(:state, check, @check_walk_max, where)
-      |> put_text(:action, check, @check_walk_max, where)
-      |> put_text(:expect, check, @check_walk_max, where)
-      |> put_text(:story, check, 200, where)
+      |> Map.merge(texts)
       |> put_present(:size, if(Map.get(check, "size") in @check_sizes, do: Map.get(check, "size")))
       |> then(&{:ok, &1})
     end
@@ -646,19 +663,19 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp check(_check, place, _qa_setting?), do: {:error, "`plan.checks[#{place}]` must be an object"}
 
   # A QA check is walked: it says what to do and what to expect.
-  defp walkable(check, "qa_step", where) do
-    case Enum.find(["action", "expect"], &is_nil(optional_text(check, &1, @check_walk_max, where))) do
+  defp walkable(texts, "qa_step", where) do
+    case Enum.find([:action, :expect], &(not is_map_key(texts, &1))) do
       nil -> :ok
       field -> {:error, "`#{where}.#{field}` must be a non-blank string: a `qa_step` check says what to do and what to expect"}
     end
   end
 
-  defp walkable(_check, _type, _where), do: :ok
+  defp walkable(_texts, _type, _where), do: :ok
 
   # A `removed` check names what Symphony searches the repository for, one line of literal text,
   # and may name the path it searches under.
   defp searched(check, "removed", where) do
-    with search when is_binary(search) <- optional_text(check, "search", @check_search_max, where),
+    with {:ok, search} when is_binary(search) <- whole_text(check, "search", @check_search_max, where),
          false <- String.contains?(search, ["\n", "\r"]),
          {:ok, path} <- search_path(Map.get(check, "path"), where) do
       {:ok, put_present(%{search: search}, :path, path)}
@@ -834,8 +851,15 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp kept_entry(%{} = entry, place) do
     where = "plan.sub_tickets[#{place}]"
     title = optional_text(entry, "title", @ticket_title_max, where)
-    ask = optional_text(entry, "ask", @sub_ticket_ask_max, where)
 
+    with {:ok, ask} <- whole_text(entry, "ask", @sub_ticket_ask_max, where),
+         {:ok, key} <- key(entry, place, where),
+         do: kept_entry(entry, where, %{key: key, title: title, ask: ask})
+  end
+
+  defp kept_entry(_entry, place), do: {:error, "`plan.sub_tickets[#{place}]` must be an object"}
+
+  defp kept_entry(entry, where, %{key: key, title: title, ask: ask}) do
     case optional_text(entry, "identifier", 50, where) do
       nil when is_nil(title) or is_nil(ask) ->
         {:error,
@@ -844,7 +868,7 @@ defmodule SymphonyElixir.Conductor.Answer do
            "and change the sub-tickets with `tree` operations"}
 
       identifier ->
-        %{key: key(entry, place)}
+        %{key: key}
         |> put_present(:identifier, identifier)
         |> put_present(:title, title)
         |> put_present(:ask, ask)
@@ -854,14 +878,13 @@ defmodule SymphonyElixir.Conductor.Answer do
     end
   end
 
-  defp kept_entry(_entry, place), do: {:error, "`plan.sub_tickets[#{place}]` must be an object"}
-
   defp sub_ticket(%{} = entry, place) do
     where = "plan.sub_tickets[#{place}]"
 
     with {:ok, title} <- required_text(entry, "title", @ticket_title_max, where),
-         {:ok, ask} <- required_text(entry, "ask", @sub_ticket_ask_max, where) do
-      %{key: key(entry, place), title: title, ask: ask, after: names(Map.get(entry, "after"))}
+         {:ok, ask} <- required_whole(entry, "ask", @sub_ticket_ask_max, where),
+         {:ok, key} <- key(entry, place, where) do
+      %{key: key, title: title, ask: ask, after: names(Map.get(entry, "after"))}
       |> put_text(:repo, entry, 200, where)
       |> put_text(:identifier, entry, 50, where)
       |> then(&{:ok, &1})
@@ -888,11 +911,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp entries(_entries, where, _max, _read), do: {:error, "`#{where}` must list at least one entry"}
 
   # The key the sub-ticket entry gives, else its place's (`s2`).
-  defp key(entry, place) do
-    case Map.get(entry, "key") do
-      key when is_binary(key) -> if String.trim(key) == "", do: "s#{place}", else: key |> String.trim() |> String.slice(0, @id_max)
-      _missing -> "s#{place}"
-    end
+  defp key(entry, place, where) do
+    with {:ok, nil} <- whole_text(entry, "key", @id_max, where), do: {:ok, "s#{place}"}
   end
 
   defp one_of(map, field, allowed, where) do
@@ -904,6 +924,31 @@ defmodule SymphonyElixir.Conductor.Answer do
     case optional_text(map, field, max, where) do
       nil -> {:error, "`#{where}.#{field}` must be a non-blank string"}
       text -> {:ok, text}
+    end
+  end
+
+  defp required_whole(map, field, max, where) do
+    with {:ok, nil} <- whole_text(map, field, max, where), do: {:error, "`#{where}.#{field}` must be a non-blank string"}
+  end
+
+  # The texts `fields` name (each with its limit) that the map holds, under their names.
+  defp whole_texts(map, fields, where) do
+    Enum.reduce_while(fields, {:ok, %{}}, fn {field, max}, {:ok, texts} ->
+      case whole_text(map, Atom.to_string(field), max, where) do
+        {:ok, text} -> {:cont, {:ok, put_present(texts, field, text)}}
+        {:error, _why} = refused -> {:halt, refused}
+      end
+    end)
+  end
+
+  # A text an agent builds from or Symphony matches: over its limit it is refused, never cut.
+  defp whole_text(map, field, max, where) do
+    text = with text when is_binary(text) <- Map.get(map, field), do: String.trim(text)
+
+    cond do
+      not is_binary(text) or text == "" -> {:ok, nil}
+      String.length(text) > max -> {:error, "`#{where}.#{field}` holds #{String.length(text)} characters, and it may hold at most #{max}: nothing of it is cut"}
+      true -> {:ok, text}
     end
   end
 
@@ -1127,7 +1172,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp question_text("title", value), do: fit(value, @title_max, "ask_person.title")
   defp question_text(_field, value), do: value
 
-  # A text over its limit is cut, not refused: the answer is still worth recording.
+  # A text no agent builds a plan from is cut, not refused: the answer is still worth recording.
   defp fit(text, max, field) do
     fitted = Facts.fit(text, max)
     if fitted != text, do: Logger.warning("Conductor answer's `#{field}` was #{String.length(text)} characters; cut to #{max}")

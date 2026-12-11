@@ -66,9 +66,9 @@ defmodule SymphonyElixir.CodeReview.ChangeRequestsTest do
     end
 
     test "reads a verdict whose keys are strings, cut to what an event holds" do
-      payload = %{"kind" => "code_review", "outcome" => "request_changes", "findings" => [%{"summary" => String.duplicate("a", 2_000), "file" => "lib/a.ex"}]}
+      payload = %{"kind" => "code_review", "outcome" => "request_changes", "findings" => [%{"summary" => String.duplicate("a", 5_001), "file" => "lib/a.ex"}]}
       assert [%{id: "r1f1", missing: missing, segment: "lib/a.ex"}] = ChangeRequests.open([%{event("verdict.recorded", payload) | seq: 1}])
-      assert String.length(missing) == 1_500
+      assert String.length(missing) == 5_000
     end
   end
 
