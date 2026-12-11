@@ -80,6 +80,7 @@ defmodule SymphonyElixir.Questions do
     DecisionMove,
     DecisionRequest,
     DispatchLoop,
+    Orchestrator,
     Pauses,
     RunStore,
     TicketEvents,
@@ -88,6 +89,7 @@ defmodule SymphonyElixir.Questions do
     TransitionGuard
   }
 
+  alias SymphonyElixir.Conductor.PlanTrace
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.RemoteRuns.RunQuestions
@@ -309,10 +311,16 @@ defmodule SymphonyElixir.Questions do
         waive_picked(subject, question)
         supersede_stage_questions(subject, question)
         RunQuestions.send_answer(question)
+        go_on_with_plan(subject, question)
         {:ok, question}
       end
     end
   end
+
+  # The loop of a ticket's plan goes on with its answer at once, also on a ticket that is not
+  # dispatched yet (`SymphonyElixir.Conductor.Message.tend/2`).
+  defp go_on_with_plan({:ticket, _repo_key, issue_id}, question), do: if(PlanTrace.loop_question?(question), do: Orchestrator.conductor_owed(issue_id))
+  defp go_on_with_plan(_subject, _question), do: :ok
 
   # The checks an option names as waived by its pick (`waives`) are checked against the ticket's
   # plan when the question is asked, and kept on the option as the waivers the pick records.

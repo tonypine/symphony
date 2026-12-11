@@ -753,6 +753,20 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert message =~ "Report findings in your qa_verdict call instead."
     end
 
+    # The ticket's record would tell the reviewer of a plan's draft about the rounds before.
+    test "the plan trace scope has no tool of Symphony's" do
+      assert DynamicTool.tool_specs(:plan_trace) == []
+
+      for tool <- Enum.map(DynamicTool.tool_specs(:conductor), & &1["name"]) do
+        response = DynamicTool.execute(tool, %{}, issue: %Issue{id: "issue-current"}, tool_scope: :plan_trace)
+        assert %{"error" => %{"code" => "tool_scope_rejected"}} = Jason.decode!(response["output"])
+      end
+
+      response = DynamicTool.execute("ticket_events", %{}, issue: %Issue{id: "issue-current"}, tool_scope: :plan_trace)
+      assert %{"error" => %{"scope" => "plan_trace", "message" => message}} = Jason.decode!(response["output"])
+      assert message =~ "ticket_events is not available to it"
+    end
+
     test "no scope lists a qa driver tool: QA runs on a host, through the ui_* tools" do
       for scope <- [nil, :read_only, :qa, :conductor] do
         names = scope |> DynamicTool.tool_specs() |> Enum.map(& &1["name"])

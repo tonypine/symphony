@@ -592,11 +592,29 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       log = send_down(pid, "run-groomed", "Todo", {:shutdown, :groom_again}, conductor_turn: true)
       state = :sys.get_state(pid)
 
-      assert log =~ "no continuation is scheduled"
+      assert log =~ "reason=:groom_again"
+      refute log =~ "no continuation is scheduled"
       refute log =~ "Agent task exited"
       refute Map.has_key?(state.retry_attempts, @issue_id)
       refute MapSet.member?(state.claimed, @issue_id)
       assert RunStore.list_retries(@repo_key) == []
+      assert ticket_events(@repo_key, @issue_id, "run.ended") == []
+      assert ticket_dispatches(@issue_id) == []
+    end
+  end
+
+  describe "a step of a ticket's plan that cannot run now" do
+    setup do
+      :ok = RunStore.clear()
+    end
+
+    test "is tried again later as a failed run is, and leaves no run" do
+      pid = start_orchestrator(:GroomWait)
+      log = send_down(pid, "run-groomed", "Todo", {:shutdown, {:groom_wait, "the Conductor's model API could not be reached"}}, conductor_turn: true)
+      state = :sys.get_state(pid)
+
+      assert log =~ "Grooming waits for issue_id=#{@issue_id}: the Conductor's model API could not be reached"
+      assert %{attempt: 1, error: "Its plan waits: the Conductor's model API could not be reached."} = state.retry_attempts[@issue_id]
       assert ticket_events(@repo_key, @issue_id, "run.ended") == []
       assert ticket_dispatches(@issue_id) == []
     end

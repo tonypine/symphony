@@ -23,9 +23,8 @@ defmodule SymphonyElixir.Conductor.Message do
   that no run read while the junction was off), and for an `ask.recorded` its parent wrote after
   the current version of its plan (`source: parent`), which the turn answers by writing the plan
   again. A ticket that can be groomed now is owed a turn for each such message too: `tend/2`
-  grooms it first; a Grooming there that wrote no plan is a failed try of each message it was for,
-  never one of the dispatch's, so the message gets Symphony's own reply after the third and the
-  ticket's first run is still groomed. So a message written while Grooming still ran, when no turn could start, is
+  takes the next step of its plan's loop first, and the message stays owed, with none of its tries
+  used, until the plan is published. So a message written while Grooming still ran, when no turn could start, is
   answered once the plan exists: `SymphonyElixir.Conductor` says so as Grooming ends
   (`plan_written/2`).
 
@@ -315,12 +314,13 @@ defmodule SymphonyElixir.Conductor.Message do
   first (`opts[:groom]`, default `SymphonyElixir.Conductor.groom_now/3`), and its messages are
   answered once the plan exists.
 
-  `:owed` while something is still owed afterwards: another turn holds the ticket's lock, a turn
+  `:again` when the ticket's Grooming took a step and the next one follows at once. `:owed` while
+  something is still owed afterwards: another turn holds the ticket's lock, a turn
   failed and is tried again, or it cannot run now (no provider, a pause). `:done` otherwise, and
   for a ticket whose messages are not the Conductor's. `opts` are
   `SymphonyElixir.Conductor.message/4`'s and `start/3`'s.
   """
-  @spec tend(String.t(), keyword()) :: :done | :owed
+  @spec tend(String.t(), keyword()) :: :done | :owed | :again
   def tend(issue_id, opts \\ []) do
     with true <- due?(issue_id, opts),
          %{} = record <- RunStore.get_ticket_state(issue_id),
@@ -332,6 +332,7 @@ defmodule SymphonyElixir.Conductor.Message do
       if owed?(owed(issue_id, opts)), do: :owed, else: :done
     else
       :busy -> :owed
+      :again -> :again
       :ungroomed -> if owed?(owed(issue_id, opts)), do: :owed, else: :done
       _not_the_conductors -> :done
     end
@@ -348,22 +349,12 @@ defmodule SymphonyElixir.Conductor.Message do
     end
   end
 
-  # A Grooming that failed here is a failed try of each message it was for (`unanswered/3`'s count),
-  # never one of the dispatch's: after 3 the message gets Symphony's own reply, and the
-  # ticket's first run is still groomed.
+  # One step of the plan's loop: the messages are in its facts and stay owed, whatever it left.
   defp groom(record, opts) do
     case Keyword.get(opts, :groom, &Conductor.groom_now/3).(issue(record), record.repo_key, opts) do
-      {:failed, why} -> groom_failed(record, why, opts)
-      _ok -> :ok
+      :again -> :again
+      _done_or_waiting -> if TicketPlan.groomed?(record.issue_id), do: :groomed, else: :ungroomed
     end
-
-    if TicketPlan.groomed?(record.issue_id), do: :groomed, else: :ungroomed
-  end
-
-  defp groom_failed(record, why, opts) do
-    events = Facts.events(record.issue_id)
-    plan = %{repo_key: record.repo_key, issue_id: record.issue_id}
-    for %Event{} = message <- owed(record.issue_id, opts).messages, do: count(plan, message, events, nil, why)
   end
 
   defp answer(record, %{messages: messages, asks: asks, children: children}, opts) do

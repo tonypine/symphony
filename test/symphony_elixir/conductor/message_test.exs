@@ -687,6 +687,17 @@ defmodule SymphonyElixir.Conductor.MessageTest do
 
     defp groomed, do: {:ok, [Jason.encode!(%{"plan" => grooming_plan(), "update" => "I read this as one small change."})], 9_000}
 
+    # The reviewer finds no gap in the draft.
+    defp traced do
+      segment = %{"id" => "p1", "name" => "The list", "where" => "the app", "exists" => "yes", "evidence" => "read", "owner" => "c1", "tested_by" => "a test"}
+      {:ok, [Jason.encode!(%{"segments" => [segment], "gaps" => []})], 500}
+    end
+
+    # Every step of the ticket's Grooming, as the orchestrator starts each once the one before ended.
+    defp tend_through(id, opts) do
+      with :again <- Message.tend(id, opts), do: tend_through(id, opts)
+    end
+
     defp folded, do: reply(%{"update" => "I added the search text to the plan.", "ask" => true, "plan" => answered_plan()})
 
     defp fresh_opts(replies, more \\ []), do: opts(replies, [worker_host: "elsewhere"] ++ more)
@@ -702,8 +713,16 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert Message.due?(id, settings: @on)
       message = say!(id, "Keep the search text too.")
 
-      assert Message.start(fresh, message, fresh_opts(%{"grooming" => groomed(), "message" => folded()})) == :ok
+      answers = fresh_opts(%{"grooming" => groomed(), "plan_trace" => traced(), "message" => folded()})
+      assert Message.start(fresh, message, answers) == :ok
 
+      # The draft is not the plan: the message stays owed, and none of its tries is used.
+      refute TicketPlan.groomed?(id)
+      assert Message.owed(id, settings: @on).messages == [message]
+      assert tend_through(id, answers) == :done
+      assert status_notes(id) == []
+
+      assert_received {:turn, "plan_trace", _prompt}
       assert_received {:turn, "grooming", _prompt}
       assert_received {:turn, "message", prompt}
       assert facts_of(prompt)["message"]["text"] == "Keep the search text too."
@@ -714,7 +733,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert [%{version: 1, by: "grooming"}, %{version: 2, by: "recalibration"}] = TicketPlan.versions(id)
 
       # c3: only the Conductor's turns ran, and the ticket stays where it was.
-      assert runs_started(id) == ["conductor", "conductor"]
+      assert runs_started(id) == ["conductor", "conductor", "conductor"]
       assert RunStore.get_ticket_state(id).phase == "Todo"
       assert Message.owed(id, settings: @on) == %{messages: [], asks: [], children: []}
 
@@ -727,7 +746,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
 
     test "a dispatch that waited for the lock finds the plan written and grooms nothing", %{fresh: fresh, fresh_id: id} do
       message = say!(id)
-      assert Message.tend(id, fresh_opts(%{"grooming" => groomed(), "message" => reply()})) == :done
+      assert tend_through(id, fresh_opts(%{"grooming" => groomed(), "plan_trace" => traced(), "message" => reply()})) == :done
       assert [_reply] = replies_to(id, message.id)
 
       no_turn = fn _plan, _issue, _run_id, _prompt -> flunk("no second Grooming") end
@@ -736,29 +755,37 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert length(TicketPlan.versions(id)) == 1
     end
 
-    test "after a restart the ticket is found owed, and a Grooming that writes no plan is a try of the message, never of the dispatch",
+    test "after a restart the ticket is found owed, and a Grooming that writes no plan uses no try of the message: the Director is asked",
          %{fresh_id: id} do
       conductor_on!()
       message = say!(id)
       assert id in Message.owed_tickets(settings: @on)
       failing = fresh_opts(%{"grooming" => {:error, :boom, 0}})
 
-      capture_log(fn -> assert Message.tend(id, failing) == :owed end)
-      capture_log(fn -> assert Message.tend(id, failing) == :owed end)
+      capture_log(fn -> assert Message.tend(id, failing) == :again end)
+      assert Message.owed(id, settings: @on).messages == [message]
+      capture_log(fn -> assert Message.tend(id, failing) == :again end)
       assert [first, _second] = status_notes(id)
       assert first =~ "Grooming did not finish"
       assert Message.owed(id, settings: @on).messages == [message]
 
-      # The third try gives up with Symphony's own reply under the message, so it never stays unanswered.
-      capture_log(fn -> assert Message.tend(id, failing) == :done end)
-      message_id = message.id
-      assert [%{payload: %{text: text}}] = replies_to(id, message_id)
-      assert text =~ "Symphony gave up on this message"
-      assert text =~ "Grooming did not finish"
-      refute id in Message.owed_tickets(settings: @on)
+      # No third try: the Director is asked, and the message waits for the plan, not given up on.
+      assert Message.tend(id, failing) == :done
+      assert [%{id: question, title: "The plan could not be finished"}] = Questions.open({:ticket, "default", id})
+      assert replies_to(id, message.id) == []
+      refute Message.due?(id, settings: @on)
 
-      # The dispatch's Grooming tries are untouched: the first run is still groomed.
-      assert Grooming.tries(Facts.events(id)) == 0
+      # Answered, it goes on from there, and the message is answered once the plan is written.
+      {:ok, _answered} = Questions.answer({:ticket, "default", id}, question, "1")
+      assert id in Message.owed_tickets(settings: @on)
+      assert tend_through(id, fresh_opts(%{"grooming" => groomed(), "plan_trace" => traced(), "message" => reply()})) == :done
+      assert [_reply] = replies_to(id, message.id)
+    end
+
+    test "a Grooming that failed leaves the first run to be groomed", %{fresh_id: id} do
+      say!(id)
+      capture_log(fn -> assert Message.tend(id, fresh_opts(%{"grooming" => {:error, :boom, 0}})) == :again end)
+      assert Grooming.tries(Facts.events(id)) == 1
       assert Conductor.dispatch_junction(:implementation, Facts.events(id)) == "grooming"
     end
 
@@ -809,14 +836,15 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       crash = fn _plan, _issue, _run_id, _prompt -> raise "the harness crashed" end
       other = ticket!("MSG-C#{id}", "msg-c-#{id}", %{description: "Keep it."})
       say!(other.issue_id)
-      capture_log(fn -> assert Message.tend(other.issue_id, fresh_opts(%{}, turn: crash)) == :owed end)
+      capture_log(fn -> assert Message.tend(other.issue_id, fresh_opts(%{}, turn: crash)) == :again end)
       assert Message.owed(other.issue_id, settings: @on).messages != []
       assert [_try] = status_notes(other.issue_id)
-      assert Grooming.tries(Facts.events(other.issue_id)) == 0
+      assert Grooming.tries(Facts.events(other.issue_id)) == 1
 
-      # Grooming that raises before its turn is logged and is a failed try.
+      # Grooming that raises before its turn is logged and is a failed step.
       broken = fresh_opts(%{}, paused?: fn _subject -> raise "no pauses" end)
-      assert capture_log(fn -> assert Conductor.groom_now(issue(other), "default", broken) == {:failed, "Grooming failed: no pauses"} end) =~ "Grooming failed"
+      assert capture_log(fn -> assert Conductor.groom_now(issue(other), "default", broken) == :ok end) =~ "Grooming failed"
+      assert Grooming.tries(Facts.events(other.issue_id)) == 2
     end
 
     test "an ask too long to record is no failed try: the ticket runs without a plan and its run is given the message", ctx do

@@ -1,14 +1,15 @@
 defmodule SymphonyElixir.GroomingEndToEndTest do
   # A new ticket from its dispatch to its first coding run: the orchestrator's own dispatch pass
-  # starts the run's task, the Conductor's Grooming turn runs in it before the agent, and the run
-  # that follows works from the plan. The stand-ins are the `claude` command, a script that answers
-  # Grooming with a canned plan and keeps each prompt it was given, and the host the coding run is
+  # starts the run's task, one step of the plan's trace loop runs in it before the agent (a draft, a
+  # fresh reviewer's trace of it, again until no major gap is open), and the run that follows works
+  # from the plan. The stand-ins are the `claude` command, a script that answers Grooming with a
+  # canned plan and its reviewer with canned gaps, and keeps each prompt it was given, and the host the coding run is
   # sent to (`SymphonyElixir.HostDispatchDouble`), which keeps the run's spec.
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Conductor.Facts
   alias SymphonyElixir.Config.Cache
-  alias SymphonyElixir.{HostDispatchDouble, SubIssueWait, TicketChecks, TicketPlan, TicketState}
+  alias SymphonyElixir.{HostDispatchDouble, Pauses, Questions, SubIssueWait, TicketChecks, TicketPlan, TicketState}
   alias SymphonyElixir.RemoteRuns.HostRun
 
   @repo "default"
@@ -34,12 +35,18 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     done
     cat >> "$prompt"
     if grep -q "this turn is Grooming" "$prompt"; then pwd > "#{root}/grooming.cwd"; fi
-    if grep -q "this turn is Grooming" "$prompt"; then cat "#{root}/grooming.jsonl"; else cat "#{root}/run.jsonl"; fi
+    if grep -q "You check whether a plan closes gaps" "$prompt"; then answer=earlier
+    elif grep -q "You review a plan before anyone builds from it" "$prompt"; then answer=trace
+    elif grep -q "this turn is Grooming" "$prompt"; then answer=grooming
+    else answer=run; fi
+    if [ -f "#{root}/first-$answer.jsonl" ]; then mv "#{root}/first-$answer.jsonl" "#{root}/said.jsonl"; cat "#{root}/said.jsonl"
+    else cat "#{root}/$answer.jsonl"; fi
     exit 0
     """)
 
     File.chmod!(claude, 0o755)
     File.write!(Path.join(root, "run.jsonl"), stream("sess-run", "Done."))
+    trace_answers!(root, "trace", [])
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_terminal_states: ["Done", "Canceled"],
@@ -116,6 +123,12 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     File.write!(Path.join(root, "grooming.jsonl"), stream("sess-grooming", answer))
   end
 
+  # What the reviewer answers a draft with; "first-trace" answers the first one alone.
+  defp trace_answers!(root, name, gaps) do
+    segment = %{"id" => "p1", "name" => "The view state", "where" => "macos/Sources", "exists" => "no", "evidence" => "No file holds it.", "owner" => "c1", "tested_by" => "the reload test"}
+    File.write!(Path.join(root, name <> ".jsonl"), stream("sess-trace", Jason.encode!(%{"segments" => [segment], "gaps" => gaps})))
+  end
+
   defp plan(attrs \\ %{}) do
     Map.merge(
       %{
@@ -148,6 +161,9 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     )
   end
 
+  # The plan as the ledger takes it.
+  defp plan_fields, do: %{reason: "Grooming", by: "grooming", shape: "single", layers: [], summary: "One.", text: "Do it.", checks: [], size: %{tokens: 1, runs: 1}}
+
   defp orchestrator_state do
     %Orchestrator.State{
       repo_key: @repo,
@@ -162,6 +178,18 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
   # The dispatch pass, then the end of the task it started for the ticket: how that task exited.
   defp dispatch_and_wait(issue) do
     [issue] |> Orchestrator.dispatch_chosen_issues_for_test(orchestrator_state()) |> wait(issue)
+  end
+
+  # The ids of the ticket's runs in the run history, the Conductor's turns left out.
+  defp started_runs(issue_id), do: for(%{run_kind: kind, run_id: run_id} <- RunStore.list_issue_runs(@repo, issue_id), to_string(kind) != "conductor", do: run_id)
+
+  # One dispatch for each step of the plan's loop: each ends before a run starts, and leaves no run.
+  defp step_through(issue, steps) do
+    for _step <- 1..steps do
+      assert {_run_id, {:shutdown, :groom_again}} = dispatch_and_wait(issue)
+      assert run_kinds(issue.id) |> Enum.uniq() == ["conductor"]
+      assert started_runs(issue.id) == []
+    end
   end
 
   # The coding run the task sent to a host, as the host was given it, ended as decided; then how the
@@ -185,13 +213,43 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
   defp run_kinds(issue_id), do: for(%{type: "run.started", payload: payload} <- events(issue_id), do: payload.run_kind)
 
   defp prompts(dir), do: dir |> Path.join("*.txt") |> Path.wildcard() |> Enum.map(&File.read!/1)
+  defp prompts(dir, opening), do: dir |> prompts() |> Enum.filter(&(&1 =~ opening))
 
-  test "a new ticket is groomed in its dispatch, and the run that follows works from the plan", ctx do
+  test "a new ticket's plan is drafted and traced until no major gap is open, and the run that follows works from it", ctx do
     %{issue: issue, issue_id: issue_id} = ctx
-    grooming_answers!(ctx.root, plan())
+    missing = "No part of the plan says where the filter is stored."
+    gap = %{"id" => "x1", "segment" => "p1", "missing" => missing, "would_cause" => "The filter is lost.", "suggested_fix" => "Name the store.", "severity" => "major", "needs_director" => false}
+    first = "Approach: keep the filter somewhere."
+
+    File.write!(
+      Path.join(ctx.root, "first-grooming.jsonl"),
+      stream("sess-grooming", Jason.encode!(%{"plan" => plan(%{"text" => first}), "update" => "A first draft."}))
+    )
+
+    trace_answers!(ctx.root, "first-trace", [gap])
+    closed = %{"earlier" => [%{"id" => "g1", "state" => "closed", "proof" => "The plan names the view state."}]}
+    File.write!(Path.join(ctx.root, "earlier.jsonl"), stream("sess-earlier", Jason.encode!(closed)))
+    # The second draft keeps the ids the first one's checks were given.
+    kept = for {check, id} <- Enum.zip(plan()["checks"], ["c1", "c2"]), do: Map.put(check, "id", id)
+    grooming_answers!(ctx.root, plan(%{"checks" => kept}))
     # Before Grooming, a run of this ticket would read its description.
     assert PromptBuilder.build_prompt(issue) =~ "<linear_issue_body>\nThe ticket list forgets my filter"
 
+    # The draft, and its trace: a major gap. Nothing is planned, and the person is told nothing yet.
+    step_through(issue, 2)
+    assert [%{payload: %{text: ^first}}] = events(issue_id, "plan.drafted")
+    assert [%{payload: %{gaps: [%{id: "g1", severity: "major", missing: ^missing}], earlier: []}}] = events(issue_id, "plan.traced")
+    refute TicketPlan.groomed?(issue_id)
+    assert TicketChecks.list(issue_id) == []
+    assert events(issue_id, "conductor.update") == []
+
+    # The draft again, and a trace that finds the gap closed.
+    step_through(issue, 2)
+    assert [_first, %{payload: %{text: "Approach: store the filter with the view state."}}] = events(issue_id, "plan.drafted")
+    assert [_first, %{payload: %{gaps: [], earlier: [%{id: "g1", state: "closed"}]}}] = events(issue_id, "plan.traced")
+    refute TicketPlan.groomed?(issue_id)
+
+    # The next dispatch publishes it, asking no model, and starts the run.
     state = Orchestrator.dispatch_chosen_issues_for_test([issue], orchestrator_state())
     {spec, {run_id, reason}} = dispatched_and_decided(state, issue)
     assert reason == :normal
@@ -205,8 +263,10 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert TicketPlan.groomed?(issue_id)
     assert [%{id: "c1", kind: "outcome", state: :open}, %{id: "c2", kind: "evidence", type: "qa_step", state: :open}] = TicketChecks.list(issue_id)
 
-    # The implementation run started in the same dispatch, after the Conductor's turn.
-    assert run_kinds(issue_id) == ["conductor", "implementation"]
+    # The implementation run started in the same dispatch, after the Conductor's turns, and is the
+    # ticket's one run.
+    assert run_kinds(issue_id) == List.duplicate("conductor", 5) ++ ["implementation"]
+    assert started_runs(issue_id) == [run_id]
     assert [%{run_id: ^run_id, seq: started}] = Enum.filter(events(issue_id, "run.started"), &(&1.payload.run_kind == "implementation"))
     assert started > update.seq
 
@@ -222,15 +282,69 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     refute prompt =~ "<linear_issue_body>"
 
     # And that is the prompt the run went to its host with, beside the plan; the command on this Mac
-    # saw Grooming's alone.
+    # saw the plan's alone.
     assert spec[:prompt] =~ "## Ask"
     assert spec[:prompt] =~ "## Plan"
     assert spec[:prompt] =~ "## Checks"
     assert spec[:prompt] =~ "Approach: store the filter with the view state."
     refute spec[:prompt] =~ "<linear_issue_body>"
     assert %{summary: "The ticket list remembers its filter.", text: "Approach: store the filter with the view state."} = spec[:plan]
-    assert [grooming_prompt] = prompts(ctx.prompts)
-    assert grooming_prompt =~ "this turn is Grooming"
+    assert [_draft, _redraft] = groomings = prompts(ctx.prompts, "this turn is Grooming")
+    assert [_first, _second] = reviews = prompts(ctx.prompts, "You review a plan before anyone builds from it")
+    assert [earlier] = prompts(ctx.prompts, "You check whether a plan closes gaps")
+    assert length(prompts(ctx.prompts)) == 5
+
+    # Only the second draft is given the gap, and the reviewer of the plan is never told of it.
+    assert [_redraft] = Enum.filter(groomings, &(&1 =~ missing))
+    refute Enum.any?(reviews, &(&1 =~ missing))
+    assert earlier =~ missing
+  end
+
+  test "a ticket whose plan the Conductor's provider can't write now waits at its gate, with no try counted, though the run's provider is free", ctx do
+    %{issue: issue, issue_id: issue_id} = ctx
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_terminal_states: ["Done", "Canceled"],
+      workspace_root: Path.join(ctx.root, "workspaces"),
+      agent_kind: "claude",
+      agent_command: Path.join(ctx.root, "fake-claude"),
+      max_turns: 1,
+      quality_gate: %{enabled: false},
+      agent_run_profiles: %{"conductor" => %{"provider" => "opencode-go", "model" => "deepseek-v4.1-flash"}}
+    )
+
+    append_symphony_yml!("conductor:\n  enabled: true\n")
+    held = %{orchestrator_state() | paused_providers: MapSet.new(["opencode-go"])}
+    state = Orchestrator.dispatch_chosen_issues_for_test([issue], held)
+    assert state.running == %{} and state.retry_attempts == %{}
+    assert %{rule: :usage_limit, reason: reason} = state.dispatch_skipped[issue_id]
+    assert reason =~ "OpenCode Go"
+    assert events(issue_id, "note") == [] and prompts(ctx.prompts) == []
+
+    # A ticket that is planned is not held by it.
+    {:ok, _plan} = TicketPlan.write(@repo, issue_id, %{plan_fields() | checks: [%{kind: "outcome", statement: "It works.", proof: "test"}]})
+    state = Orchestrator.dispatch_chosen_issues_for_test([issue], held)
+    assert %{pid: _pid} = state.running[issue_id]
+    assert {_spec, {_run_id, :normal}} = dispatched_and_decided(state, issue)
+  end
+
+  test "a step that keeps failing asks the Director in its dispatch, which holds the ticket until the answer", ctx do
+    %{issue: issue, issue_id: issue_id} = ctx
+    File.write!(Path.join(ctx.root, "grooming.jsonl"), stream("sess-grooming", "I have no plan."))
+    step_through(issue, 2)
+
+    assert {_run_id, :normal} = dispatch_and_wait(issue)
+    assert [question] = Questions.open({:ticket, @repo, issue_id})
+    assert started_runs(issue_id) == []
+    assert Pauses.paused?({:ticket, @repo, issue_id})
+    assert Orchestrator.dispatch_chosen_issues_for_test([issue], orchestrator_state()).running == %{}
+
+    {:ok, _answered} = Questions.answer({:ticket, @repo, issue_id}, question.id, "1")
+    grooming_answers!(ctx.root, plan())
+    step_through(issue, 2)
+    state = Orchestrator.dispatch_chosen_issues_for_test([issue], orchestrator_state())
+    assert {_spec, {run_id, :normal}} = dispatched_and_decided(state, issue)
+    assert started_runs(issue_id) == [run_id]
   end
 
   test "a plan that splits the ticket creates its sub-tickets and parks it, and no run starts on it", ctx do
@@ -238,13 +352,16 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     subs = [%{"title" => "The API", "ask" => "Add the filter."}, %{"title" => "The list", "ask" => "Read it.", "after" => ["s1"]}]
     grooming_answers!(ctx.root, plan(%{"shape" => "split", "sub_tickets" => subs}))
 
-    {_run_id, reason} = dispatch_and_wait(issue)
-    # The run's task ended before its agent started, for the ticket's next dispatch.
-    assert reason == {:shutdown, :groom_again}
+    # The draft and its trace create nothing.
+    step_through(issue, 2)
+    assert SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), issue.identifier) == []
+    refute_received {:memory_tracker_issue_created, _linear_id, _attrs}
+
+    # The one that publishes the plan splits the ticket.
+    step_through(issue, 1)
 
     # Both sub-tickets exist under the ticket in Symphony's record, in Todo, with Symphony's
     # identifiers; the second waits on the first by the dependency stored when it was created.
-    parent_identifier = issue.identifier
     assert %{shape: "split", sub_tickets: [%{identifier: first_identifier}, planned]} = TicketPlan.current(issue_id)
     second_identifier = planned.identifier
     parent_identifier = RunStore.get_ticket_state(issue_id).issue_identifier
@@ -278,11 +395,10 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert %{key: "s2", identifier: ^second_identifier, after: ["s1"]} = planned_second
     assert [%{payload: %{junction: "grooming"}}] = events(issue_id, "conductor.update")
 
-    # No implementation run started on it: the only run is the Conductor's, and the command was
-    # given Grooming's prompt alone.
-    assert run_kinds(issue_id) == ["conductor"]
-    assert [grooming_prompt] = prompts(ctx.prompts)
-    assert grooming_prompt =~ "this turn is Grooming"
+    # No implementation run started on it: the only runs are the Conductor's, and the command was
+    # given the plan's two prompts alone.
+    assert run_kinds(issue_id) == ["conductor", "conductor"]
+    assert [_draft, _trace] = prompts(ctx.prompts)
 
     # A dispatch that finds it again holds it: a groomed ticket in the waiting state gets no run.
     waiting = %{
@@ -294,7 +410,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert SubIssueWait.held?(waiting, ["Done", "Canceled"], Config.settings!())
     state = Orchestrator.dispatch_chosen_issues_for_test([waiting], orchestrator_state())
     assert state.running == %{}
-    assert run_kinds(issue_id) == ["conductor"]
+    assert run_kinds(issue_id) == ["conductor", "conductor"]
   end
 
   # TP-1566: Start reads the ticket by identifier, with no repo key, and runs it in its record's
@@ -307,8 +423,11 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     {:reply, {:ok, %{started: true, repo_key: @repo}}, state} =
       Orchestrator.handle_call({:start_issue, read_by_identifier, "start it"}, {self(), make_ref()}, orchestrator_state())
 
+    assert {_run_id, {:shutdown, :groom_again}} = wait(state, issue)
+    step_through(issue, 1)
+    state = Orchestrator.dispatch_chosen_issues_for_test([issue], orchestrator_state())
     assert {spec, {_run_id, :normal}} = dispatched_and_decided(state, issue)
-    assert run_kinds(issue_id) == ["conductor", "implementation"]
+    assert run_kinds(issue_id) == ["conductor", "conductor", "implementation"]
     assert [%{repo_key: @repo, payload: %{by: "grooming"}}] = events(issue_id, "plan.written")
     assert spec[:prompt] =~ "## Plan"
 

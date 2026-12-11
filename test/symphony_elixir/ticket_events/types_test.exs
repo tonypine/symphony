@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.answer_delivered question.answer_corrected question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written check.proved check.waived check.reopened
+    ask.recorded plan.written plan.drafted plan.traced plan.publish_refused check.proved check.waived check.reopened
     design.stored
     run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
@@ -573,6 +573,29 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       checks: [@check],
       size: %{tokens: 200_000, runs: 2}
     }
+
+    test "a draft is a plan with when its turn began, a trace is of one draft, and both are the machine's" do
+      began = "2026-12-10T10:00:00Z"
+      drafted = Map.merge(@plan, %{began_at: began, answers: [%{gap: "g1", answer: "It names the store."}], update: "One change.", services: ["redis"]})
+      assert {:ok, ^drafted} = Types.validate("plan.drafted", drafted, :machine, nil)
+      assert {:error, {:invalid_payload, [:began_at]}} = Types.validate("plan.drafted", @plan, :machine, nil)
+      unsaid = %{drafted | answers: [%{gap: "g1"}]}
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("plan.drafted", unsaid, :machine, nil)
+
+      segment = %{id: "p1", name: "The list", where: "app", exists: "yes", evidence: "read", owner: nil, tested_by: "a test"}
+      gap = %{id: "g1", segment: "p1", missing: "The store.", would_cause: "It is lost.", suggested_fix: "Add it.", severity: "major", needs_director: false}
+      traced = %{draft_id: "evt-1", segments: [segment], gaps: [gap], earlier: [Map.merge(gap, %{state: "open", proof: "Nothing says it."})]}
+      assert {:ok, _traced} = Types.validate("plan.traced", traced, :machine, nil)
+      assert {:error, {:invalid_payload, [:draft_id]}} = Types.validate("plan.traced", Map.delete(traced, :draft_id), :machine, nil)
+      huge = %{traced | gaps: [%{gap | severity: "huge"}]}
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("plan.traced", huge, :machine, nil)
+
+      refused = %{draft_id: "evt-1", reason: "its split leaves out MT-2"}
+      assert {:ok, ^refused} = Types.validate("plan.publish_refused", refused, :machine, nil)
+
+      for {type, payload} <- [{"plan.drafted", drafted}, {"plan.traced", traced}, {"plan.publish_refused", refused}],
+          do: assert({:error, {:not_allowed, _why}} = Types.validate(type, payload, :agent, "conductor"))
+    end
 
     test "an ask is the machine's or a person's, word for word, from Linear, a message or the parent" do
       assert {:ok, %{text: "Show the plan.", source: "linear"}} = Types.validate("ask.recorded", %{text: "Show the plan.", source: :linear}, :machine, nil)

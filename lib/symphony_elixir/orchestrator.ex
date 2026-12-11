@@ -76,6 +76,8 @@ defmodule SymphonyElixir.Orchestrator do
   }
 
   alias SymphonyElixir.Artifacts.Transcript
+  alias SymphonyElixir.Conductor.Facts, as: ConductorFacts
+  alias SymphonyElixir.Conductor.Grooming
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
   alias SymphonyElixir.Conductor.Tree, as: ConductorTree
   alias SymphonyElixir.Config.{Cache, Schema}
@@ -1023,6 +1025,9 @@ defmodule SymphonyElixir.Orchestrator do
             :groom_again ->
               state |> handle_held_agent_exit(issue_id, running_entry, session_id) |> request_cycle()
 
+            {:groom_wait, why} ->
+              wait_to_groom(state, issue_id, running_entry, why)
+
             {:host_held, hold} ->
               state
               |> handle_host_held_agent_exit(issue_id, running_entry, session_id, hold)
@@ -1177,6 +1182,10 @@ defmodule SymphonyElixir.Orchestrator do
   # at once (`handle_agent_down/4`).
   defp held_exit({:shutdown, :groom_again}, _running_entry), do: :groom_again
 
+  # A step of Grooming that could not run now (`SymphonyElixir.Conductor.run/3`): the run it came
+  # before never started, and nothing failed.
+  defp held_exit({:shutdown, {:groom_wait, _why} = wait}, _running_entry), do: wait
+
   # A run on a host held by its dispatch, or whose host refused its start for good
   # (`SymphonyElixir.RemoteRuns.HostRun`), did not fail: its ticket is held, not retried
   # (`cycle_after_host_hold/2`). A pull request's run has no ticket and no gate: its hold ends it
@@ -1190,6 +1199,35 @@ defmodule SymphonyElixir.Orchestrator do
   # The ticket is dispatched again as any held ticket is: by the poll that finds its hold lifted, or
   # by the lift itself. Its claim is released, so nothing else waits on it.
   defp handle_held_agent_exit(%State{} = state, issue_id, running_entry, session_id) do
+    if never_started?(issue_id, running_entry),
+      do: release_issue_claim(%{state | retry_attempts: Map.delete(state.retry_attempts, issue_id)}, issue_id),
+      else: complete_held_run(state, issue_id, running_entry, session_id)
+  end
+
+  # A run the Conductor's turn came before, and which that turn kept from starting: it left no
+  # record of a run (`spawn_allocated_agent_on_worker_host/3`), so none is completed.
+  defp never_started?(issue_id, %{conductor_turn: true, run_id: run_id}), do: run_events(issue_id, "run.started", &(&1[:run_id] == run_id)) == []
+  defp never_started?(_issue_id, _running_entry), do: false
+
+  # While the Conductor's own provider can take no turn, the dispatch gate holds the ticket and says
+  # why; any other wait (an unreachable model API, a record that can't be read) is tried again as a
+  # failed run is, later each time.
+  defp wait_to_groom(%State{} = state, issue_id, %{issue: %Issue{} = issue} = running_entry, why) do
+    Logger.info("Grooming waits for issue_id=#{issue_id}: #{why}")
+
+    if groom_gate(issue, state),
+      do: release_issue_claim(state, issue_id),
+      else:
+        schedule_issue_retry(state, issue_id, next_retry_attempt_from_running(running_entry), %{
+          repo_key: running_entry_repo_key(running_entry),
+          identifier: running_entry.identifier,
+          title: running_entry_title(running_entry),
+          error: "Its plan waits: #{why}.",
+          worker_host: Map.get(running_entry, :worker_host)
+        })
+  end
+
+  defp complete_held_run(%State{} = state, issue_id, running_entry, session_id) do
     persist_run_completion(running_entry, "success", nil)
     Logger.info("Agent task completed for issue_id=#{issue_id} session_id=#{session_id}; its ticket is held, so no continuation is scheduled")
 
@@ -4120,10 +4158,12 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A turn on the ticket ended: one asked for meanwhile starts now, one still owed waits for a poll.
+  # A turn on the ticket ended: one asked for meanwhile, or the next step of its Grooming, starts now;
+  # one still owed waits for a poll.
   defp finish_tree_turn(%State{} = state, issue_id, result) do
     cond do
       MapSet.member?(state.conductor_owed, issue_id) -> tend_owed_turn(state, issue_id)
+      result == {:ok, :again} -> tend_owed_turn(state, issue_id)
       result == {:ok, :owed} -> %{state | conductor_owed: MapSet.put(state.conductor_owed, issue_id)}
       true -> state
     end
@@ -4808,7 +4848,8 @@ defmodule SymphonyElixir.Orchestrator do
   # is the first gate of its candidates.
   defp dispatch_gate_closed(%Issue{} = issue, %State{} = state, active_states, terminal_states) do
     if candidate_issue?(issue, active_states, terminal_states) do
-      pause_gate(issue, state, terminal_states) || flow_gate(issue, state) || taken_gate(issue, state)
+      pause_gate(issue, state, terminal_states) || flow_gate(issue, state) || taken_gate(issue, state) ||
+        groom_gate(issue, state)
     else
       not_candidate_gate(issue, active_states, terminal_states)
     end
@@ -4827,6 +4868,21 @@ defmodule SymphonyElixir.Orchestrator do
   defp taken_gate(%Issue{} = issue, %State{} = state) do
     taken_reason(issue, state) || closed_gate(spent_budget_reason(issue, state), :token_budget) ||
       closed_gate(priority_gate_reason(issue, state), :priority)
+  end
+
+  # A ticket whose next run Grooming comes before, while no provider of `runs.conductor` can take its
+  # turn: the run's own provider may be free, and the ticket would be dispatched into the same wait.
+  defp groom_gate(%Issue{id: issue_id} = issue, %State{} = state) do
+    conducting = conductor_opts(state, issue)
+
+    # Nil for a repository symphony.yml no longer names too, so its run's profile is never read.
+    with why when is_binary(why) <- Conductor.unavailable(hold_repo_key(issue), conducting[:available?], conducting),
+         %{kind: :implementation} <- run_profile_for_issue(state, issue, false),
+         true <- "grooming" in Config.conductor_settings().junctions and Grooming.due?(:implementation, ConductorFacts.read_events(issue_id)) do
+      closed_gate(why, :usage_limit)
+    else
+      _open -> nil
+    end
   end
 
   # A rule's gate is named by its rule; any other gate by what closed it (`put_dispatch_skipped/5`).
@@ -6025,12 +6081,35 @@ defmodule SymphonyElixir.Orchestrator do
     run_profile = run_profile_for_issue(state, issue, state.continuation_dispatch == issue.id)
     reviewer_run_profile = if run_profile.kind == :code_review and review_agent_enabled?(settings), do: Config.run(settings, :code_review)
     conductor = conductor_plan(state, issue, run_profile, repo_key, running_attrs)
-    record_started = fn -> record_dispatch(issue, repo_key, run_id, run_profile, running_attrs) end
+    started_at = DateTime.utc_now()
+
+    running_entry = fn pid, ref ->
+      issue
+      |> new_running_entry(pid, ref, %{
+        run_id: run_id,
+        repo_key: repo_key,
+        worker_host: worker_host,
+        run_profile: run_profile,
+        reviewer_run_profile: reviewer_run_profile,
+        verification: verification,
+        attempt: attempt,
+        started_at: started_at
+      })
+      |> Map.merge(running_attrs)
+      |> Map.put(:conductor_turn, conductor != nil)
+    end
+
+    # The run as its ticket and the history show it from here on: after the Conductor's turn when one
+    # comes first, so a turn that keeps the run from starting leaves no run behind.
+    record_started = fn pid ->
+      persist_run_start(issue, running_entry.(pid, nil), attempt)
+      record_dispatch(issue, repo_key, run_id, run_profile, running_attrs)
+    end
 
     case Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn ->
            siblings = sibling_active_workspace_identifiers(state, issue.id, repo_key)
            conductor_opts = [worker_host: worker_host, active_workspace_identifiers: siblings]
-           :ok = conduct_before_run(conductor, issue, record_started, conductor_opts)
+           :ok = conduct_before_run(conductor, issue, fn -> record_started.(self()) end, conductor_opts)
 
            opts =
              [
@@ -6048,35 +6127,17 @@ defmodule SymphonyElixir.Orchestrator do
          end) do
       {:ok, pid} ->
         ref = Process.monitor(pid)
-        started_at = DateTime.utc_now()
 
         Logger.info(
           "Dispatching issue to agent: #{issue_context(issue)} pid=#{inspect(pid)} attempt=#{inspect(attempt)} worker_host=#{worker_host || "local"} slot=#{@slot_label} #{run_profile_log_fields(run_profile)}#{trigger_comment_log_fields(issue, run_profile, repo_key)}"
         )
 
-        if is_nil(conductor), do: record_started.()
-
-        running_entry =
-          issue
-          |> new_running_entry(pid, ref, %{
-            run_id: run_id,
-            repo_key: repo_key,
-            worker_host: worker_host,
-            run_profile: run_profile,
-            reviewer_run_profile: reviewer_run_profile,
-            verification: verification,
-            attempt: attempt,
-            started_at: started_at
-          })
-          |> Map.merge(running_attrs)
-          |> Map.put(:conductor_turn, conductor != nil)
-
-        persist_run_start(issue, running_entry, attempt)
+        if is_nil(conductor), do: record_started.(pid)
         state = delete_persisted_retry(state, issue.id, repo_key)
 
         state = clear_quality_gate_blocking_cache_entry(state, issue.id)
         state = if Map.get(running_attrs, :run_kind) == :pr, do: state, else: take_slot(state, issue, repo_key)
-        running = Map.put(state.running, issue.id, running_entry)
+        running = Map.put(state.running, issue.id, running_entry.(pid, ref))
 
         %{
           state
@@ -6173,7 +6234,8 @@ defmodule SymphonyElixir.Orchestrator do
   # The Conductor's turn runs in the run's task before its agent, and the run's `run.started` is
   # recorded once the turn is done, so the turn sits before the run on the timeline. A turn that asked
   # the person a question paused the ticket: the run ends here, before it starts, and the orchestrator
-  # reads its normal end as held. A Grooming turn (`SymphonyElixir.Conductor.Grooming`) that left the
+  # reads its normal end as held. A step of Grooming that cannot run now ends it too, to be dispatched
+  # later (`wait_to_groom/4`). A Grooming turn (`SymphonyElixir.Conductor.Grooming`) that left the
   # ticket to its next dispatch, or a turn that moved the ticket to another stage itself, ends the
   # run here too, with an end of its own (`held_exit/2`): no
   # continuation follows it, and a cycle dispatches the ticket again at once, as a first run.
@@ -6184,6 +6246,7 @@ defmodule SymphonyElixir.Orchestrator do
     case Conductor.run(plan, issue, opts) do
       :held -> exit(:normal)
       :again -> exit({:shutdown, :groom_again})
+      {:wait, why} -> exit({:shutdown, {:groom_wait, why}})
       :ok -> record_started.()
     end
 

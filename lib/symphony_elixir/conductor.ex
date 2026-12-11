@@ -99,11 +99,12 @@ defmodule SymphonyElixir.Conductor do
   workspace with read-only tools (so it may read the code), for `conductor.grooming_timeout_ms`,
   on its own prompt (`priv/conductor/grooming_prompt.md`) and facts (what was asked, recorded as
   `ask.recorded` just before). Its answer holds the ticket's plan, which Symphony records as
-  `plan.written`, or a question, which holds the ticket as any other. A try that wrote neither is
-  counted, and the run does not start (`run/3` answers `:again`): the ticket is groomed again at its
-  next dispatch, which follows at once, and after
-  2 failed tries (`Grooming.max_tries/0`) it starts without a plan, with a note that says why. A turn
-  no provider can take now is such a try, so a ticket never waits on Grooming. A plan of shape
+  `plan.drafted`, or a question, which holds the ticket as any other. A fresh reviewer then traces
+  the draft from end to end, Grooming drafts again while the trace leaves a major gap, and Symphony
+  publishes the draft as the ticket's plan (`SymphonyElixir.Conductor.PlanTrace`): one step a
+  dispatch, whose run does not start (`run/3` answers `:again`) until the plan is published. A step
+  that wrote nothing is tried once more, then the Director is asked; a turn that no provider can take
+  now waits. A plan of shape
   `split` is carried out instead of a first run (`SymphonyElixir.Conductor.Tree`): the ticket's
   sub-tickets are created and it waits on them. A person's message on a ticket that has no plan yet
   and never ran does not wait for that dispatch: the same turn runs at once, outside any dispatch
@@ -178,6 +179,7 @@ defmodule SymphonyElixir.Conductor do
     TicketPlan,
     TicketServices,
     TicketState,
+    TraceRecord,
     TransitionGuard,
     UsageLimit,
     UsageReadings,
@@ -185,7 +187,8 @@ defmodule SymphonyElixir.Conductor do
   }
 
   alias SymphonyElixir.ClaudeCode.AppServer, as: ClaudeAppServer
-  alias SymphonyElixir.Conductor.{Answer, Blocks, Facts, Filing, Grooming, Message, Steer, Tree, Watch}
+  alias SymphonyElixir.Conductor.{Answer, Blocks, Facts, Filing, Grooming, Message, PlanTrace, Steer, Surroundings}
+  alias SymphonyElixir.Conductor.{Tree, Watch}
   alias SymphonyElixir.Config.Runs.Run
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Harnesses.Launcher
@@ -205,6 +208,13 @@ defmodule SymphonyElixir.Conductor do
   @grooming_prompt_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "grooming_prompt.md"]))
   @external_resource @grooming_prompt_path
   @grooming_prompt File.read!(@grooming_prompt_path)
+  # The reviewer's two turns: the trace of a draft, and the earlier gaps it leaves closed or open.
+  @plan_trace_prompt_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "plan_trace_prompt.md"]))
+  @external_resource @plan_trace_prompt_path
+  @plan_trace_prompt File.read!(@plan_trace_prompt_path)
+  @earlier_gaps_prompt_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "earlier_gaps_prompt.md"]))
+  @external_resource @earlier_gaps_prompt_path
+  @earlier_gaps_prompt File.read!(@earlier_gaps_prompt_path)
   @tree_prompt_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "tree_prompt.md"]))
   @external_resource @tree_prompt_path
   @tree_prompt File.read!(@tree_prompt_path)
@@ -222,6 +232,11 @@ defmodule SymphonyElixir.Conductor do
   @external_resource @powers_path
   @powers File.read!(@powers_path)
   @grooming "grooming"
+  # The reviewer's turn on a draft of the plan (`SymphonyElixir.Conductor.PlanTrace`): not a
+  # configured junction, it is a step of Grooming.
+  @plan_trace "plan_trace"
+  # The turns that run in the ticket's workspace, with file tools and many model turns.
+  @reads_code [@grooming, @plan_trace]
   # How a turn ends that `SymphonyElixir.ConductorGate` did not let start.
   @closed "closed"
   @final_check "final_check"
@@ -270,8 +285,8 @@ defmodule SymphonyElixir.Conductor do
 
   @typedoc """
   A planned turn: the junction, the ticket, the run profile it starts with and its time limit. A
-  Grooming turn no provider can take now is planned too, with the provider that holds it
-  (`unavailable`) in place of a run profile: it is a try that failed.
+  Grooming turn that cannot run now is planned too, with what it waits for (`unavailable`: the
+  provider that holds it, or a record that could not be read) in place of a run profile.
   """
   @type plan :: %{
           required(:junction) => String.t(),
@@ -284,6 +299,9 @@ defmodule SymphonyElixir.Conductor do
           optional(:watch) => map(),
           optional(:message) => map()
         }
+
+  @typedoc "What a turn before a run left the run to do (`run/3`)."
+  @type left :: :ok | :held | :again | {:wait, String.t()}
 
   @typedoc "What one turn answered: the answer, the turn's tokens, and how it ended."
   @type outcome :: {:ok, Answer.t(), non_neg_integer()} | {:error, term(), non_neg_integer()}
@@ -421,17 +439,26 @@ defmodule SymphonyElixir.Conductor do
   @doc """
   The turn the dispatch of a run of `next_kind` on `issue` plans, or nil: when the Conductor is off,
   when no enabled junction is due (`dispatch_junction/2`), or when no run profile of `runs.conductor`
-  can take a run now (but at `grooming`, whose turn is then planned as a try that failed). `opts`: `available?` (`(Run.t() -> boolean())`, whether a profile's provider
+  can take a run now (but at `grooming`, whose turn is then planned as one that waits). `opts`: `available?` (`(Run.t() -> boolean())`, whether a profile's provider
   can take a run now, default every one), `held_line` (`([Run.t()] -> String.t() | nil)`, the line a
   wait names when no profile can: every one of them held, with the earliest reset; nil, the default,
   names their providers), `settings` (the `conductor` section, default
   `Config.conductor_settings/0`) and `events` (the ticket's events, default its record's, read
-  with `read`, `Facts.read_events/1`: a read that failed plans no turn, so it never looks like a
-  ticket with no events, which Grooming would take for a new one).
+  with `read`, `Facts.read_events/1`: a read that failed never looks like a ticket with no events,
+  which Grooming would take for a new one; before a ticket's first kind of run, where Grooming may be
+  due, it plans a turn that waits, and before any other none).
   """
   @spec plan(Issue.t(), atom() | String.t(), String.t() | nil, keyword()) :: plan() | nil
   def plan(%Issue{id: issue_id}, next_kind, repo_key, opts \\ []) do
-    plan_with(issue_id, repo_key, opts, &dispatch_junction(next_kind, &1))
+    with {:unplanned, why} <- try_plan(issue_id, repo_key, opts, &dispatch_junction(next_kind, &1)),
+         do: if(Grooming.due?(next_kind, []), do: waiting_grooming(issue_id, repo_key, why, opts))
+  end
+
+  # Grooming may be due and nothing says so: the run waits, so no failure starts one without a plan.
+  defp waiting_grooming(issue_id, repo_key, why, opts) do
+    settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
+    plan = %{junction: @grooming, issue_id: issue_id, repo_key: repo_key, timeout_ms: timeout_ms(settings, @grooming)}
+    if @grooming in settings.junctions, do: Map.put(plan, :unavailable, why)
   end
 
   @doc """
@@ -616,7 +643,13 @@ defmodule SymphonyElixir.Conductor do
     paused?.(:symphony) or (is_binary(repo_key) and paused?.({:repository, repo_key}))
   end
 
+  # The planned turn, or nil when there is none or it could not be planned.
   defp plan_with(issue_id, repo_key, opts, junction_of) do
+    with {:unplanned, _why} <- try_plan(issue_id, repo_key, opts, junction_of), do: nil
+  end
+
+  # The planned turn, nil when there is none, or `{:unplanned, why}` when Symphony could not tell.
+  defp try_plan(issue_id, repo_key, opts, junction_of) do
     settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
 
     # A read of the ticket's events that failed plans nothing: it must never look like a new ticket.
@@ -627,13 +660,14 @@ defmodule SymphonyElixir.Conductor do
       %{junction: junction, issue_id: issue_id, repo_key: repo_key, timeout_ms: timeout_ms(settings, junction)}
       |> with_profile(profile(repo_key, Keyword.get(opts, :available?, fn _profile -> true end), opts))
     else
+      {:error, reason} -> {:unplanned, "the ticket's record could not be read: #{inspect(reason)}"}
       _none -> nil
     end
   rescue
     # The orchestrator plans as it dispatches: a plan that fails is no turn, never its crash.
     error ->
       Logger.warning("Conductor could not plan a turn issue_id=#{issue_id} repo_key=#{repo_key}: #{Exception.message(error)}")
-      nil
+      {:unplanned, "Symphony could not plan the turn"}
   end
 
   # The ticket's events: the ones given, else a read of its record (`opts[:read]`, `Facts.read_events/1`).
@@ -825,27 +859,30 @@ defmodule SymphonyElixir.Conductor do
   @doc """
   Runs the planned turn on `issue` and records what it wrote. Answers `:held` when the turn asked the
   person a question, which pauses the ticket, so the run that would follow does not start; `:again`
-  when a Grooming turn left the ticket to its next dispatch, which starts at once (a try that
-  failed and is made again), and when the turn moved the ticket to another stage (`move`): the run
-  does not start either, and the ticket is dispatched again at once, in its new stage; `:ok`
+  when a step of Grooming left the ticket to its next dispatch, which starts at once (the next step
+  of `SymphonyElixir.Conductor.PlanTrace`, or a step that failed and is made again), and when the turn moved the ticket to another stage (`move`): the run
+  does not start either, and the ticket is dispatched again at once, in its new stage; `{:wait, why}`
+  when a step of Grooming could not run now: the run does not start, and the ticket is dispatched
+  again later; `:ok`
   otherwise, whatever happened, so a failed turn never holds the ticket up. Nil plans nothing. `opts`: `turn` (`(plan, issue, run_id, prompt) ->
   {:ok, [String.t()], tokens} | {:error, reason, tokens}`, the turn's text candidates; default a
   harness session, whose launcher `agent_module` overrides), `facts` (the document, default
   `Facts.build/3` of the record) and `record`; for a Grooming turn also `Grooming.workspace/3`'s
   and `Grooming.take_over/3`'s.
   """
-  @spec run(plan() | nil, Issue.t(), keyword()) :: :ok | :held | :again
+  @spec run(plan() | nil, Issue.t(), keyword()) :: left()
   def run(nil, _issue, _opts), do: :ok
 
   def run(%{junction: @grooming} = plan, %Issue{} = issue, opts) do
     {:ok, left} = exclusive(plan.issue_id, :wait, fn -> groom(plan, issue, opts) end)
-    # What was written to the ticket while it had no plan is answered now that it has one.
-    Message.plan_written(plan.issue_id, Keyword.take(opts, [:settings, :start]))
+    # What was written to the ticket while it had no plan is answered once it has one.
+    if TicketPlan.groomed?(plan.issue_id), do: Message.plan_written(plan.issue_id, Keyword.take(opts, [:settings, :start]))
     left
   rescue
     error ->
       Logger.warning("Grooming failed #{context(issue, plan)}: #{Exception.message(error)}")
-      ungroomed(plan, issue, "Symphony could not run the turn")
+      # Counted, and tried later: what raised may raise again at once.
+      with :again <- step_failed(plan, issue, "Symphony could not run the turn"), do: {:wait, "Symphony could not run the Grooming turn"}
   end
 
   def run(%{} = plan, %Issue{} = issue, opts) do
@@ -857,10 +894,8 @@ defmodule SymphonyElixir.Conductor do
       :ok
   end
 
-  # The Grooming turn: the ask is recorded first, the turn runs in the ticket's workspace, and what
-  # it left decides what the dispatched run does. A question holds it. A plan lets it start (or, on
-  # a ticket taken out of the old plan flow, leaves the start to the next dispatch). Anything else
-  # is a try that failed.
+  # A dispatch at Grooming takes one step of the plan's loop (`PlanTrace.next_step/2`), and only a
+  # published plan lets the run it came before start.
   # A ticket whose plan is already a split gets no turn: the split is carried out (again), which
   # creates what is missing and leaves the ticket waiting on its sub-tickets.
   # A ticket a message's Grooming (`groom_now/3`) planned while this dispatch waited for the lock
@@ -868,8 +903,8 @@ defmodule SymphonyElixir.Conductor do
   defp groom(%{issue_id: issue_id} = plan, issue, opts) do
     cond do
       split?(issue_id) -> split(plan, issue, opts)
-      TicketPlan.groomed?(issue_id) -> after_grooming(true, "answered", plan, issue, opts)
-      true -> groom_turn(plan, issue, opts)
+      TicketPlan.groomed?(issue_id) -> after_grooming(plan, issue, opts)
+      true -> groom_step(plan, issue, opts)
     end
   end
 
@@ -896,22 +931,23 @@ defmodule SymphonyElixir.Conductor do
   end
 
   @doc """
-  Grooms `issue` now, outside any dispatch, because a person wrote it a message before it had a
-  plan (`SymphonyElixir.Conductor.Message.tend/2`): the message is answered once the plan exists,
-  not at the ticket's first run. It is the same turn as at the first dispatch (the ask recorded
-  first, the ticket's workspace, `Grooming.write_plan/4`), while Grooming is due on a first run
+  Takes Grooming's next step on `issue` now (`SymphonyElixir.Conductor.PlanTrace`), outside any
+  dispatch, because a person wrote it a message before it had a
+  plan (`SymphonyElixir.Conductor.Message.tend/2`): the message is in the facts of every draft, and
+  it is answered once the plan is published,
+  not at the ticket's first run. It is the same step as at the first dispatch, while Grooming is due
+  on a first run
   (`Grooming.due?/2`), and it starts no run and takes no slot. A plan of shape `split` is only
   written: the first dispatch carries it out (`Grooming.split_due?/2`). A ticket labelled `plan`
   loses the label as at the dispatch (`Grooming.take_over/3`).
 
-  Nothing runs while another turn holds the ticket's lock, while no provider of `runs.conductor`
-  can take the turn, or while Symphony or the repository is paused: the message stays owed, and
-  `:ok` is returned. A try that wrote no plan is `{:failed, why}`, in plain words, and counts none
-  of the dispatch's Grooming tries (`Grooming.failed/3`): the message counts it as one of its own
-  (`SymphonyElixir.Conductor.Message.tend/2`), so a failure here never leaves the ticket's first run
-  without a plan. `opts`: `plan/4`'s, `run/3`'s and `Grooming.workspace/3`'s.
+  `:again` when another step follows at once. Nothing runs, and `:ok` is returned, while another turn
+  holds the ticket's lock, while no provider of `runs.conductor`
+  can take the turn, or while Symphony or the repository is paused: the message stays owed. A step
+  that failed counts on the loop (`Grooming.failed/3`), never as a try of the message. `opts`:
+  `plan/4`'s, `run/3`'s and `Grooming.workspace/3`'s.
   """
-  @spec groom_now(Issue.t(), String.t() | nil, keyword()) :: :ok | {:failed, String.t()}
+  @spec groom_now(Issue.t(), String.t() | nil, keyword()) :: :ok | :again
   def groom_now(%Issue{id: issue_id} = issue, repo_key, opts \\ []) do
     due = &if(Grooming.due?(:implementation, &1), do: @grooming)
 
@@ -925,58 +961,161 @@ defmodule SymphonyElixir.Conductor do
   rescue
     error ->
       Logger.warning("Grooming failed #{context(issue, %{issue_id: issue_id, repo_key: repo_key})}: #{Exception.message(error)}")
-      {:failed, "Grooming failed: #{Exception.message(error)}"}
+      _counted = step_failed(%{issue_id: issue_id, repo_key: repo_key}, issue, "Symphony could not run the turn")
+      :ok
   end
 
   # The lock is held: a dispatch's Grooming may have written the plan while this waited, and then
-  # nothing runs. A turn the gate closed, or one that asked the person, is no failure.
-  defp groom_early(%{issue_id: issue_id, repo_key: repo_key} = plan, issue, opts) do
+  # nothing runs.
+  defp groom_early(%{issue_id: issue_id} = plan, issue, opts) do
     with true <- Grooming.due?(:implementation, Facts.read_events(issue_id)),
-         :ok <- Grooming.record_ask(repo_key, issue, record(issue_id, opts), Facts.events(issue_id)) do
-      case turn(in_workspace(plan, issue, opts), issue, opts) do
-        {@closed, _held, _route} -> :ok
-        {_exit, :held, _route} -> :ok
-        {exit, _held, _route} -> groomed_early(TicketPlan.groomed?(issue_id), exit, plan, issue, opts)
-      end
+         :again <- groom_step(Map.put(plan, :early, true), issue, opts) do
+      :again
     else
-      # Not due any more, or an ask that could not be recorded (too long: the ticket runs without a plan).
-      _not_due_or_unrecorded -> :ok
+      _not_due_or_waiting -> :ok
     end
   end
 
-  defp groomed_early(true, _exit, plan, issue, opts) do
-    _taken_over_or_unchanged = Grooming.take_over(plan.repo_key, issue, Keyword.take(opts, [:tracker]))
-    :ok
-  end
-
-  defp groomed_early(false, exit, _plan, _issue, _opts), do: {:failed, "Grooming did not finish: #{why_ungroomed(exit)}"}
-
-  defp groom_turn(%{unavailable: provider} = plan, issue, _opts) do
-    ungroomed(plan, issue, "no provider of runs.conductor can take a run now (#{provider})")
-  end
-
-  defp groom_turn(%{issue_id: issue_id, repo_key: repo_key} = plan, issue, opts) do
-    # The turn runs only once the ask is on the ticket's record: its plan would otherwise stand in
-    # Linear in place of words Symphony does not hold.
-    case Grooming.record_ask(repo_key, issue, record(issue_id, opts), Facts.events(issue_id)) do
-      :ok -> groom_asked(plan, issue, opts)
+  # One step. It is taken only once the ask is on the ticket's record: its plan would otherwise stand
+  # in Linear in place of words Symphony does not hold. The step is read under the ticket's lock.
+  defp groom_step(%{issue_id: issue_id, repo_key: repo_key} = plan, issue, opts) do
+    with {:ok, events} <- Facts.read_events(issue_id),
+         :ok <- Grooming.record_ask(repo_key, issue, record(issue_id, opts), events),
+         {:ok, events} <- Facts.read_events(issue_id) do
+      ticket = {:ticket, repo_key, issue_id}
+      take_step(PlanTrace.next_step(events, Questions.open(ticket) ++ Questions.answered(ticket)), plan, issue, events, opts)
+    else
       # The note is written and Grooming is never due again: the run starts without a plan.
       {:error, :ask_too_long} -> :ok
-      {:error, _reason} -> ungroomed(plan, issue, "what was asked could not be recorded")
+      {:error, reason} -> {:wait, "the ticket's record could not be read or written: #{inspect(reason)}"}
     end
   end
 
-  defp groom_asked(%{issue_id: issue_id} = plan, issue, opts) do
-    case turn(in_workspace(plan, issue, opts), issue, opts) do
-      {_exit, :held, _route} ->
-        :held
+  # Asked on an earlier dispatch: no hold a run's end could be read as may be left, so it waits.
+  defp take_step(:wait, _plan, _issue, _events, _opts), do: {:wait, "Symphony's question about the plan is open"}
 
-      {exit, :ok, _route} ->
-        after_grooming(TicketPlan.groomed?(issue_id), exit, plan, issue, opts)
+  defp take_step({:ask, why}, plan, issue, events, _opts) do
+    with :ok <- ask_person(PlanTrace.question(why, events), plan, issue, PlanTrace.asker()), do: {:wait, "Symphony could not ask its question about the plan"}
+  end
 
-      # The ticket moved: the run it came before does not start, and the new stage is dispatched.
-      {exit, :moved, _route} ->
-        with :ok <- after_grooming(TicketPlan.groomed?(issue_id), exit, plan, issue, opts), do: :again
+  defp take_step(:publish, plan, issue, events, opts), do: publish(PlanTrace.draft(events), plan, issue, opts)
+  defp take_step(_turn, %{unavailable: why}, _issue, _events, _opts), do: {:wait, why}
+  defp take_step(:draft, plan, issue, events, opts), do: draft(plan, issue, events, opts)
+  defp take_step(:trace, plan, issue, events, opts), do: trace(plan, issue, events, opts)
+
+  defp draft(%{issue_id: issue_id} = plan, issue, events, opts) do
+    {exit, held, _route} = turn(in_workspace(plan, issue, opts), issue, opts)
+
+    cond do
+      exit == @closed -> {:wait, "Symphony is about to restart"}
+      match?({:waiting, _why}, exit) -> {:wait, elem(exit, 1)}
+      held == :held -> :held
+      # The ticket moved: the new stage is dispatched.
+      held == :moved or issue_id |> Facts.events() |> PlanTrace.draft() != PlanTrace.draft(events) -> :again
+      true -> step_failed(plan, issue, why_ungroomed(exit))
+    end
+  end
+
+  # The reviewer's turn: a fresh session that never learns of the rounds before traces the draft,
+  # and, when earlier major gaps are open, a second one marks each. Both are one `plan.traced`.
+  defp trace(%{issue_id: issue_id, repo_key: repo_key} = plan, issue, events, opts) do
+    plan = plan |> Map.put(:junction, @plan_trace) |> in_workspace(issue, opts)
+    draft = PlanTrace.draft(events)
+    facts = Facts.plan_trace(record(issue_id, opts), draft, events) |> with_code(plan) |> Map.merge(surroundings(opts))
+    first_gap = PlanTrace.next_gap(events)
+
+    with {:ok, traced, run_id} <- reviewed(@plan_trace_prompt, facts, &TraceRecord.parse(&1, first_gap: first_gap), plan, issue, opts),
+         {:ok, earlier} <- earlier_gaps(PlanTrace.open_majors(events), traced, facts, plan, issue, opts),
+         payload = Map.merge(traced, %{draft_id: draft.id, earlier: earlier}),
+         {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "plan.traced", payload, run_id: run_id, idempotency: "plan.traced:#{run_id}") do
+      :again
+    else
+      {:wait, why} -> {:wait, why}
+      {:failed, why} -> step_failed(plan, issue, why)
+      {:error, reason} -> step_failed(plan, issue, "the trace of its plan could not be recorded: #{inspect(reason)}")
+    end
+  end
+
+  defp earlier_gaps([], _traced, _facts, _plan, _issue, _opts), do: {:ok, []}
+
+  defp earlier_gaps(gaps, traced, facts, plan, issue, opts) do
+    facts = Map.merge(facts, %{trace: Map.take(traced, [:segments, :gaps]), earlier_gaps: gaps})
+
+    read = fn
+      %{"earlier" => _marks} = answer -> TraceRecord.parse_earlier(answer, gaps)
+      _answer -> {:error, "the answer holds no `earlier`"}
+    end
+
+    with {:ok, earlier, _run_id} <- reviewed(@earlier_gaps_prompt, facts, read, plan, issue, opts), do: {:ok, earlier}
+  end
+
+  # One session of the reviewer's, recorded as a run of the Conductor's: what `read` makes of its
+  # answer, the only thing read of it, or why the step waits or failed.
+  defp reviewed(text, facts, read, plan, issue, opts) do
+    prompt = instructions_and_facts(text, Jason.encode!(facts, pretty: true), Keyword.get_lazy(opts, :architecture, fn -> architecture(plan.repo_key) end))
+    session = fn -> audited(plan, issue, &review(plan, issue, &1, prompt, read, opts)) end
+
+    case ConductorGate.run(Keyword.get(opts, :gate, ConductorGate), session) do
+      :closed -> {:wait, "Symphony is about to restart"}
+      {:ok, {{:ok, read, _tokens}, run_id}} -> {:ok, read, run_id}
+      {:ok, {{:error, reason, _tokens}, _run_id}} -> review_failed(waiting(reason), reason)
+    end
+  end
+
+  defp review(plan, issue, run_id, prompt, read, opts) do
+    started_at = DateTime.utc_now()
+    phase = record(plan.issue_id, opts).phase || issue.state
+    record_run_started(plan, run_id, phase)
+    outcome = plan |> bounded_texts(issue, run_id, prompt, turn_fun(opts)) |> read_answer(read)
+    seen_usage_limit(outcome, issue, opts)
+    exit = if(match?({:error, _reason, _tokens}, outcome), do: exit_text(elem(outcome, 1)), else: "answered")
+    record_run_ended(plan, issue, run_id, %{exit: exit, tokens: elem(outcome, 2), started_at: started_at, phase: phase})
+    {outcome, run_id}
+  end
+
+  defp review_failed(nil, reason), do: {:failed, "its plan was not traced: " <> why_ungroomed(exit_text(reason))}
+  defp review_failed(why, _reason), do: {:wait, why}
+
+  # The first JSON object of the turn's texts that `read` takes, else why it took none.
+  defp read_answer({:ok, texts, tokens}, read) do
+    answers = for text <- texts, json <- ReviewAgent.json_object_candidates(text), {:ok, %{} = answer} <- [Jason.decode(json)], do: read.(answer)
+
+    case Enum.find(answers, List.first(answers), &match?({:ok, _read}, &1)) do
+      {:ok, read} -> {:ok, read, tokens}
+      {:error, why} -> {:error, {:unreadable_answer, why}, tokens}
+      nil -> {:error, {:unreadable_answer, "the answer holds no JSON object"}, tokens}
+    end
+  end
+
+  defp read_answer(failed, _read), do: failed
+
+  # Why a turn that ended for `reason` is no failed step but one to take later, nil when it failed:
+  # its provider is at its usage limit, or its model API could not be reached.
+  defp waiting({:session_failed, reason}), do: waiting(reason)
+  defp waiting({:usage_limited, _info}), do: "the Conductor's provider is at its usage limit"
+  defp waiting({:model_api_unreachable, _info}), do: "the Conductor's model API could not be reached"
+  defp waiting(_reason), do: nil
+
+  # The draft becomes the ticket's plan, with the update its turn wrote for the person and the
+  # services it asked for. One refused by now is recorded, and the next draft reads why.
+  defp publish(%Event{payload: draft} = drafted, plan, issue, opts) do
+    case Grooming.publish(plan.repo_key, issue, drafted, [run_id: drafted.run_id] ++ Keyword.take(opts, [:repo])) do
+      {:ok, _event} ->
+        if draft[:update], do: record_event(plan, "conductor.update", %{junction: @grooming, text: draft.update, refs: []}, drafted.run_id)
+        attach_services(draft[:services], plan, issue, drafted.run_id)
+        after_grooming(plan, issue, opts)
+
+      {:error, why} ->
+        Logger.warning("Grooming's plan was not published #{context(issue, plan)}: #{why}")
+        publish_refused(plan, drafted, why)
+    end
+  end
+
+  # Counted, or the refusal would repeat for ever: a count that cannot be written waits.
+  defp publish_refused(plan, drafted, why) do
+    case TicketEvents.record(plan.repo_key, plan.issue_id, "plan.publish_refused", %{draft_id: drafted.id, reason: Facts.fit(why, 2_000)}) do
+      {:ok, _event} -> :again
+      {:error, reason} -> {:wait, "the ticket's record could not be written: #{inspect(reason)}"}
     end
   end
 
@@ -991,24 +1130,21 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  defp after_grooming(false = _groomed?, exit, plan, issue, _opts), do: ungroomed(plan, issue, why_ungroomed(exit))
-
-  defp after_grooming(true, _exit, plan, issue, opts) do
+  # The plan is written. A split is carried out, but for a message's Grooming (`groom_now/3`).
+  defp after_grooming(plan, issue, opts) do
     _taken_over_or_unchanged = Grooming.take_over(plan.repo_key, issue, Keyword.take(opts, [:tracker]))
 
-    if split?(plan.issue_id), do: split(plan, issue, opts), else: :ok
+    if split?(plan.issue_id) and not Map.has_key?(plan, :early), do: split(plan, issue, opts), else: :ok
   end
 
-  # A try that wrote no plan: the run waits for the next try, or starts without a plan after the last.
-  defp ungroomed(plan, issue, why) do
-    case Grooming.failed(plan.repo_key, plan.issue_id, why) do
-      :retry ->
-        Logger.warning("Grooming wrote no plan #{context(issue, plan)}: #{why}; the ticket is groomed again at its next dispatch")
-        :again
+  # A step that wrote nothing, counted: it is taken again at the next dispatch, and after the second the
+  # Director is asked (`PlanTrace`). One that cannot be counted waits, so it never repeats for ever.
+  defp step_failed(plan, issue, why) do
+    Logger.warning("Grooming's step failed #{context(issue, plan)}: #{why}")
 
-      :give_up ->
-        Logger.warning("Grooming wrote no plan #{context(issue, plan)}: #{why}; the ticket starts without a plan")
-        :ok
+    case Grooming.failed(plan.repo_key, plan.issue_id, why) do
+      :ok -> :again
+      {:error, reason} -> {:wait, "a failed step of Grooming could not be counted: #{inspect(reason)}"}
     end
   end
 
@@ -1037,31 +1173,46 @@ defmodule SymphonyElixir.Conductor do
   defp gated_turn(%{junction: junction, issue_id: issue_id} = plan, issue, opts) do
     # A ticket with sub-tickets: every turn on it but Grooming reads the one form that changes them.
     plan = Map.put_new_lazy(plan, :family, fn -> junction != @grooming and Tree.family?(issue_id) end)
+    audited(plan, issue, &run_gated_turn(plan, issue, &1, opts))
+  end
+
+  # What `work` does as a turn of its own, whose run id it is given: its Linear requests are audited
+  # as the Conductor's, with this turn's run (`Linear.Audit`).
+  defp audited(plan, issue, work) do
     run_id = "conductor-" <> Event.ulid(DateTime.utc_now())
-    # Its Linear requests are audited as the Conductor's, with this turn's run (`Linear.Audit`).
-    audit_context = %{run_id: run_id, run_kind: "conductor", issue_id: issue_id, issue_identifier: issue.identifier, repo_key: Map.get(plan, :repo_key)}
+    audit_context = %{run_id: run_id, run_kind: "conductor", issue_id: plan.issue_id, issue_identifier: issue.identifier, repo_key: Map.get(plan, :repo_key)}
 
     LinearUsage.with_caller(:conductor, fn ->
-      LinearUsage.with_context(audit_context, fn -> run_gated_turn(plan, issue, run_id, opts) end)
+      LinearUsage.with_context(audit_context, fn -> work.(run_id) end)
     end)
   end
 
   defp run_gated_turn(%{junction: junction, issue_id: issue_id} = plan, issue, run_id, opts) do
+    # Taken before the facts are read: what is said on the ticket from here on, this turn may not know.
     started_at = DateTime.utc_now()
+    plan = Map.put(plan, :began_at, started_at)
     record = record(issue_id, opts)
     phase = record.phase || issue.state
 
     facts =
       opts
       |> Keyword.get_lazy(:facts, fn ->
-        record |> Facts.build(junction) |> with_routes(plan) |> with_parking(plan) |> with_code(plan) |> Message.facts(plan) |> Tree.facts(issue_id) |> with_ended(plan)
+        record
+        |> Facts.build(junction)
+        |> with_routes(plan)
+        |> with_parking(plan)
+        |> with_code(plan)
+        |> Message.facts(plan)
+        |> Tree.facts(issue_id)
+        |> with_ended(plan)
+        |> with_surroundings(plan, opts)
       end)
       |> with_stages()
 
     record_run_started(plan, run_id, phase)
     Logger.info("Conductor turn started #{context(issue, plan)} run_id=#{run_id} junction=#{junction} model=#{plan.run_profile.model}")
 
-    turn = Keyword.get(opts, :turn, &harness_turn(&1, &2, &3, &4, Keyword.get(opts, :agent_module)))
+    turn = turn_fun(opts)
     architecture = Keyword.get_lazy(opts, :architecture, fn -> architecture(plan.repo_key) end)
     prompt = prompt(junction, facts, architecture)
     outcome = accepted_turn(plan, issue, run_id, {prompt, turn}, opts)
@@ -1075,8 +1226,14 @@ defmodule SymphonyElixir.Conductor do
     held = moved(outcome, held, plan, issue, run_id, opts)
     # An answer to a held question, in the person's words, no longer holds the ticket once it is read.
     Message.settle(plan, outcome, held, issue, opts)
-    {exit, held, route}
+    {left(outcome, exit, plan), held, route}
   end
+
+  # How the turn ended, for its caller: a Grooming turn that could not run now says so (`waiting/1`).
+  defp left({:error, reason, _tokens}, exit, %{junction: @grooming}), do: if(why = waiting(reason), do: {:waiting, why}, else: exit)
+  defp left(_outcome, exit, _plan), do: exit
+
+  defp turn_fun(opts), do: Keyword.get(opts, :turn, &harness_turn(&1, &2, &3, &4, Keyword.get(opts, :agent_module)))
 
   # A turn its provider refused at its usage limit holds that provider, as a run's limit does: the
   # next Conductor turn takes a fallback of `runs.conductor` or waits for the reset, never the same
@@ -1190,11 +1347,12 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  defp with_plan({:ok, %{plan: %{} = answered}, tokens} = outcome, plan, issue, run_id, opts) do
-    # A ticket too deep in its tree to get sub-tickets is never split: its plan is recorded as single.
-    answered = Tree.fit(plan.repo_key, plan.issue_id, answered)
+  # Grooming's plan is a draft (`plan.drafted`), with what its publishing carries out.
+  defp with_plan({:ok, %{plan: %{} = answered} = answer, tokens} = outcome, plan, issue, run_id, opts) do
+    said = for {key, value} <- [answers: answer.answers, update: answer.update, services: answer.services], value not in [nil, []], into: %{}, do: {key, value}
+    drafted = answered |> Map.merge(said) |> Map.put(:began_at, DateTime.to_iso8601(plan.began_at))
 
-    case Grooming.write_plan(plan.repo_key, issue, answered, [run_id: run_id, idempotency: "plan.written:#{run_id}"] ++ Keyword.take(opts, [:repo])) do
+    case Grooming.write_draft(plan.repo_key, issue, drafted, [run_id: run_id, idempotency: "plan.drafted:#{run_id}"] ++ Keyword.take(opts, [:repo])) do
       {:ok, _event} -> outcome
       {:error, why} -> {:error, {:plan_refused, why}, tokens}
     end
@@ -1202,8 +1360,8 @@ defmodule SymphonyElixir.Conductor do
 
   defp with_plan(outcome, _plan, _issue, _run_id, _opts), do: outcome
 
-  # Whether the Grooming turn can read the code: it runs in the ticket's workspace when one exists.
-  defp with_code(facts, %{junction: @grooming} = plan) do
+  # Whether the turn can read the code: a step of Grooming runs in the ticket's workspace when one exists.
+  defp with_code(facts, %{junction: junction} = plan) when junction in @reads_code do
     code =
       if Map.has_key?(plan, :workspace),
         do: "The repository is checked out in your working directory. You can read it; you cannot change it.",
@@ -1213,6 +1371,12 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp with_code(facts, _plan), do: facts
+
+  # What a step of Grooming may plan on beyond its own repository (`SymphonyElixir.Conductor.Surroundings`).
+  defp with_surroundings(facts, %{junction: @grooming}, opts), do: Map.merge(facts, surroundings(opts))
+  defp with_surroundings(facts, _plan, _opts), do: facts
+
+  defp surroundings(opts), do: Keyword.get(opts, :surroundings, &Surroundings.facts/0).()
 
   # Why the ticket is about to be parked, for the turn before the park (`before_park/4`).
   defp with_parking(facts, %{parking: parking}), do: Map.put(facts, :parking, parking)
@@ -1403,11 +1567,15 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp bounded_turn(plan, issue, run_id, prompt, turn) do
+    with {:ok, texts, tokens} <- bounded_texts(plan, issue, run_id, prompt, turn),
+         do: texts |> answer(tokens, read_opts(plan)) |> limited(plan)
+  end
+
+  defp bounded_texts(plan, issue, run_id, prompt, turn) do
     task = Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn -> turn.(plan, issue, run_id, prompt) end)
 
     case Task.yield(task, plan.timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, texts, tokens}} -> texts |> answer(tokens, read_opts(plan)) |> limited(plan)
-      {:ok, {:error, reason, tokens}} -> {:error, reason, tokens}
+      {:ok, outcome} -> outcome
       {:exit, reason} -> {:error, {:crashed, reason}, 0}
       nil -> {:error, :timeout, 0}
     end
@@ -1426,6 +1594,7 @@ defmodule SymphonyElixir.Conductor do
       sub_tickets: sub_tickets_read(plan),
       # Grooming's QA checks say where they are walked and on what state; a later turn may keep the stored ones.
       qa_setting: junction == @grooming,
+      gap_answers: junction == @grooming,
       tree: tree_turn?(plan),
       message: reply_read(plan),
       new_ticket: match?(%{message: %{finished: true}}, plan),
@@ -1485,7 +1654,8 @@ defmodule SymphonyElixir.Conductor do
     asked = ask_person(answer.ask_person, plan, issue, run_id)
     # A question what ended answered is settled before the move, so it no longer holds the ticket.
     settle(answer, plan, issue)
-    attach_services(Map.get(answer, :services), plan, issue, run_id)
+    # What a draft says to the person and the services it asks for wait until it is published.
+    unless drafted?(answer, plan), do: attach_services(Map.get(answer, :services), plan, issue, run_id)
     # What the answer's `tree` left out is said on the ticket, as what Symphony could not carry out is.
     if answer.dropped != [], do: Tree.not_done(plan.repo_key, plan.issue_id, plan.junction, run_id, answer.dropped)
     # A ticket that blocks this one holds it as a question does; only a question lets a watch stop the run.
@@ -1493,7 +1663,7 @@ defmodule SymphonyElixir.Conductor do
     # A sub-ticket Symphony refused because the ticket reached a bound: the person is asked, once.
     held = if held == :ok and ask_about(Tree.limit_ask(plan.issue_id), plan, issue) == :held, do: :held, else: held
     answer = answer |> Message.acted(plan, issue, run_id, opts) |> with_plan_change(plan) |> with_not_done(plan, run_id)
-    record_update(with_filed(answer, filed, route), plan, run_id, {facts, record})
+    unless drafted?(answer, plan), do: record_update(with_filed(answer, filed, route), plan, run_id, {facts, record})
     steer(plan, answer, asked, run_id)
 
     Logger.info(
@@ -1509,6 +1679,8 @@ defmodule SymphonyElixir.Conductor do
     refused(plan, run_id, why_unanswered(reason))
     {exit_text(reason), :ok, nil}
   end
+
+  defp drafted?(%{plan: plan}, %{junction: junction}), do: junction == @grooming and is_map(plan)
 
   # Why the turn wrote nothing, said on the ticket so the next try of the turn reads it in its facts
   # (`Facts.turn_tries/1`): a message's on what it was to answer (`Message.unanswered/3`), Grooming's
@@ -2106,13 +2278,15 @@ defmodule SymphonyElixir.Conductor do
   # workspace root, with Symphony's read-only tools alone: its text candidates and its tokens. The
   # session names its ticket by id, so the ticket tools (`ticket_events`, `ticket_plan`,
   # `ticket_repo`) and the code tools (`code_search`, `code_read`) read the ticket the turn is about
-  # and its repository; it carries no issue copy. A Grooming turn runs
+  # and its repository; it carries no issue copy. A step of Grooming (`@reads_code`) runs
   # in the ticket's workspace when it has one, which is kept, with
   # Claude's own tools too, and is not held to one model turn, so it can read the code before it
-  # answers.
+  # answers. The reviewer's has none of Symphony's tools: the ticket's record would tell it of the
+  # rounds before.
   defp harness_turn(plan, issue, run_id, prompt, agent_module) do
     settings = plan.repo_key |> Config.settings_for_repo!() |> Config.for_run(plan.run_profile)
-    max_turns = if plan.junction == @grooming, do: settings.execution.max_turns, else: 1
+    reads_code? = plan.junction in @reads_code
+    max_turns = if reads_code?, do: settings.execution.max_turns, else: 1
     settings = %{settings | execution: %{settings.execution | turn_timeout_ms: plan.timeout_ms, max_turns: max_turns}}
     agent_module = agent_module || Launcher.module!(settings.execution.harness)
     scratch = Path.join([Path.expand(settings.workspace.root), ".conductor", run_id])
@@ -2122,8 +2296,9 @@ defmodule SymphonyElixir.Conductor do
     # A usage reading of the turn goes to the history with the Conductor's run (`UsageReadings`).
     reading_run = UsageReadings.run(%{run_id: run_id, issue: issue, run_profile: Map.put(plan.run_profile, :kind, "conductor")})
     on_message = UsageReadings.recording(fn message -> send(owner, {:conductor_message, message}) end, reading_run)
-    common = [settings: settings, repo_key: plan.repo_key, run_id: run_id, tool_scope: :conductor]
-    tools = [read_only: true, builtin_tools: plan.junction == @grooming]
+    scope = if plan.junction == @plan_trace, do: :plan_trace, else: :conductor
+    common = [settings: settings, repo_key: plan.repo_key, run_id: run_id, tool_scope: scope]
+    tools = [read_only: true, builtin_tools: reads_code?]
     ticket = [issue_id: issue && Map.get(issue, :id)]
     session_opts = [worker_host: nil, run_profile: plan.run_profile] ++ ticket ++ tools ++ common
     turn_opts = [on_message: on_message, run_kind: "conductor"] ++ common

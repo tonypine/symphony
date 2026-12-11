@@ -2,7 +2,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AuditLog, CiWait, Conductor}
-  alias SymphonyElixir.Conductor.Answer
+  alias SymphonyElixir.Conductor.{Answer, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{DecisionMove, DirectorMoves, DispatchLoop, IdlePark}
   alias SymphonyElixir.Dispatch.Slots
@@ -1041,6 +1041,27 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "MOT-40", %{picks: [%{question: "Q", answer: "Ship unsigned"}], question_id: id}, opts)
       assert %{state: :answered, answer: %{option: 2}} = Questions.find(ticket, id)
       assert ["question.answered", "question.answered"] = for(%{type: "question.answered" = type} <- RunStore.list_ticket_events("pr", []), do: type)
+    end
+
+    test "Undo of what let the ticket's plan be published changes nothing", %{opts: opts} do
+      put_issues([%{pr("Todo") | repo_key: "repo-director"}])
+      ticket = {:ticket, "repo-director", "pr"}
+      request = PlanTrace.question(:not_converging, [])
+      asker = %{kind: :run, name: "Conductor", run_id: PlanTrace.asker()}
+      {:ok, %{id: id}} = Questions.ask(ticket, request, asked_by: asker)
+      decide = fn -> DirectorMoves.move(:decide, "MOT-40", %{picks: [%{question: "Q", answer: "Go on with this plan"}], question_id: id}, opts) end
+
+      # Before the plan is published, the answer is taken back as any is.
+      assert {:ok, _result} = decide.()
+      assert {:ok, %{undone: "decide"}} = DirectorMoves.undo("MOT-40", opts)
+      assert %{state: :open} = Questions.find(ticket, id)
+
+      assert {:ok, _result} = decide.()
+      plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: [], summary: "One.", text: "Do it.", size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("repo-director", "pr", Map.put(plan, :checks, [%{kind: "outcome", statement: "It works.", proof: "test"}]))
+      assert {:ok, %{undone: "decide"}} = DirectorMoves.undo("MOT-40", opts)
+      assert %{state: :answered} = Questions.find(ticket, id)
+      refute Pauses.paused?(ticket)
     end
 
     test "Undo of a Decide that moved the ticket moves it back and reopens its Question", %{opts: opts} do

@@ -115,6 +115,10 @@ defmodule SymphonyElixir.Conductor.Answer do
       trimmed, each once, at most #{8}. An empty list attaches none; anything but a list reads as
       null.
 
+    * `answers` (`gap_answers: true`, Grooming's): what the plan answers to each major gap of the
+      last trace of its draft, each `{"gap": <the gap's id>, "answer": ...}`; an entry that misses
+      its shape is dropped.
+
     * `prove` (`prove: true`, every turn's): the open checks of the plan that a QA pass's
       own record already proves, each `{"check_id": ..., "evidence": ..., "details": ...}`: the id
       of the QA run's event it rests on (a step's `evidence` or `step.completed`) and, optionally,
@@ -202,6 +206,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   @places ~w(first last)
   @operations_max 10
   @reason_max 1_000
+  @max_gap_answers 100
+  @gap_answer_max 1_000
   @waivers_max 20
 
   @type t :: %{
@@ -222,6 +228,7 @@ defmodule SymphonyElixir.Conductor.Answer do
           waive: [%{check_id: String.t(), reason: String.t()}],
           settle: [%{question_id: String.t(), reason: String.t()}],
           services: [String.t()] | nil,
+          answers: [%{gap: String.t(), answer: String.t()}],
           prove: [proof()],
           hold: %{reason: String.t()} | nil,
           move: %{stage: String.t(), reason: String.t()} | nil,
@@ -367,9 +374,19 @@ defmodule SymphonyElixir.Conductor.Answer do
       settle: if(Keyword.get(opts, :settle, false), do: settlements(Map.get(answer, "settle")), else: []),
       prove: if(Keyword.get(opts, :prove, false), do: proofs(Map.get(answer, "prove")), else: []),
       services: services(Map.get(answer, "services")),
+      answers: if(Keyword.get(opts, :gap_answers, false), do: gap_answers(Map.get(answer, "answers")), else: []),
       hold: if(Keyword.get(opts, :hold, false), do: hold(Map.get(answer, "hold")))
     }
   end
+
+  # What the plan answers to each gap of the last trace. One that misses its shape is dropped.
+  defp gap_answers(answers) when is_list(answers) do
+    for %{"gap" => gap} = answer when is_binary(gap) <- Enum.take(answers, @max_gap_answers),
+        text = optional_text(answer, "answer", @gap_answer_max, "answers"),
+        do: %{gap: String.slice(String.trim(gap), 0, @id_max), answer: text}
+  end
+
+  defp gap_answers(_none), do: []
 
   # The services the ticket's runs start with: the names of a list, nil for anything else.
   defp services(services) when is_list(services), do: services |> names() |> Enum.take(TicketServices.max())

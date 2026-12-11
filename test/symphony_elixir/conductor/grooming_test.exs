@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Conductor, Questions, SubIssueWait, TicketChecks, TicketEvents, TicketPlan, Workspace}
-  alias SymphonyElixir.Conductor.{Facts, Grooming}
+  alias SymphonyElixir.Conductor.{Facts, Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.TicketIssuer
   alias SymphonyElixir.TicketRecord
@@ -113,9 +113,29 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
   defp answer(attrs), do: Jason.encode!(attrs)
   defp planned(attrs \\ %{}), do: {:ok, [answer(%{"plan" => written(attrs), "update" => "I read this as one small change.\n\nNext: one coding run."})], 9_000}
-  defp turn(reply), do: fn _plan, _issue, _run_id, _prompt -> reply end
+
+  # The reviewer finds no gap in any draft; every other turn gives `reply`.
+  defp turn(reply) do
+    fn
+      %{junction: "plan_trace"}, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(trace())], 500}
+      _plan, _issue, _run_id, _prompt -> reply
+    end
+  end
+
+  defp trace(gaps \\ []) do
+    segment = %{"id" => "p1", "name" => "The list", "where" => "the app", "exists" => "yes", "evidence" => "read", "owner" => "c1", "tested_by" => "a test"}
+    %{"segments" => [segment], "gaps" => gaps}
+  end
+
   # No checkout: these turns plan from the facts.
   defp groom(ctx, reply, opts \\ []), do: Conductor.run(plan(ctx), ctx.issue, [turn: turn(reply), worker_host: "elsewhere"] ++ opts)
+
+  # The three steps of a plan no trace finds a gap in: its draft, its trace, its publishing.
+  defp groom_through(ctx, reply, opts \\ []) do
+    assert groom(ctx, reply, opts) == :again
+    assert groom(ctx, reply, opts) == :again
+    groom(ctx, reply, opts)
+  end
 
   defp question(action) do
     %{
@@ -158,7 +178,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
 
     test "a ticket with a plan is not groomed again", ctx do
-      assert groom(ctx, planned()) == :ok
+      assert groom_through(ctx, planned()) == :ok
       refute Grooming.due?(:implementation, Facts.events(ctx.issue_id))
       assert Conductor.plan(ctx.issue, :implementation, "default", settings: @on) == nil
     end
@@ -179,12 +199,10 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert Facts.events(nil) == []
       refute Grooming.due?(:implementation, Facts.read_events(nil))
       assert Grooming.due?(:implementation, {:ok, []})
-
-      log = capture_log(fn -> assert Grooming.failed("default", nil, "the turn failed") == :give_up end)
-      assert log =~ "Grooming could not read the ticket's events"
+      assert {:error, :invalid_issue_id} = Grooming.failed("default", nil, "the turn failed")
     end
 
-    test "a turn no provider can take is planned as a try that failed", ctx do
+    test "a turn no provider can take is planned as one that waits", ctx do
       log = capture_log(fn -> send(self(), Conductor.plan(ctx.issue, :implementation, "default", settings: @on, available?: fn _run -> false end)) end)
       assert_received %{junction: "grooming", unavailable: provider} = plan
       assert is_binary(provider)
@@ -197,15 +215,33 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     test "records the ask once, the plan and the update, and the run goes on", ctx do
       test = self()
 
-      turn = fn _plan, _issue, run_id, prompt ->
-        send(test, {:prompt, run_id, prompt})
-        planned()
+      turn = fn %{junction: junction} = plan, issue, run_id, prompt ->
+        send(test, {:prompt, junction, run_id, prompt})
+        turn(planned()).(plan, issue, run_id, prompt)
       end
 
-      assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :ok
+      step = fn -> Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") end
+
+      # The draft is no plan: nothing is planned, and nothing is said to the person.
+      assert step.() == :again
+      refute TicketPlan.groomed?(ctx.issue_id)
+      assert TicketChecks.list(ctx.issue_id) == []
+      assert events(ctx.issue_id, "conductor.update") == []
+      assert [%{run_id: run_id, payload: %{version: 1, by: "grooming", summary: "The ticket list remembers its filter."}} = draft] = events(ctx.issue_id, "plan.drafted")
+      assert draft.payload.update =~ "I read this as one small change."
+
+      assert step.() == :again
+      draft_id = draft.id
+      assert [%{payload: %{draft_id: ^draft_id} = traced}] = events(ctx.issue_id, "plan.traced")
+      assert %{segments: [_segment], gaps: [], earlier: []} = traced
+      refute TicketPlan.groomed?(ctx.issue_id)
+
+      # Publishing asks no model.
+      assert step.() == :ok
+      assert [%{payload: %{junction: "grooming"}}, %{payload: %{junction: "plan_trace"}}] = events(ctx.issue_id, "run.started")
 
       assert [%{text: "The ticket list forgets my filter when I reload. Keep it.", source: "linear"}] = TicketPlan.ask(ctx.issue_id)
-      assert_received {:prompt, run_id, prompt}
+      assert_received {:prompt, "grooming", ^run_id, prompt}
       assert prompt =~ "this turn is Grooming"
       assert prompt =~ "The ticket list forgets my filter when I reload. Keep it."
       refute prompt =~ "symphony:decisions"
@@ -232,8 +268,20 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert walked_on == [%{path: "macos/Tests/Fixtures/director-app", holds: "present"}]
       assert [%{payload: %{junction: "grooming", text: "I read this as one small change." <> _rest}}] = events(ctx.issue_id, "conductor.update")
       assert events(ctx.issue_id, "conductor.instructions") == []
-      assert [%{payload: %{run_kind: "conductor", state: "Todo"}}] = events(ctx.issue_id, "run.started")
-      assert [%{payload: %{run_kind: "conductor", exit: "answered", tokens: 9_000, counted: false}}] = events(ctx.issue_id, "run.ended")
+      assert [%{payload: %{run_kind: "conductor", state: "Todo"}}, _trace] = events(ctx.issue_id, "run.started")
+      assert [drafted, traced] = for(%{payload: payload} <- events(ctx.issue_id, "run.ended"), do: payload)
+      assert %{run_kind: "conductor", exit: "answered", tokens: 9_000, counted: false} = drafted
+      assert %{run_kind: "conductor", exit: "answered", tokens: 500, counted: false} = traced
+
+      # The reviewer reads the draft and the ask, and nothing that says which round it is.
+      assert_received {:prompt, "plan_trace", _run_id, review}
+      assert review =~ "The ticket list forgets my filter when I reload. Keep it."
+      assert review =~ "Approach: store the filter with the view state."
+      refute review =~ "I read this as one small change."
+      refute review =~ ~s("version")
+      refute review =~ "round 1"
+      refute review =~ "{{"
+      refute_received {:prompt, _junction, _run_id, _prompt}
       assert status_notes(ctx.issue_id) == []
 
       # The ask is never recorded twice.
@@ -242,7 +290,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
 
     test "a plan whose layers Symphony does not know, or that names none, is recorded with its checks", ctx do
-      assert groom(ctx, planned(%{"layers" => ["android", "tests", "unit-tests"]})) == :ok
+      assert groom_through(ctx, planned(%{"layers" => ["android", "tests", "unit-tests"]})) == :ok
       assert %{layers: ["tests"]} = TicketPlan.current(ctx.issue_id)
       assert [%{id: "c1", kind: "outcome"}, %{id: "c2"}] = TicketChecks.list(ctx.issue_id)
       assert status_notes(ctx.issue_id) == []
@@ -256,7 +304,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
       assert groom(ctx, reply) == :again
 
-      assert %{version: 1} = TicketPlan.current(ctx.issue_id)
+      assert [%{payload: %{version: 1}}] = events(ctx.issue_id, "plan.drafted")
       assert_received {:memory_tracker_state_update, issue_id, "In Progress"}
       assert issue_id == ctx.issue_id
       assert %{phase: "In Progress"} = RunStore.get_ticket_state(ctx.issue_id)
@@ -265,7 +313,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
 
     test "a plan with an empty list of layers is recorded with its checks", ctx do
-      assert groom(ctx, planned(%{"layers" => []})) == :ok
+      assert groom_through(ctx, planned(%{"layers" => []})) == :ok
       assert %{layers: []} = TicketPlan.current(ctx.issue_id)
       assert [%{id: "c1", kind: "outcome"}, %{id: "c2"}] = TicketChecks.list(ctx.issue_id)
     end
@@ -294,8 +342,6 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert note =~ "longer than 100000 characters"
 
       refute Grooming.due?(:implementation, Facts.read_events(ctx.issue_id))
-      assert Grooming.failed("default", ctx.issue_id, "the turn failed") == :give_up
-      assert [_one] = status_notes(ctx.issue_id)
 
       at_the_limit = %{ctx.issue | description: String.duplicate("x", TicketPlan.ask_max())}
       assert Grooming.record_ask("default", at_the_limit, ctx.record, []) == :ok
@@ -306,7 +352,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       capture_log(fn -> assert :disabled = SubIssueWait.check_tracker_state(settings, [], tracker: NoWaitingState) end)
       on_exit(fn -> SubIssueWait.reset_for_test("Waiting on sub-tickets") end)
 
-      log = capture_log(fn -> assert groom(ctx, planned(%{"shape" => "split", "sub_tickets" => subs()})) == :ok end)
+      log = capture_log(fn -> assert groom_through(ctx, planned(%{"shape" => "split", "sub_tickets" => subs()})) == :ok end)
 
       assert log =~ "Grooming planned a split issue_id=#{ctx.issue_id}"
       assert log =~ "sub_tickets=2"
@@ -321,7 +367,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       :ok = RunStore.put_ticket_state(Map.put(ctx.record, :labels, labelled.labels))
       assert Grooming.due?(SymphonyElixir.RunKind.classify(labelled), [])
 
-      log = capture_log(fn -> assert Conductor.run(plan(ctx), labelled, turn: turn(planned()), worker_host: "elsewhere", tracker: Labels) == :ok end)
+      log = capture_log(fn -> assert groom_through(%{ctx | issue: labelled}, planned(), tracker: Labels) == :ok end)
 
       assert_received {:label_removed, _issue_id, "Plan"}
       assert log =~ "Grooming could not take the label off issue_id=#{ctx.issue_id}"
@@ -355,7 +401,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     test "creates the sub-tickets in the record and parks the ticket, whose run does not start, with Linear down", ctx do
       # Linear refuses every create: the split is made in Symphony's record and its copies come later.
       Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, {:error, :linear_down})
-      capture_log(fn -> assert groom(ctx, planned(%{"shape" => "split", "sub_tickets" => subs()})) == :again end)
+      capture_log(fn -> assert groom_through(ctx, planned(%{"shape" => "split", "sub_tickets" => subs()})) == :again end)
 
       assert_received {:memory_tracker_state_update, parent_id, "Waiting on sub-tickets"}
       assert parent_id == ctx.issue_id
@@ -388,7 +434,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       labelled = %{ctx.issue | labels: ["plan"]}
       :ok = RunStore.put_ticket_state(Map.put(ctx.record, :labels, labelled.labels))
 
-      assert Conductor.run(plan(ctx), labelled, turn: turn(planned(%{"shape" => "split", "sub_tickets" => subs()})), worker_host: "elsewhere") == :again
+      assert groom_through(%{ctx | issue: labelled}, planned(%{"shape" => "split", "sub_tickets" => subs()})) == :again
 
       assert RunStore.get_ticket_state(ctx.issue_id).labels == []
       assert_received {:memory_tracker_state_update, _parent, "Waiting on sub-tickets"}
@@ -400,7 +446,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       split = planned(%{"shape" => "split", "sub_tickets" => subs()})
       no_team = [routed_teams: fn _repo -> [] end]
 
-      log = capture_log(fn -> assert Conductor.run(plan(ctx), teamless, [turn: turn(split), worker_host: "elsewhere"] ++ no_team) == :again end)
+      log = capture_log(fn -> assert groom_through(%{ctx | issue: teamless}, split, no_team) == :again end)
       assert log =~ "Grooming could not split the ticket issue_id=#{ctx.issue_id}"
       assert log =~ "sub-ticket s1 could not be created: the repo \"default\" has no team Symphony can file in"
       assert Questions.open({:ticket, "default", ctx.issue_id}) == []
@@ -456,25 +502,323 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
   end
 
+  # The loop of drafts and traces, through the same entry as a dispatch takes (`Conductor.run/3`).
+  describe "the plan's loop of drafts and traces" do
+    # One step: a reviewer who finds `majors` major gaps in the draft and says every earlier one is closed.
+    defp step(ctx, majors, plan_attrs \\ %{}) do
+      test = self()
+
+      script = fn
+        %{junction: "plan_trace"}, _issue, _run_id, "You check" <> _rest = prompt ->
+          %{"earlier_gaps" => gaps} = facts = prompt_facts(prompt)
+          send(test, {:earlier, facts})
+          {:ok, [Jason.encode!(%{"earlier" => for(%{"id" => id} <- gaps, do: %{"id" => id, "state" => "closed", "proof" => "The plan says it."})})], 1}
+
+        %{junction: "plan_trace"}, _issue, _run_id, prompt ->
+          send(test, {:review, prompt_facts(prompt)})
+          {:ok, [Jason.encode!(trace(for(n <- 1..majors//1, do: major(n))))], 1}
+
+        %{junction: "grooming"}, _issue, _run_id, prompt ->
+          send(test, {:drafting, prompt_facts(prompt)})
+          planned(plan_attrs)
+      end
+
+      Conductor.run(plan(ctx), ctx.issue, turn: script, worker_host: "elsewhere", surroundings: fn -> %{} end)
+    end
+
+    @events_table :symphony_run_store_ticket_events
+
+    defp major(n),
+      do: %{
+        "id" => "x#{n}",
+        "segment" => "p1",
+        "missing" => "Nobody stores part #{n}.",
+        "would_cause" => "It is lost.",
+        "suggested_fix" => "Store it.",
+        "severity" => "major",
+        "needs_director" => false
+      }
+
+    defp prompt_facts(prompt) do
+      [_instructions, facts] = String.split(prompt, ~r/The facts \(JSON[^\n]*\n/, parts: 2)
+      Jason.decode!(facts)
+    end
+
+    # Each trace's round: the draft and the trace, whose step asks nothing yet.
+    defp rounds(ctx, counts) do
+      for majors <- counts do
+        assert step(ctx, majors) == :again
+        assert step(ctx, majors) == :again
+      end
+    end
+
+    defp open_question(ctx) do
+      assert [question] = Questions.open({:ticket, "default", ctx.issue_id})
+      question
+    end
+
+    defp answer!(ctx, question, answer), do: assert({:ok, _answered} = Questions.answer({:ticket, "default", ctx.issue_id}, question.id, answer))
+
+    test "a draft reads the gaps of the one before it, its reviewer nothing of them, and a second session marks each", ctx do
+      rounds(ctx, [2])
+      assert_received {:drafting, first}
+      refute Map.has_key?(first, "open_gaps")
+      assert_received {:review, _facts}
+      refute_received {:earlier, _facts}
+
+      assert step(ctx, 0) == :again
+      assert_received {:drafting, %{"open_gaps" => [%{"id" => "g1"}, %{"id" => "g2"}], "last_draft" => %{"text" => _text}, "last_trace" => %{"segments" => [_segment]}}}
+
+      assert step(ctx, 0) == :again
+      assert_received {:review, review}
+      refute Enum.any?(~w(trace earlier_gaps open_gaps last_draft round version answers_to_gaps), &Map.has_key?(review, &1))
+      refute Jason.encode!(review) =~ "Nobody stores"
+      assert_received {:earlier, %{"trace" => %{"gaps" => []}, "earlier_gaps" => [%{"id" => "g1"}, %{"id" => "g2"}]}}
+      assert [_first, %{payload: %{earlier: [%{id: "g1", state: "closed"}, %{id: "g2", state: "closed"}]}}] = events(ctx.issue_id, "plan.traced")
+
+      assert step(ctx, 0) == :ok
+      refute_received {:drafting, _facts}
+      assert TicketPlan.groomed?(ctx.issue_id)
+    end
+
+    test "traces that stop converging ask the Director, whose pick publishes the draft as it stands", ctx do
+      rounds(ctx, [2, 2, 2])
+      assert step(ctx, 0) == :held
+      question = open_question(ctx)
+      assert question.title == "The plan still has gaps"
+      assert question.question =~ "2, 2, 2"
+      refute TicketPlan.groomed?(ctx.issue_id)
+
+      # The answer starts what the ticket is owed at once, with no poll.
+      Process.register(self(), Orchestrator)
+      answer!(ctx, question, "1")
+      Process.unregister(Orchestrator)
+      id = ctx.issue_id
+      assert_received {:"$gen_cast", {:conductor_owed, ^id}}
+
+      assert step(ctx, 0) == :ok
+      assert TicketPlan.groomed?(ctx.issue_id)
+      assert length(events(ctx.issue_id, "plan.traced")) == 3
+    end
+
+    test "five traces ask too, and Trace again traces the same draft once more", ctx do
+      rounds(ctx, [6, 5, 4, 3, 2])
+      assert step(ctx, 0) == :held
+      answer!(ctx, open_question(ctx), "2")
+      assert step(ctx, 1) == :again
+      assert [draft, _later] = events(ctx.issue_id, "plan.traced") |> Enum.take(-2) |> Enum.map(& &1.payload.draft_id) |> then(fn [a, b] -> [a, a == b] end)
+      assert is_binary(draft)
+      assert length(events(ctx.issue_id, "plan.drafted")) == 5
+      # One gap is open: the loop goes on with a new draft, its count begun again.
+      assert step(ctx, 0) == :again
+      assert length(events(ctx.issue_id, "plan.drafted")) == 6
+    end
+
+    test "words of the Director's own go to the next draft and to its reviewer, as what is asked", ctx do
+      rounds(ctx, [2, 2, 2])
+      assert step(ctx, 0) == :held
+      answer!(ctx, open_question(ctx), "Keep the sort order too.")
+      flush()
+
+      assert step(ctx, 0) == :again
+      assert_received {:drafting, facts}
+      assert Jason.encode!(facts) =~ "Keep the sort order too."
+      assert step(ctx, 0) == :again
+      assert_received {:review, %{"messages" => ["Keep the sort order too."]}}
+      assert step(ctx, 0) == :ok
+    end
+
+    test "an ask or a message that comes mid-loop is in the next draft, and nothing older is published", ctx do
+      rounds(ctx, [0])
+      flush()
+      {:ok, _ask} = TicketPlan.record_ask("default", ctx.issue_id, "And keep the sort.", source: "message")
+      assert step(ctx, 0) == :again
+      assert_received {:drafting, %{"asks" => [_linear, %{"text" => "And keep the sort."}]}}
+
+      {:ok, _message} = TicketEvents.record("default", ctx.issue_id, "message.sent", %{text: "Only on the list."}, actor: %{kind: :person, name: "Tony"})
+      assert step(ctx, 0) == :again
+      assert_received {:drafting, %{"messages" => [%{"text" => "Only on the list."}]}}
+      assert step(ctx, 0) == :again
+      assert_received {:review, %{"messages" => ["Only on the list."]}}
+      refute TicketPlan.groomed?(ctx.issue_id)
+      assert step(ctx, 0) == :ok
+      assert length(events(ctx.issue_id, "plan.drafted")) == 3
+    end
+
+    test "a draft refused by the time it is published is drafted again with why, and a second one asks", ctx do
+      split = %{"shape" => "split", "sub_tickets" => subs()}
+
+      publish_refused = fn name ->
+        assert step(ctx, 0, split) == :again
+        assert step(ctx, 0, split) == :again
+        # A sub-ticket filed meanwhile, which the draft does not name.
+        :ok =
+          RunStore.put_ticket_state(%{
+            repo_key: "default",
+            issue_id: "sub-#{ctx.issue_id}-#{name}",
+            issue_identifier: "SUB-#{name}",
+            phase: "Todo",
+            title: name,
+            parent: %{id: ctx.issue_id, identifier: ctx.issue.identifier}
+          })
+
+        capture_log(fn -> assert step(ctx, 0, split) == :again end)
+        :ok = RunStore.delete_ticket_state("sub-#{ctx.issue_id}-#{name}")
+      end
+
+      publish_refused.("one")
+      assert [%{payload: %{reason: reason}}] = events(ctx.issue_id, "plan.publish_refused")
+      assert reason =~ "SUB-one"
+      refute TicketPlan.groomed?(ctx.issue_id)
+      flush()
+
+      publish_refused.("two")
+      assert_received {:drafting, %{"publish_refused" => ^reason}}
+      assert step(ctx, 0, split) == :held
+      assert %{title: "The plan could not be finished"} = question = open_question(ctx)
+      answer!(ctx, question, "1")
+      assert step(ctx, 0) == :again
+    end
+
+    test "a step the store will not write waits, and is taken again once it will", ctx do
+      assert groom(ctx, planned()) == :again
+
+      refusing = fn plan, issue, run_id, prompt ->
+        {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_only)
+        turn(planned()).(plan, issue, run_id, prompt)
+      end
+
+      on_exit(fn -> :mnesia.change_table_access_mode(@events_table, :read_write) end)
+      traced = fn -> Conductor.run(plan(ctx), ctx.issue, turn: refusing, worker_host: "elsewhere") end
+      log = capture_log(fn -> assert {:wait, "a failed step of Grooming could not be counted" <> _why} = traced.() end)
+      assert log =~ "the trace of its plan could not be recorded"
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_write)
+      assert events(ctx.issue_id, "plan.traced") == []
+      assert groom(ctx, planned()) == :again
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_only)
+      capture_log(fn -> assert {:wait, "the ticket's record could not be written" <> _why} = groom(ctx, planned()) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(@events_table, :read_write)
+      assert groom(ctx, planned()) == :ok
+    end
+
+    test "a session on the earlier gaps that marks none is a step that failed", ctx do
+      rounds(ctx, [1])
+      assert step(ctx, 0) == :again
+      # The reviewer's own answer again, which marks nothing.
+      log = capture_log(fn -> assert groom(ctx, planned()) == :again end)
+      assert log =~ "the answer holds no `earlier`"
+      assert [_first] = events(ctx.issue_id, "plan.traced")
+    end
+
+    test "a later draft answers its gaps by their ids", ctx do
+      rounds(ctx, [1])
+      answers = [%{"gap" => " g1 ", "answer" => "The plan names the store."}, %{"gap" => "g2"}, "nothing"]
+      reply = {:ok, [answer(%{"plan" => written(), "update" => "One change.", "answers" => answers})], 1}
+      assert groom(ctx, reply) == :again
+      assert [_first, %{payload: %{answers: [%{gap: "g1", answer: "The plan names the store."}]}}] = events(ctx.issue_id, "plan.drafted")
+      assert [%{gap: "g1"}] = Facts.build(RunStore.get_ticket_state(ctx.issue_id), "grooming", token_cap: nil).last_draft.answers
+    end
+
+    test "the reviewer is told what the Director answered before the loop, and the loop's own questions are not answers", ctx do
+      request = PlanTrace.question(:failing, [])
+      {:ok, %{id: id}} = Questions.ask({:ticket, "default", ctx.issue_id}, %{request | title: "Which list?"}, asked_by: %{kind: :run, name: "Conductor", run_id: "conductor-1"})
+      {:ok, _answered} = Questions.answer({:ticket, "default", ctx.issue_id}, id, "The ticket list.")
+      rounds(ctx, [2, 2, 2])
+      flush()
+      assert step(ctx, 0) == :held
+      answer!(ctx, open_question(ctx), "2")
+      assert step(ctx, 0) == :again
+      assert_received {:review, %{"answers" => [%{"question" => "Which list?", "answer" => "The ticket list."}], "messages" => []}}
+    end
+
+    defp flush do
+      receive do
+        {tag, _facts} when tag in [:drafting, :review, :earlier] -> flush()
+      after
+        0 -> :ok
+      end
+    end
+  end
+
   describe "a turn that writes no plan" do
-    test "is tried once more at the next dispatch, then the ticket starts without a plan, with a note", ctx do
+    test "is tried once more at the next dispatch, then the Director is asked, and no run starts without a plan", ctx do
       log = capture_log(fn -> assert groom(ctx, {:ok, ["no answer here"], 7}) == :again end)
-      assert log =~ "the ticket is groomed again at its next dispatch"
+      assert log =~ "Grooming's step failed"
       assert [first] = status_notes(ctx.issue_id)
-      assert first == "Grooming did not finish: unreadable answer: the answer holds no JSON object. Symphony tries once more before the first run."
+      assert first == "Grooming did not finish: unreadable answer: the answer holds no JSON object."
       assert Grooming.tries(Facts.events(ctx.issue_id)) == 1
       assert %{junction: "grooming"} = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
 
-      log = capture_log(fn -> assert groom(ctx, {:error, :usage_limited, 5}) == :ok end)
-      assert log =~ "the ticket starts without a plan"
-      assert [^first, last] = status_notes(ctx.issue_id)
-      assert last == "Grooming did not finish, 2 times: the turn failed. This ticket starts without a plan."
+      capture_log(fn -> assert groom(ctx, {:error, {:turn_failed, "broken"}, 5}) == :again end)
+      assert [^first, "Grooming did not finish: the turn failed."] = status_notes(ctx.issue_id)
 
-      refute TicketPlan.groomed?(ctx.issue_id)
-      assert Conductor.plan(ctx.issue, :implementation, "default", settings: @on) == nil
+      # No model is asked to say that it could not be done.
+      assert groom(ctx, :never_asked) == :held
+      assert [%{id: id, title: "The plan could not be finished"}] = Questions.open({:ticket, "default", ctx.issue_id})
+      assert %{junction: "grooming"} = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
+
+      # A dispatch that still finds it open waits: there is no hold a run's end could be read as.
+      assert {:wait, _why} = groom(ctx, :never_asked)
+
+      # "Try again" starts the count again.
+      assert {:ok, _question} = Questions.answer({:ticket, "default", ctx.issue_id}, id, "1")
+      assert groom_through(ctx, planned()) == :ok
+      assert TicketPlan.groomed?(ctx.issue_id)
+    end
+
+    test "a reviewer's answer that is no trace is a step that failed, and the draft stays", ctx do
+      assert groom(ctx, planned()) == :again
+
+      # A plan, a move or a question in it does nothing.
+      other = %{"plan" => written(), "move" => %{"stage" => "Done", "reason" => "It is done."}, "ask_person" => question("continue"), "update" => "Done."}
+      reply = fn _plan, _issue, _run_id, _prompt -> {:ok, [answer(other)], 3} end
+      review = fn turn -> capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :again end) end
+      review.(reply)
+
+      assert [note] = status_notes(ctx.issue_id)
+      assert note =~ "its plan was not traced: unreadable answer"
+      assert length(events(ctx.issue_id, "plan.drafted")) == 1
+      assert events(ctx.issue_id, "plan.traced") == []
+      assert RunStore.get_ticket_state(ctx.issue_id).phase == "Todo"
+      assert Questions.open({:ticket, "default", ctx.issue_id}) == []
       assert events(ctx.issue_id, "conductor.update") == []
-      assert [_ask] = TicketPlan.ask(ctx.issue_id)
-      assert Grooming.max_tries() == 2
+
+      # The same beside a trace: only the trace is read.
+      review.(fn _plan, _issue, _run_id, _prompt -> {:ok, ["I looked.", answer(Map.merge(other, trace()))], 3} end)
+      assert [%{payload: %{gaps: []}}] = events(ctx.issue_id, "plan.traced")
+      assert RunStore.get_ticket_state(ctx.issue_id).phase == "Todo"
+      assert Questions.open({:ticket, "default", ctx.issue_id}) == []
+
+      # No JSON at all, and a turn that ran over.
+      fresh = fresh!(ctx)
+      assert groom(fresh, planned()) == :again
+      capture_log(fn -> assert Conductor.run(plan(fresh), fresh.issue, turn: fn _plan, _issue, _run_id, _prompt -> {:ok, ["none"], 3} end, worker_host: "elsewhere") == :again end)
+      assert [none] = status_notes(fresh.issue_id)
+      assert none =~ "the answer holds no JSON object"
+    end
+
+    test "what cannot run now waits, and is no try", ctx do
+      limit = {:usage_limited, %{provider: "anthropic"}}
+      seen = [usage_limit_seen: fn info, identifier -> send(self(), {:limit_seen, info, identifier}) end]
+
+      assert {:wait, "the Conductor's provider is at its usage limit"} = groom(ctx, {:error, limit, 0}, seen)
+      assert_received {:limit_seen, _info, _identifier}
+      assert {:wait, "the Conductor's model API could not be reached"} = groom(ctx, {:error, {:session_failed, {:model_api_unreachable, %{}}}, 0})
+
+      # Symphony is about to stop, at the draft and at its trace.
+      gate = start_supervised!({SymphonyElixir.ConductorGate, name: :"gate-#{ctx.issue_id}"})
+      assert SymphonyElixir.ConductorGate.handover(gate) == :ok
+      assert {:wait, "Symphony is about to restart"} = groom(ctx, planned(), gate: gate)
+      assert groom(ctx, planned()) == :again
+      limited = fn _plan, _issue, _run_id, _prompt -> {:error, limit, 0} end
+      assert {:wait, "the Conductor's provider is at its usage limit"} = Conductor.run(plan(ctx), ctx.issue, [turn: limited, worker_host: "elsewhere"] ++ seen)
+      assert {:wait, "Symphony is about to restart"} = groom(ctx, planned(), gate: gate)
+
+      assert Grooming.tries(Facts.events(ctx.issue_id)) == 0
+      assert status_notes(ctx.issue_id) == []
+      assert Grooming.due?(:implementation, Facts.events(ctx.issue_id))
     end
 
     test "the next try reads in its facts why the earlier answer was refused", ctx do
@@ -488,26 +832,27 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
         planned()
       end
 
-      assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :ok
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn, worker_host: "elsewhere") == :again
       assert_received {:prompt, prompt}
       assert prompt =~ "earlier_tries"
       assert prompt =~ "`plan.checks` holds no check of kind `outcome`"
-      assert TicketPlan.groomed?(ctx.issue_id)
+      assert [_draft] = events(ctx.issue_id, "plan.drafted")
     end
 
-    test "a provider that can take no run follows the same bound, and runs no turn", ctx do
+    test "a provider that can take no run waits, counts no try, and runs no turn", ctx do
       unavailable = plan(ctx, %{unavailable: "anthropic"}) |> Map.delete(:run_profile)
+      for _dispatch <- 1..3, do: assert(Conductor.run(unavailable, ctx.issue, []) == {:wait, "anthropic"})
 
-      capture_log(fn ->
-        assert Conductor.run(unavailable, ctx.issue, []) == :again
-        assert Conductor.run(unavailable, ctx.issue, []) == :ok
-      end)
-
-      assert [first, _last] = status_notes(ctx.issue_id)
-      assert first =~ "no provider of runs.conductor can take a run now (anthropic)"
+      assert status_notes(ctx.issue_id) == []
       assert events(ctx.issue_id, "run.started") == []
-      assert TicketPlan.ask(ctx.issue_id) == []
-      refute Grooming.due?(:implementation, Facts.events(ctx.issue_id))
+      assert Grooming.due?(:implementation, Facts.events(ctx.issue_id))
+
+      # A draft that only has to be published needs no provider.
+      assert groom(ctx, planned()) == :again
+      assert Conductor.run(unavailable, ctx.issue, []) == {:wait, "anthropic"}
+      assert groom(ctx, planned()) == :again
+      assert Conductor.run(unavailable, ctx.issue, []) == :ok
+      assert TicketPlan.groomed?(ctx.issue_id)
     end
 
     test "a turn that runs over, a plan Symphony refuses and a question that can't be asked are tries that failed", ctx do
@@ -532,14 +877,13 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       end
     end
 
-    test "a turn Symphony itself fails, and a try it can't count, never hold the ticket for good", ctx do
-      log = capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn(planned()), facts: %{bad: {:not, :json}}, worker_host: "elsewhere") == :again end)
+    test "a turn Symphony itself fails is counted and waits, and a try it can't count says so", ctx do
+      log = capture_log(fn -> assert {:wait, _why} = Conductor.run(plan(ctx), ctx.issue, turn: turn(planned()), facts: %{bad: {:not, :json}}, worker_host: "elsewhere") end)
       assert log =~ "Grooming failed issue_id=#{ctx.issue_id}"
       assert [note] = status_notes(ctx.issue_id)
       assert note =~ "Symphony could not run the turn"
 
-      log = capture_log(fn -> assert Grooming.failed(nil, "issue-grooming-nowhere", "the turn failed") == :give_up end)
-      assert log =~ "Grooming could not count its try"
+      assert {:error, _reason} = Grooming.failed(nil, "issue-grooming-nowhere", "the turn failed")
     end
 
     test "a plan that can't be recorded says so" do
@@ -566,7 +910,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
   describe "the turn's session" do
     setup do
       on_exit(fn -> Application.delete_env(:symphony_elixir, :grooming_fake_agent) end)
-      reply = {:ok, %{result: answer(%{"plan" => written()})}}
+      reply = {:ok, %{result: answer(Map.merge(%{"plan" => written()}, trace()))}}
       Application.put_env(:symphony_elixir, :grooming_fake_agent, %{pid: self(), turn: reply})
     end
 
@@ -581,7 +925,8 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
         {:ok, workspace}
       end
 
-      assert Conductor.run(plan(ctx, %{timeout_ms: 4_321}), ctx.issue, agent_module: FakeAgent, create_workspace: create, active_workspace_identifiers: ["GROOM-0"]) == :ok
+      step = fn -> Conductor.run(plan(ctx, %{timeout_ms: 4_321}), ctx.issue, agent_module: FakeAgent, create_workspace: create, active_workspace_identifiers: ["GROOM-0"]) end
+      assert step.() == :again
 
       assert_received {:created, identifier, nil, "default", [active_workspace_identifiers: ["GROOM-0"]]}
       assert identifier == ctx.issue.identifier
@@ -593,13 +938,24 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert File.dir?(workspace)
       assert_received {:turn, prompt}
       assert prompt =~ "The repository is checked out in your working directory."
+
+      # The reviewer's session is the same, with none of Symphony's tools.
+      assert step.() == :again
+      assert_received {:session, ^workspace, session_opts}
+      assert session_opts[:tool_scope] == :plan_trace and session_opts[:read_only] == true
+      assert session_opts[:builtin_tools] == true
+      assert session_opts[:settings].execution.max_turns > 1
+      assert session_opts[:settings].execution.turn_timeout_ms == 4_321
+      assert_received {:turn, review}
+      assert review =~ "The repository is checked out in your working directory."
+      assert step.() == :ok
       assert TicketPlan.groomed?(ctx.issue_id)
     end
 
     test "plans without the code when the workspace can't be made, in a folder that is removed", ctx do
       create = fn _issue, _host, _repo_key, _opts -> {:error, :disk_full} end
 
-      log = capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, agent_module: FakeAgent, create_workspace: create) == :ok end)
+      log = capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, agent_module: FakeAgent, create_workspace: create) == :again end)
 
       assert log =~ "Grooming has no workspace issue_id=#{ctx.issue_id}"
       assert_received {:session, folder, _session_opts}
@@ -617,13 +973,22 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
   end
 
   describe "what the turn needs before it runs" do
-    test "a read of the ticket's events that failed plans no turn", ctx do
+    test "a read of the ticket's events that failed plans a turn that waits before a first run, and none before any other", ctx do
       failed = fn _issue_id -> {:error, :store_down} end
-      assert Conductor.plan(ctx.issue, :implementation, "default", settings: @on, read: failed) == nil
+      assert %{junction: "grooming", unavailable: why} = waiting = Conductor.plan(ctx.issue, :implementation, "default", settings: @on, read: failed)
+      assert why =~ "could not be read"
+      assert Conductor.run(waiting, ctx.issue, turn: no_turn()) == {:wait, why}
+
+      raising = fn _issue_id -> raise "broken" end
+      capture_log(fn -> assert %{unavailable: "Symphony could not plan the turn"} = Conductor.plan(ctx.issue, :implementation, "default", settings: @on, read: raising) end)
+
+      assert Conductor.plan(ctx.issue, :qa, "default", settings: @on, read: failed) == nil
+      assert Conductor.plan(ctx.issue, :implementation, "default", settings: %{@on | junctions: ["message"]}, read: failed) == nil
+      assert Conductor.plan(ctx.issue, :implementation, "default", settings: %Schema.Conductor{}, read: failed) == nil
       assert %{junction: "grooming"} = Conductor.plan(ctx.issue, :implementation, "default", settings: @on, read: &Facts.read_events/1)
     end
 
-    test "an ask too long to record starts the run without a plan, and one the store refuses is a failed try", ctx do
+    test "an ask too long to record starts the run without a plan, and one the store refuses waits", ctx do
       long = %{ctx.issue | description: String.duplicate("x", TicketPlan.ask_max() + 1)}
       assert Conductor.run(plan(ctx), long, turn: no_turn()) == :ok
       assert TicketPlan.ask(ctx.issue_id) == []
@@ -631,9 +996,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
       other = %{ctx.issue | id: "groom-unasked-#{System.unique_integer([:positive])}"}
       unrecorded = %{plan(ctx) | issue_id: other.id, repo_key: nil}
-      log = capture_log(fn -> assert Conductor.run(unrecorded, other, turn: no_turn(), record: %{}) in [:ok, :again] end)
-      assert log =~ "Grooming wrote no plan"
-      assert log =~ "what was asked could not be recorded"
+      capture_log(fn -> assert {:wait, "the ticket's record could not be read or written" <> _reason} = Conductor.run(unrecorded, other, turn: no_turn(), record: %{}) end)
     end
   end
 end

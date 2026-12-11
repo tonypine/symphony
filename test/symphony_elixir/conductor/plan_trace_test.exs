@@ -1,0 +1,244 @@
+defmodule SymphonyElixir.Conductor.PlanTraceTest do
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.Conductor.PlanTrace
+  alias SymphonyElixir.{DecisionRequest, TraceRecord}
+  alias SymphonyElixir.TicketEvents.Event
+
+  @go_on "Go on with this plan"
+  @trace_again "Trace again"
+  @try_again "Try again"
+
+  # The record of a ticket is written as a list, oldest first: each entry is one minute after the
+  # one before. A draft's turn began half a minute before its event, or `began` minutes into the list.
+  defp events(entries) do
+    for {entry, minute} <- Enum.with_index(entries), event = event(entry, minute) do
+      drafted = entries |> Enum.take(minute) |> Enum.with_index() |> Enum.filter(&match?({:draft, _minute}, &1)) |> List.last()
+      if event.type == "plan.traced" and drafted, do: put_in(event.payload.draft_id, "e#{elem(drafted, 1)}"), else: event
+    end
+  end
+
+  defp at(minute), do: DateTime.add(~U[2026-12-10 10:00:00Z], round(minute * 60), :second)
+
+  defp event(:ask, minute), do: event("ask.recorded", %{text: "Keep the filter.", source: "linear"}, minute)
+  defp event(:message, minute), do: event("message.sent", %{text: "Only the list."}, minute)
+  defp event(:draft, minute), do: draft(minute, minute - 0.5)
+  defp event({:draft, began: began}, minute), do: draft(minute, began)
+  defp event({:trace, majors}, minute), do: trace(minute, majors, [])
+  defp event({:trace, majors, earlier}, minute), do: trace(minute, majors, earlier)
+  defp event({:refused, draft_minute}, minute), do: event("plan.publish_refused", %{draft_id: "e#{draft_minute}", reason: "its split leaves out MT-2"}, minute)
+  defp event(:failed, minute), do: %{event("note", %{text: "Grooming did not finish: the turn failed.", status: true}, minute) | idempotency: "grooming.try:#{minute}"}
+  defp event(:plan, minute), do: event("plan.written", %{}, minute)
+  # An answer is on the question, not the list: it only takes the minute.
+  defp event(:answer, _minute), do: nil
+
+  defp event(type, payload, minute), do: %Event{id: "e#{minute}", issue_id: "issue-1", type: type, payload: payload, at: at(minute), seq: minute}
+
+  defp draft(minute, began), do: event("plan.drafted", %{summary: "It keeps the filter.", checks: [], began_at: DateTime.to_iso8601(at(began))}, minute)
+
+  defp trace(minute, majors, earlier) do
+    gaps = for number <- 1..majors//1, do: gap("g#{number}")
+    payload = %{draft_id: nil, segments: [segment()], gaps: gaps, earlier: for({id, state} <- earlier, do: Map.merge(gap(id), %{state: state, proof: "read"}))}
+    event("plan.traced", payload, minute)
+  end
+
+  defp segment, do: %{id: "p1", name: "The list", where: "app", exists: "yes", evidence: "read", owner: "c1", tested_by: "a test"}
+  defp gap(id, severity \\ "major"), do: %{id: id, segment: "p1", missing: "Nothing stores it.", would_cause: "A lost filter.", suggested_fix: "Store it.", severity: severity, needs_director: false}
+
+  defp question(state, opts \\ []) do
+    label = opts[:picked]
+    labels = [@go_on, @trace_again, @try_again]
+    number = label && Enum.find_index(labels, &(&1 == label)) + 1
+
+    %{
+      id: "q1",
+      state: state,
+      asked_by: %{kind: :run, name: "Conductor", run_id: Keyword.get_lazy(opts, :run_id, &PlanTrace.asker/0)},
+      options: for(label <- labels, do: %{label: label}),
+      answer: if(state == :answered, do: %{text: label || "Keep the sort too.", option: number, at: at(opts[:at])})
+    }
+  end
+
+  defp answered(label, minute), do: question(:answered, picked: label, at: minute)
+  defp own_words(minute), do: question(:answered, at: minute)
+  defp next(entries, questions \\ []), do: entries |> events() |> PlanTrace.next_step(questions)
+
+  describe "the next step" do
+    test "waits while the loop's question is open, whatever else the record holds" do
+      assert next([:ask, :draft, {:trace, 0}], [question(:open)]) == :wait
+      assert next([:failed, :failed], [question(:open)]) == :wait
+      # A question of Grooming's own, or of another asker, is not the loop's.
+      assert next([:ask], [question(:open, run_id: "conductor-1")]) == :draft
+    end
+
+    test "asks after two steps failed, counted since the last one that worked or the last answer" do
+      assert next([:ask, :failed]) == :draft
+      assert next([:ask, :failed, :failed]) == {:ask, :failing}
+      assert next([:ask, :failed, :draft, :failed]) == :trace
+      assert next([:ask, :draft, :failed, {:trace, 1}, :failed]) == :draft
+      assert next([:ask, :draft, :failed, :failed]) == {:ask, :failing}
+      assert next([:ask, :failed, :failed, :answer], [answered(@try_again, 3)]) == :draft
+      assert next([:ask, :failed, :failed, :answer, :failed], [answered(@try_again, 3)]) == :draft
+      assert next([:ask, :failed, :failed, :answer, :failed, :failed], [answered(@try_again, 3)]) == {:ask, :failing}
+      # An answer to any question on the ticket is one.
+      assert next([:ask, :failed, :answer, :failed], [question(:answered, at: 2, run_id: "conductor-1")]) == :draft
+    end
+
+    test "asks after two drafts were refused since the last answer" do
+      assert next([:draft, {:trace, 0}, {:refused, 0}]) == :draft
+      assert next([:draft, {:trace, 0}, {:refused, 0}, :draft, {:trace, 0}, {:refused, 3}]) == {:ask, :failing}
+      twice = [:draft, {:trace, 0}, {:refused, 0}, :draft, {:trace, 0}, {:refused, 3}]
+      assert next(twice ++ [:answer], [answered(@try_again, 6)]) == :draft
+    end
+
+    test "drafts when there is none, and again when what it rests on changed after its turn began" do
+      assert next([]) == :draft
+      assert next([:ask]) == :draft
+      assert next([:ask, :draft]) == :trace
+      assert next([:ask, :draft, :message]) == :draft
+      assert next([:ask, :draft, {:trace, 0}, :ask]) == :draft
+      # The message came while the draft was being written: the turn may not have read it.
+      assert next([:ask, :message, {:draft, began: 0.5}]) == :draft
+      assert next([:ask, :message, {:draft, began: 1.5}]) == :trace
+      assert next([:ask, :draft, {:trace, 1}, :answer], [own_words(3)]) == :draft
+      # An own-words answer older than the draft's turn was read.
+      assert next([:ask, :answer, :draft], [own_words(1)]) == :trace
+    end
+
+    test "publishes what the Director went on with, and asks, messages and words older than that count no more" do
+      assert next([:ask, :draft, {:trace, 3}, :answer], [answered(@go_on, 3)]) == :publish
+      assert next([:ask, :draft, :message, :failed, :failed, :answer], [answered(@go_on, 5)]) == :publish
+      assert next([:ask, :draft, {:trace, 3}, :answer, :message], [answered(@go_on, 3)]) == :draft
+      # It was said of an older draft.
+      assert next([:ask, :answer, :draft, {:trace, 1}], [answered(@go_on, 1)]) == :draft
+      # A refused publish wins over it.
+      assert next([:ask, :draft, {:trace, 3}, :answer, {:refused, 1}], [answered(@go_on, 3)]) == :draft
+    end
+
+    test "traces a draft with no trace, and the same one when the Director asked again" do
+      assert next([:ask, :draft]) == :trace
+      assert next([:ask, :draft, {:trace, 1}, :draft]) == :trace
+      assert next([:ask, :draft, {:trace, 1}, :answer], [answered(@trace_again, 3)]) == :trace
+    end
+
+    test "publishes a draft its newest trace left no open major on" do
+      assert next([:ask, :draft, {:trace, 0}]) == :publish
+      assert next([:ask, :draft, {:trace, 1}, :draft, {:trace, 0, [{"g1", "closed"}]}]) == :publish
+      assert next([:ask, :draft, {:trace, 1}, :draft, {:trace, 0, [{"g1", "partly"}]}]) == :draft
+      assert next([:ask, :draft, {:trace, 1}, :draft, {:trace, 0, [{"g1", "open"}]}]) == :draft
+    end
+
+    test "drafts again while majors are open, until the traces stop converging" do
+      assert next([:draft, {:trace, 7}, :draft, {:trace, 3}]) == :draft
+      assert next([:draft, {:trace, 3}, :draft, {:trace, 3}]) == :draft
+      assert next([:draft, {:trace, 3}, :draft, {:trace, 3}, :draft, {:trace, 4}]) == {:ask, :not_converging}
+      assert next([:draft, {:trace, 1}, :draft, {:trace, 1}, :draft, {:trace, 1}]) == :draft
+      five = Enum.flat_map([9, 7, 5, 3, 1], &[:draft, {:trace, &1}])
+      assert next(five) == {:ask, :not_converging}
+      # Any answer starts the counts again.
+      assert next(five ++ [:answer], [answered(@try_again, 10)]) == :draft
+    end
+  end
+
+  test "traces converge while there are fewer than five and two in a row are not both no better" do
+    assert PlanTrace.converging?([])
+    assert PlanTrace.converging?([7, 3, 2, 1])
+    assert PlanTrace.converging?([3, 4])
+    assert PlanTrace.converging?([3, 4, 2])
+    refute PlanTrace.converging?([2, 2, 2])
+    refute PlanTrace.converging?([5, 4, 3, 2, 1])
+  end
+
+  test "the next gap's number follows every gap of the ticket" do
+    assert PlanTrace.next_gap([]) == 1
+    assert PlanTrace.next_gap(events([:draft, {:trace, 3}, :draft, {:trace, 1}])) == 4
+  end
+
+  describe "what the ticket's page shows" do
+    test "nothing before the first draft" do
+      assert PlanTrace.view(events([:ask, :failed]), []) == nil
+    end
+
+    test "the state, the round, the counts, the draft, and the newest trace's segments and open gaps" do
+      drafted = PlanTrace.view(events([:ask, :draft]), [])
+      assert %{state: "tracing", round: 1, majors_by_round: [], segments: [], gaps: []} = drafted
+      assert %{summary: "It keeps the filter.", event_id: "e1"} = drafted.draft
+      refute Map.has_key?(drafted.draft, :began_at)
+
+      second = PlanTrace.view(events([:ask, :draft, {:trace, 2}]), [])
+      assert %{state: "drafting", round: 2, majors_by_round: [2], gaps: [first, _second]} = second
+      assert first == %{id: "g1", segment: "p1", missing: "Nothing stores it.", severity: "major"}
+      assert second.segments == [%{id: "p1", name: "The list", where: "app", exists: "yes", owner: "c1", tested_by: "a test"}]
+
+      third = PlanTrace.view(events([:ask, :draft, {:trace, 2}, :draft, {:trace, 1, [{"g1", "open"}, {"g2", "closed"}]}]), [])
+      assert %{state: "drafting", round: 3, majors_by_round: [2, 2]} = third
+      assert for(gap <- third.gaps, do: gap.id) == ["g1", "g1"]
+    end
+
+    test "asking while a question is open or owed, tracing until the traced draft is the plan, then published" do
+      assert %{state: "asking", round: 1} = PlanTrace.view(events([:ask, :draft, {:trace, 2}]), [question(:open)])
+      assert %{state: "asking", round: 1} = PlanTrace.view(events([:ask, :draft, {:trace, 2}]), [question(:open, run_id: "conductor-1")])
+      assert %{state: "asking"} = PlanTrace.view(events([:ask, :draft, :failed, :failed]), [])
+      assert %{state: "tracing", round: 1} = PlanTrace.view(events([:ask, :draft, {:trace, 0}]), [])
+      assert %{state: "published", round: 1} = PlanTrace.view(events([:ask, :draft, {:trace, 0}, :plan]), [])
+    end
+  end
+
+  describe "the reviewer's prompts" do
+    # What the engine reads of the answer is what the prompt asks for.
+    test "name every field of a trace, and of an earlier gap" do
+      [trace, earlier] = for file <- ~w(plan_trace_prompt earlier_gaps_prompt), do: File.read!("priv/conductor/#{file}.md")
+
+      for {_key, {:list, {:map, fields}, _max}} <- Keyword.take(TraceRecord.event_fields(), [:segments, :gaps]), {field, _spec} <- fields do
+        assert trace =~ ~s("#{field}"), "the trace prompt does not ask for #{field}"
+      end
+
+      for field <- ~w(id state proof closed partly open), do: assert(earlier =~ field)
+      for prompt <- [trace, earlier], do: assert(prompt =~ "{{facts}}")
+    end
+
+    test "say nothing of rounds before to the reviewer who traces" do
+      refute File.read!("priv/conductor/plan_trace_prompt.md") =~ ~r/\bround \d|earlier|revis|again since|previous/i
+    end
+  end
+
+  describe "the loop's question" do
+    test "is known by the run id it is asked under" do
+      assert PlanTrace.loop_question?(%{asked_by: %{run_id: PlanTrace.asker()}})
+      refute PlanTrace.loop_question?(%{asked_by: %{run_id: "conductor-1"}})
+      refute PlanTrace.loop_question?(%{asked_by: %{run_id: nil}})
+      refute PlanTrace.loop_question?(%{})
+    end
+
+    test "may always be asked: it says what the gaps are and how many each trace left" do
+      question = PlanTrace.question(:not_converging, events([:draft, {:trace, 3}, :draft, {:trace, 3}]))
+      assert DecisionRequest.check(question) == :ok
+      assert question.question =~ "checked this ticket's plan 2 times"
+      assert question.question =~ "3, 3"
+      assert question.why =~ "- Nothing stores it."
+      assert [%{label: @go_on, recommended: true}, %{label: @trace_again}] = question.options
+    end
+
+    test "says what failed, and offers to go on only with a draft there is" do
+      none = PlanTrace.question(:failing, events([:ask, :failed, :failed]))
+      assert DecisionRequest.check(none) == :ok
+      assert none.question =~ "the turn failed"
+      assert [%{label: @try_again, recommended: true}, %{action: "cancel"}] = none.options
+
+      some = PlanTrace.question(:failing, events([:ask, :draft, {:trace, 0}, {:refused, 1}]))
+      assert DecisionRequest.check(some) == :ok
+      assert some.question =~ "its split leaves out MT-2"
+      assert [_try, %{label: @go_on}] = some.options
+
+      assert DecisionRequest.check(PlanTrace.question(:failing, [])) == :ok
+    end
+
+    test "quotes code in plain words" do
+      coded = %{gap("g1") | missing: "`lib/app/store.ex` never calls {{write}} on feat/x\n\nand head is 4f2a9c1d7e6b5a4f3e2d1c0b9a8f7e6d5c4b3a21."}
+      traced = event("plan.traced", %{draft_id: "e0", segments: [], gaps: [coded, coded], earlier: []}, 1)
+      question = PlanTrace.question(:not_converging, [traced])
+      assert DecisionRequest.check(question) == :ok
+      refute question.why =~ "store.ex"
+    end
+  end
+end

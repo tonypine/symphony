@@ -691,13 +691,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @spec tool_specs() :: [map()]
   def tool_specs, do: @tool_schemas
 
-  @spec tool_specs(:default | :read_only | :conductor | :qa | nil) :: [map()]
+  @spec tool_specs(:default | :read_only | :conductor | :plan_trace | :qa | nil) :: [map()]
   # The reviewer (`SymphonyElixir.ReviewAgent`) reads, and records its verdict with `review_verdict`.
   def tool_specs(:read_only), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ [Verdict.tool_spec()]
 
   # A Conductor turn reads like the reviewer, records no verdict, and looks at the code through
   # Symphony (it has no file tool of its own).
   def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas ++ [@services_schema]
+
+  # The reviewer of a plan's draft (`SymphonyElixir.Conductor.PlanTrace`) has none: the ticket's record
+  # would tell it of the rounds before.
+  def tool_specs(:plan_trace), do: []
 
   def tool_specs(:qa) do
     @tool_schemas
@@ -746,7 +750,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp profile_run_kind(_profile), do: nil
 
   defp scope_run_kind(:read_only), do: "code_review"
-  defp scope_run_kind(:conductor), do: "conductor"
+  defp scope_run_kind(scope) when scope in [:conductor, :plan_trace], do: "conductor"
   defp scope_run_kind(:qa), do: "qa"
   defp scope_run_kind(_scope), do: "implementation"
 
@@ -824,6 +828,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     if MapSet.member?(@qa_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :qa, tool}}
   end
 
+  defp scope_allows(:plan_trace, tool), do: {:error, {:tool_scope_rejected, :plan_trace, tool}}
   defp scope_allows(_scope, _tool), do: :ok
 
   defp execute_linear_tool("linear_update_state", context, args, opts) do
@@ -1239,6 +1244,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" => "A Conductor turn reads the ticket, its pull request and the code; #{tool} is not available to it.",
         "tool" => tool,
         "scope" => "conductor"
+      }
+    }
+  end
+
+  defp tool_error_payload({:tool_scope_rejected, :plan_trace, tool}) do
+    %{
+      "error" => %{
+        "code" => "tool_scope_rejected",
+        "message" => "The trace of a plan reads the plan and the code; #{tool} is not available to it.",
+        "tool" => tool,
+        "scope" => "plan_trace"
       }
     }
   end
