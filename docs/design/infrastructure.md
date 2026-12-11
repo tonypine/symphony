@@ -293,7 +293,7 @@ The Mac Symphony runs on is a machine as well, without the pairing step: Symphon
 and runs its agent as a launchd job of the person's session; the machine is found again by the Mac's
 hardware UUID, so the Mac is never two machines, and `SYMPHONY_THIS_MAC=off` turns all of it off. Its host VM is a macOS guest in tart, cloned
 from a macOS image and provisioned through tart's guest agent with the script `POST /agent/host_vm/enrolment`
-answers for `platform` `macos`, with a 2560x1440 screen (set when it is made, reconfigured or restarted). It shows in Settings › Infrastructure with the same row, settings, status,
+answers for `platform` `macos`, with a screen that can be 2560x1440 (set when it is made, reconfigured or restarted; its guest still starts at 1024x768, and the agent in it sets the desktop's screen before each desktop job and UI session, `macuser/screen.go`). It shows in Settings › Infrastructure with the same row, settings, status,
 Restart and Recreate, and Symphony decides its recovery the same way.
 
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept

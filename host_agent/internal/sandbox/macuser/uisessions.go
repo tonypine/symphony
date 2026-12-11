@@ -91,7 +91,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		Dir:     folder,
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
-		Open:    d.openHome(l.ticket, resolve(d.home(l.ticket))),
+		Open:    d.openDesktop(l.ticket, resolve(d.home(l.ticket))),
 	})
 	if err != nil {
 		return nil, err

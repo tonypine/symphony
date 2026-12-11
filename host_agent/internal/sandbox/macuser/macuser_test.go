@@ -85,6 +85,12 @@ stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
 pkill) exit 1 ;;
 xcodebuild) printf 'Xcode 26.1\nBuild version 17B55\n'; exit 0 ;;
 launchctl)
+  case "$*" in *"/swift -")
+    # The desktop's screen script (screen.go), on standard input.
+    cat > "$state/screen"; env | sort > "$state/screen-env"
+    cat "$state/screen-says" 2> /dev/null
+    [ ! -f "$state/screen-fails" ]; exit ;;
+  esac
   case "$*" in *" registry --json "*)
     # mise's registry, asked by a runtime fill: pnpm's first backend is aqua, prettier's npm; any
     # other name is not in it.
@@ -175,7 +181,7 @@ func newFixture(t *testing.T) *fixture {
 	for name, field := range map[string]*string{
 		"sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "id": &tools.ID, "chown": &tools.Chown,
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
-		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild,
+		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild, "swift": &tools.Swift,
 		"mise": &tools.Mise, "defaults": &tools.Defaults, "createhomedir": &tools.Createhomedir,
 		"dseditgroup": &tools.Dseditgroup,
 	} {
@@ -1032,14 +1038,16 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 			order = append(order, "close")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
 			order = append(order, "build")
+		case strings.HasPrefix(line, "launchctl asuser") && strings.HasSuffix(line, "/swift -"):
+			order = append(order, "screen")
 		case strings.HasPrefix(line, "launchctl asuser"):
 			order = append(order, "job")
 		case strings.HasPrefix(line, "chmod"):
 			t.Fatalf("another grant: %q", line)
 		}
 	}
-	// The build runs before the home is opened: the desktop user never holds it while it builds.
-	if strings.Join(order, " ") != "build open job close" {
+	// The screen is set once the build is done and the job holds the lock. The build runs before the home is opened: the desktop user never holds it while it builds.
+	if strings.Join(order, " ") != "build screen open job close" {
 		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
 	}
 

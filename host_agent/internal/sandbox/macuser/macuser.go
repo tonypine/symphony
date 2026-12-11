@@ -72,6 +72,7 @@ type Tools struct {
 	Taskpolicy  string
 	SandboxExec string
 	Xcodebuild  string
+	Swift       string
 	// Defaults, Createhomedir and Dseditgroup keep the desktop user (desktopuser.go).
 	Defaults      string
 	Createhomedir string
@@ -94,6 +95,7 @@ func SystemTools() Tools {
 		Taskpolicy:    "/usr/sbin/taskpolicy",
 		SandboxExec:   "/usr/bin/sandbox-exec",
 		Xcodebuild:    xcodebuildPath,
+		Swift:         "/usr/bin/swift",
 		Defaults:      "/usr/bin/defaults",
 		Createhomedir: "/usr/sbin/createhomedir",
 		Dseditgroup:   "/usr/sbin/dseditgroup",
@@ -1022,7 +1024,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 				return append(argv, "-xctestrun", run), nil
 			},
 			Dir: cwd, Timeout: request.TimeoutDuration(),
-			Open: d.openHome(ticket, home),
+			Open: d.openDesktop(ticket, home),
 		}, nil
 	}
 }
