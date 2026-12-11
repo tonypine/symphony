@@ -1,5 +1,5 @@
 defmodule SymphonyElixir.ChangedCoverage.NotRunFormatterTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SymphonyElixir.ChangedCoverage.NotRunFormatter
   alias SymphonyElixir.TestRunner.ExUnit, as: ExUnitReader
@@ -65,5 +65,18 @@ defmodule SymphonyElixir.ChangedCoverage.NotRunFormatterTest do
 
     assert %{not_run: [%{file: "test/a_test.exs", line: 3, name: "doctest A"}]} = tests
     assert MapSet.to_list(tests.ran) == ["test/a_test.exs"]
+  end
+
+  test "the end of the run writes the tests it did not run", %{dir: dir} do
+    not_run = Path.join(dir, "not-run")
+    was = System.get_env(NotRunFormatter.file_env())
+    System.put_env(NotRunFormatter.file_env(), not_run)
+    # `mix cover.changed` runs this suite with the variable set for its own formatter.
+    on_exit(fn -> if was, do: System.put_env(NotRunFormatter.file_env(), was), else: System.delete_env(NotRunFormatter.file_env()) end)
+
+    skipped = %{file: "test/a_test.exs", line: 3, name: "adds"}
+
+    assert {:noreply, _tests} = NotRunFormatter.handle_cast({:suite_finished, %{}}, %{not_run: [skipped], ran: MapSet.new()})
+    assert ExUnitReader.tests_not_run(File.read!(not_run)) == [%{file: "test/a_test.exs"}, skipped]
   end
 end
