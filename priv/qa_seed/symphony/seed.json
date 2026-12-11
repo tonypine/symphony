@@ -1093,6 +1093,152 @@
         "exit": "ended normally",
         "duration_ms": 1320000
       }
+    },
+    {
+      "issue": "QA-120",
+      "minutes_ago": 14,
+      "type": "plan.drafted",
+      "payload": {
+        "version": 1,
+        "reason": "Grooming",
+        "by": "grooming",
+        "shape": "single",
+        "layers": [
+          "logic",
+          "screen"
+        ],
+        "size": {
+          "tokens": 2000000,
+          "runs": 2
+        },
+        "began_at": "2026-12-10T00:00:00Z",
+        "summary": "A repository's card warns once its spend passes the monthly budget.",
+        "text": "Approach: compare each repository's spend with its budget and show a warning on its card.",
+        "checks": [
+          {
+            "id": "c1",
+            "kind": "outcome",
+            "type": "test",
+            "statement": "A repository over its budget shows a warning on its card.",
+            "proof": "test"
+          }
+        ]
+      }
+    },
+    {
+      "issue": "QA-120",
+      "minutes_ago": 8,
+      "type": "plan.traced",
+      "payload": {
+        "draft_id": "qa-seed-draft-1",
+        "segments": [
+          {
+            "id": "p1",
+            "name": "Each run's spend is stored by repository",
+            "where": "the run history",
+            "exists": "yes",
+            "evidence": "The run history holds each run's tokens and its repository.",
+            "owner": "none needed",
+            "tested_by": "the run store's tests"
+          },
+          {
+            "id": "p2",
+            "name": "The repository's monthly budget",
+            "where": "Settings",
+            "exists": "no",
+            "evidence": "No setting holds a budget.",
+            "owner": null,
+            "tested_by": "nothing"
+          },
+          {
+            "id": "p3",
+            "name": "The warning on the repository's card",
+            "where": "the Repositories page",
+            "exists": "no",
+            "evidence": "The card shows no spend.",
+            "owner": "c1",
+            "tested_by": "c1's test"
+          }
+        ],
+        "gaps": [
+          {
+            "id": "g1",
+            "segment": "p2",
+            "missing": "Nothing holds a repository's budget, and no part of the plan adds it.",
+            "would_cause": "The warning has no number to compare the spend with.",
+            "suggested_fix": "Add a budget to each repository's settings.",
+            "severity": "major",
+            "needs_director": false
+          },
+          {
+            "id": "g2",
+            "segment": "p1",
+            "missing": "The plan does not say which month the spend is of.",
+            "would_cause": "The warning shows on the wrong day.",
+            "suggested_fix": "Say that it is the calendar month.",
+            "severity": "major",
+            "needs_director": false
+          },
+          {
+            "id": "g3",
+            "segment": "p3",
+            "missing": "The warning's words are not said.",
+            "would_cause": "Each reader of the plan writes its own.",
+            "suggested_fix": "Write them in the plan.",
+            "severity": "minor",
+            "needs_director": false
+          }
+        ],
+        "earlier": []
+      }
+    },
+    {
+      "issue": "QA-120",
+      "minutes_ago": 3,
+      "type": "plan.drafted",
+      "payload": {
+        "version": 2,
+        "reason": "Grooming",
+        "by": "grooming",
+        "shape": "single",
+        "layers": [
+          "logic",
+          "screen"
+        ],
+        "size": {
+          "tokens": 2000000,
+          "runs": 2
+        },
+        "began_at": "2026-12-10T00:00:00Z",
+        "summary": "Each repository has a monthly budget in Settings, and its card warns once its spend passes it.",
+        "text": "Approach: add a budget to each repository's settings, compare its spend of the calendar month with it, and show a warning on its card.",
+        "checks": [
+          {
+            "id": "c1",
+            "kind": "outcome",
+            "type": "test",
+            "statement": "A repository over its budget shows a warning on its card.",
+            "proof": "test"
+          },
+          {
+            "id": "c2",
+            "kind": "outcome",
+            "type": "test",
+            "statement": "A repository's monthly budget is set in Settings.",
+            "proof": "test"
+          }
+        ],
+        "answers": [
+          {
+            "gap": "g1",
+            "answer": "The plan adds the budget to each repository's settings (c2)."
+          },
+          {
+            "gap": "g2",
+            "answer": "The month is the calendar month, in the Mac's time zone."
+          }
+        ]
+      }
     }
   ]
 }

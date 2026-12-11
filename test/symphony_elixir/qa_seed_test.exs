@@ -5,6 +5,7 @@ defmodule SymphonyElixir.QaSeedTest do
   import Plug.Test
 
   alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Infrastructure, Orchestrator, Paths, Pauses}
+  alias SymphonyElixir.Conductor.PlanTrace
   alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.Workflow
@@ -304,6 +305,11 @@ defmodule SymphonyElixir.QaSeedTest do
        %{repo_key: repo_key, dir: dir} do
     assert QaSeed.load(dir, now: @now) == :ok
     {:ok, prefix} = SymphonyElixir.TicketIssuer.prefix(repo_key)
+
+    # A ticket whose plan is in the second round of its trace.
+    trace = "qa-seed-120" |> RunStore.list_ticket_events([]) |> PlanTrace.view([])
+    assert %{state: "tracing", round: 2, majors_by_round: [2], segments: [_one, _two, _three]} = trace
+    assert for(gap <- trace.gaps, do: gap.id) == ["g1", "g2", "g3"]
 
     assert {:ok, %{id: ticket_id, identifier: identifier}} = SymphonyElixir.TicketRecord.fetch("QA-125")
     assert identifier == "#{prefix}-1"
