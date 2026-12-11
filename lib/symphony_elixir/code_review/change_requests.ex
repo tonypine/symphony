@@ -8,7 +8,7 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
   major gaps of their traces, less what a later review marked closed.
   """
 
-  alias SymphonyElixir.{RunStore, TraceRecord}
+  alias SymphonyElixir.{ReviewAgent, RunStore, TraceRecord}
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
 
   @decision_signal "decision returned"
@@ -18,8 +18,10 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
 
   @typedoc """
   One thing a change request asked for, in the shape of a trace's gap
-  (`t:SymphonyElixir.TraceRecord.gap/0`). Its id names the standing change request and the finding
-  (`r1f2`), the gap (`r1g1`) or, when it had neither, the comment (`r1c1`).
+  (`t:SymphonyElixir.TraceRecord.gap/0`). Its id names the change request, by its place among the
+  ticket's events (`seq`), and the finding (`r41f2`), the gap (`r41g1`) or the comment (`r41c1`): a
+  finding that could not be placed, or any comment of a request with neither. It stays the same
+  whichever of the ticket's events are read.
   """
   @type requested_change :: %{
           required(:id) => String.t(),
@@ -47,10 +49,9 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
   def open(events) do
     events
     |> standing()
-    |> Enum.with_index(1)
-    |> Enum.reduce([], fn {event, number}, open ->
+    |> Enum.reduce([], fn event, open ->
       closed = closed_ids(event)
-      Enum.reject(open, &(&1.id in closed)) ++ requested_changes(event, number)
+      Enum.reject(open, &(&1.id in closed)) ++ requested_changes(event)
     end)
   end
 
@@ -85,14 +86,14 @@ defmodule SymphonyElixir.CodeReview.ChangeRequests do
     for mark <- field(trace(payload), :earlier) || [], field(mark, :state) == "closed", do: field(mark, :id)
   end
 
-  defp requested_changes(%Event{payload: payload}, number) do
-    findings = payload |> VerdictFacts.findings() |> Enum.map(&finding/1) |> identified("r#{number}f")
-    gaps = payload |> trace() |> TraceRecord.majors() |> Enum.map(&gap/1) |> identified("r#{number}g")
+  defp requested_changes(%Event{payload: payload, seq: seq}) do
+    findings = payload |> VerdictFacts.findings() |> Enum.map(&finding/1) |> identified("r#{seq}f")
+    gaps = payload |> trace() |> TraceRecord.majors() |> Enum.map(&gap/1) |> identified("r#{seq}g")
+    comments = payload |> field(:comments) |> List.wrap()
 
-    # The comments say the findings and the open gaps again, so they count only without either.
-    if findings == [] and TraceRecord.open_majors(trace(payload)) == [],
-      do: payload |> field(:comments) |> List.wrap() |> Enum.map(&requested(&1, nil, nil)) |> identified("r#{number}c"),
-      else: findings ++ gaps
+    # The comments say the findings and the open gaps again, but for the findings that could not be placed.
+    comments = if findings == [] and TraceRecord.open_majors(trace(payload)) == [], do: comments, else: Enum.filter(comments, &ReviewAgent.unplaced?/1)
+    findings ++ gaps ++ (comments |> Enum.map(&requested(&1, nil, nil)) |> identified("r#{seq}c"))
   end
 
   defp finding(finding), do: requested(finding[:summary], place(finding), finding[:suggested_fix])

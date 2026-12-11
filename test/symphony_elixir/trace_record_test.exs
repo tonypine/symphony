@@ -98,10 +98,17 @@ defmodule SymphonyElixir.TraceRecordTest do
     assert {:error, "`segments` must hold at least one entry"} = TraceRecord.parse(%{})
     assert {:error, "`gaps` must be a list"} = TraceRecord.parse(answer(%{"gaps" => "none"}))
     assert {:error, "an entry of `gaps` must be an object"} = TraceRecord.parse(answer(%{"gaps" => ["none"]}))
-    assert {:error, "an entry of `segments` needs a non-empty `evidence`"} = TraceRecord.parse(answer(%{"segments" => [segment(%{"evidence" => " "})]}))
+    assert {:error, "an entry of `segments` needs a non-empty `name`"} = TraceRecord.parse(answer(%{"segments" => [segment(%{"name" => " "})]}))
     assert {:error, "an entry of `segments` needs `exists` to be one of yes, partly, no"} = TraceRecord.parse(answer(%{"segments" => [segment(%{"exists" => "maybe"})]}))
     assert {:error, "an entry of `gaps` needs `severity` " <> _} = TraceRecord.parse(answer(%{"gaps" => [gap(%{"severity" => "huge"})]}))
     assert {:error, "an entry of `earlier` needs `state` " <> _} = TraceRecord.parse(answer(%{"earlier" => [%{"id" => "g1", "proof" => "x"}]}))
+  end
+
+  test "the evidence or the proof left out reads as what could not be read" do
+    marks = [%{"id" => "g1", "state" => "closed", "proof" => ""}]
+    assert {:ok, trace} = TraceRecord.parse(answer(%{"segments" => [segment(%{"evidence" => nil})], "earlier" => marks}))
+    assert [%{evidence: "The reviewer could not read it."}] = trace.segments
+    assert [%{state: "closed", proof: "The reviewer could not read it."}] = trace.earlier
   end
 
   test "a long string is cut, never refused" do

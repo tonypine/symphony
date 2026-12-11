@@ -84,6 +84,7 @@ defmodule SymphonyElixir.Questions do
     Pauses,
     RunStore,
     TicketEvents,
+    TicketPlan,
     TicketState,
     Tracker,
     TransitionGuard
@@ -318,8 +319,14 @@ defmodule SymphonyElixir.Questions do
   end
 
   # The loop of a ticket's plan goes on with its answer at once, also on a ticket that is not
-  # dispatched yet (`SymphonyElixir.Conductor.Message.tend/2`).
-  defp go_on_with_plan({:ticket, _repo_key, issue_id}, question), do: if(PlanTrace.loop_question?(question), do: Orchestrator.conductor_owed(issue_id))
+  # dispatched yet (`SymphonyElixir.Conductor.Message.tend/2`): the answer to the loop's own question,
+  # or to one Grooming asked.
+  defp go_on_with_plan({:ticket, _repo_key, issue_id}, question) do
+    if PlanTrace.loop_question?(question) or (Conductor.asked?(question) and not TicketPlan.groomed?(issue_id)),
+      do: Orchestrator.conductor_owed(issue_id),
+      else: :ok
+  end
+
   defp go_on_with_plan(_subject, _question), do: :ok
 
   # The checks an option names as waived by its pick (`waives`) are checked against the ticket's

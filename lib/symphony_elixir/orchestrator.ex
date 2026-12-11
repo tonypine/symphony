@@ -496,7 +496,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_cast_message({:conductor_owed, issue_id}, state), do: {:noreply, tend_owed_turn(state, issue_id)}
 
   defp handle_cast_message({:usage_limit_seen, info, identifier}, state) do
-    if Config.settings!().execution.usage_limit.auto_pause,
+    if UsageLimit.api_unreachable?(info) or Config.settings!().execution.usage_limit.auto_pause,
       do: {:noreply, record_usage_limit_seen(state, info, identifier)},
       else: {:noreply, state}
   end
@@ -1210,8 +1210,8 @@ defmodule SymphonyElixir.Orchestrator do
   defp never_started?(_issue_id, _running_entry), do: false
 
   # While the Conductor's own provider can take no turn, the dispatch gate holds the ticket and says
-  # why; any other wait (an unreachable model API, a record that can't be read) is tried again as a
-  # failed run is, later each time.
+  # why (its usage limit, a model API it could not reach); any other wait (a record that can't be
+  # read) is tried again as a failed run is, later each time.
   defp wait_to_groom(%State{} = state, issue_id, %{issue: %Issue{} = issue} = running_entry, why) do
     Logger.info("Grooming waits for issue_id=#{issue_id}: #{why}")
 
@@ -11617,8 +11617,8 @@ defmodule SymphonyElixir.Orchestrator do
     "usage limit reached (provider=#{entry.provider} scope=#{UsageLimit.scope_label(entry.scope)}); resuming at #{DateTime.to_iso8601(entry.resume_at)}"
   end
 
-  # A usage limit a Conductor turn ran into (`usage_limit_seen/3`): held as a run's is, with no run to
-  # hold with it.
+  # A usage limit a Conductor turn ran into, or a model API it could not reach (`usage_limit_seen/3`):
+  # held as a run's is, with no run to hold with it.
   defp record_usage_limit_seen(%State{} = state, info, identifier) do
     {state, entry} = put_usage_limit(state, info, identifier)
     Logger.info("Usage limit seen outside a run provider=#{entry.provider} scope=#{UsageLimit.scope_label(entry.scope)} issue_identifier=#{identifier}")

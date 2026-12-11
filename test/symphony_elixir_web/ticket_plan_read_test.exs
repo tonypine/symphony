@@ -64,6 +64,10 @@ defmodule SymphonyElixirWeb.TicketPlanReadTest do
 
     assert %{"plan" => nil, "trace" => trace} = read() |> Jason.encode!() |> Jason.decode!()
 
+    # A draft's checks read as a plan's, each open, with what a check of QA's starts from as its `needs`.
+    assert [%{"id" => "c1", "kind" => "outcome", "statement" => "The page shows the plan.", "type" => "test", "state" => "open", "proved_by" => nil}, qa, %{"id" => "c3"}] = trace["draft"]["checks"]
+    assert %{"id" => "c2", "state" => "open", "needs" => "A groomed ticket"} = qa
+
     assert Map.drop(trace, ["draft"]) == %{
              "state" => "drafting",
              "round" => 2,
@@ -74,7 +78,7 @@ defmodule SymphonyElixirWeb.TicketPlanReadTest do
 
     {:ok, _plan} = TicketPlan.write(@repo, @id, @plan, at: at(3))
     assert %{"plan" => plan, "trace" => %{"state" => "published", "draft" => drafted}} = read() |> Jason.encode!() |> Jason.decode!()
-    assert drafted |> Map.keys() |> Enum.sort() == plan |> Map.keys() |> Enum.sort()
+    assert drafted |> Map.keys() |> Enum.sort() == ["checks" | Map.keys(plan)] |> Enum.sort()
     assert drafted["at"] == DateTime.to_iso8601(at(1))
   end
 

@@ -810,6 +810,25 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       refute TicketPlan.groomed?(id)
     end
 
+    test "a model API a Grooming cannot reach is held as a run's is, so no turn runs again until the hold is over", %{fresh_id: id} do
+      conductor_on!()
+      say!(id)
+      info = %{provider: Config.run(Config.settings_for_repo!("default"), :conductor).provider, source: :api_unreachable, error: "ENOTFOUND"}
+      orchestrator = start_supervised!({Orchestrator, name: :"unreachable-#{id}"})
+      seen = &Orchestrator.usage_limit_seen(orchestrator, &1, &2)
+
+      assert Message.tend(id, fresh_opts(%{"grooming" => {:error, {:model_api_unreachable, info}, 0}}, usage_limit_seen: seen)) == :owed
+      assert_received {:turn, "grooming", _prompt}
+      assert [%{reason: "model_api_unreachable", retry_seconds: 60}] = Map.values(:sys.get_state(orchestrator).usage_limits)
+
+      # What is owed is taken up again, and no turn runs.
+      held = :sys.get_state(orchestrator)
+      free? = &is_nil(Map.get(held.usage_limits, {&1.provider, :all}))
+      assert Message.tend(id, fresh_opts(%{}, available?: free?)) == :owed
+      refute_received {:turn, _junction, _prompt}
+      assert status_notes(id) == []
+    end
+
     test "a Grooming turn that asks the person holds the message until the answer, and one that crashes is tried again", %{fresh_id: id} do
       say!(id)
 
@@ -988,6 +1007,10 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       {:noreply, next} = Orchestrator.handle_info({in_flight, {:tracker_task_result, :ok}}, waiting)
       assert [%{kind: :tree_turn}] = Map.values(next.tracker_tasks)
       assert next.conductor_owed == MapSet.new()
+
+      # A step of the ticket's Grooming ended, and its next one starts at once, with no poll.
+      {:noreply, stepped} = Orchestrator.handle_info({in_flight, {:tracker_task_result, {:ok, :again}}}, busy)
+      assert [%{kind: :tree_turn, issue_ids: [^issue_id]}] = Map.values(stepped.tracker_tasks)
 
       # A turn that ends with nothing asked for meanwhile starts nothing.
       {:noreply, idle} = Orchestrator.handle_info({in_flight, {:tracker_task_result, :ok}}, busy)

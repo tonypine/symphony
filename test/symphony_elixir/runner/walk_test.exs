@@ -103,6 +103,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     finding = %{summary: "The error path is untested.", file: "README.md", line_range: %{start: 1, end: 1}, quoted_snippet: "base", suggested_fix: "Test it."}
     facts = VerdictFacts.review(%{findings: [finding], trace: ReviewTrace.parsed(ReviewTrace.trace_with_gap())})
     :ok = SymphonyElixir.TicketSignals.record_verdict("repo", issue_id, "code_review", "abc1234", "request_changes", %{}, facts: facts)
+    [%{seq: seq}] = SymphonyElixir.RunStore.list_ticket_events(issue_id, types: ["verdict.recorded"])
 
     ticket = %{"repo_key" => "repo", "issue_id" => issue_id, "identifier" => "TP-1"}
     history = TicketContext.gather(%{repo_key: "repo", issue_id: issue_id}, :rework, run_id: "run-1", phase: "Rework")
@@ -122,8 +123,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
     assert_received {:turn, "code", nil, prompt}
     assert prompt =~ "Code Review asked for these changes."
-    assert prompt =~ "- [r1f1] The error path is untested. (README.md:1-1) Suggested fix: Test it."
-    assert prompt =~ "- [r1g1] The runner never gets the key. Suggested fix: Grant the key at dispatch."
+    assert prompt =~ "- [r#{seq}f1] The error path is untested. (README.md:1-1) Suggested fix: Test it."
+    assert prompt =~ "- [r#{seq}g1] The runner never gets the key. Suggested fix: Grant the key at dispatch."
     assert_received {:turn, "handoff", _resume_id, handoff_prompt}
     refute handoff_prompt =~ "Code Review asked for these changes."
   end

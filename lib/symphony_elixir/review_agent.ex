@@ -362,6 +362,10 @@ defmodule SymphonyElixir.ReviewAgent do
     Map.put(result, :comments, Enum.map(findings, &finding_comment/1) ++ unplaced)
   end
 
+  @doc "Whether `comment`, one of a verdict's, is a finding whose quote Symphony could not find."
+  @spec unplaced?(String.t()) :: boolean()
+  def unplaced?(comment), do: String.starts_with?(comment, @unplaced_prefix)
+
   @doc "A finding as one line of a verdict's comments: its summary, where it is and its suggested fix."
   @spec finding_comment(finding()) :: String.t()
   def finding_comment(%{summary: summary, file: file, line_range: {start_line, end_line}, suggested_fix: suggested_fix}) do
@@ -458,7 +462,7 @@ defmodule SymphonyElixir.ReviewAgent do
                {:ok, verdict} <- compare_earlier(agent_module, session, issue, verdict, message_collector, turn_opts),
                verdict = honour_decisions(verdict, issue, decision_opts),
                {:ok, checked} <- self_check(agent_module, session, issue, verdict, message_collector, turn_opts) do
-            checked = checked |> EarlierReview.keep_trace(verdict) |> honour_decisions(issue, decision_opts)
+            checked = checked |> EarlierReview.keep_settled(verdict) |> honour_decisions(issue, decision_opts)
             ground_findings(agent_module, session, issue, checked, source, message_collector, turn_opts)
           end
         after
@@ -691,7 +695,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
     case review_or_nudge(agent_module, session, prompt, issue, message_collector, turn_opts) do
       {:ok, requoted} ->
-        requoted |> EarlierReview.keep_trace(result) |> validate_findings(source)
+        requoted |> EarlierReview.keep_settled(result) |> validate_findings(source)
 
       {:error, {:model_api_unreachable, _info}} = unreachable ->
         unreachable

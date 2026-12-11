@@ -1237,8 +1237,9 @@ defmodule SymphonyElixir.Conductor do
 
   # A turn its provider refused at its usage limit holds that provider, as a run's limit does: the
   # next Conductor turn takes a fallback of `runs.conductor` or waits for the reset, never the same
-  # provider again at once (TP-1617). `opts[:usage_limit_seen]` replaces the orchestrator's record.
-  defp seen_usage_limit({:error, {:usage_limited, %{} = info}, _tokens}, issue, opts),
+  # provider again at once (TP-1617). So does one whose model API could not be reached: the hold is
+  # the backoff between its tries. `opts[:usage_limit_seen]` replaces the orchestrator's record.
+  defp seen_usage_limit({:error, {held, %{} = info}, _tokens}, issue, opts) when held in [:usage_limited, :model_api_unreachable],
     do: Keyword.get(opts, :usage_limit_seen, &Orchestrator.usage_limit_seen/2).(info, issue.identifier)
 
   defp seen_usage_limit(_outcome, _issue, _opts), do: :ok

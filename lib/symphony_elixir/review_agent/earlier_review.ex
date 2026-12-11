@@ -47,6 +47,20 @@ defmodule SymphonyElixir.ReviewAgent.EarlierReview do
   def keep_trace(verdict, %{trace: %{} = previous}), do: verdict |> Map.put(:trace, previous) |> hold_open()
   def keep_trace(verdict, _previous), do: verdict
 
+  @doc """
+  `keep_trace/2` of a follow-up turn once the marks are settled (`settle/2`): a mark of an id the
+  `previous` verdict does not mark names nothing that was asked for, and is left out.
+  """
+  @spec keep_settled(map(), map()) :: map()
+  def keep_settled(verdict, previous), do: verdict |> only_known(previous) |> keep_trace(previous)
+
+  defp only_known(%{trace: %{} = trace} = verdict, previous) do
+    known = for mark <- earlier(Map.get(previous, :trace)), do: mark.id
+    %{verdict | trace: %{trace | earlier: Enum.filter(trace.earlier, &(&1.id in known))}}
+  end
+
+  defp only_known(verdict, _previous), do: verdict
+
   defp earlier(%{earlier: earlier}), do: earlier
   defp earlier(nil), do: []
 

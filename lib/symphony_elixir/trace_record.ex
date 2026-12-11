@@ -19,7 +19,9 @@ defmodule SymphonyElixir.TraceRecord do
   that does not exist, or only partly, and that nobody owns is a major gap, whatever the reviewer
   called it.
 
-  A string longer than its field holds is cut, never refused: a trace is a long turn's work.
+  A string longer than its field holds is cut, and one that only explains (the evidence, the proof)
+  may be left out, which reads as what could not be read: a trace is a long turn's work, never refused
+  for it.
   """
 
   @exists ~w(yes partly no)
@@ -31,7 +33,9 @@ defmodule SymphonyElixir.TraceRecord do
   @long 1_500
   @no_owner ~r/\A\s*(|-|none|none needed|not needed|nobody|no one|no owner|unowned|unknown|n\/a)\s*\.?\s*\z/i
 
-  @segment_texts [id: 20, name: 200, where: @short, evidence: @long]
+  @unread "The reviewer could not read it."
+  # A field is how long its text may be, with what it reads as when it is left out, for one that may be.
+  @segment_texts [id: 20, name: 200, where: @short, evidence: {@long, @unread}]
   @gap_texts [segment: 200, missing: @long, would_cause: @long, suggested_fix: @long]
   @gap_fields [:segment, :missing, :would_cause, :suggested_fix, :severity, :needs_director]
 
@@ -262,7 +266,7 @@ defmodule SymphonyElixir.TraceRecord do
   end
 
   defp mark(entry) do
-    with {:ok, texts} <- texts(entry, id: 20, proof: @long),
+    with {:ok, texts} <- texts(entry, id: 20, proof: {@long, @unread}),
          {:ok, state} <- choice(entry, :state, @marks) do
       {:ok, Map.put(texts, :state, state)}
     end
@@ -297,8 +301,10 @@ defmodule SymphonyElixir.TraceRecord do
   defp identified(gaps, first), do: for({gap, number} <- Enum.with_index(gaps, first), do: Map.put(gap, :id, "g#{number}"))
 
   defp texts(entry, fields) do
-    Enum.reduce_while(fields, {:ok, %{}}, fn {name, max}, {:ok, texts} ->
-      case text(entry, name, max) do
+    Enum.reduce_while(fields, {:ok, %{}}, fn {name, field}, {:ok, texts} ->
+      {max, left_out} = if is_tuple(field), do: field, else: {field, nil}
+
+      case text(entry, name, max) || left_out do
         nil -> {:halt, {:error, "needs a non-empty `#{name}`"}}
         text -> {:cont, {:ok, Map.put(texts, name, text)}}
       end

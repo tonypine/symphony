@@ -55,6 +55,27 @@ defmodule SymphonyElixir.Conductor.SurroundingsTest do
     assert Enum.find(repositories, &(&1.key == "none")) == %{key: "none", unreadable: "its settings name no clone"}
   end
 
+  test "repositories whose remote never answers are all behind after one wait, and the rest are read", %{root: root} do
+    {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    on_exit(fn -> :gen_tcp.close(silent) end)
+    {:ok, port} = :inet.port(silent)
+    remote = Path.join(root, "remote")
+    git!(root, ["init", "-q", "-b", "main", remote])
+    commit!(remote, "first")
+
+    for name <- ~w(hung-a hung-b hung-c read) do
+      git!(root, ["clone", "-q", remote, name])
+      if name != "read", do: git!(Path.join(root, name), ["remote", "set-url", "origin", "http://127.0.0.1:#{port}/gone.git"])
+    end
+
+    write!(root, Enum.map_join(~w(hung-a hung-b read hung-c), &"  - key: #{&1}\n    route: {projects: [#{&1}]}\n    workspace: {repo: #{Path.join(root, &1)}}\n"))
+
+    {took, %{repositories: repositories}} = :timer.tc(fn -> Surroundings.facts(repository_timeout_ms: 2_000) end, :millisecond)
+    assert took < 5_000
+    assert Enum.map(repositories, & &1.key) == ~w(hung-a hung-b read hung-c)
+    assert for(%{stale: "Symphony could not fetch it" <> _rest, base: "origin/main", key: key} <- repositories, do: key) == ~w(hung-a hung-b hung-c)
+  end
+
   test "the hosts, the environments and the public address are what runs now, with no secret in them" do
     assert Surroundings.facts().live == %{hosts: [], environments: [], address: nil}
 

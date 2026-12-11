@@ -1064,6 +1064,38 @@ defmodule SymphonyElixir.DirectorMovesTest do
       refute Pauses.paused?(ticket)
     end
 
+    test "what the Director answers the plan's loop, picked or in words, is no decision a reviewer reads", %{opts: opts} do
+      put_issues([%{pr("Todo") | repo_key: "repo-director"}])
+      ticket = {:ticket, "repo-director", "pr"}
+
+      answered = fn answer ->
+        {:ok, %{id: id}} = Questions.ask(ticket, PlanTrace.question(:not_converging, []), asked_by: %{kind: :run, name: "Conductor", run_id: PlanTrace.asker()})
+        assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "MOT-40", %{picks: [%{question: "Q", answer: answer}], question_id: id}, opts)
+        id
+      end
+
+      answered.("Trace again")
+      answered.("Go on with this plan")
+      answered.("Keep the sort order too.")
+
+      # Linear refuses the reply: what records the answer later leaves it out too.
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :linear_down})
+      id = answered.("Trace again")
+      Application.delete_env(:symphony_elixir, :memory_tracker_create_comment_result)
+      assert DirectorMoves.project_answer("repo-director", "pr", id, nil, opts) == :ok
+
+      assert SymphonyElixir.Decisions.stored(%{id: "pr"}) == []
+      draft = %SymphonyElixir.TicketEvents.Event{type: "plan.drafted", payload: %{text: "Do it."}}
+      facts = Conductor.Facts.plan_trace(RunStore.get_ticket_state("pr"), draft, Conductor.Facts.events("pr"))
+      assert facts.decisions == [] and facts.answers == []
+      assert facts.messages == ["Keep the sort order too."]
+
+      # Any other answer still is one.
+      other = ask_signing()
+      assert {:ok, _result} = DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), question_id: other}, opts)
+      assert [_signing] = SymphonyElixir.Decisions.stored(%{id: "pr"})
+    end
+
     test "Undo of a Decide that moved the ticket moves it back and reopens its Question", %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
       id = ask_signing()

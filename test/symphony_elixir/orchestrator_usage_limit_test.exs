@@ -411,6 +411,10 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       :sys.replace_state(pid, &%{&1 | usage_limits: %{}})
       :ok = Orchestrator.usage_limit_seen(pid, go_refusal(ctx), "MT-GO-COND")
       assert :sys.get_state(pid).usage_limits == %{}
+
+      # A model API it could not reach is held either way, as a run's is.
+      :ok = Orchestrator.usage_limit_seen(pid, %{provider: "opencode-go", source: :api_unreachable, error: "ENOTFOUND"}, "MT-GO-COND")
+      assert %{reason: "model_api_unreachable", retry_seconds: 60} = :sys.get_state(pid).usage_limits[@opencode_go]
     end
   end
 

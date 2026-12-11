@@ -712,6 +712,14 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert [_first] = events(ctx.issue_id, "plan.traced")
     end
 
+    test "a trace that leaves a segment's evidence out is read, as what could not be read", ctx do
+      assert step(ctx, 0) == :again
+      unread = put_in(trace(), ["segments", Access.at(0), "evidence"], " ")
+      assert Conductor.run(plan(ctx), ctx.issue, turn: fn _plan, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(unread)], 1} end, worker_host: "elsewhere") == :again
+      assert [%{payload: %{segments: [%{evidence: "The reviewer could not read it."}]}}] = events(ctx.issue_id, "plan.traced")
+      assert status_notes(ctx.issue_id) == []
+    end
+
     test "a later draft answers its gaps by their ids", ctx do
       rounds(ctx, [1])
       answers = [%{"gap" => " g1 ", "answer" => "The plan names the store."}, %{"gap" => "g2"}, "nothing"]
@@ -903,8 +911,20 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     refute TicketPlan.groomed?(ctx.issue_id)
     assert Grooming.tries(Facts.events(ctx.issue_id)) == 0
     assert status_notes(ctx.issue_id) == []
-    # Once answered, the ticket is groomed again: the junction is still due.
+    # Once answered, the ticket is groomed again, at once though nothing dispatches it: the junction is still due.
     assert Grooming.due?(:implementation, Facts.events(ctx.issue_id))
+    id = ctx.issue_id
+    [%{id: question}] = Questions.open({:ticket, "default", id})
+    Process.register(self(), Orchestrator)
+    {:ok, _answered} = Questions.answer({:ticket, "default", id}, question, "1")
+    assert_received {:"$gen_cast", {:conductor_owed, ^id}}
+
+    # One a later turn of the Conductor's asked, on a ticket with its plan, wakes nothing.
+    assert groom_through(ctx, planned()) == :ok
+    {:ok, %{id: later}} = Questions.ask({:ticket, "default", id}, PlanTrace.question(:failing, []), asked_by: %{kind: :run, name: "Conductor", run_id: "conductor-1"})
+    {:ok, _answered} = Questions.answer({:ticket, "default", id}, later, "1")
+    Process.unregister(Orchestrator)
+    refute_received {:"$gen_cast", {:conductor_owed, ^id}}
   end
 
   describe "the turn's session" do

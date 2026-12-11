@@ -13,6 +13,9 @@ defmodule SymphonyElixir.CodeReview.ChangeRequestsTest do
 
   defp request(fields \\ %{findings: [@finding]}), do: verdict("request_changes", fields)
 
+  # A change request at that place among the ticket's events.
+  defp request_at(seq, fields), do: %{request(fields) | seq: seq}
+
   defp trace(gaps, earlier \\ []), do: %{segments: [], gaps: gaps, earlier: earlier}
 
   describe "standing/1" do
@@ -34,30 +37,36 @@ defmodule SymphonyElixir.CodeReview.ChangeRequestsTest do
     test "is each request's findings and major gaps, with ids of their own" do
       minor = %{@gap | severity: "minor"}
 
-      assert [finding, gap] = ChangeRequests.open([request(%{findings: [@finding], trace: trace([@gap, minor])})])
-      assert finding == %{id: "r1f1", severity: "major", missing: "The error path is untested.", segment: "lib/a.ex:3-4", suggested_fix: "Test it."}
-      assert gap == %{id: "r1g1", severity: "major", missing: "The runner never gets the key.", suggested_fix: "Grant it."}
+      assert [finding, gap] = ChangeRequests.open([request_at(7, %{findings: [@finding], trace: trace([@gap, minor])})])
+      assert finding == %{id: "r7f1", severity: "major", missing: "The error path is untested.", segment: "lib/a.ex:3-4", suggested_fix: "Test it."}
+      assert gap == %{id: "r7g1", severity: "major", missing: "The runner never gets the key.", suggested_fix: "Grant it."}
     end
 
     test "is the comments of a request with neither, but not of one that only names what is still open" do
       still_open = trace([], [%{id: "r1g1", state: "open", proof: "Not touched."}])
-      requests = [request(%{trace: trace([@gap])}), request(%{comments: ["Still open."], trace: still_open})]
+      requests = [request_at(1, %{trace: trace([@gap])}), request_at(2, %{comments: ["Still open."], trace: still_open})]
       assert [%{id: "r1g1"}] = ChangeRequests.open(requests)
 
-      assert [%{id: "r1c1", missing: "Rename it."}] = ChangeRequests.open([request(%{comments: ["Rename it."]})])
+      assert [%{id: "r1c1", missing: "Rename it."}] = ChangeRequests.open([request_at(1, %{comments: ["Rename it."]})])
+    end
+
+    test "is the findings of a request that could not be placed too, beside those that could" do
+      comments = ["The error path is untested. (lib/a.ex:3-4) Suggested fix: Test it.", "[could not be placed] The lock leaks. (lib/b.ex:1-1) Suggested fix: Free it."]
+      assert [%{id: "r1f1"}, %{id: "r1c1", missing: "[could not be placed] The lock leaks." <> _rest}] = ChangeRequests.open([request_at(1, %{findings: [@finding], comments: comments})])
+      assert [%{id: "r1g1"}, %{id: "r1c1"}] = ChangeRequests.open([request_at(1, %{comments: comments, trace: trace([@gap])})])
     end
 
     test "leaves out what a later request marked closed, and keeps the rest with its id" do
       marks = [%{id: "r1f1", state: "closed", proof: "Read it."}, %{id: "r1g1", state: "partly", proof: "Half."}]
-      first = request(%{findings: [@finding], trace: trace([@gap])})
-      requests = [first, request(%{findings: [@finding], trace: trace([], marks)})]
+      first = request_at(1, %{findings: [@finding], trace: trace([@gap])})
+      requests = [first, request_at(2, %{findings: [@finding], trace: trace([], marks)})]
 
       assert Enum.map(ChangeRequests.open(requests), & &1.id) == ["r1g1", "r2f1"]
     end
 
     test "reads a verdict whose keys are strings, cut to what an event holds" do
       payload = %{"kind" => "code_review", "outcome" => "request_changes", "findings" => [%{"summary" => String.duplicate("a", 2_000), "file" => "lib/a.ex"}]}
-      assert [%{id: "r1f1", missing: missing, segment: "lib/a.ex"}] = ChangeRequests.open([event("verdict.recorded", payload)])
+      assert [%{id: "r1f1", missing: missing, segment: "lib/a.ex"}] = ChangeRequests.open([%{event("verdict.recorded", payload) | seq: 1}])
       assert String.length(missing) == 1_500
     end
   end
@@ -73,7 +82,7 @@ defmodule SymphonyElixir.CodeReview.ChangeRequestsTest do
   end
 
   test "render/1 says each change on a line of its own" do
-    assert [@finding] |> then(&[request(%{findings: &1, trace: trace([@gap])})]) |> ChangeRequests.open() |> ChangeRequests.render() ==
+    assert [@finding] |> then(&[request_at(1, %{findings: &1, trace: trace([@gap])})]) |> ChangeRequests.open() |> ChangeRequests.render() ==
              "- [r1f1] The error path is untested. (lib/a.ex:3-4) Suggested fix: Test it.\n- [r1g1] The runner never gets the key. Suggested fix: Grant it."
 
     assert ChangeRequests.render([%{id: "r1c1", missing: "Rename it."}]) == "- [r1c1] Rename it."

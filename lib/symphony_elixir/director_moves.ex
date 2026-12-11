@@ -1336,7 +1336,15 @@ defmodule SymphonyElixir.DirectorMoves do
   # The answer goes into the ticket's scope now, so the run the answer lets through reads it.
   # Best-effort: the answer is already on the Question. A pick of an option that unlocks protected
   # paths records them, read from the Question (`SymphonyElixir.PathUnlock.picked_paths/2`).
+  # The answer to the plan's own loop (`SymphonyElixir.Conductor.PlanTrace`) is no decision: it says how the loop
+  # goes on, and a reviewer that read it as one would let the gaps it speaks of pass.
   defp record_decision(issue, request_comment_id, decision, picks, opts \\ []) do
+    if PlanTrace.loop_question?(decision),
+      do: :ok,
+      else: write_decision(issue, request_comment_id, decision, picks, opts)
+  end
+
+  defp write_decision(issue, request_comment_id, decision, picks, opts) do
     title = Map.get(decision, :title)
     question = Map.get(decision, :question) || Enum.map_join(picks, " / ", & &1.question)
     answers = Enum.map(picks, & &1.answer)

@@ -553,10 +553,12 @@ defmodule SymphonyElixirWeb.Presenter do
   end
 
   # The loop the ticket's first plan goes through (`SymphonyElixir.Conductor.PlanTrace.view/2`), its
-  # draft in the shape of `plan`; null before the first draft.
+  # draft in the shape of `plan`, with its `checks` in the shape of `checks`, all open; null before the
+  # first draft.
   defp trace_payload(events, record) do
     with %{draft: draft} = trace <- PlanTrace.view(events, Questions.normalize(record && Map.get(record, :questions))) do
-      %{trace | draft: draft |> Map.delete(:checks) |> stamped()}
+      checks = for check <- TicketChecks.drafted(Map.get(draft, :checks, [])), do: %{check | state: Atom.to_string(check.state)}
+      %{trace | draft: draft |> Map.put(:checks, checks) |> stamped()}
     end
   end
 

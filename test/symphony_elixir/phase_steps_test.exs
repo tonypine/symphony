@@ -866,8 +866,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
     test "what Code Review asked for reaches the code step's prompt, also after a restart past it", ctx do
       finding = %{summary: "The error path is untested.", file: "lib/a.ex", line_range: %{start: 3, end: 4}, quoted_snippet: "x", suggested_fix: "Test it."}
       verdict = %{kind: "code_review", outcome: "request_changes", findings: [finding]}
-      {:ok, _verdict} = TicketEvents.record(@repo_key, @issue_id, "verdict.recorded", verdict)
-      asked = "- [r1f1] The error path is untested. (lib/a.ex:3-4) Suggested fix: Test it."
+      {:ok, %{seq: seq}} = TicketEvents.record(@repo_key, @issue_id, "verdict.recorded", verdict)
+      asked = "- [r#{seq}f1] The error path is untested. (lib/a.ex:3-4) Suggested fix: Test it."
 
       assert {:turn, %ListStep{id: "code"} = code, %{output: ^asked} = carry} = run_findings(ctx)
       assert read_findings().output == "No open findings.\n\nCode Review asked for these changes:\n" <> asked <> "\n"

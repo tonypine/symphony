@@ -71,29 +71,45 @@ defmodule SymphonyElixir.CodeReview.TraceReviewTest do
     assert findings =~ "The runner never gets the key."
 
     assert {:turn, %{id: "code"} = code, carry} = host_findings(ctx)
-    assert PhaseSteps.prompt_section(code, carry) =~ "- [r1g1] The runner never gets the key. Suggested fix: Grant the key at dispatch."
+    gap = "r#{request_seq(ctx)}g1"
+    assert PhaseSteps.prompt_section(code, carry) =~ "- [#{gap}] The runner never gets the key. Suggested fix: Grant the key at dispatch."
 
     # Judged again on its own, the change holds, but the gap is still open: Rework once more.
-    left_open = earlier([{"r1g1", "open"}])
+    left_open = earlier([{gap, "open"}])
     assert :ok = review(ctx, [approve(), %{"verdict" => "request_changes", "trace" => left_open}])
     assert_received {:moved, _issue_id, "Rework"}
-    assert {:turn, _code, %{output: "- [r1g1]" <> _rest}} = host_findings(ctx)
+    assert {:turn, _code, %{output: "- [" <> left}} = host_findings(ctx)
+    assert String.starts_with?(left, gap)
 
     commit!(ctx.repo, "feature.txt", "a change that grants the key\n")
     flush_turns()
-    assert :ok = review(ctx, [approve(), approve(earlier([{"r1g1", "closed"}]))])
+    assert :ok = review(ctx, [approve(), approve(earlier([{gap, "closed"}]))])
 
     assert_received {:review_turn, first}
     refute first =~ "The runner never gets the key."
     assert_received {:review_turn, second}
-    assert second =~ "- [r1g1] The runner never gets the key."
+    assert second =~ "- [#{gap}] The runner never gets the key."
     assert_received {:moved, _issue_id, "QA"}
 
     verdicts = RunStore.list_ticket_events(ctx.issue.id, types: ["verdict.recorded"])
     assert Enum.map(verdicts, & &1.payload.outcome) == ["request_changes", "request_changes", "approve"]
-    assert %{trace: %{earlier: [%{id: "r1g1", state: "closed"}]}} = List.last(verdicts).payload
+    assert %{trace: %{earlier: [%{id: ^gap, state: "closed"}]}} = List.last(verdicts).payload
     assert {:turn, _code, nil} = host_findings(ctx)
   end
+
+  test "an id the reviewer marks that nobody asked for is left out, whichever turn marks it", ctx do
+    finding = %{"summary" => "Untested.", "file" => "feature.txt", "line_range" => [1, 1], "quoted_snippet" => "a change", "suggested_fix" => "Test it."}
+    verdict = %{"verdict" => "request_changes", "findings" => [finding], "trace" => ReviewTrace.trace()}
+    # The self-check's turn, which is given no earlier request.
+    assert :ok = review(ctx, [verdict, %{verdict | "trace" => earlier([{"r9f9", "open"}])}])
+
+    assert_received {:moved, _issue_id, "Rework"}
+    assert [%{payload: %{comments: [_finding], trace: %{segments: [_segment]} = trace}}] = RunStore.list_ticket_events(ctx.issue.id, types: ["verdict.recorded"])
+    assert Map.get(trace, :earlier, []) == []
+  end
+
+  # The ticket's first change request, whose place among its events names what it asked for.
+  defp request_seq(ctx), do: hd(RunStore.list_ticket_events(ctx.issue.id, types: ["verdict.recorded"])).seq
 
   defp review(ctx, verdicts) do
     Process.put(:scripted_verdicts, verdicts)

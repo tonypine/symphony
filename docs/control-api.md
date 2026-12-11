@@ -652,7 +652,7 @@ the first draft, and stays after the plan is written.
 | `trace.state` | `drafting`, `tracing` (also while a traced draft is about to be published), `asking` (a question to the person is open, or is asked next) or `published` (the ticket has its plan). |
 | `trace.round` | The round the loop is in, from 1: the traces made, and one more while it works towards the next. |
 | `trace.majors_by_round` | The major gaps open after each trace, oldest first, such as `[7, 3]`. |
-| `trace.draft` | The newest draft, in the shape of `plan`. It is not the plan: `plan` stays null until it is published. |
+| `trace.draft` | The newest draft, in the shape of `plan`, with its `checks` in the shape of `checks` above, all `open`. It is not the plan: `plan` stays null until it is published. |
 | `trace.segments` | The newest trace's path, in order: `id`, `name`, `where`, `exists` (`yes`, `partly`, `no`), `owner` (the check or sub-ticket that builds it, `none needed`, or null) and `tested_by`. |
 | `trace.gaps` | The gaps open after the newest trace: `id`, `segment` (a segment's `id`), `missing` and `severity` (`major`, `minor`). |
 
@@ -684,7 +684,7 @@ what is missing on it, and `earlier`, what earlier reviews asked for, each with 
 ```json
 { "segments": [{ "id": "p1", "name": "The runner's key", "where": "the runner", "exists": "yes", "evidence": "lib/key.ex:12", "owner": "c1", "tested_by": "key_test.exs" }],
   "gaps": [{ "id": "g1", "segment": "p1", "missing": "Nothing grants the key.", "would_cause": "The run stops.", "suggested_fix": "Grant it at dispatch.", "severity": "major", "needs_director": false }],
-  "earlier": [{ "id": "r1f2", "state": "closed", "proof": "lib/key.ex:20", "missing": "The error path is untested." }] }
+  "earlier": [{ "id": "r41f2", "state": "closed", "proof": "lib/key.ex:20", "missing": "The error path is untested." }] }
 ```
 
 A call of the `run_checks` tool is a `checks.ran` event in the same place: `findings` (how many

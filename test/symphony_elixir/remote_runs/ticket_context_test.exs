@@ -83,7 +83,27 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     context = round_trip(TicketContext.gather(ticket, :rework, run_id: "run-new", phase: "Rework"))
 
     assert Enum.map(context.events, & &1.id) == [standing.id]
-    assert Findings.requested_changes(context.events) == "- [r1f1] Untested. (lib/a.ex:3-4) Suggested fix: Test it."
+    assert Findings.requested_changes(context.events) == "- [r#{standing.seq}f1] Untested. (lib/a.ex:3-4) Suggested fix: Test it."
+  end
+
+  test "a context cut to the spec's cap names what Code Review asked for as it was named", %{issue_id: issue_id, ticket: ticket} do
+    request = fn text, marks ->
+      comment = %{kind: "code_review", outcome: "request_changes", comments: [text]}
+      trace = %{segments: [%{id: "p1", name: "The list", where: "app", exists: "yes", evidence: "read"}], gaps: [], earlier: marks}
+      record!(issue_id, "verdict.recorded", Map.put(comment, :trace, trace), [])
+    end
+
+    first = request.(String.duplicate("a", 900), [])
+    second = request.("Second.", [])
+    third = request.("Third.", [%{id: "r#{second.seq}c1", state: "closed", proof: "Read it."}])
+
+    context = TicketContext.gather(ticket, :rework, run_id: "run-new", phase: "Rework")
+    size = context |> TicketContext.encode() |> Jason.encode!() |> byte_size()
+    cut = context |> TicketContext.cap(size - 1) |> round_trip()
+
+    assert Enum.map(context.events, & &1.id) == [first.id, second.id, third.id]
+    assert Enum.map(cut.events, & &1.id) == [second.id, third.id]
+    assert Findings.requested_changes(cut.events) == "- [r#{third.seq}c1] Third."
   end
 
   test "the ticket's answered questions ride along with their options' labels", %{issue_id: issue_id, ticket: ticket} do
