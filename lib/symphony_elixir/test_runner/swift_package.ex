@@ -1,8 +1,8 @@
 defmodule SymphonyElixir.TestRunner.SwiftPackage do
   @moduledoc """
-  The `SymphonyElixir.TestRunner.Adapter` of `swift test` (`tool: swift`): a test file
-  `Tests/<Target>/…/<Suite>.swift` is named `<Target>.<Suite>` (`{test_names}`, for `--filter`),
-  the suite named after its file. `swift test` writes an xUnit report (JUnit XML,
+  The `SymphonyElixir.TestRunner.Adapter` of `swift test` (`tool: swift`): a test
+  file's names (`{test_names}`, for `--filter`) are the suites and the tests outside a suite it
+  declares (`SymphonyElixir.TestRunner.SwiftTests`). `swift test` writes an xUnit report (JUnit XML,
   `SymphonyElixir.TestRunner.JUnitReport`) to the report path, and the Swift Testing one beside it
   (`<report>-swift-testing.xml`); `--parallel` is added too, without which an older `swift test`
   writes no xUnit report.
@@ -15,7 +15,7 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.JUnitReport
+  alias SymphonyElixir.TestRunner.{JUnitReport, SwiftTests}
 
   @impl true
   def name, do: "swift"
@@ -24,14 +24,10 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
   def report_arguments(%{report_path: report_path}), do: ["--parallel", "--xunit-output", report_path]
 
   @impl true
-  def test_names(files, _project_dir), do: files |> Enum.map(&suite/1) |> Enum.uniq()
+  def tests_in(file, source), do: SwiftTests.read(file, source)
 
-  @doc "The test filter of the test file `path`: `Tests/Core/Models/ShiftTests.swift` is `Core.ShiftTests`."
-  @spec suite(String.t()) :: String.t()
-  def suite(path) do
-    ["Tests", target | _rest] = Path.split(path)
-    target <> "." <> Path.basename(path, ".swift")
-  end
+  @impl true
+  def built_source(file, source, machine), do: SwiftTests.built_source(file, source, machine.os)
 
   @impl true
   def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path, Path.rootname(report_path) <> "-swift-testing.xml"])

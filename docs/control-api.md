@@ -651,7 +651,7 @@ ticket's history that every run's prompt carries opens, for a groomed ticket, wi
 
 A run's test result is a `tests.ran` event on the ticket's history: `passed` and `failed` (both
 required, integers of 0 or more) and, when known, `skipped`, `duration_ms`, the test `files` that
-ran and the `failed_files` among them. The `run_tests` tool records it for the run, with the counts its test framework's results state and
+ran, the `failed_files` among them and their skipped or excluded tests (`tests_not_run`) when the framework names them. The `run_tests` tool records it for the run, with the counts its test framework's results state and
 the files it ran. The tool alone records it (`ticket_record` refuses the type), so each one is a
 test run Symphony saw: what a check proved by a test rests on. In
 the events feed (`GET /api/v1/repos/:repo_key/tickets/:issue_identifier/events`, with or without

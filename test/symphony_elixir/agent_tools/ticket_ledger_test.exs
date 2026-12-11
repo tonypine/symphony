@@ -830,8 +830,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
     test "a proof accepted when recorded is proved as recorded, its test found on the same checkout", ctx do
       test = "TimelineKeysTests testAClickLeavesNoRowSelected"
 
-      assert {true, %{"event" => %{"type" => "check.proved"}}} =
+      assert {true, %{"event" => %{"type" => "check.proved"}} = proved} =
                call("ticket_record", %{"type" => "check.proved", "payload" => %{"check_id" => "c1", "by" => "test", "test" => test}}, session(ctx))
+
+      refute Map.has_key?(proved, "note")
 
       assert {true, %{"event" => %{"type" => "evidence"}}} =
                call("ticket_record", %{"type" => "evidence", "payload" => %{"caption" => "Proved", "proof" => %{"step" => 1, "test" => "test/plan_test.exs: shows it"}}}, session(ctx))
@@ -845,8 +847,9 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       File.rm_rf!(Path.join(ctx.workspace, ".git"))
       payload = %{"check_id" => "c1", "by" => "test", "test" => "nowhere_test.exs"}
 
-      assert {true, _event} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx))
-      assert {true, _event} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx, workspace: nil))
+      assert {true, %{"note" => note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx))
+      assert note =~ "looks for the test by its name in this run's checkout when the plan's checks step runs"
+      assert {true, %{"note" => ^note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx, workspace: nil))
     end
   end
 end

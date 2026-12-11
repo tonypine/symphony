@@ -11,6 +11,8 @@ defmodule SymphonyElixir.ChangedCoverage.Runner do
   server, which inside a `mix test --cover` run would throw away the suite's own coverage.
   """
 
+  alias SymphonyElixir.ChangedCoverage.NotRunFormatter
+
   # `:cover` comes from OTP's `:tools`, which Mix loads when a task needs it, not the app.
   @compile {:no_warn_undefined, :cover}
 
@@ -38,7 +40,8 @@ defmodule SymphonyElixir.ChangedCoverage.Runner do
 
   @doc """
   Runs each `{name, tests}` part as its own `mix test` in the test environment, all at once, and
-  returns each one's exit status and output, in order. The output also stays in
+  returns each one's exit status, output and the tests it skipped or excluded
+  (`SymphonyElixir.ChangedCoverage.NotRunFormatter`), in order. The output also stays in
   `#{@out_dir}/<name>.log`. With `modules`, a part runs with `--cover`, cover-compiles only them
   (`start/2`) and exports their coverage to `cover/#{@export_prefix}<name>.coverdata`. A part stops after
   #{@max_failures} failures, and with several parts each runs #{@max_cases} tests at a time
@@ -66,11 +69,19 @@ defmodule SymphonyElixir.ChangedCoverage.Runner do
         modules -> {["--cover", "--export-coverage", @export_prefix <> name], [{@modules_env, Enum.map_join(modules, ",", &Atom.to_string/1)}]}
       end
 
-    args = ["test", "--max-failures", @max_failures] ++ max_cases ++ cover ++ tests
-    {_log, status} = System.cmd("mix", args, env: [{"MIX_ENV", "test"} | env], into: File.stream!(log), stderr_to_stdout: true)
+    not_run = Path.expand(Path.join(@out_dir, name <> ".not-run"))
+    File.rm(not_run)
+    formatters = Enum.flat_map([NotRunFormatter, ExUnit.CLIFormatter], &["--formatter", inspect(&1)])
+    args = ["test", "--max-failures", @max_failures] ++ formatters ++ max_cases ++ cover ++ tests
+    env = [{"MIX_ENV", "test"}, {NotRunFormatter.file_env(), not_run} | env]
+    {_log, status} = System.cmd("mix", args, env: env, into: File.stream!(log), stderr_to_stdout: true)
 
-    %{name: name, status: status, output: File.read!(log)}
+    %{name: name, status: status, output: File.read!(log), not_run: lines(File.read(not_run))}
   end
+
+  defp lines({:ok, text}), do: String.split(text, "\n", trim: true)
+  # A part that did not get to its tests wrote none.
+  defp lines({:error, _reason}), do: []
 
   @doc """
   The coverage tool of a part (`mix.exs`'s `test_coverage` `tool`, see `mix help test`):

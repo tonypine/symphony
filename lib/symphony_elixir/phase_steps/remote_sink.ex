@@ -135,7 +135,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   def proof_claims(context), do: context |> read_checks() |> elem(2)
 
   # Symphony judges the proofs by a test again from its own record when it applies the report; only
-  # the runner sees the checkout, so the report names the attached files it no longer holds.
+  # the runner sees the checkout, so the report names the attached files
+  # it no longer holds and the proofs whose test it does not hold.
   @impl true
   def prove_searched(context, checks), do: append(context, "checks.searched", %{check_ids: Enum.map(checks, & &1.id), head: head(context)}, nil, nil)
 
@@ -143,7 +144,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   def refuse_checks(context, checks) do
     missing = for %{rests_on: %{file: path}, unproved: _fault} <- checks, do: path
     found_again = for %{rests_on: %{search: _text}, unproved: _fault} = check <- checks, do: check.id
-    payload = %{check_ids: Enum.map(checks, & &1.id), head: head(context), missing_files: missing, found_again: found_again}
+    missing_tests = for %{rests_on: %{test: _file}, unproved: %{reason: "test_not_found"}} = check <- checks, do: check.id
+    payload = %{check_ids: Enum.map(checks, & &1.id), head: head(context), missing_files: missing, missing_tests: missing_tests, found_again: found_again}
     :ok = append(context, "checks.refused", payload, nil, nil)
     context |> read_checks() |> elem(1)
   end

@@ -23,6 +23,8 @@ defmodule SymphonyElixir.ChangedCoverage do
     named as unsteady and doesn't fail the run.
   - A part that stopped at `--max-failures`, or in which a `setup_all` failed, left tests that
     never ran: the run fails and names the part, and no test is run again alone.
+  - A run that passes ends with one summary of all its parts, as ExUnit prints it, after the names
+    of the tests it skipped or excluded; with nothing to run it says `0 tests, 0 failures`.
   - With no module to check (a change to test files only, or to ignored modules), the changed test
     files and the tests of the changed `lib/` files still run, without coverage.
   - With `:all`, the one pass runs every test file of the suite, not only the ones picked for the
@@ -33,6 +35,7 @@ defmodule SymphonyElixir.ChangedCoverage do
   """
 
   alias SymphonyElixir.ChangedCoverage.Runner
+  alias SymphonyElixir.TestRunner.ExUnit
 
   # A part pays for its own `mix test` start (about 3 s), so a part is worth at least this much.
   @min_part_seconds 5.0
@@ -45,8 +48,13 @@ defmodule SymphonyElixir.ChangedCoverage do
 
   @type git_runner :: ([String.t()] -> {:ok, String.t()} | {:error, String.t()})
   @type line_results :: [{{module(), non_neg_integer()}, {non_neg_integer(), non_neg_integer()}}]
-  @typedoc "One `mix test` process: its name, exit status and whole output."
-  @type part_result :: %{name: String.t(), status: non_neg_integer(), output: String.t()}
+  @typedoc "One `mix test` process: its name, exit status, whole output and the lines that name the tests it did not run."
+  @type part_result :: %{
+          required(:name) => String.t(),
+          required(:status) => non_neg_integer(),
+          required(:output) => String.t(),
+          optional(:not_run) => [String.t()]
+        }
   @type deps :: %{
           git: git_runner(),
           modules: (-> [{module(), Path.t()}]),
@@ -100,7 +108,7 @@ defmodule SymphonyElixir.ChangedCoverage do
 
     case {modules, tests} do
       {[], []} ->
-        deps.info.("no changed lib/ module to check")
+        deps.info.("no changed lib/ module to check\n" <> summary([]))
         :ok
 
       {_modules, []} ->
@@ -150,18 +158,30 @@ defmodule SymphonyElixir.ChangedCoverage do
     tests = results |> Enum.map(&test_count(&1.output)) |> Enum.sum()
 
     case Enum.reject(results, &(&1.status == 0)) do
-      # The second line is ExUnit's own summary, on a line of its own: the step runner's ExUnit
-      # reader counts the tests from it, and without it reads a green run as one that did not run.
       [] ->
-        deps.info.("#{tests} tests passed in #{length(results)} part(s)\n#{tests} tests, 0 failures")
+        deps.info.("#{tests} tests passed in #{length(results)} part(s)\n" <> summary(results))
         {:ok, names}
 
       failed ->
         with {:ok, retry} <- failed_alone(failed, modules, deps) do
-          deps.info.("#{tests} tests ran in #{length(results)} part(s)")
+          deps.info.("#{tests} tests ran in #{length(results)} part(s)\n" <> summary(results))
           {:ok, names ++ [retry]}
         end
     end
+  end
+
+  # What a passing run ran, over its parts: the tests it skipped or excluded, then one summary line
+  # as ExUnit prints it, on a line of its own. The step runner's ExUnit reader counts the tests from
+  # it, and without it reads a green run as one that did not run. A test that failed beside the
+  # others and passed alone passed.
+  defp summary(results) do
+    counts = for %{output: output} <- results, {%{} = counts, _failures, _duration} <- [ExUnit.parse(output)], do: counts
+    total = fn kinds -> counts |> Enum.flat_map(&Map.values(Map.take(&1, kinds))) |> Enum.sum() end
+    skipped = if total.([:skipped]) > 0, do: ", #{total.([:skipped])} skipped", else: ""
+    excluded = if total.([:excluded]) > 0, do: " (#{total.([:excluded])} excluded)", else: ""
+    line = "#{total.([:passed, :failed, :skipped])} tests, 0 failures#{skipped}#{excluded}"
+
+    Enum.join(Enum.flat_map(results, &Map.get(&1, :not_run, [])) ++ [line], "\n")
   end
 
   # The tests of this run that failed last time go first, alone: a fix is checked in seconds.

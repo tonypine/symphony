@@ -193,6 +193,44 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert log =~ "tests.ran could not be recorded"
   end
 
+  test "a file of helpers runs the related tests, and one no test is found for says so", ctx do
+    swift = %{@swift | "run" => "swift test {test_names:--filter %}", "hosts" => ["linux"]} |> Map.put("dir", "macos")
+    manifest = fn runner -> %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [runner]}]} end
+    write!(ctx.workspace, "macos/Tests/Core/Doubles.swift")
+    File.write!(Path.join(ctx.workspace, "macos/Tests/Core/Doubles.swift"), "struct FakeClock {}\n")
+    runner = fn command, _dir, _env, _timeout -> send(self(), {:ran, command}) && {:ok, {"", 0}} end
+    session = &session(ctx, manifest: manifest.(&1), test_command_runner: runner)
+    helper = %{"files" => ["macos/Tests/Core/Doubles.swift"]}
+
+    assert {true, %{"ran" => false, "recorded" => nil, "message" => "There was no test to run, so nothing was recorded."}} = call(helper, session.(Map.put(swift, "related", "swift test --related")))
+    assert_received {:ran, "swift test --related" <> _flags}
+  end
+
+  test "a file this machine does not build is refused as not run on it, and named when others ran", ctx do
+    go = %{"name" => "go tests", "test_files" => ["tools/*_test.go"], "run" => "go test ./...", "dir" => "tools", "tool" => "go", "source" => "s"}
+    manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [go]}]}
+    for path <- ["tools/a_test.go", "tools/a_plan9_test.go"], do: write!(ctx.workspace, path)
+    passes = fn _command, _dir, _env, _timeout -> {:ok, {~s({"Action":"pass","Package":"a","Test":"TestA"}\n{"Action":"skip","Package":"a","Test":"TestB"}), 0}} end
+    session = session(ctx, manifest: manifest, test_command_runner: passes)
+
+    assert {false, %{"error" => %{"reason" => "not_run_on_this_host", "message" => message}}} = call(%{"files" => ["tools/a_plan9_test.go"]}, session)
+    assert message =~ "this host does not build tools/a_plan9_test.go"
+    assert {true, %{"passed" => 1, "ran" => ["tools/a_test.go"], "not_run_on_this_host" => ["tools/a_plan9_test.go"]}} = call(%{"files" => ["tools/a_test.go", "tools/a_plan9_test.go"]}, session)
+
+    # One behind a build tag, which may not have run.
+    write!(ctx.workspace, "tools/c_test.go")
+    write!(ctx.workspace, "tools/int_test.go")
+    File.write!(Path.join(ctx.workspace, "tools/int_test.go"), "//go:build integration\n\npackage a\n")
+    assert {true, %{"ran" => ["tools/c_test.go"], "not_counted_as_run" => ["tools/int_test.go"]}} = call(%{"files" => ["tools/c_test.go", "tools/int_test.go"]}, session)
+  end
+
+  test "the tests a run skipped are on its tests.ran when its runner names them", ctx do
+    runner = fn _command, _dir, _env, _timeout -> {:ok, {"not run: test/a_test.exs:3: adds\n2 tests, 0 failures, 1 skipped\n", 0}} end
+    assert {true, %{"passed" => 1, "skipped" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, test_command_runner: runner))
+    not_run = [%{file: "test/a_test.exs", line: 3, name: "adds"}]
+    assert [%{payload: %{tests_not_run: ^not_run}}] = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
+  end
+
   test "it refuses what it cannot run, naming why", ctx do
     refused = fn args, opts ->
       assert {false, %{"error" => %{"reason" => reason, "message" => message}}} = call(args, opts)

@@ -99,9 +99,10 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
-  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, TicketEvents, Workspace}
+  alias SymphonyElixir.{ProjectFiles, QaPreCheck, RepoManifest, StaticChecks, StepList}
   alias SymphonyElixir.RemoteRuns.Control
   alias SymphonyElixir.StepList.Step, as: ListStep
+  alias SymphonyElixir.{TestRunner, TicketEvents, Workspace}
 
   @output_max_bytes 512 * 1024
   @kept_for_the_rest 64 * 1024
@@ -536,8 +537,8 @@ defmodule SymphonyElixir.PhaseSteps do
   defp manifest_skip_reason(%ListStep{} = step, context), do: if(commands(step, context) == [], do: @no_manifest)
   defp manifest_skip_reason(_step, _context), do: nil
 
-  defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [host: Map.get(context, :host), last_failures: last_failures(context)]
-  defp manifest_opts(_step, context), do: [host: Map.get(context, :host)]
+  defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [last_failures: last_failures(context)] ++ manifest_opts(nil, context)
+  defp manifest_opts(_step, context), do: [host: Map.get(context, :host), workspace: Path.expand(context.workspace)]
 
   @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
 
@@ -680,7 +681,7 @@ defmodule SymphonyElixir.PhaseSteps do
     command_runner = fn command, dir, entry_env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), Map.merge(env, entry_env), ms) end
     timeout_ms = max(deadline_ms - System.monotonic_time(:millisecond), 1)
 
-    [workspace: workspace, command_runner: command_runner, deadline: deadline_ms, timeout_ms: timeout_ms, report_dir: Map.get(context, :answer_dir)] ++
+    [command_runner: command_runner, deadline: deadline_ms, timeout_ms: timeout_ms, report_dir: Map.get(context, :answer_dir)] ++
       manifest_opts(step, context)
   end
 
@@ -697,15 +698,26 @@ defmodule SymphonyElixir.PhaseSteps do
       failures != [] -> {:failed, report, tests_seen(outcome) |> Map.put(:failed_files, Enum.take(TestRunner.failed_files(outcome), @failed_files_max)) |> Map.merge(said)}
       Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report, said}
       errors != [] -> {:no_result, report, %{}}
-      true -> {:passed, report, tests_seen(outcome)}
+      true -> {:passed, report, outcome |> tests_seen() |> put_reason(StepSentence.tests_passed(outcome))}
     end
   end
 
-  # What a test step whose every command reached results saw, on its `step.completed`: the test files it was given
-  # and how many tests did not run (skipped or excluded). A proof by a test rests on it
-  # (`SymphonyElixir.CheckProof`).
-  defp tests_seen(%{counts: %{skipped: skipped, excluded: excluded}, ran: ran}),
-    do: %{test_files: Enum.take(ran, @failed_files_max), tests_skipped: skipped + excluded}
+  defp put_reason(seen, nil), do: seen
+  defp put_reason(seen, reason), do: Map.put(seen, :reason, reason)
+
+  # What a test step whose every command reached results saw, on its `step.completed`: the test files it was given,
+  # how many tests did not run (skipped or excluded) and which of those files' they are, when the
+  # runner names them. A proof by a test rests on it (`SymphonyElixir.CheckProof`).
+  defp tests_seen(%{counts: nil}), do: %{}
+
+  defp tests_seen(%{counts: %{skipped: skipped, excluded: excluded}, ran: ran} = outcome) do
+    seen = %{test_files: Enum.take(ran, @failed_files_max), tests_skipped: skipped + excluded}
+
+    case TestRunner.not_run_of_picked(outcome) do
+      nil -> seen
+      not_run -> Map.put(seen, :tests_not_run, not_run)
+    end
+  end
 
   defp tests_report(%{counts: counts, failures: failures, errors: errors}) do
     counted = if counts, do: "#{counts.passed} passed, #{counts.failed} failed, #{counts.skipped} skipped\n", else: ""
@@ -724,7 +736,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # A refusal is recorded, and the second run in a row that meets one asks the person
   # (`SymphonyElixir.ChecksHold`): a check nobody can prove must not send the ticket around for good.
   # A proved check counts only while what its proof rests on holds (`SymphonyElixir.CheckProof`):
-  # a test file Symphony ran, with no test skipped, an attached file the checkout still holds, or
+  # a test the checkout holds, in a file Symphony ran, and not skipped, an attached file the checkout still holds, or
   # a search that still finds nothing. An open `removed` check is Symphony's own to prove here: it
   # runs the check's search (`SymphonyElixir.CheckSearch`) and records the proof when the text is gone.
   defp read_checks(context) do
@@ -747,8 +759,13 @@ defmodule SymphonyElixir.PhaseSteps do
   defp failed_proofs(context) do
     case sink(context).proof_claims(context) do
       [] -> []
-      claims -> CheckProof.unproved(claims, sink(context).step_events(context), &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1))
+      claims -> CheckProof.unproved(claims, sink(context).step_events(context), &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1), &missing_test(context, &1.proved_by.test))
     end
+  end
+
+  defp missing_test(context, test) do
+    workspace = Path.expand(context.workspace)
+    if File.exists?(Path.join(workspace, ".git")), do: QaPreCheck.missing_test(test, workspace, manifest: Map.get(context, :manifest))
   end
 
   defp in_checkout?(context, path), do: File.regular?(Path.join(Path.expand(context.workspace), path))
@@ -778,7 +795,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case outcome do
       :passed ->
-        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:test_files, :tests_skipped]))
+        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:test_files, :tests_skipped, :tests_not_run, :reason]))
         record(context, "step.completed", passed, artifacts, head_sha: clean_head(context))
         :passed
 

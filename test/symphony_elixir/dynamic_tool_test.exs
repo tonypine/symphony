@@ -1226,7 +1226,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "records a check.proved for each check named, with no walkthrough in the description" do
-      assert %{"checks" => ["c1"], "events" => [%{"type" => "check.proved"}]} =
+      assert %{"checks" => ["c1"], "events" => [%{"type" => "check.proved"}], "note" => "Symphony looks for the test by its name" <> _rest} =
                record_check_proofs([%{"step" => "c1", "test" => " test/x_test.exs › records the proof "}])
 
       assert [%{id: "c1", state: :proved, proved_by: proved}, %{id: "c2", state: :open}] = SymphonyElixir.TicketChecks.list("issue-current")

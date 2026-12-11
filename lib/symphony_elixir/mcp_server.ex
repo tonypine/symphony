@@ -27,7 +27,7 @@ defmodule SymphonyElixir.McpServer do
   # Linear and GitHub tools, the ticket's ledger and repository and the infrastructure tools. The
   # Conductor's look at the code (`code_search`, `code_read`) is not among them: it reads a scope a
   # coding run's session does not have.
-  @local_tool_names ["run_checks", "run_tests", "manifest_check"]
+  @local_tool_names ["run_checks", "run_tests", "list_tests", "manifest_check"]
   @forwarded_families ~w(linear_ github_ ticket_ infrastructure_)
   # Of those families, the tools that read or write the run's workspace, which Symphony does not
   # hold: a run fetches and pushes through Symphony's git endpoint

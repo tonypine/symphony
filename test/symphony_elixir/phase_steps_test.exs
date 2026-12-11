@@ -447,8 +447,16 @@ defmodule SymphonyElixir.PhaseStepsTest do
         if command =~ "merge-base", do: {:ok, {listing, 0}}, else: answer.(command)
       end
 
+      for file <- ["test/a_test.exs", "test/old_test.exs"], do: write_file!(ctx, file)
       context = ctx |> context(%{}, Map.merge(%{command_runner: runner, manifest: @box_manifest, steps: box_steps()}, extra)) |> Map.delete(:on_step)
       Map.put(context, :changes, PhaseSteps.changes(context))
+    end
+
+    defp write_file!(ctx, file, text \\ "") do
+      path = Path.join(ctx.workspace, file)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+      file
     end
 
     defp box_steps(manifest \\ @box_manifest), do: StepList.steps(:implementation, manifest)
@@ -603,6 +611,244 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert run_box(context, "plan_checks") == :passed
       assert %ListStep{id: "plan_checks"} = step(context.steps, "plan_checks")
+    end
+  end
+
+  describe "the tests a step picks, runs and proves" do
+    @swift_tests %{
+      "name" => "swift tests",
+      "test_files" => ["macos/Tests/**/*.swift"],
+      "run" => "swift test {test_names:--filter %}",
+      "related" => "swift test",
+      "dir" => "macos",
+      "hosts" => ["macos"],
+      "tool" => "swift",
+      "source" => "s"
+    }
+    @exunit %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix cover.changed {files}", "related" => "mix cover.changed", "tool" => "exunit", "source" => "s"}
+    # Each holds a class other than the one its name says, which a filter made of its name leaves out.
+    @several_classes %{
+      "SymphonyBarCoreTests/ChildSupportTests" => ~w(ShellQuoteTests ChildLogTests ChildExitTests ProcessTreeTests SymphonyStateTests),
+      "SymphonyBarCoreTests/EventStreamTests" => ~w(ServerSentEventParserTests),
+      "SymphonyBarCoreTests/GitHubUpdatesSetupTests" => ~w(GitHubUpdatesWalkthroughTests),
+      "SymphonyBarCoreTests/OverviewTests" => ~w(ReposEndpointResultTests),
+      "SymphonyBarCoreTests/PullRequestScreenTests" => ~w(PullRequestPlaceTests PullRequestNavigationTests),
+      "SymphonyBarCoreTests/QuitPlanTests" => ~w(ProcessExitWatchTests),
+      "SymphonyBarCoreTests/TicketPageTests" => ~w(StopRunSheetTests NavigationHistoryTests TicketRowTests TicketPageFeedTests),
+      "SymphonyBarUITests/RunBlockTests" => ~w(RunBlockTimelineTests)
+    }
+
+    # Runs the step `id` of a change to `files`, `answer` giving each command's output and status.
+    defp run_tests_step(ctx, id, files, tests, answer, extra \\ %{}) do
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: tests}]}
+      changes = %{changed: files, existing: files, tests: []}
+      runner = fn command, env, ms -> send(self(), {:ran, command, env, ms}) && answer.(command) end
+      steps = box_steps(manifest)
+      PhaseSteps.run_machine_step(step(steps, id), context(ctx, %{}, Map.merge(%{command_runner: runner, manifest: manifest, steps: steps, changes: changes}, extra)))
+    end
+
+    # Ends as `swift test` does, its tests in the report it was told to write.
+    defp swift_passes(command) do
+      [_option, report] = Regex.run(~r/--xunit-output (\S+)/, command)
+
+      File.write!(
+        report,
+        ~s(<testsuites><testsuite name="TestResults" errors="0" tests="1" failures="0" skipped="0" time="0.1"><testcase classname="A.B" name="testC" time="0.1"></testcase></testsuite></testsuites>)
+      )
+
+      {:ok, {"", 0}}
+    end
+
+    defp last_step, do: "step.completed" |> events() |> List.last() |> Map.fetch!(:payload)
+
+    test "Symphony's own Swift files run every class they hold, whatever the files are named", _ctx do
+      {:ok, manifest} = ".symphony/manifest.yml" |> File.read!() |> RepoManifest.parse()
+      # A class of one of these has a base the file does not declare: the run is of every test.
+      doubtful = ~w(EventStreamTests GitHubUpdatesSetupTests TicketPageTests)
+      read = for {file, _classes} = several <- @several_classes, Path.basename(file) not in doubtful, do: several
+      files = for {file, _classes} <- read, do: "macos/Tests/#{file}.swift"
+
+      assert run_tests_step(%{workspace: File.cwd!()}, "tests_changed", files, hd(manifest.toolchains).tests, &swift_passes/1, %{host: :macos}) == :passed
+      assert [command] = for({command, _env} <- ran_commands([]), command =~ "--filter", do: command)
+
+      for {file, classes} <- read, own = Path.basename(file), class <- classes do
+        assert command =~ "--filter '^\\w+\\.#{class}/'", class
+        if class != own and File.read!("macos/Tests/#{file}.swift") =~ "class #{own}:", do: assert(command =~ "--filter '^\\w+\\.#{own}/'")
+      end
+
+      assert %{outcome: "passed", test_files: ran} = last_step()
+      assert Enum.sort(ran) == Enum.sort(files)
+
+      every = for {file, _classes} <- @several_classes, do: "macos/Tests/#{file}.swift"
+      assert run_tests_step(%{workspace: File.cwd!()}, "tests_changed", every, hd(manifest.toolchains).tests, &swift_passes/1, %{host: :macos}) == :passed
+      refute Enum.any?(ran_commands([]), fn {command, _env} -> command =~ "--filter" end)
+      assert Enum.sort(last_step().test_files) == Enum.sort(every)
+    end
+
+    test "a change to a file of Swift helpers alone runs the related tests", ctx do
+      helper = write_file!(ctx, "macos/Tests/Core/Doubles.swift", "struct FakeClock {}\n")
+      mac = %{host: :macos}
+
+      assert run_tests_step(ctx, "tests_changed", [helper], [@swift_tests], &swift_passes/1, mac) == :skipped
+      assert ran_commands([]) == []
+      assert run_tests_step(ctx, "tests_related", [helper], [@swift_tests], &swift_passes/1, mac) == :passed
+      assert [{"cd macos && swift test --parallel --xunit-output" <> _report, _env}] = ran_commands([])
+    end
+
+    test "a change that deletes a test file runs the others, and alone it is skipped", ctx do
+      write_file!(ctx, "test/a_test.exs")
+      passes = fn _command -> {:ok, {"1 test, 0 failures\n", 0}} end
+
+      assert run_tests_step(ctx, "tests_changed", ["test/a_test.exs", "test/gone_test.exs"], [@exunit], passes) == :passed
+      assert [{"mix cover.changed test/a_test.exs", _env}] = ran_commands([])
+      assert run_tests_step(ctx, "tests_changed", ["test/gone_test.exs"], [@exunit], passes) == :skipped
+    end
+
+    # The text `mix cover.changed` prints for a run whose parts printed `parts`.
+    defp cover_changed_output(parts) do
+      parent = self()
+
+      deps = %{
+        git: fn
+          ["merge-base" | _] -> {:ok, "abc\n"}
+          ["diff", _names, "--diff-filter=ACMR" | _] when parts != [] -> {:ok, "test/a_test.exs\n"}
+          _none -> {:ok, ""}
+        end,
+        modules: fn -> [] end,
+        test_files: fn -> ["test/a_test.exs"] end,
+        read_file: fn _file -> "" end,
+        weights: fn -> %{} end,
+        failed_tests: fn -> [] end,
+        save_failed: fn _failed -> :ok end,
+        run_parts: fn
+          [{"retry", _tests}], _modules -> [%{name: "retry", status: 0, output: "1 test, 0 failures\n"}]
+          _parts, _modules -> parts
+        end,
+        coverage: fn _modules, _exports -> %{} end,
+        info: &send(parent, {:info, "cover.changed: " <> &1})
+      }
+
+      :ok = SymphonyElixir.ChangedCoverage.run([], deps)
+      Enum.map_join(infos(), "", &(&1 <> "\n"))
+    end
+
+    defp infos do
+      receive do
+        {:info, line} -> [line | infos()]
+      after
+        0 -> []
+      end
+    end
+
+    test "a change to the Mac app alone passes the related step with no test to run, which its row on the ticket page says", ctx do
+      output = cover_changed_output([])
+      assert output == "cover.changed: no changed lib/ module to check\n0 tests, 0 failures\n"
+      swift = write_file!(ctx, "macos/Sources/Core/App.swift")
+
+      assert run_tests_step(ctx, "tests_related", [swift], [@exunit], fn _command -> {:ok, {output, 0}} end) == :passed
+      assert %{outcome: "passed", reason: "Passed, no tests to run"} = passed = last_step()
+      refute Map.has_key?(passed, :test_files)
+
+      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-77"})
+      page = %{"repo_key" => @repo_key, "issue_identifier" => "TP-77", "types" => "step.completed"}
+      %{"events" => rows} = Phoenix.ConnTest.build_conn() |> SymphonyElixirWeb.TicketEventsController.index(page) |> Phoenix.ConnTest.json_response(200)
+      assert [%{"payload" => %{"outcome" => "passed", "reason" => "Passed, no tests to run"}}] = rows
+    end
+
+    test "an Elixir file wholly excluded by a tag passes and proves nothing", ctx do
+      file = write_file!(ctx, "test/a_test.exs")
+      not_run = ["not run: test/a_test.exs", "not run: test/a_test.exs:3: needs Redis"]
+      output = cover_changed_output([%{name: "part-1", status: 0, output: "0 failures (1 excluded)\n", not_run: not_run}])
+      assert output =~ "not run: test/a_test.exs:3: needs Redis\n0 tests, 0 failures (1 excluded)\n"
+
+      assert run_tests_step(ctx, "tests_changed", [file], [@exunit], fn _command -> {:ok, {output, 0}} end) == :passed
+
+      assert %{reason: "Passed, every test was skipped", tests_skipped: 1, tests_not_run: not_run} = last_step()
+      assert not_run == [%{file: file}, %{file: file, line: 3, name: "needs Redis"}]
+      assert [%{reason: "skipped"}] = unproved_by("#{file}: needs Redis")
+    end
+
+    test "a file whose one skipped test is another than the proof's proves it", ctx do
+      file = write_file!(ctx, "test/a_test.exs")
+      output = cover_changed_output([%{name: "part-1", status: 0, output: "2 tests, 0 failures, 1 skipped\n", not_run: ["not run: test/a_test.exs:9: needs Redis"]}])
+
+      assert run_tests_step(ctx, "tests_changed", [file], [@exunit], fn _command -> {:ok, {output, 0}} end) == :passed
+      refute Map.has_key?(last_step(), :reason)
+      assert unproved_by("#{file}: adds") == []
+      assert [%{reason: "skipped"}] = unproved_by("#{file}:9")
+    end
+
+    defp unproved_by(test) do
+      check = %{id: "c1", state: :proved, proved_by: %{by: "test", test: test, evidence: nil}}
+      [check] |> SymphonyElixir.CheckProof.claims([]) |> SymphonyElixir.CheckProof.unproved(events("step.completed"), fn _file -> true end) |> Enum.map(& &1.unproved)
+    end
+
+    test "a test that fails beside the others and passes alone passes the step", ctx do
+      file = write_file!(ctx, "test/a_test.exs")
+      failed = "  1) test adds (ATest)\n     test/a_test.exs:4\n     Assertion with == failed\n\n2 tests, 1 failure\n"
+      output = cover_changed_output([%{name: "part-1", status: 2, output: failed}])
+      assert output =~ ~r/^2 tests, 0 failures$/m
+
+      assert run_tests_step(ctx, "tests_changed", [file], [@exunit], fn _command -> {:ok, {output, 0}} end) == :passed
+      assert %{test_files: [^file], tests_skipped: 0} = last_step()
+    end
+
+    test "a filter that matches no test of the picked file fails the step", ctx do
+      file = write_file!(ctx, "macos/Tests/Core/ATests.swift", "class ATests: XCTestCase { func testA() {} }\n")
+      empty = fn _command -> {:ok, {"warning: No matching test cases were run\n", 0}} end
+
+      assert {:failed, output} = run_tests_step(ctx, "tests_changed", [file], [@swift_tests], empty, %{host: :macos})
+      assert output =~ "ran no test of the test files it was given"
+      assert %{outcome: "failed", returns_to: "code"} = last_step()
+    end
+
+    test "a file this host does not build is not run here: named on the step's line, no failure and no file that ran", ctx do
+      built = write_file!(ctx, "macos/Tests/Core/ATests.swift", "class ATests: XCTestCase { func testA() {} }\n")
+      other = write_file!(ctx, "macos/Tests/Core/BTests.swift", "#if os(Windows)\nclass BTests: XCTestCase { func testB() {} }\n#endif\n")
+      mac = %{host: :macos}
+
+      assert run_tests_step(ctx, "tests_changed", [built, other], [@swift_tests], &swift_passes/1, mac) == :passed
+      assert %{test_files: [^built], reason: "Not run on this host: " <> ^other} = last_step()
+      assert run_tests_step(ctx, "tests_changed", [other], [@swift_tests], &swift_passes/1, mac) == :skipped
+      assert %{reason: reason} = last_step()
+      assert reason =~ "not run on this host, which does not build them: #{other}"
+
+      # However many they are, the step's line is one its event takes.
+      others = for n <- 1..8, do: write_file!(ctx, "macos/Tests/Core/AnotherSystemsNumber#{n}Tests.swift", "#if os(Windows)\nlet a = 1\n#endif\n")
+      assert run_tests_step(ctx, "tests_changed", others, [@swift_tests], &swift_passes/1, mac) == :skipped
+      assert %{outcome: "skipped", reason: reason} = last_step()
+      assert String.length(reason) == 300 and reason =~ hd(others)
+    end
+
+    # The real `go test`, in a module of one file.
+    @tag skip: System.find_executable("go") == nil && "go is not installed"
+    test "Go runs the tests picked of a file, and a file of benchmarks alone passes", ctx do
+      write_file!(ctx, "tools/go.mod", "module example.test/tools\n\ngo 1.21\n")
+
+      tests =
+        write_file!(
+          ctx,
+          "tools/a_test.go",
+          "package tools\n\nimport \"testing\"\n\n// func TestNone(t *testing.T) {}\nfunc TestA(t *testing.T) {}\nfunc FuzzB(f *testing.F) { f.Fuzz(func(t *testing.T, n int) {}) }\n"
+        )
+
+      benchmarks = write_file!(ctx, "tools/b_test.go", "package tools\n\nimport \"testing\"\n\nfunc BenchmarkC(b *testing.B) {}\n")
+      go = %{"name" => "go tests", "test_files" => ["tools/**/*_test.go"], "run" => "go test -run ^({test_names/|})$ ./...", "dir" => "tools", "tool" => "go", "source" => "s"}
+      real = fn command -> {:ok, System.cmd("sh", ["-c", command], cd: ctx.workspace, stderr_to_stdout: true)} end
+
+      assert run_tests_step(ctx, "tests_changed", [tests], [go], real) == :passed
+      assert %{test_files: [^tests], tests_skipped: 0} = last_step()
+
+      # A build tag the command may set or not: its tests may not have run, which its step's line says.
+      behind_a_tag = write_file!(ctx, "tools/c_test.go", "//go:build integration\n\npackage tools\n\nimport \"testing\"\n\nfunc TestInt(t *testing.T) {}\n")
+      assert run_tests_step(ctx, "tests_changed", [tests, behind_a_tag], [go], real) == :passed
+      assert %{test_files: [^tests], reason: "Not counted as run, behind a build condition: " <> ^behind_a_tag} = last_step()
+
+      File.rm!(Path.join(ctx.workspace, tests))
+      assert run_tests_step(ctx, "tests_changed", [behind_a_tag], [go], real) == :passed
+      assert %{outcome: "passed", reason: "No test results read. Not counted as run, behind a build condition: " <> ^behind_a_tag} = last_step()
+      assert run_tests_step(ctx, "tests_changed", [benchmarks], [go], real) == :passed
+      assert %{outcome: "passed"} = last_step()
     end
   end
 

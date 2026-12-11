@@ -29,9 +29,19 @@ defmodule SymphonyElixir.TestRunnerTest do
 
   setup do
     workspace = Path.join(System.tmp_dir!(), "test-runner-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(workspace)
     on_exit(fn -> File.rm_rf(workspace) end)
+
+    for file <- ["test/app_test.exs", "test/a_test.exs", "test/it's_test.exs", "apps/core/test/app_test.exs", "scripts/apt-test.sh"], do: write!(workspace, file, "")
+    write!(workspace, "macos/Tests/Core/ShiftTests.swift", "class ShiftTests: XCTestCase { func testAdds() {} }\n")
+
     %{workspace: workspace}
+  end
+
+  defp write!(workspace, file, text) do
+    path = Path.join(workspace, file)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, text)
+    file
   end
 
   defp toolchain(fields), do: struct!(Toolchain, Keyword.merge([host: :linux, tests: [@exunit, @swift, @script]], fields))
@@ -69,7 +79,11 @@ defmodule SymphonyElixir.TestRunnerTest do
     macos = Path.join(ctx.workspace, "macos")
     workspace = ctx.workspace
 
-    assert [{"mix test test/app_test.exs", ^workspace, %{}}, {"make fixtures", ^macos, %{"FIXTURES" => "1"}}, {"swift test --filter Core.ShiftTests --parallel --xunit-output " <> report, ^macos, %{}}] =
+    assert [
+             {"mix test test/app_test.exs", ^workspace, %{}},
+             {"make fixtures", ^macos, %{"FIXTURES" => "1"}},
+             {"swift test --filter '^\\w+\\.ShiftTests/' --parallel --xunit-output " <> report, ^macos, %{}}
+           ] =
              ran()
 
     assert String.starts_with?(report, ctx.workspace)
@@ -121,7 +135,7 @@ defmodule SymphonyElixir.TestRunnerTest do
   test ":related runs each runner's `related` on the changed source files; with none in the manifest it is empty", ctx do
     runner = recording(fn _command -> {:ok, {"3 tests, 0 failures\n", 0}} end)
 
-    assert {:ok, %{counts: %{passed: 3}, ran: ["lib/app.ex"]}} =
+    assert {:ok, %{counts: %{passed: 3}, ran: []}} =
              TestRunner.run(toolchain([]), :related, ["lib/app.ex", "test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
 
     assert [{"mix test --stale lib/app.ex", _dir, _env}] = ran()
@@ -205,7 +219,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:ok, %{errors: [%{reason: "could not expand the command: {module_dir} comes from the repository's facts pack, which Symphony does not build yet"}]}} =
              run.({:ok, {"", 0}}, [unreadable_dir])
 
-    names = %{@exunit | "run" => "mix test {test_names}"}
+    names = %{@exunit | "run" => "mix test {test_names}", "tool" => "shell"}
     assert {:ok, %{errors: [%{reason: "could not expand the command: {test_names} has no value here"}]}} = run.({:ok, {"", 0}}, [names])
 
     before = Map.put(@exunit, "before", [%{"run" => "mix ecto.reset", "source" => "s"}])
@@ -270,6 +284,159 @@ defmodule SymphonyElixir.TestRunnerTest do
     refute TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift")
     assert TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift", :macos)
     refute TestRunner.test_file?(toolchain([]), "lib/app.ex")
+  end
+
+  describe "what a tier picks" do
+    @linux %{os: "linux", architecture: "amd64"}
+    @go %{"name" => "go tests", "test_files" => ["tools/**/*_test.go"], "run" => "go test -run ^({test_names/|})$ ./...", "dir" => "tools", "tool" => "go", "source" => "s"}
+
+    # The commands `files` run in `tier`, with `tests` the manifest's runners, each ending well.
+    defp picked(ctx, tier, files, tests, extra \\ []) do
+      runner = recording(fn _command -> {:ok, {"1 test, 0 failures\n", 0}} end)
+      opts = [workspace: ctx.workspace, machine: @linux, host: :macos] ++ extra
+      ran = TestRunner.run(toolchain(tests: tests), tier, files, [command_runner: runner] ++ opts)
+      planned = TestRunner.planned_commands(toolchain(tests: tests), tier, files, opts)
+      commands = for {command, _dir, _env} <- ran(), command != "make fixtures", do: String.replace(command, ~r/ --parallel.*$/, "")
+      assert ran == {:empty, tier} == (planned == [])
+      commands
+    end
+
+    test "never a file that is gone from the workspace", ctx do
+      assert picked(ctx, :changed, ["test/a_test.exs", "test/gone_test.exs"], [@exunit]) == ["mix test test/a_test.exs"]
+      assert picked(ctx, :changed, ["test/gone_test.exs"], [@exunit]) == []
+      assert picked(ctx, :last_failures, [], [@exunit], last_failures: ["test/gone_test.exs"]) == []
+    end
+
+    test "by the names read in the files, not by the files' names; a helper is the related tests' to run", ctx do
+      swift = Map.put(@swift, "related", "swift test")
+      several = write!(ctx.workspace, "macos/Tests/Core/Several.swift", "class ATests: XCTestCase { func testA() {} }\n@Test func b() {}\n")
+      helper = write!(ctx.workspace, "macos/Tests/Core/Doubles.swift", "struct FakeClock {}\n")
+
+      assert picked(ctx, :changed, [several, "macos/Tests/Core/ShiftTests.swift", helper], [swift]) ==
+               ["swift test --filter '^\\w+\\.ATests/' --filter '^\\w+\\.b\\(' --filter '^\\w+\\.ShiftTests/'"]
+
+      assert picked(ctx, :changed, [helper], [swift]) == []
+      assert picked(ctx, :related, [helper], [swift]) == ["swift test"]
+      assert picked(ctx, :related, [several], [swift]) == []
+    end
+
+    test "every test of the runner, with a file it cannot read whole, or a helper no related test runs for", ctx do
+      swift = Map.put(@swift, "related", "swift test --all")
+      inherited = write!(ctx.workspace, "macos/Tests/Core/MoreTests.swift", "class MoreTests: BaseTests {}\n")
+      not_text = write!(ctx.workspace, "macos/Tests/Core/Bytes.swift", <<0xFF, 0xFE>>)
+      helper = write!(ctx.workspace, "macos/Tests/Core/Doubles.swift", "struct FakeClock {}\n")
+
+      assert picked(ctx, :changed, [inherited, "macos/Tests/Core/ShiftTests.swift"], [swift]) == ["swift test"]
+      assert picked(ctx, :changed, [not_text], [swift]) == ["swift test"]
+
+      # A path is read from its runner's `dir`: these tests are behind no condition that matters.
+      imports = write!(ctx.workspace, "macos/Tests/Core/UITests.swift", "#if canImport(UIKit)\nimport UIKit\n#endif\nclass UITests: XCTestCase { func testUI() {} }\n")
+      assert picked(ctx, :changed, [imports], [swift]) == ["swift test --filter '^\\w+\\.UITests/'"]
+      conditional = write!(ctx.workspace, "macos/Tests/Core/Conditional.swift", "#if DEBUG\nclass ATests: XCTestCase { func testA() {} }\n#endif\n")
+      assert picked(ctx, :changed, [imports, conditional], [swift]) == ["swift test"]
+      assert picked(ctx, :changed, [helper], [@swift]) == ["swift test"]
+      assert picked(ctx, :changed, [helper, "macos/Tests/Core/ShiftTests.swift"], [@swift]) == ["swift test"]
+
+      # A Go file of benchmarks only: `-run` picks none of them.
+      benchmarks = write!(ctx.workspace, "tools/a/bench_test.go", "package a\n\nfunc BenchmarkA(b *testing.B) {}\n")
+      tests = write!(ctx.workspace, "tools/a/a_test.go", "package a\n\nfunc TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\n")
+      assert picked(ctx, :changed, [tests], [@go]) == ["go test -run '^(TestA|TestB)$' ./... -json"]
+      assert picked(ctx, :changed, [tests, benchmarks], [@go]) == ["go test ./... -json"]
+    end
+
+    test "not a file the machine does not build, which the outcome names", ctx do
+      windows = write!(ctx.workspace, "tools/a/a_windows_test.go", "package a\n\nfunc TestA(t *testing.T) {}\n")
+      tests = write!(ctx.workspace, "tools/a/a_test.go", "package a\n\nfunc TestA(t *testing.T) {}\n")
+      chain = toolchain(tests: [%{@go | "run" => "go test ./..."}])
+      opts = [workspace: ctx.workspace, machine: @linux]
+      pass = fn _command, _dir, _env, _timeout -> {:ok, {~s({"Action":"pass","Package":"a","Test":"TestA"}), 0}} end
+
+      assert {:ok, %{ran: [^tests], not_built_here: [^windows]}} = TestRunner.run(chain, :changed, [tests, windows], [command_runner: pass] ++ opts)
+      assert TestRunner.run(chain, :changed, [windows], opts) == {:empty, :changed}
+      assert TestRunner.not_built_here(chain, :changed, [tests, windows], opts) == [windows]
+      assert TestRunner.not_built_here(chain, :last_failures, [], [last_failures: [windows]] ++ opts) == [windows]
+      assert TestRunner.not_built_here(chain, :related, [windows], opts) == []
+      # Behind a condition Symphony cannot tell, it runs with the others, with no filter, and counts for nothing.
+      behind_a_tag = write!(ctx.workspace, "tools/a/int_test.go", "//go:build integration\n\npackage a\n\nfunc TestInt(t *testing.T) {}\n")
+      run = fn chain, files, answer -> TestRunner.run(chain, :changed, files, [command_runner: recording(fn _command -> answer end)] ++ opts) end
+      passed = {:ok, {~s({"Action":"pass","Package":"a","Test":"TestA"}), 0}}
+
+      by_name = toolchain(tests: [@go])
+
+      assert {:ok, %{ran: [^tests], maybe_not_built: [^behind_a_tag], not_built_here: [], errors: []}} =
+               run.(by_name, [tests, behind_a_tag], passed)
+
+      assert [{"go test ./... -json", _dir, _env}] = ran()
+      assert {:ok, %{ran: [^tests], maybe_not_built: [^behind_a_tag]}} = run.(chain, [tests, behind_a_tag], passed)
+
+      assert {:ok, %{ran: [], maybe_not_built: [^behind_a_tag], errors: [], counts: nil, notes: [:no_results]}} =
+               run.(by_name, [behind_a_tag], {:ok, {"", 0}})
+
+      failed = ~s({"Action":"output","Package":"a","Test":"TestInt","Output":"int_test.go:5: no"}\n{"Action":"fail","Package":"a","Test":"TestInt"}\n)
+      assert {:ok, outcome} = run.(chain, [tests, behind_a_tag], {:ok, {failed, 1}})
+      assert TestRunner.failed_files(outcome) == [behind_a_tag]
+      # This machine, whichever it is, is none Go knows as `plan9`.
+      plan9 = write!(ctx.workspace, "tools/a/a_plan9_test.go", "package a\n")
+      assert TestRunner.not_built_here(chain, :changed, [plan9], workspace: ctx.workspace) == [plan9]
+    end
+  end
+
+  describe "a command that passes and runs no test" do
+    defp passes(ctx, tier, files, tests, output \\ "") do
+      TestRunner.run(toolchain(tests: tests), tier, files, workspace: ctx.workspace, host: :macos, command_runner: fn _command, _dir, _env, _timeout -> {:ok, {output, 0}} end)
+    end
+
+    test "passes when no test file was picked for it", ctx do
+      assert {:ok, %{counts: nil, ran: [], errors: [], notes: [:no_tests]}} = passes(ctx, :related, ["lib/app.ex"], [@exunit], "0 tests, 0 failures\n")
+      assert {:ok, %{counts: nil, errors: [], notes: [:no_results]}} = passes(ctx, :related, ["lib/app.ex"], [@exunit], "nothing to do\n")
+      assert {:ok, %{counts: nil, errors: [], notes: [:no_tests]}} = passes(ctx, :related, ["lib/app.ex"], [@exunit], "There are no tests to run\n")
+    end
+
+    test "is an error when a test file was, unless none of its tests is one the command runs", ctx do
+      error = %{runner: "exunit", reason: "the command passed and ran no test of the test files it was given", lines: ["0 tests, 0 failures"], ended: :failed}
+      assert {:ok, %{counts: nil, ran: [], errors: [^error]}} = passes(ctx, :changed, ["test/app_test.exs"], [@exunit], "0 tests, 0 failures\n")
+
+      before = %{@swift | "before" => []}
+      assert {:ok, %{errors: [%{ended: :failed}]}} = passes(ctx, :changed, ["macos/Tests/Core/ShiftTests.swift"], [before])
+
+      benchmarks = write!(ctx.workspace, "tools/a/bench_test.go", "package a\n\nfunc BenchmarkA(b *testing.B) {}\n")
+      assert {:ok, %{errors: [], counts: nil, notes: [:no_results]}} = passes(ctx, :changed, [benchmarks], [@go])
+    end
+
+    test "is no error when every test was skipped or excluded, and names them when its reader can", ctx do
+      output = "not run: test/app_test.exs\nnot run: test/app_test.exs:3: adds\nnot run: test/other_test.exs:4: other\n0 tests, 0 failures (2 excluded)\n"
+      app = %{@exunit | "test_files" => ["apps/core/test/*_test.exs"]} |> Map.put("dir", "apps/core")
+
+      assert {:ok, %{errors: [], counts: %{passed: 0, excluded: 2}, ran: ["apps/core/test/app_test.exs"], not_run: not_run} = outcome} =
+               passes(ctx, :changed, ["apps/core/test/app_test.exs"], [app], output)
+
+      assert [%{file: "apps/core/test/app_test.exs"}, %{file: "apps/core/test/app_test.exs", line: 3, name: "adds"}, %{file: "apps/core/test/other_test.exs"}] = not_run
+      # An event keeps those of the files that were picked.
+      assert TestRunner.not_run_of_picked(outcome) == Enum.take(not_run, 2)
+      assert TestRunner.not_run_of_picked(%{outcome | not_run: List.duplicate(hd(not_run), 101)}) == nil
+
+      assert {:ok, %{not_run: nil} = unnamed} = passes(ctx, :changed, ["test/app_test.exs"], [@exunit], "1 test, 0 failures, 1 skipped\n")
+      assert TestRunner.not_run_of_picked(unnamed) == nil
+      assert {:ok, %{not_run: []} = all_ran} = passes(ctx, :changed, ["test/app_test.exs"], [@exunit], "1 test, 0 failures\n")
+      assert TestRunner.not_run_of_picked(all_ran) == nil
+
+      # A tool whose reader names no test: Go's.
+      go = write!(ctx.workspace, "tools/a/a_test.go", "package a\n\nfunc TestA(t *testing.T) {}\n")
+      assert {:ok, %{not_run: nil}} = passes(ctx, :changed, [go], [@go], ~s({"Action":"skip","Package":"a","Test":"TestA"}))
+    end
+  end
+
+  test "the tests of a file are listed by the reader of its runner, on any host", ctx do
+    chain = toolchain([])
+    tests = write!(ctx.workspace, "test/listed_test.exs", "test \"adds\", do: :ok\n")
+
+    assert TestRunner.tests_in(chain, tests, ctx.workspace) == {:ok, %{select: [tests], tests: [%{name: "adds", line: 1}]}}
+    assert {:ok, %{select: ["^\\w+\\.ShiftTests/"]}} = TestRunner.tests_in(chain, "macos/Tests/Core/ShiftTests.swift", ctx.workspace)
+    assert TestRunner.tests_in(chain, "scripts/apt-test.sh", ctx.workspace) == :unknown
+    assert TestRunner.tests_in(chain, "lib/app.ex", ctx.workspace) == :not_a_test_file
+    assert TestRunner.tests_in(chain, "test/gone_test.exs", ctx.workspace) == {:error, :enoent}
+    unreadable_dir = toolchain(tests: [Map.put(@exunit, "dir", "{module_dir}")])
+    assert TestRunner.tests_in(unreadable_dir, tests, ctx.workspace) == :unknown
   end
 
   test "the failed tests a command's output names are read by the adapters, and listed so the last line names them" do
