@@ -74,11 +74,13 @@ not gaps; leave them out. Do not stretch to find one: a sound plan has none, and
 for nothing costs a round. But do not let one pass because you assume somebody knows: if it matters
 and the plan does not say it, it is a gap.
 
-Something the ask leans on that you could not read (a page behind a sign-in, a repository with no
-clone) is a gap, major when the plan would change with what it says.
+Something the ask says to read that could not be opened (a page behind a sign-in, a repository
+with no clone) is always a major gap with `needs_director` true, unless a decision or an answer
+already settles it. Anything else the ask leans on that you could not read is a gap, major when the
+plan would change with what it says.
 
 `needs_director` is true only for what nobody but the person can settle: a choice of theirs the ask
-leaves open, or something only they have (an account, a payment, a password). Never for what the
+leaves open, or something only they have (an account, a payment, a password, a page only they can open). Never for what the
 code, the facts or ordinary judgement settle.
 
 ## Your answer
