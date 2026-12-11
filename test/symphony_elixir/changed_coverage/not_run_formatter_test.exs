@@ -72,7 +72,7 @@ defmodule SymphonyElixir.ChangedCoverage.NotRunFormatterTest do
     was = System.get_env(NotRunFormatter.file_env())
     System.put_env(NotRunFormatter.file_env(), not_run)
     # `mix cover.changed` runs this suite with the variable set for its own formatter.
-    on_exit(fn -> if was, do: System.put_env(NotRunFormatter.file_env(), was), else: System.delete_env(NotRunFormatter.file_env()) end)
+    on_exit(fn -> System.put_env(%{NotRunFormatter.file_env() => was}) end)
 
     skipped = %{file: "test/a_test.exs", line: 3, name: "adds"}
 
