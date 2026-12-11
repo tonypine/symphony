@@ -18,6 +18,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   a call with one file ran fails that file when it has any failure, and a file in a failed call
   with no failure of its own counts as passed), on the ticket.
 
+  A file that holds no test (a helper) runs the manifest's `related` tests in place of its own.
+
   A file no runner takes, or none on this host, is refused with what the tool looked for, the
   manifest's runners with the files each takes, and `manifest_check`
   (`SymphonyElixir.AgentTools.ManifestCheck`), which reads the manifest as Symphony does.
@@ -115,17 +117,20 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       secrets: Map.get(context, :secrets)
     ]
 
-    case TestRunner.run(toolchain, :changed, files, Enum.reject(runner_opts, &is_nil(elem(&1, 1)))) do
-      {:ok, outcome} ->
-        {:ok, outcome}
+    runner_opts = Enum.reject(runner_opts, &is_nil(elem(&1, 1)))
 
-      {:empty, :changed} ->
-        refusal(
-          "no_test_runner",
-          "No test runner of the repository's manifest runs #{Enum.join(files, ", ")} on this host. " <>
-            "run_tests looked for a `toolchain.tests` entry that takes the file (`test_files`), runs on a #{toolchain.host} host (`hosts`) and has the file under its `dir`. " <>
-            "The manifest's runners: #{runners(toolchain)}. Call manifest_check to see them as Symphony reads them."
-        )
+    with {:empty, :changed} <- TestRunner.run(toolchain, :changed, files, runner_opts),
+         {:empty, :related} <- TestRunner.run(toolchain, :related, files, runner_opts),
+         [] <- TestRunner.not_built_here(toolchain, :changed, files, runner_opts) do
+      refusal(
+        "no_test_runner",
+        "No test runner of the repository's manifest runs #{Enum.join(files, ", ")} on this host. " <>
+          "run_tests looked for a `toolchain.tests` entry that takes the file (`test_files`), runs on a #{toolchain.host} host (`hosts`) and has the file under its `dir`. " <>
+          "The manifest's runners: #{runners(toolchain)}. Call manifest_check to see them as Symphony reads them."
+      )
+    else
+      {:ok, outcome} -> {:ok, outcome}
+      not_built -> refusal("not_run_on_this_host", "There is no test to run: this host does not build #{Enum.join(not_built, ", ")}.")
     end
   end
 
@@ -244,6 +249,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       failed_files: TestRunner.failed_files(outcome)
     }
 
+    payload = if not_run = TestRunner.not_run_of_picked(outcome), do: Map.put(payload, :tests_not_run, not_run), else: payload
     CodeStep.record(context, ticket, "tests.ran", payload, workspace)
   end
 
@@ -253,9 +259,11 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     %{"failures" => Enum.map(shown, &failure_json/1), "recorded" => event_id}
     |> Map.merge(counts_json(outcome))
     |> put_when(hidden != [], "more_failures", "and #{length(hidden)} more")
+    |> put_when(outcome.not_built_here != [], "not_run_on_this_host", outcome.not_built_here)
     |> put_when(outcome.errors != [], "errors", Enum.map(outcome.errors, &error_json/1))
   end
 
+  defp counts_json(%{counts: nil, errors: []}), do: %{"ran" => false, "message" => "There was no test to run, so nothing was recorded."}
   defp counts_json(%{counts: nil}), do: %{"ran" => false, "message" => "No tests reached a result, so nothing was recorded: fix what `errors` names and call run_tests again."}
 
   defp counts_json(%{counts: counts} = outcome),

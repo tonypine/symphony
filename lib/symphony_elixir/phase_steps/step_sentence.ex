@@ -12,7 +12,8 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
     * static checks, by box: "3 files not formatted", "2 credo issues in lib/x.ex", "4 type
       warnings", "1 generated file out of date"; a check that did not run says so.
 
-  Nil when the outcome says no failure. The step's raw output stays its artifact, and its report
+  A test tier that passed and ran no test, or not all it was given, says so ("Passed, no tests to
+  run", `tests_passed/1`). Nil when the outcome says no failure. The step's raw output stays its artifact, and its report
   rides on the step as `reason_detail`, which the app shows when the step unfolds.
   """
 
@@ -34,6 +35,22 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
       error -> coverage(error) || StepAnswer.reason("#{error.runner}: #{error.reason}")
     end
   end
+
+  @doc "What a passed test tier's `outcome` did not run, in a sentence; nil when it ran what it was given."
+  @spec tests_passed(map()) :: String.t() | nil
+  def tests_passed(outcome) do
+    case Enum.reject([ran_none(outcome), not_built_here(outcome)], &is_nil/1) do
+      [] -> nil
+      said -> said |> Enum.join(". ") |> StepAnswer.reason()
+    end
+  end
+
+  defp ran_none(%{counts: nil, notes: notes}), do: if(:no_results in notes, do: "No test results read", else: "Passed, no tests to run")
+  defp ran_none(%{counts: %{passed: 0}}), do: "Passed, every test was skipped"
+  defp ran_none(_outcome), do: nil
+
+  defp not_built_here(%{not_built_here: []}), do: nil
+  defp not_built_here(%{not_built_here: files}), do: "Not run on this host: #{Enum.join(files, ", ")}"
 
   # A coverage gap names its modules as `mix cover.changed` prints them.
   defp coverage(error) do

@@ -10,6 +10,9 @@ defmodule SymphonyElixir.RepoManifest.Command do
     * `{name:TEMPLATE}`: TEMPLATE once per item with `%` as the item, as
       `{test_names:--tests %}`; each rendered template is split into argv items
 
+  A name bound to `:none` leaves its whole word out, and the option before it that the word is the
+  value of (`-run ^({test_names/|})$`): the command without its filter.
+
   No shell is involved. Any other `{...}` is `{:unsupported_placeholder, text}`.
   """
 
@@ -17,7 +20,7 @@ defmodule SymphonyElixir.RepoManifest.Command do
   @grammar ~r/\A\{([a-z_]+)(?:([\/:])(.+))?\}\z/s
   @mark <<1>>
 
-  @type binding :: [String.t()] | String.t()
+  @type binding :: [String.t()] | String.t() | :none
   @type placeholder :: {:plain | :joined | :repeated, atom | String.t(), String.t() | nil}
 
   @spec expand(String.t(), %{optional(atom) => binding}) ::
@@ -34,8 +37,13 @@ defmodule SymphonyElixir.RepoManifest.Command do
   defp append_word(word, {:ok, argv}, placeholders, bindings) do
     case expand_word(word, placeholders, bindings) do
       {:ok, items} -> {:cont, {:ok, argv ++ items}}
+      :left_out -> {:cont, {:ok, without_its_option(argv)}}
       {:error, _reason} = error -> {:halt, error}
     end
+  end
+
+  defp without_its_option(argv) do
+    if Regex.match?(~r/^--?[^-=][^=]*$/, List.last(argv) || ""), do: Enum.drop(argv, -1), else: argv
   end
 
   defp extract(template) do
@@ -86,8 +94,10 @@ defmodule SymphonyElixir.RepoManifest.Command do
   end
 
   defp expand_whole({:repeated, name, item_template}, bindings) do
-    with {:ok, value} <- lookup(name, bindings) do
-      {:ok, Enum.flat_map(List.wrap(value), &render_item(item_template, &1))}
+    case lookup(name, bindings) do
+      {:ok, value} -> {:ok, Enum.flat_map(List.wrap(value), &render_item(item_template, &1))}
+      :left_out -> {:ok, []}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -101,19 +111,21 @@ defmodule SymphonyElixir.RepoManifest.Command do
     |> Enum.reduce_while({:ok, word}, fn [marker, index], {:ok, text} ->
       case expand_whole(Map.fetch!(placeholders, String.to_integer(index)), bindings) do
         {:ok, items} -> {:cont, {:ok, String.replace(text, marker, Enum.join(items, " "))}}
-        {:error, _reason} = error -> {:halt, error}
+        unexpanded -> {:halt, unexpanded}
       end
     end)
     |> case do
       {:ok, text} -> {:ok, [text]}
-      {:error, _reason} = error -> error
+      unexpanded -> unexpanded
     end
   end
 
   defp lookup(name, bindings) do
-    Enum.find_value(bindings, {:error, {:unbound, unbound_name(name)}}, fn {key, value} ->
-      if Atom.to_string(key) == name, do: {:ok, value}
-    end)
+    case Enum.find(bindings, fn {key, _value} -> Atom.to_string(key) == name end) do
+      nil -> {:error, {:unbound, unbound_name(name)}}
+      {_key, :none} -> :left_out
+      {_key, value} -> {:ok, value}
+    end
   end
 
   defp unbound_name(name) do

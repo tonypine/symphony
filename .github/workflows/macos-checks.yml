@@ -398,6 +398,16 @@ jobs:
           scratch="$($store work "$SYMPHONY_CI_REF" debug $fresh)"
           time swift test ${scratch:+--scratch-path "$scratch"}
           if [ -n "$scratch" ]; then $store save "$SYMPHONY_CI_REF" debug; fi
+          swift test list --skip-build ${scratch:+--scratch-path "$scratch"} > "$RUNNER_TEMP/swift-tests.txt"
+
+      # Symphony picks a Swift file's tests from what it reads in the file: it reads the ones Swift
+      # itself has, here and in a small package with the kinds of test the app has none of.
+      - name: Check the tests Symphony picks
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.unit }}
+        run: |
+          elixir scripts/ci/swift-tests-check.exs macos "$RUNNER_TEMP/swift-tests.txt"
+          swift test list --package-path test/fixtures/swift_tests --scratch-path "$RUNNER_TEMP/swift-tests" > "$RUNNER_TEMP/swift-tests-package.txt"
+          elixir scripts/ci/swift-tests-check.exs test/fixtures/swift_tests "$RUNNER_TEMP/swift-tests-package.txt"
 
       # The Component Gallery's stories are compiled against the app's views (macos/Gallery/), apart
       # from the app. A change to a view that breaks a story is found here, not when QA opens it.

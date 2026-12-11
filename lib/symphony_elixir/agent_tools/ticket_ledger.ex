@@ -296,7 +296,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
              parent: parent,
              artifacts: artifact_ids
            ) do
-      {:ok, %{"event" => event_json(event)}}
+      {:ok, Map.merge(%{"event" => event_json(event)}, proof_note(type, payload, context))}
     end
   end
 
@@ -469,10 +469,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   """
   @spec find_test(context(), String.t(), String.t() | nil, keyword()) :: :ok | {:error, error()}
   def find_test(context, test, type \\ nil, opts \\ []) do
-    workspace = Map.get(context, :workspace)
-
-    with true <- is_binary(workspace) and File.exists?(Path.join(workspace, ".git")),
-         missing when is_binary(missing) <- QaPreCheck.missing_test(test, workspace, opts) do
+    with true <- checkout?(context),
+         missing when is_binary(missing) <- QaPreCheck.missing_test(test, context.workspace, opts) do
       refusal(
         "test_not_found",
         "The test this proof names is not in the checkout: #{missing}. Name it so QA finds it: #{QaPreCheck.test_name_forms()}.",
@@ -483,6 +481,26 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     else
       _found_or_no_checkout -> :ok
     end
+  end
+
+  defp checkout?(context) do
+    workspace = Map.get(context, :workspace)
+    is_binary(workspace) and File.exists?(Path.join(workspace, ".git"))
+  end
+
+  defp proof_note("check.proved", %{by: "test"}, context), do: test_name_note(context)
+  defp proof_note(_type, _payload, _context), do: %{}
+
+  @doc """
+  What the answer to a check's proof by a test says of the test's name, as a `note`: nothing when
+  the session's checkout was searched for it (`find_test/4`), else that the run's own checkout is, at
+  the step `plan_checks`.
+  """
+  @spec test_name_note(context()) :: %{optional(String.t()) => String.t()}
+  def test_name_note(context) do
+    if checkout?(context),
+      do: %{},
+      else: %{"note" => "Symphony looks for the test by its name in this run's checkout when the plan's checks step runs, and refuses the proof when it is not there."}
   end
 
   defp parent(_type, nil, _stored), do: {:ok, nil}

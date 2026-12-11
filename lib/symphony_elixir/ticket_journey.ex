@@ -41,8 +41,8 @@ defmodule SymphonyElixir.TicketJourney do
   @how_proved [
     {"test",
      "A `test` check: write the test in this PR, then record it (`linear_record_walkthrough_proofs` with the check's id as `step` " <>
-       "and the test, named `<test file>: <test name>`); it counts once Symphony ran the test's file (a test step of the step list, or " <>
-       "`run_tests`) and the run passed with no test skipped."},
+       "and the test, named `<test file>: <test name>` as `list_tests` names it); it counts once Symphony ran the test's file (a test step of the step list, or " <>
+       "`run_tests`) and the run passed and did not skip the test."},
     {"removed",
      "A `removed` check: Symphony searches the checkout for the check's text at this step and proves the check itself once the " <>
        "text is gone, so remove what the search still finds; you record nothing."}

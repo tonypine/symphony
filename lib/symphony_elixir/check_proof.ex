@@ -21,12 +21,14 @@ defmodule SymphonyElixir.CheckProof do
   `unproved/3` judges the claims against the test runs Symphony saw and the checkout, and gives the
   ones that do not hold, each with why (`unproved`: a `reason` of `reasons/0` and a `text`):
 
-    * a test file counts when the newest run that was given it passed with no test skipped. The
+    * a test counts when the checkout holds it (`missing_test` says what is missing, else
+      `test_not_found`) and the newest run that was given its file passed and did not skip it. The
       runs are Symphony's own: a test step of the step list (`step.completed` of a machine step,
       with its `test_files` and `tests_skipped`) and a call of the `run_tests` tool (`tests.ran`,
       with its `files`, `failed_files` and `skipped`). A run that failed the file is `failed`; one
-      that skipped or excluded a test is `skipped`, since no test framework's reader names the
-      skipped tests, so a skip in the run cannot be told from the test the proof names; a file no
+      that skipped or excluded the test is `skipped`: the one the proof names, or every test of its
+      file, when the run names the tests it left out (`tests_not_run`), else any test, since a skip
+      in the run cannot be told then from the test the proof names; a file no
       run was given is `never_ran`, with the reason of the step list's changed-tests step when the
       repository's manifest leaves it empty;
     * a repository file counts while the checkout holds it (`file?`), else `attachment_removed`;
@@ -46,6 +48,9 @@ defmodule SymphonyElixir.CheckProof do
 
   @typedoc "A proved check with what its proof rests on (`rests_on`)."
   @type claim :: map()
+
+  @typedoc "What says why a claim does not hold, nil when it does."
+  @type fault_finder :: (claim() -> String.t() | nil)
 
   @doc "The reasons a proof does not hold, as a `check.reopened` records them."
   @spec reasons() :: [String.t()]
@@ -104,20 +109,21 @@ defmodule SymphonyElixir.CheckProof do
   The claims of `claims` that do not hold, each with why (`unproved`: `reason` and `text`), judged
   against the ticket's `events` (oldest first) and the checkout: `file?` says whether it holds a
   path, and `searched` says why a `removed` check's search does not prove it (nil when its text
-  is gone). See the moduledoc.
+  is gone), and `missing_test` what the checkout does not hold of the test a proof names (nil when
+  it holds it). See the moduledoc.
   """
-  @spec unproved([claim()], [map()], (String.t() -> boolean()), (claim() -> String.t() | nil)) :: [claim()]
-  def unproved(claims, events, file?, searched \\ fn _claim -> nil end)
+  @spec unproved([claim()], [map()], (String.t() -> boolean()), fault_finder(), fault_finder()) :: [claim()]
+  def unproved(claims, events, file?, searched \\ fn _claim -> nil end, missing_test \\ fn _claim -> nil end)
       when is_list(claims) and is_list(events) and is_function(file?, 1) and is_function(searched, 1) do
     runs = Enum.flat_map(events, &test_run/1)
     empty = empty_reason(events)
 
     for %{rests_on: rests_on} = claim <- claims,
-        {reason, text} <- List.wrap(fault(rests_on, claim, runs, empty, {file?, searched})),
+        {reason, text} <- List.wrap(fault(rests_on, claim, runs, empty, {file?, searched, missing_test})),
         do: Map.put(claim, :unproved, %{reason: reason, text: text})
   end
 
-  defp fault(%{search: _text}, claim, _runs, _empty, {_file?, searched}) do
+  defp fault(%{search: _text}, claim, _runs, _empty, {_file?, searched, _missing_test}) do
     with text when is_binary(text) <- searched.(claim), do: {"found_again", text}
   end
 
@@ -127,25 +133,49 @@ defmodule SymphonyElixir.CheckProof do
   defp fault(%{unproved: "nothing_attached"}, _claim, _runs, _empty, _file?),
     do: {"nothing_attached", "nothing is attached: the proof names neither an `evidence` event of this ticket nor a file of the repository."}
 
-  defp fault(%{file: path}, _claim, _runs, _empty, {file?, _searched}) do
+  defp fault(%{file: path}, _claim, _runs, _empty, {file?, _searched, _missing_test}) do
     if file?.(path), do: nil, else: {"attachment_removed", "the attached file `#{path}` is not on the branch any more."}
   end
 
-  defp fault(%{test: file}, _claim, runs, empty, _file?) do
-    case runs |> Enum.filter(&(file in &1.files)) |> List.last() do
-      nil -> {"never_ran", never_ran(file, empty)}
-      %{failed: failed} = run when failed != [] -> if(file in failed, do: {"failed", "failed: #{run.by} failed `#{file}`."}, else: skipped(file, run))
-      run -> skipped(file, run)
+  defp fault(%{test: file}, claim, runs, empty, {_file?, _searched, missing_test}) do
+    case missing_test.(claim) do
+      nil -> run_fault(file, claim, runs, empty)
+      missing -> {"test_not_found", "test not found: #{missing}."}
     end
   end
 
-  defp skipped(_file, %{skipped: 0}), do: nil
+  defp run_fault(file, claim, runs, empty) do
+    case runs |> Enum.filter(&(file in &1.files)) |> List.last() do
+      nil -> {"never_ran", never_ran(file, empty)}
+      %{failed: failed} = run when failed != [] -> if(file in failed, do: {"failed", "failed: #{run.by} failed `#{file}`."}, else: skipped(file, claim, run))
+      run -> skipped(file, claim, run)
+    end
+  end
 
-  defp skipped(file, run),
+  defp skipped(_file, _claim, %{skipped: 0}), do: nil
+
+  defp skipped(file, claim, %{not_run: not_run} = run) when is_list(not_run) do
+    if Enum.any?(not_run, &left_out?(&1, file, claim.proved_by.test)),
+      do: {"skipped", "skipped: #{run.by} skipped #{quoted(claim.proved_by.test)}, and a skipped test proves nothing. Give it what it needs to run."}
+  end
+
+  defp skipped(file, _claim, run),
     do:
       {"skipped",
        "skipped: #{run.by} that ran `#{file}` skipped #{run.skipped} test(s), and a skipped test proves nothing. " <>
          "Give the tests what they need, or run `#{file}` alone with `run_tests` when the skipped tests are another file's."}
+
+  # Whether the test a proof names (`<file>: <name>`, `<file>:<line>`) is one a run left out: that
+  # test, or any of a file it left out whole.
+  defp left_out?(not_run, file, test) do
+    line = field(not_run, :line)
+    name = field(not_run, :name)
+    [_file, named] = String.split(test, Path.basename(file), parts: 2)
+    said = named |> String.replace(~r/^[:›\s\d]+/u, "") |> String.trim() |> String.trim("\"") |> String.replace(~r/^test\s+/, "")
+
+    field(not_run, :file) == file and
+      (name == nil or Regex.match?(~r/^:#{line}\b/, named) or (said != "" and (name == said or String.ends_with?(name, " " <> said))))
+  end
 
   defp never_ran(file, nil), do: "never ran: no test step of Symphony and no `run_tests` call ran `#{file}`. Run it with `run_tests`."
   defp never_ran(file, reason), do: "never ran: #{reason}, so Symphony ran no test of `#{file}`."
@@ -169,7 +199,13 @@ defmodule SymphonyElixir.CheckProof do
   defp test_run(_event), do: []
 
   defp run(by, files, payload, skipped),
-    do: %{by: by, files: files, failed: field(payload, :failed_files) || [], skipped: field(payload, skipped) || 0}
+    do: %{
+      by: by,
+      files: files,
+      failed: field(payload, :failed_files) || [],
+      skipped: field(payload, skipped) || 0,
+      not_run: field(payload, :tests_not_run)
+    }
 
   # Why the step list's changed-tests step ran nothing, when its newest end says the manifest
   # leaves it empty.

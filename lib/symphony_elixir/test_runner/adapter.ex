@@ -7,8 +7,8 @@ defmodule SymphonyElixir.TestRunner.Adapter do
 
   An adapter whose reader needs a report the tool does not write by default names the arguments
   that ask for it (`c:report_arguments/1`): Symphony adds them to the manifest's command. One that
-  can name a test file's tests the way its framework filters them (a JUnit class, a Swift suite)
-  gives the manifest's `{test_names}` placeholder its value (`c:test_names/2`).
+  can list the tests a test file declares (`c:tests_in/2`) gives the `list_tests` tool its answer
+  and the manifest's `{test_names}` placeholder its value.
 
   The adapters are siblings: `SymphonyElixir.TestRunner.ExUnit`, `SymphonyElixir.TestRunner.Gradle`,
   `SymphonyElixir.TestRunner.SwiftPackage`, `SymphonyElixir.TestRunner.GoTest`,
@@ -37,11 +37,25 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @typedoc "What a run's results say: the counts, every failure in order, and how long the tests took in milliseconds (nil when they don't say)."
   @type results :: {counts(), [failure()], non_neg_integer() | nil}
 
+  @typedoc "One test a file declares: its name as the framework says it and its line; `computed` when the name is made as the tests run, and is given as the file writes it."
+  @type test :: %{required(:name) => String.t(), required(:line) => pos_integer(), optional(:computed) => true}
+
   @typedoc """
-  Where a command runs: the `workspace` and the `project_dir` it runs in (both absolute), and the
-  `report_path` a framework that writes a report file writes it to.
+  The tests of a file: all of them in order (`tests`), and what the framework runs the file by
+  (`select`): its path, or the names it filters by, one anchored filter for each (a Swift suite, a
+  Go test function, a JUnit class). Both empty for a helper, a file of the tests' that holds none.
   """
-  @type setup :: %{workspace: Path.t(), project_dir: Path.t(), report_path: Path.t()}
+  @type tests :: %{select: [String.t()], tests: [test()]}
+
+  @typedoc "The machine the tests run on, its system and architecture as Go names them (`darwin`, `arm64`)."
+  @type machine :: %{os: String.t(), architecture: String.t()}
+
+  @typedoc """
+  Where a command runs: the `workspace` and the `project_dir` it runs in (both absolute), the test
+  `files` it is given (relative to the project directory) and the `report_path` a framework that
+  writes a report file writes it to.
+  """
+  @type setup :: %{workspace: Path.t(), project_dir: Path.t(), files: [String.t()], report_path: Path.t()}
 
   @typedoc """
   One finished command, for `c:read_results/1`: its `setup/0`, the manifest's name of its runner
@@ -59,14 +73,37 @@ defmodule SymphonyElixir.TestRunner.Adapter do
           started_at: integer()
         }
 
+  @typedoc "A test that did not run, or a whole file of them (see `c:tests_not_run/1`)."
+  @type test_not_run :: %{
+          required(:file) => String.t(),
+          optional(:line) => pos_integer(),
+          optional(:name) => String.t()
+        }
+
   @doc "The framework's name as a manifest's `tool` names it (`exunit`, `vitest`, `swift`)."
   @callback name() :: String.t()
 
   @doc "The arguments added to the manifest's command so the framework writes what `c:read_results/1` reads."
   @callback report_arguments(setup()) :: [String.t()]
 
-  @doc "The names the framework filters `files` (relative to `project_dir`) by: the manifest's `{test_names}`."
-  @callback test_names(files :: [String.t()], project_dir :: Path.t()) :: [String.t()]
+  @doc """
+  The tests the test file `file` (relative to the project directory) declares, read from its
+  `source` with no test run; `:unknown` when the reader cannot be sure to list all of them.
+  """
+  @callback tests_in(file :: String.t(), source :: String.t()) :: {:ok, tests()} | :unknown
+
+  @doc """
+  The `source` of the test file `file` as `machine` builds it, its lines kept: without what a
+  condition on the system leaves out; nil when that is all of it.
+  """
+  @callback built_source(file :: String.t(), source :: String.t(), machine()) :: String.t() | nil
+
+  @doc """
+  The tests a finished command's `output` names as not run (skipped, or excluded by a filter):
+  each its `file` (relative to the project directory), with its `line` and `name`, or the file alone when none of its
+  tests ran. `[]` when the output names none.
+  """
+  @callback tests_not_run(output :: String.t()) :: [test_not_run()]
 
   @doc "The results the finished command left, or `:none` when it reached none (a build error, a crash)."
   @callback read_results(finished_command()) :: {:ok, results()} | :none
@@ -78,5 +115,5 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   """
   @callback failures_in_output(output :: String.t()) :: [failure()]
 
-  @optional_callbacks report_arguments: 1, test_names: 2, failures_in_output: 1
+  @optional_callbacks report_arguments: 1, tests_in: 2, built_source: 3, tests_not_run: 1, failures_in_output: 1
 end

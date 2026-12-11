@@ -6,13 +6,16 @@ defmodule SymphonyElixir.TestRunner.Vitest do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.JUnitReport
+  alias SymphonyElixir.TestRunner.{JavaScriptTests, JUnitReport}
 
   @impl true
   def name, do: "vitest"
 
   @impl true
   def report_arguments(%{report_path: report_path}), do: ["--reporter=junit", "--outputFile=" <> report_path]
+
+  @impl true
+  def tests_in(file, source), do: {:ok, %{select: [file], tests: JavaScriptTests.read(source)}}
 
   @impl true
   def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path])

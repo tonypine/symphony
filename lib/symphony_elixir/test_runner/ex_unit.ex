@@ -8,16 +8,22 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   lines and the stacktrace lines of the project's own files (`lib/`, `test/`), at most
   #{20} lines. The counts are the summary line's (`1 doctest, 10 tests, 2 failures, 1 excluded`):
   a doctest or a property counts as a test, and an invalid test (its `setup_all` failed) as a
-  failure.
+  failure. Elixir 1.19 leaves the excluded out of the tests and prints them apart (`3 tests,
+  0 failures, 1 skipped (2 excluded)`).
+
+  `mix cover.changed` names the tests that were skipped or excluded (`not_run_line/1`), which
+  ExUnit's own text does not.
   """
 
   @behaviour SymphonyElixir.TestRunner.Adapter
+
+  alias SymphonyElixir.TestRunner.ElixirTests
 
   @failure_line_limit 20
   @ansi ~r/\e\[[0-9;]*[A-Za-z]/
   @failure_header ~r/^ {2}\d+\) (.+)$/
   @location ~r/^\s+(\S+:\d+)\s*$/
-  @summary ~r/^(?:\d+ \w+, )*\d+ failures?(?:, \d+ \w+)*$/
+  @summary ~r/^(?:\d+ \w+, )*\d+ failures?(?:, \d+ \w+)*(?: \(\d+ excluded\))?$/
   @finished ~r/^Finished in (\d+(?:\.\d+)?) seconds?/
 
   @impl true
@@ -30,6 +36,31 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
       {counts, failures, duration_ms} -> {:ok, {counts, failures, duration_ms}}
     end
   end
+
+  @impl true
+  def tests_in(file, source) do
+    case ElixirTests.read(source) do
+      {:ok, tests} -> {:ok, %{select: [file], tests: tests}}
+      :error -> :unknown
+    end
+  end
+
+  @not_run ~r/^not run: (?<file>[^\s:]+)(?::(?<line>\d+): (?<name>.+))?$/m
+
+  @impl true
+  def tests_not_run(output) do
+    for found <- Regex.scan(@not_run, String.replace(output, @ansi, ""), capture: :all_but_first) do
+      case found do
+        [file] -> %{file: file}
+        [file, line, name] -> %{file: file, line: String.to_integer(line), name: name}
+      end
+    end
+  end
+
+  @doc "The line that names a test that did not run, as `tests_not_run/1` reads it."
+  @spec not_run_line(SymphonyElixir.TestRunner.Adapter.test_not_run()) :: String.t()
+  def not_run_line(%{file: file, line: line, name: name}), do: "not run: #{file}:#{line}: #{String.replace(name, "\n", " ")}"
+  def not_run_line(%{file: file}), do: "not run: #{file}"
 
   @doc """
   What ExUnit's `output` says: the counts of its last summary line (nil when it printed none, as
@@ -47,7 +78,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   defp counts(lines) do
     case lines |> Enum.map(&String.trim/1) |> Enum.filter(&Regex.match?(@summary, &1)) |> List.last() do
       nil -> nil
-      line -> line |> summary_numbers() |> counts_from_summary()
+      line -> line |> summary_numbers() |> counts_from_summary(String.contains?(line, "("))
     end
   end
 
@@ -63,11 +94,12 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   defp summary_word("skipped"), do: :skipped
   defp summary_word(_test_kind), do: :tests
 
-  defp counts_from_summary(numbers) do
+  defp counts_from_summary(numbers, excluded_apart?) do
     [tests, failures, invalid, skipped, excluded] = Enum.map([:tests, :failures, :invalid, :skipped, :excluded], &Map.get(numbers, &1, 0))
     failed = failures + invalid
+    counted = if excluded_apart?, do: tests, else: tests - excluded
 
-    %{passed: max(tests - failed - skipped - excluded, 0), failed: failed, skipped: skipped, excluded: excluded}
+    %{passed: max(counted - failed - skipped, 0), failed: failed, skipped: skipped, excluded: excluded}
   end
 
   defp duration_ms(lines) do

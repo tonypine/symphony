@@ -1,8 +1,10 @@
 defmodule SymphonyElixir.RemoteRuns.ReportTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Artifacts, Paths, TicketEvents, TicketPlan}
-  alias SymphonyElixir.RemoteRuns.{RefusedReports, Report, RunToken}
+  alias SymphonyElixir.{Artifacts, Paths, PhaseSteps, RepoManifest, StepList, TicketEvents, TicketPlan}
+  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.RemoteRuns.{RefusedReports, Report, RunToken, TicketContext}
+  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
 
   @repo_key "symphony"
   @issue_id "issue-1"
@@ -280,6 +282,54 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert [_skipped, %{payload: %{check_id: "c1", reason: "attachment_removed"}}] = events(["check.reopened"])
     end
 
+    test "of a proof by a test the runner's checkout does not hold reopens the check, though its file ran green" do
+      agent = {:agent, @run_id, "implementation"}
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test", test: "test/it_test.exs: it works"}, actor: agent)
+      ran = %{passed: 1, failed: 0, files: ["test/it_test.exs"], failed_files: []}
+      {:ok, ran} = TicketEvents.record(@repo_key, @issue_id, "tests.ran", ran, actor: agent, run_id: @run_id)
+
+      # The runner, in its own checkout: the plan's checks step with the sink of a host run.
+      workspace = Path.join(System.tmp_dir!(), "report-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(workspace) end)
+      File.mkdir_p!(Path.join(workspace, "test"))
+      File.write!(Path.join(workspace, "test/it_test.exs"), ~s(test "it runs", do: :ok\n))
+      {_out, 0} = System.cmd("git", ["init", "-q"], cd: workspace)
+      buffer = :"report_test_buffer_#{System.unique_integer([:positive])}"
+      start_supervised!({ReportBuffer, directory: Path.join(workspace, "reports"), name: buffer})
+      checks = fn read -> %{issue_id: @issue_id} |> read.() |> TicketContext.encode_checks() end
+      [open, claims] = Enum.map([&LocalSink.unproved_checks/1, &LocalSink.proof_claims/1], checks)
+      answer = %{unproved_checks: open, refused_checks_answer: :retry, proof_claims: claims}
+      client = [name: :"#{buffer}_client", buffer: buffer, on_stop: fn _reason -> :ok end, api_url: "https://symphony.test/run-api/run-1", run_token: fn -> "token" end]
+      start_supervised!({RunApiClient, client ++ [req_options: [plug: &Req.Test.json(&1, answer)]]})
+
+      steps = StepList.steps(:implementation, %RepoManifest{version: 6, toolchains: []})
+
+      context = %{
+        repo_key: @repo_key,
+        issue_id: @issue_id,
+        identifier: "SY-9",
+        phase: "In Progress",
+        run_id: @run_id,
+        workspace: workspace,
+        changes: %{changed: [], existing: [], tests: []},
+        steps: steps,
+        sink: PhaseSteps.RemoteSink,
+        report_buffer: buffer,
+        run_api: client[:name],
+        ticket_context: %{TicketContext.empty() | events: [ran]}
+      }
+
+      assert {:failed, output} = PhaseSteps.run_machine_step(Enum.find(steps, &(&1.id == "plan_checks")), context)
+      assert output =~ "test not found: `it works` is not in `test/it_test.exs`"
+
+      assert [%{"payload" => %{"missing_tests" => ["c1"]}} = refused] = Enum.filter(ReportBuffer.unacked(buffer), &(&1["type"] == "checks.refused"))
+      assert Report.apply(@run_id, [%{refused | "seq" => 1}]) == {:ok, 1}
+
+      assert [%{payload: %{check_id: "c1", reason: "test_not_found", text: text}}] = events(["check.reopened"])
+      assert text =~ "the run's checkout does not hold `test/it_test.exs: it works`"
+      assert [%{state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
+    end
+
     test "a search that found nothing proves the open removed checks it names, and nothing else; one found again reopens the check" do
       plan = %{shape: "single", layers: ["logic"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "The person asked.", by: "recalibration"}
       removed = %{kind: "evidence", statement: "The workpad is gone.", type: "removed", proof: "search", search: "workpad"}
@@ -305,6 +355,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => []})])
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "head" => "main"})])
       assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "missing_files" => [1]})])
+      assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "missing_tests" => [1]})])
     end
   end
 

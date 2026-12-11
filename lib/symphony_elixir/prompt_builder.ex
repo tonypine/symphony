@@ -649,7 +649,7 @@ defmodule SymphonyElixir.PromptBuilder do
 
   defp step_runner_line(true) do
     "- This run follows a step list: Symphony runs its build, checks and tests itself between turns and brings a failure back to the step it names, " <>
-      "with the output. Never run them through the shell (`run_checks` and `run_tests` are your tools for what you changed): write the code, record what you changed, and end the turn; the handoff step pushes."
+      "with the output. Never run them through the shell (`run_checks` and `run_tests` are your tools for what you changed; `run_tests` takes files, never test names, and `list_tests` names the tests of a file): write the code, record what you changed, and end the turn; the handoff step pushes."
   end
 
   defp step_runner_line(_step_runner), do: nil
