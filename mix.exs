@@ -139,6 +139,7 @@ defmodule SymphonyElixir.MixProject do
         "test/support/png_fixture.exs",
         "test/support/pr_watch_support.exs",
         "test/support/qa_verification_support.exs",
+        "test/support/review_trace.exs",
         "test/support/snapshot_support.exs",
         "test/support/store_pass_services.exs",
         "test/support/test_support.exs",

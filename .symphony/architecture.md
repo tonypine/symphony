@@ -132,7 +132,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 
 ## Flows
 
-- **A ticket's life:** Coding → Code Review → QA → Merging → Done. Rework and CI Fix are phases, not stages: Rework returns it to Coding; CI Fix repairs the stage it interrupted. The Conductor plans before Coding (draft, trace, again until no major gap is open) and briefs between stages.
+- **A ticket's life:** Coding → Code Review → QA → Merging → Done. Rework and CI Fix are phases, not stages: Rework returns it to Coding; CI Fix repairs the stage it interrupted. The Conductor plans before Coding (draft, trace, again until no major gap is open) and briefs between stages. Code Review judges the change on its own first, without the Conductor's brief, and traces its path; only then is it given what its earlier change requests still ask for (`lib/symphony_elixir/code_review/change_requests.ex`), which a Rework run gets too.
 - **A ticket event:** recorded → stored in Mnesia → announced on pub/sub → the Conductor's watch, the reports scheduler and SSE react.
 - **A person's move:** Mac app → control API → the ticket's record → the Linear copy.
 - **A change outside:** webhook → the ticket's record → the decision table picks one action → applied.

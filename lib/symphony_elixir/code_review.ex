@@ -85,10 +85,11 @@ defmodule SymphonyElixir.CodeReview do
     WorkspaceSync
   }
 
-  alias SymphonyElixir.CodeReview.Rounds
+  alias SymphonyElixir.CodeReview.{ChangeRequests, Rounds}
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.VerdictFacts
+  alias SymphonyElixir.TraceRecord
 
   @verdict_kind "code_review"
   @reviewer_disabled_signal "code_review_reviewer_disabled"
@@ -102,6 +103,9 @@ defmodule SymphonyElixir.CodeReview do
   @decision_signal "decision returned"
   @findings_heading "## Symphony Code Review"
   @max_inconclusive_retries 2
+  # As many change requests without an approval, or a decision of the Director, mean the reviews and
+  # the reworks are not converging: the Director says how the ticket goes on.
+  @max_change_requests 5
 
   # The verdict strings a deepening recorded, back to the atoms `route_verdict/6` routes on. A string
   # that names no verdict stays what it is, and is refused as an unknown verdict.
@@ -507,6 +511,7 @@ defmodule SymphonyElixir.CodeReview do
 
   defp apply_verdict(issue, workspace, opts, settings, verdict, result) do
     head = workspace_head(workspace, opts)
+    result = with_gap_comments(result, verdict)
     {findings, round, marked} = round(issue, workspace, opts, {verdict, head}, result)
     facts = result |> Map.merge(%{findings: marked, comments: findings}) |> VerdictFacts.review()
     record_verdict(issue, opts, head, to_string(verdict), Map.put(round, :reason, verdict_summary(result)), facts)
@@ -515,6 +520,17 @@ defmodule SymphonyElixir.CodeReview do
     judged = %{reason: verdict_reason(result), findings: findings}
     route_verdict(issue, workspace, opts, settings, verdict, judged)
   end
+
+  # A change request's comments also say the major gaps its trace leaves open: they may sit outside
+  # the diff, where no finding can name them.
+  defp with_gap_comments(%{trace: %{} = trace} = result, :request_changes) do
+    Map.put(result, :comments, findings(result) ++ Enum.map(TraceRecord.open_majors(trace), &gap_comment/1))
+  end
+
+  defp with_gap_comments(result, _verdict), do: result
+
+  defp gap_comment(%{state: _left_open, missing: missing}), do: "Still open from an earlier review: #{missing}"
+  defp gap_comment(%{missing: missing, suggested_fix: suggested_fix}), do: "Missing on the path the change lives on: #{missing} Suggested fix: #{suggested_fix}"
 
   # A change request is one round of findings: its count goes on the verdict, and on a pull request
   # reviewed before, each finding says whether its lines changed since the last reviewed head, the
@@ -537,8 +553,7 @@ defmodule SymphonyElixir.CodeReview do
         approve(issue, workspace, opts, settings, %{review_reason: reason})
 
       :request_changes ->
-        post_findings(issue, opts, workspace_head(workspace, opts), judged)
-        move(issue, opts, settings, :code_review_rework, %{reason: reason})
+        request_changes(issue, opts, settings, workspace_head(workspace, opts), judged)
 
       # The real reviewer exits a block through `blocked/5` (an error result), never this clause; an
       # overridden reviewer that returns a `:block` verdict map escalates the same way, and so does a
@@ -548,6 +563,17 @@ defmodule SymphonyElixir.CodeReview do
 
       other ->
         {:error, {:code_review_unknown_verdict, other}}
+    end
+  end
+
+  # The change request goes to Rework, or to a person once reviews and reworks stop converging.
+  defp request_changes(issue, opts, settings, head, %{reason: reason} = judged) do
+    if issue.id |> ChangeRequests.events() |> ChangeRequests.unsettled_count() >= @max_change_requests do
+      post_findings(issue, opts, head, Map.put(judged, :next, "The ticket waits for a person: the reviews and the reworks are not converging."))
+      escalate(issue, opts, settings, head, "Code Review asked for changes #{@max_change_requests} times without approving. The newest: #{reason}", :rework)
+    else
+      post_findings(issue, opts, head, Map.put(judged, :next, "The ticket moves to Rework, and the rework run addresses these on the same pull request."))
+      move(issue, opts, settings, :code_review_rework, %{reason: reason})
     end
   end
 
@@ -564,14 +590,14 @@ defmodule SymphonyElixir.CodeReview do
     end
   end
 
-  defp findings_comment(head, %{reason: reason, findings: findings}) do
+  defp findings_comment(head, %{reason: reason, findings: findings, next: next}) do
     on_head = if is_binary(head), do: " on head `#{String.slice(head, 0, 12)}`", else: ""
     listed = Enum.map(findings, &"- #{&1}")
 
     Enum.join(
       [
         @findings_heading,
-        "Code Review requested changes#{on_head}. The ticket moves to Rework, and the rework run addresses these on the same pull request.",
+        "Code Review requested changes#{on_head}. #{next}",
         "**Reason:** #{reason}" | if(listed == [], do: [], else: ["**Findings:**\n\n" <> Enum.join(listed, "\n")])
       ],
       "\n\n"

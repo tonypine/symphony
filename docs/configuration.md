@@ -1550,6 +1550,19 @@ whose quote cannot be found in the diff or the file is kept as a comment marked 
 placed" and the verdict stands; only a change request none of whose findings can be placed is
 unverifiable.
 
+The verdict also carries a `trace`: the path the change lives on (its `segments`) and what is missing
+on it (its `gaps`, each major or minor). The tool refuses an `approve` with no trace or with a major
+gap open. A major gap makes the verdict a change request even with no finding, since it may sit
+outside the diff, where no finding can quote a line.
+
+The reviewer judges the change on its own first: its prompt leaves out the Conductor's instructions,
+and it has no `ticket_events` tool and none that read the pull request's comments. While an earlier
+review's change request stands (nothing approved the change and QA did not judge it since), a second
+turn of the same session is given what it asked for and marks each item `closed`, `partly` or
+`open`; that turn's verdict is the review's, and one item still open keeps it from approving. The
+fifth change request since the last approval or decision of the Director pauses the ticket on a
+question instead of sending it to Rework again.
+
 The reviewer is told to read the whole change before it decides and to list every finding it would
 block on in one verdict, so the rework run answers them together. A reviewer that runs out of time
 or turns before reading every changed file names them in the verdict's `unread_files`, and the
@@ -2890,7 +2903,7 @@ update for the person, which the ticket's timeline shows as an entry titled Upda
 markdown in the Conductor's own first-person voice, at most 1,200 characters: its first paragraph is
 the headline, a junction update's last paragraph starts with `Next:`, and a phrase may be wrapped in
 a status tag (`{problem}...{/}`, `{done}...{/}`, `{you}...{/}`) to colour it by meaning. Every run's
-prompt carries the newest instructions, Code Review's reviewer included. A QA pass reads only the
+prompt carries the newest instructions, but Code Review's, which judges the change on its own. A QA pass reads only the
 instructions written for it, by the turn after the newest run before it started (never those
 written for Code Review, a coding or rework run or an earlier pass), and a QA walk step reads none:
 what a walk must know reaches it through the plan's brief. When the same class
@@ -3619,7 +3632,8 @@ empty, never as passed or skipped. When the handoff's agent turn ends, the runne
 through Symphony and Symphony opens the pull request.
 
 The `findings` step (`symphony:findings`) runs no shell command, while the run keeps its slot. It
-keeps the open findings by class from the ticket's history as the step's output. When QA failed
+keeps the open findings by class from the ticket's history as the step's output, with what Code
+Review's change requests still ask for, which the `code` step's prompt carries too. When QA failed
 the ticket on the same class in two QA runs (for a finding QA left `unclassified`, on the same step
 at the same viewport), the last of those findings is still open and no answer to this question came
 since, the step ends `paused` on a Question before any code is written: it lists both findings and
@@ -4119,8 +4133,8 @@ follow-up it files for that CI. The CI Fix run gets the failed log in its prompt
 
 ### Ticket tools
 
-Every run kind, the reviewer and QA included, gets three tools on the current ticket's own history
-(its ledger of events), which take no ticket argument:
+Every run kind, the reviewer and QA included, gets these tools on the current ticket's own history
+(its ledger of events), which take no ticket argument; the reviewer gets all but `ticket_events`:
 
 | Tool | What it does |
 | --- | --- |

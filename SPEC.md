@@ -633,7 +633,9 @@ only, keyed by run id: what a run that changed code changed, read from git alone
 start and end heads, its commits on the first parent and the files that differ between its start
 head and the working tree it left, untracked ones included, each with its status), `attempt.pushed`,
 `verdict.recorded` (machine only: an agent never records a verdict; a code review's carries its
-findings, each with its file and line range, its comments and unread files, and QA's its summary,
+findings, each with its file and line range, its comments, unread files and `trace` (the path the
+change lives on: its `segments`, the `gaps` on it, and `earlier`, what earlier reviews asked for,
+each marked `closed`, `partly` or `open`), and QA's its summary,
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
@@ -2309,15 +2311,17 @@ validation evidence the ticket's runs recorded on Symphony's record (its `eviden
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
 rules) and the change against the ticket's acceptance criteria, scope and intent, and MUST return a
 structured verdict of `approve`, `request_changes`, or `block`. Reviewer
-sessions SHOULD expose only read-only scoped Linear/GitHub tools, plus the `review_verdict` tool
+sessions MUST be read-only and SHOULD expose only read-only scoped Linear/GitHub tools, plus the `review_verdict` tool
 through which the reviewer records its verdict: its input schema is the verdict contract (a
 `verdict` enum, `findings` with `file`, `line_range`, `quoted_snippet`, `summary` and
 `suggested_fix`, `comments` notes, a `reason`, and `checks`: each check of the ticket's plan, by
-its id, stated `proved` or not with its `evidence`), it MUST refuse an `approve` while a check of
+its id, stated `proved` or not with its `evidence`, and a `trace`: the path the change lives on and
+the gaps on it), it MUST refuse an `approve` with no `trace` or whose trace leaves a major gap open,
+it MUST refuse an `approve` while a check of
 the plan is unstated or stated unproved, naming those checks (the checks a review answers for are
 the plan's checks but the ones a person waived and the ones QA proves, `qa_step` and
 `design_match`; a change request that Symphony turns into an approval because its findings were all
-against recorded decisions meets the same rule), it answers a verdict it cannot read with the
+against recorded decisions meets the same rules), it answers a verdict it cannot read with the
 parser's error so the reviewer can call it again in the same turn, and the last verdict a turn
 recorded wins over the turn's text, even when the turn then failed. A verdict scraped as JSON from
 the reviewer's final message is the fallback for a turn that recorded none. Both are read leniently
@@ -2353,9 +2357,26 @@ an `approve`, `request_changes` or `block` verdict): a finding on lines that did
 marked "missed earlier" in the findings comment and counted on the verdict (`previous_head`,
 `missed_earlier`, `missed_findings`), and the verdict's summary shows both counts.
 
+A review MUST judge the change before it is shown what earlier reviews found: its first turn is
+given neither the Conductor's instructions nor an earlier review's findings, and its tools read
+neither the ticket's events nor the pull request's comments. The ask, the plan and the path the plan
+traced, its checks, the Director's decisions and messages, the pull request's text and the diff are
+given. While a change request stands (no approval and no QA verdict came since), a second turn of the
+same session is given what the standing change requests asked for, their findings and major gaps less
+the ones a later review marked closed, and marks each one in its trace's `earlier`; the second turn's
+verdict is the review's, and the first's is never recorded. One left unmarked is asked about once
+more and then counts as open, and an open one keeps the verdict from being an approve. Every turn
+after a session's first goes on with the same conversation.
+
+A gap outside the diff lives in the trace only, never in `findings`. A major gap, the review's own or
+an earlier one still open, makes the verdict a change request even with no finding; Symphony says it
+in the comment it posts. A rework run's `findings` step prints what the standing change requests
+still ask for, and its coding turn's prompt carries it; a run on a host gets those verdicts in the
+ticket context sent at dispatch.
+
 Reviewer outcome handling MUST distinguish a `block` from an inconclusive review. Reviewer parse
 failures, turn-budget failures, self-check turns that retract every finding, and a change request
-whose findings stay unverifiable after the re-quote turn SHOULD be classified as
+whose findings stay unverifiable after the re-quote turn and that names no major gap SHOULD be classified as
 `review_agent_inconclusive`, with a cause (`ReviewAgent.inconclusive_cause/1`) recorded on the
 verdict and on the run. How Code Review routes each verdict, and retries and then escalates an
 inconclusive review, is in Section 7.6.
@@ -4147,7 +4168,8 @@ Rules:
   is `ask` (the default is `inform`) MUST pause the ticket in `Code Review` on a `Needs Decision`
   hold recommending QA; otherwise the approval routes at once. A deepened verdict an earlier version
   recorded (a second pass with no move) on a head no move has routed since MUST be routed once by
-  the next dispatch, without reviewing again. A reviewer `block`, and an inconclusive review that ran out of retries, MUST pause the ticket on a
+  the next dispatch, without reviewing again. A reviewer `block`, an inconclusive review that ran out of retries, and the
+  fifth change request since the last approval or decision of the Director MUST pause the ticket on a
   `Needs Decision` hold recommending `Rework`. Every escalation hold's confirmation continues into
   the QA state; its redirect sends the ticket to `Rework`. The Code Review reviewer judges the code
   and the change against the ticket's acceptance criteria, scope and intent; no reviewer runs

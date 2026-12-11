@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Paths, TicketEvents, TicketPlan}
-  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.PhaseSteps.{Findings, LocalSink}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.TicketEvents.Event
 
@@ -71,6 +71,19 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     assert started.run_id == "run-old"
     assert found.id == finding.id and found.actor == %{kind: :agent, run_id: "run-qa", run_kind: "qa"}
     assert TicketEvents.findings(context.events) |> Enum.map(& &1.state) == [:open]
+  end
+
+  test "the change requests that stand ride along, and what else was judged does not", %{issue_id: issue_id, ticket: ticket} do
+    finding = %{summary: "Untested.", file: "lib/a.ex", line_range: %{start: 3, end: 4}, quoted_snippet: "x", suggested_fix: "Test it."}
+    verdict = &record!(issue_id, "verdict.recorded", Map.merge(%{kind: "code_review"}, &1), [])
+    verdict.(%{outcome: "request_changes", findings: [finding]})
+    verdict.(%{outcome: "approve"})
+    standing = verdict.(%{outcome: "request_changes", findings: [finding]})
+
+    context = round_trip(TicketContext.gather(ticket, :rework, run_id: "run-new", phase: "Rework"))
+
+    assert Enum.map(context.events, & &1.id) == [standing.id]
+    assert Findings.requested_changes(context.events) == "- [r1f1] Untested. (lib/a.ex:3-4) Suggested fix: Test it."
   end
 
   test "the ticket's answered questions ride along with their options' labels", %{issue_id: issue_id, ticket: ticket} do

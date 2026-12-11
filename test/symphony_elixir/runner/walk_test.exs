@@ -8,7 +8,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, Walk}
-  alias SymphonyElixir.TicketEvents.Event
+  alias SymphonyElixir.TestSupport.ReviewTrace
+  alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
 
   # A harness that runs no agent: each turn calls the test's `script` with the prompt, the session's
   # options (the forwarded tools among them) and the turn's.
@@ -93,6 +94,38 @@ defmodule SymphonyElixir.Runner.WalkTest do
     }
 
     %{root: root, origin: origin, workspace: Path.join(root, "workspace"), names: names, walker: walker, control: control, spec: spec}
+  end
+
+  test "a rework's code step is told what Code Review asked for, from the ticket's history the spec carries", context do
+    issue_id = "issue-walk-review-#{System.unique_integer([:positive])}"
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state(issue_id) end)
+    :ok = SymphonyElixir.RunStore.put_ticket_state(%{repo_key: "repo", issue_id: issue_id, issue_identifier: "TP-1", phase: "Rework"})
+    finding = %{summary: "The error path is untested.", file: "README.md", line_range: %{start: 1, end: 1}, quoted_snippet: "base", suggested_fix: "Test it."}
+    facts = VerdictFacts.review(%{findings: [finding], trace: ReviewTrace.parsed(ReviewTrace.trace_with_gap())})
+    :ok = SymphonyElixir.TicketSignals.record_verdict("repo", issue_id, "code_review", "abc1234", "request_changes", %{}, facts: facts)
+
+    ticket = %{"repo_key" => "repo", "issue_id" => issue_id, "identifier" => "TP-1"}
+    history = TicketContext.gather(%{repo_key: "repo", issue_id: issue_id}, :rework, run_id: "run-1", phase: "Rework")
+    carried = history |> TicketContext.encode() |> Jason.encode!() |> Jason.decode!()
+    spec = Map.merge(context.spec, %{"kind" => "rework", "ticket" => ticket, "steps" => encoded_steps(:rework, context.spec["manifest"]), "context" => carried})
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        commit!(session.workspace, "change")
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", nil, prompt}
+    assert prompt =~ "Code Review asked for these changes."
+    assert prompt =~ "- [r1f1] The error path is untested. (README.md:1-1) Suggested fix: Test it."
+    assert prompt =~ "- [r1g1] The runner never gets the key. Suggested fix: Grant the key at dispatch."
+    assert_received {:turn, "handoff", _resume_id, handoff_prompt}
+    refute handoff_prompt =~ "Code Review asked for these changes."
   end
 
   test "an agent's question blocks the walk until its answer comes on the socket; the walk then goes on to handoff", context do
