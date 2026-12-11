@@ -53,6 +53,7 @@ agent_plist="/Library/LaunchDaemons/$agent_label.plist"
 stage_timeout="${E2E_STAGE_TIMEOUT:-600}"
 repo_key=greet
 owner_repo=e2e/greet
+agent_desktop_lock=/var/run/symphony-desktop.lock
 
 usage() {
   echo "usage: scripts/ci/macos-host-e2e.sh [--teardown] <work dir>" >&2
@@ -69,7 +70,7 @@ teardown() {
     sudo rm -f "$agent_plist"
   fi
   [ -f /var/log/symphony-agent.log ] && sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
-  sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent
+  sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent "$agent_desktop_lock"
   for pid_file in "$work"/*.pid; do
     [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
   done
@@ -108,16 +109,16 @@ fail() {
   exit 1
 }
 
-# Waits until `check` (a shell command) holds; fails naming the stage.
+# Waits until `check` (a shell command) holds, at most `limit` seconds; fails naming the stage.
 stage() {
-  name="$1" check="$2"
+  name="$1" check="$2" limit="${3:-$stage_timeout}"
   log "stage: $name"
-  deadline=$(( $(date +%s) + stage_timeout ))
+  deadline=$(( $(date +%s) + limit ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     if sh -c "$check" >/dev/null 2>&1; then log "stage passed: $name"; return 0; fi
     sleep 2
   done
-  fail "$name (not reached in ${stage_timeout}s)"
+  fail "$name (not reached in ${limit}s)"
 }
 
 run() {
@@ -247,6 +248,11 @@ YAML
   log "agent channel at $agent_url, desktop user $desktop_user"
   sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
   sudo chmod 0755 /opt/symphony/symphony-agent
+  # One desktop lock on this Mac: the agent's desktop jobs wait for the CI steps that drive the screen (the app's
+  # window tests, the update test), and those for them.
+  ci_locks="${DESKTOP_LOCK_DIR:-$HOME/.ci-locks}"
+  mkdir -p "$ci_locks" && touch "$ci_locks/desktop.lock"
+  sudo ln -sfn "$ci_locks/desktop.lock" "$agent_desktop_lock"
   # The job the enrolment's user data installs (Infrastructure's @macos_agent_job).
   sudo tee "$agent_plist" >/dev/null <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -335,7 +341,8 @@ PLIST
   tcc_left="$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
     "SELECT service || ' ' || client FROM access WHERE client LIKE 'test.symphony.e2e.%'")"
   [ -z "$tcc_left" ] || fail "TCC grants left for the fixture's test runner: $tcc_left"
-  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
+  # Room for the desktop job to wait while a CI step holds the screen (the update test: 25 minutes).
+  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'" 2400
 
   sudo test -d "$sandbox_home/.mix" -o -d "$sandbox_home/.hex" || fail "no MIX_HOME/HEX_HOME in the sandbox home"
   if sudo find /private/tmp -maxdepth 1 -user "$sandbox_user" -name 'claude-*' | grep -q .; then
