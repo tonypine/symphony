@@ -283,16 +283,36 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     end
 
     test "of a proof by a test the runner's checkout does not hold reopens the check, though its file ran green" do
+      {answer, buffer} = checks_step_on_a_host("test/it_test.exs", ~s(test "it runs", do: :ok\n), "it works")
+      assert {:failed, output} = answer
+      assert output =~ "test not found: `it works` is not in `test/it_test.exs`"
+
+      assert [%{"payload" => %{"missing_tests" => ["c1"]}} = refused] = Enum.filter(ReportBuffer.unacked(buffer), &(&1["type"] == "checks.refused"))
+      assert Report.apply(@run_id, [%{refused | "seq" => 1}]) == {:ok, 1}
+
+      assert [%{payload: %{check_id: "c1", reason: "test_not_found", text: text}}] = events(["check.reopened"])
+      assert text =~ "the run's checkout does not hold `test/it_test.exs: it works`"
+      assert [%{state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
+    end
+
+    test "a proof by a test `list_tests` names holds on a host, whatever its language" do
+      {answer, buffer} = checks_step_on_a_host("src/test/ShiftTest.kt", "class ShiftTest {\n  @Test fun adds() {}\n}\n", "ShiftTest.adds")
+      assert answer == :passed
+      refute Enum.any?(ReportBuffer.unacked(buffer), &(&1["type"] == "checks.refused"))
+    end
+
+    # The runner, in its own checkout of one test file it ran green: the plan's checks step with the
+    # sink of a host run, the plan's check proved by the test `name` of that file.
+    defp checks_step_on_a_host(file, text, name) do
       agent = {:agent, @run_id, "implementation"}
-      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test", test: "test/it_test.exs: it works"}, actor: agent)
-      ran = %{passed: 1, failed: 0, files: ["test/it_test.exs"], failed_files: []}
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test", test: "#{file}: #{name}"}, actor: agent)
+      ran = %{passed: 1, failed: 0, files: [file], failed_files: []}
       {:ok, ran} = TicketEvents.record(@repo_key, @issue_id, "tests.ran", ran, actor: agent, run_id: @run_id)
 
-      # The runner, in its own checkout: the plan's checks step with the sink of a host run.
       workspace = Path.join(System.tmp_dir!(), "report-#{System.unique_integer([:positive])}")
       on_exit(fn -> File.rm_rf(workspace) end)
-      File.mkdir_p!(Path.join(workspace, "test"))
-      File.write!(Path.join(workspace, "test/it_test.exs"), ~s(test "it runs", do: :ok\n))
+      File.mkdir_p!(Path.dirname(Path.join(workspace, file)))
+      File.write!(Path.join(workspace, file), text)
       {_out, 0} = System.cmd("git", ["init", "-q"], cd: workspace)
       buffer = :"report_test_buffer_#{System.unique_integer([:positive])}"
       start_supervised!({ReportBuffer, directory: Path.join(workspace, "reports"), name: buffer})
@@ -302,7 +322,9 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       client = [name: :"#{buffer}_client", buffer: buffer, on_stop: fn _reason -> :ok end, api_url: "https://symphony.test/run-api/run-1", run_token: fn -> "token" end]
       start_supervised!({RunApiClient, client ++ [req_options: [plug: &Req.Test.json(&1, answer)]]})
 
-      steps = StepList.steps(:implementation, %RepoManifest{version: 6, toolchains: []})
+      gradle = %{"name" => "gradle", "test_files" => ["src/test/**/*.kt"], "run" => "gradle test {test_names:--tests %}", "tool" => "gradle", "source" => "s"}
+      manifest = %RepoManifest{version: 6, toolchains: [%RepoManifest.Toolchain{host: :linux, tests: [gradle]}]}
+      steps = StepList.steps(:implementation, manifest)
 
       context = %{
         repo_key: @repo_key,
@@ -313,21 +335,14 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         workspace: workspace,
         changes: %{changed: [], existing: [], tests: []},
         steps: steps,
+        manifest: manifest,
         sink: PhaseSteps.RemoteSink,
         report_buffer: buffer,
         run_api: client[:name],
         ticket_context: %{TicketContext.empty() | events: [ran]}
       }
 
-      assert {:failed, output} = PhaseSteps.run_machine_step(Enum.find(steps, &(&1.id == "plan_checks")), context)
-      assert output =~ "test not found: `it works` is not in `test/it_test.exs`"
-
-      assert [%{"payload" => %{"missing_tests" => ["c1"]}} = refused] = Enum.filter(ReportBuffer.unacked(buffer), &(&1["type"] == "checks.refused"))
-      assert Report.apply(@run_id, [%{refused | "seq" => 1}]) == {:ok, 1}
-
-      assert [%{payload: %{check_id: "c1", reason: "test_not_found", text: text}}] = events(["check.reopened"])
-      assert text =~ "the run's checkout does not hold `test/it_test.exs: it works`"
-      assert [%{state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
+      {PhaseSteps.run_machine_step(Enum.find(steps, &(&1.id == "plan_checks")), context), buffer}
     end
 
     test "a search that found nothing proves the open removed checks it names, and nothing else; one found again reopens the check" do

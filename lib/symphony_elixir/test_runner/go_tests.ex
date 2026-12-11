@@ -38,10 +38,10 @@ defmodule SymphonyElixir.TestRunner.GoTests do
         do: %{name: name, kind: kind, line: SourceCode.line(code, start)}
   end
 
-  @doc "Whether Go builds the file `file`, its `source`, on a machine: by the file's name and its `//go:build` line."
-  @spec built_on?(String.t(), String.t(), Adapter.machine()) :: boolean()
+  @doc "Whether Go builds the file `file`, its `source`, on a machine: by the file's name and its `//go:build` line; nil when a tag of that line is not known."
+  @spec built_on?(String.t(), String.t(), Adapter.machine()) :: boolean() | nil
   def built_on?(file, source, %{os: os, architecture: architecture}) do
-    named_for?(file, os, architecture) and constraint(source, os, architecture) != false
+    named_for?(file, os, architecture) and constraint(source, os, architecture)
   end
 
   # `x_windows_test.go`, `x_arm64_test.go`, `x_linux_amd64_test.go`; a name's first part is never one.
@@ -59,7 +59,7 @@ defmodule SymphonyElixir.TestRunner.GoTests do
   defp constraint(source, os, architecture) do
     case Regex.run(~r{\A(?:(?!package\b)[^\n]*+\n)*?//go:build ([^\n]+)}, source, capture: :all_but_first) do
       [condition] -> BuildCondition.evaluate(condition, &built_for?(&1, os, architecture))
-      nil -> nil
+      nil -> true
     end
   end
 

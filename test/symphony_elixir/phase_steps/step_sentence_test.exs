@@ -57,13 +57,14 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
   end
 
   test "a passed test tier says what it did not run, and nothing when it ran what it was given" do
-    ran = fn attrs -> StepSentence.tests_passed(Map.merge(%{counts: %{passed: 2}, notes: [], not_built_here: []}, attrs)) end
+    ran = fn attrs -> StepSentence.tests_passed(Map.merge(%{counts: %{passed: 2}, notes: [], not_built_here: [], maybe_not_built: []}, attrs)) end
 
     assert ran.(%{}) == nil
     assert ran.(%{counts: %{passed: 0}}) == "Passed, every test was skipped"
     assert ran.(%{counts: nil, notes: [:no_tests]}) == "Passed, no tests to run"
     assert ran.(%{counts: nil, notes: [:no_tests, :no_results]}) == "No test results read"
     assert ran.(%{not_built_here: ["a_windows_test.go", "b_windows_test.go"]}) == "Not run on this host: a_windows_test.go, b_windows_test.go"
+    assert ran.(%{maybe_not_built: ["int_test.go"]}) == "Not counted as run, behind a build condition: int_test.go"
     assert ran.(%{counts: nil, notes: [:no_tests], not_built_here: ["a"]}) == "Passed, no tests to run. Not run on this host: a"
   end
 end

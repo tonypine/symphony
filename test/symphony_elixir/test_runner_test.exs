@@ -82,7 +82,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert [
              {"mix test test/app_test.exs", ^workspace, %{}},
              {"make fixtures", ^macos, %{"FIXTURES" => "1"}},
-             {"swift test --filter '^Core\\.ShiftTests/' --parallel --xunit-output " <> report, ^macos, %{}}
+             {"swift test --filter '^\\w+\\.ShiftTests/' --parallel --xunit-output " <> report, ^macos, %{}}
            ] =
              ran()
 
@@ -313,7 +313,7 @@ defmodule SymphonyElixir.TestRunnerTest do
       helper = write!(ctx.workspace, "macos/Tests/Core/Doubles.swift", "struct FakeClock {}\n")
 
       assert picked(ctx, :changed, [several, "macos/Tests/Core/ShiftTests.swift", helper], [swift]) ==
-               ["swift test --filter '^Core\\.ATests/' --filter '^Core\\.b\\(' --filter '^Core\\.ShiftTests/'"]
+               ["swift test --filter '^\\w+\\.ATests/' --filter '^\\w+\\.b\\(' --filter '^\\w+\\.ShiftTests/'"]
 
       assert picked(ctx, :changed, [helper], [swift]) == []
       assert picked(ctx, :related, [helper], [swift]) == ["swift test"]
@@ -328,6 +328,12 @@ defmodule SymphonyElixir.TestRunnerTest do
 
       assert picked(ctx, :changed, [inherited, "macos/Tests/Core/ShiftTests.swift"], [swift]) == ["swift test"]
       assert picked(ctx, :changed, [not_text], [swift]) == ["swift test"]
+
+      # A path is read from its runner's `dir`: these tests are behind no condition that matters.
+      imports = write!(ctx.workspace, "macos/Tests/Core/UITests.swift", "#if canImport(UIKit)\nimport UIKit\n#endif\nclass UITests: XCTestCase { func testUI() {} }\n")
+      assert picked(ctx, :changed, [imports], [swift]) == ["swift test --filter '^\\w+\\.UITests/'"]
+      conditional = write!(ctx.workspace, "macos/Tests/Core/Conditional.swift", "#if DEBUG\nclass ATests: XCTestCase { func testA() {} }\n#endif\n")
+      assert picked(ctx, :changed, [imports, conditional], [swift]) == ["swift test"]
       assert picked(ctx, :changed, [helper], [@swift]) == ["swift test"]
       assert picked(ctx, :changed, [helper, "macos/Tests/Core/ShiftTests.swift"], [@swift]) == ["swift test"]
 
@@ -350,6 +356,25 @@ defmodule SymphonyElixir.TestRunnerTest do
       assert TestRunner.not_built_here(chain, :changed, [tests, windows], opts) == [windows]
       assert TestRunner.not_built_here(chain, :last_failures, [], [last_failures: [windows]] ++ opts) == [windows]
       assert TestRunner.not_built_here(chain, :related, [windows], opts) == []
+      # Behind a condition Symphony cannot tell, it runs with the others, with no filter, and counts for nothing.
+      behind_a_tag = write!(ctx.workspace, "tools/a/int_test.go", "//go:build integration\n\npackage a\n\nfunc TestInt(t *testing.T) {}\n")
+      run = fn chain, files, answer -> TestRunner.run(chain, :changed, files, [command_runner: recording(fn _command -> answer end)] ++ opts) end
+      passed = {:ok, {~s({"Action":"pass","Package":"a","Test":"TestA"}), 0}}
+
+      by_name = toolchain(tests: [@go])
+
+      assert {:ok, %{ran: [^tests], maybe_not_built: [^behind_a_tag], not_built_here: [], errors: []}} =
+               run.(by_name, [tests, behind_a_tag], passed)
+
+      assert [{"go test ./... -json", _dir, _env}] = ran()
+      assert {:ok, %{ran: [^tests], maybe_not_built: [^behind_a_tag]}} = run.(chain, [tests, behind_a_tag], passed)
+
+      assert {:ok, %{ran: [], maybe_not_built: [^behind_a_tag], errors: [], counts: nil, notes: [:no_results]}} =
+               run.(by_name, [behind_a_tag], {:ok, {"", 0}})
+
+      failed = ~s({"Action":"output","Package":"a","Test":"TestInt","Output":"int_test.go:5: no"}\n{"Action":"fail","Package":"a","Test":"TestInt"}\n)
+      assert {:ok, outcome} = run.(chain, [tests, behind_a_tag], {:ok, {failed, 1}})
+      assert TestRunner.failed_files(outcome) == [behind_a_tag]
       # This machine, whichever it is, is none Go knows as `plan9`.
       plan9 = write!(ctx.workspace, "tools/a/a_plan9_test.go", "package a\n")
       assert TestRunner.not_built_here(chain, :changed, [plan9], workspace: ctx.workspace) == [plan9]
@@ -364,6 +389,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     test "passes when no test file was picked for it", ctx do
       assert {:ok, %{counts: nil, ran: [], errors: [], notes: [:no_tests]}} = passes(ctx, :related, ["lib/app.ex"], [@exunit], "0 tests, 0 failures\n")
       assert {:ok, %{counts: nil, errors: [], notes: [:no_results]}} = passes(ctx, :related, ["lib/app.ex"], [@exunit], "nothing to do\n")
+      assert {:ok, %{counts: nil, errors: [], notes: [:no_tests]}} = passes(ctx, :related, ["lib/app.ex"], [@exunit], "There are no tests to run\n")
     end
 
     test "is an error when a test file was, unless none of its tests is one the command runs", ctx do
@@ -405,7 +431,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     tests = write!(ctx.workspace, "test/listed_test.exs", "test \"adds\", do: :ok\n")
 
     assert TestRunner.tests_in(chain, tests, ctx.workspace) == {:ok, %{select: [tests], tests: [%{name: "adds", line: 1}]}}
-    assert {:ok, %{select: ["^Core\\.ShiftTests/"]}} = TestRunner.tests_in(chain, "macos/Tests/Core/ShiftTests.swift", ctx.workspace)
+    assert {:ok, %{select: ["^\\w+\\.ShiftTests/"]}} = TestRunner.tests_in(chain, "macos/Tests/Core/ShiftTests.swift", ctx.workspace)
     assert TestRunner.tests_in(chain, "scripts/apt-test.sh", ctx.workspace) == :unknown
     assert TestRunner.tests_in(chain, "lib/app.ex", ctx.workspace) == :not_a_test_file
     assert TestRunner.tests_in(chain, "test/gone_test.exs", ctx.workspace) == {:error, :enoent}

@@ -765,7 +765,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp missing_test(context, test) do
     workspace = Path.expand(context.workspace)
-    if File.exists?(Path.join(workspace, ".git")), do: QaPreCheck.missing_test(test, workspace)
+    if File.exists?(Path.join(workspace, ".git")), do: QaPreCheck.missing_test(test, workspace, manifest: Map.get(context, :manifest))
   end
 
   defp in_checkout?(context, path), do: File.regular?(Path.join(Path.expand(context.workspace), path))

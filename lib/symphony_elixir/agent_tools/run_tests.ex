@@ -260,6 +260,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     |> Map.merge(counts_json(outcome))
     |> put_when(hidden != [], "more_failures", "and #{length(hidden)} more")
     |> put_when(outcome.not_built_here != [], "not_run_on_this_host", outcome.not_built_here)
+    |> put_when(outcome.maybe_not_built != [], "not_counted_as_run", outcome.maybe_not_built)
     |> put_when(outcome.errors != [], "errors", Enum.map(outcome.errors, &error_json/1))
   end
 

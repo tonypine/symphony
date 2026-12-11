@@ -77,7 +77,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   # passed unless it failed, was invalid, skipped or excluded.
   defp counts(lines) do
     case lines |> Enum.map(&String.trim/1) |> Enum.filter(&Regex.match?(@summary, &1)) |> List.last() do
-      nil -> nil
+      nil -> if "There are no tests to run" in lines, do: %{passed: 0, failed: 0, skipped: 0, excluded: 0}
       line -> line |> summary_numbers() |> counts_from_summary(String.contains?(line, "("))
     end
   end

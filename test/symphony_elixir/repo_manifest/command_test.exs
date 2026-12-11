@@ -52,6 +52,8 @@ defmodule SymphonyElixir.RepoManifest.CommandTest do
     assert run.("swift test --filter {test_names/|}") == {:ok, ["swift", "test"]}
     assert run.("swift test {test_names}") == {:ok, ["swift", "test"]}
     assert run.("go test -count=1 {test_names}") == {:ok, ["go", "test", "-count=1"]}
+    # A word that is an option itself is no other's value.
+    assert run.("go test -race -run=^({test_names/|})$ ./...") == {:ok, ["go", "test", "-race", "./..."]}
     assert run.("{test_names} -v") == {:ok, ["-v"]}
   end
 

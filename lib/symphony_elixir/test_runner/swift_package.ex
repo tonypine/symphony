@@ -27,7 +27,7 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
   def tests_in(file, source), do: SwiftTests.read(file, source)
 
   @impl true
-  def built_source(_file, source, machine), do: SwiftTests.built_source(source, machine.os)
+  def built_source(file, source, machine), do: SwiftTests.built_source(file, source, machine.os)
 
   @impl true
   def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path, Path.rootname(report_path) <> "-swift-testing.xml"])

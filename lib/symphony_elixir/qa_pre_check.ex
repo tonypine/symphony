@@ -21,9 +21,16 @@ defmodule SymphonyElixir.QaPreCheck do
   (`Class method`, `Class.method` or `Class/method`, as XCTest prints it), found when one tracked
   `.swift` file declares both the type (`class`, `struct`, `extension`, `enum` or `actor`) and the
   `func`.
+
+  Given the repository's manifest, a name Symphony itself lists for the file the test opens with
+  (`SymphonyElixir.TestRunner.tests_in/3`, what the `list_tests` tool answers) is found before any
+  of that, whatever the language.
   """
 
+  alias SymphonyElixir.CheckProof
   alias SymphonyElixir.GitConfigCommands
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.TestRunner
   alias SymphonyElixir.Walkthrough
 
   @separator ~r/\s*(?:›|\s>\s)\s*/u
@@ -59,16 +66,36 @@ defmodule SymphonyElixir.QaPreCheck do
   What the checkout at `workspace` lacks of the named `test`, or nil when every part of it is
   there (or there is no test). A path part narrows the search of the name parts after it. This is
   the lookup the ticket ledger runs when a proof is recorded (`SymphonyElixir.AgentTools.TicketLedger`).
-  `opts[:git]` runs git (`fn args, dir -> {output, status} end`).
+  `opts[:manifest]` is the repository's manifest, when there is one, and `opts[:git]` runs git
+  (`fn args, dir -> {output, status} end`).
   """
   @spec missing_test(String.t() | nil, Path.t(), keyword()) :: String.t() | nil
   def missing_test(test, workspace, opts \\ []) do
-    if is_binary(test), do: find_test(test, workspace, Keyword.get(opts, :git, &git/2))
+    if is_binary(test) do
+      git = Keyword.get(opts, :git, &git/2)
+      files = checkout_files(git, workspace)
+      if not listed?(test, files, workspace, opts[:manifest]), do: find_test(test, files, workspace, git)
+    end
   end
 
-  defp find_test(test, workspace, git) do
-    files = checkout_files(git, workspace)
+  # Whether the test's name is one Symphony lists for its file; a name's line breaks may have become spaces.
+  defp listed?(test, files, workspace, %RepoManifest{toolchains: [toolchain | _rest]}) do
+    file = CheckProof.test_file(test)
 
+    with true <- file in files,
+         {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace) do
+      said = CheckProof.test_name(test)
+      Enum.any?(tests, &(one_line(&1.name) in [one_line(said), said |> unquote_part() |> one_line()]))
+    else
+      _not_listed -> false
+    end
+  end
+
+  defp listed?(_test, _files, _workspace, _no_manifest), do: false
+
+  defp one_line(name), do: name |> String.split() |> Enum.join(" ")
+
+  defp find_test(test, files, workspace, git) do
     test
     |> String.split(@separator, trim: true)
     |> Enum.reject(&(unquote_part(&1) == ""))

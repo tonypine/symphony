@@ -24,6 +24,9 @@ defmodule SymphonyElixir.TestRunner do
   sources instead. One whose tests cannot all be read, or a helper of a runner with no `related`,
   has the command run without its names: every test of it.
 
+  A file whose tests are behind a build condition Symphony cannot tell (a Go build tag) is run so
+  too, and is never one that ran (`maybe_not_built`).
+
   A tier with nothing to run is `{:empty, tier}`. A runner's command runs in its `dir` (default the
   workspace) with the toolchain's and its own `env`, after its `before` steps. Its placeholders
   are bound (`SymphonyElixir.RepoManifest.Command`): `{files}` its test files, `{sources}` the
@@ -71,8 +74,10 @@ defmodule SymphonyElixir.TestRunner do
   failures, the duration in milliseconds, the test files the commands that reached results were
   given (`ran`), the commands that did not or that failed with no failing test (`errors`), the
   `notes` of those that passed with no counts, the picked files this machine does not build
-  (`not_built_here`), and the tests that did not run, skipped or excluded (`not_run`, their files
-  relative to the workspace; nil when some did not and their command does not name them).
+  (`not_built_here`), the files given to a command that may have left them out of its build
+  (`maybe_not_built`, a build condition Symphony cannot tell: never among `ran`), and the tests that
+  did not run, skipped or excluded (`not_run`, their files relative to the workspace; nil when some
+  did not and their command does not name them).
   """
   @type outcome :: %{
           counts: Adapter.counts() | nil,
@@ -82,6 +87,7 @@ defmodule SymphonyElixir.TestRunner do
           errors: [runner_error()],
           notes: [note()],
           not_built_here: [String.t()],
+          maybe_not_built: [String.t()],
           not_run: [Adapter.test_not_run()] | nil
         }
 
@@ -133,7 +139,8 @@ defmodule SymphonyElixir.TestRunner do
         workspace = Path.expand(Keyword.fetch!(opts, :workspace))
         deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout_ms)
         outcome = commands |> Enum.map(&run_command(&1, toolchain, workspace, deadline, opts)) |> merge()
-        {:ok, Map.put(outcome, :not_built_here, not_built_here(toolchain, tier, files, opts))}
+        maybe_not_built = commands |> Enum.flat_map(& &1.maybe_not_built) |> Enum.uniq()
+        {:ok, Map.merge(outcome, %{not_built_here: not_built_here(toolchain, tier, files, opts), maybe_not_built: maybe_not_built})}
     end
   end
 
@@ -169,8 +176,12 @@ defmodule SymphonyElixir.TestRunner do
   file are that file's.
   """
   @spec failed_files(outcome()) :: [String.t()]
-  def failed_files(%{ran: [only], failures: [_ | _]}), do: [only]
-  def failed_files(%{ran: ran, failures: failures}), do: Enum.filter(ran, fn file -> Enum.any?(failures, &names_file?(&1.location, file)) end)
+  def failed_files(%{ran: ran, failures: failures} = outcome) do
+    case {ran ++ Map.get(outcome, :maybe_not_built, []), failures} do
+      {[only], [_ | _]} -> [only]
+      {files, failures} -> Enum.filter(files, fn file -> Enum.any?(failures, &names_file?(&1.location, file)) end)
+    end
+  end
 
   defp names_file?(nil, _file), do: false
 
@@ -235,7 +246,7 @@ defmodule SymphonyElixir.TestRunner do
         read = selected(runner, tests, opts),
         {tests, names} = pick(runner, read),
         tests != [],
-        do: runner |> command(runner["run"], tests, []) |> Map.put(:names, names)
+        do: runner |> command(runner["run"], tests, []) |> Map.merge(%{names: names, maybe_not_built: Enum.filter(tests, &(built_source(runner, &1, opts) == :unknown))})
   end
 
   # The test files of `files` a runner may run: under its dir, and still in the workspace.
@@ -259,15 +270,26 @@ defmodule SymphonyElixir.TestRunner do
 
   defp built_here?(runner, file, opts), do: not match?({:ok, nil}, built_source(runner, file, opts))
 
-  # The text of a picked test file as this machine builds it; `:error` when it is not read.
+  # The text of a picked test file as this machine builds it, `:unknown` when that cannot be told;
+  # `:error` when it is not read.
   defp built_source(runner, file, opts) do
     adapter = adapter(runner["tool"])
 
+    machine = Keyword.get_lazy(opts, :machine, &machine/0)
+
     with {:ok, workspace} <- Keyword.fetch(opts, :workspace),
-         {:ok, source} <- File.read(Path.join(workspace, file)) do
-      if exports?(adapter, :built_source, 3),
-        do: {:ok, adapter.built_source(file, source, Keyword.get_lazy(opts, :machine, &machine/0))},
-        else: {:ok, source}
+         {:ok, source} <- File.read(Path.join(workspace, file)),
+         true <- exports?(adapter, :built_source, 3) || {:ok, source},
+         built when built != :unknown <- adapter.built_source(path_in_dir(runner, file) || file, source, machine),
+         do: {:ok, built}
+  end
+
+  defp path_in_dir(runner, file) do
+    with {:ok, dir} <- ProjectFiles.command_dir(runner),
+         [path] <- ProjectFiles.under_dir([file], dir) do
+      path
+    else
+      _elsewhere -> nil
     end
   end
 
@@ -312,8 +334,7 @@ defmodule SymphonyElixir.TestRunner do
     adapter = adapter(runner["tool"])
 
     with true <- exports?(adapter, :tests_in, 2) and String.valid?(source),
-         {:ok, dir} <- ProjectFiles.command_dir(runner),
-         [path] <- ProjectFiles.under_dir([file], dir) do
+         path when path != nil <- path_in_dir(runner, file) do
       adapter.tests_in(path, source)
     else
       _unread -> :unknown
@@ -325,7 +346,17 @@ defmodule SymphonyElixir.TestRunner do
   defp command(entry, template, tests, sources) do
     adapter = adapter(entry["tool"])
     name = entry["name"] || template
-    %{entry: entry, name: name, template: template, adapter: adapter, tests: tests, sources: sources, names: :none}
+
+    %{
+      entry: entry,
+      name: name,
+      template: template,
+      adapter: adapter,
+      tests: tests,
+      sources: sources,
+      names: :none,
+      maybe_not_built: []
+    }
   end
 
   defp run_command(command, toolchain, workspace, deadline, opts) do
@@ -429,7 +460,7 @@ defmodule SymphonyElixir.TestRunner do
 
         %{
           results: {counts, unsteady(failures, status), duration_ms || elapsed_ms},
-          ran: command.tests,
+          ran: command.tests -- command.maybe_not_built,
           errors: error,
           notes: [],
           not_run: not_run(counts, output, command.adapter, finished)
@@ -441,11 +472,12 @@ defmodule SymphonyElixir.TestRunner do
   end
 
   # Given test files, a command that passed ran some of their tests: one that ran none went wrong,
-  # unless none of those files has a test the command runs (a Go file of benchmarks).
+  # unless none of those files is sure to have a test the command runs (a Go file of benchmarks, one
+  # behind a build condition).
   defp passed_with_no_test(read, output, command, finished) do
     note = if read == :none, do: :no_results, else: :no_tests
 
-    if Enum.all?(command.tests, &nothing_to_run?(command.entry, &1, finished.workspace)),
+    if Enum.all?(command.tests -- command.maybe_not_built, &nothing_to_run?(command.entry, &1, finished.workspace)),
       do: %{results: nil, ran: [], errors: [], notes: [note], not_run: []},
       else: unrun(command, "the command passed and ran no test of the test files it was given", output, :failed)
   end

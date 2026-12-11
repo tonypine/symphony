@@ -668,9 +668,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert run_tests_step(%{workspace: File.cwd!()}, "tests_changed", files, hd(manifest.toolchains).tests, &swift_passes/1, %{host: :macos}) == :passed
       assert [command] = for({command, _env} <- ran_commands([]), command =~ "--filter", do: command)
 
-      for {file, classes} <- @several_classes, [target, own] = String.split(file, "/"), class <- classes do
-        assert command =~ "--filter '^#{target}\\.#{class}/'", class
-        if class != own and File.read!("macos/Tests/#{file}.swift") =~ "class #{own}:", do: assert(command =~ "--filter '^#{target}\\.#{own}/'")
+      for {file, classes} <- @several_classes, own = Path.basename(file), class <- classes do
+        assert command =~ "--filter '^\\w+\\.#{class}/'", class
+        if class != own and File.read!("macos/Tests/#{file}.swift") =~ "class #{own}:", do: assert(command =~ "--filter '^\\w+\\.#{own}/'")
       end
 
       assert %{outcome: "passed", test_files: ran} = last_step()
@@ -825,7 +825,14 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert run_tests_step(ctx, "tests_changed", [tests], [go], real) == :passed
       assert %{test_files: [^tests], tests_skipped: 0} = last_step()
 
+      # A build tag the command may set or not: its tests may not have run, which its step's line says.
+      behind_a_tag = write_file!(ctx, "tools/c_test.go", "//go:build integration\n\npackage tools\n\nimport \"testing\"\n\nfunc TestInt(t *testing.T) {}\n")
+      assert run_tests_step(ctx, "tests_changed", [tests, behind_a_tag], [go], real) == :passed
+      assert %{test_files: [^tests], reason: "Not counted as run, behind a build condition: " <> ^behind_a_tag} = last_step()
+
       File.rm!(Path.join(ctx.workspace, tests))
+      assert run_tests_step(ctx, "tests_changed", [behind_a_tag], [go], real) == :passed
+      assert %{outcome: "passed", reason: "No test results read. Not counted as run, behind a build condition: " <> ^behind_a_tag} = last_step()
       assert run_tests_step(ctx, "tests_changed", [benchmarks], [go], real) == :passed
       assert %{outcome: "passed"} = last_step()
     end

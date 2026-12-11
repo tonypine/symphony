@@ -105,6 +105,13 @@ defmodule SymphonyElixir.CheckProof do
 
   def test_file(_test), do: nil
 
+  @doc "The test's own name in a proof's `test`: what follows its file (`test_file/1`); empty when nothing does."
+  @spec test_name(String.t()) :: String.t()
+  def test_name(test) when is_binary(test) do
+    [_file, named] = String.split(test, test_file(test) || "", parts: 2)
+    named |> String.replace(~r/^(?::\d+)*[:›\s]*/u, "") |> String.trim()
+  end
+
   @doc """
   The claims of `claims` that do not hold, each with why (`unproved`: `reason` and `text`), judged
   against the ticket's `events` (oldest first) and the checkout: `file?` says whether it holds a

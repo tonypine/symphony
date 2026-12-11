@@ -5,9 +5,8 @@ defmodule SymphonyElixir.AgentTools.ListTests do
   file. It reads the files of the run's workspace and runs nothing, so it has no call limit.
 
   Each file's answer has its `tests`, in order, each with its `name`, its `line` and `computed` when
-  the name is made as the tests run (given then as the file writes it), and `select`, what its test
-  tool runs the file by (its path, or the names it filters by). A file that cannot be listed says why
-  (`unknown`).
+  the name is made as the tests run (given then as the file writes it). A file that cannot be listed
+  says why (`unknown`).
   """
 
   alias SymphonyElixir.AgentTools.CodeStep
@@ -54,8 +53,8 @@ defmodule SymphonyElixir.AgentTools.ListTests do
 
   defp listed(file, toolchain, workspace) do
     with true <- Path.type(file) == :relative and ".." not in Path.split(file),
-         {:ok, %{select: select, tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace) do
-      %{"select" => select, "tests" => Enum.map(tests, &Map.new(&1, fn {key, value} -> {Atom.to_string(key), value} end))}
+         {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace) do
+      %{"tests" => Enum.map(tests, &Map.new(&1, fn {key, value} -> {Atom.to_string(key), value} end))}
     else
       :not_a_test_file -> %{"unknown" => "not a test file of any test runner in the repository's manifest"}
       :unknown -> %{"unknown" => "its tests cannot all be read without running them"}

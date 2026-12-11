@@ -20,19 +20,19 @@ defmodule SymphonyElixir.TestRunner.SwiftPackageTest do
   test "it lists XCTest's classes and Swift Testing's suites and tests, whatever the file is named, and none in a comment or a string" do
     file = "Tests/CoreTests/SeveralClasses.swift"
     assert {:ok, %{select: select, tests: tests}} = read(File.read!(Path.join(@package, file)), file)
-    assert select == ["^CoreTests\\.FirstTests/", "^CoreTests\\.SecondTests/", "^CoreTests\\.ThirdTests/"]
+    assert select == ["^\\w+\\.FirstTests/", "^\\w+\\.SecondTests/", "^\\w+\\.ThirdTests/"]
     assert [%{name: "FirstTests/testFirst", line: 9}, %{name: "FirstTests/testOnTheMain", line: 10}, %{name: "SecondTests/testSecond"}, %{name: "ThirdTests/testThird"}] = tests
 
     file = "Tests/CoreTests/Testing.swift"
     source = file |> Path.expand(@package) |> File.read!()
     assert {:ok, %{select: select, tests: tests}} = read_on(%{os: "darwin", architecture: "arm64"}, source, file)
-    assert select == ["^CoreTests\\.onItsOwn\\(", "^CoreTests\\.ofArguments\\("] ++ Enum.map(~w(Adding OfAClass OfAnActor OfAnEnum OnAMac), &"^CoreTests\\.#{&1}/")
+    assert select == ["^\\w+\\.onItsOwn\\(", "^\\w+\\.ofArguments\\("] ++ Enum.map(~w(Adding OfAClass OfAnActor OfAnEnum OnAMac), &"^\\w+\\.#{&1}/")
     assert "Adding/Twice/addsTwice" in Enum.map(tests, & &1.name)
     assert %{line: 10} = Enum.find(tests, &(&1.name == "onItsOwn"))
 
     # On Linux the other branch is built, its lines where they were.
     assert {:ok, %{select: select, tests: tests}} = read_on(%{os: "linux", architecture: "amd64"}, source, file)
-    assert "^CoreTests\\.OnLinux/" in select and "^CoreTests\\.OnAMac/" not in select
+    assert "^\\w+\\.OnLinux/" in select and "^\\w+\\.OnAMac/" not in select
     assert %{line: 38} = Enum.find(tests, &(&1.name == "OnLinux/works"))
   end
 
@@ -84,6 +84,24 @@ defmodule SymphonyElixir.TestRunner.SwiftPackageTest do
           "import XCTest\n"
         ],
         do: assert(is_binary(built.(source)), source)
+
+    # Tests behind a condition Symphony cannot tell, or in the `#else` of one.
+    a_test = "class ATests: XCTestCase { func testA() {} }"
+
+    for source <- [
+          "#if canImport(UIKit)\n#{a_test}\n#endif\n",
+          "#if DEBUG\nlet a = 1\n#else\n#{a_test}\n#endif\n",
+          "#if DEBUG\nlet a = 1\n#elseif os(Linux)\n#{a_test}\n#endif\n",
+          "#if DEBUG\nlet a = 1\n#endif\nclass ATests: BaseTests {}\n"
+        ],
+        do: assert(built.(source) == :unknown, source)
+
+    for source <- [
+          "#if canImport(AppKit)\nimport AppKit\n#endif\n#{a_test}\n",
+          "#if DEBUG\nlet a = 1\n#elseif os(macOS)\nlet b = 1\n#endif\n#{a_test}\n",
+          "#if os(Linux)\n#{a_test}\n#elseif DEBUG\nlet a = 1\n#else\nlet b = 1\n#endif\n"
+        ],
+        do: assert(built.(source) =~ a_test, source)
   end
 
   test "it reads the xUnit report and the Swift Testing one beside it" do

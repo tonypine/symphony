@@ -470,7 +470,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   @spec find_test(context(), String.t(), String.t() | nil, keyword()) :: :ok | {:error, error()}
   def find_test(context, test, type \\ nil, opts \\ []) do
     with true <- checkout?(context),
-         missing when is_binary(missing) <- QaPreCheck.missing_test(test, context.workspace, opts) do
+         missing when is_binary(missing) <- QaPreCheck.missing_test(test, context.workspace, [manifest: Map.get(context, :manifest)] ++ opts) do
       refusal(
         "test_not_found",
         "The test this proof names is not in the checkout: #{missing}. Name it so QA finds it: #{QaPreCheck.test_name_forms()}.",

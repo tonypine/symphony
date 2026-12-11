@@ -5981,7 +5981,7 @@ Scoped GitHub tool extension contract:
   and MUST return the counts and the failures only, bounded, never the full output. It records the
   result on the ticket as `tests.ran` with the files that ran. It MUST take files and never test
   names: the service picks the tests from the files' own contents, MUST run the whole target when it
-  cannot read them all, and MUST NOT count a file the host does not build as run.
+  cannot read them all, and MUST NOT count a file the host does not build, or may not build, as run.
 - `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and
   line, as the service itself picks them, saying so when it cannot list them.
 - A test step whose command passes MUST pass when it was given no test file, saying when no test ran

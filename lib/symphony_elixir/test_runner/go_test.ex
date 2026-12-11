@@ -28,7 +28,13 @@ defmodule SymphonyElixir.TestRunner.GoTest do
   def tests_in(_file, source), do: GoTests.read(source)
 
   @impl true
-  def built_source(file, source, machine), do: if(GoTests.built_on?(file, source, machine), do: source)
+  def built_source(file, source, machine) do
+    case GoTests.built_on?(file, source, machine) do
+      true -> source
+      false -> nil
+      nil -> :unknown
+    end
+  end
 
   @impl true
   def read_results(%{output: output}) do

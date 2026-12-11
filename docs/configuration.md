@@ -4136,7 +4136,7 @@ entry's `tool`, and adds the arguments its reader needs (a report file) after th
 | --- | --- | --- |
 | `exunit` | the text output | nothing |
 | `gradle` | the JUnit XML of `<module>/build/test-results/<task>/` the run wrote; `{test_names}` are the classes of the files that hold tests, in Kotlin or Java | nothing |
-| `swift` | the xUnit report; `{test_names}` are a filter for each XCTest class, Swift Testing suite and `@Test` function of the files (`^Core\.ShiftTests/`) | `--parallel --xunit-output <report>` |
+| `swift` | the xUnit report; `{test_names}` are a filter for each XCTest class, Swift Testing suite and `@Test` function of the files (`^\w+\.ShiftTests/`) | `--parallel --xunit-output <report>` |
 | `go` | the JSON event stream; `{test_names}` are the files' test functions, fuzz tests and checked examples | `-json` |
 | `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
 | `jest` | the JSON report | `--json --outputFile=<report>`, and `--runTestsByPath` when it is given test files |
@@ -4155,6 +4155,9 @@ the files themselves, whatever the files are called, with comments and strings l
 - a file this machine does not build (a `_windows_test.go`, a `//go:build` line, a Swift file wholly
   inside `#if os(Linux)`) is not run on this host: its step says so, it is no failure, and it is not
   among the files that ran;
+- a file whose tests are behind a build condition Symphony cannot tell (a build tag such as
+  `//go:build integration`, Swift's `#if canImport(X)`) runs without names too, and is never among
+  the files that ran: its step says "Not counted as run", and it proves nothing;
 - a tier left with no file is skipped.
 
 A command that exits 0 and runs no test passes when no test file was picked for it: its step is
@@ -4167,8 +4170,7 @@ the command runs it again alone fails nothing.
 
 A coding run lists the tests of test files with `list_tests`, which takes `files` (at most 50) and
 runs nothing. For each file it answers its `tests`, each with its `name`, its `line` and `computed`
-when the name is made as the tests run (given then as the file writes it), and `select`, what the
-file's runner picks it by; or why it cannot list them (`unknown`). It reads every language a runner
+when the name is made as the tests run (given then as the file writes it); or why it cannot list them (`unknown`). It reads every language a runner
 above has names for, and Elixir, Vitest and Jest, on any host. It is where a proof's test name comes
 from.
 

@@ -37,13 +37,14 @@ defmodule SymphonyElixir.RepoManifest.Command do
   defp append_word(word, {:ok, argv}, placeholders, bindings) do
     case expand_word(word, placeholders, bindings) do
       {:ok, items} -> {:cont, {:ok, argv ++ items}}
-      :left_out -> {:cont, {:ok, without_its_option(argv)}}
+      :left_out -> {:cont, {:ok, without_its_option(argv, word)}}
       {:error, _reason} = error -> {:halt, error}
     end
   end
 
-  defp without_its_option(argv) do
-    if Regex.match?(~r/^--?[^-=][^=]*$/, List.last(argv) || ""), do: Enum.drop(argv, -1), else: argv
+  # A word that is an option itself (`-run=…`) is no other's value.
+  defp without_its_option(argv, word) do
+    if not String.starts_with?(word, "-") and Regex.match?(~r/^--?[^-=][^=]*$/, List.last(argv) || ""), do: Enum.drop(argv, -1), else: argv
   end
 
   defp extract(template) do

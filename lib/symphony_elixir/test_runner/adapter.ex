@@ -93,10 +93,11 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @callback tests_in(file :: String.t(), source :: String.t()) :: {:ok, tests()} | :unknown
 
   @doc """
-  The `source` of the test file `file` as `machine` builds it, its lines kept: without what a
-  condition on the system leaves out; nil when that is all of it.
+  The `source` of the test file `file` (relative to the project directory) as `machine` builds it, its lines kept: without what a
+  condition on the system leaves out; nil when that is all of it, `:unknown` when tests of it are
+  behind a condition Symphony cannot tell (a build tag, `canImport(X)`).
   """
-  @callback built_source(file :: String.t(), source :: String.t(), machine()) :: String.t() | nil
+  @callback built_source(file :: String.t(), source :: String.t(), machine()) :: String.t() | nil | :unknown
 
   @doc """
   The tests a finished command's `output` names as not run (skipped, or excluded by a filter):

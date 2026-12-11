@@ -407,7 +407,7 @@ jobs:
         run: |
           elixir scripts/ci/swift-tests-check.exs macos "$RUNNER_TEMP/swift-tests.txt"
           swift test list --package-path test/fixtures/swift_tests --scratch-path "$RUNNER_TEMP/swift-tests" > "$RUNNER_TEMP/swift-tests-package.txt"
-          elixir scripts/ci/swift-tests-check.exs test/fixtures/swift_tests "$RUNNER_TEMP/swift-tests-package.txt"
+          elixir scripts/ci/swift-tests-check.exs --strict test/fixtures/swift_tests "$RUNNER_TEMP/swift-tests-package.txt"
 
       # The Component Gallery's stories are compiled against the app's views (macos/Gallery/), apart
       # from the app. A change to a view that breaks a story is found here, not when QA opens it.

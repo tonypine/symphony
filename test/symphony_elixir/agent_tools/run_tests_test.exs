@@ -216,6 +216,12 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert {false, %{"error" => %{"reason" => "not_run_on_this_host", "message" => message}}} = call(%{"files" => ["tools/a_plan9_test.go"]}, session)
     assert message =~ "this host does not build tools/a_plan9_test.go"
     assert {true, %{"passed" => 1, "ran" => ["tools/a_test.go"], "not_run_on_this_host" => ["tools/a_plan9_test.go"]}} = call(%{"files" => ["tools/a_test.go", "tools/a_plan9_test.go"]}, session)
+
+    # One behind a build tag, which may not have run.
+    write!(ctx.workspace, "tools/c_test.go")
+    write!(ctx.workspace, "tools/int_test.go")
+    File.write!(Path.join(ctx.workspace, "tools/int_test.go"), "//go:build integration\n\npackage a\n")
+    assert {true, %{"ran" => ["tools/c_test.go"], "not_counted_as_run" => ["tools/int_test.go"]}} = call(%{"files" => ["tools/c_test.go", "tools/int_test.go"]}, session)
   end
 
   test "the tests a run skipped are on its tests.ran when its runner names them", ctx do

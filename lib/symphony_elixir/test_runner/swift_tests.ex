@@ -28,19 +28,20 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
   """
   @spec read(String.t(), String.t()) :: {:ok, Adapter.tests()} | :unknown
   def read(file, source) do
-    with ["Tests", target, _name | _rest] <- Path.split(file),
+    with ["Tests", _target, _name | _rest] <- Path.split(file),
          {:ok, code} <- SourceCode.blank_text(source, :swift),
          %{tests: tests, unsure: false} <- scan(code, Path.basename(file, ".swift")) do
       tests = Enum.reverse(tests)
-      select = tests |> Enum.map(&filter(target, &1.path)) |> Enum.uniq()
+      select = tests |> Enum.map(&filter(&1.path)) |> Enum.uniq()
       {:ok, %{select: select, tests: Enum.map(tests, &%{name: Enum.join(&1.path, "/"), line: SourceCode.line(code, &1.offset)})}}
     else
       _unread -> :unknown
     end
   end
 
-  defp filter(target, [test]), do: "^#{target}\\.#{test}\\("
-  defp filter(target, [type | _rest]), do: "^#{target}\\.#{type}/"
+  # Any target's: a target's name is not always its folder's (`My-Core` is the module `My_Core`).
+  defp filter([test]), do: "^\\w+\\.#{test}\\("
+  defp filter([type | _rest]), do: "^\\w+\\.#{type}/"
 
   defp scan(code, file_name) do
     matches = Regex.scan(@token, code, return: :index, capture: :first)
@@ -101,22 +102,38 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
 
   defp add(path, offset, state), do: %{state | tests: [%{path: path, offset: offset} | state.tests]}
 
-  @doc "`source` without the parts an `#if os(…)` leaves out on `os` (`darwin`, `linux`), their lines left empty; nil when no more than imports are left."
-  @spec built_source(String.t(), String.t()) :: String.t() | nil
-  def built_source(source, os) do
-    {lines, _open} =
-      source
-      |> String.split("\n")
-      |> Enum.map_reduce([], fn line, open ->
-        case directive(line, open, os) do
-          nil -> {if(Enum.any?(open, &(&1.now == false)), do: "", else: line), open}
-          open -> {"", open}
-        end
-      end)
+  @doc """
+  The `source` of the test file at `file` without the parts an `#if os(…)` leaves out on `os`
+  (`darwin`, `linux`), their lines left empty; nil when no more than imports are left, and
+  `:unknown` when the file's tests depend on a condition Symphony cannot tell.
+  """
+  @spec built_source(String.t(), String.t(), String.t()) :: String.t() | nil | :unknown
+  def built_source(file, source, os) do
+    {lines, _open} = source |> String.split("\n") |> Enum.map_reduce([], &built_line(&1, &2, os))
+    [built, sure, unsure] = Enum.map([[true, nil], [true], [nil]], &keep_lines(lines, &1))
 
-    built = Enum.join(lines, "\n")
-    if built == source or code?(built), do: built
+    cond do
+      built != source and not code?(built) -> nil
+      built == sure or not code?(unsure) or same_tests?(file, built, sure) -> built
+      true -> :unknown
+    end
   end
+
+  defp keep_lines(lines, kept), do: Enum.map_join(lines, "\n", fn {line, built?} -> if(built? in kept, do: line, else: "") end)
+
+  # A line and whether it is built, nil when a condition it is in is not known.
+  defp built_line(line, open, os) do
+    case directive(line, open, os) do
+      nil ->
+        branches = Enum.map(open, & &1.now)
+        {{line, if(false in branches, do: false, else: if(nil in branches, do: nil, else: true))}, open}
+
+      open ->
+        {{line, false}, open}
+    end
+  end
+
+  defp same_tests?(file, built, sure), do: match?({{:ok, tests}, {:ok, tests}}, {read(file, built), read(file, sure)})
 
   defp code?(source) do
     case SourceCode.blank_text(source, :swift) do
@@ -139,8 +156,9 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
   end
 
   defp next(branch, condition) do
-    taken = branch.before or branch.now == true
-    %{now: if(taken, do: false, else: condition), before: taken}
+    taken = if true in [branch.before, branch.now], do: true, else: if(nil in [branch.before, branch.now], do: nil, else: false)
+    now = if taken == true or condition == false, do: false, else: if(taken == nil, do: nil, else: condition)
+    %{now: now, before: taken}
   end
 
   defp condition(condition, os) do

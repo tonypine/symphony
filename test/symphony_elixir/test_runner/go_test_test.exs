@@ -48,6 +48,8 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
     assert {:ok, %{select: ["TestA", "FuzzB", "ExampleD"], tests: tests}} = GoTest.tests_in("foo_test.go", source)
     assert Enum.map(tests, &{&1.name, &1.line}) == [{"TestA", 9}, {"FuzzB", 12}, {"BenchmarkC", 13}, {"ExampleD", 14}]
 
+    # A quote of one character, escaped.
+    assert {:ok, %{select: ["TestA"]}} = GoTest.tests_in("a_test.go", "func TestA(t *testing.T) { _ = []rune{'\\'', '\"', '\\\\'} }\n")
     # `go test` runs no benchmark, nor an example with no output to check.
     assert {:ok, %{select: [], tests: [_benchmark, _example]}} = GoTest.tests_in("c_test.go", "func BenchmarkC(b *testing.B) {}\nfunc ExampleD() {}\n")
     assert GoTest.tests_in("helper_test.go", "package foo\n\nfunc helper() {}\n") == {:ok, %{select: [], tests: []}}
@@ -66,9 +68,11 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
     for line <- ["windows", "!darwin", "linux || windows", "(linux && amd64) || !unix", "darwin && !arm64", "ignore", "!(darwin || linux)"],
         do: assert(built.("a_test.go", "// a comment\n\n//go:build #{line}\n\npackage a") == nil, line)
 
-    # A tag the command may set, or a line Symphony cannot read, leaves the file in.
-    for line <- ["darwin", "unix", "!windows", "integration", "!integration", "integration && darwin", "linux || integration", "go1.22", "(darwin", "darwin darwin", "!"],
-        do: assert(built.("a_test.go", "//go:build #{line}\npackage a"), line)
+    for line <- ["darwin", "unix", "!windows", "darwin || integration"], do: assert(built.("a_test.go", "//go:build #{line}\npackage a") =~ "package a", line)
+
+    # A tag the command may set, or a line Symphony cannot read: not known.
+    for line <- ["integration", "!integration", "integration && darwin", "linux || integration", "go1.22", "(darwin", "darwin darwin", "!"],
+        do: assert(built.("a_test.go", "//go:build #{line}\npackage a") == :unknown, line)
 
     assert built.("a_test.go", "package a\n//go:build windows\n")
   end

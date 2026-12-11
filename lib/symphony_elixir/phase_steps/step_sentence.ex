@@ -39,7 +39,7 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   @doc "What a passed test tier's `outcome` did not run, in a sentence; nil when it ran what it was given."
   @spec tests_passed(map()) :: String.t() | nil
   def tests_passed(outcome) do
-    case Enum.reject([ran_none(outcome), not_built_here(outcome)], &is_nil/1) do
+    case Enum.reject([ran_none(outcome), not_built_here(outcome), maybe_not_built(outcome)], &is_nil/1) do
       [] -> nil
       said -> said |> Enum.join(". ") |> StepAnswer.reason()
     end
@@ -51,6 +51,9 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
 
   defp not_built_here(%{not_built_here: []}), do: nil
   defp not_built_here(%{not_built_here: files}), do: "Not run on this host: #{Enum.join(files, ", ")}"
+
+  defp maybe_not_built(%{maybe_not_built: []}), do: nil
+  defp maybe_not_built(%{maybe_not_built: files}), do: "Not counted as run, behind a build condition: #{Enum.join(files, ", ")}"
 
   # A coverage gap names its modules as `mix cover.changed` prints them.
   defp coverage(error) do

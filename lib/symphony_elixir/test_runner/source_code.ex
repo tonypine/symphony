@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TestRunner.SourceCode do
   @swift_raw_string ~S{(?<raw>#"(?:\\#\((?&code)\)|(?!"#)[^\n])*+"#)}
   @swift_string ~S{(?<string>"(?:\\\(} <> @swift_code <> ~S{\)|\\[^(\n]|[^"\\\n])*+")}
   @kotlin_string ~S/(?<string>"(?:\$\{(?<braces>(?:[^{}"\n]++|\{(?&braces)\}|(?&string))*+)\}|\\.|[^"\\\n])*+")/
-  @character ~S{'(?:\\[^'\n]+|[^'\\\n])'}
+  @character ~S{'(?:\\.[^'\n]*|[^'\\\n])'}
   @text_block ~S{"""(?:\\.|(?!""").)*+"""}
 
   @patterns %{
