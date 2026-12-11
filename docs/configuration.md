@@ -3699,12 +3699,22 @@ macOS host: the host agent runs its `xcodebuild test` as the desktop user
 `symphony-desktop`, one at a time under the host's desktop lock
 ([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
 so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
-failing suite sends the run back to `code` with what each failing suite printed, and the step's
-result on the ticket names each failed suite in its reason and keeps that list. The step never
+failing suite sends the run back to `code` with its failing tests and their messages (the last lines
+it printed when it names none), and the step's
+result on the ticket names each failed suite in its reason and keeps that list. The manifest's
+`prepare` commands run in the workspace before a desktop suite, and one that fails sends the run
+back to `code`; an XCUITest suite that exits 0 but ran no test fails. A failing desktop suite runs
+once more on the commit the ticket branched from (`SymphonyElixir.Runner.BaseSuites`: a git worktree
+in `base` beside the workspace, removed after), while the step's time left is twice what the
+ticket's own suites took, and the two lists of failing tests xcodebuild closes with are compared.
+Tests that fail there too are never the ticket's: the others go back to `code` alone, and when none
+is left, or that run failed every test or named none (the host cannot run them), the step pauses on
+a Question that names the host and the tests and recommends going on past them. The step never
 passes by default: when it could not run (no macOS host's desktop, the host refused the job, a suite
 that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
 before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
-`code`, and starts the run by itself: no separate Unblock is needed, whatever option the person
+`code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
+it): no separate Unblock is needed, whatever option the person
 picks. A v5 manifest's window tests (`macos/Tests/window-tests.json`) are read once, when the
 manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
 frontend product.

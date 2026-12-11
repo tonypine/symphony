@@ -419,7 +419,8 @@ file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `sym
 group and its home. A command that needs the desktop is a **desktop job**: the runner posts
 `{argv, cwd, timeout}` to `POST /run/desktop` on `desktop.sock` beside its control socket
 (`SymphonyElixir.Runner.DesktopJobs`: the runner does this in the End-to-end tests step for each
-product suite the manifest marks `needs: [desktop]`, when the socket exists). A desktop suite is
+product suite the manifest marks `needs: [desktop]`, when the socket exists, and again for one that
+fails, on the commit the ticket branched from, `SymphonyElixir.Runner.BaseSuites`). A desktop suite is
 XCUITest, and the agent runs only that: `/usr/bin/xcodebuild test -project <project>` with the options an XCUITest suite passes
 (`-scheme`, `-destination`, `-configuration`, `-testPlan`, `-only-testing`, `-skip-testing`, `-quiet`),
 the project in the sandbox's repo (relative to the job's folder, links followed). No shell, no

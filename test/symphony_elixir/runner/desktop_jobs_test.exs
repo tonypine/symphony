@@ -67,8 +67,8 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
                "\n== Other (in apps/other/: xcrun simctl list)\nran list\n(passed)\n"
   end
 
-  test "every suite runs, each with its own status and what it printed; a long output keeps its end", context do
-    long = String.duplicate("x", 20_000) <> "end\n"
+  test "every suite runs, each with its own status and all it printed; the step's output keeps the end of a long one", context do
+    long = "start" <> String.duplicate("x", 256_000) <> "end\n"
 
     socket =
       serve(context, fn "POST", "/run/desktop", %{"argv" => [_tool, name | _rest]} ->
@@ -81,12 +81,12 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
 
     suites = [suite("A", "swift first"), suite("B", "swift second"), suite("C", "swift third")]
     assert {:ok, [{_a, 65, printed}, {_b, 1, ""}, {_c, 0, ""}], output} = DesktopJobs.run(socket, %{workspace: context.workspace}, suites, deadline(60_000))
-    assert printed =~ ~r/^…x+end\n$/
+    assert printed == long
     assert output =~ "…" <> String.duplicate("x", 100)
     assert output =~ "end\n(failed: exit status 65)\n"
     assert output =~ "(in macos/: swift second)\n(failed: exit status 1)\n"
     assert output =~ "(in macos/: swift third)\n(passed)\n"
-    refute output =~ String.duplicate("x", 16_001)
+    refute output =~ "start"
   end
 
   test "a job past its time gives no result", context do

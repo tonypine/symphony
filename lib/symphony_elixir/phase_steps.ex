@@ -615,6 +615,7 @@ defmodule SymphonyElixir.PhaseSteps do
     case result do
       {:ok, {text, 0}} -> run_commands(rest, context, env, deadline_ms, [output, text])
       {:ask, text, request} -> {{:ask, request}, [output, text], details}
+      {:ok, {text, status}} when details != %{} -> {:failed, [output, kept(text), "\n(exit status #{status})\n"], details}
       {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
       {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
       {:error, reason} -> {:failed, [output, "(could not run: #{inspect(reason)})\n"], %{}}
@@ -624,7 +625,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # The tests a failed command's output names, as the test adapters read their framework's output
   # (`SymphonyElixir.TestRunner.failures_in_output/1`), put after it: a framework that prints a
   # failure as it happens, then thousands of lines, leaves none in the last lines, which are what
-  # the step's reason, the next turn's prompt and a cut output keep.
+  # the step's reason, the next turn's prompt and a cut output keep. A command of Symphony's own that
+  # says more of how it ended (`details/1`) ends its output with the failures itself.
   defp failed_tests(text) do
     printed = text |> IO.iodata_to_binary() |> String.replace_invalid()
     TestRunner.failures_block(TestRunner.failures_in_output(printed))
@@ -893,10 +895,17 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   The Question a machine step asks once it ended with no result `no_result_limit` times in a row:
   the last lines of its output, and the ways forward (go on past the step, run it again; the Inbox
-  takes the person's own words too).
+  takes the person's own words too). The End-to-end tests step's offers no way past it: it never
+  passes by default (`EndToEndTests.timeout_question/3`).
   """
   @spec question(step(), context(), String.t()) :: map()
   def question(%_{} = step, context, output) do
+    if commands(step, context) == [Phases.e2e_tests_command()],
+      do: EndToEndTests.timeout_question(context, step.no_result_limit, output_excerpt(output)),
+      else: no_result_question(step, context, output)
+  end
+
+  defp no_result_question(step, context, output) do
     name = ticket_name(context)
     title = PlainWords.scrub(step.title)
     times = step.no_result_limit
@@ -1512,8 +1521,9 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   What the answer to a machine step's Question says to do. On a no-result Question (`question/3`):
   go on past the step (`:go_on`), run it again (`:again`), or, in the person's own words, hand them
-  to the agent step it returns to on failure (`:words`). The End-to-end tests step's "could not run"
-  Question (`EndToEndTests`) runs it again, or sends the answer to that agent step (`:words`). Every answer to the findings step's Question
+  to the agent step it returns to on failure (`:words`). The End-to-end tests step's Questions
+  (`EndToEndTests`) run it again, send the answer to that agent step (`:words`), or, only when its
+  tests fail where the ticket branched too, go on past it. Every answer to the findings step's Question
   (`Findings.question/2`) goes to that agent step (`:words`). It reads only the answer and the
   options, so the runner, which holds no Question, passes those alone.
   """

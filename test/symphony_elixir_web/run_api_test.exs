@@ -417,6 +417,33 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert other_id != question_id
     end
 
+    test "a machine step that stops the same way after it ran again on an answer asks anew; an agent's question never does", %{token: token, repo_key: repo_key} do
+      spec = RunStore.get_run_spec("run-1")
+      :ok = RunStore.put_run_spec("run-1", %{spec | steps: [%{id: "code", mode: "delegated"}, %{id: "e2e_tests", mode: "machine"}]})
+      ask = fn step_id -> post_json("/questions", question_body(%{"step_id" => step_id}), token) |> json_response(200) end
+
+      taken = fn seq, question_id ->
+        report = %{"seq" => seq, "type" => "question.answer_delivered", "payload" => %{"question_id" => question_id, "delivery_id" => question_id, "kind" => "implementation"}}
+        assert %{"applied_through" => ^seq} = post_reports(%{"protocol" => 1, "reports" => [report]}, token) |> json_response(200)
+      end
+
+      assert %{"question_id" => first, "answer" => nil} = ask.("e2e_tests")
+      assert {:ok, _question} = Questions.answer({:ticket, repo_key, @issue_id}, first, "1")
+      # Not taken yet: a runner that missed the answer gets it.
+      assert %{"question_id" => ^first, "answer" => %{"option" => 1}} = ask.("e2e_tests")
+
+      taken.(1, first)
+      assert %{"question_id" => second, "answer" => nil} = ask.("e2e_tests")
+      assert second != first
+      assert [%{id: ^second}] = Questions.open({:ticket, repo_key, @issue_id})
+      assert {:ok, _question} = Questions.answer({:ticket, repo_key, @issue_id}, second, "1")
+
+      assert %{"question_id" => agents, "answer" => nil} = ask.("code")
+      assert {:ok, _question} = Questions.answer({:ticket, repo_key, @issue_id}, agents, "1")
+      taken.(2, agents)
+      assert %{"question_id" => ^agents, "answer" => %{"option" => 1}} = ask.("code")
+    end
+
     test "an answer the ticket's Conductor is reading is held from the run until that turn ended (MA-9)", ctx do
       %{token: token, repo_key: repo_key, host_id: host_id} = ctx
       ticket = {:ticket, repo_key, @issue_id}

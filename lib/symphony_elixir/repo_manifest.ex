@@ -131,6 +131,11 @@ defmodule SymphonyElixir.RepoManifest do
     error in ErlangError -> {:error, {:git, Exception.message(error)}}
   end
 
+  @doc "The commands that prepare a checkout before its commands run: the first toolchain's `prepare`."
+  @spec prepare_commands(t) :: [String.t()]
+  def prepare_commands(%__MODULE__{toolchains: [toolchain | _rest]}), do: Enum.map(toolchain.prepare, & &1["run"])
+  def prepare_commands(%__MODULE__{}), do: []
+
   @spec parse(String.t()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
   def parse(yaml) when is_binary(yaml) do
     with {:ok, document} <- decode(yaml), do: load(document, fn -> {:ok, nil} end)
