@@ -31,7 +31,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       source: Package.swift
       e2e:
         tool: xcuitest
-        run: xcodebuild test -project UITests/W.xcodeproj -scheme W -only-testing:W/HomeDragTests
+        run: xcodebuild test -project UITests/W.xcodeproj -scheme W -only-testing:W/HomeTests
         needs: [desktop]
     - name: Server
       kind: backend

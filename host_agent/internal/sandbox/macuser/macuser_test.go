@@ -128,11 +128,6 @@ launchctl)
     done
     [ -f "$state/build-fails" ] && { echo "build failed"; exit 65; }
     mkdir -p "$derived/Build/Products" && [ ! -e "$state/no-run" ] && touch "$derived/Build/Products/${scheme:-W}_macosx27.0-arm64.xctestrun"
-    # Its UI test runner app, named in runner-id (else com.example.W.xctrunner).
-    runner="$derived/Build/Products/Debug/W-Runner.app/Contents"
-    mkdir -p "$runner"
-    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string></dict></plist>\n' \
-      "$(cat "$state/runner-id" 2>/dev/null || echo com.example.W.xctrunner)" > "$runner/Info.plist"
     env | sort > "$state/build-env"
     echo "desktop build: $*"
     exit 0 ;;
@@ -190,9 +185,6 @@ func newFixture(t *testing.T) *fixture {
 		}
 		*field = path
 	}
-	// The TCC database is the test's, written by the system's sqlite3; plutil reads the fake
-	// build's runner app.
-	tools.Sqlite3, tools.Plutil = "/usr/bin/sqlite3", "/usr/bin/plutil"
 	proxy := egress.New(log.New(io.Discard, "", 0))
 	t.Cleanup(proxy.Close)
 	driver := &Driver{
@@ -215,7 +207,6 @@ func newFixture(t *testing.T) *fixture {
 		AdapterRegistry: "http://127.0.0.1:1",
 		EvidenceRoot:    filepath.Join(root, "evidence"),
 		GrantsFile:      filepath.Join(root, "grants.json"),
-		TCCDatabase:     filepath.Join(root, "TCC.db"),
 		// loginwindow's preferences and the auto-login's password file are the test's.
 		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
 		KcpasswordFile:         filepath.Join(root, "kcpassword"),
@@ -878,6 +869,11 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 			t.Fatalf("no %s folder: %v", dir, err)
 		}
 	}
+	// An older runner names the OS grants its suite's tests used to get: the field is ignored.
+	older := strings.Replace(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W"]`), `"timeout":60`, `"timeout":60,"grants":["accessibility","screen-capture"]`, 1)
+	if status, result := post(older); status != http.StatusOK || result.Status != 0 {
+		t.Fatalf("a job that names grants: %d %+v", status, result)
+	}
 	// xcodebuild test on a project in the sandbox's repo, by name or path, with the options a window
 	// test passes, each to the part that takes it; the project by a path from the job's folder or
 	// from the root; the run file of the scheme and test plan.
@@ -890,9 +886,9 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 		`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-testPlan","Plan"]`: {
 			"build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -testPlan Plan -destination platform=macOS",
 			"test-without-building" + folders + " -destination platform=macOS -xctestrun " + products + "/W_Plan_macosx27.0-arm64.xctestrun"},
-		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeDragTests","-configuration","Debug"]`: {
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeTests","-configuration","Debug"]`: {
 			"build-for-testing" + folders + " -project UITests/W.xcodeproj -configuration Debug -destination platform=macOS",
-			"test-without-building" + folders + " -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -destination platform=macOS -xctestrun " + products + "/W_"},
+			"test-without-building" + folders + " -only-testing W/QaKeyTests -skip-testing:W/HomeTests -destination platform=macOS -xctestrun " + products + "/W_"},
 	} {
 		status, result := post(job(argv))
 		lines := strings.Split(strings.TrimSuffix(result.Output, "\n"), "\n")

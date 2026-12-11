@@ -54,14 +54,11 @@ the product itself:
   `url`; the catalog's `product`, a `url_template` or `launch_args`). A gallery's `draw_args`
   draw one entry with no window (`{component}`, `{state}`, `{width}`, `{appearance}`, `{out}`, an
   argument with no value left out with the flag before it), for `ui_catalog_draw`.
-- `e2e`: the product's one end-to-end suite, `{tool, run, needs, grants}`: the tool (`xcuitest`,
+- `e2e`: the product's one end-to-end suite, `{tool, run, needs}`: the tool (`xcuitest`,
   `playwright`, `cypress`, `espresso`, `maestro`, `other`), the line that runs it from the
-  product's `path`, what it needs (`desktop`: a desktop job on a macOS host; `emulator`), and, for
-  a desktop suite, the OS grants its UI test runner needs (`accessibility`, `screen-capture`),
-  which the host agent writes into the system's TCC database for the runner apps the job's build
-  made while the tests run. A coding run of a manifest with a desktop suite goes only to a macOS
-  host whose desktop user is at the desktop (`desktop`), and with grants only to one that can give
-  them (`tcc-grants`: its TCC database is writable, System Integrity Protection off). One
+  product's `path`, what it needs (`desktop`: a desktop job on a macOS host; `emulator`). A
+  coding run of a manifest with a desktop suite goes only to a macOS host whose desktop user is at
+  the desktop (`desktop`). `grants`, which an older manifest may name, is accepted and ignored. One
   map, never a list. The End-to-end tests step of a coding run runs the whole suite of every
   product a change touches (every product with one when the manifest changes); which tests run is
   the tool's business (`-only-testing`, `--grep`), never the manifest's.

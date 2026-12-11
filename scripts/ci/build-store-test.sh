@@ -486,7 +486,7 @@ check "a Core source file" "any build unit" "$(groups success macos/Sources/Symp
 check "a Swift test only" "any unit" "$(groups success macos/Tests/SymphonyBarUITests/RowTests.swift)"
 check "server code only" "" "$(groups success lib/symphony_elixir/orchestrator.ex test/symphony_elixir/x_test.exs README.md)"
 check "the gallery's stories" "any build" "$(groups success macos/Gallery/ButtonStories.swift)"
-check "the window tests alone need no Mac check" "" "$(groups success macos/UITests/SymphonyWindowTests/HomeDragTests.swift)"
+check "the window tests alone need no Mac check" "" "$(groups success macos/UITests/SymphonyWindowTests/HomeTests.swift)"
 check "the updater's sources" "any build unit update" "$(groups success macos/Sources/SymphonyBarCore/AutoUpdate.swift)"
 check "the update test's XCUITests" "any update" "$(groups success macos/UITests/SymphonyWindowTests/UpdateRestartTests.swift)"
 check "QA mode's notification report, which the update test reads" "any build unit update" "$(groups success macos/Sources/SymphonyBarCore/QANotificationReport.swift)"

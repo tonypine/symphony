@@ -6,7 +6,7 @@
 # - exunit and swift tests gained a related command, so a change to sources alone still runs its tests.
 # - v6: the QA app environment (v5's qa) is the Symphony server's app; Symphony.app's app needs it,
 #   and carries the OpenRouter stub and the API fixtures in its env.
-# - Symphony.app's end-to-end suite is XCUITest (macos/UITests, HomeDragTests): the End-to-end tests
+# - Symphony.app's end-to-end suite is XCUITest (macos/UITests, HomeTests): the End-to-end tests
 #   step runs it whole as a desktop job when a change touches macos/. prepare makes its Xcode project
 #   with XcodeGen, which the toolchain pins; the project is generated, never committed.
 # - The gallery check is make build-gallery alone: it runs gallery-portable-test.sh, which runs --check;
@@ -141,10 +141,9 @@ products:
       draw_args: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"]
     e2e:
       tool: xcuitest
-      run: xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeDragTests
+      run: xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests
       needs: [desktop]
-      grants: [accessibility, screen-capture]
-      source: "macos/UITests/project.yml (scheme SymphonyWindowTests; HomeDragTests)"
+      source: "macos/UITests/project.yml (scheme SymphonyWindowTests; HomeTests)"
   - name: SymphonyGallery
     kind: frontend
     platform: macos
@@ -552,7 +551,7 @@ unmapped:
     reason: Needs the CI build store's prebuilt server release and app; builds and signs the whole bundle.
   - what: "update, restart and rollback end to end (make -C macos e2e: the harness macos/Tests/e2e/update_restart_e2e.py and its XCUITests, UpdateRestartTests in macos/UITests)"
     source: ".github/workflows/macos-checks.yml app Test update, restart and rollback"
-    reason: "Needs two signed releases of this commit (N and N+1), a signed local update feed and the desktop: it installs and launches the app and clicks its menu, so it runs only in the Mac CI job under the desktop lock, not as the product's end-to-end suite (HomeDragTests)."
+    reason: "Needs two signed releases of this commit (N and N+1), a signed local update feed and the desktop: it installs and launches the app and clicks its menu, so it runs only in the Mac CI job under the desktop lock, not as the product's end-to-end suite (HomeTests)."
   - what: install script test (bash scripts/install-macos.sh)
     source: ".github/workflows/macos-checks.yml app Test the install script"
     reason: Downloads and installs the latest published release from GitHub; not a check of the change.
