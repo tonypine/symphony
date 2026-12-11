@@ -653,10 +653,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       end
     end
 
-    test "are listed for implementation, review and QA sessions" do
+    test "are listed for implementation, review and QA sessions, but the history for a review's" do
       for scope <- [nil, :read_only, :qa] do
         names = Enum.map(DynamicTool.tool_specs(scope), & &1["name"])
-        assert "ticket_events" in names
+        assert "ticket_events" in names == (scope != :read_only)
         assert "ticket_record" in names
         assert "ticket_plan" in names
         assert "ticket_repo" in names

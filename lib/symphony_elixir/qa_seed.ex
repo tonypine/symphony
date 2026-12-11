@@ -71,7 +71,10 @@ defmodule SymphonyElixir.QaSeed do
     Claude session JSONL file, which the Director reads as lines (`GET /api/v1/artifacts/:id/lines`)
     for a run that walks no steps. Either way its lines' times (`at`, or a session's `timestamp`)
     move so the last one falls at the event's own time, and the facts the run recorded fall among
-    them.
+    them. A `newest` (a payload field to an event type) sets that field to the id of the ticket's newest
+    event of the type, so a `plan.traced` names the draft it traced; a `minutes_ago_fields` (a payload
+    field to minutes) sets that field to the time that long before the seed's now, as a
+    `plan.drafted`'s `began_at`.
 
   It runs as a child of the application between the run store and the orchestrator, when the
   service was started with `--qa-seed <dir>`, so the orchestrator starts with the seeded runs and
@@ -389,11 +392,28 @@ defmodule SymphonyElixir.QaSeed do
       run_id = Map.get(entry, "run_id")
       opts = [run_id: run_id, at: at, artifacts: artifacts, actor: actor(entry, run_id)]
 
-      case TicketEvents.record(repo_key, issue.id, type, Map.get(entry, "payload", %{}), opts) do
+      case TicketEvents.record(repo_key, issue.id, type, payload(entry, issue.id, now), opts) do
         {:ok, _event} -> :ok
         {:error, reason} -> {:error, {{:event, identifier, type}, reason}}
       end
     end
+  end
+
+  defp payload(entry, issue_id, now) do
+    entry |> Map.get("payload", %{}) |> Map.merge(newest_ids(entry, issue_id)) |> Map.merge(past_times(entry, now))
+  end
+
+  defp newest_ids(entry, issue_id) do
+    for {field, type} <- Map.get(entry, "newest", %{}),
+        %{id: id} <- [List.last(TicketEvents.query(issue_id, types: [type]))],
+        into: %{},
+        do: {field, id}
+  end
+
+  defp past_times(entry, now) do
+    for {field, minutes} <- Map.get(entry, "minutes_ago_fields", %{}),
+        into: %{},
+        do: {field, now |> DateTime.add(-minutes * 60, :second) |> DateTime.to_iso8601()}
   end
 
   defp actor(%{"actor" => "agent"} = entry, run_id), do: {:agent, run_id, Map.get(entry, "run_kind", "implementation")}

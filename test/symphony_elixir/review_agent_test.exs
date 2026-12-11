@@ -2,9 +2,11 @@ defmodule SymphonyElixir.ReviewAgentTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Codex.DynamicTool
-  alias SymphonyElixir.ReviewAgent
+  alias SymphonyElixir.{Conductor, ReviewAgent, TicketEvents}
   alias SymphonyElixir.ReviewAgent.Context
+  alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TestSupport.Snapshot
+  alias SymphonyElixir.TicketEvents.VerdictFacts
 
   defmodule StreamingCodexReviewer do
     def start_session(workspace, opts), do: {:ok, %{workspace: workspace, opts: opts}}
@@ -43,7 +45,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
       on_message = Keyword.fetch!(opts, :on_message)
       on_message.({:session_started, "sess-reviewer"})
       on_message.({:tool_progress, "Read"})
-      {:ok, %{result: ~s({"verdict":"approve","comments":[]})}}
+      {:ok, %{result: ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})}}
     end
 
     def stop_session(_session), do: :ok
@@ -93,7 +95,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
   defmodule LateVerdictReviewer do
     def start_session(workspace, opts), do: {:ok, %{workspace: workspace, opts: opts}}
 
-    def run_turn(_session, _prompt, _issue, _opts), do: {:ok, %{result: ~s({"verdict":"approve","comments":["first review"]})}}
+    def run_turn(_session, _prompt, _issue, _opts), do: {:ok, %{result: ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":["first review"]})}}
 
     def stop_session(%{opts: opts}) do
       send(opts[:review_verdict_sink], {:review_verdict, %{verdict: :block, comments: [], reason: "late"}})
@@ -121,7 +123,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
         event: :notification,
         payload: %{
           "method" => "item/agentMessage/delta",
-          "params" => %{"delta" => ~s({"verdict":"approve","comments":[]})}
+          "params" => %{"delta" => ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})}
         }
       })
 
@@ -156,7 +158,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
                ReviewAgent.parse_response("""
                Review complete.
                ```json
-               {"verdict":"approve","comments":[]}
+               {"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]}
                ```
                """)
     end
@@ -216,7 +218,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
                ReviewAgent.parse_response("""
                finalize returns `{:ok, session}` and failed turns return
                `{:error, {:turn_failed, reason}}`.
-               {"verdict":"approve","comments":[],"reason":""}
+               {"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[],"reason":""}
                """)
     end
   end
@@ -567,12 +569,75 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
   end
 
+  test "every turn after a Claude reviewer's first goes on with its conversation, and the next review begins its own" do
+    test_root = unique_tmp("symphony-elixir-review-agent-resume")
+    repo = git_repo_with_change!(test_root)
+    claude = Path.join(test_root, "fake-claude")
+    calls = Path.join(test_root, "calls")
+    said = request_changes_response([finding_json()])
+
+    # Each call is a conversation of its own name, so a turn that resumes the first one's is told apart.
+    stream = [
+      %{
+        type: "system",
+        subtype: "init",
+        session_id: "SESSION",
+        cwd: "/tmp",
+        tools: [],
+        mcp_servers: [%{name: "symphony", status: "connected"}],
+        model: "claude-opus-5-5",
+        permissionMode: "default",
+        apiKeySource: "env"
+      },
+      %{type: "assistant", message: %{content: [%{type: "text", text: said}]}, session_id: "SESSION"},
+      %{
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: said,
+        session_id: "SESSION",
+        duration_ms: 1,
+        duration_api_ms: 1,
+        num_turns: 1,
+        total_cost_usd: 0.0,
+        usage: %{input_tokens: 1, output_tokens: 1}
+      }
+    ]
+
+    File.write!(Path.join(test_root, "stream.jsonl"), Enum.map_join(stream, "\n", &Jason.encode!/1) <> "\n")
+
+    File.write!(claude, """
+    #!/bin/sh
+    resumed=none
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "--resume" ]; then resumed="$2"; fi
+      shift
+    done
+    cat > /dev/null
+    echo "$resumed" >> "#{calls}"
+    sed "s/SESSION/conversation-$(wc -l < "#{calls}" | tr -d ' ')/" "#{test_root}/stream.jsonl"
+    """)
+
+    File.chmod!(claude, 0o755)
+    on_exit(fn -> File.rm_rf(test_root) end)
+    review_agent = %{enabled: true, kind: "claude", command: claude}
+    write_workflow_file!(Workflow.workflow_file_path(), workspace_root: test_root, review_agent: review_agent)
+
+    for _review <- 1..2 do
+      result = ReviewAgent.evaluate(issue(), repo, Config.settings!())
+      assert {:ok, %{verdict: :request_changes, findings: [_finding]}} = result
+    end
+
+    # The review and its self-check, twice.
+    assert calls |> File.read!() |> String.split() == ["none", "conversation-1", "none", "conversation-3"]
+  end
+
   test "evaluate prompt includes discipline and evidence-backed findings schema" do
     test_root = unique_tmp("symphony-elixir-review-agent-prompt")
 
     try do
       repo = git_repo_with_change!(test_root)
-      put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
       write_workflow_file!(Workflow.workflow_file_path(),
         review_agent: %{enabled: true, kind: "codex", command: "codex app-server"}
@@ -623,7 +688,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
       File.chmod!(Path.join(bin, "ssh"), 0o755)
       System.put_env("PATH", bin <> ":" <> (previous_path || ""))
-      put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
       write_workflow_file!(Workflow.workflow_file_path(),
         review_agent: %{enabled: true, kind: "codex", command: "codex app-server"}
@@ -656,7 +721,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     try do
       repo = git_repo_with_change!(test_root)
-      put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
       write_workflow_file!(Workflow.workflow_file_path(),
         review_agent: %{enabled: true, kind: "codex", command: "codex app-server"},
@@ -691,7 +756,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     try do
       repo = git_repo_with_change!(test_root)
-      put_sequence_responses!([~s({"verdict":"approve","comments":[],"reason":"weighed the size"})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[],"reason":"weighed the size"})])
 
       write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
@@ -726,7 +791,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     try do
       repo = git_repo_with_change!(test_root)
-      put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
       write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
@@ -770,7 +835,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
       try do
         repo = git_repo_with_change!(test_root)
-        put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+        put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
         write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
         opts = [review_agent_module: SequenceReviewer]
@@ -809,7 +874,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
         assert [%{id: "D1"}] = SymphonyElixir.Decisions.stored(issue())
 
         repo = git_repo_with_change!(test_root)
-        put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+        put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
         write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
         opts = [review_agent_module: SequenceReviewer]
@@ -835,7 +900,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
         repo = git_repo_with_change!(test_root)
 
         put_sequence_responses!([
-          ~s({"verdict":"request_changes","findings":[{"summary":"The legacy partials are still here.","file":"feature.txt","line_range":[1,1],"quoted_snippet":"grounded evidence line","suggested_fix":"Remove them.","decision":" d1 "}]})
+          ~s({"verdict":"request_changes","findings":[{"summary":"The legacy partials are still here.","file":"feature.txt","line_range":[1,1],"quoted_snippet":"grounded evidence line","suggested_fix":"Remove them.","decision":" d1 "}],"trace":#{ReviewTrace.json()}})
         ])
 
         write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
@@ -897,7 +962,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     try do
       repo = git_repo_with_change!(test_root)
-      put_sequence_responses!([~s({"verdict":"approve","comments":[]}), ~s({"verdict":"approve","comments":[]})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]}), ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
       write_workflow_file!(Workflow.workflow_file_path(),
         review_agent: %{enabled: true, kind: "codex", command: "codex app-server"}
@@ -929,7 +994,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     try do
       repo = git_repo_with_origin_head_change!(test_root, "trunk")
-      put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
       write_workflow_file!(Workflow.workflow_file_path(),
         review_agent: %{enabled: true, kind: "codex", command: "codex app-server"}
@@ -1135,7 +1200,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
         {:ok, _ask} = SymphonyElixir.TicketPlan.record_ask("default", groomed.id, "Make the reviewer read the plan.")
         {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", groomed.id, plan)
         repo = git_repo_with_change!(test_root)
-        put_sequence_responses!([~s({"verdict":"approve","comments":[],"checks":[{"id":"c1","proved":true,"evidence":"The prompt test."}]})])
+        put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[],"checks":[{"id":"c1","proved":true,"evidence":"The prompt test."}]})])
         write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
         opts = [review_agent_module: SequenceReviewer]
@@ -1210,12 +1275,17 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     defp proved(id), do: %{"id" => id, "proved" => true, "evidence" => "Read #{id}."}
 
-    defp approve_with_checks, do: Jason.encode!(%{"verdict" => "approve", "checks" => [proved("c1"), proved("c2")]})
+    defp approve_with_checks, do: Jason.encode!(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => [proved("c1"), proved("c2")]})
 
     test "the prompt carries the title and description, and the tool refuses an approve until every check is proved", %{repo: repo, issue: issue} do
       body = "## This PR\n\nEach failure was random because the runner image changed."
-      calls = [%{"verdict" => "approve"}, %{"verdict" => "approve", "checks" => [proved("c1"), %{"id" => "c2", "proved" => false, "evidence" => "Not said."}]}]
-      put_sequence_responses!([{:tool_calls, calls ++ [%{"verdict" => "approve", "checks" => [proved("c1"), proved("c2")]}], ""}])
+
+      calls = [
+        %{"verdict" => "approve", "trace" => ReviewTrace.trace()},
+        %{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => [proved("c1"), %{"id" => "c2", "proved" => false, "evidence" => "Not said."}]}
+      ]
+
+      put_sequence_responses!([{:tool_calls, calls ++ [%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => [proved("c1"), proved("c2")]}], ""}])
 
       assert {:ok, %{verdict: :approve, checks: [%{id: "c1", proved: true}, %{id: "c2", proved: true, evidence: "Read c2."}]}} =
                ReviewAgent.evaluate(issue, repo, Config.settings!(), review_opts(issue, pull_request_reads("SY-17: random failures", body)))
@@ -1237,7 +1307,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     test "an approve in the final message is held to the checks too, and the nudge names the open ones", %{repo: repo, issue: issue} do
       checks = Jason.encode!([proved("c1"), proved("c2")])
-      put_sequence_responses!([~s({"verdict":"approve"}), ~s({"verdict":"approve","checks":#{checks}})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()}}), ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"checks":#{checks}})])
 
       assert {:ok, %{verdict: :approve, checks: [_c1, _c2]}} =
                ReviewAgent.evaluate(issue, repo, Config.settings!(), review_opts(issue, pull_request_reads("A title", "A body")))
@@ -1249,7 +1319,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     test "the review answers for the plan's checks but the ones QA proves and the ones a person waived", %{issue: issue} do
       assert ReviewAgent.Verdict.plan_checks(issue.id) == ["c1", "c2"]
 
-      verdict = %{"verdict" => "approve", "checks" => [proved("c1"), proved("c2"), proved("c3")]}
+      verdict = %{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => [proved("c1"), proved("c2"), proved("c3")]}
       assert {:error, {:unknown_checks, ["c3"]}} = ReviewAgent.Verdict.from_map(verdict, plan_checks: ["c1", "c2"])
     end
 
@@ -1261,18 +1331,26 @@ defmodule SymphonyElixir.ReviewAgentTest do
       finding = Map.put(finding, :decision, "D1")
       against_decision = %{verdict: :request_changes, comments: ["raw"], findings: [finding]}
       c1 = %{id: "c1", proved: true, evidence: "e"}
-      open_check = Map.put(against_decision, :checks, [c1, %{id: "c2", proved: false, evidence: "Not said."}])
+      open_check = Map.merge(against_decision, %{trace: ReviewTrace.parsed(), checks: [c1, %{id: "c2", proved: false, evidence: "Not said."}]})
 
       honoured = ReviewAgent.honour_decisions(open_check, issue)
       assert %{verdict: :request_changes, findings: [], comments: [note | open]} = honoured
       assert note =~ "Against decision D1, so a note, not a change request: Do not pin Go."
       assert open == ["The review did not state check c2 of the plan as proved, so the change cannot be approved yet."]
 
-      unstated = ReviewAgent.honour_decisions(against_decision, issue)
+      unstated = ReviewAgent.honour_decisions(Map.delete(open_check, :checks), issue)
       assert %{verdict: :request_changes, comments: [_note, _c1, _c2]} = unstated
 
-      all_proved = Map.put(against_decision, :checks, [c1, %{c1 | id: "c2"}])
+      traced = Map.put(against_decision, :trace, ReviewTrace.parsed())
+      all_proved = Map.put(traced, :checks, [c1, %{c1 | id: "c2"}])
       assert %{verdict: :approve, findings: [], comments: [_note]} = ReviewAgent.honour_decisions(all_proved, issue)
+
+      untraced = ReviewAgent.honour_decisions(Map.delete(all_proved, :trace), issue)
+      assert %{verdict: :request_changes, comments: [_note, missing]} = untraced
+      assert missing == "The review did not trace the path the change lives on, so the change cannot be approved yet."
+
+      open_major = ReviewAgent.honour_decisions(%{all_proved | trace: ReviewTrace.parsed(ReviewTrace.trace_with_gap())}, issue)
+      assert %{verdict: :request_changes, comments: [_note, "The review's trace leaves major gaps open (g1), so the change cannot be approved yet."]} = open_major
     end
 
     test "an empty title and description are said to be empty", %{repo: repo, issue: issue} do
@@ -1348,7 +1426,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
       try do
         repo = git_repo_with_change!(test_root)
-        put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+        put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
         write_workflow_file!(Workflow.workflow_file_path(),
           review_agent: %{enabled: true, kind: "codex", command: "codex app-server"}
@@ -1374,7 +1452,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
       try do
         repo = git_repo_with_change!(test_root)
-        put_sequence_responses!([~s({"verdict":"approve","comments":[],"unread_files":["lib/b.ex"," lib/c.ex "]})])
+        put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[],"unread_files":["lib/b.ex"," lib/c.ex "]})])
 
         write_workflow_file!(Workflow.workflow_file_path(),
           review_agent: %{enabled: true, kind: "codex", command: "codex app-server"}
@@ -1432,7 +1510,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
         {:ok, second} = SymphonyElixir.Messages.send_message("r", issue.id, "And the empty state.")
 
         repo = git_repo_with_change!(test_root)
-        put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+        put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
         write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
         opts = [review_agent_module: SequenceReviewer, repo_key: "r", run_id: "review-run-1"]
@@ -1458,7 +1536,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
         {:ok, _message} = SymphonyElixir.Messages.send_message("r", issue.id, "Waits for a run that names the ticket.")
 
         repo = git_repo_with_change!(test_root)
-        put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+        put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
         write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
 
         opts = [review_agent_module: SequenceReviewer]
@@ -1492,7 +1570,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
 
     test "gets one JSON nudge in the same session and its verdict counts", %{repo: repo} do
-      put_sequence_responses!(["The diff looks fine to me.", ~s({"verdict":"approve","comments":[]})])
+      put_sequence_responses!(["The diff looks fine to me.", ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
       assert {:ok, %{verdict: :approve}} =
                ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
@@ -1576,7 +1654,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
 
     test "a verdict recorded with the tool is the verdict, whatever the final message says", %{repo: repo} do
-      put_sequence_responses!([{:tool_calls, [%{"verdict" => "approve", "comments" => ["Clean."]}], "Done: see the tool call."}])
+      put_sequence_responses!([{:tool_calls, [%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => ["Clean."]}], "Done: see the tool call."}])
 
       assert {:ok, %{verdict: :approve, comments: ["Clean."]}} =
                ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
@@ -1591,7 +1669,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
 
     test "the tool refuses a verdict it cannot read, and the corrected call in the same turn counts", %{repo: repo} do
-      put_sequence_responses!([{:tool_calls, [%{"verdict" => "looks good"}, %{"verdict" => "approve"}], ""}])
+      put_sequence_responses!([{:tool_calls, [%{"verdict" => "looks good"}, %{"verdict" => "approve", "trace" => ReviewTrace.trace()}], ""}])
 
       assert {:ok, %{verdict: :approve}} =
                ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
@@ -1602,7 +1680,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
 
     test "the last verdict a turn recorded wins", %{repo: repo} do
-      calls = [%{"verdict" => "approve", "comments" => ["first"]}, %{"verdict" => "approve", "comments" => ["second"]}]
+      calls = [%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => ["first"]}, %{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => ["second"]}]
       put_sequence_responses!([{:tool_calls, calls, ""}])
 
       assert {:ok, %{verdict: :approve, comments: ["second"]}} =
@@ -1617,7 +1695,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
 
     test "a verdict recorded before the turn failed still counts", %{repo: repo} do
-      put_sequence_responses!([{:tool_calls, [%{"verdict" => "approve"}], {:error, {:turn_failed, "max_iterations reached"}}}])
+      put_sequence_responses!([{:tool_calls, [%{"verdict" => "approve", "trace" => ReviewTrace.trace()}], {:error, {:turn_failed, "max_iterations reached"}}}])
 
       assert {:ok, %{verdict: :approve}} =
                ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
@@ -1637,6 +1715,168 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
   # TP-1120: each of the slips that cost a Code Review run on 2026-10-19/20 is read in the same
   # session, and only the repair turn is spent on it.
+  # The review judges the change before it reads what earlier reviews found, then says what became of it.
+  describe "a change earlier reviews asked to change" do
+    setup do
+      test_root = unique_tmp("symphony-elixir-review-agent-earlier")
+      issue = %{issue() | id: "issue-review-earlier-#{System.unique_integer([:positive])}"}
+      write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
+
+      finding = %{summary: "The error path is untested.", file: "feature.txt", line_range: {1, 1}, quoted_snippet: "q", suggested_fix: "Test it."}
+      facts = VerdictFacts.review(%{findings: [finding], trace: ReviewTrace.parsed(ReviewTrace.trace_with_gap())})
+      :ok = SymphonyElixir.TicketSignals.record_verdict("default", issue.id, "code_review", "abc1234", "request_changes", %{}, facts: facts)
+
+      on_exit(fn ->
+        clear_sequence_responses!()
+        SymphonyElixir.RunStore.delete_ticket_state(issue.id)
+        File.rm_rf(test_root)
+      end)
+
+      [%{seq: seq}] = SymphonyElixir.RunStore.list_ticket_events(issue.id, types: ["verdict.recorded"])
+      %{issue: issue, repo: git_repo_with_change!(test_root), finding: "r#{seq}f1", gap: "r#{seq}g1"}
+    end
+
+    defp marked(verdict, marks, extra \\ %{}) do
+      earlier = for {id, state} <- marks, do: %{"id" => id, "state" => state, "proof" => "Read it."}
+      Map.merge(%{"verdict" => verdict, "trace" => Map.put(ReviewTrace.trace(), "earlier", earlier)}, extra)
+    end
+
+    defp review_of(issue, repo), do: ReviewAgent.evaluate(issue, repo, Config.settings!(), review_agent_module: SequenceReviewer)
+
+    test "is judged on its own first, then against each of them; the second turn's verdict is the review's", %{issue: issue, repo: repo, finding: finding, gap: gap} do
+      provisional = request_changes_response([finding_json()])
+      put_sequence_responses!([provisional, {:tool_calls, [marked("approve", [{finding, "closed"}, {gap, "closed"}])], ""}])
+
+      assert {:ok, %{verdict: :approve, trace: %{earlier: [%{id: ^finding, state: "closed", missing: "The error path is untested."}, %{id: ^gap}]}}} =
+               review_of(issue, repo)
+
+      assert_received {:review_agent_sequence_session_opts, session_opts}
+      assert session_opts[:read_only] and session_opts[:tool_scope] == :read_only
+
+      assert_received {:review_agent_sequence_call, 1, first, _opts}
+      refute first =~ "The error path is untested."
+      refute first =~ "The runner never gets the key."
+
+      assert_received {:review_agent_sequence_call, 2, second, _opts}
+      assert second =~ "- [#{finding}] The error path is untested. (feature.txt:1-1) Suggested fix: Test it."
+      assert second =~ "- [#{gap}] The runner never gets the key. Suggested fix: Grant the key at dispatch."
+      assert second =~ "Handle remote guides."
+      refute_received {:review_agent_sequence_call, 3, _prompt, _opts}
+    end
+
+    test "is not approved with one still open: the tool refuses it", %{issue: issue, repo: repo, finding: finding, gap: gap} do
+      left_open = [{finding, "closed"}, {gap, "partly"}]
+      put_sequence_responses!([Jason.encode!(marked("approve", [])), {:tool_calls, [marked("approve", left_open), marked("request_changes", left_open)], ""}])
+
+      assert {:ok, %{verdict: :request_changes, findings: [], trace: trace}} = review_of(issue, repo)
+      assert_received {:review_agent_tool_response, 2, %{"error" => %{"message" => refused}}}
+      assert refused =~ "leaves no major gap open, and #{gap} is."
+      assert Enum.map(trace.earlier, & &1.state) == ["closed", "partly"]
+      # With no finding to quote, no self-check turn follows.
+      refute_received {:review_agent_sequence_call, 3, _prompt, _opts}
+    end
+
+    test "a requested change the second turn does not mark is asked about once more, and then is open", %{issue: issue, repo: repo, finding: finding, gap: gap} do
+      approve = &Jason.encode!(marked("approve", &1))
+      put_sequence_responses!([approve.([]), approve.([{finding, "closed"}]), approve.([{gap, "closed"}])])
+      assert {:ok, %{verdict: :approve}} = review_of(issue, repo)
+      assert_received {:review_agent_sequence_call, 3, prompt, _opts}
+      assert prompt =~ "Your verdict does not mark #{gap} in `trace.earlier`."
+
+      for last <- [approve.([]), {:error, {:turn_failed, "max_iterations reached"}}] do
+        put_sequence_responses!([approve.([]), approve.([{finding, "closed"}]), last])
+        assert {:ok, %{verdict: :request_changes, trace: trace}} = review_of(issue, repo)
+        assert [%{state: "closed"}, %{id: ^gap, state: "open"}] = trace.earlier
+      end
+
+      unreachable = {:error, {:model_api_unreachable, %{provider: "anthropic", source: :api_unreachable, error: "ENOTFOUND"}}}
+      put_sequence_responses!([approve.([]), approve.([{finding, "closed"}]), unreachable])
+      assert review_of(issue, repo) == unreachable
+    end
+
+    test "a major gap outside the diff requests changes with no finding, and its self-check turns keep the trace", %{issue: issue, repo: repo, finding: finding, gap: gap} do
+      marks = [{finding, "closed"}, {gap, "closed"}]
+      gap_only = marked("request_changes", marks) |> put_in(["trace", "gaps"], ReviewTrace.trace_with_gap()["gaps"])
+      put_sequence_responses!([Jason.encode!(gap_only), Jason.encode!(gap_only)])
+      assert {:ok, %{verdict: :request_changes, findings: [], trace: %{gaps: [%{id: "g1"}]}}} = review_of(issue, repo)
+
+      with_finding = Map.put(gap_only, "findings", [finding_json()])
+      put_sequence_responses!([Jason.encode!(gap_only), Jason.encode!(with_finding), request_changes_response([finding_json()])])
+      assert {:ok, %{verdict: :request_changes, findings: [_finding], trace: trace}} = review_of(issue, repo)
+      assert %{gaps: [%{id: "g1"}], earlier: [_f1, _g1]} = trace
+      assert_received {:review_agent_sequence_call, 3, self_check, _opts}
+      assert self_check =~ ~s("missing":"The runner never gets the key.")
+    end
+  end
+
+  test "the Code Review prompt carries the path the ticket's plan was traced along, from its record" do
+    test_root = unique_tmp("symphony-elixir-review-agent-plan-trace")
+    issue = %{issue() | id: "issue-review-plan-trace-#{System.unique_integer([:positive])}"}
+    write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
+
+    on_exit(fn ->
+      clear_sequence_responses!()
+      RunStore.delete_ticket_state(issue.id)
+      File.rm_rf(test_root)
+    end)
+
+    plan = %{
+      reason: "Grooming",
+      by: "grooming",
+      shape: "single",
+      layers: [],
+      summary: "One.",
+      text: "Do it.",
+      checks: [%{kind: "outcome", statement: "It works.", proof: "test"}],
+      size: %{tokens: 1, runs: 1}
+    }
+
+    {:ok, draft} = SymphonyElixir.TicketPlan.draft("default", issue.id, Map.put(plan, :began_at, "2026-12-10T10:00:00Z"), [])
+    trace = ReviewTrace.parsed() |> put_in([:segments, Access.at(0), :name], "The runner's key")
+    {:ok, _traced} = TicketEvents.record("default", issue.id, "plan.traced", Map.put(trace, :draft_id, draft.id))
+
+    review = fn checks ->
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()}#{checks}})])
+      repo = git_repo_with_change!(unique_tmp(test_root))
+      opts = [review_agent_module: SequenceReviewer]
+      assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(issue, repo, Config.settings!(), opts)
+      assert_received {:review_agent_sequence_call, 1, prompt, _opts}
+      prompt
+    end
+
+    refute review.("") =~ "The path the plan traced"
+    {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", issue.id, plan)
+    proved = ~s(,"checks":[{"id":"c1","proved":true,"evidence":"Read it."}])
+    assert review.(proved) =~ "- The runner's key (this repository): existed: yes; made by: none needed"
+  end
+
+  test "the reviewer's prompt leaves out the Conductor's brief and carries the trace and test rules" do
+    test_root = unique_tmp("symphony-elixir-review-agent-independent")
+    issue = %{issue() | id: "issue-review-independent"}
+
+    try do
+      brief = %{junction: "after_coding", text: "Focus on the runner."}
+      {:ok, _brief} = TicketEvents.record("default", issue.id, "conductor.instructions", brief)
+      repo = git_repo_with_change!(test_root)
+      put_sequence_responses!([Jason.encode!(%{"verdict" => "approve", "trace" => ReviewTrace.trace()})])
+      write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
+      File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "conductor:\n  enabled: true\n")
+      Cache.clear()
+      opts = [review_agent_module: SequenceReviewer]
+
+      assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(issue, repo, Config.settings!(), opts)
+      assert_received {:review_agent_sequence_call, 1, prompt, _opts}
+      assert Conductor.prompt_section(issue.id) =~ "Focus on the runner."
+      refute prompt =~ "Focus on the runner."
+      assert prompt =~ "A test that skips the real entry point does not prove the path."
+      assert prompt =~ ~s("trace": {)
+    after
+      clear_sequence_responses!()
+      SymphonyElixir.RunStore.delete_ticket_state(issue.id)
+      File.rm_rf(test_root)
+    end
+  end
+
   describe "a formatting slip costs no second run" do
     setup do
       test_root = unique_tmp("symphony-elixir-review-agent-slips")
@@ -1655,7 +1895,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     test "a verdict word in another case", %{test_root: test_root} do
       repo = git_repo_with_change!(test_root)
-      put_sequence_responses!([~s({"verdict":"Approved","comments":[]})])
+      put_sequence_responses!([~s({"verdict":"Approved","trace":#{ReviewTrace.json()},"comments":[]})])
 
       assert {:ok, %{verdict: :approve}} =
                ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
@@ -1682,7 +1922,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
     test "a prose answer", %{test_root: test_root} do
       repo = git_repo_with_change!(test_root)
-      put_sequence_responses!(["I reviewed it and it is fine.", ~s({"verdict":"approve"})])
+      put_sequence_responses!(["I reviewed it and it is fine.", ~s({"verdict":"approve","trace":#{ReviewTrace.json()}})])
 
       assert {:ok, %{verdict: :approve}} =
                ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
@@ -1735,7 +1975,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
 
     test "carries the parser's error and the contract, and its verdict counts", %{repo: repo} do
-      put_sequence_responses!([~s({"verdict":"looks good"}), ~s({"verdict":"approve"})])
+      put_sequence_responses!([~s({"verdict":"looks good"}), ~s({"verdict":"approve","trace":#{ReviewTrace.json()}})])
 
       assert {:ok, %{verdict: :approve}} =
                ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
@@ -1748,7 +1988,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
 
     test "reads a verdict the repair turn records with the tool", %{repo: repo} do
-      put_sequence_responses!([~s({"verdict":"approve","findings":[{"summary":"x"}]}), {:tool_calls, [%{"verdict" => "approve"}], ""}])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"findings":[{"summary":"x"}]}), {:tool_calls, [%{"verdict" => "approve", "trace" => ReviewTrace.trace()}], ""}])
 
       assert {:ok, %{verdict: :approve}} =
                ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
@@ -1788,7 +2028,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
     try do
       repo = git_repo_with_change!(test_root)
       File.write!(Path.join(repo, "CLAUDE.md"), "Project rule body\n")
-      put_sequence_responses!([~s({"verdict":"approve","comments":[]})])
+      put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()},"comments":[]})])
 
       write_workflow_file!(Workflow.workflow_file_path(),
         review_agent: %{enabled: true, kind: "codex", command: "codex app-server"}

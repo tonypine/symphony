@@ -415,7 +415,9 @@ let runFactStories: [ComponentStory] = {
     ]
     return [
         story("fact-verdict-request-changes", height: 40) {
-            fact(.verdict(RunFact.Verdict(word: RunGroupModel.requestChanges, state: .sentBack, findings: storyFindings)))
+            fact(.verdict(RunFact.Verdict(word: RunGroupModel.requestChanges, state: .sentBack, findings: storyFindings, majorGaps: [
+                TraceGap(missing: "Nothing starts the preview when the branch is pushed", isMajor: true),
+            ])))
         },
         story("fact-verdict-approved", height: 40) { fact(.verdict(RunFact.Verdict(word: "Approved", state: .passed))) },
         story("fact-step-answers", height: 40) {

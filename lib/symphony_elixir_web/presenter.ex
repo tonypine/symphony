@@ -23,6 +23,7 @@ defmodule SymphonyElixirWeb.Presenter do
     ProviderUsage,
     PrWatch,
     Quality,
+    Questions,
     ReleaseBuild,
     RetiredStates,
     RunKind,
@@ -47,6 +48,7 @@ defmodule SymphonyElixirWeb.Presenter do
   }
 
   alias SymphonyElixir.Codex.MessageHumanizer
+  alias SymphonyElixir.Conductor.PlanTrace
   alias SymphonyElixir.Connected.Read, as: ConnectedRead
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.Dispatch.Order, as: DispatchOrder
@@ -500,7 +502,8 @@ defmodule SymphonyElixirWeb.Presenter do
   # (`SymphonyElixirWeb.PullRequestPayload`), where it sits among the others
   # (`SymphonyElixir.Connected.Read`), its marks: since the person last looked and the note for
   # the next run (`SymphonyElixir.Marks`), its brief (`SymphonyElixir.TicketBrief`), its plan, checks
-  # and asks (`plan_payload/1`) and the ticket itself (`ticket_payload/1`).
+  # and asks (`plan_payload/1`), the trace of its plan's draft (`trace_payload/2`)
+  # and the ticket itself (`ticket_payload/1`).
   defp record_payload(payload, record, running?, snapshot) do
     repository_pause = if is_binary(payload.repo_key), do: repository_pause_reason(payload.repo_key), else: nil
     events = ticket_events(payload.issue_id)
@@ -516,6 +519,7 @@ defmodule SymphonyElixirWeb.Presenter do
     |> Map.merge(Marks.read(record, events))
     |> Map.put(:brief, TicketBrief.read(events))
     |> Map.merge(plan_payload(events))
+    |> Map.put(:trace, trace_payload(events, record))
     |> Map.put(:pull_request, PullRequestPayload.read(record))
     |> complete_connected(record, snapshot)
     |> Map.merge(
@@ -546,6 +550,16 @@ defmodule SymphonyElixirWeb.Presenter do
         ),
       asks: events |> TicketPlan.ask() |> Enum.map(&stamped/1)
     }
+  end
+
+  # The loop the ticket's first plan goes through (`SymphonyElixir.Conductor.PlanTrace.view/2`), its
+  # draft in the shape of `plan`, with its `checks` in the shape of `checks`, all open; null before the
+  # first draft.
+  defp trace_payload(events, record) do
+    with %{draft: draft} = trace <- PlanTrace.view(events, Questions.normalize(record && Map.get(record, :questions))) do
+      checks = for check <- TicketChecks.drafted(Map.get(draft, :checks, [])), do: %{check | state: Atom.to_string(check.state)}
+      %{trace | draft: draft |> Map.put(:checks, checks) |> stamped()}
+    end
   end
 
   defp stamped(nil), do: nil

@@ -499,6 +499,11 @@ defmodule SymphonyElixir.ConductorTest do
       assert_received {:usage_limit_seen, ^info, identifier}
       assert identifier == ctx.issue.identifier
 
+      # So does one whose model API could not be reached.
+      unreachable = %{provider: "anthropic", source: :api_unreachable, error: "ENOTFOUND"}
+      capture_log(fn -> Conductor.run(plan(ctx), ctx.issue, turn: turn({:error, {:model_api_unreachable, unreachable}, 0}), facts: %{}, usage_limit_seen: seen) end)
+      assert_received {:usage_limit_seen, ^unreachable, ^identifier}
+
       capture_log(fn -> Conductor.run(plan(ctx), ctx.issue, turn: turn({:error, :turn_failed, 0}), facts: %{}, usage_limit_seen: seen) end)
       refute_received {:usage_limit_seen, _info, _identifier}
     end

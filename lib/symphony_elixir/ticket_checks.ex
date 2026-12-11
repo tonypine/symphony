@@ -60,6 +60,10 @@ defmodule SymphonyElixir.TicketChecks do
   @spec list(TicketPlan.ticket()) :: [check()]
   def list(ticket), do: for({check, _since, proof, waiver, reopening} <- standing(events(ticket)), do: check(check, proof, waiver, reopening))
 
+  @doc "The `checks` of a plan's draft (`SymphonyElixir.TicketPlan.draft_read/1`) as `list/1` gives a plan's, all open."
+  @spec drafted([map()]) :: [check()]
+  def drafted(checks), do: for(check <- checks, do: check(check, nil, nil, nil))
+
   # Each check of the current plan with the plan version that last changed it (its statement, or
   # put it on the plan), the newest waiver and reopening recorded since that version, and the
   # newest proof recorded since both: a proof a reopening follows no longer counts.

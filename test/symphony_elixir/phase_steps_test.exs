@@ -1109,6 +1109,30 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [%{payload: %{step_id: "findings", outcome: "passed"}, artifacts: [_output]}] = events("step.completed")
     end
 
+    test "what Code Review asked for reaches the code step's prompt, also after a restart past it", ctx do
+      finding = %{summary: "The error path is untested.", file: "lib/a.ex", line_range: %{start: 3, end: 4}, quoted_snippet: "x", suggested_fix: "Test it."}
+      verdict = %{kind: "code_review", outcome: "request_changes", findings: [finding]}
+      {:ok, %{seq: seq}} = TicketEvents.record(@repo_key, @issue_id, "verdict.recorded", verdict)
+      asked = "- [r#{seq}f1] The error path is untested. (lib/a.ex:3-4) Suggested fix: Test it."
+
+      assert {:turn, %ListStep{id: "code"} = code, %{output: ^asked} = carry} = run_findings(ctx)
+      assert read_findings().output == "No open findings.\n\nCode Review asked for these changes:\n" <> asked <> "\n"
+
+      prompt = PhaseSteps.prompt_section(code, carry)
+      assert prompt =~ "Code Review asked for these changes. Make each one; the next review checks them by id."
+      assert prompt =~ asked
+      refute prompt =~ "failed. Fix what"
+
+      interrupted_run!("run-steps")
+      steps = StepList.steps(:rework, @format_only)
+      point = PhaseSteps.restart_point(steps, context(ctx, %{}, %{run_id: "run-steps"}))
+      assert %{step: %ListStep{id: "code"}, carry: %{output: ^asked}} = point
+
+      # An approval settles it.
+      {:ok, _verdict} = TicketEvents.record(@repo_key, @issue_id, "verdict.recorded", %{kind: "code_review", outcome: "approve"})
+      assert {:turn, %ListStep{id: "code"}, nil} = run_findings(ctx)
+    end
+
     test "it writes the open findings by class, each with where it stands", _ctx do
       assert read_findings().output == "No open findings.\n"
 

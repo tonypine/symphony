@@ -233,7 +233,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @type runner_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
 
   @typedoc "A machine step's failure the next agent turn reads: the step and its output."
-  @type carry :: %{step: step(), output: String.t()} | nil
+  @type carry :: %{required(:step) => step(), required(:output) => String.t(), optional(:asked_by_review) => true} | nil
 
   @typedoc """
   Where `run_machine_steps/3` leaves the run: at an agent `{:turn, step, carry}`, `{:paused, step,
@@ -441,7 +441,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @spec run_machine_step(step(), context(), pos_integer()) :: machine_outcome()
   def run_machine_step(%_{} = step, context, attempt \\ 1), do: run_machine(step, context, attempt)
 
-  defp after_machine(:passed, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, nil)
+  defp after_machine(:passed, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, requested_changes(step, context))
   defp after_machine(:skipped, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, nil)
   defp after_machine({:failed, output}, steps, step, context, _attempt), do: go_on(steps, step, :failed, context, %{step: step, output: output})
   defp after_machine({:again, _output}, steps, step, context, attempt), do: walk(steps, step, context, nil, attempt + 1)
@@ -774,6 +774,18 @@ defmodule SymphonyElixir.PhaseSteps do
     case sink(context).refuse_checks(context, checks) do
       :retry -> {:ok, {output, 1}}
       :ask -> {:ask, output, ChecksHold.question(ticket_name(context), checks, sink(context).handoff_state(context))}
+    end
+  end
+
+  # What Code Review asked for, which a findings step that passed carries to the code step after it:
+  # its output is otherwise kept, and shown to nobody who writes the code.
+  defp requested_changes(step, context) do
+    with true <- Phases.findings_command() in commands(step, context),
+         {:ok, events} <- sink(context).read_ticket_events(context),
+         requested when is_binary(requested) <- Findings.requested_changes(events) do
+      %{step: step, output: requested, asked_by_review: true}
+    else
+      _none -> nil
     end
   end
 
@@ -1214,6 +1226,14 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp failure(nil), do: []
 
+  defp failure(%{asked_by_review: true, output: output}) do
+    [
+      "- Code Review asked for these changes. Make each one; the next review checks them by id.",
+      "",
+      PromptSafety.linear_block(tail(output, @prompt_output_bytes), "code_review_changes", @prompt_output_bytes * 8)
+    ]
+  end
+
   defp failure(%{step: %_{} = step, output: output}) do
     [
       "- The `#{step.id}` step (#{step.title}) failed. Fix what its output shows; Symphony runs it again after this turn.",
@@ -1446,9 +1466,9 @@ defmodule SymphonyElixir.PhaseSteps do
     {:ok, %{step: step, carry: nil, session_id: if(is_binary(session_id), do: session_id), mid_step: true}}
   end
 
-  defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run, _context) when outcome in ["passed", "skipped", "empty"] do
+  defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run, context) when outcome in ["passed", "skipped", "empty"] do
     with {:ok, next_step} <- next(steps, step, :passed),
-         do: {:ok, %{step: next_step, carry: nil, session_id: nil, mid_step: false}}
+         do: {:ok, %{step: next_step, carry: requested_changes(step, Map.put(context, :steps, steps)), session_id: nil, mid_step: false}}
   end
 
   defp point_after(steps, %_{mode: "machine"} = step, %{payload: %{outcome: "failed"}} = completed, _run, context) do

@@ -627,7 +627,7 @@ over its bounds or holding a backtick, and from any other run kind, the machine 
 description is left as it is. The summary of the ticket's history that every run's prompt carries opens
 with the brief, in full, under `Brief`.
 
-## `plan`, `checks` and `asks`
+## `plan`, `checks`, `asks` and `trace`
 
 What a groomed ticket works from (`SymphonyElixir.TicketPlan`, `SymphonyElixir.TicketChecks`). A ticket is
 groomed when its history holds a `plan.written`; a ticket that holds none reads `plan: null`, `checks: []`
@@ -642,6 +642,19 @@ and the asks it has, if any.
 | `checks[].proved_by` | The newest proof: `by`, `test`, `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
 | `checks[].waived` | The waiver: `reason`, `event_id` and `at`. Null when the check was not waived. |
 | `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`, `control`: the ticket was created through `POST /api/v1/control/tickets`), `from` (the parent ticket or the message event), `at` and `event_id`. |
+
+`trace` is the loop a first plan goes through before it is written (`SymphonyElixir.Conductor.PlanTrace`):
+a draft, a fresh reviewer's trace of it, and a draft again while a major gap is open. It is null before
+the first draft, and stays after the plan is written.
+
+| Field | What it holds |
+| --- | --- |
+| `trace.state` | `drafting`, `tracing` (also while a traced draft is about to be published), `asking` (a question to the person is open, or is asked next) or `published` (the ticket has its plan). |
+| `trace.round` | The round the loop is in, from 1: the traces made, and one more while it works towards the next. |
+| `trace.majors_by_round` | The major gaps open after each trace, oldest first, such as `[7, 3]`. |
+| `trace.draft` | The newest draft, in the shape of `plan`, with its `checks` in the shape of `checks` above, all `open`. It is not the plan: `plan` stays null until it is published. |
+| `trace.segments` | The newest trace's path, in order: `id`, `name`, `where`, `exists` (`yes`, `partly`, `no`), `owner` (the check or sub-ticket that builds it, `none needed`, or null) and `tested_by`. |
+| `trace.gaps` | The gaps open after the newest trace: `id`, `segment` (a segment's `id`), `missing` and `severity` (`major`, `minor`). |
 
 A check the newest plan dropped is no longer listed; one it kept keeps its state. The summary of the
 ticket's history that every run's prompt carries opens, for a groomed ticket, with `Ask`, `Plan` and
@@ -661,6 +674,17 @@ when above 0), with the duration as `summary.detail`.
 
 ```json
 { "type": "tests.ran", "run_id": "run-impl-1", "payload": { "passed": 41, "failed": 1, "skipped": 2, "duration_ms": 95000 } }
+```
+
+A code review's `verdict.recorded` carries its `trace` in its `payload` (absent on a verdict with
+none, such as an approval carried to a new head): `segments`, the path the change lives on, `gaps`,
+what is missing on it, and `earlier`, what earlier reviews asked for, each with its `state`
+(`closed`, `partly` or `open`).
+
+```json
+{ "segments": [{ "id": "p1", "name": "The runner's key", "where": "the runner", "exists": "yes", "evidence": "lib/key.ex:12", "owner": "c1", "tested_by": "key_test.exs" }],
+  "gaps": [{ "id": "g1", "segment": "p1", "missing": "Nothing grants the key.", "would_cause": "The run stops.", "suggested_fix": "Grant it at dispatch.", "severity": "major", "needs_director": false }],
+  "earlier": [{ "id": "r41f2", "state": "closed", "proof": "lib/key.ex:20", "missing": "The error path is untested." }] }
 ```
 
 A call of the `run_checks` tool is a `checks.ran` event in the same place: `findings` (how many
@@ -1259,7 +1283,7 @@ its events, plus the workspace's git diff stat when the workspace exists. Like t
 case or by id: a ticket with none is `404` `ticket_not_found`. `junction` is optional; one that is not
 `grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `before_merge`, `message`, `sub_ticket_ended`, `final_check`, `child_message`, `during_run` or `before_park` is `400` `invalid_query`.
 
-At `grooming` the document is another one, since no run has worked on the ticket yet: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `labels`), `asks` (every `ask.recorded`, oldest first: `event_id`, `source`, `from`, `text`), the person's `decisions`, `notes` and `answers`, `parent` (null, or the parent ticket's `identifier`, `title`, current `plan` (`event_id`, `version`, `shape`, `layers`, `summary`, `text`, `sub_tickets`) and tagged `notes`), `siblings` (the parent's other sub-tickets that hold a tagged note: `identifier`, `title`, `phase`, `notes`), `layers` (each layer a plan may name: `name`, `means`; a plan may name none, and Symphony drops a name outside the list), `conductor`, `earlier_tries` (each earlier Grooming try on the ticket that wrote no plan, oldest first: `event_id`, `try`, `at` and the `reason` Symphony gave, such as why it refused the answer; empty on a first try) and `budget`. The Grooming turn itself also reads `code`: whether the repository is checked out in its working directory. The document also holds `sub_tickets`: the sub-tickets the ticket already has (`identifier`, `title`, `state`), for a split to adopt.
+At `grooming` the document is another one, since no run has worked on the ticket yet: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `labels`), `asks` (every `ask.recorded`, oldest first: `event_id`, `source`, `from`, `text`), the person's `decisions`, `notes` and `answers`, `parent` (null, or the parent ticket's `identifier`, `title`, current `plan` (`event_id`, `version`, `shape`, `layers`, `summary`, `text`, `sub_tickets`) and tagged `notes`), `siblings` (the parent's other sub-tickets that hold a tagged note: `identifier`, `title`, `phase`, `notes`), `layers` (each layer a plan may name: `name`, `means`; a plan may name none, and Symphony drops a name outside the list), `conductor`, `earlier_tries` (each earlier Grooming try on the ticket that wrote no plan, oldest first: `event_id`, `try`, `at` and the `reason` Symphony gave, such as why it refused the answer; empty on a first try) and `budget`. The Grooming turn itself also reads `code`: whether the repository is checked out in its working directory. It also reads `repositories` and `live` (every repository Symphony manages, and what runs now), which this read leaves out. The document also holds `messages` (each message the person sent on the ticket: `event_id`, `at`, `text`); in a sub-ticket's `parent`, `segments` (the parts of the parent's traced path this sub-ticket owns, with their neighbours); and, once a draft of the plan exists, `last_draft`, `last_trace` (its `segments` and `gaps`), `open_gaps` (the major gaps still open) and `publish_refused` (why Symphony could not publish the draft). The document also holds `sub_tickets`: the sub-tickets the ticket already has (`identifier`, `title`, `state`), for a split to adopt.
 
 At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is the tree's: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `phase` and `pull_request`: `merged`, `unmerged` or `none`), `asks`, `plan` (as a parent's at `grooming`), `checks` (each `id`, `kind`, `statement`, `type` and `state`: `open`, `proved` or `waived`), `sub_tickets` (each `identifier` and `state`, and for one Symphony tracks its `title`, `phase`, `pull_request`, `plan` (its plan's summary), `checks`, tagged `notes` and `asks`), `rounds` (`made`, `limit`, `left`), the person's `decisions`, `notes` and `answers`, `conductor` and `budget`.
 

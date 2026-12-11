@@ -563,7 +563,8 @@ public struct ConversationFactChip: View {
 
 extension ConversationFactChip: NamedComponent {}
 
-/// A review's verdict: its chip in its run's treatment ("Request changes": amber, the return arrow), then each
+/// A review's verdict: its chip in its run's treatment ("Request changes": amber, the return arrow), how many major
+/// gaps its trace found, then each
 /// finding's file with its lines.
 public struct ConversationVerdict: View {
     public var componentName = "conversation-verdict"
@@ -579,6 +580,10 @@ public struct ConversationVerdict: View {
     @ViewBuilder private var componentBody: some View {
         FlowLayout(spacing: DesignTokens.Space.s2, lineSpacing: DesignTokens.Space.s1) {
             Badge(status: verdict.state.status, word: verdict.word, symbol: verdict.state.badgeSymbol)
+            if !verdict.majorGaps.isEmpty {
+                ConversationFactChip(status: .problem, symbol: "exclamationmark.triangle", title: TraceGap.majorsText(verdict.majorGaps.count))
+                    .help(verdict.majorGaps.map(\.missing).joined(separator: "\n"))
+            }
             ForEach(Array(verdict.findings.enumerated()), id: \.offset) { _, finding in
                 if let name = finding.fileName {
                     ConversationFileChip(name: name, detail: finding.linesText)
@@ -592,7 +597,8 @@ public struct ConversationVerdict: View {
 
     private var accessibilityLabel: String {
         let files = verdict.findings.compactMap { finding in finding.fileName.map { name in finding.linesText.map { name + " lines " + $0 } ?? name } }
-        return (["Verdict: " + verdict.word] + files).joined(separator: ", ")
+        let gaps = verdict.majorGaps.isEmpty ? [] : [TraceGap.majorsText(verdict.majorGaps.count)]
+        return (["Verdict: " + verdict.word] + gaps + files).joined(separator: ", ")
     }
 }
 

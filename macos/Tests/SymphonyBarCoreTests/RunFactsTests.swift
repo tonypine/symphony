@@ -98,6 +98,19 @@ final class RunFactsTests: XCTestCase {
         XCTAssertEqual(blockedMarks[0].state.status, .idle)
     }
 
+    func testAReviewsVerdictCarriesTheMajorGapsItsTraceFound() throws {
+        let history = try XCTUnwrap(TicketEventsPayload.decode(Data(#"""
+            {"timeline": [{"id": "v1", "seq": 1, "at": "2026-10-18T10:03:00Z", "type": "verdict.recorded",
+             "payload": {"kind": "code_review", "outcome": "rework", "trace": {"segments": [{"id": "p1", "name": "Push", "exists": "no"}],
+              "gaps": [{"id": "g1", "missing": "Nothing starts it", "severity": "major"}, {"id": "g2", "missing": "A word", "severity": "minor"}]}},
+             "summary": {"title": "Sent back"}, "artifacts": [], "children": []}]}
+            """#.utf8)))
+        let event = try XCTUnwrap(history.events.first)
+        XCTAssertEqual(event.facts.gaps.map(\.missing), ["Nothing starts it", "A word"])
+        guard case let .verdict(verdict) = RunFact.facts(event).first?.kind else { return XCTFail("the verdict is not a fact") }
+        XCTAssertEqual(verdict.majorGaps, [TraceGap(id: "g1", missing: "Nothing starts it", isMajor: true)])
+    }
+
     func testAQAChecksEvidenceCountsMeasuresAndRealPicturesAreDrawnWhereRecorded() throws {
         let qa = try run("ticket-facts", "QA #1")
         let check = qa.steps[0]

@@ -62,10 +62,14 @@ defmodule SymphonyElixir.TicketPlan do
   @doc "Every version of the ticket's plan, oldest first, each as `current/1` gives the newest."
   @spec versions(ticket()) :: [map()]
   def versions(ticket) do
-    for %Event{} = event <- events(ticket, "plan.written") do
-      event.payload |> Map.drop(@machine_fields) |> Map.merge(%{event_id: event.id, at: event.at}) |> typed()
-    end
+    for %Event{} = event <- events(ticket, "plan.written"), do: version_read(event)
   end
+
+  @doc "The draft of a plan that `event` (a `plan.drafted`) holds, as `current/1` gives a plan."
+  @spec draft_read(Event.t()) :: map()
+  def draft_read(%Event{type: "plan.drafted"} = event), do: event |> version_read() |> Map.drop([:began_at, :answers, :update, :services])
+
+  defp version_read(event), do: event.payload |> Map.drop(@machine_fields) |> Map.merge(%{event_id: event.id, at: event.at}) |> typed()
 
   # Each check with its type (a plan with no checks, such as a split, reads as stored): a plan
   # written before checks had types reads with the one its
@@ -104,7 +108,8 @@ defmodule SymphonyElixir.TicketPlan do
   A new ask is what permits changing what the ticket must reach. The first version is free. A
   caller that records the new ask right after the version it permits says so with `new_ask: true`,
   and one whose version states its own reason for changing them (the Conductor's, at any turn) with
-  `change_outcomes: true`.
+  `change_outcomes: true`. A draft published as the plan (`draft/4`) keeps the ids its checks have
+  (`ids_kept: true`).
 
   A version written asks the PR and CI watcher to read the ticket now
   (`SymphonyElixir.PrWatch.read_ticket/2`): the code on its pull request is behind the new plan,
@@ -114,7 +119,8 @@ defmodule SymphonyElixir.TicketPlan do
   def write(repo_key, issue_id, plan, opts \\ []) when is_binary(issue_id) and is_map(plan) do
     history = issue_id |> RunStore.list_ticket_events(types: ["plan.written", "ask.recorded"]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
     earlier = stored_versions(history)
-    payload = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1) |> identified(earlier) |> placed(earlier)
+    {ids_kept?, opts} = Keyword.pop(opts, :ids_kept, false)
+    payload = versioned(plan, earlier, ids_kept?)
 
     {new_ask?, opts} = Keyword.pop(opts, :new_ask, false)
     {change?, opts} = Keyword.pop(opts, :change_outcomes, false)
@@ -131,6 +137,31 @@ defmodule SymphonyElixir.TicketPlan do
       :ok = PrWatch.read_ticket(repo_key, issue_id)
       {:ok, event}
     end
+  end
+
+  @doc """
+  Records `plan` as the next draft of the first plan of `repo_key`'s ticket `issue_id`: a
+  `plan.drafted` with the version it assigns, its checks named and refused as `write/4` does, so a
+  draft can be published as it stands. A check keeps the id an earlier draft gave it. No outcome of
+  an earlier draft binds. `plan` also holds the draft's own fields (`began_at`, `answers`, `update`,
+  `services`). A draft is no plan: only `write/4` makes one.
+  """
+  @spec draft(String.t(), String.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, term()}
+  def draft(repo_key, issue_id, plan, opts) when is_binary(issue_id) and is_map(plan) do
+    earlier = for %Event{payload: payload} <- events(issue_id, "plan.drafted"), do: payload
+    payload = versioned(plan, earlier, false)
+
+    with :ok <- sized(payload),
+         {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
+         :ok <- coherent(valid, []),
+         do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
+  end
+
+  # The plan with the version after `earlier`, and its checks' ids: the ones it comes with, or the
+  # ones the earlier versions leave it.
+  defp versioned(plan, earlier, ids_kept?) do
+    plan = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1)
+    if ids_kept?, do: plan, else: plan |> identified(earlier) |> placed(earlier)
   end
 
   # A plan a person can read: no more checks or sub-tickets than the limits.

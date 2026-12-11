@@ -633,7 +633,9 @@ only, keyed by run id: what a run that changed code changed, read from git alone
 start and end heads, its commits on the first parent and the files that differ between its start
 head and the working tree it left, untracked ones included, each with its status), `attempt.pushed`,
 `verdict.recorded` (machine only: an agent never records a verdict; a code review's carries its
-findings, each with its file and line range, its comments and unread files, and QA's its summary,
+findings, each with its file and line range, its comments, unread files and `trace` (the path the
+change lives on: its `segments`, the `gaps` on it, and `earlier`, what earlier reviews asked for,
+each marked `closed`, `partly` or `open`), and QA's its summary,
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
@@ -693,10 +695,22 @@ Symphony makes through the Director's free move and its guards, asking nothing, 
 run that moved the ticket keeps that run from starting;
 at `grooming`, before the first run of a ticket with no plan and no run of its own, the turn runs
 in the ticket's workspace with read-only tools and its answer holds the ticket's plan, which
-Symphony records as `plan.written` after recording the ask as `ask.recorded`: a try that writes
-neither a plan nor a question is counted in a status note that says why, the ticket is groomed
-again at its next dispatch with that reason in its facts, and after 2 such tries it starts without
-a plan; a plan of shape `split` is carried out
+Symphony records as a draft (`plan.drafted`) after recording the ask as `ask.recorded`; a draft is
+not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh read-only session with
+none of Symphony's tools traces the newest draft from end to end (`plan.traced`: the segments of its
+path and its gaps, `major` or `minor`, with each major gap of the trace before marked closed, partly
+closed or open), a draft with an open major gap is drafted again, and one with none is written as
+`plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
+next draft reads). An ask, a message or an answer in a person's own words that comes after the newest
+draft's turn began is drafted again before anything is published. After 5 traces, or two in a row that
+left 2 or more open major gaps and no fewer than the trace before, Symphony asks the person one question
+(go on with the plan as it stands, trace it again, or their own words). No step that stops before the
+plan is written leaves a run behind, in the run history or on the ticket. A step that writes neither a
+draft, a trace nor a question is counted in a status note that says why and taken again at the next
+dispatch with that reason in its facts, and after 2 in a row Symphony asks the person; a provider at its
+usage limit (which the dispatch gate reads), an unreachable model API, a record that cannot be read and a
+Symphony about to restart are waited for and counted as nothing. Only an ask too long to record starts a
+run without a plan; a plan of shape `split` is carried out
 instead of a first run: its sub-tickets are created under the ticket, which then waits on them; on
 such a ticket the junctions `sub_ticket_ended` and `final_check` run outside any dispatch (and
 `sub_ticket_ended` on any ticket a sub-ticket that blocked it ended on, whatever its state and
@@ -2297,15 +2311,17 @@ validation evidence the ticket's runs recorded on Symphony's record (its `eviden
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
 rules) and the change against the ticket's acceptance criteria, scope and intent, and MUST return a
 structured verdict of `approve`, `request_changes`, or `block`. Reviewer
-sessions SHOULD expose only read-only scoped Linear/GitHub tools, plus the `review_verdict` tool
+sessions MUST be read-only and SHOULD expose only read-only scoped Linear/GitHub tools, plus the `review_verdict` tool
 through which the reviewer records its verdict: its input schema is the verdict contract (a
 `verdict` enum, `findings` with `file`, `line_range`, `quoted_snippet`, `summary` and
 `suggested_fix`, `comments` notes, a `reason`, and `checks`: each check of the ticket's plan, by
-its id, stated `proved` or not with its `evidence`), it MUST refuse an `approve` while a check of
+its id, stated `proved` or not with its `evidence`, and a `trace`: the path the change lives on and
+the gaps on it), it MUST refuse an `approve` with no `trace` or whose trace leaves a major gap open,
+it MUST refuse an `approve` while a check of
 the plan is unstated or stated unproved, naming those checks (the checks a review answers for are
 the plan's checks but the ones a person waived and the ones QA proves, `qa_step` and
 `design_match`; a change request that Symphony turns into an approval because its findings were all
-against recorded decisions meets the same rule), it answers a verdict it cannot read with the
+against recorded decisions meets the same rules), it answers a verdict it cannot read with the
 parser's error so the reviewer can call it again in the same turn, and the last verdict a turn
 recorded wins over the turn's text, even when the turn then failed. A verdict scraped as JSON from
 the reviewer's final message is the fallback for a turn that recorded none. Both are read leniently
@@ -2341,9 +2357,26 @@ an `approve`, `request_changes` or `block` verdict): a finding on lines that did
 marked "missed earlier" in the findings comment and counted on the verdict (`previous_head`,
 `missed_earlier`, `missed_findings`), and the verdict's summary shows both counts.
 
+A review MUST judge the change before it is shown what earlier reviews found: its first turn is
+given neither the Conductor's instructions nor an earlier review's findings, and its tools read
+neither the ticket's events nor the pull request's comments. The ask, the plan and the path the plan
+traced, its checks, the Director's decisions and messages, the pull request's text and the diff are
+given. While a change request stands (no approval, QA verdict or Restart came since), a second turn of the
+same session is given what the standing change requests asked for, their findings and major gaps less
+the ones a later review marked closed, and marks each one in its trace's `earlier`; the second turn's
+verdict is the review's, and the first's is never recorded. One left unmarked is asked about once
+more and then counts as open, and an open one keeps the verdict from being an approve. Every turn
+after a session's first goes on with the same conversation.
+
+A gap outside the diff lives in the trace only, never in `findings`. A major gap, the review's own or
+an earlier one still open, makes the verdict a change request even with no finding; Symphony says it
+in the comment it posts. A rework run's `findings` step prints what the standing change requests
+still ask for, and its coding turn's prompt carries it; a run on a host gets those verdicts in the
+ticket context sent at dispatch.
+
 Reviewer outcome handling MUST distinguish a `block` from an inconclusive review. Reviewer parse
 failures, turn-budget failures, self-check turns that retract every finding, and a change request
-whose findings stay unverifiable after the re-quote turn SHOULD be classified as
+whose findings stay unverifiable after the re-quote turn and that names no major gap SHOULD be classified as
 `review_agent_inconclusive`, with a cause (`ReviewAgent.inconclusive_cause/1`) recorded on the
 verdict and on the run. How Code Review routes each verdict, and retries and then escalates an
 inconclusive review, is in Section 7.6.
@@ -4137,8 +4170,10 @@ Rules:
   is `ask` (the default is `inform`) MUST pause the ticket in `Code Review` on a `Needs Decision`
   hold recommending QA; otherwise the approval routes at once. A deepened verdict an earlier version
   recorded (a second pass with no move) on a head no move has routed since MUST be routed once by
-  the next dispatch, without reviewing again. A reviewer `block`, and an inconclusive review that ran out of retries, MUST pause the ticket on a
-  `Needs Decision` hold recommending `Rework`. Every escalation hold's confirmation continues into
+  the next dispatch, without reviewing again. A reviewer `block`, an inconclusive review that ran out of retries, and the
+  fifth change request since the last approval, decision of the Director or Restart MUST pause the ticket on a
+  `Needs Decision` hold recommending `Rework`. After that fifth one, only a pick of the confirmation may
+  carry the head into QA unreviewed; any other answer that leaves the ticket in `Code Review` gets it a new review. Every escalation hold's confirmation continues into
   the QA state; its redirect sends the ticket to `Rework`. The Code Review reviewer judges the code
   and the change against the ticket's acceptance criteria, scope and intent; no reviewer runs
   before the push.
@@ -7664,8 +7699,9 @@ Minimum endpoints:
     (`junction: "message"`) whose `parent` is the message. A ticket that has no plan and never ran
     (with the `grooming` junction on, not finished, no question open) is groomed first, outside any
     dispatch, and the message is answered once its plan exists; its first run then works from that
-    plan and is not given the message. A Grooming there that writes no plan is a failed try of the
-    message, never one of the dispatch's Grooming tries. A message is the only way a filed ticket's
+    plan and is not given the message. Its steps are the same loop a dispatch takes (Section 4.1.11),
+    each starting at once after the one before; the message stays owed, is in the facts of each of
+    them, and a step that fails is no failed try of the message. A message is the only way a filed ticket's
     ask changes: Symphony never reads its Linear description, title or comments back into it. That turn may record a new plan version and the message as an ask, steer or stop the
     working run, change the ticket's sub-tickets or waive a check; on a finished ticket it may only
     reply or have a new, related ticket created. A turn that fails is tried again with the reason

@@ -89,7 +89,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   tokens.
   """
 
-  alias SymphonyElixir.Conductor.{Filing, Tree}
+  alias SymphonyElixir.Conductor.{Filing, PlanTrace, Tree}
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents}
@@ -163,7 +163,8 @@ defmodule SymphonyElixir.Conductor.Facts do
   @spec plan_rule() :: String.t()
   def plan_rule, do: @plan_rule
 
-  @plan_text_max 6_000
+  # What was asked and the plan reach a turn whole: at least as long as both may be.
+  @plan_text_max 100_000
   @max_siblings 20
   # The key `SymphonyElixir.Conductor.Grooming` counts a failed try under: `grooming.try:<n>`.
   @grooming_try_key "grooming.try:"
@@ -532,9 +533,10 @@ defmodule SymphonyElixir.Conductor.Facts do
       ticket: %{identifier: record.issue_identifier, title: record.title, url: record.url, repo: record.repo_key, labels: record.labels},
       asks: for(ask <- TicketPlan.ask(events), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: ask.text})),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
+      messages: messages(events),
       notes: person_notes(events),
       answers: answers(events),
-      parent: parent && parent_facts(parent),
+      parent: parent && Map.merge(parent_facts(parent), parent_trace(parent, record)),
       sub_tickets: sub_tickets(record, records),
       siblings: siblings(record, parent, records),
       layers: for({name, means} <- @layers, do: %{name: Atom.to_string(name), means: means}),
@@ -542,6 +544,100 @@ defmodule SymphonyElixir.Conductor.Facts do
       earlier_tries: earlier_tries(events),
       budget: budget(record, events, opts)
     }
+    |> Map.merge(last_draft(PlanTrace.draft(events), events))
+  end
+
+  @doc """
+  What the reviewer of `draft` (a `plan.drafted`) reads of the ticket `record` with these `events`
+  (`SymphonyElixir.Conductor.PlanTrace`): what was asked, what the Director said since, and the draft's
+  plan. Nothing says that there were rounds before, or that the draft is not the first.
+  """
+  @spec plan_trace(map(), Event.t(), [Event.t()]) :: map()
+  def plan_trace(record, %Event{payload: draft}, events) do
+    record = TicketState.normalize(record)
+
+    %{
+      ticket: %{identifier: record.issue_identifier, title: record.title, repo: record.repo_key},
+      asks: for(ask <- TicketPlan.ask(events), do: ask.text),
+      messages: Enum.map(messages(events), & &1.text) ++ loop_words(events),
+      decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
+      answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
+      plan: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :sub_tickets])
+    }
+  end
+
+  # The answers to the questions other than the loop's own, whose words would tell of its rounds.
+  defp own_answers(events) do
+    asked = loop_questions(events)
+    Enum.reject(events, &(&1.type == "question.answered" and payload(&1, :question_id) in asked))
+  end
+
+  # What the Director answered the loop in words of their own: part of what is asked.
+  defp loop_words(events) do
+    asked = loop_questions(events)
+
+    for %Event{type: "question.answered"} = answered <- events,
+        payload(answered, :question_id) in asked,
+        is_nil(payload(answered, :option)),
+        text = payload(answered, :answer),
+        do: cut(text, @message_text_max)
+  end
+
+  defp loop_questions(events) do
+    for %Event{type: "question.asked"} = asked <- events, PlanTrace.loop_question?(asked.payload), do: payload(asked, :question_id)
+  end
+
+  defp messages(events) do
+    for %Event{type: "message.sent"} = message <- events, do: %{event_id: message.id, at: iso8601(message.at), text: cut(payload(message, :text), @message_text_max)}
+  end
+
+  # The newest draft of the plan, its trace, the major gaps open now, and why Symphony did not
+  # publish it, when it did not.
+  defp last_draft(nil, _events), do: %{}
+
+  defp last_draft(%Event{id: id, payload: draft}, events) do
+    trace = Enum.find(events, &(&1.type == "plan.traced" and payload(&1, :draft_id) == id))
+    refused = Enum.find(events, &(&1.type == "plan.publish_refused" and payload(&1, :draft_id) == id))
+
+    drop_nil(%{
+      last_draft: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :size, :sub_tickets, :answers]),
+      last_trace: trace && Map.take(trace.payload, [:segments, :gaps]),
+      open_gaps: PlanTrace.open_majors(events),
+      publish_refused: refused && payload(refused, :reason)
+    })
+  end
+
+  # The parts of the parent's traced plan this ticket owns, with the segments beside them.
+  defp parent_trace(parent, record) do
+    events = events(parent.issue_id)
+    traced = PlanTrace.trace(events)
+
+    with %Event{payload: %{segments: segments}} <- traced,
+         key when is_binary(key) <- entry_key(TicketPlan.current(events), record),
+         [_ | _] = owned <- beside(segments, key) do
+      %{segments: owned}
+    else
+      _none -> %{}
+    end
+  end
+
+  # The key the parent's plan gives this ticket: its entry names it, or has its title.
+  defp entry_key(nil, _record), do: nil
+
+  defp entry_key(plan, record) do
+    entries = Map.get(plan, :sub_tickets) || []
+
+    entry =
+      Enum.find(entries, &(is_binary(Map.get(&1, :identifier)) and &1.identifier == record.issue_identifier)) ||
+        Enum.find(entries, &(is_nil(Map.get(&1, :identifier)) and &1.title == record.title))
+
+    entry && entry.key
+  end
+
+  # The segments `key` owns, each with the one before and the one after it, in the path's order.
+  defp beside(segments, key) do
+    owned = for {segment, at} <- Enum.with_index(segments), key in String.split(segment[:owner] || "", ~r/\W+/), near <- [at - 1, at, at + 1], into: MapSet.new(), do: near
+    for {segment, at} <- Enum.with_index(segments), MapSet.member?(owned, at), do: segment
   end
 
   # The Grooming tries that wrote no plan, each with the note that says why: the next try reads the
@@ -712,7 +808,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       %{
         event_id: answered.id,
         question: payload(answered, :title) || Map.get(titles, payload(answered, :question_id)),
-        answer: cut(payload(answered, :answer), @text_max),
+        answer: cut(payload(answered, :answer), @message_text_max),
         option: payload(answered, :option)
       }
     end)

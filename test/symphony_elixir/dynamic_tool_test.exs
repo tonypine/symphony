@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.Codex.DynamicToolTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.TestSupport.ReviewTrace
+
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema
@@ -43,22 +45,41 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       refute "review_verdict" in Enum.map(DynamicTool.tool_specs(), & &1["name"])
       refute "review_verdict" in Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
 
-      response = DynamicTool.execute("review_verdict", %{"verdict" => "approve"}, issue: %Issue{id: "issue-current"}, review_verdict_sink: self())
+      response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "trace" => ReviewTrace.trace()}, issue: %Issue{id: "issue-current"}, review_verdict_sink: self())
 
       assert %{"error" => %{"code" => "tool_scope_rejected", "tool" => "review_verdict", "message" => message}} = Jason.decode!(response["output"])
       assert message =~ "only a reviewer session"
 
       response =
-        DynamicTool.execute("review_verdict", %{"verdict" => "approve"}, issue: %Issue{id: "issue-current"}, tool_scope: :qa, review_verdict_sink: self())
+        DynamicTool.execute("review_verdict", %{"verdict" => "approve", "trace" => ReviewTrace.trace()}, issue: %Issue{id: "issue-current"}, tool_scope: :qa, review_verdict_sink: self())
 
       assert %{"error" => %{"code" => "tool_scope_rejected"}} = Jason.decode!(response["output"])
       refute_received {:review_verdict, _result}
     end
 
+    test "the reviewer is not given the ticket's history or the pull request's comments; QA and the Conductor are" do
+      kept = ["ticket_events", "github_list_pr_comments", "github_list_pr_review_comments", "github_list_pr_reviews"]
+      names = fn scope -> Enum.map(DynamicTool.tool_specs(scope), & &1["name"]) end
+
+      for tool <- kept do
+        refute tool in names.(:read_only)
+        response = DynamicTool.execute(tool, %{}, issue: %Issue{id: "issue-current"}, tool_scope: :read_only)
+        assert %{"error" => %{"code" => "tool_scope_rejected"}} = Jason.decode!(response["output"])
+
+        for scope <- [:qa, :conductor] do
+          assert tool in names.(scope)
+          response = DynamicTool.execute(tool, %{}, issue: %Issue{id: "issue-current"}, tool_scope: scope)
+          refute response["output"] =~ "tool_scope_rejected"
+        end
+      end
+
+      assert "ticket_plan" in names.(:read_only)
+    end
+
     test "records a readable verdict with the reviewer process and refuses one it cannot read" do
       opts = [issue: %Issue{id: "issue-current"}, tool_scope: :read_only, review_verdict_sink: self()]
 
-      response = DynamicTool.execute("review_verdict", %{"verdict" => "Approved", "comments" => ["Nit."]}, opts)
+      response = DynamicTool.execute("review_verdict", %{"verdict" => "Approved", "comments" => ["Nit."], "trace" => ReviewTrace.trace()}, opts)
 
       assert response["success"]
       assert %{"recorded" => true, "verdict" => "approve"} = Jason.decode!(response["output"])
@@ -84,7 +105,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         refute_received {:review_verdict, _result}
       end
 
-      response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "score" => 3}, opts)
+      response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "trace" => ReviewTrace.trace(), "score" => 3}, opts)
       assert %{"error" => %{"code" => "unexpected_arguments"}} = Jason.decode!(response["output"])
       refute_received {:review_verdict, _result}
     end
@@ -108,21 +129,21 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       for opts <- [[issue: %Issue{id: issue_id}], [issue: %Issue{}, issue_id: issue_id]] do
         opts = opts ++ [tool_scope: :read_only, review_verdict_sink: self()]
-        response = DynamicTool.execute("review_verdict", %{"verdict" => "approve"}, opts)
+        response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "trace" => ReviewTrace.trace()}, opts)
 
         assert %{"error" => %{"code" => "invalid_review_verdict", "message" => message}} = Jason.decode!(response["output"])
         assert message =~ "approve needs every check of the plan stated as proved in `checks`, and c1 is not."
         refute_received {:review_verdict, _result}
 
         checks = [%{"id" => "c1", "proved" => true, "evidence" => "The description's second paragraph."}]
-        response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "checks" => checks}, opts)
+        response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => checks}, opts)
         assert %{"recorded" => true} = Jason.decode!(response["output"])
         assert_received {:review_verdict, %{verdict: :approve, checks: [%{id: "c1", proved: true}]}}
       end
     end
 
     test "is unavailable in a reviewer session with no process to record to" do
-      response = DynamicTool.execute("review_verdict", %{"verdict" => "approve"}, issue: %Issue{id: "issue-current"}, tool_scope: :read_only)
+      response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "trace" => ReviewTrace.trace()}, issue: %Issue{id: "issue-current"}, tool_scope: :read_only)
 
       assert %{"error" => %{"code" => "review_verdict_unavailable"}} = Jason.decode!(response["output"])
     end
@@ -751,6 +772,20 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert %{"error" => %{"code" => "tool_scope_rejected", "scope" => "qa", "message" => message}} = Jason.decode!(response["output"])
       assert message =~ "Report findings in your qa_verdict call instead."
+    end
+
+    # The ticket's record would tell the reviewer of a plan's draft about the rounds before.
+    test "the plan trace scope has no tool of Symphony's" do
+      assert DynamicTool.tool_specs(:plan_trace) == []
+
+      for tool <- Enum.map(DynamicTool.tool_specs(:conductor), & &1["name"]) do
+        response = DynamicTool.execute(tool, %{}, issue: %Issue{id: "issue-current"}, tool_scope: :plan_trace)
+        assert %{"error" => %{"code" => "tool_scope_rejected"}} = Jason.decode!(response["output"])
+      end
+
+      response = DynamicTool.execute("ticket_events", %{}, issue: %Issue{id: "issue-current"}, tool_scope: :plan_trace)
+      assert %{"error" => %{"scope" => "plan_trace", "message" => message}} = Jason.decode!(response["output"])
+      assert message =~ "ticket_events is not available to it"
     end
 
     test "no scope lists a qa driver tool: QA runs on a host, through the ui_* tools" do

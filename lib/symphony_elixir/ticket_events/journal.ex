@@ -89,6 +89,9 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "conductor.intervention" => "note",
     "ask.recorded" => "note",
     "plan.written" => "note",
+    "plan.drafted" => "note",
+    "plan.traced" => "note",
+    "plan.publish_refused" => "note",
     "check.proved" => "finding",
     "check.waived" => "finding",
     "check.reopened" => "finding"

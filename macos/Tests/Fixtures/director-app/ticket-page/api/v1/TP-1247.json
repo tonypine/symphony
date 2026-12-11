@@ -409,5 +409,57 @@
       "at": "2026-10-08T09:45:40Z",
       "event_id": "a2"
     }
-  ]
+  ],
+  "trace": {
+    "state": "published",
+    "round": 3,
+    "majors_by_round": [
+      7,
+      3,
+      0
+    ],
+    "draft": null,
+    "segments": [
+      {
+        "id": "s1",
+        "name": "The pause a person or a rule sets",
+        "where": "Symphony",
+        "exists": "yes",
+        "owner": "none needed",
+        "tested_by": "The pause tests"
+      },
+      {
+        "id": "s2",
+        "name": "Who set it, in the ticket's data",
+        "where": "Symphony",
+        "exists": "partly",
+        "owner": "c2",
+        "tested_by": "A test of a pause a rule set"
+      },
+      {
+        "id": "s3",
+        "name": "The paused line on the ticket's page",
+        "where": "the Mac app",
+        "exists": "no",
+        "owner": "c1",
+        "tested_by": "PausedLineTests"
+      },
+      {
+        "id": "s4",
+        "name": "What the Director reads",
+        "where": "the Mac app",
+        "exists": "no",
+        "owner": "c4",
+        "tested_by": "QA on a paused ticket"
+      }
+    ],
+    "gaps": [
+      {
+        "id": "g1",
+        "segment": "s2",
+        "missing": "A pause set before this change names nobody",
+        "severity": "minor"
+      }
+    ]
+  }
 }

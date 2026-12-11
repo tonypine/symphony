@@ -138,10 +138,12 @@ public struct TicketDetailsRead: Equatable, Decodable {
     public var checks: [TicketCheckRead]
     /// What was asked, oldest first.
     public var asks: [TicketAskRead]
+    /// The plan's trace; nil before the plan's first draft, and from a Symphony that traces none.
+    public var trace: TicketTraceRead?
 
     public init(
         repoKey: String? = nil, ticket: TicketRecordRead? = nil, brief: TicketBriefRead? = nil, workspace: TicketWorkspaceRead? = nil,
-        plan: TicketPlanRead? = nil, checks: [TicketCheckRead] = [], asks: [TicketAskRead] = []
+        plan: TicketPlanRead? = nil, checks: [TicketCheckRead] = [], asks: [TicketAskRead] = [], trace: TicketTraceRead? = nil
     ) {
         self.repoKey = repoKey
         self.ticket = ticket
@@ -150,10 +152,11 @@ public struct TicketDetailsRead: Equatable, Decodable {
         self.plan = plan
         self.checks = checks
         self.asks = asks
+        self.trace = trace
     }
 
     private enum CodingKeys: String, CodingKey {
-        case ticket, brief, workspace, plan, checks, asks
+        case ticket, brief, workspace, plan, checks, asks, trace
         case repoKey = "repo_key"
     }
 
@@ -167,6 +170,7 @@ public struct TicketDetailsRead: Equatable, Decodable {
         plan = (try? container.decodeIfPresent(TicketPlanRead.self, forKey: .plan)) ?? nil
         checks = ((try? container.decodeIfPresent(LossyList<TicketCheckRead>.self, forKey: .checks)) ?? nil)?.items ?? []
         asks = ((try? container.decodeIfPresent(LossyList<TicketAskRead>.self, forKey: .asks)) ?? nil)?.items ?? []
+        trace = (try? container.decodeIfPresent(TicketTraceRead.self, forKey: .trace)) ?? nil
     }
 
     /// The fields of a ticket read (`GET /api/v1/:issue_identifier`); nil for anything but a JSON object.

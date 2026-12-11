@@ -73,7 +73,8 @@ defmodule SymphonyElixir.Situation do
   require Logger
 
   alias SymphonyElixir.AgentProviders
-  alias SymphonyElixir.{CiWait, Config, PrDecision, RunStore, TicketEvents, TicketPullRequest, TicketState}
+  alias SymphonyElixir.{CiWait, Config, PrDecision, Questions, RunStore, TicketEvents, TicketPullRequest, TicketState}
+  alias SymphonyElixir.Conductor.{Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.{DependsOn, Order}
   alias SymphonyElixir.Linear.Issue
@@ -728,7 +729,7 @@ defmodule SymphonyElixir.Situation do
     started = open_run(ctx.events)
 
     case answer_pickup(started, ctx.events) do
-      nil -> working(running, started, ctx)
+      nil -> if tracing?(started, ctx.events), do: tracing(running, started, ctx), else: working(running, started, ctx)
       pickup -> picking_up(running, started, pickup)
     end
   end
@@ -1395,6 +1396,18 @@ defmodule SymphonyElixir.Situation do
 
     base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
     |> Map.merge(%{run: run, step: step && Map.take(step, [:id, :title])})
+  end
+
+  # The dispatch takes a step of the loop the ticket's first plan goes through
+  # (`SymphonyElixir.Conductor.PlanTrace`): no run of its own ever started, and the Conductor drafts or
+  # traces the plan now, or did before.
+  defp tracing?(started, events) do
+    Grooming.due?(:implementation, events) and (PlanTrace.draft(events) != nil or match?(%Event{payload: %{junction: junction}} when junction in ["grooming", "plan_trace"], started))
+  end
+
+  defp tracing(running, started, ctx) do
+    round = PlanTrace.round(ctx.events, Questions.normalize(ctx.record.questions))
+    base("working", "Tracing the plan", "Round #{round} of the plan's trace.", "The first run starts once a trace finds no major gap.", (started && started.at) || running[:started_at])
   end
 
   defp working_word(%{setting_up: true}, _step), do: "Setting up sandbox"
