@@ -100,7 +100,9 @@ defmodule SymphonyElixir.ChangedCoverage do
 
     case {modules, tests} do
       {[], []} ->
-        deps.info.("no changed lib/ module to check")
+        # ExUnit's own summary on a line of its own: a reader of the output (the step runner's) sees that no
+        # test ran because none was to run, not a command that never got to its tests.
+        deps.info.("no changed lib/ module to check\n0 tests, 0 failures")
         :ok
 
       {_modules, []} ->
