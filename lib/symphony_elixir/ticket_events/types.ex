@@ -33,7 +33,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
     * a code review's `findings`, each with its `summary`, its `file`, its `line_range` (`start` and
       `end`, 1-based), the `quoted_snippet`, the `suggested_fix`, the recorded `decision` it is about
       and, once the pull request was reviewed before, `since_last_review` (`changed` or
-      `unchanged`); its `comments` (the change request's lines) and the `unread_files`;
+      `unchanged`); its `comments` (the change request's lines), the `unread_files` and the `trace`
+      of the path the change lives on (`SymphonyElixir.TraceRecord`);
     * QA's `summary`, its `steps` (each with its `name`, `status`, `details`, `evidence`,
       `environment` and an epic review's `check`, `gap`, `defect` and `blocked_by`; a verdict
       stored before it may carry the older `checklist` flag) and its
@@ -761,6 +762,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           comments: {:list, :string},
           unread_files: {:list, :string},
           checks: {:list, @review_check},
+          trace: {:map, SymphonyElixir.TraceRecord.event_fields()},
           summary: :string,
           steps: {:list, @qa_step},
           qa_findings: {:list, @qa_finding},

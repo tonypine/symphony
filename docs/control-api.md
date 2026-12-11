@@ -663,6 +663,17 @@ when above 0), with the duration as `summary.detail`.
 { "type": "tests.ran", "run_id": "run-impl-1", "payload": { "passed": 41, "failed": 1, "skipped": 2, "duration_ms": 95000 } }
 ```
 
+A code review's `verdict.recorded` carries its `trace` in its `payload` (absent on a verdict with
+none, such as an approval carried to a new head): `segments`, the path the change lives on, `gaps`,
+what is missing on it, and `earlier`, what earlier reviews asked for, each with its `state`
+(`closed`, `partly` or `open`).
+
+```json
+{ "segments": [{ "id": "p1", "name": "The runner's key", "where": "the runner", "exists": "yes", "evidence": "lib/key.ex:12", "owner": "c1", "tested_by": "key_test.exs" }],
+  "gaps": [{ "id": "g1", "segment": "p1", "missing": "Nothing grants the key.", "would_cause": "The run stops.", "suggested_fix": "Grant it at dispatch.", "severity": "major", "needs_director": false }],
+  "earlier": [{ "id": "r1f2", "state": "closed", "proof": "lib/key.ex:20", "missing": "The error path is untested." }] }
+```
+
 A call of the `run_checks` tool is a `checks.ran` event in the same place: `findings` (how many
 findings its static checks returned) and `formatted` (how many files it formatted), both required
 integers of 0 or more. Only the tool records it, never `ticket_record`. Its `summary.title` reads

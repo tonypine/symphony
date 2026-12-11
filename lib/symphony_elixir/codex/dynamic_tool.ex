@@ -644,6 +644,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
                      "manifest_check"
                    ])
 
+  # What the reviewer is not given: the ticket's history and the pull request's comments hold what
+  # earlier reviews found, and a review judges the change before it reads them
+  # (`SymphonyElixir.ReviewAgent`).
+  @kept_from_reviewer MapSet.new(["ticket_events", "github_list_pr_comments", "github_list_pr_review_comments", "github_list_pr_reviews"])
+  @reviewer_tools @read_only_tools |> MapSet.union(@ticket_tools) |> MapSet.difference(@kept_from_reviewer)
+
   # The QA agent reads like the reviewer and may attach evidence files; it never
   # moves the issue, comments, or writes to GitHub.
   @qa_tools MapSet.put(@read_only_tools, "linear_attach_file")
@@ -693,7 +699,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   @spec tool_specs(:default | :read_only | :conductor | :qa | nil) :: [map()]
   # The reviewer (`SymphonyElixir.ReviewAgent`) reads, and records its verdict with `review_verdict`.
-  def tool_specs(:read_only), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ [Verdict.tool_spec()]
+  def tool_specs(:read_only), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @reviewer_tools)) ++ [Verdict.tool_spec()]
 
   # A Conductor turn reads like the reviewer, records no verdict, and looks at the code through
   # Symphony (it has no file tool of its own).
@@ -815,9 +821,14 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp authorize_tool_scope(tool, opts), do: scope_allows(Keyword.get(opts, :tool_scope), tool)
 
-  # A scoped session calls its scope's tools and the ticket tools, nothing else.
-  defp scope_allows(scope, tool) when scope in [:read_only, :conductor] do
-    if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, scope, tool}}
+  # A scoped session calls its scope's tools, nothing else; but for the reviewer, the ticket tools are
+  # among them.
+  defp scope_allows(:read_only, tool) do
+    if MapSet.member?(@reviewer_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :read_only, tool}}
+  end
+
+  defp scope_allows(:conductor, tool) do
+    if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :conductor, tool}}
   end
 
   defp scope_allows(:qa, tool) do

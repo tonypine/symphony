@@ -2,7 +2,9 @@ defmodule SymphonyElixir.PhaseSteps.Findings do
   @moduledoc """
   What the `findings` step of a rework run reads from the ticket's ledger, before any code is
   written (`SymphonyElixir.PhaseSteps`, the built-in command `Phases.findings_command/0`): the open
-  findings by class, kept as the step's output, and the failures that came back.
+  findings by class and what Code Review's change requests still ask for
+  (`SymphonyElixir.CodeReview.ChangeRequests`), kept as the step's output, and the failures that
+  came back.
 
   A failure came back when QA failed the ticket on the same thing in two QA runs (two findings of
   one run are one failure), its last finding is still open or reopened, and no answered Question of
@@ -15,6 +17,7 @@ defmodule SymphonyElixir.PhaseSteps.Findings do
   (`SymphonyElixir.PhaseSteps.machine_resume/1`).
   """
 
+  alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketEvents.Event
@@ -34,8 +37,20 @@ defmodule SymphonyElixir.PhaseSteps.Findings do
   @spec read([Event.t()], [map()]) :: %{output: String.t(), repeats: [repeat()]}
   def read(events, answered) when is_list(events) and is_list(answered) do
     findings = TicketEvents.findings(events)
-    %{output: output(findings), repeats: repeats(events, findings, answered)}
+    %{output: output(findings) <> section(requested_changes(events)), repeats: repeats(events, findings, answered)}
   end
+
+  @doc "What Code Review's standing change requests still ask for, as the code step's prompt carries it; nil when nothing."
+  @spec requested_changes([Event.t()]) :: String.t() | nil
+  def requested_changes(events) do
+    case ChangeRequests.open(events) do
+      [] -> nil
+      requested -> ChangeRequests.render(requested)
+    end
+  end
+
+  defp section(nil), do: ""
+  defp section(requested), do: "\nCode Review asked for these changes:\n" <> requested <> "\n"
 
   @doc "Whether `question` is one the findings step asked (`question/2`)."
   @spec asked_here?(map()) :: boolean()

@@ -2,6 +2,7 @@ defmodule SymphonyElixir.TicketEvents.VerdictFactsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.{QaAgent, ReviewAgent, TicketSignals, TicketState}
+  alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, Types, VerdictFacts}
 
   @finding %{
@@ -81,6 +82,13 @@ defmodule SymphonyElixir.TicketEvents.VerdictFactsTest do
 
     test "an approval with nothing said carries no typed field" do
       assert VerdictFacts.review(%{verdict: :approve, findings: [], comments: []}) == %{}
+
+      trace = ReviewTrace.parsed(ReviewTrace.trace_with_gap())
+      untested = %{trace | segments: Enum.map(trace.segments, &%{&1 | owner: nil, tested_by: nil})}
+      payload = recorded("code_review", "request_changes", facts: VerdictFacts.review(%{trace: untested}))
+      assert [segment] = payload.trace.segments
+      refute Map.has_key?(segment, :owner)
+      assert %{gaps: [%{id: "g1", severity: "major", needs_director: false}], earlier: []} = payload.trace
       assert VerdictFacts.review(nil) == %{}
       assert recorded("code_review", "approve", facts: %{}) == %{kind: "code_review", outcome: "approve", head: "abc1234"}
     end
