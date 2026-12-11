@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.TestRunner.GoTest do
   @moduledoc """
   The `SymphonyElixir.TestRunner.Adapter` of `go test` (`tool: go`): a test file's names
-  (`{test_names}`, for `-run`) are the test functions it declares (`func TestX(t *testing.T)`).
+  (`{test_names}`, for `-run`) are the test functions it declares (`SymphonyElixir.TestRunner.GoTests`).
   `-json` is added to the command, and `parse/1` reads its event stream.
 
   A test counts once, as its top-level `pass`, `fail` or `skip` event (a subtest is part of its
@@ -12,8 +12,9 @@ defmodule SymphonyElixir.TestRunner.GoTest do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
+  alias SymphonyElixir.TestRunner.GoTests
+
   @failure_line_limit 20
-  @test_function ~r/^func\s+(Test\w*)\s*\(\s*\w+\s+\*testing\.T\s*\)/m
   @marker ~r/^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)|--- (?:FAIL|PASS|SKIP)|FAIL|PASS|ok\s)/
   @location ~r/(\S+_test\.go:\d+)/
 
@@ -24,14 +25,14 @@ defmodule SymphonyElixir.TestRunner.GoTest do
   def report_arguments(_setup), do: ["-json"]
 
   @impl true
-  def test_names(files, project_dir), do: files |> Enum.flat_map(&test_functions(project_dir, &1)) |> Enum.uniq()
+  def tests_in(_file, source), do: GoTests.read(source)
 
-  @doc "The test functions the Go test file at `path` (relative to `project_dir`) declares."
-  @spec test_functions(Path.t(), String.t()) :: [String.t()]
-  def test_functions(project_dir, path) do
-    case File.read(Path.join(project_dir, path)) do
-      {:ok, source} -> @test_function |> Regex.scan(source, capture: :all_but_first) |> List.flatten()
-      {:error, _reason} -> []
+  @impl true
+  def built_source(file, source, machine) do
+    case GoTests.built_on?(file, source, machine) do
+      true -> source
+      false -> nil
+      nil -> :unknown
     end
   end
 

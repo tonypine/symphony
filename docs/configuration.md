@@ -3650,14 +3650,16 @@ records the check as proved when it finds nothing, and names the files that hold
 finds some; a proved one whose text is found again is opened again. A check a run recorded as
 proved by a test, or by an attached file of the repository, counts only while what the proof rests
 on is something Symphony saw: the newest run that was given the test's file (a test step of the
-step list, or a `run_tests` call) passed it with no test skipped or excluded, and the attached
+step list, or a `run_tests` call) passed it and did not skip or exclude the test, the test the proof
+names is in the checkout (committed or not; on a host, in the run's own checkout), and the attached
 file is still in the checkout. A skipped test, a test no such run was given (a manifest with no
 test runner runs none), a `test` that names no file (`<test file>: <test name>` does) and a file
 that left the branch all leave the check unproved: the step fails with the reason (`skipped`,
 `never ran`, `failed`, `test not found`, the file that is gone), and Symphony records a
-`check.reopened`, so the check reads open on the ticket until it is proved anew. No test
-framework's reader names the tests it skipped, so a skip anywhere in the run that covered the file
-counts; running that file alone with `run_tests` settles it. The failure says how each
+`check.reopened`, so the check reads open on the ticket until it is proved anew. A run that names
+the tests it skipped (`mix cover.changed` does: `tests_not_run`) refuses only a proof by one of
+them, or by a file it ran no test of. Other frameworks' readers name none, so a skip anywhere in the
+run that covered the file counts; running that file alone with `run_tests` settles it. The failure says how each
 check is proved, and that a check nothing can prove this way is the Conductor's to waive: its
 answer's `waive` (each a `check_id` and a `reason`) is read at every turn, a watch turn's too (a
 `plan_checks` step that fails again wakes one, `step_failed_twice`), and recorded as `check.waived`. Outcomes bind: Symphony refuses the
@@ -4171,12 +4173,44 @@ entry's `tool`, and adds the arguments its reader needs (a report file) after th
 | `tool` | Reads | Added to the command |
 | --- | --- | --- |
 | `exunit` | the text output | nothing |
-| `gradle` | the JUnit XML of `<module>/build/test-results/<task>/` the run wrote; `{test_names}` are the test classes | nothing |
-| `swift` | the xUnit report; `{test_names}` are `<Target>.<File>` | `--parallel --xunit-output <report>` |
-| `go` | the JSON event stream; `{test_names}` are the files' test functions | `-json` |
+| `gradle` | the JUnit XML of `<module>/build/test-results/<task>/` the run wrote; `{test_names}` are the classes of the files that hold tests, in Kotlin or Java | nothing |
+| `swift` | the xUnit report; `{test_names}` are a filter for each XCTest class, Swift Testing suite and `@Test` function of the files (`^\w+\.ShiftTests/`) | `--parallel --xunit-output <report>` |
+| `go` | the JSON event stream; `{test_names}` are the files' test functions, fuzz tests and checked examples | `-json` |
 | `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
-| `jest` | the JSON report | `--json --outputFile=<report>` |
+| `jest` | the JSON report | `--json --outputFile=<report>`, and `--runTestsByPath` when it is given test files |
 | any other | the exit status: one passed or one failed test named after the runner | nothing |
+
+Symphony picks the tests of the files it is given; nobody passes it a name. A runner whose command
+names `{files}` runs them by path. For one whose command names `{test_names}`, it reads the names in
+the files themselves, whatever the files are called, with comments and strings left out:
+
+- a file that is gone from the workspace is left out;
+- a file with no test (a helper) is left to the runner's `related` command, or, for a runner with
+  none, makes the command run without names;
+- a file whose tests cannot all be read (a class that may inherit tests, a name made as it runs)
+  makes the command run without names: every word of it that holds `{test_names}` is dropped, with
+  the option before it, so the whole target runs;
+- a file this machine does not build (a `_windows_test.go`, a `//go:build` line, a Swift file wholly
+  inside `#if os(Linux)`) is not run on this host: its step says so, it is no failure, and it is not
+  among the files that ran;
+- a file whose tests are behind a build condition Symphony cannot tell (a build tag such as
+  `//go:build integration`, Swift's `#if canImport(X)`) runs without names too, and is never among
+  the files that ran: its step says "Not counted as run", and it proves nothing;
+- a tier left with no file is skipped.
+
+A command that exits 0 and runs no test passes when no test file was picked for it: its step is
+`passed` with a `reason`, "Passed, no tests to run", or "No test results read" when its results could
+not be read. When test files were picked for it, it is an error: the filter matched nothing. Tests
+that were all skipped or excluded are no error, and prove nothing. A failed test that passes when
+the command runs it again alone fails nothing.
+
+### The `list_tests` tool
+
+A coding run lists the tests of test files with `list_tests`, which takes `files` (at most 50) and
+runs nothing. For each file it answers its `tests`, each with its `name`, its `line` and `computed`
+when the name is made as the tests run (given then as the file writes it); or why it cannot list them (`unknown`). It reads every language a runner
+above has names for, and Elixir, Vitest and Jest, on any host. It is where a proof's test name comes
+from.
 
 ### The `manifest_check` tool
 

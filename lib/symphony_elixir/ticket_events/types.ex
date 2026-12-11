@@ -128,7 +128,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
   why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
   empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
-  the central list names the test files that failed (`failed_files`). A test step of the central list that ran names the test files it was given (`test_files`, at most 100) and how many tests it skipped or excluded (`tests_skipped`): what a proof by a test rests on (`SymphonyElixir.CheckProof`). Those fields are `conditional`: each is
+  the central list names the test files that failed (`failed_files`). A test step of the central list that ran names the test files it was given (`test_files`, at most 100) and how many tests it skipped or excluded (`tests_skipped`), with those of its files it can name (`tests_not_run`; a file alone when none of its tests ran): what a proof by a test rests on (`SymphonyElixir.CheckProof`). Those fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
   by mode. A machine step's output is kept as an artifact of the `step_output` kind
   (`SymphonyElixir.Artifacts`) on its `step.completed`; an agent step's slice of the session
@@ -500,6 +500,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @check_proofs ~w(test qa design attached search)
   # The types a check is written in (`SymphonyElixir.CheckType.types/0`).
   @check_types ~w(test qa_step design_match removed)
+  # The tests a test run skipped or excluded (`SymphonyElixir.TestRunner.not_run_of_picked/1`).
+  @test_not_run {:map, [file: {:string, 500}, line: {:optional, :non_neg_integer}, name: {:optional, {:string, 500}}]}
+  @tests_not_run {:list, @test_not_run, 100}
   # `SymphonyElixir.CheckProof.reasons/0`: why a proof by a test, an attachment or a search does not hold.
   @unproved_reasons ~w(skipped never_ran failed test_not_found attachment_removed nothing_attached found_again)
   # How a check was proved: as a plan says, or by the sub-tickets a split ticket finished through
@@ -943,6 +946,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           failed_files: {:list, {:string, 500}, 100},
           test_files: {:list, {:string, 500}, 100},
           tests_skipped: :non_neg_integer,
+          tests_not_run: @tests_not_run,
           result: @step_answer,
           results: {:list, {:map, [step: :non_neg_integer] ++ @step_answer_fields}, 20},
           plan:
@@ -974,7 +978,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
                 printed: {:optional, {:string, 1_200}}
               ]}, 10}
         ] ++ @signal,
-      conditional: [returns_to: {:outcome, "failed"}, question_id: {:outcome, "paused"}, reason: {:outcome, "skipped", ["failed", "paused", "empty"]}],
+      conditional: [returns_to: {:outcome, "failed"}, question_id: {:outcome, "paused"}, reason: {:outcome, "skipped", ["failed", "paused", "empty", "passed"]}],
       agent_values: @agent_steps,
       idempotency: :writer
     },
@@ -1005,7 +1009,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
         skipped: :non_neg_integer,
         duration_ms: :non_neg_integer,
         files: {:list, {:string, 500}, 100},
-        failed_files: {:list, {:string, 500}, 100}
+        failed_files: {:list, {:string, 500}, 100},
+        tests_not_run: @tests_not_run
       ],
       idempotency: :writer
     },

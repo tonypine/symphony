@@ -26,6 +26,9 @@ while IFS= read -r path; do
     # (DesignTokensCatalogTests, CatalogCounterpartsTests): a story added to the catalog alone must meet them.
     macos/Sources/* | macos/Tests/* | macos/Package.swift | test/fixtures/api/* | .xcode-version | docs/design/catalog/* | \
       docs/design/catalog-counterparts.md | macos/Gallery/component-variations.txt) unit=true ;;
+    # What Symphony reads a Swift file's tests with, which the unit tests' job compares with Swift's own list.
+    lib/symphony_elixir/test_runner/swift_tests.ex | lib/symphony_elixir/test_runner/source_code.ex | lib/symphony_elixir/test_runner/build_condition.ex | \
+      scripts/ci/swift-tests-check.exs | test/fixtures/swift_tests/*) unit=true ;;
   esac
   case "$path" in
     macos/Package.swift | macos/Makefile | .xcode-version | lib/symphony_elixir/agent_tmp_dir.ex) sandbox=true ;;

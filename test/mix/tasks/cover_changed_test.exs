@@ -102,7 +102,7 @@ defmodule Mix.Tasks.Cover.ChangedTest do
     assert :ok = Changed.run([])
 
     assert_received {:mix_shell, :info, ["cover.changed: skipped SymphonyElixir.ChangedCoverage.Runner: in mix.exs test_coverage ignore_modules"]}
-    assert_received {:mix_shell, :info, ["cover.changed: no changed lib/ module to check"]}
+    assert_received {:mix_shell, :info, ["cover.changed: no changed lib/ module to check\n0 tests, 0 failures"]}
   end
 
   test "raises when a changed module is below 100%" do

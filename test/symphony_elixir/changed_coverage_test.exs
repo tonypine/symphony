@@ -211,6 +211,18 @@ defmodule SymphonyElixir.ChangedCoverageTest do
              ChangedCoverage.run([], deps(%{git: git}))
   end
 
+  test "a run that passes ends with one summary of its parts, after the tests they skipped or excluded" do
+    part = fn [{"part-1", _tests}], _modules ->
+      [
+        %{name: "part-1", status: 0, output: "5 tests, 0 failures, 1 skipped (2 excluded)\n", not_run: ["not run: test/a_test.exs:3: adds"]},
+        %{name: "part-2", status: 0, output: "3 tests, 0 failures (1 excluded)\n", not_run: []}
+      ]
+    end
+
+    assert :ok = ChangedCoverage.run([], deps(%{run_parts: part}))
+    assert "8 tests passed in 2 part(s)\nnot run: test/a_test.exs:3: adds\n8 tests, 0 failures, 1 skipped (3 excluded)" in infos()
+  end
+
   test "passes without running tests when no lib/ module changed" do
     git = fn
       ["merge-base" | _] -> {:ok, "abc123\n"}
@@ -220,7 +232,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
     assert :ok = ChangedCoverage.run([], deps(%{git: git}))
     refute_received {:run_parts, _parts, _modules}
-    assert infos() == ["no changed lib/ module to check"]
+    assert infos() == ["no changed lib/ module to check\n0 tests, 0 failures"]
   end
 
   test "with no module to check, runs the changed tests and the tests of the changed lib/ files without coverage" do
@@ -393,7 +405,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
       lines = infos()
       assert "1 test(s) failed beside the others and passed alone:\n  #{@foo_12}" in lines
-      assert "5 tests ran in 1 part(s)" in lines
+      assert "5 tests ran in 1 part(s)\n5 tests, 0 failures" in lines
       assert "every changed module is at 100.00%" in lines
     end
 

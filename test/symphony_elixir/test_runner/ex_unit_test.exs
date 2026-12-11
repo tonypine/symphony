@@ -66,4 +66,74 @@ defmodule SymphonyElixir.TestRunner.ExUnitTest do
     assert ExUnitAdapter.read_results(%{output: "== Compilation error in file lib/x.ex ==\n** (CompileError) undefined"}) == :none
     assert ExUnitAdapter.parse("  1) test cut short (M)") == {nil, [%{test: "test cut short (M)", location: nil, lines: []}], nil}
   end
+
+  test "Elixir 1.19's summary, with the excluded apart from the tests" do
+    counts = fn line -> line |> ExUnitAdapter.parse() |> elem(0) end
+    assert counts.("0 failures (3 excluded)\n") == %{passed: 0, failed: 0, skipped: 0, excluded: 3}
+    assert counts.("5 tests, 1 failure, 1 skipped (2 excluded)\n") == %{passed: 3, failed: 1, skipped: 1, excluded: 2}
+    assert counts.("2 properties, 3 tests, 0 failures, 2 invalid, 1 skipped (2 excluded)\n") == %{passed: 2, failed: 2, skipped: 1, excluded: 2}
+  end
+
+  test "the tests a run names as not run are read from its output, a file alone when none of its tests ran" do
+    not_run = [%{file: "test/a_test.exs"}, %{file: "test/a_test.exs", line: 3, name: "a: b adds"}]
+    output = "cover.changed: 2 tests passed\n" <> Enum.map_join(not_run, "\n", &ExUnitAdapter.not_run_line/1) <> "\n\e[32m2 tests, 0 failures\e[0m\n"
+    assert ExUnitAdapter.tests_not_run(output) == not_run
+    assert ExUnitAdapter.tests_not_run("2 tests, 0 failures\n") == []
+  end
+
+  test "a file's tests are read by Elixir's parser, one whose name is made as it runs said so" do
+    source = ~S"""
+    defmodule ATest do
+      # test "in a comment", do: :ok
+      @moduledoc ~s(test "in a string", do: :ok)
+      use ExUnit.Case
+
+      describe "a shift" do
+        test "adds \"one\"", %{made_up_atom_nothing_else_names: _a} do
+          assert :another_made_up_atom
+        end
+
+        test ~s(says "why"), do: assert(true)
+        test "waits for its code"
+
+        for n <- [1, 2] do
+          test "adds #{n}", do: assert(unquote(n))
+        end
+
+        test @name, do: assert(true)
+      end
+
+      describe "of #{@kind}" do
+        test "works", do: assert(true)
+        test "over " <>
+               "lines", do: assert(true)
+      end
+
+      property "holds", do: assert(true)
+      doctest A
+    end
+    """
+
+    assert {:ok, %{select: ["test/a_test.exs"], tests: tests}} = ExUnitAdapter.tests_in("test/a_test.exs", source)
+
+    assert tests == [
+             %{name: ~s(a shift adds "one"), line: 7},
+             %{name: ~s(a shift says "why"), line: 11},
+             %{name: "a shift waits for its code", line: 12},
+             %{name: ~S(a shift adds #{n}), line: 15, computed: true},
+             %{name: "a shift @name", line: 18, computed: true},
+             %{name: ~S(of #{@kind} works), line: 22, computed: true},
+             %{name: ~S(of #{@kind} test "over " <>), line: 23, computed: true},
+             %{name: "holds", line: 27},
+             %{name: "doctest", line: 28, computed: true}
+           ]
+
+    assert_raise ArgumentError, fn -> String.to_existing_atom("made_up_atom_nothing" <> "_else_names") end
+    assert ExUnitAdapter.tests_in("test/a_test.exs", "defmodule A do\n") == :unknown
+  end
+
+  test "the tests read in this file are the ones ExUnit has of it" do
+    {:ok, %{tests: tests}} = ExUnitAdapter.tests_in("test/a_test.exs", File.read!(__ENV__.file))
+    assert Enum.sort(Enum.map(tests, &"test #{&1.name}")) == Enum.sort(Enum.map(__MODULE__.__ex_unit__().tests, &to_string(&1.name)))
+  end
 end

@@ -22,7 +22,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       repository its checkout no longer holds): the refusal `SymphonyElixir.ChecksHold.refused/4`
       records, on the checks of those ids that are still open and on those whose proof Symphony
       finds not to hold (`SymphonyElixir.CheckProof.unproved/3`, the proofs by a test judged again
-      from its own record), with `found_again`, the ids of the proved `removed` checks whose
+      from its own record), with `missing_tests`, the ids of the checks whose proof names a test
+      its checkout does not hold, and `found_again`, the ids of the proved `removed` checks whose
       search finds their text in the checkout again;
     * `checks.searched` (`check_ids`, the open `removed` checks of the plan whose search found
       nothing in the run's checkout, and the `head`): each is recorded as proved by the search
@@ -313,9 +314,10 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     events = with {:error, _reason} <- RunStore.list_ticket_events(progress.issue_id, []), do: []
     claims = Enum.filter(TicketJourney.proof_claims(progress.issue_id), &(&1.id in payload.check_ids))
     # Reports are applied in order, so the record holds every test run the runner saw before it
-    # refused: the proofs are judged here again, and only the checkout's files on the runner's word.
+    # refused: the proofs are judged here again, and only what the checkout holds on the runner's word.
     searched = fn claim -> if claim.id in payload.found_again, do: "the search for `#{claim.search}` finds it in the run's checkout again." end
-    failing = CheckProof.unproved(claims, events, &(&1 not in payload.missing_files), searched)
+    missing_test = fn claim -> if claim.id in payload.missing_tests, do: "the run's checkout does not hold `#{claim.proved_by.test}`" end
+    failing = CheckProof.unproved(claims, events, &(&1 not in payload.missing_files), searched, missing_test)
     open = Enum.filter(TicketJourney.unproved(progress.issue_id), &(&1.id in payload.check_ids))
 
     # What follows a refusal (`:retry` or `:ask`) the runner reads from `GET unproved_checks`.
@@ -452,11 +454,21 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     head = Map.get(payload, "head")
 
     missing = Map.get(payload, "missing_files") || []
+    # A runner of before 2026-12-10 does not say it.
+    missing_tests = Map.get(payload, "missing_tests") || []
     found_again = Map.get(payload, "found_again") || []
 
-    if strings?(ids) and head?(head) and strings?(missing) and strings?(found_again),
-      do: {:ok, %{check_ids: ids, head: head, missing_files: missing, found_again: found_again}},
-      else: {:error, ["payload needs check_ids as strings, head as 40 hex digits or nothing, and missing_files and found_again as strings or nothing"]}
+    if strings?(ids) and head?(head) and strings?(missing) and strings?(missing_tests) and strings?(found_again),
+      do:
+        {:ok,
+         %{
+           check_ids: ids,
+           head: head,
+           missing_files: missing,
+           missing_tests: missing_tests,
+           found_again: found_again
+         }},
+      else: {:error, ["payload needs check_ids as strings, head as 40 hex digits or nothing, and missing_files, missing_tests and found_again as strings or nothing"]}
   end
 
   defp check_payload(_run_id, "checks.searched", %{"check_ids" => [_ | _] = ids} = payload, _actor) do

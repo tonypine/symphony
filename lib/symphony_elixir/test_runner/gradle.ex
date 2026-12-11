@@ -1,8 +1,8 @@
 defmodule SymphonyElixir.TestRunner.Gradle do
   @moduledoc """
   The `SymphonyElixir.TestRunner.Adapter` of a Gradle build (`tool: gradle`), one module or many.
-  A test file's name (`{test_names}`, for `--tests`) is its class: the `package` line of the file
-  plus the file's name.
+  A test file's names (`{test_names}`, for `--tests`) are the classes of tests it declares
+  (`SymphonyElixir.TestRunner.JvmTests`).
 
   The results are the JUnit XML of `<module>/build/test-results/<task>/`, only the files this run
   wrote. A file's module is the nearest directory above it holding `build.gradle(.kts)`; a module
@@ -14,16 +14,15 @@ defmodule SymphonyElixir.TestRunner.Gradle do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.JUnitReport
+  alias SymphonyElixir.TestRunner.{JUnitReport, JvmTests}
 
-  @test_source ~r{(?:^|/)src/test/(?:kotlin|java)/(.+)\.(?:kt|java)$}
   @build_files ["build.gradle.kts", "build.gradle"]
 
   @impl true
   def name, do: "gradle"
 
   @impl true
-  def test_names(files, project_dir), do: files |> Enum.map(&test_class(project_dir, &1)) |> Enum.uniq()
+  def tests_in(file, source), do: JvmTests.read(file, source)
 
   @impl true
   def read_results(%{project_dir: project_dir, files: files, started_at: started_at}) do
@@ -34,32 +33,6 @@ defmodule SymphonyElixir.TestRunner.Gradle do
     |> Enum.filter(&written_since?(&1, started_at))
     |> JUnitReport.read_files()
   end
-
-  @doc "The class `--tests` names for the test file `path`: its `package` line plus its name, else the directories under `src/test/<language>/` (the file's name alone outside them)."
-  @spec test_class(Path.t(), String.t()) :: String.t()
-  def test_class(project_dir, path) do
-    relative =
-      case Regex.run(@test_source, path, capture: :all_but_first) do
-        [relative] -> relative
-        nil -> Path.rootname(Path.basename(path))
-      end
-
-    name = Path.basename(relative)
-
-    case project_dir |> Path.join(path) |> File.read() |> package() do
-      nil -> String.replace(relative, "/", ".")
-      package -> package <> "." <> name
-    end
-  end
-
-  defp package({:ok, source}) do
-    case Regex.run(~r/^\s*package\s+([\w.]+)/m, source, capture: :all_but_first) do
-      [package] -> package
-      nil -> nil
-    end
-  end
-
-  defp package({:error, _reason}), do: nil
 
   # The nearest directory above `path`, up to the build's root, holding a build file: "" for the root.
   defp module_dir(project_dir, path) do

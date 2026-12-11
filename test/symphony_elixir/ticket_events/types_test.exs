@@ -147,7 +147,9 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
       refute "tests.ran" in Types.agent_types("implementation")
-      assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100)}"
+
+      assert Types.shape("tests.ran") ==
+               "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100), tests_not_run?: [{file: string(500), line?: integer, name?: string(500)}] (at most 100)}"
     end
 
     test "a Conductor lookup of the code is a Conductor turn's alone, and never one ticket_record takes" do
@@ -771,20 +773,20 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert {:error, {:invalid_payload, [:reason]}} = completed.(%{outcome: "skipped"})
 
       # Each is refused on any other outcome.
-      assert {:error, {:invalid_payload, [:returns_to, :question_id, :reason]}} =
+      assert {:error, {:invalid_payload, [:returns_to, :question_id]}} =
                completed.(%{outcome: "passed", returns_to: "code", question_id: "q-1", reason: "why"})
 
       assert {:error, {:invalid_payload, [:outcome]}} = completed.(%{outcome: "done"})
       assert {:error, {:invalid_payload, [:outcome]}} = completed.(%{})
     end
 
-    test "a failed step may say why; a passed one may not" do
+    test "a failed step may say why, and a passed one what it did not run" do
       completed = fn attrs -> Types.validate("step.completed", Map.merge(%{step_id: "look", title: "Look", mode: "orchestrated"}, attrs), :machine, nil) end
 
       assert {:ok, %{reason: "gave no answer"}} = completed.(%{outcome: "failed", returns_to: "review", reason: "gave no answer"})
       assert {:ok, %{returns_to: "review"}} = completed.(%{outcome: "failed", returns_to: "review"})
       assert {:ok, %{reason: "why"}} = completed.(%{outcome: "paused", question_id: "q", reason: "why"})
-      assert {:error, {:invalid_payload, [:reason]}} = completed.(%{outcome: "passed", reason: "why"})
+      assert {:ok, %{reason: "Passed, no tests to run"}} = completed.(%{outcome: "passed", reason: "Passed, no tests to run"})
       assert %{required_when: %{field: "outcome", equals: "skipped"}} = Enum.find(Types.schema("step.completed").optional, &(&1.name == "reason"))
     end
 
@@ -937,7 +939,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       completed = Types.shape("step.completed")
       assert completed =~ "returns_to?: string(200) (required when outcome is failed)"
-      assert completed =~ "reason?: string(300) (required when outcome is skipped, allowed when failed or paused or empty)"
+      assert completed =~ "reason?: string(300) (required when outcome is skipped, allowed when failed or paused or empty or passed)"
       assert completed =~ "result?: step_answer,"
       assert completed =~ "[{step: integer, status: pass|fail|blocked|skipped|unprovable|plan_mismatch, expected?: string(1500)"
       assert completed =~ "(at most 30)"
@@ -955,7 +957,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert Types.shape("hold.set") =~ "waits_on?: object"
       assert %{name: "mode", agent_values: ["delegated"], values: ~w(machine orchestrated delegated)} = Enum.find(Types.schema("step.started").required, &(&1.name == "mode"))
 
-      assert %{required_when: %{field: "outcome", equals: "skipped"}, allowed_when: ["failed", "paused", "empty"]} =
+      assert %{required_when: %{field: "outcome", equals: "skipped"}, allowed_when: ["failed", "paused", "empty", "passed"]} =
                Enum.find(Types.schema("step.completed").optional, &(&1.name == "reason"))
     end
   end

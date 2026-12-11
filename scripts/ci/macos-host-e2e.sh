@@ -322,9 +322,10 @@ PLIST
   stage "the resumed turn reached the model" "[ -f $work/signals/waiting-answer-changed ]"
   touch "$work/signals/answer-changed"
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
-  stage "run_tests ran" "grep -q '\"assistant_messages\": 6' $work/logs/model-requests.jsonl"
-  # The happy path has no tool error: run_tests (reply 5) answered without one.
-  $requests landed "$work/logs/model-requests.jsonl" 6 || fail "run_tests answered with a tool error"
+  stage "run_tests ran" "grep -q '\"assistant_messages\": 7' $work/logs/model-requests.jsonl"
+  # The happy path has no tool error: list_tests (reply 5) and run_tests (reply 6) answered without one.
+  $requests landed "$work/logs/model-requests.jsonl" 6 || fail "list_tests answered with a tool error"
+  $requests landed "$work/logs/model-requests.jsonl" 7 || fail "run_tests answered with a tool error"
   # The resumed Write, with the grant the answer gave, landed: no tool error, and the file is there.
   stage "the resumed Write landed" "$requests landed $work/logs/model-requests.jsonl 4 2>/dev/null && sudo test -f $sandbox_home/workspace/.github/workflows/greet.yml"
   $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"

@@ -643,7 +643,7 @@ which a verdict stored before them still reads from), `decision.requested`,
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
-`failed`, both required, and optionally `skipped`, `duration_ms`, the test `files` that ran and the `failed_files` among them;
+`failed`, both required, and optionally `skipped`, `duration_ms`, the test `files` that ran, the `failed_files` among them and their `tests_not_run`, skipped or excluded, when the framework names them;
 the `run_tests` tool alone records it, from its test framework's results, so each one is a test run
 Symphony saw), `checks.ran` (one call of the
 `run_checks` tool, which alone records it: how many `findings` its static checks returned and how
@@ -2550,12 +2550,14 @@ The QA agent:
   before the handoff from what Symphony itself saw, never from what a run wrote: a proof by a test
   counts only when the newest run that was given its test file (a test step of the step list, whose
   `step.completed` names its `test_files` and `tests_skipped`, or a `run_tests` call's `tests.ran`)
-  passed that file with no test skipped or excluded; a file no such run was given never ran (a
-  manifest with no test runner runs none), and a `test` that names no file is not found. A proof by
+  passed that file and did not skip or exclude the test; a file no such run was given never ran (a
+  manifest with no test runner runs none), and a `test` that names no file, or one the checkout does
+  not hold, is not found. A proof by
   an attachment counts when its `evidence` is an event of the ticket, or a file the checkout still
   holds. A proof that does not hold MUST fail the step with its reason and MUST be recorded as a
-  `check.reopened`, so the check reads open. No test framework's reader names the skipped tests, so
-  a skip anywhere in the run that covered the file leaves the proof unproved. A plan whose layers
+  `check.reopened`, so the check reads open. When the run names the tests it left out
+  (`tests_not_run`), one of them, or any test of a file it left out whole, proves nothing; when it
+  does not, a skip anywhere in the run that covered the file leaves the proof unproved. A plan whose layers
   hold `screen` or `gallery` MUST NOT be scoped to "nothing on screen". A path match alone MUST NOT start the `macos_app` QA pass of a groomed ticket whose plan says nothing on screen changes, holds no check QA proves (`proof: qa` or `design`) and is not asked live; a `qa:macos_app` label still runs it. The Linear description of
   such a ticket is a projection Symphony writes and no run reads: `## Ask` (every ask, word for
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
@@ -5439,7 +5441,8 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   `plan_checks` step, with the proved checks whose proof the step judges (`proof_claims`, each with
   what it `rests_on`). The runner judges them against the test runs of its own reports and its
   checkout; its `checks.refused` report names the attached files the checkout lost
-  (`missing_files`) and the proved `removed` checks whose text its search found again
+  (`missing_files`), the checks whose proof names a test the checkout does not hold
+  (`missing_tests`) and the proved `removed` checks whose text its search found again
   (`found_again`), its `checks.searched` report names the open `removed` checks whose search found
   nothing, which Symphony records as proved, and Symphony judges the proofs by a test again from its own record when it
   applies the report.
@@ -6011,7 +6014,13 @@ Scoped GitHub tool extension contract:
   latest `step.started` of `code`, else the run's `run.started`) and a file whose last run failed at
   most 3 more times, reading only the ticket's record,
   and MUST return the counts and the failures only, bounded, never the full output. It records the
-  result on the ticket as `tests.ran` with the files that ran.
+  result on the ticket as `tests.ran` with the files that ran. It MUST take files and never test
+  names: the service picks the tests from the files' own contents, MUST run the whole target when it
+  cannot read them all, and MUST NOT count a file the host does not build, or may not build, as run.
+- `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and
+  line, as the service itself picks them, saying so when it cannot list them.
+- A test step whose command passes MUST pass when it was given no test file, saying when no test ran
+  or no result was read, and MUST fail when it was given test files and ran none of their tests.
 - `run_checks`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's) and MUST
   take no argument: it works on the files the workspace changed against its base, the ones the step
   list gives its own steps, deleted ones left out. It MUST find what to run from the workspace (the
