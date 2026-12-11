@@ -11,7 +11,7 @@ import XCTest
 // Each test is one phase of a scenario. The harness names the running app (its bundle and process)
 // and what the phase expects in a JSON file whose path it passes as SYMPHONY_E2E_PHASE (through
 // xcodebuild's TEST_RUNNER_ prefix). Without it the tests skip, so the scheme's other runs (the
-// manifest's HomeDragTests) never run them. They never launch an app: the app
+// manifest's, for HomeTests) never run them. They never launch an app: the app
 // they drive is the harness's, with its own environment, and a test that finds it not running fails
 // rather than open one with the Mac's.
 

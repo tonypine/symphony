@@ -133,15 +133,13 @@ defmodule SymphonyElixir.RepoManifest.Product do
     A product's end-to-end suite (`products[].e2e`): one suite, run whole by the End-to-end tests
     step when a change touches the product. Which of its tests run is the tool's own business,
     never the manifest's. `needs`: `:desktop` runs it as a desktop job of the macOS host,
-    `:emulator` on an Android emulator. `grants`: the OS grants (`"accessibility"`,
-    `"screen-capture"`) a desktop suite's UI test runner needs, which the host gives it while the
-    suite runs.
+    `:emulator` on an Android emulator.
     """
 
     @enforce_keys [:tool, :run]
-    defstruct tool: nil, run: nil, needs: [], grants: []
+    defstruct tool: nil, run: nil, needs: []
 
-    @type t :: %__MODULE__{tool: String.t(), run: String.t(), needs: [:desktop | :emulator], grants: [String.t()]}
+    @type t :: %__MODULE__{tool: String.t(), run: String.t(), needs: [:desktop | :emulator]}
   end
 
   @enforce_keys [:name, :kind, :path]
@@ -254,6 +252,6 @@ defmodule SymphonyElixir.RepoManifest.Product do
   defp e2e(nil), do: nil
 
   defp e2e(%{"tool" => tool, "run" => run} = e2e) do
-    %E2e{tool: tool, run: run, needs: Enum.map(e2e["needs"] || [], &Map.fetch!(@needs, &1)), grants: Enum.uniq(e2e["grants"] || [])}
+    %E2e{tool: tool, run: run, needs: Enum.map(e2e["needs"] || [], &Map.fetch!(@needs, &1))}
   end
 end

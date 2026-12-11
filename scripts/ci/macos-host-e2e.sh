@@ -10,7 +10,7 @@
 #   2. start the scripted model (scripts/ci/host-e2e/scripted_model.py) on the loopback;
 #   3. start a headless Symphony over the memory tracker with one repository (a fixture checkout
 #      whose manifest pins erlang, elixir and xcodegen, holds a mix.lock with one Hex package, a
-#      test command and a desktop e2e suite with grants [accessibility, screen-capture]);
+#      test command and a desktop e2e suite);
 #   4. mint an enrolment token, write it and the agent channel's address into
 #      /etc/symphony-agent, install the agent as a launchd daemon and wait for its first report;
 #   5. file a ticket; the scripted agent's edit of a protected path is refused, it asks the Director
@@ -25,7 +25,7 @@
 #      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
 #      through the proxy with the CA store, MIX_HOME/HEX_HOME in the home; run_tests and the test
 #      step with the runtimes; Claude Code's files under CLAUDE_CODE_TMPDIR and none in /tmp; the
-#      desktop job ran with its grants;
+#      desktop job ran its XCUITest;
 #   7. teardown (--teardown), then scripts/ci/macos-host-leftovers.sh fails on anything left.
 #
 # What it relies on:
@@ -41,10 +41,6 @@
 #      the agent and every sandbox trust it (/etc/symphony-agent/ca-bundle.pem). /etc/ssl/cert.pem
 #      is never touched.
 #   D. Claude connected: SYMPHONY_CLAUDE_TOKEN at Symphony's start.
-# TCC: the desktop job's grants are written into the system TCC.db, which needs SIP off. The
-# cirruslabs macOS images ship with SIP off (their image build disables it from recovery mode,
-# unattended: macos-image-templates' disable-sip template), and a tart clone keeps it; no person
-# boots recovery. scripts/ci/macos-host-e2e-setup.sh checks it.
 set -eu
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -336,11 +332,6 @@ PLIST
   stage "the resumed Write landed" "$requests landed $work/logs/model-requests.jsonl 4 2>/dev/null && sudo test -f $sandbox_home/workspace/.github/workflows/greet.yml"
   $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
   stage "the code step passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
-  stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
-  stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
-  tcc_left="$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
-    "SELECT service || ' ' || client FROM access WHERE client LIKE 'test.symphony.e2e.%'")"
-  [ -z "$tcc_left" ] || fail "TCC grants left for the fixture's test runner: $tcc_left"
   # Room for the desktop job to wait while a CI step holds the screen (the update test: 25 minutes).
   stage "the End-to-end tests step passed (XCUITest as the desktop user)" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'" 2400
 
@@ -350,7 +341,7 @@ PLIST
   fi
   [ "$(shasum -a 256 /etc/ssl/cert.pem)" = "$(cat "$work/cert.pem.sha256")" ] || fail "/etc/ssl/cert.pem changed"
   stage "the next turn opened with the changed answer" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"question.answer_corrected\" and e[\"payload\"].get(\"delivery_id\")==\"$question_id:1\" for e in json.load(sys.stdin)[\"events\"]))'"
-  log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop grants"
+  log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop suite"
 
   # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run
   # ends and the agent removes the sandbox, which teardown then finds gone.

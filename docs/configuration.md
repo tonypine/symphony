@@ -3693,9 +3693,8 @@ place, the repository manifest (`.symphony/manifest.yml`): each product may decl
 with one when the manifest itself changed); which of the suite's tests run is the tool's business,
 never the step's. It is skipped, saying why, when the change touches no product with a suite. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
-UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests
--only-testing:SymphonyWindowTests/HomeDragTests` from `macos/`) runs only as a desktop job on a
-macOS host: the host agent runs its `xcodebuild test` as the desktop user
+UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests` from `macos/`)
+runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
 `symphony-desktop`, one at a time under the host's desktop lock
 ([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
 so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
