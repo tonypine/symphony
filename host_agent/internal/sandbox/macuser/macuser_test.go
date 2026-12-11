@@ -888,7 +888,7 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	for argv, ran := range map[string][2]string{
 		`["/usr/bin/xcodebuild","test","-project","` + project + `","-scheme","W","-destination","platform=macOS","-quiet"]`: {
 			"build-for-testing" + folders + " -project " + project + " -scheme W -destination platform=macOS -quiet",
-			"test-without-building" + folders + " -destination platform=macOS -quiet -xctestrun " + products + "/W_macosx27.0-arm64.xctestrun"},
+			"test-without-building" + folders + " -destination platform=macOS -xctestrun " + products + "/W_macosx27.0-arm64.xctestrun"},
 		`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-testPlan","Plan"]`: {
 			"build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -testPlan Plan -destination platform=macOS",
 			"test-without-building" + folders + " -destination platform=macOS -xctestrun " + products + "/W_Plan_macosx27.0-arm64.xctestrun"},

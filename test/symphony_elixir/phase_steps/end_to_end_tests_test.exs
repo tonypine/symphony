@@ -82,10 +82,18 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     Enum.map_join(failing, "", fn test ->
       "/w/UITests/HomeTests.swift:44: error: -[SymphonyWindowTests.HomeTests #{test}] : #{test} broke\n" <>
         "Test Case '-[SymphonyWindowTests.HomeTests #{test}]' failed (9.1 seconds).\n"
-    end) <> executed(executed) <> "Failing tests:\n" <> Enum.map_join(failing, "", &"\tHomeTests.#{&1}()\n") <> "\n** TEST EXECUTE FAILED **\n"
+    end) <> executed(executed, 0, executed - length(failing)) <> closing(failing)
   end
 
-  defp executed(count, skipped \\ 0), do: "\t Executed #{count} tests, with #{skipped} tests skipped and 0 failures (0 unexpected) in 213.341 (213.344) seconds\n"
+  defp closing(failing), do: "Failing tests:\n" <> Enum.map_join(failing, "", &"\tHomeTests.#{&1}()\n") <> "\n** TEST EXECUTE FAILED **\n"
+
+  # `count` tests, `skipped` of them skipped and `passed` of them passing.
+  defp executed(count, skipped \\ 0, passed \\ nil) do
+    ended(passed || count - skipped, "passed") <>
+      ended(skipped, "skipped") <> "\t Executed #{count} tests, with #{skipped} tests skipped and 0 failures (0 unexpected) in 213.341 (213.344) seconds\n"
+  end
+
+  defp ended(count, result), do: Enum.map_join(1..count//1, "", &"Test Case '-[SymphonyWindowTests.HomeTests #{result}#{&1}]' #{result} (0.1 seconds).\n")
 
   # A change to the App, whose desktop suite prints `printed`, and what it does where the ticket branched.
   defp failing_app(ctx, printed, base) do
@@ -289,9 +297,9 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     end
 
     test "a host that cannot run the suite at all is not the ticket's, whatever its own run named", ctx do
-      # No test named there; every test failing there, while the ticket's holds another; neither names any.
+      # Every test failing there, while the ticket's holds another, or names none; neither names any.
       for {printed, base} <- [
-            {xcode(~w(testDrag), 1), "The test runner failed to start.\n"},
+            {"** TEST BUILD FAILED **\n", xcode(~w(testDrag), 1)},
             {xcode(~w(testDrag testAdded), 2), xcode(~w(testDrag), 1)},
             {"** TEST BUILD FAILED **\n", "** TEST BUILD FAILED **\n"}
           ] do
@@ -301,6 +309,15 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       end
     end
 
+    test "a runner that crashed there, and only skipped tests once it ran again, does not excuse the ticket's own", ctx do
+      crashed =
+        executed(3) <> "Test Case '-[SymphonyWindowTests.HomeTests testDrag]' started.\nRestarting after unexpected exit, crash, or test timeout\n" <> executed(2, 2) <> closing(~w(testDrag))
+
+      context = failing_app(ctx, xcode(~w(testDrag testNew), 6), {:ran, 65, crashed})
+      assert {:ok, {output, 1}, _details} = EndToEndTests.run(context, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
+      assert output =~ "These tests do not fail there:\n    HomeTests.testNew(): testNew broke"
+    end
+
     test "with nothing to compare the suite goes back to the code whole, the output saying why", ctx do
       ours = xcode(~w(testDrag), 4)
 
@@ -308,7 +325,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
             {ours, {:ran, 0, executed(4)}, "These tests do not fail where the ticket branched:\n    HomeTests.testDrag(): testDrag broke"},
             {xcode(~w(testDrag), 2), {:ran, 65, xcode(~w(testDrag), 4)}, "It fails where the ticket branched too, but"},
             {"built\nno list\n", {:ran, 65, xcode(~w(testDrag), 4)}, "It fails where the ticket branched too, but"},
-            {ours, {:ran, 65, "Failing tests:\n\tHomeTests.testDrag()\n"}, "the two runs' failing tests could not be compared."},
+            {ours, {:ran, 65, "** TEST BUILD FAILED **\n"}, "Where the ticket branched it failed without naming a test, so there is nothing to compare."},
             {"built\nno list\n", {:ran, 0, executed(4)}, "It passes where the ticket branched.\n    built\n    no list\n"},
             {ours, {:not_run, "it has no such suite"}, "It was not run where the ticket branched, to tell whose failure it is: it has no such suite."}
           ] do
@@ -351,10 +368,17 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
 
   describe "a suite that proves nothing, or cannot be prepared" do
     test "an XCUITest suite that exits 0 with no test run, or only skipped ones, fails saying so", ctx do
-      for printed <- ["** TEST EXECUTE SUCCEEDED **\n", executed(0), executed(3, 3), "Executed 0 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"] do
+      for printed <- [executed(0), executed(3, 3), "Executed 0 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"] do
         context = context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {0, printed}}))
         assert {:ok, {_output, 1}, %{reason: reason}} = EndToEndTests.run(context, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
         assert reason == "Failed: the App suite (xcuitest) exited 0: it ran no test, so it proves nothing"
+      end
+    end
+
+    test "one that prints no count, or whose last bundle's tests all skip, passes", ctx do
+      for printed <- ["** TEST EXECUTE SUCCEEDED **\n", executed(5) <> executed(2, 2)] do
+        context = context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {0, printed}}))
+        assert {:ok, {_output, 0}} = EndToEndTests.run(context, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
       end
     end
 

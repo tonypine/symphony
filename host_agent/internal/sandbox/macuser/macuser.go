@@ -763,11 +763,12 @@ type xcodebuildOption struct {
 }
 
 // xcodebuildOptions are the options a window test passes, each with its value or not; a value may
-// also follow the name after "=" or ":" (-only-testing:Tests/Class).
+// also follow the name after "=" or ":" (-only-testing:Tests/Class). -quiet is the build's alone: the
+// tests print each test as it ends, which the run reads.
 var xcodebuildOptions = []xcodebuildOption{
 	{"-project", true, true, false}, {"-scheme", true, true, false}, {"-destination", true, true, true},
 	{"-configuration", true, true, false}, {"-testPlan", true, true, false},
-	{"-only-testing", true, false, true}, {"-skip-testing", true, false, true}, {"-quiet", false, true, true},
+	{"-only-testing", true, false, true}, {"-skip-testing", true, false, true}, {"-quiet", false, true, false},
 }
 
 // desktopState is the folder of the sandbox's home where its desktop jobs keep what xcodebuild

@@ -1,15 +1,19 @@
 defmodule SymphonyElixir.TestRunner.XcodeOutput do
   @moduledoc """
   What `xcodebuild test` prints of the tests it ran, read from its whole output: the closing list of
-  the tests that failed, which names the ones that crashed too (`failing_tests/1`), how many ran
-  (`counts/1`), and why each one failed (`messages/1`).
+  the tests that failed, which names the ones that crashed too (`failing_tests/1`), how every test ended
+  (`results/1`), and why each one failed (`messages/1`).
 
   A test is named as the closing list names it: `HomeTests.testDrag()`.
   """
 
   alias SymphonyElixir.TestRunner.SwiftPackage
 
-  @counts ~r/^\s*Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?\d+ failures?/m
+  # `Test Case '-[SymphonyWindowTests.HomeTests testDrag]' passed`; tests run in parallel print
+  # `Test case 'HomeTests.testDrag()' passed`.
+  @ended ~r/Test [Cc]ase '(?|-\[([^\]]+)\]|([^']+))' (passed|failed|skipped)/
+  @test_line ~r/Test [Cc]ase '/
+  @counted ~r/^\s*Executed \d+ tests?, with /m
 
   @doc "The tests the last closing list (`Failing tests:`) names, each once; nil when there is none."
   @spec failing_tests(String.t()) :: [String.t(), ...] | nil
@@ -27,14 +31,35 @@ defmodule SymphonyElixir.TestRunner.XcodeOutput do
   defp listed([]), do: nil
   defp listed(tests), do: Enum.uniq(tests)
 
-  @doc "How many tests the whole run executed and how many of them it skipped, from its last `Executed N tests` line; nil when there is none."
-  @spec counts(String.t()) :: %{executed: non_neg_integer(), skipped: non_neg_integer()} | nil
-  def counts(output) when is_binary(output) do
-    case @counts |> Regex.scan(output, capture: :all_but_first) |> List.last() do
-      nil -> nil
-      [executed] -> %{executed: String.to_integer(executed), skipped: 0}
-      [executed, skipped] -> %{executed: String.to_integer(executed), skipped: String.to_integer(skipped)}
-    end
+  @typedoc "The tests a whole run ran, each once by the closing list's name; a test is in one list alone."
+  @type results :: %{passed: [String.t()], failed: [String.t()], skipped: [String.t()]}
+
+  @doc """
+  How each test of the whole run ended, read from the line each prints as it ends and, for the ones
+  that crashed, from the closing list. Never from the `Executed N tests` lines: each test bundle
+  prints its own, and so does each launch after a crash.
+  """
+  @spec results(String.t()) :: results()
+  def results(output) when is_binary(output) do
+    ended = for [test, result] <- Regex.scan(@ended, output, capture: :all_but_first), do: {listed_name(test), result}
+    of = fn result -> for {test, ^result} <- ended, uniq: true, do: test end
+    failed = Enum.uniq(of.("failed") ++ (failing_tests(output) || []))
+    passed = of.("passed") -- failed
+    %{passed: passed, failed: failed, skipped: of.("skipped") -- (failed ++ passed)}
+  end
+
+  @doc "Whether every test that ran failed: none passed and at least one failed, in output that prints each test."
+  @spec all_failed?(String.t()) :: boolean()
+  def all_failed?(output) when is_binary(output) do
+    %{passed: passed, failed: failed} = results(output)
+    passed == [] and failed != [] and output =~ @test_line
+  end
+
+  @doc "Whether the run says it ran no test: it counts its tests (`Executed N tests`) and none passed or failed."
+  @spec ran_none?(String.t()) :: boolean()
+  def ran_none?(output) when is_binary(output) do
+    %{passed: passed, failed: failed} = results(output)
+    output =~ @counted and passed == [] and failed == []
   end
 
   @doc "Why each failed test failed, by the name the closing list gives it: its first message, with the file and line."

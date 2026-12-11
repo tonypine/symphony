@@ -24,9 +24,40 @@ defmodule SymphonyElixir.TestRunner.XcodeOutputTest do
     assert XcodeOutput.failing_tests("Failing tests:\n\n** TEST EXECUTE FAILED **\n") == nil
   end
 
-  test "the last count is the whole run's" do
-    assert XcodeOutput.counts(@output) == %{executed: 4, skipped: 1}
-    assert XcodeOutput.counts("Executed 1 test, with 0 failures (0 unexpected) in 0.1 (0.1) seconds") == %{executed: 1, skipped: 0}
-    assert XcodeOutput.counts("nothing") == nil
+  test "each test of every bundle and launch counts once, a crashed one from the closing list" do
+    ended = fn module, test, result -> "Test Case '-[#{module} #{test}]' #{result} (0.1 seconds).\n" end
+
+    # Two bundles, the second one's runner crashing in testCrash, so that it starts again.
+    output =
+      ended.("ATests.OneTests", "testA", "passed") <>
+        ended.("ATests.OneTests", "testB", "failed") <>
+        "\t Executed 2 tests, with 1 failure (0 unexpected) in 0.1 (0.1) seconds\n" <>
+        ended.("BTests.TwoTests", "testC", "passed") <>
+        "Test Case '-[BTests.TwoTests testCrash]' started.\nRestarting after unexpected exit, crash, or test timeout\n" <>
+        ended.("BTests.TwoTests", "testC", "passed") <>
+        ended.("BTests.TwoTests", "testD", "skipped") <>
+        "\t Executed 2 tests, with 1 test skipped and 0 failures (0 unexpected) in 0.1 (0.1) seconds\n" <>
+        "Failing tests:\n\tOneTests.testB()\n\tTwoTests.testCrash()\n\n** TEST FAILED **\n"
+
+    assert XcodeOutput.results(output) == %{
+             passed: ["OneTests.testA()", "TwoTests.testC()"],
+             failed: ["OneTests.testB()", "TwoTests.testCrash()"],
+             skipped: ["TwoTests.testD()"]
+           }
+
+    refute XcodeOutput.all_failed?(output)
+    assert XcodeOutput.results("Test case 'OneTests.testA()' passed on 'My Mac' (0.1 seconds)\n").passed == ["OneTests.testA()"]
+  end
+
+  test "every test failed when none passed and one failed, in output that prints each test" do
+    assert XcodeOutput.all_failed?(@output)
+    refute XcodeOutput.all_failed?("Failing tests:\n\tHomeTests.testDrag()\n")
+    refute XcodeOutput.all_failed?("Test Case '-[W.HomeTests testDrag]' skipped (0.1 seconds).\n")
+  end
+
+  test "a run says it ran no test when it counts them and none passed or failed" do
+    assert XcodeOutput.ran_none?("Test Case '-[W.HomeTests testDrag]' skipped (0.1 seconds).\n\t Executed 1 test, with 1 test skipped and 0 failures (0 unexpected) in 0.1 (0.1) seconds\n")
+    refute XcodeOutput.ran_none?("** TEST EXECUTE SUCCEEDED **\n")
+    refute XcodeOutput.ran_none?(@output)
   end
 end

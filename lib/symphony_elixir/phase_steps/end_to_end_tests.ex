@@ -23,7 +23,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   the code step added is built; one that fails fails the step back to the code with its output.
 
   Every suite's output is the step's output. All passing passes the step; an XCUITest suite that
-  exits 0 but ran no test that was not skipped has not passed. Any failing suite fails the step back
+  exits 0 but says it ran no test, or only skipped ones, has not passed. Any failing suite fails the step back
   to its `on_fail` (`code`) with the output, which ends with each failing suite's failing tests and
   their messages (its last lines when it names none), which the code step's prompt carries; the
   step's `step.completed` names each failing suite in its `reason` and keeps them in `failures`
@@ -37,11 +37,10 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
     * some of the ticket's failing tests do not fail there: those alone are the ticket's, and go to
       the code;
-    * all of them fail there too, or that run failed every test it ran or named none (the host cannot
-      run them):
-      they are not the ticket's, and when no other suite failed the step pauses on a Question that
+    * all of them fail there too, that run failed every test it ran, or neither run named any (the
+      host cannot run them): they are not the ticket's, and when no other suite failed the step pauses on a Question that
       recommends going on past them (`base_question/2`);
-    * otherwise (the ticket's run has no list, or ran fewer tests than that one), or with no such run
+    * otherwise (one run alone has no list, or the ticket's ran fewer tests than that one), or with no such run
       to compare, the suite goes back to the code whole, the output saying why.
 
   The step never passes by default. When it could not run (no host desktop, or the host refused or
@@ -240,19 +239,12 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   defp same_tests(failing), do: for(%{on_base: {:same, tests}} <- failing, test <- tests, do: test)
 
-  defp passed?(%Product{e2e: %{tool: "xcuitest"}}, 0, printed), do: ran_a_test?(printed)
+  defp passed?(%Product{e2e: %{tool: "xcuitest"}}, 0, printed), do: not XcodeOutput.ran_none?(printed)
   defp passed?(_product, status, _printed), do: status == 0
-
-  defp ran_a_test?(printed) do
-    case XcodeOutput.counts(printed) do
-      %{executed: executed, skipped: skipped} -> executed > skipped
-      nil -> false
-    end
-  end
 
   # What the same suite says where the ticket branched: nil for a suite that is never run there,
   # `{:not_run, why}`, `{:own, its own failing tests, the ones that fail there too}`, `{:same, tests}`
-  # when none is the ticket's, or `{:unreadable, whether it passed there}`.
+  # when none is the ticket's, or `{:unreadable, :passed | :failed | :unnamed}`, how it ended there.
   defp on_base(%{product: product} = failure, context, desktop_ms, deadline) do
     base_suite = if :desktop in product.e2e.needs, do: option(context, :base_suite)
 
@@ -269,28 +261,32 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
     own = XcodeOutput.failing_tests(failure.printed)
     base = if passed?(failure.product, status, printed), do: [], else: XcodeOutput.failing_tests(printed)
 
+    case {own, base} do
+      {nil, nil} -> {:same, []}
+      # The ticket's run named its failing tests, so the host can run them.
+      {_own, nil} -> {:unreadable, :unnamed}
+      {own, []} -> passed_on_base(own, failure.printed, printed)
+      {own, base} -> failed_on_base(own || [], base, failure.printed, printed)
+    end
+  end
+
+  defp passed_on_base(own, own_printed, printed) do
+    if own == nil or ran_fewer?(own_printed, printed), do: {:unreadable, :passed}, else: {:own, own, []}
+  end
+
+  defp failed_on_base(own, base, own_printed, printed) do
     cond do
-      base == nil or all_fail?(base, printed) -> {:same, own || []}
-      own == nil or ran_fewer?(failure.printed, printed) -> {:unreadable, base == []}
+      # Every test failing there, whatever tests it holds, is a host that cannot run the suite.
+      XcodeOutput.all_failed?(printed) -> {:same, own}
+      own == [] or ran_fewer?(own_printed, printed) -> {:unreadable, :failed}
       own -- base == [] -> {:same, own}
       true -> {:own, own -- base, Enum.filter(own, &(&1 in base))}
     end
   end
 
-  # Every test that ran failed: the host cannot run the suite, whatever tests it holds.
-  defp all_fail?(failing, printed) do
-    case XcodeOutput.counts(printed) do
-      %{executed: executed, skipped: skipped} -> failing != [] and length(failing) >= executed - skipped
-      nil -> false
-    end
-  end
+  defp ran_fewer?(printed, base_printed), do: ran(printed) < ran(base_printed)
 
-  defp ran_fewer?(printed, base_printed) do
-    case {XcodeOutput.counts(printed), XcodeOutput.counts(base_printed)} do
-      {%{executed: executed}, %{executed: on_base}} -> executed < on_base
-      _uncounted -> true
-    end
-  end
+  defp ran(printed), do: printed |> XcodeOutput.results() |> Map.values() |> Enum.concat() |> length()
 
   # What each failing suite says of its failure, its failing tests last, for the code step and the person.
   defp summary(failing) do
@@ -305,8 +301,9 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   defp note(nil), do: ""
   defp note({:not_run, why}), do: "  It was not run #{@branched}, to tell whose failure it is: #{why}.\n"
-  defp note({:unreadable, true}), do: "  It passes #{@branched}.\n"
-  defp note({:unreadable, false}), do: "  It fails #{@branched} too, but the two runs' failing tests could not be compared.\n"
+  defp note({:unreadable, :passed}), do: "  It passes #{@branched}.\n"
+  defp note({:unreadable, :failed}), do: "  It fails #{@branched} too, but the two runs' failing tests could not be compared.\n"
+  defp note({:unreadable, :unnamed}), do: "  #{String.capitalize(@branched)} it failed without naming a test, so there is nothing to compare.\n"
   defp note({:own, _own, []}), do: "  These tests do not fail #{@branched}:\n"
   defp note({:own, _own, shared}), do: "  Not the ticket's, they fail #{@branched} too: #{listed(shared, @tests_max)}.\n  These tests do not fail there:\n"
   defp note({:same, _tests}), do: "  Not the ticket's, it fails the same way #{@branched}:\n"
@@ -469,14 +466,13 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   @spec base_question(map(), [String.t()]) :: map()
   def base_question(context, tests) do
     name = Map.get(context, :identifier) || "this ticket"
-    host = host_name()
     named = if tests == [], do: "", else: " The tests that fail: #{tests |> Enum.map(&plain_test/1) |> listed(@question_tests_max)}."
 
     %{
       title: String.slice("#{name}: the end-to-end tests fail without its change too", 0, 120),
-      question: "The end-to-end tests of #{name} fail on the host #{host}, and they fail there on the code it branched from too. Should Symphony go on past them?",
+      question: "The end-to-end tests of #{name} fail on this run's Mac host, and they fail there on the code it branched from too. Should Symphony go on past them?",
       why:
-        "Symphony ran the failing tests on #{host} once more, on the code #{name} branched from, without its change, and they failed there too. " <>
+        "Symphony ran the failing tests on this run's Mac host once more, on the code #{name} branched from, without its change, and they failed there too. " <>
           "So the host or the base branch is broken, not #{name}, and it needs a person to look." <> named,
       if_unanswered: "#{name} stays paused before its hand off, and nothing is pushed.",
       recommendation_reason: "The change did not break them, and its pull request's own checks still run before it merges.",
@@ -503,11 +499,5 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
       [suite, method] -> PlainWords.scrub("#{method} in #{suite}")
       _other -> PlainWords.scrub(test)
     end
-  end
-
-  # Its first label alone: the whole name reads as a file name.
-  defp host_name do
-    {:ok, name} = :inet.gethostname()
-    name |> List.to_string() |> String.split(".") |> hd() |> PlainWords.scrub()
   end
 end
