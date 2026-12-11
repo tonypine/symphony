@@ -276,8 +276,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   defp failed_on_base(own, base, own_printed, printed) do
     cond do
-      # Every test failing there, whatever tests it holds, is a host that cannot run the suite.
-      XcodeOutput.all_failed?(printed) -> {:same, own}
+      # Every test failing on both sides, whatever tests each holds, is a host that cannot run the suite.
+      XcodeOutput.all_failed?(printed) and XcodeOutput.all_failed?(own_printed) -> {:same, own}
       own == [] or ran_fewer?(own_printed, printed) -> {:unreadable, :failed}
       own -- base == [] -> {:same, own}
       true -> {:own, own -- base, Enum.filter(own, &(&1 in base))}

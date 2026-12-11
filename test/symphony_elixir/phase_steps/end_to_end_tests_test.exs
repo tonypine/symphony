@@ -297,9 +297,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     end
 
     test "a host that cannot run the suite at all is not the ticket's, whatever its own run named", ctx do
-      # Every test failing there, while the ticket's holds another, or names none; neither names any.
+      # Every test failing on both sides, while the ticket's holds another; neither names any.
       for {printed, base} <- [
-            {"** TEST BUILD FAILED **\n", xcode(~w(testDrag), 1)},
             {xcode(~w(testDrag testAdded), 2), xcode(~w(testDrag), 1)},
             {"** TEST BUILD FAILED **\n", "** TEST BUILD FAILED **\n"}
           ] do
@@ -307,6 +306,17 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
         assert request.title == "TP-77: the end-to-end tests fail without its change too"
         assert DecisionRequest.check(request) == :ok
       end
+    end
+
+    test "a base whose every test fails does not excuse a ticket whose suite runs, or does not build", ctx do
+      base = {:ran, 65, xcode(~w(testDrag), 1)}
+
+      fixed_one_broke_another = failing_app(ctx, xcode(~w(testNew), 2), base)
+      assert {:ok, {output, 1}, _details} = EndToEndTests.run(fixed_one_broke_another, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
+      assert output =~ "These tests do not fail where the ticket branched:\n    HomeTests.testNew(): testNew broke"
+
+      does_not_build = failing_app(ctx, "** TEST BUILD FAILED **\n", base)
+      assert {:ok, {_output, 1}, _details} = EndToEndTests.run(does_not_build, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
     end
 
     test "a runner that crashed there, and only skipped tests once it ran again, does not excuse the ticket's own", ctx do
