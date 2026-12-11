@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -225,16 +226,16 @@ func TestARefusedAnswerOrQuestionEndNeverHoldsItsRunsStopOrRemoval(t *testing.T)
 		return true
 	}}
 	var mu sync.Mutex
-	stopped := false
+	removed := false
 	handler := func(command Command) error {
 		mu.Lock()
 		defer mu.Unlock()
 		switch command.Type {
-		case "run.stop":
-			stopped = true
+		case "run.remove":
+			removed = true
 		case "answer", "question.ended":
-			// The runner never listens until the run is stopped; then the run is gone and it is dropped.
-			if !stopped {
+			// The runner never listens until the run is removed; then it is dropped.
+			if !removed {
 				return errors.New("the sandbox is stopped, its runner does not listen yet")
 			}
 		}
@@ -245,8 +246,13 @@ func TestARefusedAnswerOrQuestionEndNeverHoldsItsRunsStopOrRemoval(t *testing.T)
 	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 4 })
 	cancel()
 	<-done
-	if _, acks := fake.seen(); fmt.Sprint(acks[:2]) != "[3 4]" {
-		t.Fatalf("the stop and removal waited behind the refused answer: acks %v", acks)
+	// An answer is accepted only once the removal was handled, at the same moment as the removal's own
+	// ack, so only the stop's place is fixed. Had the removal waited behind it, it would be declined.
+	_, acks := fake.seen()
+	order := fmt.Sprint(acks)
+	sort.Strings(acks)
+	if !strings.HasPrefix(order, "[3 ") || fmt.Sprint(acks) != "[1 2 3 4]" {
+		t.Fatalf("the stop and removal waited behind the refused answer: acks %s", order)
 	}
 }
 
