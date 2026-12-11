@@ -798,14 +798,35 @@ final class Home {
 
     func ready(shown: String?) throws {
         guard wait(40, { window() }) != nil else { throw stop("[\(name)]: the app's window never showed") }
-        _ = call("ax-resize", pid, "", Self.viewport.w, Self.viewport.h)
+        let resized = call("ax-resize", pid, "", Self.viewport.w, Self.viewport.h)
         if let shown {
-            guard wait(30, { element(shown) }) != nil else { throw stop("[\(name)]: Home never showed \(shown)") }
+            guard wait(30, { element(shown) }) != nil else {
+                throw stop("[\(name)]: Home never showed \(shown); \(seen(resized, looking: shown))")
+            }
             return
         }
         guard wait(30, { row("TP-1590") }) != nil else {
-            throw stop("[\(name)]: Home never showed the fixture's queue (no row TP-1590)")
+            throw stop("[\(name)]: Home never showed the fixture's queue (no row TP-1590); \(seen(resized, looking: "queue-row-"))")
         }
+    }
+
+    /// What the driver saw when the page never showed: the resize's reply, the search's own reply
+    /// (an error code or a cut-short walk says the driver, not the app, is at fault), the named
+    /// elements the window holds and a screenshot.
+    func seen(_ resized: Reply, looking needle: String) -> String {
+        let permissions = call("permissions")
+        let search = call("ax-tree", pid, 60, 400, "", needle)
+        let named = call("ax-tree", pid, 60, 400, "", "-")
+        let sample = named.matches.map(\.identifier).filter { !$0.isEmpty }.prefix(24)
+        let shot = screenshot("never-ready")
+        return [
+            "permissions \(permissions)",
+            "ax-resize \(resized)",
+            "ax-tree \(needle.debugDescription): error \(search.errorCode ?? "none"), \(search.matches.count) matches, "
+                + "truncated \(search.bool("truncated").map(String.init) ?? "?")",
+            "named elements (\(named.matches.count), truncated \(named.bool("truncated").map(String.init) ?? "?")): \(sample.joined(separator: " "))",
+            "screenshot \(shot?.path ?? "failed")",
+        ].joined(separator: "; ")
     }
 
     /// Whether Home is the page shown: its first slot card or a queue row is in the tree.
