@@ -19,8 +19,9 @@ import (
 //go:embed screen.swift
 var screenScript string
 
-// screenTimeout bounds the script: swift compiles it each time.
-const screenTimeout = time.Minute
+// screenTimeout bounds the script, which swift compiles each time. It is not of the job's time, and
+// is under what the runner waits past that.
+const screenTimeout = 20 * time.Second
 
 // openDesktop readies the desktop for a job or a session of ticket's, which holds the desktop lock:
 // the desktop's screen (growScreen), then the ticket's home (openHome). A screen that could not be

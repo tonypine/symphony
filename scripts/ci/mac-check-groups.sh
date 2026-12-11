@@ -52,7 +52,7 @@ while IFS= read -r path; do
   case "$path" in
     # The app, and the window tests that drive it on the API fixtures (macos/UITests/SymphonyWindowTests/HomeTests.swift).
     macos/Sources/* | macos/UITests/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | \
-      macos/Tests/Fixtures/director-app/* | .xcode-version) window=true ;;
+      macos/Tests/Fixtures/director-app/* | .symphony/manifest.yml | .xcode-version) window=true ;;
   esac
 done
 

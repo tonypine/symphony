@@ -487,6 +487,7 @@ check "a Swift test only" "any unit" "$(groups success macos/Tests/SymphonyBarUI
 check "server code only" "" "$(groups success lib/symphony_elixir/orchestrator.ex test/symphony_elixir/x_test.exs README.md)"
 check "the gallery's stories" "any build" "$(groups success macos/Gallery/ButtonStories.swift)"
 check "a window test" "any window" "$(groups success macos/UITests/SymphonyWindowTests/HomeTests.swift)"
+check "the manifest, which names the window tests" "any window" "$(groups success .symphony/manifest.yml)"
 check "the fixtures the window tests show" "any unit window" "$(groups success macos/Tests/Fixtures/director-app/home-queue/home.json)"
 check "the updater's sources" "any build unit update window" "$(groups success macos/Sources/SymphonyBarCore/AutoUpdate.swift)"
 check "the update test's XCUITests" "any update window" "$(groups success macos/UITests/SymphonyWindowTests/UpdateRestartTests.swift)"
