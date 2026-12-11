@@ -14,9 +14,8 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   `run/5` to the step as its way to run them (`SymphonyElixir.Runner.Walk`).
 
   Each suite's `run` line is split into its words and sent to `POST /run/desktop` on the socket as
-  `{argv, cwd, timeout, grants}`, with the product's path in the workspace as `cwd`, what is left of
-  the step's time as `timeout` and the suite's `e2e.grants` (the OS grants its UI test runner needs,
-  which the host gives it while the tests run) as `grants`; the job's output and exit status are the suite's. The host runs only
+  `{argv, cwd, timeout}`, with the product's path in the workspace as `cwd` and what is left of the
+  step's time as `timeout`; the job's output and exit status are the suite's. The host runs only
   what an XCUITest suite is, `xcodebuild test -project <a project in the sandbox's repo>` (for
   Symphony.app the project the manifest's prepare makes with XcodeGen, `macos/UITests`): a suite
   whose line it refuses (422), or a socket that does not answer, could not run, and the step stops
@@ -28,7 +27,8 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   alias SymphonyElixir.RepoManifest.Product
 
   @socket "desktop.sock"
-  @output_limit 16_000
+  # The most of one suite's output the step's output keeps, its end.
+  @output_limit 256_000
   @slack_ms 30_000
 
   @doc "The desktop socket the host agent serves beside the runner's control socket `control_path`."
@@ -39,7 +39,7 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   Runs the end-to-end suites of `products` (`t:SymphonyElixir.RepoManifest.Product.t/0`, each with
   an `e2e`) one after the other as desktop jobs through `socket`, each from its product's path in the
   workspace, until `deadline` (monotonic milliseconds), and answers each product with its suite's
-  exit status and what it printed, and every suite's output
+  exit status and all it printed, and every suite's output, each cut to its last 256,000 bytes
   (`t:SymphonyElixir.PhaseSteps.EndToEndTests.ran/0`). `options`: `req_options` (more options for
   `Req`, for tests).
   """
@@ -57,17 +57,16 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
     job = %{
       argv: OptionParser.split(product.e2e.run),
       cwd: Path.join(workspace, product.path),
-      timeout: div(remaining + 999, 1_000),
-      grants: product.e2e.grants
+      timeout: div(remaining + 999, 1_000)
     }
 
     case post(socket, job, remaining + @slack_ms, options) do
       {:ok, 200, %{"timed_out" => true} = result} ->
-        {:timeout, output <> printed(result) <> "(#{product.name}'s suite gave no result before the step's timeout)\n"}
+        {:timeout, output <> limit(printed(result)) <> "(#{product.name}'s suite gave no result before the step's timeout)\n"}
 
       {:ok, 200, %{"status" => suite_status} = result} when is_integer(suite_status) ->
         printed = printed(result)
-        output = output <> printed <> status_line(suite_status)
+        output = output <> limit(printed) <> status_line(suite_status)
         run_each(socket, workspace, rest, deadline, options, output, [{product, suite_status, printed} | results])
 
       {:ok, 422, body} ->
@@ -92,7 +91,7 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
     end
   end
 
-  defp printed(%{"output" => output}) when is_binary(output), do: output |> limit() |> line_ended()
+  defp printed(%{"output" => output}) when is_binary(output), do: line_ended(output)
   defp printed(_result), do: ""
 
   defp limit(output) when byte_size(output) > @output_limit, do: "…" <> binary_part(output, byte_size(output) - @output_limit, @output_limit)

@@ -1,4 +1,4 @@
-# Symphony.app's end-to-end suite (the manifest's `products[].e2e`, HomeDragTests) and the UI half
+# Symphony.app's end-to-end suite (the manifest's `products[].e2e`, HomeTests) and the UI half
 # of the update test (UpdateRestartTests): run with `xcodebuild test` as a desktop job on the macOS host, as the
 # desktop user symphony-desktop. XcodeGen makes the project from this
 # file (`xcodegen generate --spec macos/UITests/project.yml`, the manifest's prepare step); the
@@ -7,10 +7,8 @@
 # - QaFixture: the UI test host, an app whose launch argument picks a pad (scroll, key and click,
 #   drag, the appearance probe), and the UI adapters' conformance app (macos-appium, its window pads
 #   and qa-fixture:// views).
-# - WindowDriver: the window driver HomeDragTests reads and drives Symphony.app's window with
-#   (WindowDriver/symphony-qa-driver.swift), into the build products folder.
-# - SymphonyApp: Symphony.app, built with `make app` into macos/build, for HomeDragTests.
-# - SymphonyWindowTests: one UI testing bundle: HomeDragTests, the end-to-end suite;
+# - SymphonyApp: Symphony.app, built with `make app` into macos/build, for HomeTests.
+# - SymphonyWindowTests: one UI testing bundle: HomeTests, the end-to-end suite;
 #   UpdateRestartTests, the UI half of the update, restart and rollback test, which only its harness
 #   runs (macos/Tests/e2e/README.md). The old QA driver's classes are retired: their checks run as
 #   Mac2 conformance cases in ui-adapters-ci (priv/ui_driver/window_test_mapping.json).
@@ -54,7 +52,6 @@ targets:
         excludes: [Info.plist]
     dependencies:
       - target: QaFixture
-      - target: WindowDriver
       - target: SymphonyApp
     settings:
       base:
@@ -63,17 +60,6 @@ targets:
         INFOPLIST_FILE: SymphonyWindowTests/Info.plist
         GENERATE_INFOPLIST_FILE: NO
 aggregateTargets:
-  WindowDriver:
-    buildScripts:
-      - name: Build the window driver
-        inputFiles:
-          - $(SRCROOT)/WindowDriver/symphony-qa-driver.swift
-        outputFiles:
-          - $(BUILT_PRODUCTS_DIR)/symphony-qa-driver
-        script: |
-          set -eu
-          xcrun swiftc -module-cache-path "$DERIVED_FILE_DIR/module-cache" \
-            -o "$BUILT_PRODUCTS_DIR/symphony-qa-driver" "$SRCROOT/WindowDriver/symphony-qa-driver.swift"
   SymphonyApp:
     buildScripts:
       - name: Build Symphony.app
@@ -98,7 +84,6 @@ schemes:
     build:
       targets:
         QaFixture: all
-        WindowDriver: all
         SymphonyApp: all
         SymphonyWindowTests: [test]
     test:

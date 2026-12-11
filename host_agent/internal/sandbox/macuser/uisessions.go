@@ -91,7 +91,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		Dir:     folder,
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
-		Open:    d.openHome(l.ticket, resolve(d.home(l.ticket))),
+		Open:    d.openDesktop(l.ticket, resolve(d.home(l.ticket))),
 	})
 	if err != nil {
 		return nil, err
@@ -211,10 +211,6 @@ func (d *Driver) Capabilities() map[string]string {
 	}
 	for _, grant := range d.grants() {
 		offered[grant+grantSuffix] = "true"
-	}
-	// A desktop job's grants (tcc.go): the agent writes them itself where it can.
-	if d.tccWritable() {
-		offered[CapabilityTCCGrants] = "true"
 	}
 	// One Android session at a time (emulator.go): none offered while a session holds the emulator.
 	if emulator := d.Android.Offer("macos"); emulator != "" && d.androidHolder() == "" {

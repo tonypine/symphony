@@ -10,7 +10,7 @@
 #   2. start the scripted model (scripts/ci/host-e2e/scripted_model.py) on the loopback;
 #   3. start a headless Symphony over the memory tracker with one repository (a fixture checkout
 #      whose manifest pins erlang, elixir and xcodegen, holds a mix.lock with one Hex package, a
-#      test command and a desktop e2e suite with grants [accessibility, screen-capture]);
+#      test command and a desktop e2e suite);
 #   4. mint an enrolment token, write it and the agent channel's address into
 #      /etc/symphony-agent, install the agent as a launchd daemon and wait for its first report;
 #   5. file a ticket; the scripted agent's edit of a protected path is refused, it asks the Director
@@ -25,7 +25,7 @@
 #      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
 #      through the proxy with the CA store, MIX_HOME/HEX_HOME in the home; run_tests and the test
 #      step with the runtimes; Claude Code's files under CLAUDE_CODE_TMPDIR and none in /tmp; the
-#      desktop job ran with its grants;
+#      desktop job ran its XCUITest;
 #   7. teardown (--teardown), then scripts/ci/macos-host-leftovers.sh fails on anything left.
 #
 # What it relies on:
@@ -41,10 +41,6 @@
 #      the agent and every sandbox trust it (/etc/symphony-agent/ca-bundle.pem). /etc/ssl/cert.pem
 #      is never touched.
 #   D. Claude connected: SYMPHONY_CLAUDE_TOKEN at Symphony's start.
-# TCC: the desktop job's grants are written into the system TCC.db, which needs SIP off. The
-# cirruslabs macOS images ship with SIP off (their image build disables it from recovery mode,
-# unattended: macos-image-templates' disable-sip template), and a tart clone keeps it; no person
-# boots recovery. scripts/ci/macos-host-e2e-setup.sh checks it.
 set -eu
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -53,6 +49,7 @@ agent_plist="/Library/LaunchDaemons/$agent_label.plist"
 stage_timeout="${E2E_STAGE_TIMEOUT:-600}"
 repo_key=greet
 owner_repo=e2e/greet
+agent_desktop_lock=/var/run/symphony-desktop.lock
 
 usage() {
   echo "usage: scripts/ci/macos-host-e2e.sh [--teardown] <work dir>" >&2
@@ -69,7 +66,7 @@ teardown() {
     sudo rm -f "$agent_plist"
   fi
   [ -f /var/log/symphony-agent.log ] && sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
-  sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent
+  sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent "$agent_desktop_lock"
   for pid_file in "$work"/*.pid; do
     [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
   done
@@ -108,16 +105,16 @@ fail() {
   exit 1
 }
 
-# Waits until `check` (a shell command) holds; fails naming the stage.
+# Waits until `check` (a shell command) holds, at most `limit` seconds; fails naming the stage.
 stage() {
-  name="$1" check="$2"
+  name="$1" check="$2" limit="${3:-$stage_timeout}"
   log "stage: $name"
-  deadline=$(( $(date +%s) + stage_timeout ))
+  deadline=$(( $(date +%s) + limit ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     if sh -c "$check" >/dev/null 2>&1; then log "stage passed: $name"; return 0; fi
     sleep 2
   done
-  fail "$name (not reached in ${stage_timeout}s)"
+  fail "$name (not reached in ${limit}s)"
 }
 
 run() {
@@ -247,6 +244,11 @@ YAML
   log "agent channel at $agent_url, desktop user $desktop_user"
   sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
   sudo chmod 0755 /opt/symphony/symphony-agent
+  # One desktop lock on this Mac: the agent's desktop jobs wait for the CI steps that drive the screen (the app's
+  # window tests, the update test), and those for them.
+  ci_locks="${DESKTOP_LOCK_DIR:-$HOME/.ci-locks}"
+  mkdir -p "$ci_locks" && touch "$ci_locks/desktop.lock"
+  sudo ln -sfn "$ci_locks/desktop.lock" "$agent_desktop_lock"
   # The job the enrolment's user data installs (Infrastructure's @macos_agent_job).
   sudo tee "$agent_plist" >/dev/null <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -330,12 +332,8 @@ PLIST
   stage "the resumed Write landed" "$requests landed $work/logs/model-requests.jsonl 4 2>/dev/null && sudo test -f $sandbox_home/workspace/.github/workflows/greet.yml"
   $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
   stage "the code step passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
-  stage "the desktop job got its grants" "sudo grep -q 'TCC: granted kTCCServiceAccessibility\\|TCC: granted .*Accessibility' $agent_log"
-  stage "the desktop job took them back" "sudo grep -q 'TCC: took back' $agent_log"
-  tcc_left="$(sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
-    "SELECT service || ' ' || client FROM access WHERE client LIKE 'test.symphony.e2e.%'")"
-  [ -z "$tcc_left" ] || fail "TCC grants left for the fixture's test runner: $tcc_left"
-  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
+  # Room for the desktop job to wait while a CI step holds the screen (the update test: 25 minutes).
+  stage "the End-to-end tests step passed (XCUITest as the desktop user)" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"e2e_tests\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'" 2400
 
   sudo test -d "$sandbox_home/.mix" -o -d "$sandbox_home/.hex" || fail "no MIX_HOME/HEX_HOME in the sandbox home"
   if sudo find /private/tmp -maxdepth 1 -user "$sandbox_user" -name 'claude-*' | grep -q .; then
@@ -343,7 +341,7 @@ PLIST
   fi
   [ "$(shasum -a 256 /etc/ssl/cert.pem)" = "$(cat "$work/cert.pem.sha256")" ] || fail "/etc/ssl/cert.pem changed"
   stage "the next turn opened with the changed answer" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"question.answer_corrected\" and e[\"payload\"].get(\"delivery_id\")==\"$question_id:1\" for e in json.load(sys.stdin)[\"events\"]))'"
-  log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop grants"
+  log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop suite"
 
   # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run
   # ends and the agent removes the sandbox, which teardown then finds gone.

@@ -3435,7 +3435,12 @@ question to the person (send it back, waive the checks and pass it on, cancel). 
 (End-to-end tests) runs the whole end-to-end suite (`products[].e2e` in the repository's manifest)
 of every product the change touches, and of every product with one when the manifest itself
 changed, and is skipped otherwise; a suite that needs the desktop runs only as a desktop job of a
-macOS host. A failing suite returns the run to `code`, and a step that could not run (no desktop to
+macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
+run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
+desktop suite runs once more on the commit the ticket branched from, on the same host (while the
+step's time left is twice what it took): only the tests that do not fail there too go to `code`,
+and when they all do, that run failed every test, or neither run named any, the step pauses on a Question
+that recommends going on past it. A step out of time offers no way past it, and a step that could not run (no desktop to
 run a suite on, the host refused it, a suite that could not start) pauses on a Question, so it never
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
@@ -5426,7 +5431,9 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   `426`.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
-  the question already has comes back with it, and the step resumes on it at once. The host agent
+  the question already has comes back with it, and the step resumes on it at once; a machine
+  step's question is asked anew once the run went on from that answer (`question.answer_delivered`).
+  The host agent
   keeps an `answer` or `question.ended` its runner refuses until the runner takes it, and
   an answer that comes after a newer one to the same question (by its `delivery_id`) is dropped,
   by the host agent and by the runner; one given

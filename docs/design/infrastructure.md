@@ -293,7 +293,7 @@ The Mac Symphony runs on is a machine as well, without the pairing step: Symphon
 and runs its agent as a launchd job of the person's session; the machine is found again by the Mac's
 hardware UUID, so the Mac is never two machines, and `SYMPHONY_THIS_MAC=off` turns all of it off. Its host VM is a macOS guest in tart, cloned
 from a macOS image and provisioned through tart's guest agent with the script `POST /agent/host_vm/enrolment`
-answers for `platform` `macos`. It shows in Settings › Infrastructure with the same row, settings, status,
+answers for `platform` `macos`, with a screen that can be 2560x1440 (set when it is made, reconfigured or restarted; its guest still starts at 1024x768, and the agent in it sets the desktop's screen before each desktop job and UI session, `macuser/screen.go`). It shows in Settings › Infrastructure with the same row, settings, status,
 Restart and Recreate, and Symphony decides its recovery the same way.
 
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept
@@ -419,7 +419,8 @@ file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `sym
 group and its home. A command that needs the desktop is a **desktop job**: the runner posts
 `{argv, cwd, timeout}` to `POST /run/desktop` on `desktop.sock` beside its control socket
 (`SymphonyElixir.Runner.DesktopJobs`: the runner does this in the End-to-end tests step for each
-product suite the manifest marks `needs: [desktop]`, when the socket exists). A desktop suite is
+product suite the manifest marks `needs: [desktop]`, when the socket exists, and again for one that
+fails, on the commit the ticket branched from, `SymphonyElixir.Runner.BaseSuites`). A desktop suite is
 XCUITest, and the agent runs only that: `/usr/bin/xcodebuild test -project <project>` with the options an XCUITest suite passes
 (`-scheme`, `-destination`, `-configuration`, `-testPlan`, `-only-testing`, `-skip-testing`, `-quiet`),
 the project in the sandbox's repo (relative to the job's folder, links followed). No shell, no
@@ -437,16 +438,8 @@ the test manager, the power assertion, pseudo terminals and its own proxy port o
 the newest, in the build's derived data) as `symphony-desktop`, the host's desktop user (a standard
 user, hidden, logged in automatically, with no keychain items), outside any profile, as the test
 bundle (the repo's code) always ran, and only while that user is the console user: with anyone else
-at the desktop, or no one, the job is refused. The OS grants the suite names (`e2e.grants`, sent as
-the job's `grants`: `accessibility`, `screen-capture`) the agent, root, writes into the system's TCC
-database while the tests run, for each UI test runner app the build made (`*-Runner.app`, a bundle
-identifier ending `.xctrunner`), by an identifier code requirement as `scripts/qa-vm/provision.sh`
-does, and deletes after; a grant the database already held is kept. It logs each grant and each one
-taken back (`sandbox <user>: TCC: granted <service> to <bundle id> …`, `… took back …`). The
-database is writable only with System Integrity Protection off: the host then offers `tcc-grants`,
-placement sends a coding run whose desktop suite names grants only there, and a host without it
-refuses such a job (422). The job's folder is in the sandbox's home (links followed first). The
-agent adds the build's folders itself, all in the sandbox's home (`.symphony-desktop/`, made with the
+at the desktop, or no one, the job is refused. The job's folder is in the sandbox's home
+(links followed first). The agent adds the build's folders itself, all in the sandbox's home (`.symphony-desktop/`, made with the
 home): xcodebuild's `-derivedDataPath`, `-clonedSourcePackagesDirPath` and `-packageCachePath`,
 `CFFIXED_USER_HOME` and `HOME` (`.symphony-desktop/home`), the home Foundation gives the job, where
 xcodebuild keeps SwiftPM's manifest cache, which no flag moves, and `TMPDIR`

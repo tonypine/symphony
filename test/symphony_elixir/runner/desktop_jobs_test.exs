@@ -50,15 +50,16 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
         {200, %{"output" => "ran #{List.last(request["argv"])}", "status" => 0}}
       end)
 
-    app_suite = suite("App", "xcodebuild -scheme 'Symphony Bar' test")
-    suites = [%{app_suite | e2e: %{app_suite.e2e | grants: ["accessibility", "screen-capture"]}}, suite("Other", "xcrun simctl list", "apps/other")]
+    suites = [suite("App", "xcodebuild -scheme 'Symphony Bar' test"), suite("Other", "xcrun simctl list", "apps/other")]
     assert {:ok, [{app, 0, "ran test\n"}, {other, 0, "ran list\n"}], output} = DesktopJobs.run(socket, %{workspace: context.workspace}, suites, deadline(120_000))
     assert [app, other] == suites
 
-    assert_received {:job, %{"argv" => ["xcodebuild", "-scheme", "Symphony Bar", "test"], "cwd" => cwd, "timeout" => timeout, "grants" => ["accessibility", "screen-capture"]}}
+    assert_received {:job, %{"argv" => ["xcodebuild", "-scheme", "Symphony Bar", "test"], "cwd" => cwd, "timeout" => timeout} = job}
+    # An older host agent takes the same three fields.
+    assert Enum.sort(Map.keys(job)) == ~w(argv cwd timeout)
     assert cwd == Path.join(context.workspace, "macos")
     assert timeout in 100..120
-    assert_received {:job, %{"argv" => ["xcrun", "simctl", "list"], "cwd" => other_cwd, "grants" => []}}
+    assert_received {:job, %{"argv" => ["xcrun", "simctl", "list"], "cwd" => other_cwd}}
     assert other_cwd == Path.join(context.workspace, "apps/other")
 
     assert output ==
@@ -67,8 +68,8 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
                "\n== Other (in apps/other/: xcrun simctl list)\nran list\n(passed)\n"
   end
 
-  test "every suite runs, each with its own status and what it printed; a long output keeps its end", context do
-    long = String.duplicate("x", 20_000) <> "end\n"
+  test "every suite runs, each with its own status and all it printed; the step's output keeps the end of a long one", context do
+    long = "start" <> String.duplicate("x", 256_000) <> "end\n"
 
     socket =
       serve(context, fn "POST", "/run/desktop", %{"argv" => [_tool, name | _rest]} ->
@@ -81,12 +82,12 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
 
     suites = [suite("A", "swift first"), suite("B", "swift second"), suite("C", "swift third")]
     assert {:ok, [{_a, 65, printed}, {_b, 1, ""}, {_c, 0, ""}], output} = DesktopJobs.run(socket, %{workspace: context.workspace}, suites, deadline(60_000))
-    assert printed =~ ~r/^…x+end\n$/
+    assert printed == long
     assert output =~ "…" <> String.duplicate("x", 100)
     assert output =~ "end\n(failed: exit status 65)\n"
     assert output =~ "(in macos/: swift second)\n(failed: exit status 1)\n"
     assert output =~ "(in macos/: swift third)\n(passed)\n"
-    refute output =~ String.duplicate("x", 16_001)
+    refute output =~ "start"
   end
 
   test "a job past its time gives no result", context do
