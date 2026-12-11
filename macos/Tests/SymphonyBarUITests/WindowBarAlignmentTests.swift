@@ -46,11 +46,18 @@ final class WindowBarAlignmentTests: XCTestCase {
         .environment(\.offscreenSnapshot, true)
     }
 
+    /// `view` drawn once what it measured on its first pass (the page's content edge) has reached the bar.
+    private func settled(_ view: some View, scale: CGFloat) -> CGImage? {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        _ = renderer.cgImage
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        return renderer.cgImage
+    }
+
     /// The first column, from the left, with ink in the rows `rows` (in points from the top) of `view` rendered.
     private func firstInk(_ view: some View, width: CGFloat, rows: ClosedRange<CGFloat>) throws -> CGFloat {
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        let image = try XCTUnwrap(renderer.cgImage)
+        let image = try XCTUnwrap(settled(view, scale: 2))
         let bitmap = NSBitmapImageRep(cgImage: image)
         let scale = CGFloat(bitmap.pixelsWide) / width
         for x in 0..<bitmap.pixelsWide {
@@ -96,9 +103,7 @@ final class WindowBarAlignmentTests: XCTestCase {
         }
         .frame(width: width, height: Self.height)
         // The bar's band is black up to the edge it was given: its first clear column is the edge.
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 1
-        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(settled(view, scale: 1)))
         let clear = (0..<bitmap.pixelsWide).first { (bitmap.colorAt(x: $0, y: 22)?.alphaComponent ?? 0) < 0.5 }
         XCTAssertEqual(clear.map(Double.init), DesignTokens.WindowBar.defaultContentEdge)
     }

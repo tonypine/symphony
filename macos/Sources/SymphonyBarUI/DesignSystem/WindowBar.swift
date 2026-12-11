@@ -246,14 +246,15 @@ public struct BarGlass: View {
     }
 }
 
-/// The page column under the window bar (SY-46): the bar lies above the page, which starts under its hairline and
-/// clips there, so nothing scrolls behind the bar's controls. The page names its content edge with `pageContentEdge()`
-/// and `bar` gets it, from the column's leading edge, to start the sidebar toggle's glyph there; a page that names none
-/// gets the pages' `--space-8`. The bar is drawn over the page, so what hangs under it (Find a ticket's results) stays
-/// in front, and VoiceOver and the keyboard still reach it first.
+/// The page column under the window bar (SY-46): the bar is the column's first row and the page the rest, so the page
+/// starts under the bar's hairline and nothing scrolls behind its controls. The bar is drawn in front of the page, so
+/// what hangs under it (Find a ticket's results) stays over the page. The page names its content edge with
+/// `pageContentEdge()`, measured from the column's leading edge; the bar gets it to start the sidebar toggle's glyph
+/// there, and gets the pages' `--space-8` while the page names none.
 public struct WindowBarPage<Bar: View, Page: View>: View {
     let bar: (Double) -> Bar
     let page: Page
+    @State private var contentEdge: Double?
 
     public init(@ViewBuilder bar: @escaping (Double) -> Bar, @ViewBuilder page: () -> Page) {
         self.bar = bar
@@ -262,26 +263,41 @@ public struct WindowBarPage<Bar: View, Page: View>: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: DesignTokens.WindowBar.height).accessibilityHidden(true)
-            page.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+            bar(contentEdge ?? DesignTokens.WindowBar.defaultContentEdge)
+                .frame(height: DesignTokens.WindowBar.height)
+                .zIndex(1)
+            page
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .environment(\.pageContentEdgeSink, PageContentEdgeSink { contentEdge = $0 })
         }
-        .overlayPreferenceValue(PageContentEdgeKey.self, alignment: .top) { edge in
-            GeometryReader { proxy in
-                bar(edge.map { Double(proxy[$0].x) } ?? DesignTokens.WindowBar.defaultContentEdge)
-                    .frame(width: proxy.size.width, height: DesignTokens.WindowBar.height)
-            }
-            .frame(height: DesignTokens.WindowBar.height)
-            .accessibilitySortPriority(1)
-        }
+        .coordinateSpace(.named(PageContentEdgeSink.space))
     }
 }
 
-/// Where a page's content starts, which the window bar lines its sidebar toggle up with (SY-46).
-struct PageContentEdgeKey: PreferenceKey {
-    static let defaultValue: Anchor<CGPoint>? = nil
+/// Where the page tells the window bar its content edge (SY-46): nil when the page that named one goes away.
+struct PageContentEdgeSink {
+    /// The coordinate space the edge is measured in: the window bar page's column.
+    static let space = "window-bar-page"
 
-    static func reduce(value: inout Anchor<CGPoint>?, nextValue: () -> Anchor<CGPoint>?) {
-        value = value ?? nextValue()
+    let report: (Double?) -> Void
+    init(_ report: @escaping (Double?) -> Void) { self.report = report }
+}
+
+extension EnvironmentValues {
+    @Entry var pageContentEdgeSink: PageContentEdgeSink?
+}
+
+/// Reports the leading edge of the view it modifies, in the window bar page's space, while it is shown.
+private struct PageContentEdgeReporter: ViewModifier {
+    @Environment(\.pageContentEdgeSink) private var sink
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Double.self) { Double($0.frame(in: .named(PageContentEdgeSink.space)).minX) } action: {
+                sink?.report($0)
+            }
+            .onDisappear { sink?.report(nil) }
     }
 }
 
@@ -289,7 +305,7 @@ extension View {
     /// Names this view's leading edge as the page's content edge: the window bar's sidebar toggle starts its glyph
     /// there (SY-46).
     public func pageContentEdge() -> some View {
-        anchorPreference(key: PageContentEdgeKey.self, value: .leading) { $0 }
+        modifier(PageContentEdgeReporter())
     }
 }
 
