@@ -280,4 +280,14 @@ defmodule SymphonyElixir.QaPreCheckTest do
       assert QaPreCheck.missing_test(nil, context.workspace) == nil
     end
   end
+
+  test "a test written and not committed is in the checkout; one whose file is deleted is not", context do
+    File.mkdir_p!(Path.join(context.workspace, "test/new"))
+    File.write!(Path.join(context.workspace, "test/new/new_test.exs"), ~s(describe "a shift" do\n  test "adds" do\n  end\nend\n))
+    File.write!(Path.join(context.workspace, "macos/Tests/NewTests.swift"), "class NewTests: XCTestCase { func testNew() {} }\n")
+    for test <- ["test/new/new_test.exs: a shift adds", "a shift adds", "NewTests testNew", "new_test.exs"], do: assert(QaPreCheck.missing_test(test, context.workspace) == nil, test)
+
+    File.rm!(Path.join(context.workspace, "test/symphony_elixir/check_test.exs"))
+    assert QaPreCheck.missing_test("test/symphony_elixir/check_test.exs: handles a/b input", context.workspace)
+  end
 end

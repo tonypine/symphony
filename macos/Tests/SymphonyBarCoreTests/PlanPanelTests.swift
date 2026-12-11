@@ -169,6 +169,66 @@ final class PlanPanelTests: XCTestCase {
         XCTAssertNil(PlanPanelModel.build(nil))
     }
 
+    // MARK: - The plan's trace
+
+    func testADraftedPlanShowsAsTheDraftItIs() throws {
+        let read = try read("TP-1248")
+        XCTAssertNil(read.plan)
+        XCTAssertEqual(read.trace?.state, "tracing")
+        XCTAssertEqual(read.trace?.round, 2)
+        let model = try XCTUnwrap(PlanPanelModel.build(read))
+        XCTAssertEqual(model.line, "Plan · Draft")
+        XCTAssertTrue(try XCTUnwrap(model.summary).hasPrefix("Each branch gets its own copy"))
+        XCTAssertEqual(model.checks, [])
+        XCTAssertTrue(model.folds)
+    }
+
+    func testTheTracedBlockSaysTheSegmentsThenTheOpenGaps() throws {
+        let trace = try XCTUnwrap(PlanPanelModel.build(try read("TP-1248"))?.trace)
+        XCTAssertEqual(trace.rounds, "7 major gaps")
+        XCTAssertEqual(trace.segments.map(\.word), ["Existing", "Partly existing", "New", "New", "New"])
+        XCTAssertEqual(trace.segments[0].accessibilityLabel, "A push to a branch, GitHub, Existing")
+        // A segment nothing has to change in has no one covering it, and one nobody owns neither.
+        XCTAssertEqual(trace.segments[0].help, "Tested by: The push tests")
+        XCTAssertNil(trace.segments[3].help)
+        XCTAssertEqual(trace.gaps.count, 8)
+        XCTAssertEqual(trace.gaps[0], .init(mark: .majorGap, text: "Nothing creates the address a preview answers on", word: "Major", help: "The preview's address"))
+        XCTAssertEqual(trace.gaps.last?.word, "Minor")
+    }
+
+    func testAPublishedPlanKeepsItsTraceAndNamesTheChecksThatCoverIt() throws {
+        let model = try XCTUnwrap(PlanPanelModel.build(try read("TP-1247")))
+        XCTAssertEqual(model.note, "3 of 6 checks proved")
+        XCTAssertEqual(model.trace?.rounds, "7, 3, 0 major gaps")
+        XCTAssertEqual(model.trace?.segments[1].help, "Covered by: A pause a rule set names the rule\nTested by: A test of a pause a rule set")
+    }
+
+    func testTheRoundsCountsReadInWords() {
+        XCTAssertEqual([[], [0], [1], [4], [2, 1]].map(PlanTraceModel.rounds), [nil, "no major gaps", "1 major gap", "4 major gaps", "2, 1 major gaps"])
+    }
+
+    func testADraftNotTracedYetHasNoTracedBlock() throws {
+        let model = try XCTUnwrap(PlanPanelModel.build(try decode(#"""
+            {"plan": null, "trace": {"state": "tracing", "round": 1, "majors_by_round": [], "segments": [], "gaps": [],
+             "draft": {"summary": "One change.", "checks": [{"id": "c1", "statement": "It works"}]}}}
+            """#)))
+        XCTAssertNil(model.trace)
+        XCTAssertEqual(model.note, "Draft")
+        XCTAssertEqual(model.checks.map(\.statement), ["It works"])
+        XCTAssertNil(PlanPanelModel.build(try decode(#"{"plan": null, "trace": null}"#)))
+        // A trace of another shape never fails the read, and majors come before minors.
+        XCTAssertNil(try decode(#"{"trace": "soon"}"#).trace)
+        let odd = try XCTUnwrap(try decode(#"""
+            {"trace": {"round": "two", "majors_by_round": [1], "segments": [{"id": "s1"}, "s2", {"name": "Push", "exists": "maybe"}],
+             "gaps": [{"missing": "Small", "severity": "minor"}, {"missing": "Big", "severity": "major"}, {"severity": "major"}]}}
+            """#).trace)
+        XCTAssertNil(odd.round)
+        let block = try XCTUnwrap(PlanTraceModel.build(odd, checks: []))
+        XCTAssertEqual(block.segments, [.init(mark: nil, text: "Push")])
+        XCTAssertEqual(block.segments[0].symbol, "circle")
+        XCTAssertEqual(block.gaps.map(\.text), ["Big", "Small"])
+    }
+
     // MARK: - The page
 
     func testAGroomedTicketsPageIsGroomedAndItsBoxKeepsItsWords() throws {

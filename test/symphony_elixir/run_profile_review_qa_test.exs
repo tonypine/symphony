@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.RunProfileReviewQaTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.TestSupport.ReviewTrace
+
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.{ReviewAgent, RunKind}
 
@@ -57,8 +59,7 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
       #!/bin/sh
       cat > /dev/null
       printf '%s\\n' "$*" >> "#{ctx.argv_trace}"
-      printf '%s\\n' '{"type":"system","subtype":"init","session_id":"sess-profile","cwd":"/tmp","tools":[]},' \\
-      '"mcp_servers":[]}'
+      printf '%s\\n' '{"type":"system","subtype":"init","session_id":"sess-profile","cwd":"/tmp","tools":[]}'
       printf '%s\\n' '#{assistant}'
       printf '%s\\n' '#{result}'
       exit 0
@@ -90,6 +91,11 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
     end
 
     defp review!(ctx) do
+      assert {:ok, %{verdict: :approve}} = evaluate!(ctx)
+      argv!(ctx)
+    end
+
+    defp evaluate!(ctx) do
       repo = Path.join(ctx.workspace_root, "MT-REVIEW")
       File.mkdir_p!(repo)
 
@@ -112,12 +118,11 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
         state: "Code Review"
       }
 
-      assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(issue, repo, Config.settings!(), base_branch: "main")
-      argv!(ctx)
+      ReviewAgent.evaluate(issue, repo, Config.settings!(), base_branch: "main")
     end
 
     test "the reviewer argv carries its own model and effort", ctx do
-      write_fake_claude!(ctx, ~s({"verdict":"approve","findings":[]}))
+      write_fake_claude!(ctx, ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"findings":[]}))
 
       write_workflow!(ctx,
         agent_model: "claude-sonnet-5-5",
@@ -131,7 +136,7 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
     end
 
     test "with no entry of its own the reviewer argv carries default's model and no effort", ctx do
-      write_fake_claude!(ctx, ~s({"verdict":"approve","findings":[]}))
+      write_fake_claude!(ctx, ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"findings":[]}))
       write_workflow!(ctx, [])
 
       argv = review!(ctx)
@@ -139,8 +144,18 @@ defmodule SymphonyElixir.RunProfileReviewQaTest do
       refute argv =~ "--effort"
     end
 
+    test "a follow-up turn goes on with the reviewer's conversation", ctx do
+      write_fake_claude!(ctx, "It looks fine.")
+      write_workflow!(ctx, [])
+
+      assert {:error, {:review_agent_inconclusive, _malformed}} = evaluate!(ctx)
+      assert [first, second] = ctx.argv_trace |> File.read!() |> String.split("\n", trim: true)
+      refute first =~ "--resume"
+      assert second =~ "--resume sess-profile"
+    end
+
     test "the reviewer uses the profile resolved at dispatch when one is passed", ctx do
-      write_fake_claude!(ctx, ~s({"verdict":"approve","findings":[]}))
+      write_fake_claude!(ctx, ~s({"verdict":"approve","trace":#{ReviewTrace.json()},"findings":[]}))
       write_workflow!(ctx, agent_effort: "low")
 
       repo = Path.join(ctx.workspace_root, "MT-DISPATCH")

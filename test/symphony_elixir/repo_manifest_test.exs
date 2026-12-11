@@ -234,21 +234,17 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert RepoManifest.placement(manifest, :landing) == [{:linux, %{}}]
     end
 
-    test "a desktop suite's coding runs go to a macOS host with the desktop, and with grants to one that can give them" do
+    test "a desktop suite's coding runs go to a macOS host with the desktop; grants an older manifest names are ignored" do
       desktop = @mac <> ", e2e: {tool: xcuitest, run: xcodebuild test -project W.xcodeproj, needs: [desktop]}}"
       assert {:ok, manifest} = RepoManifest.parse(v6([desktop]))
       assert RepoManifest.placement(manifest, :implementation) == [{:macos, %{"desktop" => true}}]
       assert RepoManifest.placement(manifest, :rework) == [{:macos, %{"desktop" => true}}]
       assert RepoManifest.placement(manifest, :qa) == [{:linux, %{}}]
 
-      granted = @mac <> ", e2e: {tool: xcuitest, run: xcodebuild test -project W.xcodeproj, needs: [desktop], grants: [accessibility, screen-capture, accessibility]}}"
+      granted = @mac <> ", e2e: {tool: xcuitest, run: xcodebuild test -project W.xcodeproj, needs: [desktop], grants: [accessibility, screen-capture]}}"
       assert {:ok, manifest} = RepoManifest.parse(v6([granted]))
-      assert [%Product{e2e: %Product.E2e{grants: ["accessibility", "screen-capture"]}}] = manifest.products
-      assert RepoManifest.placement(manifest, :implementation) == [{:macos, %{"desktop" => true, "tcc-grants" => true}}]
+      assert RepoManifest.placement(manifest, :implementation) == [{:macos, %{"desktop" => true}}]
       assert RepoManifest.placement(manifest, :landing) == [{:linux, %{}}]
-
-      assert {:error, {:invalid, _problems}} =
-               RepoManifest.parse(v6([@mac <> ", e2e: {tool: xcuitest, run: x, needs: [desktop], grants: [camera]}}"]))
     end
 
     test "a QA run of a macOS app goes to a macOS host with the desktop; one with no app environment needs none" do

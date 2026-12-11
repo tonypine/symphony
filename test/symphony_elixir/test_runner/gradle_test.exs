@@ -35,14 +35,71 @@ defmodule SymphonyElixir.TestRunner.GradleTest do
     path
   end
 
-  test "each test file's name is its class: its package line and its name", %{root: root} do
+  test "a file's names are its classes of tests, of Kotlin or Java, whatever the file is named" do
     assert Gradle.name() == "gradle"
-    files = ["core/model/src/test/kotlin/com/tonypine/cycle/model/DayTest.kt", "app/src/test/kotlin/com/tonypine/cycle/ShiftTest.kt", "src/test/java/RootTest.java"]
-    assert Gradle.test_names(files ++ ["app/src/test/kotlin/com/tonypine/cycle/ShiftTest.kt"], root) == ["com.tonypine.cycle.model.DayTest", "com.tonypine.cycle.ShiftTest", "RootTest"]
 
-    # A file it cannot read is named by its path under the test sources, one outside them by its name.
-    assert Gradle.test_class(root, "app/src/test/kotlin/com/tonypine/cycle/GoneTest.kt") == "com.tonypine.cycle.GoneTest"
-    assert Gradle.test_class(root, "app/src/androidTest/kotlin/GoneTest.kt") == "GoneTest"
+    kotlin = """
+    package com.tonypine.cycle
+
+    // class CommentedTest { @Test fun a() {} }
+    @RunWith(AndroidJUnit4::class)
+    class ShiftTest(private val scale: Float) {
+        private val text = "${if (true) "}" else "{"} @Test"
+        private val quote = '"'
+        @get:Rule val rule = rule()
+
+        @Test
+        fun adds() { listOf(1).map { it + 1 } }
+
+        @Test(timeout = 5)
+        fun `é subtracts, and says "why"`() {}
+
+        fun helper() {}
+    }
+
+    class MoreShifts {
+        @ParameterizedTest @ValueSource(ints = [1])
+        fun every(value: Int) {}
+    }
+
+    private class FakeClock : Clock
+    """
+
+    assert Gradle.tests_in("src/test/kotlin/Shifts.kt", String.replace(kotlin, "private class FakeClock : Clock\n", "private class FakeClock\n")) ==
+             {:ok,
+              %{
+                select: ["com.tonypine.cycle.ShiftTest", "com.tonypine.cycle.MoreShifts"],
+                tests: [
+                  %{name: "ShiftTest.adds", line: 11},
+                  %{name: ~s(ShiftTest.é subtracts, and says "why"), line: 14},
+                  %{name: "MoreShifts.every", line: 21}
+                ]
+              }}
+
+    # Any class that extends another may have its tests from it.
+    assert Gradle.tests_in("src/test/kotlin/Shifts.kt", kotlin) == :unknown
+
+    java = "class RootTest {\n  @Test\n  public void adds() { int[] a = {1}; }\n}\n"
+    assert Gradle.tests_in("src/test/java/RootTest.java", java) == {:ok, %{select: ["RootTest"], tests: [%{name: "RootTest.adds", line: 3}]}}
+
+    assert Gradle.tests_in("src/test/kotlin/Doubles.kt", "package a\n\nobject Doubles {\n  fun clock() = 1\n}\n") == {:ok, %{select: [], tests: []}}
+  end
+
+  test "a file whose tests cannot all be read is unknown" do
+    for {why, source} <- [
+          inherits: "class ATest : BaseTest() { @Test fun a() {} }",
+          java_extends: "class ATest extends Base { @Test void a() {} }",
+          implements: "class ATest implements Base { @Test void a() {} }",
+          nested: "class ATest { @Nested inner class BTest { @Test fun a() {} } }",
+          outside: "@Test fun a() {}",
+          another_kind: "class ATest { @Test fun a() {}\n @TestFactory Stream<Test> b() {} }",
+          two_on_one: "class ATest { @SmallTest @Test fun a() {} }",
+          no_test: "class ATest { fun a() {} }",
+          unclosed: "class ATest { @Test fun a() {}"
+        ],
+        do: assert(Gradle.tests_in("src/test/kotlin/A.kt", source) == :unknown, to_string(why))
+
+    assert Gradle.tests_in("src/test/kotlin/ATest.kt", "val a = 1\n") == :unknown
   end
 
   test "the results are the reports this run wrote in the module's task folder", %{root: root} do

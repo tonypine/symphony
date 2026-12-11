@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.answer_delivered question.answer_corrected question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written check.proved check.waived check.reopened
+    ask.recorded plan.written plan.drafted plan.traced plan.publish_refused check.proved check.waived check.reopened
     design.stored
     run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
@@ -147,7 +147,9 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
       refute "tests.ran" in Types.agent_types("implementation")
-      assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100)}"
+
+      assert Types.shape("tests.ran") ==
+               "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100), tests_not_run?: [{file: string(500), line?: integer, name?: string(500)}] (at most 100)}"
     end
 
     test "a Conductor lookup of the code is a Conductor turn's alone, and never one ticket_record takes" do
@@ -574,6 +576,29 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       size: %{tokens: 200_000, runs: 2}
     }
 
+    test "a draft is a plan with when its turn began, a trace is of one draft, and both are the machine's" do
+      began = "2026-12-10T10:00:00Z"
+      drafted = Map.merge(@plan, %{began_at: began, answers: [%{gap: "g1", answer: "It names the store."}], update: "One change.", services: ["redis"]})
+      assert {:ok, ^drafted} = Types.validate("plan.drafted", drafted, :machine, nil)
+      assert {:error, {:invalid_payload, [:began_at]}} = Types.validate("plan.drafted", @plan, :machine, nil)
+      unsaid = %{drafted | answers: [%{gap: "g1"}]}
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("plan.drafted", unsaid, :machine, nil)
+
+      segment = %{id: "p1", name: "The list", where: "app", exists: "yes", evidence: "read", owner: nil, tested_by: "a test"}
+      gap = %{id: "g1", segment: "p1", missing: "The store.", would_cause: "It is lost.", suggested_fix: "Add it.", severity: "major", needs_director: false}
+      traced = %{draft_id: "evt-1", segments: [segment], gaps: [gap], earlier: [Map.merge(gap, %{state: "open", proof: "Nothing says it."})]}
+      assert {:ok, _traced} = Types.validate("plan.traced", traced, :machine, nil)
+      assert {:error, {:invalid_payload, [:draft_id]}} = Types.validate("plan.traced", Map.delete(traced, :draft_id), :machine, nil)
+      huge = %{traced | gaps: [%{gap | severity: "huge"}]}
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("plan.traced", huge, :machine, nil)
+
+      refused = %{draft_id: "evt-1", reason: "its split leaves out MT-2"}
+      assert {:ok, ^refused} = Types.validate("plan.publish_refused", refused, :machine, nil)
+
+      for {type, payload} <- [{"plan.drafted", drafted}, {"plan.traced", traced}, {"plan.publish_refused", refused}],
+          do: assert({:error, {:not_allowed, _why}} = Types.validate(type, payload, :agent, "conductor"))
+    end
+
     test "an ask is the machine's or a person's, word for word, from Linear, a message or the parent" do
       assert {:ok, %{text: "Show the plan.", source: "linear"}} = Types.validate("ask.recorded", %{text: "Show the plan.", source: :linear}, :machine, nil)
       assert {:ok, %{source: "message", from: "evt-1"}} = Types.validate("ask.recorded", %{text: "Keep it.", source: "message", from: "evt-1"}, :person, nil)
@@ -748,20 +773,20 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert {:error, {:invalid_payload, [:reason]}} = completed.(%{outcome: "skipped"})
 
       # Each is refused on any other outcome.
-      assert {:error, {:invalid_payload, [:returns_to, :question_id, :reason]}} =
+      assert {:error, {:invalid_payload, [:returns_to, :question_id]}} =
                completed.(%{outcome: "passed", returns_to: "code", question_id: "q-1", reason: "why"})
 
       assert {:error, {:invalid_payload, [:outcome]}} = completed.(%{outcome: "done"})
       assert {:error, {:invalid_payload, [:outcome]}} = completed.(%{})
     end
 
-    test "a failed step may say why; a passed one may not" do
+    test "a failed step may say why, and a passed one what it did not run" do
       completed = fn attrs -> Types.validate("step.completed", Map.merge(%{step_id: "look", title: "Look", mode: "orchestrated"}, attrs), :machine, nil) end
 
       assert {:ok, %{reason: "gave no answer"}} = completed.(%{outcome: "failed", returns_to: "review", reason: "gave no answer"})
       assert {:ok, %{returns_to: "review"}} = completed.(%{outcome: "failed", returns_to: "review"})
       assert {:ok, %{reason: "why"}} = completed.(%{outcome: "paused", question_id: "q", reason: "why"})
-      assert {:error, {:invalid_payload, [:reason]}} = completed.(%{outcome: "passed", reason: "why"})
+      assert {:ok, %{reason: "Passed, no tests to run"}} = completed.(%{outcome: "passed", reason: "Passed, no tests to run"})
       assert %{required_when: %{field: "outcome", equals: "skipped"}} = Enum.find(Types.schema("step.completed").optional, &(&1.name == "reason"))
     end
 
@@ -914,7 +939,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       completed = Types.shape("step.completed")
       assert completed =~ "returns_to?: string(200) (required when outcome is failed)"
-      assert completed =~ "reason?: string(300) (required when outcome is skipped, allowed when failed or paused or empty)"
+      assert completed =~ "reason?: string(300) (required when outcome is skipped, allowed when failed or paused or empty or passed)"
       assert completed =~ "result?: step_answer,"
       assert completed =~ "[{step: integer, status: pass|fail|blocked|skipped|unprovable|plan_mismatch, expected?: string(1500)"
       assert completed =~ "(at most 30)"
@@ -932,7 +957,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert Types.shape("hold.set") =~ "waits_on?: object"
       assert %{name: "mode", agent_values: ["delegated"], values: ~w(machine orchestrated delegated)} = Enum.find(Types.schema("step.started").required, &(&1.name == "mode"))
 
-      assert %{required_when: %{field: "outcome", equals: "skipped"}, allowed_when: ["failed", "paused", "empty"]} =
+      assert %{required_when: %{field: "outcome", equals: "skipped"}, allowed_when: ["failed", "paused", "empty", "passed"]} =
                Enum.find(Types.schema("step.completed").optional, &(&1.name == "reason"))
     end
   end

@@ -12,10 +12,7 @@
 #      /etc/sudoers.d/symphony-ci-host-e2e is added with the image's own admin password
 #      ($MACOS_VM_ADMIN_PASSWORD, the cirruslabs images' `admin` by default), checked with visudo
 #      before it is put in place;
-#   2. checks that System Integrity Protection is off, which the desktop job's TCC grants need. The
-#      cirruslabs images ship with it off; an image with it on is rebuilt with cirruslabs'
-#      macos-image-templates disable-sip template (Packer boots recovery and types csrutil disable);
-#   3. checks that mise is at /opt/homebrew/bin/mise, where the host agent's runtime cache runs it,
+#   2. checks that mise is at /opt/homebrew/bin/mise, where the host agent's runtime cache runs it,
 #      and installs it with Homebrew when it is not.
 #
 # It is idempotent: a second run changes nothing. Undo step 1's drop-in with
@@ -37,14 +34,7 @@ else
   echo "1. $user in $vm now has sudo without a password (/etc/sudoers.d/symphony-ci-host-e2e)"
 fi
 
-if in_vm csrutil status | grep -q disabled; then
-  echo "2. System Integrity Protection is off in $vm: the agent can write the desktop job's TCC grants"
-else
-  echo "2. System Integrity Protection is ON in $vm: rebuild its image with cirruslabs/macos-image-templates' disable-sip template" >&2
-  exit 1
-fi
-
 if ! in_vm test -x /opt/homebrew/bin/mise; then
   in_vm env HOMEBREW_NO_AUTO_UPDATE=1 /opt/homebrew/bin/brew install --quiet mise
 fi
-echo "3. mise: $(in_vm /opt/homebrew/bin/mise --version)"
+echo "2. mise: $(in_vm /opt/homebrew/bin/mise --version)"

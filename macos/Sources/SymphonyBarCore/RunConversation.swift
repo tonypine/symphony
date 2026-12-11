@@ -512,11 +512,14 @@ public struct RunFact: Equatable, Identifiable {
         public var word: String
         public var state: RunGroupModel.State
         public var findings: [ReviewFinding]
+        /// The major gaps its trace found.
+        public var majorGaps: [TraceGap]
 
-        public init(word: String, state: RunGroupModel.State, findings: [ReviewFinding] = []) {
+        public init(word: String, state: RunGroupModel.State, findings: [ReviewFinding] = [], majorGaps: [TraceGap] = []) {
             self.word = word
             self.state = state
             self.findings = findings
+            self.majorGaps = majorGaps
         }
     }
 
@@ -592,7 +595,8 @@ public struct RunFact: Equatable, Identifiable {
     public static func facts(_ event: TicketEventsPayload.Event) -> [RunFact] {
         let facts = event.facts
         var kinds: [(String, Kind)] = []
-        if event.type == "verdict.recorded", let verdict = verdict(kind: event.payload.kind, outcome: event.payload.outcome, findings: facts.findings) {
+        if event.type == "verdict.recorded", var verdict = verdict(kind: event.payload.kind, outcome: event.payload.outcome, findings: facts.findings) {
+            verdict.majorGaps = facts.gaps.filter(\.isMajor)
             kinds.append(("verdict", .verdict(verdict)))
         }
         if event.type == "evidence" || !facts.measures.isEmpty || !facts.pictures.isEmpty {

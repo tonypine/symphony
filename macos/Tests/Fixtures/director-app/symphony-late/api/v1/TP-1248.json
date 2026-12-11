@@ -1,0 +1,275 @@
+{
+  "issue_id": "i-1248",
+  "issue_identifier": "TP-1248",
+  "repo_key": "symphony",
+  "last_error": null,
+  "ticket": {
+    "title": "A preview of the site for each branch",
+    "phase": "Todo",
+    "priority": 1,
+    "labels": [],
+    "description": "Give each branch its own preview of the site, on its own address, so I can look at a change before it merges."
+  },
+  "workspace": null,
+  "brief": null,
+  "connected": {
+    "epic": null,
+    "parent": null,
+    "sub_tickets": [],
+    "blocked_by": [],
+    "blocks": [],
+    "related": []
+  },
+  "open_questions": [],
+  "pause": null,
+  "status": "idle",
+  "situation": {
+    "kind": "working",
+    "word": "Tracing the plan",
+    "cause": "Round 2 of the plan's trace.",
+    "next": null,
+    "since": "2026-10-08T10:12:00Z",
+    "waits_on": null,
+    "and_more": 0,
+    "step": null,
+    "run": null,
+    "retry": null
+  },
+  "moves": {
+    "answer": {
+      "allowed": false,
+      "reason": "TP-1 is not waiting on a decision"
+    },
+    "start": {
+      "allowed": true,
+      "reason": null
+    },
+    "stop": {
+      "allowed": false,
+      "reason": "No run is working."
+    },
+    "restart": {
+      "allowed": true,
+      "reason": null
+    },
+    "cancel": {
+      "allowed": true,
+      "reason": null
+    },
+    "move_to": {
+      "allowed": true,
+      "reason": null,
+      "states": [
+        "Backlog",
+        "Todo",
+        "Code Review",
+        "Rework",
+        "Done"
+      ]
+    },
+    "unblock": {
+      "allowed": false,
+      "reason": "TP-1 has nothing a person can unblock"
+    },
+    "note": {
+      "allowed": true,
+      "reason": null
+    }
+  },
+  "pull_request": null,
+  "lifecycle": {
+    "current": null,
+    "stages": [
+      {
+        "id": "coding",
+        "name": "Coding",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "code_review",
+        "name": "Code Review",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "qa",
+        "name": "QA",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "merging",
+        "name": "Merging",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "done",
+        "name": "Done",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      }
+    ],
+    "tokens": {
+      "total": 140000,
+      "cap": 8000000
+    }
+  },
+  "phase_path": {
+    "current": "Todo",
+    "phases": [
+      {
+        "phase": "Todo",
+        "count": 1,
+        "time_ms": 1980000,
+        "first_entered_at": "2026-10-08T09:50:00Z"
+      }
+    ],
+    "moves": []
+  },
+  "plan": null,
+  "checks": [],
+  "asks": [
+    {
+      "text": "Give each branch its own preview of the site, on its own address, so I can look at a change before it merges.",
+      "source": "linear",
+      "from": null,
+      "at": "2026-10-08T09:50:00Z",
+      "event_id": "a1"
+    }
+  ],
+  "trace": {
+    "state": "tracing",
+    "round": 2,
+    "majors_by_round": [
+      7
+    ],
+    "draft": {
+      "version": 2,
+      "at": "2026-10-08T10:12:00Z",
+      "reason": "Grooming",
+      "by": "grooming",
+      "shape": "split",
+      "layers": [
+        "api",
+        "config",
+        "screen"
+      ],
+      "summary": "Each branch gets its own copy of the site at an address of its own. The copy comes up when the branch is pushed and goes away when it merges.",
+      "text": "## Approach\n\nBuild the site once per push, start it on the host and give it an address under the previews' domain.\n\n## Assumptions\n\nThe host has room for five previews at once."
+    },
+    "segments": [
+      {
+        "id": "s1",
+        "name": "A push to a branch",
+        "where": "GitHub",
+        "exists": "yes",
+        "owner": "none needed",
+        "tested_by": "The push tests"
+      },
+      {
+        "id": "s2",
+        "name": "Building the site",
+        "where": "the site's repository",
+        "exists": "partly",
+        "owner": "build",
+        "tested_by": "A build of each branch"
+      },
+      {
+        "id": "s3",
+        "name": "Starting a copy on the host",
+        "where": "the host",
+        "exists": "no",
+        "owner": "host",
+        "tested_by": "A run on the host"
+      },
+      {
+        "id": "s4",
+        "name": "The preview's address",
+        "where": "Cloudflare",
+        "exists": "no",
+        "owner": null,
+        "tested_by": null
+      },
+      {
+        "id": "s5",
+        "name": "The link on the ticket's page",
+        "where": "the Mac app",
+        "exists": "no",
+        "owner": "link",
+        "tested_by": "QA"
+      }
+    ],
+    "gaps": [
+      {
+        "id": "g1",
+        "segment": "s4",
+        "missing": "Nothing creates the address a preview answers on",
+        "severity": "major"
+      },
+      {
+        "id": "g2",
+        "segment": "s4",
+        "missing": "The site's sign-in refuses an address it does not know, so nobody could open a preview",
+        "severity": "major"
+      },
+      {
+        "id": "g3",
+        "segment": "s3",
+        "missing": "A copy has no database to read",
+        "severity": "major"
+      },
+      {
+        "id": "g4",
+        "segment": "s3",
+        "missing": "Nobody takes a copy down when its branch is deleted without merging",
+        "severity": "major"
+      },
+      {
+        "id": "g5",
+        "segment": "s2",
+        "missing": "The build needs a key the host does not hold",
+        "severity": "major"
+      },
+      {
+        "id": "g6",
+        "segment": "s5",
+        "missing": "The link shows before the copy has started",
+        "severity": "major"
+      },
+      {
+        "id": "g7",
+        "segment": "s3",
+        "missing": "Five copies at once may not fit on the host",
+        "severity": "major"
+      },
+      {
+        "id": "g8",
+        "segment": "s2",
+        "missing": "The build's time is not shown",
+        "severity": "minor"
+      }
+    ]
+  }
+}

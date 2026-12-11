@@ -1065,6 +1065,7 @@ defmodule SymphonyElixir.ExtensionsTest do
              "plan" => nil,
              "checks" => [],
              "asks" => [],
+             "trace" => nil,
              "pull_request" => nil,
              "pause" => nil
            }
@@ -1117,6 +1118,7 @@ defmodule SymphonyElixir.ExtensionsTest do
              "plan" => nil,
              "checks" => [],
              "asks" => [],
+             "trace" => nil,
              "pull_request" => nil,
              "pause" => nil
            }

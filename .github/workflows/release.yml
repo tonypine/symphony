@@ -82,6 +82,7 @@ jobs:
       update: true
       smoke: true
       installer: true
+      window: true
 
   # The UI adapters' conformance against their fixture apps (ui-adapters-ci.yml): on a push to main,
   # the adapters the pushed commit's paths feed, as on its pull request; on a tag or by hand, all of

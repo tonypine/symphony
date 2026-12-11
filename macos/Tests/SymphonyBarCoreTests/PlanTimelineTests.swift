@@ -59,6 +59,28 @@ final class PlanTimelineTests: XCTestCase {
         XCTAssertEqual(TimelineEntry.planTitle(.init(version: 2)), "Plan changed")
     }
 
+    func testEachDraftAndTraceOfAPlanIsOneLine() throws {
+        func event(_ id: String, _ minute: Int, _ type: String, _ payload: String) -> String {
+            #"{"id": "\#(id)", "seq": \#(minute), "at": "2026-10-08T09:1\#(minute):00Z", "type": "\#(type)", "actor": {"kind": "machine"}, "#
+                + #""payload": \#(payload), "summary": {"title": "Served", "detail": "More"}, "artifacts": [], "children": []}"#
+        }
+        let history = try page([
+            event("d1", 1, "plan.drafted", #"{"version": 1}"#),
+            event("t1", 2, "plan.traced", #"{"gaps": [{"missing": "A", "severity": "major"}, {"missing": "B", "severity": "minor"}]}"#),
+            event("d2", 3, "plan.drafted", #"{"version": 2}"#),
+            event("d3", 4, "plan.drafted", #"{"version": 3}"#),
+            event("t2", 5, "plan.traced", #"{"gaps": [{"missing": "C", "severity": "major"}], "earlier": [{"id": "g1", "state": "partly"}, {"id": "g2", "state": "closed"}]}"#),
+            event("t3", 6, "plan.traced", #"{"gaps": []}"#),
+        ])
+        let drawn = entries(history)
+        XCTAssertEqual(drawn.map(\.title), [
+            "Plan traced: no major gaps", "Plan traced: 2 major gaps", "Plan drafted again", "Plan drafted again",
+            "Plan traced: 1 major gap", "Plan drafted",
+        ])
+        XCTAssertEqual(Set(drawn.map(\.kind)), [.plan])
+        XCTAssertEqual(drawn.compactMap(\.detail), [])
+    }
+
     func testThePayloadReadsAPlansVersion() throws {
         let plan = try XCTUnwrap(try history().events.first { $0.id == "r1" })
         XCTAssertEqual(plan.payload.version, 2)

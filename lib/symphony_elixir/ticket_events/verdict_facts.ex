@@ -25,7 +25,8 @@ defmodule SymphonyElixir.TicketEvents.VerdictFacts do
       findings: result |> Map.get(:findings) |> list() |> Enum.map(&review_finding/1),
       comments: result |> Map.get(:comments) |> list() |> strings(),
       unread_files: result |> Map.get(:unread_files) |> list() |> strings(),
-      checks: result |> Map.get(:checks) |> list() |> Enum.filter(&is_map/1) |> Enum.map(&review_check/1)
+      checks: result |> Map.get(:checks) |> list() |> Enum.filter(&is_map/1) |> Enum.map(&review_check/1),
+      trace: Map.get(result, :trace)
     })
   end
 

@@ -19,7 +19,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
       head the run met them on, which Symphony records as the Mac's refusal does
       (`SymphonyElixir.ChecksHold.refused/4`).
     * `ask_question/3`: the question is posted to the Run API (`POST <api_url>/questions`) through
-      the run's client; an answer Symphony already holds is handed to the run's answers
+      the run's client once Symphony holds the run's reports (up to 30 seconds), so it knows which
+      answers the run already went on from; an answer Symphony already holds is handed to the run's answers
       (`SymphonyElixir.Runner.Answers`) at once.
 
   Reads come from the ticket's past the run spec carried at dispatch (`ticket_context`,
@@ -48,6 +49,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient}
   alias SymphonyElixir.TicketEvents.Event
+
+  @delivery_wait_ms 30_000
 
   @impl true
   def record_event(context, type, payload, opts) do
@@ -135,7 +138,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   def proof_claims(context), do: context |> read_checks() |> elem(2)
 
   # Symphony judges the proofs by a test again from its own record when it applies the report; only
-  # the runner sees the checkout, so the report names the attached files it no longer holds.
+  # the runner sees the checkout, so the report names the attached files
+  # it no longer holds and the proofs whose test it does not hold.
   @impl true
   def prove_searched(context, checks), do: append(context, "checks.searched", %{check_ids: Enum.map(checks, & &1.id), head: head(context)}, nil, nil)
 
@@ -143,14 +147,18 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   def refuse_checks(context, checks) do
     missing = for %{rests_on: %{file: path}, unproved: _fault} <- checks, do: path
     found_again = for %{rests_on: %{search: _text}, unproved: _fault} = check <- checks, do: check.id
-    payload = %{check_ids: Enum.map(checks, & &1.id), head: head(context), missing_files: missing, found_again: found_again}
+    missing_tests = for %{rests_on: %{test: _file}, unproved: %{reason: "test_not_found"}} = check <- checks, do: check.id
+    payload = %{check_ids: Enum.map(checks, & &1.id), head: head(context), missing_files: missing, missing_tests: missing_tests, found_again: found_again}
     :ok = append(context, "checks.refused", payload, nil, nil)
     context |> read_checks() |> elem(1)
   end
 
   @impl true
   def ask_question(context, request, step_id) do
-    case RunApiClient.ask_question(Map.put(request, :step_id, step_id), Map.get(context, :run_api, RunApiClient)) do
+    run_api = Map.get(context, :run_api, RunApiClient)
+    deliver_reports(run_api)
+
+    case RunApiClient.ask_question(Map.put(request, :step_id, step_id), run_api) do
       {:ok, %{"question_id" => question_id} = asked} ->
         if answer = asked["answer"], do: Answers.deliver(question_id, answer, Map.get(context, :answers, Answers))
         {:ok, question_id}
@@ -161,6 +169,13 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # Reports Symphony does not take in time are no reason not to ask.
+  defp deliver_reports(run_api) do
+    RunApiClient.await_delivered(run_api, @delivery_wait_ms)
+  catch
+    :exit, _late -> :late
   end
 
   @impl true

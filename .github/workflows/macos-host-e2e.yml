@@ -20,6 +20,7 @@ on:
       - "lib/symphony_elixir/remote_runs/**"
       - "lib/symphony_elixir/runner/**"
       - "lib/symphony_elixir/runner.ex"
+      - "lib/symphony_elixir/phase_steps/end_to_end_tests.ex"
       - "host_agent/**"
       - ".symphony/manifest.yml"
       - "test/fixtures/remote_run_e2e/**"
@@ -34,6 +35,7 @@ on:
       - "lib/symphony_elixir/remote_runs/**"
       - "lib/symphony_elixir/runner/**"
       - "lib/symphony_elixir/runner.ex"
+      - "lib/symphony_elixir/phase_steps/end_to_end_tests.ex"
       - "host_agent/**"
       - ".symphony/manifest.yml"
       - "test/fixtures/remote_run_e2e/**"
@@ -55,7 +57,7 @@ jobs:
   mac-host:
     name: mac-host
     runs-on: [self-hosted, macOS, tahoe]
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
         with:

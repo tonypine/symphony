@@ -9,9 +9,10 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   (`SymphonyElixir.PhaseSteps.LocalSink`):
 
     * `events`: the ticket's events the walker reads (`step.started`, `step.completed`, the phase
-      marks `phase.entered` and `ticket.moved`, the findings and any event that supersedes one),
-      to skip a step that passed, run the failed tests first, go on where a run stopped and read
-      QA's findings;
+      marks `phase.entered` and `ticket.moved`, the findings, Code Review's change requests that
+      stand (`SymphonyElixir.CodeReview.ChangeRequests`) and any event that supersedes one), to
+      skip a step that passed, run the failed tests first, go on where a run stopped and read QA's
+      findings and what Code Review asked for;
     * `unproved_checks`: the checks of the plan no test or attachment proves yet;
     * `interrupted_run`: the ticket's last run, when a restart interrupted it in the phase the
       ticket is in now (`run_id`, `session_id`, `state`), else nil;
@@ -34,6 +35,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   """
 
   alias SymphonyElixir.{ChecksHold, Config, Questions, TicketPullRequest, TransitionGuard}
+  alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.TicketEvents.Event
@@ -84,9 +86,10 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     all = LocalSink.step_events(reads)
     newest = newest_mark(all)
     interrupted = interrupted_run(newest, reads)
+    change_requests = all |> ChangeRequests.standing() |> MapSet.new(& &1.id)
 
     %{
-      events: Enum.filter(all, &walker_event?/1),
+      events: Enum.filter(all, &(walker_event?(&1) or &1.id in change_requests)),
       unproved_checks: LocalSink.unproved_checks(reads),
       interrupted_run: interrupted,
       artifacts: kept_output(interrupted, newest, reads),

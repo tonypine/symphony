@@ -8,7 +8,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, Walk}
-  alias SymphonyElixir.TicketEvents.Event
+  alias SymphonyElixir.TestSupport.ReviewTrace
+  alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
 
   # A harness that runs no agent: each turn calls the test's `script` with the prompt, the session's
   # options (the forwarded tools among them) and the turn's.
@@ -28,6 +29,23 @@ defmodule SymphonyElixir.Runner.WalkTest do
     def stop_session(_session), do: :ok
 
     defp step_of(prompt), do: prompt |> then(&Regex.run(~r/This turn is the `([a-z_]+)` step/, &1)) |> List.last()
+  end
+
+  # The host agent's desktop socket, where HomeTests.testDrag fails on any code.
+  defmodule FakeDesktop do
+    @behaviour Plug
+
+    def init(test), do: test
+
+    def call(conn, test) do
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      send(test, {:desktop_job, Jason.decode!(raw)["cwd"]})
+      output = "\t Executed 4 tests, with 1 failure (0 unexpected) in 2.3 (2.3) seconds\nFailing tests:\n\tHomeTests.testDrag()\n\n** TEST EXECUTE FAILED **\n"
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, Jason.encode!(%{output: output, status: 65}))
+    end
   end
 
   setup do
@@ -93,6 +111,39 @@ defmodule SymphonyElixir.Runner.WalkTest do
     }
 
     %{root: root, origin: origin, workspace: Path.join(root, "workspace"), names: names, walker: walker, control: control, spec: spec}
+  end
+
+  test "a rework's code step is told what Code Review asked for, from the ticket's history the spec carries", context do
+    issue_id = "issue-walk-review-#{System.unique_integer([:positive])}"
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state(issue_id) end)
+    :ok = SymphonyElixir.RunStore.put_ticket_state(%{repo_key: "repo", issue_id: issue_id, issue_identifier: "TP-1", phase: "Rework"})
+    finding = %{summary: "The error path is untested.", file: "README.md", line_range: %{start: 1, end: 1}, quoted_snippet: "base", suggested_fix: "Test it."}
+    facts = VerdictFacts.review(%{findings: [finding], trace: ReviewTrace.parsed(ReviewTrace.trace_with_gap())})
+    :ok = SymphonyElixir.TicketSignals.record_verdict("repo", issue_id, "code_review", "abc1234", "request_changes", %{}, facts: facts)
+    [%{seq: seq}] = SymphonyElixir.RunStore.list_ticket_events(issue_id, types: ["verdict.recorded"])
+
+    ticket = %{"repo_key" => "repo", "issue_id" => issue_id, "identifier" => "TP-1"}
+    history = TicketContext.gather(%{repo_key: "repo", issue_id: issue_id}, :rework, run_id: "run-1", phase: "Rework")
+    carried = history |> TicketContext.encode() |> Jason.encode!() |> Jason.decode!()
+    spec = Map.merge(context.spec, %{"kind" => "rework", "ticket" => ticket, "steps" => encoded_steps(:rework, context.spec["manifest"]), "context" => carried})
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        commit!(session.workspace, "change")
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", nil, prompt}
+    assert prompt =~ "Code Review asked for these changes."
+    assert prompt =~ "- [r#{seq}f1] The error path is untested. (README.md:1-1) Suggested fix: Test it."
+    assert prompt =~ "- [r#{seq}g1] The runner never gets the key. Suggested fix: Grant the key at dispatch."
+    assert_received {:turn, "handoff", _resume_id, handoff_prompt}
+    refute handoff_prompt =~ "Code Review asked for these changes."
   end
 
   test "an agent's question blocks the walk until its answer comes on the socket; the walk then goes on to handoff", context do
@@ -567,6 +618,63 @@ defmodule SymphonyElixir.Runner.WalkTest do
     send_answer(context, "q-3", %{text: "Go on", option: 1, label: PhaseSteps.go_on_past()})
 
     assert Task.await(task, 20_000) == {:done, :handed_off}
+  end
+
+  test "end-to-end tests that fail where the ticket branched too ask: run again asks anew, and going on hands off", context do
+    product = %{
+      "name" => "App",
+      "kind" => "frontend",
+      "platform" => "macos",
+      "path" => "macos",
+      "source" => "test",
+      "e2e" => %{"tool" => "xcuitest", "run" => "xcodebuild test -project W.xcodeproj", "needs" => ["desktop"]}
+    }
+
+    manifest = %{context.spec["manifest"] | "version" => 6, "products" => [product]}
+    base = Map.merge(context.spec["repo"], %{"base_branch" => "main"})
+    spec = %{context.spec | "manifest" => manifest, "steps" => encoded_steps(manifest), "repo" => base}
+
+    # The commit the ticket branches from holds the suite.
+    seed = Path.join(context.root, "seed")
+    File.mkdir_p!(Path.join(seed, ".symphony"))
+    File.write!(Path.join(seed, ".symphony/manifest.yml"), Jason.encode!(manifest))
+    commit!(seed, "manifest")
+    git!(seed, ["push", "-q", context.origin, "main"])
+    spec = put_in(spec, ["repo", "base_commit"], seed |> git!(["rev-parse", "HEAD"]) |> String.trim())
+
+    # The host's desktop jobs: the same test fails wherever it runs.
+    test = self()
+    start_supervised!({Bandit, plug: {__MODULE__.FakeDesktop, test}, ip: {:local, Path.join(context.root, "desktop.sock")}, port: 0, startup_log: false})
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.mkdir_p!(Path.join(session.workspace, "macos"))
+        File.write!(Path.join(session.workspace, "macos/a.swift"), "let a = 1\n")
+        commit!(session.workspace, "change")
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    task = start_walk(%{context | spec: spec}, script)
+    assert_receive {:question, %{"step_id" => "e2e_tests", "title" => "TP-1: the end-to-end tests fail without its change too", "why" => why}}, 20_000
+    assert why =~ "testDrag in HomeTests"
+    ticket_cwd = Path.join(context.workspace, "macos")
+    base_cwd = Path.join(context.root, "base/macos")
+    assert_received {:desktop_job, ^ticket_cwd}
+    assert_received {:desktop_job, ^base_cwd}
+
+    send_answer(context, "q-1", %{text: "Run it again", option: 2, label: PhaseSteps.run_again()})
+    assert_receive {:question, %{"step_id" => "e2e_tests"}}, 20_000
+    assert_received {:desktop_job, ^ticket_cwd}
+    assert_received {:desktop_job, ^base_cwd}
+    refute_received {:turn, "handoff", _session, _prompt}
+
+    send_answer(context, "q-2", %{text: "Go on past it", option: 1, label: PhaseSteps.go_on_past()})
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    assert_received {:turn, "handoff", _session, _prompt}
+    refute File.exists?(Path.join(context.root, "base"))
   end
 
   test "a list that ends on a machine step ends handed off past it, also when its question says to go on", context do

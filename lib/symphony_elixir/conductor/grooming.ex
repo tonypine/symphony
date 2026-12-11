@@ -6,17 +6,21 @@ defmodule SymphonyElixir.Conductor.Grooming do
 
   It is due (`due?/2`) when the run about to start is a ticket's first (an implementation run), the
   ticket holds no `plan.written` and no run
-  other than the Conductor's ever started or ended on it, and fewer than 2 tries failed. A ticket
+  other than the Conductor's ever started or ended on it. A ticket
   that has a run or a plan is never groomed, so one in flight keeps the behaviour it had. The same
   turn also runs before any dispatch, as soon as a person writes a message on a ticket it is due
   on (`SymphonyElixir.Conductor.groom_now/3`): the message is answered once the plan exists, and
   the first dispatch then finds the plan written and grooms nothing.
 
+  The turn does not write the plan: it writes a draft (`write_draft/4`), which a fresh reviewer
+  traces and Grooming drafts again until no major gap is left (`SymphonyElixir.Conductor.PlanTrace`).
+  Symphony then publishes the draft (`publish/4`).
+
   Before the turn Symphony records the ask (`record_ask/4`): the ticket's description, word for
   word but for Symphony's own blocks, once. The turn runs in the ticket's workspace
   (`workspace/3`), created as the run's would be, with read-only tools, so it may read the code.
 
-  A plan the turn wrote is recorded as version 1 (`write_plan/4`, `by: grooming`). A `split` is
+  A published draft is the plan's version 1 (`write_plan/4`, `by: grooming`). A `split` is
   carried out once it is written (`split/3`, `SymphonyElixir.Conductor.Tree`): its sub-tickets are
   created, and the ticket waits on them with no run of its own. A first run about to start on a
   ticket whose plan is a split carries the split out again instead (`split_due?/2`), creating only
@@ -24,38 +28,35 @@ defmodule SymphonyElixir.Conductor.Grooming do
   ticket labelled `plan` or `breakdown` is groomed like any other: once its plan is written the
   label is taken off (`take_over/3`), in the tracker and on the record.
 
-  A try that wrote no plan and asked nothing (the turn timed out, failed, answered outside the
-  schema, or no provider of `runs.conductor` could take it) is counted (`failed/3`), as a status
-  note on the ticket that says why, written under the key `grooming.try:<n>`: the notes under that
-  key are the count (`tries/1`). After the first the ticket is groomed again at its next dispatch;
-  after the second it starts without a plan, as it did before plans, and the note says so. A ticket
-  therefore never waits on Grooming.
+  A step that wrote nothing and asked nothing (the turn timed out, failed, or answered outside the
+  schema) is counted (`failed/3`), as a status note on the ticket that says why, written under the
+  key `grooming.try:<n>`: the notes under that key are the count (`tries/1`). It is tried again at
+  the ticket's next dispatch, and the second failure in a row asks the Director. No failure starts
+  a run without a plan; only an ask too long to record does.
   """
 
   require Logger
 
-  alias SymphonyElixir.Conductor.{Answer, Facts, Tree}
+  alias SymphonyElixir.Conductor.{Facts, Tree}
   alias SymphonyElixir.{Config, DesignAttachments, RunStore, TicketEvents, TicketPlan, TicketProjection, TicketRecord}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.{Tracker, Workspace, WorkspaceCleanup}
 
-  @max_tries 2
   # The kind of a ticket's first run.
   @first_kinds ["implementation"]
   @try_key "grooming.try:"
   @ask_key "ask.recorded:linear"
   @unplanned_key "grooming.unplanned"
   @reason "Grooming"
-
-  @doc "How many tries may fail before the ticket starts without a plan."
-  @spec max_tries() :: pos_integer()
-  def max_tries, do: @max_tries
+  # What a draft holds besides the plan (`plan.drafted`).
+  @draft_fields [:began_at, :answers, :update, :services]
 
   @doc """
   Whether Grooming comes before a run of `next_kind` on the ticket whose `events` (oldest first)
-  these are: the run is a ticket's first, the ticket has no plan and no run but the Conductor's, and
-  fewer than `max_tries/0` tries failed, and its ask was not too long to record (`record_ask/4`).
+  these are: the run is a ticket's first, the ticket has no plan and no run but the Conductor's,
+  and its ask was not too long to record (`record_ask/4`). It stays due until the plan is written,
+  however many of its steps failed (`SymphonyElixir.Conductor.PlanTrace` asks the Director then).
   It also takes what `Facts.read_events/1` read: events that
   could not be read say nothing about the ticket, which may be in flight, so Grooming is not due.
   """
@@ -64,7 +65,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
   def due?(next_kind, {:ok, events}), do: due?(next_kind, events)
 
   def due?(next_kind, events) when is_list(events) do
-    to_string(next_kind) in @first_kinds and not Enum.any?(events, &(plan?(&1) or worked?(&1) or unplanned?(&1))) and tries(events) < @max_tries
+    to_string(next_kind) in @first_kinds and not Enum.any?(events, &(plan?(&1) or worked?(&1) or unplanned?(&1)))
   end
 
   # The note of a ticket whose ask was too long to record: it runs without a plan.
@@ -85,48 +86,29 @@ defmodule SymphonyElixir.Conductor.Grooming do
   defp worked?(%Event{type: type} = event) when type in ["run.started", "run.ended"], do: payload(event, :run_kind) != "conductor"
   defp worked?(_event), do: false
 
-  @doc "How many Grooming tries failed on the ticket whose `events` these are."
+  @doc "How many steps of Grooming failed on the ticket whose `events` these are (`failed/3`)."
   @spec tries([Event.t()]) :: non_neg_integer()
-  def tries(events) when is_list(events) do
-    Enum.count(events, &(&1.type == "note" and is_binary(&1.idempotency) and String.starts_with?(&1.idempotency, @try_key)))
-  end
+  def tries(events) when is_list(events), do: Enum.count(events, &try?/1)
+
+  @doc "Whether `event` counts a step of Grooming that failed (`failed/3`)."
+  @spec try?(Event.t()) :: boolean()
+  def try?(%Event{type: "note", idempotency: @try_key <> _number}), do: true
+  def try?(_event), do: false
 
   @doc """
-  Counts a try that wrote no plan, with `why` in plain words, as a status note on `repo_key`'s ticket
-  `issue_id`. Answers `:retry` when the ticket is groomed again at its next dispatch, and `:give_up`
-  when it starts without a plan: this was the last try, or the count could not be read or written,
-  so a ticket never waits on a count that does not grow.
+  Counts a step of Grooming that failed (a draft or a trace), with `why` in plain words, as a status
+  note on `repo_key`'s ticket `issue_id`: the step is tried again at the ticket's next dispatch, and
+  after two the Director is asked (`SymphonyElixir.Conductor.PlanTrace`). `{:error, reason}` when
+  the count could not be read or written, so a step never repeats uncounted: the ticket waits.
   """
-  @spec failed(String.t(), String.t(), String.t()) :: :retry | :give_up
+  @spec failed(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
   def failed(repo_key, issue_id, why) when is_binary(why) do
-    case Facts.read_events(issue_id) do
-      {:ok, events} ->
-        if Enum.any?(events, &unplanned?/1), do: :give_up, else: count_try(repo_key, issue_id, why, tries(events) + 1)
-
-      {:error, reason} ->
-        Logger.warning("Grooming could not read the ticket's events issue_id=#{issue_id} repo_key=#{repo_key}: #{inspect(reason)}; no try is counted, and the ticket starts without a plan")
-        :give_up
+    with {:ok, events} <- Facts.read_events(issue_id),
+         note = %{text: fit("Grooming did not finish: #{why}."), status: true},
+         {:ok, _note} <- TicketEvents.record(repo_key, issue_id, "note", note, idempotency: "#{@try_key}#{tries(events) + 1}") do
+      :ok
     end
   end
-
-  defp count_try(repo_key, issue_id, why, try) do
-    last? = try >= @max_tries
-
-    case TicketEvents.record(repo_key, issue_id, "note", %{text: try_text(why, last?), status: true}, idempotency: "#{@try_key}#{try}") do
-      {:ok, _note} when not last? ->
-        :retry
-
-      {:ok, _note} ->
-        :give_up
-
-      {:error, reason} ->
-        Logger.warning("Grooming could not count its try issue_id=#{issue_id} repo_key=#{repo_key}: #{inspect(reason)}; the ticket starts without a plan")
-        :give_up
-    end
-  end
-
-  defp try_text(why, false), do: fit("Grooming did not finish: #{why}. Symphony tries once more before the first run.")
-  defp try_text(why, true), do: fit("Grooming did not finish, #{@max_tries} times: #{why}. This ticket starts without a plan.")
 
   defp fit(text), do: String.slice(text, 0, 4_000)
 
@@ -204,7 +186,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
   end
 
   @doc """
-  Records the turn's `plan` as the first version of the plan of `issue` (`by: grooming`).
+  Records `plan` as the first version of the plan of `issue` (`by: grooming`).
   `{:error, why}`, in plain words, for a plan `SymphonyElixir.TicketPlan.write/4` refuses, and for
   a `split` whose sub-tickets Symphony refuses (`SymphonyElixir.Conductor.Tree.refusal/4`: an
   unmanaged repo, or an `identifier` that is not one of the ticket's sub-tickets), and for a
@@ -214,19 +196,49 @@ defmodule SymphonyElixir.Conductor.Grooming do
   plan is recorded as a `single` one. `opts[:repo]` is `Tree.refusal/4`'s; the others are
   `TicketPlan.write/4`'s.
   """
-  @spec write_plan(String.t(), Issue.t(), Answer.plan(), keyword()) :: {:ok, Event.t()} | {:error, String.t()}
-  def write_plan(repo_key, %Issue{id: issue_id} = issue, plan, opts \\ []) do
+  @spec write_plan(String.t(), Issue.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, String.t()}
+  def write_plan(repo_key, %Issue{} = issue, plan, opts \\ []),
+    do: (&TicketPlan.write/4) |> record_plan(repo_key, issue, plan, opts) |> why_only()
+
+  @doc """
+  Records a Grooming turn's `plan`, with a draft's own fields (`SymphonyElixir.TicketPlan.draft/4`),
+  as the next draft of the plan of `issue`, refused as `write_plan/4` refuses a plan. A ticket too
+  deep in its tree to get sub-tickets is never split: its draft is a `single` one (`Tree.fit/3`).
+  """
+  @spec write_draft(String.t(), Issue.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, String.t()}
+  def write_draft(repo_key, %Issue{id: issue_id} = issue, plan, opts),
+    do: (&TicketPlan.draft/4) |> record_plan(repo_key, issue, Tree.fit(repo_key, issue_id, plan), opts) |> why_only()
+
+  defp why_only({:error, {_kind, why}}), do: {:error, why}
+  defp why_only(recorded), do: recorded
+
+  @doc """
+  Records `draft` (a `plan.drafted`) as the plan of `issue` (`write_plan/4`), its checks under the
+  ids the draft gave them. It may be refused by now (`{:error, {:refused, why}}`): the ticket's
+  sub-tickets can have changed. `{:error, {:unrecorded, why}}` says nothing of the draft: the store
+  did not take it.
+  """
+  @spec publish(String.t(), Issue.t(), Event.t(), keyword()) ::
+          {:ok, Event.t()} | {:error, {:refused | :unrecorded, String.t()}}
+  def publish(repo_key, %Issue{} = issue, %Event{type: "plan.drafted", payload: draft, id: id}, opts),
+    do: record_plan(&TicketPlan.write/4, repo_key, issue, Map.drop(draft, @draft_fields), [idempotency: "plan.written:#{id}", ids_kept: true] ++ opts)
+
+  defp record_plan(record, repo_key, %Issue{id: issue_id} = issue, plan, opts) do
     {split_opts, opts} = Keyword.split(opts, [:repo])
 
     with {:ok, plan} <- shaped(repo_key, issue, plan, split_opts),
-         {:ok, event} <- TicketPlan.write(repo_key, issue_id, Map.merge(plan, %{reason: @reason, by: "grooming"}), opts) do
+         {:ok, event} <- record.(repo_key, issue_id, Map.merge(plan, %{reason: @reason, by: "grooming"}), opts) do
       {:ok, event}
     else
-      {:error, {:invalid_plan, reasons}} -> {:error, "its plan was refused: " <> Enum.join(reasons, "; ")}
-      {:error, {:refused, why}} -> {:error, "its plan was refused: " <> why}
-      {:error, reason} -> {:error, "its plan could not be recorded: #{inspect(reason)}"}
+      {:error, {:invalid_plan, reasons}} -> {:error, {:refused, "its plan was refused: " <> Enum.join(reasons, "; ")}}
+      {:error, {:refused, why}} -> {:error, {:refused, "its plan was refused: " <> why}}
+      # A payload the ledger refuses is refused again however often it is written.
+      {:error, {:invalid_payload, _fields} = reason} -> {:error, {:refused, unrecorded(reason)}}
+      {:error, reason} -> {:error, {:unrecorded, unrecorded(reason)}}
     end
   end
+
+  defp unrecorded(reason), do: "its plan could not be recorded: #{inspect(reason)}"
 
   defp shaped(repo_key, issue, %{shape: "split"} = plan, opts) do
     entries = Map.get(plan, :sub_tickets, [])

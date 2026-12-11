@@ -176,7 +176,7 @@ let galleryEntries: [GalleryEntry] = [
         files: ["SymphonyBarUI/BriefPanel.swift", "SymphonyBarCore/BriefPanel.swift", "SymphonyBarUI/DesignSystem/StoryRow.swift"]),
     GalleryEntry(
         id: "plan-panel", title: "Plan", kind: .component, prefixes: ["plan-panel-"],
-        files: ["SymphonyBarUI/PlanPanelView.swift", "SymphonyBarCore/PlanPanel.swift", "SymphonyBarUI/BriefPanel.swift"]),
+        files: ["SymphonyBarUI/PlanPanelView.swift", "SymphonyBarCore/PlanPanel.swift", "SymphonyBarCore/PlanTrace.swift", "SymphonyBarUI/BriefPanel.swift"]),
     GalleryEntry(
         id: "action-rail", title: "Action rail, Move to… and Start now", kind: .component,
         prefixes: ["action-rail-", "move-sheet", "start-now-", "cancel-ticket-sheet"],
@@ -257,7 +257,7 @@ let galleryEntries: [GalleryEntry] = [
         files: [
             "SymphonyBar/TicketPageView.swift", "SymphonyBarCore/TicketPage", "SymphonyBarUI/TimelineComposer.swift",
             "SymphonyBarCore/TicketMessage.swift", "SymphonyBarUI/BriefPanel.swift", "SymphonyBarCore/BriefPanel.swift",
-            "SymphonyBarUI/PlanPanelView.swift", "SymphonyBarCore/PlanPanel.swift",
+            "SymphonyBarUI/PlanPanelView.swift", "SymphonyBarCore/PlanPanel.swift", "SymphonyBarCore/PlanTrace.swift",
         ]),
     GalleryEntry(
         id: "home", title: "Home", kind: .screen, prefixes: ["home-queue", "home-unavailable"],

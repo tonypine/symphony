@@ -1550,6 +1550,20 @@ whose quote cannot be found in the diff or the file is kept as a comment marked 
 placed" and the verdict stands; only a change request none of whose findings can be placed is
 unverifiable.
 
+The verdict also carries a `trace`: the path the change lives on (its `segments`) and what is missing
+on it (its `gaps`, each major or minor). The tool refuses an `approve` with no trace or with a major
+gap open. A major gap makes the verdict a change request even with no finding, since it may sit
+outside the diff, where no finding can quote a line.
+
+The reviewer judges the change on its own first: its prompt leaves out the Conductor's instructions,
+and it has no `ticket_events` tool and none that read the pull request's comments. While an earlier
+review's change request stands (nothing approved the change, QA did not judge it and the ticket was not restarted since), a second
+turn of the same session is given what it asked for and marks each item `closed`, `partly` or
+`open`; that turn's verdict is the review's, and one item still open keeps it from approving. The
+fifth change request since the last approval, decision of the Director or Restart pauses the ticket on a
+question instead of sending it to Rework again. Only picking its "Continue to QA" sends that head to QA;
+an answer in other words gets it a new review.
+
 The reviewer is told to read the whole change before it decides and to list every finding it would
 block on in one verdict, so the rework run answers them together. A reviewer that runs out of time
 or turns before reading every changed file names them in the verdict's `unread_files`, and the
@@ -2890,7 +2904,7 @@ update for the person, which the ticket's timeline shows as an entry titled Upda
 markdown in the Conductor's own first-person voice, at most 1,200 characters: its first paragraph is
 the headline, a junction update's last paragraph starts with `Next:`, and a phrase may be wrapped in
 a status tag (`{problem}...{/}`, `{done}...{/}`, `{you}...{/}`) to colour it by meaning. Every run's
-prompt carries the newest instructions, Code Review's reviewer included. A QA pass reads only the
+prompt carries the newest instructions, but Code Review's, which judges the change on its own. A QA pass reads only the
 instructions written for it, by the turn after the newest run before it started (never those
 written for Code Review, a coding or rework run or an earlier pass), and a QA walk step reads none:
 what a walk must know reaches it through the plan's brief. When the same class
@@ -2980,7 +2994,8 @@ run is recorded on the ticket (`run.started`, `run.ended` with its model and tok
 so the dispatch-loop guard ignores it), and its tokens count toward the ticket under the phase it ran
 in. A dispatch pause stops it as it stops any run. Read on each dispatch, so a change applies without
 a restart. The prompt lives in `priv/conductor/prompt.md` (Grooming's in
-`priv/conductor/grooming_prompt.md`).
+`priv/conductor/grooming_prompt.md`, its reviewer's in `priv/conductor/plan_trace_prompt.md` and
+`priv/conductor/earlier_gaps_prompt.md`).
 
 **Grooming** (`grooming`). The Conductor's first turn on a ticket, before any run works on it: it
 reads what was asked and writes the ticket's plan. It is due when a ticket's first run is about to
@@ -2993,7 +3008,7 @@ exactly as before.
   Symphony's own blocks (the summary, and a Decisions section an older description still carries), as an `ask.recorded` event
   (`source: linear`), once. A ticket with no description asks its title. The words are never cut:
   an ask longer than 100,000 characters is not recorded, and the ticket starts without a plan,
-  with one status note that says so. An ask the store refuses stops the turn: the try failed.
+  with one status note that says so. An ask the store refuses stops the turn until it can be recorded.
 - The turn differs from the others. It runs in the ticket's workspace, which Symphony creates as the
   run would and the run then reuses, with read-only tools: it can read and search the code and
   cannot change it. It is not held to one model turn, and it may take `grooming_timeout_ms`. When
@@ -3006,17 +3021,36 @@ exactly as before.
   ticket's title, identifier, repo and labels, the person's decisions, notes and answers, the layer
   names a plan may use (`screen`, `gallery`, `api`, `logic`, `config`, `tests`, `tooling`, `docs`),
   the reason of each earlier try that wrote no plan, and, for a sub-ticket, the parent's current
-  plan and tagged notes and the tagged notes of its sibling tickets.
+  plan and tagged notes, the parts of its traced path this sub-ticket owns, and the tagged notes of
+  its sibling tickets. They also hold the person's messages and, past the first draft, the last
+  draft, its trace and the major gaps still open. The turn itself also reads every repository Symphony manages
+  (its clone and the base ref to read it at) and what runs now: the hosts, the environments and Symphony's address.
 - Its answer holds a `plan`: `shape` (`single` or `split`), `layers` (any of the names, or none:
   Symphony drops a name it does not know, so layers never refuse a plan), `summary`, `text`, `checks`,
   `size` (`tokens`, `runs`) and, for a split, `sub_tickets`. A plan holds at most 30 checks and 12
   sub-tickets: one with more is an answer Symphony refuses. Symphony names the checks `c1`, `c2`
   and so on (a later version's new check gets an id no version used), cuts a text that is too
-  long, and records the plan as `plan.written` (version 1, `by: grooming`) with the turn's update as a `conductor.update` (`junction: grooming`). The run
-  then starts, in the same task.
+  long, and records the plan as a draft, `plan.drafted`. A draft is not the ticket's plan: no run
+  reads it, it files no sub-ticket, and the person gets no update yet.
+- **The trace.** Each draft is traced by a fresh session that has read none of the turn's reasoning,
+  with the same read-only tools and the turn's time limit, and with none of Symphony's own: it
+  follows the path the result takes through the real parts, and lists its segments and its gaps
+  (`plan.traced`). It is never told that there were drafts before. When the trace before left major
+  gaps, a second session marks each one closed, partly closed or open. A draft with an open major gap is
+  drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
+  question. One with none is published: it is recorded as `plan.written` (version 1, `by: grooming`) with
+  the checks' ids it had, its update as a `conductor.update` (`junction: grooming`), and the run
+  starts in the same dispatch.
+- Each step (a draft, a trace, the publishing) is one dispatch, and the next dispatch starts at once:
+  a simple ticket takes a draft, a trace and its publishing. An ask or a message that comes meanwhile is
+  in the next draft, before anything is published. While it goes on the ticket reads "Tracing the plan", with
+  the round, and the ticket's `trace` (`docs/control-api.md`) holds the draft, the segments and the gaps.
+- After 5 traces, or two in a row that left 2 or more major gaps and no fewer than the one before, the person is asked: go on
+  with the plan as it stands, trace it again, or say what to change. Any answer starts the count again.
 - A `split` of a ticket that already has sub-tickets names every one that has not ended by its
   `identifier` (Symphony keeps it instead of creating a second one); a split that leaves one out
-  is refused, a try that failed, and the reason names the ones left out.
+  is refused, a try that failed, and the reason names the ones left out. A draft refused only when it
+  is published (a sub-ticket was filed meanwhile) is drafted again with the reason.
 - A `split` is carried out once the plan is recorded, and the run does not start (**The tree**,
   below). Where the waiting state is off (`issues.states.waiting_on_sub_issues`), the plan is
   recorded as a `single` one, with a warning in the log, and the run starts.
@@ -3026,14 +3060,17 @@ exactly as before.
 - A question (`ask_person`) holds the ticket as any other question does, and no plan is written;
   once it is answered, the ticket is groomed again with the answer in its facts. Its options take
   the actions `continue` and `cancel`.
-- A try that wrote neither a plan nor a question is counted, in a status note that says why: the
-  turn ran past its time limit, failed, answered outside the schema, wrote a plan Symphony refuses
-  (two checks with one id, a QA check with no action), or no provider of `runs.conductor` could
-  take a run (a paused provider, a usage limit). After the first such try the run does not start
-  and the ticket is groomed again at its next dispatch, which Symphony starts at once, with the note's
-  reason in its facts (`earlier_tries`) so the turn does not repeat it. After the second the
-  run starts without a plan, as it did before plans, and the note says so. A ticket never waits on
-  Grooming.
+- A step that wrote nothing (no draft, no trace, no question) is counted, in a status note that says why: the
+  turn ran past its time limit, failed, answered outside the schema, or wrote a plan Symphony refuses
+  (two checks with one id, a QA check with no action). The run does not start, and the step is taken
+  again at the next dispatch, which Symphony starts at once, with the note's
+  reason in its facts (`earlier_tries`) so the turn does not repeat it. After two such steps in a row
+  the person is asked: try again, or go on with the draft there is. No run starts without a plan
+  because Grooming failed.
+- What cannot run now is waited for, and is no try. While no provider of `runs.conductor` can take a
+  run (a paused provider, a usage limit), the dispatch gate holds the ticket and says so, even when the
+  run's own provider is free. A traced draft with no major gap open is published all the same. A model API that cannot be reached is tried again later, as a failed
+  run is.
 - Once a ticket has a plan, its description in Linear is Symphony's to write, and no run reads it:
   `## Ask` (every ask, word for word, oldest first), `## Plan` (the plan's summary) and `## Checks`
   (one line per check: `[open]`, `[proved]` or `[waived]`, its id and its statement), above
@@ -3596,7 +3633,8 @@ empty, never as passed or skipped. When the handoff's agent turn ends, the runne
 through Symphony and Symphony opens the pull request.
 
 The `findings` step (`symphony:findings`) runs no shell command, while the run keeps its slot. It
-keeps the open findings by class from the ticket's history as the step's output. When QA failed
+keeps the open findings by class from the ticket's history as the step's output, with what Code
+Review's change requests still ask for, which the `code` step's prompt carries too. When QA failed
 the ticket on the same class in two QA runs (for a finding QA left `unclassified`, on the same step
 at the same viewport), the last of those findings is still open and no answer to this question came
 since, the step ends `paused` on a Question before any code is written: it lists both findings and
@@ -3612,14 +3650,16 @@ records the check as proved when it finds nothing, and names the files that hold
 finds some; a proved one whose text is found again is opened again. A check a run recorded as
 proved by a test, or by an attached file of the repository, counts only while what the proof rests
 on is something Symphony saw: the newest run that was given the test's file (a test step of the
-step list, or a `run_tests` call) passed it with no test skipped or excluded, and the attached
+step list, or a `run_tests` call) passed it and did not skip or exclude the test, the test the proof
+names is in the checkout (committed or not; on a host, in the run's own checkout), and the attached
 file is still in the checkout. A skipped test, a test no such run was given (a manifest with no
 test runner runs none), a `test` that names no file (`<test file>: <test name>` does) and a file
 that left the branch all leave the check unproved: the step fails with the reason (`skipped`,
 `never ran`, `failed`, `test not found`, the file that is gone), and Symphony records a
-`check.reopened`, so the check reads open on the ticket until it is proved anew. No test
-framework's reader names the tests it skipped, so a skip anywhere in the run that covered the file
-counts; running that file alone with `run_tests` settles it. The failure says how each
+`check.reopened`, so the check reads open on the ticket until it is proved anew. A run that names
+the tests it skipped (`mix cover.changed` does: `tests_not_run`) refuses only a proof by one of
+them, or by a file it ran no test of. Other frameworks' readers name none, so a skip anywhere in the
+run that covered the file counts; running that file alone with `run_tests` settles it. The failure says how each
 check is proved, and that a check nothing can prove this way is the Conductor's to waive: its
 answer's `waive` (each a `check_id` and a `reason`) is read at every turn, a watch turn's too (a
 `plan_checks` step that fails again wakes one, `step_failed_twice`), and recorded as `check.waived`. Outcomes bind: Symphony refuses the
@@ -3653,18 +3693,27 @@ place, the repository manifest (`.symphony/manifest.yml`): each product may decl
 with one when the manifest itself changed); which of the suite's tests run is the tool's business,
 never the step's. It is skipped, saying why, when the change touches no product with a suite. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
-UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests
--only-testing:SymphonyWindowTests/HomeDragTests` from `macos/`) runs only as a desktop job on a
-macOS host: the host agent runs its `xcodebuild test` as the desktop user
+UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests` from `macos/`)
+runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
 `symphony-desktop`, one at a time under the host's desktop lock
 ([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
 so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
-failing suite sends the run back to `code` with what each failing suite printed, and the step's
-result on the ticket names each failed suite in its reason and keeps that list. The step never
+failing suite sends the run back to `code` with its failing tests and their messages (the last lines
+it printed when it names none), and the step's
+result on the ticket names each failed suite in its reason and keeps that list. The manifest's
+`prepare` commands run in the workspace before a desktop suite, and one that fails sends the run
+back to `code`; an XCUITest suite that exits 0 but says it ran no test fails. A failing desktop suite runs
+once more on the commit the ticket branched from (`SymphonyElixir.Runner.BaseSuites`: a git worktree
+in `base` beside the workspace, removed after), while the step's time left is twice what the
+ticket's own suites took, and the two lists of failing tests xcodebuild closes with are compared.
+Tests that fail there too are never the ticket's: the others go back to `code` alone, and when none
+is left, that run failed every test, or neither run named any (the host cannot run them), the step pauses on
+a Question that names the tests and recommends going on past them. The step never
 passes by default: when it could not run (no macOS host's desktop, the host refused the job, a suite
 that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
 before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
-`code`, and starts the run by itself: no separate Unblock is needed, whatever option the person
+`code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
+it): no separate Unblock is needed, whatever option the person
 picks. A v5 manifest's window tests (`macos/Tests/window-tests.json`) are read once, when the
 manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
 frontend product.
@@ -4096,8 +4145,8 @@ follow-up it files for that CI. The CI Fix run gets the failed log in its prompt
 
 ### Ticket tools
 
-Every run kind, the reviewer and QA included, gets three tools on the current ticket's own history
-(its ledger of events), which take no ticket argument:
+Every run kind, the reviewer and QA included, gets these tools on the current ticket's own history
+(its ledger of events), which take no ticket argument; the reviewer gets all but `ticket_events`:
 
 | Tool | What it does |
 | --- | --- |
@@ -4133,12 +4182,44 @@ entry's `tool`, and adds the arguments its reader needs (a report file) after th
 | `tool` | Reads | Added to the command |
 | --- | --- | --- |
 | `exunit` | the text output | nothing |
-| `gradle` | the JUnit XML of `<module>/build/test-results/<task>/` the run wrote; `{test_names}` are the test classes | nothing |
-| `swift` | the xUnit report; `{test_names}` are `<Target>.<File>` | `--parallel --xunit-output <report>` |
-| `go` | the JSON event stream; `{test_names}` are the files' test functions | `-json` |
+| `gradle` | the JUnit XML of `<module>/build/test-results/<task>/` the run wrote; `{test_names}` are the classes of the files that hold tests, in Kotlin or Java | nothing |
+| `swift` | the xUnit report; `{test_names}` are a filter for each XCTest class, Swift Testing suite and `@Test` function of the files (`^\w+\.ShiftTests/`) | `--parallel --xunit-output <report>` |
+| `go` | the JSON event stream; `{test_names}` are the files' test functions, fuzz tests and checked examples | `-json` |
 | `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
-| `jest` | the JSON report | `--json --outputFile=<report>` |
+| `jest` | the JSON report | `--json --outputFile=<report>`, and `--runTestsByPath` when it is given test files |
 | any other | the exit status: one passed or one failed test named after the runner | nothing |
+
+Symphony picks the tests of the files it is given; nobody passes it a name. A runner whose command
+names `{files}` runs them by path. For one whose command names `{test_names}`, it reads the names in
+the files themselves, whatever the files are called, with comments and strings left out:
+
+- a file that is gone from the workspace is left out;
+- a file with no test (a helper) is left to the runner's `related` command, or, for a runner with
+  none, makes the command run without names;
+- a file whose tests cannot all be read (a class that may inherit tests, a name made as it runs)
+  makes the command run without names: every word of it that holds `{test_names}` is dropped, with
+  the option before it, so the whole target runs;
+- a file this machine does not build (a `_windows_test.go`, a `//go:build` line, a Swift file wholly
+  inside `#if os(Linux)`) is not run on this host: its step says so, it is no failure, and it is not
+  among the files that ran;
+- a file whose tests are behind a build condition Symphony cannot tell (a build tag such as
+  `//go:build integration`, Swift's `#if canImport(X)`) runs without names too, and is never among
+  the files that ran: its step says "Not counted as run", and it proves nothing;
+- a tier left with no file is skipped.
+
+A command that exits 0 and runs no test passes when no test file was picked for it: its step is
+`passed` with a `reason`, "Passed, no tests to run", or "No test results read" when its results could
+not be read. When test files were picked for it, it is an error: the filter matched nothing. Tests
+that were all skipped or excluded are no error, and prove nothing. A failed test that passes when
+the command runs it again alone fails nothing.
+
+### The `list_tests` tool
+
+A coding run lists the tests of test files with `list_tests`, which takes `files` (at most 50) and
+runs nothing. For each file it answers its `tests`, each with its `name`, its `line` and `computed`
+when the name is made as the tests run (given then as the file writes it); or why it cannot list them (`unknown`). It reads every language a runner
+above has names for, and Elixir, Vitest and Jest, on any host. It is where a proof's test name comes
+from.
 
 ### The `manifest_check` tool
 

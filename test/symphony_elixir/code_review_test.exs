@@ -4,12 +4,14 @@ defmodule SymphonyElixir.CodeReviewTest do
   alias SymphonyElixir.CiFix
   alias SymphonyElixir.CodeReview
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.DirectorMoves
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.MergeConfirmation
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.Questions
   alias SymphonyElixir.RunStore
+  alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketEvents.Summary
   alias SymphonyElixir.TicketSignals
@@ -157,6 +159,14 @@ defmodule SymphonyElixir.CodeReviewTest do
     %{id: id} = deciding()
     {:ok, _question} = Questions.answer({:ticket, @repo_key, @issue_id}, id, "1")
     :ok
+  end
+
+  defp flush_moves do
+    receive do
+      {kind, _id, _what} when kind in [:reviewed, :moved, :commented] -> flush_moves()
+    after
+      0 -> :ok
+    end
   end
 
   # A reviewer result carrying the diff it judged, the way `ReviewAgent.evaluate/4` returns one.
@@ -522,6 +532,90 @@ defmodule SymphonyElixir.CodeReviewTest do
                SymphonyElixir.Handoff.signals(@repo_key, @issue_id)
     end
 
+    test "a change request's comments say the major gaps its trace leaves open, which its verdict keeps" do
+      {workspace, _head} = git_workspace!()
+      left_open = %{id: "r1f1", state: "open", proof: "Not touched.", missing: "The error path is untested."}
+      trace = %{ReviewTrace.parsed(ReviewTrace.trace_with_gap()) | earlier: [left_open]}
+      Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, findings: [], comments: [], trace: trace}})
+
+      assert :ok = run(workspace, settings: designed_settings())
+
+      assert_received {:commented, @issue_id, body}
+      assert body =~ "**Reason:** Missing on the path the change lives on: The runner never gets the key. Suggested fix: Grant the key at dispatch."
+      assert body =~ "- Still open from an earlier review: The error path is untested."
+      assert_received {:moved, @issue_id, "Rework"}
+
+      assert [%{payload: payload}] = RunStore.list_ticket_events(@issue_id, types: ["verdict.recorded"])
+      assert %{segments: [%{id: "p1"}], gaps: [%{id: "g1"}], earlier: [%{id: "r1f1", state: "open"}]} = payload.trace
+    end
+
+    test "the fifth change request without an approval or a decision asks a person how the ticket goes on" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, comments: ["Still wrong."], reason: "still wrong"}})
+
+      for _round <- 1..4 do
+        assert :ok = run(workspace, settings: designed_settings())
+        assert_received {:commented, @issue_id, _findings}
+        assert_received {:moved, @issue_id, "Rework"}
+      end
+
+      assert :ok = run(workspace, settings: designed_settings())
+
+      assert_received {:commented, @issue_id, findings}
+      assert findings =~ "The ticket waits for a person: the reviews and the reworks are not converging."
+      assert_escalated("Send to Rework")
+      refute_received {:moved, @issue_id, _state}
+      assert deciding().why =~ "Code Review asked for changes 5 times without approving. The newest: still wrong"
+
+      # The person's decision starts the count again.
+      :ok = TicketSignals.record(@repo_key, @issue_id, "decision returned", %{move: "rework", from: "Code Review", to: "Rework"})
+      answer_deciding()
+      assert :ok = run(workspace, settings: designed_settings())
+      assert_received {:moved, @issue_id, "Rework"}
+    end
+
+    test "a change request goes to Rework though how many came before cannot be read" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, comments: ["Wrong."], reason: "wrong"}})
+
+      run_store_table_unreadable(:symphony_run_store_ticket_events, fn ->
+        run(workspace, settings: designed_settings())
+      end)
+
+      assert_received {:moved, @issue_id, "Rework"}
+    end
+
+    test "what the person answers the fifth change request sends the head to QA only when it picks that" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, comments: ["Still wrong."], reason: "still wrong"}})
+      ticket = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-815"}
+      :ok = RunStore.put_ticket_state(Map.merge(ticket, %{phase: "Code Review", title: "Land it"}))
+      for _round <- 1..5, do: assert(:ok = run(workspace, settings: designed_settings()))
+      flush_moves()
+
+      # In words of their own, which move nothing: the head is reviewed again.
+      decide = %{picks: [%{question: "How?", answer: "The second finding is not real, look again."}], question_id: deciding().id}
+      assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "TP-815", decide, [])
+      assert :ok = run(workspace, settings: designed_settings())
+      assert_received {:reviewed, @issue_id, "Code Review"}
+      assert_received {:moved, @issue_id, "Rework"}
+      refute_received {:moved, @issue_id, "QA"}
+
+      # A pick of Rework Linear refused is no pick of QA either.
+      for _round <- 1..4, do: assert(:ok = run(workspace, settings: designed_settings()))
+      flush_moves()
+      {:ok, _question} = Questions.answer({:ticket, @repo_key, @issue_id}, deciding().id, "Send to Rework")
+      assert :ok = run(workspace, settings: designed_settings())
+      assert_received {:reviewed, @issue_id, "Code Review"}
+
+      # The pick of QA, whose move Linear refused, is carried out without a review.
+      flush_moves()
+      {:ok, _question} = Questions.answer({:ticket, @repo_key, @issue_id}, deciding().id, "Continue to QA")
+      assert :ok = run(workspace, settings: designed_settings())
+      assert_received {:moved, @issue_id, "QA"}
+      refute_received {:reviewed, _, _}
+    end
+
     # TP-892: the person deferred the legacy partials to TP-891, and the reviewer flagged them again.
     test "a finding against a decision the person recorded ends in approval, not Rework or a new decision request" do
       {workspace, _head} = git_workspace!()
@@ -546,7 +640,7 @@ defmodule SymphonyElixir.CodeReviewTest do
         decision: "D1"
       }
 
-      Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, findings: [partials], comments: ["The legacy prompt partials are still here."], reason: nil}})
+      Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, findings: [partials], comments: ["The legacy prompt partials are still here."], reason: nil, trace: ReviewTrace.parsed()}})
 
       assert :ok =
                CodeReview.run(issue(), workspace,

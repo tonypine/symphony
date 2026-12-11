@@ -200,6 +200,10 @@ public struct TicketEventsPayload: Equatable {
         public var measures: [TicketMeasure] = []
         /// A code review verdict's findings (`verdict.recorded`'s `findings`).
         public var findings: [ReviewFinding] = []
+        /// The open gaps of a trace: of the plan (`plan.traced`) or of the code (`verdict.recorded`'s `trace`).
+        public var gaps: [TraceGap] = []
+        /// How many major gaps of earlier rounds a `plan.traced` found still open.
+        public var earlierMajorsOpen = 0
         /// What a run changed (`run.changed`): its heads, commits and files.
         public var changes: RunChanges?
         /// A run's test result (`tests.ran`): how many tests passed and failed, as the run recorded them.
@@ -289,6 +293,8 @@ public struct TicketEventsPayload: Equatable {
             environment = fields?.text("environment")
             measures = TicketMeasure.list(fields, "measures")
             findings = ReviewFinding.list(fields)
+            gaps = TraceGap.list(fields) + TraceGap.list(fields?.map("trace"))
+            earlierMajorsOpen = (fields?.list("earlier") ?? []).count { ["partly", "open"].contains($0.text("state")) }
             changes = RunChanges(fields: fields)
             testResult = TicketTestResult(fields: fields)
             provedCheck = TicketProvedCheck(fields: fields)

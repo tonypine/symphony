@@ -57,17 +57,44 @@ struct BriefPart: View {
             HairlineDivider()
                 .padding(.bottom, DesignTokens.Space.s2)
             if let title {
-                Text(title)
-                    .textCase(.uppercase)
-                    .font(DesignTokens.TypeStyle.caption.font)
-                    .tracking(CGFloat(ZoneTitle.tracking * DesignTokens.TypeStyle.caption.scaledSize(by: DesignTokens.TypeStyle.textScale)))
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .accessibilityAddTraits(.isHeader)
+                BriefPartTitle(title)
             }
             ReadingText(text, color: secondary ? DesignTokens.TextColor.secondary : DesignTokens.TextColor.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A part's small upper-case label in the secondary colour; an optional note follows it, as written, in the tertiary
+/// colour.
+struct BriefPartTitle: View {
+    let title: String
+    let note: String?
+
+    init(_ title: String, note: String? = nil) {
+        self.title = title
+        self.note = note
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
+            Text(title)
+                .textCase(.uppercase)
+                .font(DesignTokens.TypeStyle.caption.font)
+                .tracking(CGFloat(ZoneTitle.tracking * DesignTokens.TypeStyle.caption.scaledSize(by: DesignTokens.TypeStyle.textScale)))
+                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            if let note {
+                Text(note)
+                    .textStyle(.caption)
+                    .foregroundStyle(DesignTokens.TextColor.tertiary.color)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([title, note].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

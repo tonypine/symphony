@@ -12,6 +12,40 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
     %{workspace: workspace}
   end
 
+  test "a file runs by its path, with the titles of its tests" do
+    source = """
+    import { test, it } from "vitest"
+    // test("in a comment", () => {})
+    const sample = `it("in a string", () => {})`
+    /pattern/.test("not a test", 1)
+
+    test("adds", () => {})
+    describe("sum", () => {
+      it.only('subtracts \\'one\\'', async () => {})
+      it.skipIf(!url)("reaches the server", () => {})
+      test.each([[1, 2], [3, f(4)]])("adds %i and %i", (a, b) => {})
+      test.each`a | b`("says $a", () => {})
+      it(`says ${name}`, () => {})
+      it(
+        `is plain`, () => {})
+      test(title, () => {})
+    })
+    """
+
+    tests = [
+      %{name: "adds", line: 6},
+      %{name: "subtracts 'one'", line: 8},
+      %{name: "reaches the server", line: 9},
+      %{name: "adds %i and %i", line: 10, computed: true},
+      %{name: "says $a", line: 11, computed: true},
+      %{name: "says ${name}", line: 12, computed: true},
+      %{name: "is plain", line: 13},
+      %{name: "title", line: 15, computed: true}
+    ]
+
+    for adapter <- [Vitest, Jest], do: assert(adapter.tests_in("src/sum.test.ts", source) == {:ok, %{select: ["src/sum.test.ts"], tests: tests}})
+  end
+
   test "Vitest writes a JUnit report", %{workspace: workspace} do
     report = Path.join(workspace, "r.xml")
     assert Vitest.name() == "vitest"
@@ -25,7 +59,9 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
     admin = Path.join(workspace, "admin")
     report = Path.join(workspace, "r.json")
     assert Jest.name() == "jest"
-    assert Jest.report_arguments(%{report_path: report}) == ["--json", "--outputFile=" <> report]
+    assert Jest.report_arguments(%{report_path: report, files: []}) == ["--json", "--outputFile=" <> report]
+    # Given test files, Jest takes them as paths: as patterns, one that matches nothing runs nothing.
+    assert Jest.report_arguments(%{report_path: report, files: ["a[1].test.ts"]}) == ["--runTestsByPath", "--json", "--outputFile=" <> report]
 
     assert Jest.read_results(%{report_path: report, project_dir: admin}) == :none
 

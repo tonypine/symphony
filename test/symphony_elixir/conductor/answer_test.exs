@@ -374,19 +374,53 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       refute Map.has_key?(plan, :sub_tickets)
     end
 
-    test "an over-long text is cut, never refused" do
+    test "an over-long text for the person is cut; one an agent builds from refuses the plan" do
       long = String.duplicate("word ", 3_000)
 
       log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          assert {:ok, %{plan: plan}} = plan(%{"summary" => long, "text" => long, "checks" => [%{"kind" => "outcome", "statement" => long, "type" => "test"}]})
-          assert String.length(plan.summary) <= 600
-          assert String.length(plan.text) <= 12_000
-          assert [%{statement: statement}] = plan.checks
-          assert String.length(statement) <= 600
+        capture_log(fn ->
+          assert {:ok, %{plan: %{summary: summary}}} = plan(%{"summary" => long})
+          assert String.length(summary) <= 600
         end)
 
       assert log =~ "`plan.summary` was 14999 characters; cut to 600"
+
+      check = %{"kind" => "outcome", "statement" => "It works.", "type" => "test"}
+      sub = %{"title" => "One", "ask" => "Build it."}
+      over = fn max -> String.duplicate("a", max + 1) end
+
+      for {attrs, field, max} <- [
+            {%{"text" => long}, "plan.text", 12_000},
+            {%{"checks" => [%{check | "statement" => over.(600)}]}, "plan.checks[1].statement", 600},
+            {%{"checks" => [Map.put(check, "state", over.(400))]}, "plan.checks[1].state", 400},
+            {%{"checks" => [%{check | "type" => "removed"} |> Map.put("search", over.(200))]}, "plan.checks[1].search", 200},
+            {%{"shape" => "split", "sub_tickets" => [%{sub | "ask" => over.(20_000)}]}, "plan.sub_tickets[1].ask", 20_000},
+            {%{"shape" => "split", "sub_tickets" => [Map.put(sub, "key", over.(20))]}, "plan.sub_tickets[1].key", 20}
+          ] do
+        assert {:error, why} = plan(attrs)
+        assert why =~ ~r/^`#{Regex.escape(field)}` holds \d+ characters, and it may hold at most #{max}/
+      end
+    end
+
+    test "the answers to a trace's gaps are read whole or refused" do
+      reply = fn answers -> Answer.parse(json(%{"plan" => @plan, "answers" => answers}), plan: true, gap_answers: true) end
+      long = String.duplicate("a", 3_000)
+      assert {:ok, %{answers: [%{gap: "g1", answer: ^long}]}} = reply.([%{"gap" => "g1", "answer" => long}])
+      assert {:ok, %{answers: []}} = reply.("none")
+      assert {:error, "`answers.answer` holds 3001 characters" <> _} = reply.([%{"gap" => "g1", "answer" => long <> "a"}])
+      assert {:error, "`answers` lists 101 entries" <> _} = reply.(List.duplicate(%{"gap" => "g1", "answer" => "a"}, 101))
+    end
+
+    test "an ask over its limit leaves its operation out, and refuses a new ticket and a kept sub-ticket" do
+      long = String.duplicate("a", 20_001)
+      ops = [%{"op" => "rewrite", "ticket" => "TP-1", "ask" => long, "reason" => "x"}]
+      assert {:ok, %{tree: [], dropped: ["tree[1] was left out: `tree[1].ask` holds 20001 characters" <> _]}} = Answer.parse(json(%{"tree" => ops}), tree: true)
+
+      new = %{"title" => "One", "ask" => long}
+      assert {:error, "`new_ticket.ask` holds 20001 characters" <> _} = Answer.parse(json(%{"new_ticket" => new}), new_ticket: true)
+
+      kept = json(%{"plan" => Map.put(@plan, "sub_tickets", [%{"identifier" => "TP-1", "ask" => long}])})
+      assert {:error, "`plan.sub_tickets[1].ask` holds 20001 characters" <> _} = Answer.parse(kept, plan: true, sub_tickets: :kept)
     end
 
     test "a question leaves the plan unread, and an answer with neither is refused" do

@@ -145,4 +145,30 @@ defmodule SymphonyElixir.CheckProofTest do
     assert [%{id: "c4", unproved: %{reason: "attachment_removed", text: "the attached file `.github/workflows/ci.yml` is not on the branch any more."}}] =
              CheckProof.unproved(claims, [], fn _path -> false end)
   end
+
+  test "a test the checkout does not hold is not found, whatever ran" do
+    claims = CheckProof.claims([by_test("c1", "test/a_test.exs: adds"), by_test("c2", "test/a_test.exs: works")], [])
+    missing = fn claim -> if claim.id == "c1", do: "`adds` is not in `test/a_test.exs`" end
+
+    assert [%{id: "c1", unproved: %{reason: "test_not_found", text: "test not found: `adds` is not in `test/a_test.exs`."}}] =
+             CheckProof.unproved(claims, [tests_ran(["test/a_test.exs"])], fn _path -> true end, fn _claim -> nil end, missing)
+  end
+
+  test "with the tests a run left out named, only a proof by one of them, or by a file left out whole, proves nothing" do
+    left_out = [%{file: "test/a_test.exs", line: 9, name: "a shift needs Redis"}, %{"file" => "test/b_test.exs"}]
+    run = tests_ran(["test/a_test.exs", "test/b_test.exs"], %{skipped: 2, tests_not_run: left_out})
+    skipped? = fn test -> match?([%{unproved: %{reason: "skipped"}}], CheckProof.unproved(CheckProof.claims([by_test("c1", test)], []), [run], fn _path -> true end)) end
+
+    for test <- [
+          "test/a_test.exs: a shift needs Redis",
+          "test/a_test.exs: needs Redis",
+          ~s(test/a_test.exs › "a shift needs Redis"),
+          "test/a_test.exs: test a shift needs Redis",
+          "test/a_test.exs:9",
+          "test/b_test.exs: anything"
+        ],
+        do: assert(skipped?.(test), test)
+
+    for test <- ["test/a_test.exs", "test/a_test.exs: adds", "test/a_test.exs:99", "test/a_test.exs: Redis is there"], do: refute(skipped?.(test), test)
+  end
 end

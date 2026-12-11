@@ -1076,7 +1076,7 @@
               "screen-capture"
             ]
           },
-          "description": "With needs: [desktop]: the OS grants the suite's UI test runner needs (Accessibility, Screen Recording), which the host gives it while the suite runs. A run of the manifest goes only to a host that can give them (tcc-grants)."
+          "description": "No longer used: accepted so a manifest that still names it loads, and ignored. A desktop suite is plain XCUITest, which needs no OS grant."
         },
         "source": {
           "$ref": "#/$defs/source"

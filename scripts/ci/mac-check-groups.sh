@@ -10,8 +10,8 @@
 set -eu
 
 gate="${1:-}"
-build=false unit=false sandbox=false helpers=false update=false smoke=false installer=false
-all() { build=true unit=true sandbox=true helpers=true update=true smoke=true installer=true; }
+build=false unit=false sandbox=false helpers=false update=false smoke=false installer=false window=false
+all() { build=true unit=true sandbox=true helpers=true update=true smoke=true installer=true window=true; }
 
 while IFS= read -r path; do
   case "$path" in
@@ -26,6 +26,9 @@ while IFS= read -r path; do
     # (DesignTokensCatalogTests, CatalogCounterpartsTests): a story added to the catalog alone must meet them.
     macos/Sources/* | macos/Tests/* | macos/Package.swift | test/fixtures/api/* | .xcode-version | docs/design/catalog/* | \
       docs/design/catalog-counterparts.md | macos/Gallery/component-variations.txt) unit=true ;;
+    # What Symphony reads a Swift file's tests with, which the unit tests' job compares with Swift's own list.
+    lib/symphony_elixir/test_runner/swift_tests.ex | lib/symphony_elixir/test_runner/source_code.ex | lib/symphony_elixir/test_runner/build_condition.ex | \
+      scripts/ci/swift-tests-check.exs | test/fixtures/swift_tests/*) unit=true ;;
   esac
   case "$path" in
     macos/Package.swift | macos/Makefile | .xcode-version | lib/symphony_elixir/agent_tmp_dir.ex) sandbox=true ;;
@@ -46,15 +49,20 @@ while IFS= read -r path; do
   case "$path" in
     scripts/install-macos.sh) installer=true ;;
   esac
+  case "$path" in
+    # The app, and the window tests that drive it on the API fixtures (macos/UITests/SymphonyWindowTests/HomeTests.swift).
+    macos/Sources/* | macos/UITests/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | \
+      macos/Tests/Fixtures/director-app/* | .symphony/manifest.yml | .xcode-version) window=true ;;
+  esac
 done
 
 if [ "$gate" = failure ]; then all; fi
 
 any=false
-for value in $build $unit $sandbox $helpers $update $smoke $installer; do
+for value in $build $unit $sandbox $helpers $update $smoke $installer $window; do
   if [ "$value" = true ]; then any=true; fi
 done
 
-for group in any build unit sandbox helpers update smoke installer; do
+for group in any build unit sandbox helpers update smoke installer window; do
   eval "echo \"$group=\$$group\""
 done

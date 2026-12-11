@@ -779,6 +779,22 @@ defmodule SymphonyElixir.SituationTest do
                compute(record(), [], gate_skip(:no_runner, "This Symphony build has no runner for Linux. Update Symphony"))
     end
 
+    test "a ticket whose plan is drafted and traced reads so, with the round, until its first run" do
+      running = live(arrange("working"))
+      conducting = event("run.started", %{run_id: "conductor-1", run_kind: "conductor", junction: "grooming"})
+      draft = event("plan.drafted", %{began_at: "2026-11-01T00:00:00Z", summary: "One change.", checks: []}, %{id: "e1"})
+      gap = %{id: "g1", segment: "p1", missing: "The store.", would_cause: "Lost.", suggested_fix: "Add.", severity: "major", needs_director: false}
+      traced = event("plan.traced", %{draft_id: "e1", segments: [], gaps: [gap], earlier: []}, %{id: "e2"})
+
+      assert %{kind: "working", word: "Tracing the plan", cause: "Round 1 of the plan's trace.", next: "The first run starts once a trace finds no major gap."} =
+               compute(record(), [conducting], running)
+
+      assert %{word: "Tracing the plan", cause: "Round 2 of the plan's trace."} = compute(record(), [draft, traced], running)
+      # Planned, or working: the words of a run.
+      refute compute(record(), [draft, traced, event("plan.written", %{version: 1})], running).word == "Tracing the plan"
+      refute compute(record(), [started(1, "implementation")], running).word == "Tracing the plan"
+    end
+
     test "a run held for want of an image pull credential says where to add it" do
       assert %{word: "No image pull credential", cause: "Symphony can't pull the run image.", next: "Add the pull credential in Settings › Infrastructure."} =
                compute(record(), [], gate_skip(:no_pull_credential, "Symphony can't pull the run image"))

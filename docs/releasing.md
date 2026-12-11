@@ -138,7 +138,7 @@ A merge to `main` starts one `release` run. Its gate is the Mac checks with ever
 clean build, in three jobs that start together (TP-1591):
 
 - `release gate / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
-  the app's clean release build, the release smoke test, the update test and the install script.
+  the app's clean release build, the release smoke test, the app's window tests, the update test and the install script.
   The smoke test builds the Symphony release for this run's build number from nothing and files it
   in the build store; the update test's two releases compile on top of it in the same job.
 - `release gate / macos checks (tests)`, on the other runner: the Swift tests from a clean debug

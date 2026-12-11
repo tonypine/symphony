@@ -2,7 +2,8 @@ defmodule SymphonyElixir.DirectorMovesTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AuditLog, CiWait, Conductor}
-  alias SymphonyElixir.Conductor.Answer
+  alias SymphonyElixir.CodeReview.ChangeRequests
+  alias SymphonyElixir.Conductor.{Answer, PlanTrace}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{DecisionMove, DirectorMoves, DispatchLoop, IdlePark}
   alias SymphonyElixir.Dispatch.Slots
@@ -192,6 +193,20 @@ defmodule SymphonyElixir.DirectorMovesTest do
              ]
 
       assert [%{"run_stopped" => false}] = audit_records()
+    end
+
+    test "leaves nothing of what Code Review asked the closed pull request for", %{opts: opts} do
+      github_activity(state: "OPEN")
+      RunStore.delete_ticket_state("pr")
+      put_issues([restart_issue()])
+      for n <- 1..4, do: SymphonyElixir.TicketSignals.record_verdict("repo-restart", "pr", "code_review", "head-#{n}", "request_changes", %{}, facts: %{comments: ["Rename it."]})
+      {:ok, before} = ChangeRequests.events("pr")
+      assert length(ChangeRequests.open(before)) == 4 and ChangeRequests.unsettled_count(before) == 4
+
+      assert {:ok, _result} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
+
+      {:ok, restarted} = ChangeRequests.events("pr")
+      assert ChangeRequests.open(restarted) == [] and ChangeRequests.unsettled_count(restarted) == 0
     end
 
     test "answers a dispatch loop's question, so the ticket starts again with its count at zero", %{opts: opts} do
@@ -1041,6 +1056,59 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "MOT-40", %{picks: [%{question: "Q", answer: "Ship unsigned"}], question_id: id}, opts)
       assert %{state: :answered, answer: %{option: 2}} = Questions.find(ticket, id)
       assert ["question.answered", "question.answered"] = for(%{type: "question.answered" = type} <- RunStore.list_ticket_events("pr", []), do: type)
+    end
+
+    test "Undo of what let the ticket's plan be published changes nothing", %{opts: opts} do
+      put_issues([%{pr("Todo") | repo_key: "repo-director"}])
+      ticket = {:ticket, "repo-director", "pr"}
+      request = PlanTrace.question(:not_converging, [])
+      asker = %{kind: :run, name: "Conductor", run_id: PlanTrace.asker()}
+      {:ok, %{id: id}} = Questions.ask(ticket, request, asked_by: asker)
+      decide = fn -> DirectorMoves.move(:decide, "MOT-40", %{picks: [%{question: "Q", answer: "Go on with this plan"}], question_id: id}, opts) end
+
+      # Before the plan is published, the answer is taken back as any is.
+      assert {:ok, _result} = decide.()
+      assert {:ok, %{undone: "decide"}} = DirectorMoves.undo("MOT-40", opts)
+      assert %{state: :open} = Questions.find(ticket, id)
+
+      assert {:ok, _result} = decide.()
+      plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: [], summary: "One.", text: "Do it.", size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("repo-director", "pr", Map.put(plan, :checks, [%{kind: "outcome", statement: "It works.", proof: "test"}]))
+      assert {:ok, %{undone: "decide"}} = DirectorMoves.undo("MOT-40", opts)
+      assert %{state: :answered} = Questions.find(ticket, id)
+      refute Pauses.paused?(ticket)
+    end
+
+    test "what the Director answers the plan's loop, picked or in words, is no decision a reviewer reads", %{opts: opts} do
+      put_issues([%{pr("Todo") | repo_key: "repo-director"}])
+      ticket = {:ticket, "repo-director", "pr"}
+
+      answered = fn answer ->
+        {:ok, %{id: id}} = Questions.ask(ticket, PlanTrace.question(:not_converging, []), asked_by: %{kind: :run, name: "Conductor", run_id: PlanTrace.asker()})
+        assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "MOT-40", %{picks: [%{question: "Q", answer: answer}], question_id: id}, opts)
+        id
+      end
+
+      answered.("Trace again")
+      answered.("Go on with this plan")
+      answered.("Keep the sort order too.")
+
+      # Linear refuses the reply: what records the answer later leaves it out too.
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :linear_down})
+      id = answered.("Trace again")
+      Application.delete_env(:symphony_elixir, :memory_tracker_create_comment_result)
+      assert DirectorMoves.project_answer("repo-director", "pr", id, nil, opts) == :ok
+
+      assert SymphonyElixir.Decisions.stored(%{id: "pr"}) == []
+      draft = %SymphonyElixir.TicketEvents.Event{type: "plan.drafted", payload: %{text: "Do it."}}
+      facts = Conductor.Facts.plan_trace(RunStore.get_ticket_state("pr"), draft, Conductor.Facts.events("pr"))
+      assert facts.decisions == [] and facts.answers == []
+      assert facts.messages == ["Keep the sort order too."]
+
+      # Any other answer still is one.
+      other = ask_signing()
+      assert {:ok, _result} = DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), question_id: other}, opts)
+      assert [_signing] = SymphonyElixir.Decisions.stored(%{id: "pr"})
     end
 
     test "Undo of a Decide that moved the ticket moves it back and reopens its Question", %{opts: opts} do

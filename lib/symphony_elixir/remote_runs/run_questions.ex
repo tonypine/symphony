@@ -10,7 +10,9 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   on the run's ticket as Symphony keeps it in the run's spec (`SymphonyElixir.RunStore.get_run_spec/1`),
   never one the request names, by the run (`asked_by` names the run's id) at the step it names
   (`step`). A runner that posts the same question again, as it does when it did not hear back, gets
-  the open one, or the answer once the Director gave it: never a second Inbox row.
+  the open one, or the answer once the Director gave it: never a second Inbox row. Only a machine
+  step's own question is new again once the run went on from its answer
+  (`question.answer_delivered`): the step, run again, stopped the same way.
 
   The body is the decision request (`SymphonyElixir.DecisionRequest.check/1`) with the step it is
   asked at: `step_id`, `title`, `question`, `why`, `if_unanswered`, `recommendation_reason` and
@@ -30,7 +32,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
 
   require Logger
 
-  alias SymphonyElixir.{AgentSandboxConfig, PathUnlock, Questions, RunStore}
+  alias SymphonyElixir.{AgentSandboxConfig, PathUnlock, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.Conductor.Message
   alias SymphonyElixir.RemoteRuns.{Control, RunSpec}
 
@@ -47,14 +49,14 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   Asks `body` (see the moduledoc) on run `run_id`'s ticket: the question's id with its answer, nil
   while it is open. A question this run already asked at this step and the Director answered is not
   asked again: its answer comes back, so a runner that missed it on its command stream gets it by
-  asking again. `:unknown_run` for a run with no spec, `{:invalid, message}` for a body of the wrong
+  asking again; a machine step's is asked again once the run went on from that answer. `:unknown_run` for a run with no spec, `{:invalid, message}` for a body of the wrong
   shape or one the writing standard refuses, or the store's error.
   """
   @spec ask(String.t(), map()) :: {:ok, asked()} | {:error, :unknown_run | {:invalid, String.t()} | term()}
   def ask(run_id, body) when is_binary(run_id) and is_map(body) do
     with {:ok, step_id, request} <- request(body),
-         {:ok, %{ticket: ticket}} <- RunSpec.stored(run_id) do
-      answered_or_asked(ticket, run_id, step_id, request)
+         {:ok, %{ticket: ticket} = spec} <- RunSpec.stored(run_id) do
+      answered_or_asked(ticket, run_id, step_id, request, machine_step?(spec, step_id))
     end
   end
 
@@ -218,20 +220,31 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
     end
   end
 
-  defp answered_or_asked(ticket, run_id, step_id, request) do
-    case answered(ticket, run_id, step_id, request) do
+  # Only the step runner asks at a machine step; an agent asks at its own.
+  defp machine_step?(spec, step_id), do: Enum.any?(Map.get(spec, :steps, []), &(Map.get(&1, :id) == step_id and Map.get(&1, :mode) == "machine"))
+
+  defp answered_or_asked(ticket, run_id, step_id, request, machine_step?) do
+    case answered(ticket, run_id, step_id, request, machine_step?) do
       nil -> with {:ok, %{id: id}} <- ask_on(ticket, run_id, step_id, request), do: {:ok, %{id: id, answer: nil}}
       # An answer the Conductor still reads is not the run's yet: the question reads as open.
       question -> {:ok, %{id: question.id, answer: if(held?(ticket), do: nil, else: Control.answer_of(question))}}
     end
   end
 
-  # The last answer the Director gave to the question this run asked at this step.
-  defp answered(%{repo_key: repo_key, issue_id: issue_id}, run_id, step_id, request) do
+  # The last answer the Director gave to the question this run asked at this step. The answer to a
+  # machine step's question the run went on from says nothing of a later stop.
+  defp answered(%{repo_key: repo_key, issue_id: issue_id}, run_id, step_id, request, machine_step?) do
     {:ticket, repo_key, issue_id}
     |> Questions.answered_asking(request)
     |> Enum.filter(&(&1.step == step_id and Map.get(&1.asked_by, :run_id) == run_id))
     |> List.last()
+    |> then(&if(&1 && not (machine_step? and taken?(&1, issue_id)), do: &1))
+  end
+
+  defp taken?(%{id: id} = question, issue_id) do
+    events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["question.answer_delivered"], limit: :all), do: []
+    delivery_id = Control.delivery_id(question)
+    Enum.any?(events, &(&1.payload.question_id == id and (Map.get(&1.payload, :delivery_id) || id) == delivery_id))
   end
 
   defp ask_on(%{repo_key: repo_key, issue_id: issue_id}, run_id, step_id, request) do

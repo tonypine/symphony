@@ -99,9 +99,10 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
-  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, TicketEvents, Workspace}
+  alias SymphonyElixir.{ProjectFiles, QaPreCheck, RepoManifest, StaticChecks, StepList}
   alias SymphonyElixir.RemoteRuns.Control
   alias SymphonyElixir.StepList.Step, as: ListStep
+  alias SymphonyElixir.{TestRunner, TicketEvents, Workspace}
 
   @output_max_bytes 512 * 1024
   @kept_for_the_rest 64 * 1024
@@ -232,7 +233,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @type runner_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
 
   @typedoc "A machine step's failure the next agent turn reads: the step and its output."
-  @type carry :: %{step: step(), output: String.t()} | nil
+  @type carry :: %{required(:step) => step(), required(:output) => String.t(), optional(:asked_by_review) => true} | nil
 
   @typedoc """
   Where `run_machine_steps/3` leaves the run: at an agent `{:turn, step, carry}`, `{:paused, step,
@@ -440,7 +441,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @spec run_machine_step(step(), context(), pos_integer()) :: machine_outcome()
   def run_machine_step(%_{} = step, context, attempt \\ 1), do: run_machine(step, context, attempt)
 
-  defp after_machine(:passed, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, nil)
+  defp after_machine(:passed, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, requested_changes(step, context))
   defp after_machine(:skipped, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, nil)
   defp after_machine({:failed, output}, steps, step, context, _attempt), do: go_on(steps, step, :failed, context, %{step: step, output: output})
   defp after_machine({:again, _output}, steps, step, context, attempt), do: walk(steps, step, context, nil, attempt + 1)
@@ -536,8 +537,8 @@ defmodule SymphonyElixir.PhaseSteps do
   defp manifest_skip_reason(%ListStep{} = step, context), do: if(commands(step, context) == [], do: @no_manifest)
   defp manifest_skip_reason(_step, _context), do: nil
 
-  defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [host: Map.get(context, :host), last_failures: last_failures(context)]
-  defp manifest_opts(_step, context), do: [host: Map.get(context, :host)]
+  defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [last_failures: last_failures(context)] ++ manifest_opts(nil, context)
+  defp manifest_opts(_step, context), do: [host: Map.get(context, :host), workspace: Path.expand(context.workspace)]
 
   @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
 
@@ -614,6 +615,7 @@ defmodule SymphonyElixir.PhaseSteps do
     case result do
       {:ok, {text, 0}} -> run_commands(rest, context, env, deadline_ms, [output, text])
       {:ask, text, request} -> {{:ask, request}, [output, text], details}
+      {:ok, {text, status}} when details != %{} -> {:failed, [output, kept(text), "\n(exit status #{status})\n"], details}
       {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
       {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
       {:error, reason} -> {:failed, [output, "(could not run: #{inspect(reason)})\n"], %{}}
@@ -623,7 +625,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # The tests a failed command's output names, as the test adapters read their framework's output
   # (`SymphonyElixir.TestRunner.failures_in_output/1`), put after it: a framework that prints a
   # failure as it happens, then thousands of lines, leaves none in the last lines, which are what
-  # the step's reason, the next turn's prompt and a cut output keep.
+  # the step's reason, the next turn's prompt and a cut output keep. A command of Symphony's own that
+  # says more of how it ended (`details/1`) ends its output with the failures itself.
   defp failed_tests(text) do
     printed = text |> IO.iodata_to_binary() |> String.replace_invalid()
     TestRunner.failures_block(TestRunner.failures_in_output(printed))
@@ -680,7 +683,7 @@ defmodule SymphonyElixir.PhaseSteps do
     command_runner = fn command, dir, entry_env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), Map.merge(env, entry_env), ms) end
     timeout_ms = max(deadline_ms - System.monotonic_time(:millisecond), 1)
 
-    [workspace: workspace, command_runner: command_runner, deadline: deadline_ms, timeout_ms: timeout_ms, report_dir: Map.get(context, :answer_dir)] ++
+    [command_runner: command_runner, deadline: deadline_ms, timeout_ms: timeout_ms, report_dir: Map.get(context, :answer_dir)] ++
       manifest_opts(step, context)
   end
 
@@ -697,15 +700,26 @@ defmodule SymphonyElixir.PhaseSteps do
       failures != [] -> {:failed, report, tests_seen(outcome) |> Map.put(:failed_files, Enum.take(TestRunner.failed_files(outcome), @failed_files_max)) |> Map.merge(said)}
       Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report, said}
       errors != [] -> {:no_result, report, %{}}
-      true -> {:passed, report, tests_seen(outcome)}
+      true -> {:passed, report, outcome |> tests_seen() |> put_reason(StepSentence.tests_passed(outcome))}
     end
   end
 
-  # What a test step whose every command reached results saw, on its `step.completed`: the test files it was given
-  # and how many tests did not run (skipped or excluded). A proof by a test rests on it
-  # (`SymphonyElixir.CheckProof`).
-  defp tests_seen(%{counts: %{skipped: skipped, excluded: excluded}, ran: ran}),
-    do: %{test_files: Enum.take(ran, @failed_files_max), tests_skipped: skipped + excluded}
+  defp put_reason(seen, nil), do: seen
+  defp put_reason(seen, reason), do: Map.put(seen, :reason, reason)
+
+  # What a test step whose every command reached results saw, on its `step.completed`: the test files it was given,
+  # how many tests did not run (skipped or excluded) and which of those files' they are, when the
+  # runner names them. A proof by a test rests on it (`SymphonyElixir.CheckProof`).
+  defp tests_seen(%{counts: nil}), do: %{}
+
+  defp tests_seen(%{counts: %{skipped: skipped, excluded: excluded}, ran: ran} = outcome) do
+    seen = %{test_files: Enum.take(ran, @failed_files_max), tests_skipped: skipped + excluded}
+
+    case TestRunner.not_run_of_picked(outcome) do
+      nil -> seen
+      not_run -> Map.put(seen, :tests_not_run, not_run)
+    end
+  end
 
   defp tests_report(%{counts: counts, failures: failures, errors: errors}) do
     counted = if counts, do: "#{counts.passed} passed, #{counts.failed} failed, #{counts.skipped} skipped\n", else: ""
@@ -724,7 +738,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # A refusal is recorded, and the second run in a row that meets one asks the person
   # (`SymphonyElixir.ChecksHold`): a check nobody can prove must not send the ticket around for good.
   # A proved check counts only while what its proof rests on holds (`SymphonyElixir.CheckProof`):
-  # a test file Symphony ran, with no test skipped, an attached file the checkout still holds, or
+  # a test the checkout holds, in a file Symphony ran, and not skipped, an attached file the checkout still holds, or
   # a search that still finds nothing. An open `removed` check is Symphony's own to prove here: it
   # runs the check's search (`SymphonyElixir.CheckSearch`) and records the proof when the text is gone.
   defp read_checks(context) do
@@ -747,8 +761,13 @@ defmodule SymphonyElixir.PhaseSteps do
   defp failed_proofs(context) do
     case sink(context).proof_claims(context) do
       [] -> []
-      claims -> CheckProof.unproved(claims, sink(context).step_events(context), &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1))
+      claims -> CheckProof.unproved(claims, sink(context).step_events(context), &in_checkout?(context, &1), &CheckSearch.fault(context.workspace, &1), &missing_test(context, &1.proved_by.test))
     end
+  end
+
+  defp missing_test(context, test) do
+    workspace = Path.expand(context.workspace)
+    if File.exists?(Path.join(workspace, ".git")), do: QaPreCheck.missing_test(test, workspace, manifest: Map.get(context, :manifest))
   end
 
   defp in_checkout?(context, path), do: File.regular?(Path.join(Path.expand(context.workspace), path))
@@ -757,6 +776,18 @@ defmodule SymphonyElixir.PhaseSteps do
     case sink(context).refuse_checks(context, checks) do
       :retry -> {:ok, {output, 1}}
       :ask -> {:ask, output, ChecksHold.question(ticket_name(context), checks, sink(context).handoff_state(context))}
+    end
+  end
+
+  # What Code Review asked for, which a findings step that passed carries to the code step after it:
+  # its output is otherwise kept, and shown to nobody who writes the code.
+  defp requested_changes(step, context) do
+    with true <- Phases.findings_command() in commands(step, context),
+         {:ok, events} <- sink(context).read_ticket_events(context),
+         requested when is_binary(requested) <- Findings.requested_changes(events) do
+      %{step: step, output: requested, asked_by_review: true}
+    else
+      _none -> nil
     end
   end
 
@@ -778,7 +809,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case outcome do
       :passed ->
-        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:test_files, :tests_skipped]))
+        passed = timed |> Map.put(:outcome, "passed") |> Map.merge(Map.take(details, [:test_files, :tests_skipped, :tests_not_run, :reason]))
         record(context, "step.completed", passed, artifacts, head_sha: clean_head(context))
         :passed
 
@@ -864,9 +895,13 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   The Question a machine step asks once it ended with no result `no_result_limit` times in a row:
   the last lines of its output, and the ways forward (go on past the step, run it again; the Inbox
-  takes the person's own words too).
+  takes the person's own words too). The End-to-end tests step's offers no way past it: it never
+  passes by default (`EndToEndTests.timeout_question/3`).
   """
   @spec question(step(), context(), String.t()) :: map()
+  def question(%_{id: "e2e_tests"} = step, context, output),
+    do: EndToEndTests.timeout_question(context, step.no_result_limit, output_excerpt(output))
+
   def question(%_{} = step, context, output) do
     name = ticket_name(context)
     title = PlainWords.scrub(step.title)
@@ -1197,6 +1232,14 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp failure(nil), do: []
 
+  defp failure(%{asked_by_review: true, output: output}) do
+    [
+      "- Code Review asked for these changes. Make each one; the next review checks them by id.",
+      "",
+      PromptSafety.linear_block(tail(output, @prompt_output_bytes), "code_review_changes", @prompt_output_bytes * 8)
+    ]
+  end
+
   defp failure(%{step: %_{} = step, output: output}) do
     [
       "- The `#{step.id}` step (#{step.title}) failed. Fix what its output shows; Symphony runs it again after this turn.",
@@ -1429,9 +1472,9 @@ defmodule SymphonyElixir.PhaseSteps do
     {:ok, %{step: step, carry: nil, session_id: if(is_binary(session_id), do: session_id), mid_step: true}}
   end
 
-  defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run, _context) when outcome in ["passed", "skipped", "empty"] do
+  defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run, context) when outcome in ["passed", "skipped", "empty"] do
     with {:ok, next_step} <- next(steps, step, :passed),
-         do: {:ok, %{step: next_step, carry: nil, session_id: nil, mid_step: false}}
+         do: {:ok, %{step: next_step, carry: requested_changes(step, Map.put(context, :steps, steps)), session_id: nil, mid_step: false}}
   end
 
   defp point_after(steps, %_{mode: "machine"} = step, %{payload: %{outcome: "failed"}} = completed, _run, context) do
@@ -1475,8 +1518,9 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   What the answer to a machine step's Question says to do. On a no-result Question (`question/3`):
   go on past the step (`:go_on`), run it again (`:again`), or, in the person's own words, hand them
-  to the agent step it returns to on failure (`:words`). The End-to-end tests step's "could not run"
-  Question (`EndToEndTests`) runs it again, or sends the answer to that agent step (`:words`). Every answer to the findings step's Question
+  to the agent step it returns to on failure (`:words`). The End-to-end tests step's Questions
+  (`EndToEndTests`) run it again, send the answer to that agent step (`:words`), or, only when its
+  tests fail where the ticket branched too, go on past it. Every answer to the findings step's Question
   (`Findings.question/2`) goes to that agent step (`:words`). It reads only the answer and the
   options, so the runner, which holds no Question, passes those alone.
   """

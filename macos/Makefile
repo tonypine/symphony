@@ -47,9 +47,6 @@ build:
 guarded-%:
 	@$(MAKE) --no-print-directory $*
 
-# The QA helper is signed with the hardened runtime, so dyld ignores
-# DYLD_INSERT_LIBRARIES and no other code runs with its Accessibility and Screen
-# Recording grants. It needs no entitlements: both are TCC grants.
 app:
 	@if [ -z "$(PREBUILT_EXECUTABLE)" ]; then swift build $(SWIFT_FLAGS) -c $(CONFIG) --product $(EXECUTABLE); fi
 	rm -rf "$(APP)"

@@ -167,7 +167,7 @@ Not about a ticket (the Linear workspace, the repo, config or the QA host):
 update); `github/webhook_setup.ex:1003` and `mix/tasks/settings.ui_coverage.ex:45`, `:46` (config
 files); `release_build.ex:641`, `pr_decision/apply.ex:974`, `self_heal.ex:572`, `:579`, `:586`,
 `:615`, `:616` (a fix ticket's text and Question options, answered with Decide);
-`pr_decision/table.ex:15`; `priv/qa_driver/symphony-qa-driver.swift:57`;
+`pr_decision/table.ex:15`;
 `priv/qa_playbooks/macos_app.md:511`; `out_of_scope_backlog.liquid:62` ("for a human to file":
 filing a new ticket stays in Linear, decided by TP-1359).
 

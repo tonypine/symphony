@@ -131,6 +131,11 @@ defmodule SymphonyElixir.RepoManifest do
     error in ErlangError -> {:error, {:git, Exception.message(error)}}
   end
 
+  @doc "The commands that prepare a checkout before its commands run: the first toolchain's `prepare`."
+  @spec prepare_commands(t) :: [String.t()]
+  def prepare_commands(%__MODULE__{toolchains: [toolchain | _rest]}), do: Enum.map(toolchain.prepare, & &1["run"])
+  def prepare_commands(%__MODULE__{}), do: []
+
   @spec parse(String.t()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
   def parse(yaml) when is_binary(yaml) do
     with {:ok, document} <- decode(yaml), do: load(document, fn -> {:ok, nil} end)
@@ -289,35 +294,24 @@ defmodule SymphonyElixir.RepoManifest do
   (a QA run of a manifest with an Android product, or a coding run of one whose end-to-end suite
   needs the emulator) goes to KVM on the Windows host VM, then on OrbStack, then to a Mac's
   Hypervisor.framework. A coding run of one whose end-to-end suite needs the desktop
-  (`needs: [desktop]`) goes to a macOS host while its desktop user is at the desktop (`desktop`),
-  and, when the suite names grants (`e2e.grants`), to one that can give them (`tcc-grants`). A QA
-  run of a manifest with a macOS product that has an app environment drives that app in the host's
-  desktop session, so it goes to a macOS host with the desktop too. Any
-  other run needs nothing beyond its host kind (`host_kind/1`): no emulator, desktop or grant ever
-  holds work that does not drive one.
+  (`needs: [desktop]`) goes to a macOS host while its desktop user is at the desktop (`desktop`).
+  A QA run of a manifest with a macOS product that has an app environment drives that app in the
+  host's desktop session, so it goes to a macOS host with the desktop too. Any other run needs
+  nothing beyond its host kind (`host_kind/1`): no emulator or desktop ever holds work that does not
+  drive one.
   """
   @spec placement(t, RunKind.t()) :: [placement_entry()]
   def placement(%__MODULE__{} = manifest, kind) do
-    desktop = desktop_requirements(manifest)
-
     cond do
       drives_android_emulator?(manifest, kind) -> @android_emulator_order
-      kind in RunKind.coding_kinds() and desktop != %{} -> [{:macos, desktop}]
+      kind in RunKind.coding_kinds() and desktop_suite?(manifest) -> [{:macos, %{"desktop" => true}}]
       kind == :qa and drives_desktop_app?(manifest) -> [{:macos, %{"desktop" => true}}]
       true -> [{host_kind(manifest), %{}}]
     end
   end
 
-  # What a host gives the manifest's desktop suites: the desktop, and grants when a suite names any.
-  defp desktop_requirements(%__MODULE__{products: products}) do
-    suites = for %Product{e2e: %Product.E2e{needs: needs} = e2e} <- products, :desktop in needs, do: e2e
-
-    cond do
-      suites == [] -> %{}
-      Enum.any?(suites, &(&1.grants != [])) -> %{"desktop" => true, "tcc-grants" => true}
-      true -> %{"desktop" => true}
-    end
-  end
+  defp desktop_suite?(%__MODULE__{products: products}),
+    do: Enum.any?(products, fn %Product{e2e: e2e} -> e2e != nil and :desktop in e2e.needs end)
 
   # A QA pass drives a macOS product with an app environment through the host's desktop session
   # (`SymphonyElixir.Runner.UiSessions`, relayed), under the host's desktop lock.

@@ -22,15 +22,59 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
   """
 
   test "a test file's names are the test functions it declares, and the command reports as JSON" do
-    dir = Path.join(System.tmp_dir!(), "go-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(Path.join(dir, "internal/foo"))
-    File.write!(Path.join(dir, "internal/foo/foo_test.go"), "func TestA(t *testing.T) {}\nfunc helper() {}\nfunc TestB(t *testing.T) {}\n")
-    File.write!(Path.join(dir, "root_test.go"), "func TestRoot(t *testing.T) {}\nfunc TestA(t *testing.T) {}\n")
+    source = """
+    package foo
+
+    // func TestInAComment(t *testing.T) {}
+    var sample = `
+    func TestInAString(t *testing.T) {}
+    ` + "/*" + string('"')
+
+    func TestMain(m *testing.M) {}
+    func TestA(t *testing.T) { t.Run("sub", func(t *testing.T) {}) }
+    func Testify(t *testing.T) {}
+    func helper() {}
+    func FuzzB(f *testing.F) {}
+    func BenchmarkC(b *testing.B) {}
+    func ExampleD() {
+    \tfmt.Println("d")
+    \t// Output: d
+    }
+    """
 
     assert GoTest.name() == "go"
     assert GoTest.report_arguments(%{}) == ["-json"]
-    assert GoTest.test_functions(dir, "missing_test.go") == []
-    assert GoTest.test_names(["internal/foo/foo_test.go", "root_test.go"], dir) == ["TestA", "TestB", "TestRoot"]
+
+    assert {:ok, %{select: ["TestA", "FuzzB", "ExampleD"], tests: tests}} = GoTest.tests_in("foo_test.go", source)
+    assert Enum.map(tests, &{&1.name, &1.line}) == [{"TestA", 9}, {"FuzzB", 12}, {"BenchmarkC", 13}, {"ExampleD", 14}]
+
+    # A quote of one character, escaped.
+    assert {:ok, %{select: ["TestA"]}} = GoTest.tests_in("a_test.go", "func TestA(t *testing.T) { _ = []rune{'\\'', '\"', '\\\\'} }\n")
+    # `go test` runs no benchmark, nor an example with no output to check.
+    assert {:ok, %{select: [], tests: [_benchmark, _example]}} = GoTest.tests_in("c_test.go", "func BenchmarkC(b *testing.B) {}\nfunc ExampleD() {}\n")
+    assert GoTest.tests_in("helper_test.go", "package foo\n\nfunc helper() {}\n") == {:ok, %{select: [], tests: []}}
+    # A suite's methods are run by a function of another file; a file that does not parse may hold anything.
+    assert GoTest.tests_in("suite_test.go", "func (s *Suite) TestA() {}\n") == :unknown
+    assert GoTest.tests_in("broken_test.go", "func TestA(t *testing.T) {\n") == :unknown
+  end
+
+  test "a file Go does not build on the machine, by its name or its build line, has no source there" do
+    mac = %{os: "darwin", architecture: "arm64"}
+    built = fn file, source -> GoTest.built_source(file, source, mac) end
+
+    for file <- ~w(a_windows_test.go dir/a_linux_test.go a_amd64_test.go a_windows_arm64_test.go a_darwin_amd64_test.go), do: assert(built.(file, "package a") == nil, file)
+    for file <- ~w(windows_test.go a_test.go a_darwin_test.go a_darwin_arm64_test.go a_arm64_test.go), do: assert(built.(file, "package a") == "package a", file)
+
+    for line <- ["windows", "!darwin", "linux || windows", "(linux && amd64) || !unix", "darwin && !arm64", "ignore", "!(darwin || linux)"],
+        do: assert(built.("a_test.go", "// a comment\n\n//go:build #{line}\n\npackage a") == nil, line)
+
+    for line <- ["darwin", "unix", "!windows", "darwin || integration"], do: assert(built.("a_test.go", "//go:build #{line}\npackage a") =~ "package a", line)
+
+    # A tag the command may set, or a line Symphony cannot read: not known.
+    for line <- ["integration", "!integration", "integration && darwin", "linux || integration", "go1.22", "(darwin", "darwin darwin", "!"],
+        do: assert(built.("a_test.go", "//go:build #{line}\npackage a") == :unknown, line)
+
+    assert built.("a_test.go", "package a\n//go:build windows\n")
   end
 
   test "it reads go test -json: top-level tests count, a package that did not build is a failure" do

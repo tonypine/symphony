@@ -85,6 +85,12 @@ stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
 pkill) exit 1 ;;
 xcodebuild) printf 'Xcode 26.1\nBuild version 17B55\n'; exit 0 ;;
 launchctl)
+  case "$*" in *"/swift -")
+    # The desktop's screen script (screen.go), on standard input.
+    cat > "$state/screen"; env | sort > "$state/screen-env"
+    cat "$state/screen-says" 2> /dev/null
+    [ ! -f "$state/screen-fails" ]; exit ;;
+  esac
   case "$*" in *" registry --json "*)
     # mise's registry, asked by a runtime fill: pnpm's first backend is aqua, prettier's npm; any
     # other name is not in it.
@@ -128,11 +134,6 @@ launchctl)
     done
     [ -f "$state/build-fails" ] && { echo "build failed"; exit 65; }
     mkdir -p "$derived/Build/Products" && [ ! -e "$state/no-run" ] && touch "$derived/Build/Products/${scheme:-W}_macosx27.0-arm64.xctestrun"
-    # Its UI test runner app, named in runner-id (else com.example.W.xctrunner).
-    runner="$derived/Build/Products/Debug/W-Runner.app/Contents"
-    mkdir -p "$runner"
-    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string></dict></plist>\n' \
-      "$(cat "$state/runner-id" 2>/dev/null || echo com.example.W.xctrunner)" > "$runner/Info.plist"
     env | sort > "$state/build-env"
     echo "desktop build: $*"
     exit 0 ;;
@@ -180,7 +181,7 @@ func newFixture(t *testing.T) *fixture {
 	for name, field := range map[string]*string{
 		"sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "id": &tools.ID, "chown": &tools.Chown,
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
-		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild,
+		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild, "swift": &tools.Swift,
 		"mise": &tools.Mise, "defaults": &tools.Defaults, "createhomedir": &tools.Createhomedir,
 		"dseditgroup": &tools.Dseditgroup,
 	} {
@@ -190,9 +191,6 @@ func newFixture(t *testing.T) *fixture {
 		}
 		*field = path
 	}
-	// The TCC database is the test's, written by the system's sqlite3; plutil reads the fake
-	// build's runner app.
-	tools.Sqlite3, tools.Plutil = "/usr/bin/sqlite3", "/usr/bin/plutil"
 	proxy := egress.New(log.New(io.Discard, "", 0))
 	t.Cleanup(proxy.Close)
 	driver := &Driver{
@@ -215,7 +213,6 @@ func newFixture(t *testing.T) *fixture {
 		AdapterRegistry: "http://127.0.0.1:1",
 		EvidenceRoot:    filepath.Join(root, "evidence"),
 		GrantsFile:      filepath.Join(root, "grants.json"),
-		TCCDatabase:     filepath.Join(root, "TCC.db"),
 		// loginwindow's preferences and the auto-login's password file are the test's.
 		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
 		KcpasswordFile:         filepath.Join(root, "kcpassword"),
@@ -878,6 +875,11 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 			t.Fatalf("no %s folder: %v", dir, err)
 		}
 	}
+	// An older runner names the OS grants its suite's tests used to get: the field is ignored.
+	older := strings.Replace(job(`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W"]`), `"timeout":60`, `"timeout":60,"grants":["accessibility","screen-capture"]`, 1)
+	if status, result := post(older); status != http.StatusOK || result.Status != 0 {
+		t.Fatalf("a job that names grants: %d %+v", status, result)
+	}
 	// xcodebuild test on a project in the sandbox's repo, by name or path, with the options a window
 	// test passes, each to the part that takes it; the project by a path from the job's folder or
 	// from the root; the run file of the scheme and test plan.
@@ -886,13 +888,13 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	for argv, ran := range map[string][2]string{
 		`["/usr/bin/xcodebuild","test","-project","` + project + `","-scheme","W","-destination","platform=macOS","-quiet"]`: {
 			"build-for-testing" + folders + " -project " + project + " -scheme W -destination platform=macOS -quiet",
-			"test-without-building" + folders + " -destination platform=macOS -quiet -xctestrun " + products + "/W_macosx27.0-arm64.xctestrun"},
+			"test-without-building" + folders + " -destination platform=macOS -xctestrun " + products + "/W_macosx27.0-arm64.xctestrun"},
 		`["xcodebuild","test","-project","UITests/W.xcodeproj","-scheme","W","-testPlan","Plan"]`: {
 			"build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -testPlan Plan -destination platform=macOS",
 			"test-without-building" + folders + " -destination platform=macOS -xctestrun " + products + "/W_Plan_macosx27.0-arm64.xctestrun"},
-		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeDragTests","-configuration","Debug"]`: {
+		`["xcodebuild","test","-project","UITests/W.xcodeproj","-only-testing","W/QaKeyTests","-skip-testing:W/HomeTests","-configuration","Debug"]`: {
 			"build-for-testing" + folders + " -project UITests/W.xcodeproj -configuration Debug -destination platform=macOS",
-			"test-without-building" + folders + " -only-testing W/QaKeyTests -skip-testing:W/HomeDragTests -destination platform=macOS -xctestrun " + products + "/W_"},
+			"test-without-building" + folders + " -only-testing W/QaKeyTests -skip-testing:W/HomeTests -destination platform=macOS -xctestrun " + products + "/W_"},
 	} {
 		status, result := post(job(argv))
 		lines := strings.Split(strings.TrimSuffix(result.Output, "\n"), "\n")
@@ -1036,14 +1038,16 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 			order = append(order, "close")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
 			order = append(order, "build")
+		case strings.HasPrefix(line, "launchctl asuser") && strings.HasSuffix(line, "/swift -"):
+			order = append(order, "screen")
 		case strings.HasPrefix(line, "launchctl asuser"):
 			order = append(order, "job")
 		case strings.HasPrefix(line, "chmod"):
 			t.Fatalf("another grant: %q", line)
 		}
 	}
-	// The build runs before the home is opened: the desktop user never holds it while it builds.
-	if strings.Join(order, " ") != "build open job close" {
+	// The screen is set once the build is done and the job holds the lock. The build runs before the home is opened: the desktop user never holds it while it builds.
+	if strings.Join(order, " ") != "build screen open job close" {
 		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
 	}
 

@@ -18,9 +18,7 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<!-- Where the tests find what the scheme built and the checkout's fixtures (WindowTestSupport.swift). -->
-	<key>SymphonyBuiltProducts</key>
-	<string>$(BUILT_PRODUCTS_DIR)</string>
+	<!-- Where the tests find the checkout's fixtures (WindowTestSupport.swift). -->
 	<key>SymphonyMacosFolder</key>
 	<string>$(SRCROOT)/..</string>
 </dict>

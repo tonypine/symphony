@@ -433,5 +433,22 @@
       "name": "Symphony QA seed",
       "slug_id": "symphony-qa-seed"
     }
+  },
+  {
+    "id": "qa-seed-126",
+    "identifier": "QA-126",
+    "state": "Todo",
+    "title": "A preview of the site for each branch",
+    "description": "Give each branch its own preview of the site, on its own address.\n\nSeeded for the QA server: no repository holds this work. Its plan is a draft in its second round of tracing.",
+    "labels": [],
+    "team": {
+      "key": "QA",
+      "name": "QA"
+    },
+    "project": {
+      "id": "qa-seed-project",
+      "name": "Symphony QA seed",
+      "slug_id": "symphony-qa-seed"
+    }
   }
 ]

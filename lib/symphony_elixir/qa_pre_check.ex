@@ -21,9 +21,16 @@ defmodule SymphonyElixir.QaPreCheck do
   (`Class method`, `Class.method` or `Class/method`, as XCTest prints it), found when one tracked
   `.swift` file declares both the type (`class`, `struct`, `extension`, `enum` or `actor`) and the
   `func`.
+
+  Given the repository's manifest, a name Symphony itself lists for the file the test opens with
+  (`SymphonyElixir.TestRunner.tests_in/3`, what the `list_tests` tool answers) is found before any
+  of that, whatever the language.
   """
 
+  alias SymphonyElixir.CheckProof
   alias SymphonyElixir.GitConfigCommands
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.TestRunner
   alias SymphonyElixir.Walkthrough
 
   @separator ~r/\s*(?:›|\s>\s)\s*/u
@@ -59,16 +66,36 @@ defmodule SymphonyElixir.QaPreCheck do
   What the checkout at `workspace` lacks of the named `test`, or nil when every part of it is
   there (or there is no test). A path part narrows the search of the name parts after it. This is
   the lookup the ticket ledger runs when a proof is recorded (`SymphonyElixir.AgentTools.TicketLedger`).
-  `opts[:git]` runs git (`fn args, dir -> {output, status} end`).
+  `opts[:manifest]` is the repository's manifest, when there is one, and `opts[:git]` runs git
+  (`fn args, dir -> {output, status} end`).
   """
   @spec missing_test(String.t() | nil, Path.t(), keyword()) :: String.t() | nil
   def missing_test(test, workspace, opts \\ []) do
-    if is_binary(test), do: find_test(test, workspace, Keyword.get(opts, :git, &git/2))
+    if is_binary(test) do
+      git = Keyword.get(opts, :git, &git/2)
+      files = checkout_files(git, workspace)
+      if not listed?(test, files, workspace, opts[:manifest]), do: find_test(test, files, workspace, git)
+    end
   end
 
-  defp find_test(test, workspace, git) do
-    files = tracked_files(git, workspace)
+  # Whether the test's name is one Symphony lists for its file; a name's line breaks may have become spaces.
+  defp listed?(test, files, workspace, %RepoManifest{toolchains: [toolchain | _rest]}) do
+    file = CheckProof.test_file(test)
 
+    with true <- file in files,
+         {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace) do
+      said = CheckProof.test_name(test)
+      Enum.any?(tests, &(one_line(&1.name) in [one_line(said), said |> unquote_part() |> one_line()]))
+    else
+      _not_listed -> false
+    end
+  end
+
+  defp listed?(_test, _files, _workspace, _no_manifest), do: false
+
+  defp one_line(name), do: name |> String.split() |> Enum.join(" ")
+
+  defp find_test(test, files, workspace, git) do
     test
     |> String.split(@separator, trim: true)
     |> Enum.reject(&(unquote_part(&1) == ""))
@@ -160,7 +187,7 @@ defmodule SymphonyElixir.QaPreCheck do
 
   # A Swift test named as its class plus method (`TimelineKeysTests testIt`, `.` or `/` between
   # them, `()` after), as XCTest prints it: the type and the `func` are declared on different lines,
-  # so a search of the whole name misses it. Found when one tracked `.swift` file in the scope
+  # so a search of the whole name misses it. Found when one `.swift` file in the scope
   # declares both, not merely each somewhere in the checkout.
   defp swift_test_found?(git, workspace, part, scope) do
     with [_part, type, method] <- Regex.run(@swift_test, part),
@@ -178,7 +205,7 @@ defmodule SymphonyElixir.QaPreCheck do
 
   # The files of `swift` that declare `pattern` followed by a character no identifier holds.
   defp declaring_files(git, workspace, pattern, swift) do
-    case git.(["grep", "-l", "-I", "-E", "-e", pattern <> "([^[:alnum:]_]|$)", "--" | swift], workspace) do
+    case git.(["grep", "--untracked", "-l", "-I", "-E", "-e", pattern <> "([^[:alnum:]_]|$)", "--" | swift], workspace) do
       {output, 0} -> String.split(output, "\n", trim: true)
       _none -> []
     end
@@ -205,7 +232,7 @@ defmodule SymphonyElixir.QaPreCheck do
   end
 
   defp grep?(git, workspace, text, scope) do
-    match?({_output, 0}, git.(["grep", "-q", "-I", "-F", "-e", text, "--" | scope_files(scope)], workspace))
+    match?({_output, 0}, git.(["grep", "--untracked", "-q", "-I", "-F", "-e", text, "--" | scope_files(scope)], workspace))
   end
 
   # ExUnit's full name of each test in the scope: its describe's name, a space and its own name. A
@@ -213,7 +240,7 @@ defmodule SymphonyElixir.QaPreCheck do
   # test in a describe is listed by its own name too, unescaped, since the file escapes its quotes
   # (`answering \"Run it again\"`) and a search of the text misses it.
   defp full_test_names(git, workspace, scope) do
-    case git.(["grep", "-n", "-I", "--null", "-E", "-e", @declaration_grep, "--" | scope_files(scope)], workspace) do
+    case git.(["grep", "--untracked", "-n", "-I", "--null", "-E", "-e", @declaration_grep, "--" | scope_files(scope)], workspace) do
       {output, 0} ->
         output
         |> String.split("\n", trim: true)
@@ -257,9 +284,11 @@ defmodule SymphonyElixir.QaPreCheck do
   defp scope_files(nil), do: []
   defp scope_files({_path, files}), do: files
 
-  defp tracked_files(git, workspace) do
-    case git.(["ls-files", "-z"], workspace) do
-      {output, 0} -> String.split(output, <<0>>, trim: true)
+  # A test file written and not committed yet is one of the checkout's; one deleted and still in
+  # git's index is not.
+  defp checkout_files(git, workspace) do
+    case git.(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], workspace) do
+      {output, 0} -> output |> String.split(<<0>>, trim: true) |> Enum.uniq() |> Enum.filter(&File.exists?(Path.join(workspace, &1)))
       _failed -> []
     end
   end

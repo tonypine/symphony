@@ -1093,6 +1093,162 @@
         "exit": "ended normally",
         "duration_ms": 1320000
       }
+    },
+    {
+      "issue": "QA-126",
+      "minutes_ago": 30,
+      "type": "plan.drafted",
+      "minutes_ago_fields": {
+        "began_at": 34
+      },
+      "payload": {
+        "version": 1,
+        "reason": "Grooming",
+        "by": "grooming",
+        "shape": "single",
+        "layers": [
+          "api",
+          "screen"
+        ],
+        "summary": "Each branch gets its own copy of the site at an address of its own.",
+        "text": "## Approach\n\nStart a copy per push.",
+        "checks": [
+          {
+            "id": "c1",
+            "kind": "outcome",
+            "statement": "A pushed branch's copy answers on its own address",
+            "proof": "test",
+            "type": "test"
+          }
+        ],
+        "size": {
+          "tokens": 4000000,
+          "runs": 3
+        }
+      }
+    },
+    {
+      "issue": "QA-126",
+      "minutes_ago": 22,
+      "type": "plan.traced",
+      "payload": {
+        "segments": [
+          {
+            "id": "p1",
+            "name": "A push to a branch",
+            "where": "GitHub",
+            "exists": "yes",
+            "evidence": "Read in the seed.",
+            "owner": "none needed",
+            "tested_by": "The push tests"
+          },
+          {
+            "id": "p2",
+            "name": "Starting a copy on the host",
+            "where": "the host",
+            "exists": "no",
+            "evidence": "Read in the seed.",
+            "owner": "c1",
+            "tested_by": "A run on the host"
+          },
+          {
+            "id": "p3",
+            "name": "The preview's address",
+            "where": "Cloudflare",
+            "exists": "no",
+            "evidence": "Read in the seed."
+          }
+        ],
+        "gaps": [
+          {
+            "id": "g1",
+            "segment": "p3",
+            "missing": "Nothing creates the address a preview answers on",
+            "would_cause": "The preview would not open.",
+            "suggested_fix": "Add it to the plan.",
+            "severity": "major",
+            "needs_director": false
+          },
+          {
+            "id": "g2",
+            "segment": "p2",
+            "missing": "A copy has no database to read",
+            "would_cause": "The preview would not open.",
+            "suggested_fix": "Add it to the plan.",
+            "severity": "major",
+            "needs_director": false
+          },
+          {
+            "id": "g3",
+            "segment": "p2",
+            "missing": "Nobody takes a copy down when its branch is deleted",
+            "would_cause": "The preview would not open.",
+            "suggested_fix": "Add it to the plan.",
+            "severity": "major",
+            "needs_director": false
+          },
+          {
+            "id": "g4",
+            "segment": "p1",
+            "missing": "The push's author is not shown",
+            "would_cause": "The preview would not open.",
+            "suggested_fix": "Add it to the plan.",
+            "severity": "minor",
+            "needs_director": false
+          }
+        ],
+        "earlier": []
+      },
+      "newest": {
+        "draft_id": "plan.drafted"
+      }
+    },
+    {
+      "issue": "QA-126",
+      "minutes_ago": 14,
+      "type": "plan.drafted",
+      "minutes_ago_fields": {
+        "began_at": 21
+      },
+      "payload": {
+        "version": 2,
+        "reason": "Grooming",
+        "by": "grooming",
+        "shape": "single",
+        "layers": [
+          "api",
+          "screen"
+        ],
+        "answers": [
+          {
+            "gap": "g1",
+            "answer": "The plan now creates the address."
+          },
+          {
+            "gap": "g2",
+            "answer": "Each copy starts with a database of its own."
+          },
+          {
+            "gap": "g3",
+            "answer": "A deleted branch takes its copy down."
+          }
+        ],
+        "summary": "Each branch gets its own copy of the site at an address of its own.",
+        "text": "## Approach\n\nStart a copy per push, with its own database, and create its address.",
+        "checks": [
+          {
+            "id": "c1",
+            "kind": "outcome",
+            "statement": "A pushed branch's copy answers on its own address",
+            "proof": "test",
+            "type": "test"
+          }
+        ],
+        "size": {
+          "tokens": 4000000,
+          "runs": 3
+        }
+      }
     }
   ]
 }

@@ -19,7 +19,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   never crashes on a stored event.
   """
 
-  alias SymphonyElixir.{ModelNames, TicketSignals}
+  alias SymphonyElixir.{ModelNames, TicketSignals, TraceRecord}
   alias SymphonyElixir.TicketEvents.Event
 
   @title_max 120
@@ -491,6 +491,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
       else: {"Plan written", [text(payload, :summary)]}
   end
 
+  defp summary("plan.drafted", payload, _event), do: {"Plan drafted", [text(payload, :summary)]}
+  defp summary("plan.traced", payload, _event), do: {"Plan traced", [traced(payload)]}
+  defp summary("plan.publish_refused", payload, _event), do: {"Plan not published", [text(payload, :reason)]}
+
   defp summary("check.proved", payload, _event) do
     {"Check proved" <> Map.get(@proved_by, text(payload, :by), ""), [text(payload, :check_id), text(payload, :test), text(payload, :details)]}
   end
@@ -503,6 +507,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   end
 
   defp summary(_type, _payload, _event), do: :unknown
+
+  defp traced(payload) do
+    case length(TraceRecord.open_majors(payload)) do
+      0 -> "No major gap left"
+      1 -> "1 major gap"
+      majors -> "#{majors} major gaps"
+    end
+  end
 
   defp ask_title("message", _from), do: "Ask changed by a message"
   defp ask_title("parent", from), do: "Ask given by #{from || "the parent ticket"}"

@@ -42,6 +42,9 @@ const Image = "ghcr.io/cirruslabs/macos-tahoe-xcode:latest"
 // Label is the launchd job that runs the VM in the person's session.
 const Label = "com.tonypine.symphony.host-vm"
 
+// screen is the VM's display: an image's own is 1024x768, too small for a desktop suite's windows.
+const screen = "2560x1440"
+
 // Runner runs one program with its arguments and, when stdin is not empty, that on its standard
 // input; it answers the program's output.
 type Runner interface {
@@ -320,7 +323,7 @@ func (v *VM) set(ctx context.Context, settings hostvm.Settings) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"set", v.Name, "--cpu", strconv.Itoa(settings.CPUCores), "--memory", strconv.Itoa(settings.MemoryGB * 1024)}
+	args := []string{"set", v.Name, "--cpu", strconv.Itoa(settings.CPUCores), "--memory", strconv.Itoa(settings.MemoryGB * 1024), "--display", screen}
 	if settings.DiskGB > current {
 		args = append(args, "--disk-size", strconv.Itoa(settings.DiskGB))
 	}
@@ -366,6 +369,8 @@ func (v *VM) stage(name string, done, total int64) {
 // down by itself, and the VM holds nothing a hard stop loses.
 func (v *VM) Restart(ctx context.Context) error {
 	v.stopVM(ctx)
+	// A VM made before it had a screen of its own gets it here; one that cannot is restarted as it is.
+	_, _ = v.Run.Run(ctx, "", v.Tart, "set", v.Name, "--display", screen)
 	if err := v.writeJob(); err != nil {
 		return fmt.Errorf("restarting the host VM: %w", err)
 	}

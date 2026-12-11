@@ -194,7 +194,15 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert [%{id: "c3", state: :proved, rests_on: %{file: "docs/it.md"}} = claimed] = RemoteSink.proof_claims(context)
     lost = Map.put(claimed, :unproved, %{reason: "attachment_removed", text: "gone"})
     assert RemoteSink.refuse_checks(context, [%{id: "c2"}, lost]) == :ask
-    assert %{"type" => "checks.refused", "payload" => %{"check_ids" => ["c2", "c3"], "missing_files" => ["docs/it.md"], "found_again" => []}} = List.last(ReportBuffer.unacked(buffer))
+
+    assert %{"type" => "checks.refused", "payload" => %{"check_ids" => ["c2", "c3"], "missing_files" => ["docs/it.md"], "missing_tests" => [], "found_again" => []}} =
+             List.last(ReportBuffer.unacked(buffer))
+
+    # So does the id of a check whose test the checkout does not hold.
+    unfound = %{id: "c5", rests_on: %{test: "test/a_test.exs"}, unproved: %{reason: "test_not_found", text: "gone"}}
+    unran = %{id: "c6", rests_on: %{test: "test/a_test.exs"}, unproved: %{reason: "never_ran", text: "never"}}
+    assert RemoteSink.refuse_checks(context, [unfound, unran]) == :ask
+    assert %{"payload" => %{"check_ids" => ["c5", "c6"], "missing_tests" => ["c5"]}} = List.last(ReportBuffer.unacked(buffer))
 
     # A search that found nothing is reported for Symphony to record, and a text found again rides on the refusal.
     context = Map.put(context, :changes, %{head: @sha})
@@ -229,6 +237,10 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
 
     odd = start_client(buffer, fn _conn -> {200, %{"asked" => true}} end)
     assert RemoteSink.ask_question(%{context | run_api: odd}, %{}, "code") == {:error, {:unexpected_answer, %{"asked" => true}}}
+
+    # Reports that cannot be delivered do not keep the question from being asked.
+    gone = catch_exit(RemoteSink.ask_question(%{context | run_api: :no_client}, %{}, "code"))
+    assert {:noproc, {GenServer, :call, [:no_client, :connection | _timeout]}} = gone
 
     refusing = start_client(buffer, fn _conn -> {422, %{"error" => "no"}} end)
     assert RemoteSink.ask_question(%{context | run_api: refusing}, %{}, "code") == {:error, {:status, 422, %{"error" => "no"}}}

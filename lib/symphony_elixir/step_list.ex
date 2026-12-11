@@ -24,6 +24,7 @@ defmodule SymphonyElixir.StepList do
   which the walker ends as empty (`empty_reason/2`), never as passed or skipped.
   """
 
+  alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.{RepoManifest, RunKind, StaticChecks, TestRunner}
   alias SymphonyElixir.RepoManifest.{Product, Toolchain}
   alias SymphonyElixir.StepList.Step
@@ -112,15 +113,26 @@ defmodule SymphonyElixir.StepList do
   @doc """
   Why `step`, not empty (`empty_reason/2`), does not run for `files` (the changed files, relative
   to the workspace) on the run's host: no entry of its box applies to them; nil when it runs or is
-  empty. `opts`: `:host` (`:linux` or `:macos`, default the toolchain's) and `:last_failures` (the
-  test files the last run failed). A step of Symphony's own or an agent step is never the
-  manifest's to skip.
+  empty. `opts`: `:host` (`:linux` or `:macos`, default the toolchain's), `:workspace` (whose test
+  files are read, `SymphonyElixir.TestRunner.planned_commands/4`) and `:last_failures` (the test
+  files the last run failed). A step of Symphony's own or an agent step is never the
+  manifest's to skip. It is cut to what the step's event takes (`StepAnswer.reason/1`).
   """
   @spec skip_reason(Step.t(), RepoManifest.t(), [String.t()], keyword()) :: String.t() | nil
   def skip_reason(%Step{} = step, %RepoManifest{} = manifest, files, opts) do
     if manifest_step?(step) and not empty?(step, manifest) and command_lines(step, manifest, files, opts) == [],
-      do: not_applying(step)
+      do: StepAnswer.reason(not_applying(step) <> not_run_here(step, manifest, files, opts))
   end
+
+  # The test files the step picked and this host does not build, which is why it has none left.
+  defp not_run_here(%Step{box: :tests, tier: tier}, %RepoManifest{} = manifest, files, opts) do
+    case TestRunner.not_built_here(toolchain(manifest), tier, files, opts) do
+      [] -> ""
+      not_built -> "; not run on this host, which does not build them: #{Enum.join(not_built, ", ")}"
+    end
+  end
+
+  defp not_run_here(_step, _manifest, _files, _opts), do: ""
 
   @doc """
   The manifest's commands `step` runs for `files` on the run's host, as the manifest writes them

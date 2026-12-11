@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.ReviewAgent.VerdictTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.TestSupport.ReviewTrace
+
   alias SymphonyElixir.ReviewAgent.Verdict
 
   defp finding(overrides) do
@@ -37,7 +39,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
             {"blocked", :block},
             {"Block", :block}
           ] do
-        decoded = %{"verdict" => word, "comments" => ["note"], "reason" => "Unsafe."}
+        decoded = %{"verdict" => word, "comments" => ["note"], "reason" => "Unsafe.", "trace" => ReviewTrace.trace()}
         assert {:ok, %{verdict: ^verdict}} = Verdict.from_map(decoded), "#{inspect(word)} should read as #{verdict}"
       end
     end
@@ -85,14 +87,14 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
 
     test "trims comments and drops the blank ones, and refuses a comment that is not a string" do
       assert {:ok, %{verdict: :approve, comments: ["Nit."], findings: []} = result} =
-               Verdict.from_map(%{"verdict" => "approve", "comments" => [" Nit. ", ""]})
+               Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => [" Nit. ", ""]})
 
       refute Map.has_key?(result, :reason)
-      assert {:error, :invalid_comments} = Verdict.from_map(%{"verdict" => "approve", "comments" => [" Nit. ", 3]})
+      assert {:error, :invalid_comments} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => [" Nit. ", 3]})
     end
 
     test "refuses a field the tool does not name, on the verdict or a finding, and a decision that is not text" do
-      assert {:error, :unknown_field} = Verdict.from_map(%{"verdict" => "approve", "score" => 3})
+      assert {:error, :unknown_field} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "score" => 3})
 
       assert {:error, :invalid_finding_field} =
                Verdict.from_map(%{"verdict" => "request_changes", "findings" => [finding(%{"severity" => "high"})]})
@@ -102,7 +104,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     end
 
     test "keeps a trimmed reason on any verdict and requires one for block" do
-      assert {:ok, %{reason: "Fine."}} = Verdict.from_map(%{"verdict" => "approve", "reason" => " Fine. "})
+      assert {:ok, %{reason: "Fine."}} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "reason" => " Fine. "})
       assert {:ok, %{verdict: :block, reason: "Unsafe."}} = Verdict.from_map(%{"verdict" => "block", "reason" => " Unsafe. "})
       assert {:error, :missing_block_reason} = Verdict.from_map(%{"verdict" => "block", "reason" => "  "})
       assert {:error, :missing_block_reason} = Verdict.from_map(%{"verdict" => "block"})
@@ -110,20 +112,20 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
 
     test "keeps the trimmed files the reviewer did not read, and leaves them out when it read everything" do
       assert {:ok, %{unread_files: ["lib/a.ex", "lib/b.ex"]}} =
-               Verdict.from_map(%{"verdict" => "approve", "unread_files" => [" lib/a.ex ", "", "lib/b.ex", "lib/a.ex"]})
+               Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "unread_files" => [" lib/a.ex ", "", "lib/b.ex", "lib/a.ex"]})
 
-      assert {:ok, result} = Verdict.from_map(%{"verdict" => "approve", "unread_files" => []})
+      assert {:ok, result} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "unread_files" => []})
       refute Map.has_key?(result, :unread_files)
 
-      assert {:error, :invalid_unread_files} = Verdict.from_map(%{"verdict" => "approve", "unread_files" => "lib/a.ex"})
-      assert {:error, :invalid_unread_files} = Verdict.from_map(%{"verdict" => "approve", "unread_files" => [3]})
+      assert {:error, :invalid_unread_files} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "unread_files" => "lib/a.ex"})
+      assert {:error, :invalid_unread_files} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "unread_files" => [3]})
     end
 
     test "refuses malformed comments, findings and finding fields" do
       assert {:error, :not_a_json_object} = Verdict.from_map(["approve"])
-      assert {:error, :invalid_comments} = Verdict.from_map(%{"verdict" => "approve", "comments" => "note"})
-      assert {:error, :invalid_findings} = Verdict.from_map(%{"verdict" => "approve", "findings" => %{}})
-      assert {:error, :invalid_finding} = Verdict.from_map(%{"verdict" => "approve", "findings" => ["text"]})
+      assert {:error, :invalid_comments} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "comments" => "note"})
+      assert {:error, :invalid_findings} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "findings" => %{}})
+      assert {:error, :invalid_finding} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "findings" => ["text"]})
       assert {:error, :missing_request_changes_comments} = Verdict.from_map(%{"verdict" => "request_changes"})
 
       for {field, error} <- [
@@ -144,20 +146,20 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     @plan [plan_checks: ["c1", "c2", "c3"]]
 
     test "approve is refused while a check of the plan is unstated or stated unproved, naming the open ids" do
-      assert {:error, {:unproved_checks, ["c1", "c2", "c3"]}} = Verdict.from_map(%{"verdict" => "approve"}, @plan)
+      assert {:error, {:unproved_checks, ["c1", "c2", "c3"]}} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace()}, @plan)
 
       checks = [check("c1", true), check("C2", true), check("c3", false)]
-      assert {:error, {:unproved_checks, ["c3"]}} = Verdict.from_map(%{"verdict" => "approve", "checks" => checks}, @plan)
+      assert {:error, {:unproved_checks, ["c3"]}} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => checks}, @plan)
 
       checks = [check("c1", true), check("c2", true)]
-      assert {:error, {:unproved_checks, ["c3"]}} = Verdict.from_map(%{"verdict" => "approve", "checks" => checks}, @plan)
+      assert {:error, {:unproved_checks, ["c3"]}} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => checks}, @plan)
     end
 
     test "approve with every check proved records each statement" do
       checks = [check("c1", true), check("c2", true), check("c3", true)]
 
       assert {:ok, %{verdict: :approve, checks: [%{id: "c1", proved: true, evidence: "Read c1."} | _rest]}} =
-               Verdict.from_map(%{"verdict" => "approve", "checks" => checks}, @plan)
+               Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => checks}, @plan)
     end
 
     test "request_changes may state a check unproved, and needs no statement of the others" do
@@ -169,7 +171,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     end
 
     test "a check the plan does not hold, or one not in the shape, is refused" do
-      assert {:error, {:unknown_checks, ["c9"]}} = Verdict.from_map(%{"verdict" => "approve", "checks" => [check("c9", true)]}, @plan)
+      assert {:error, {:unknown_checks, ["c9"]}} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace(), "checks" => [check("c9", true)]}, @plan)
 
       for checks <- [
             "c1",
@@ -185,7 +187,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     end
 
     test "a ticket with no plan asks for no checks, so an approve without any stands" do
-      assert {:ok, %{verdict: :approve} = result} = Verdict.from_map(%{"verdict" => "approve"})
+      assert {:ok, %{verdict: :approve} = result} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace()})
       refute Map.has_key?(result, :checks)
       assert Verdict.plan_checks("issue-with-no-plan-#{System.unique_integer([:positive])}") == []
       assert Verdict.plan_checks(nil) == []
@@ -193,9 +195,36 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
 
     test "the tool refuses the approve and records nothing" do
       assert {:error, {:invalid_review_verdict, {:unproved_checks, ["c1", "c2", "c3"]}}} =
-               Verdict.record(%{"verdict" => "approve"}, self(), @plan)
+               Verdict.record(%{"verdict" => "approve", "trace" => ReviewTrace.trace()}, self(), @plan)
 
       refute_received {:review_verdict, _result}
+    end
+  end
+
+  describe "the trace" do
+    test "an approve without one, or with a major gap open, is refused" do
+      approve = %{"verdict" => "approve"}
+      assert {:error, :missing_trace} = Verdict.from_map(approve)
+      assert {:error, {:open_majors, ["g1"]}} = Verdict.from_map(Map.put(approve, "trace", ReviewTrace.trace_with_gap()))
+
+      still_open = Map.put(ReviewTrace.trace(), "earlier", [%{"id" => "r1f1", "state" => "partly", "proof" => "Half done."}])
+      assert {:error, {:open_majors, ["r1f1"]}} = Verdict.from_map(Map.put(approve, "trace", still_open))
+
+      minor = Map.put(approve, "trace", ReviewTrace.trace_with_gap("minor"))
+      assert {:ok, %{verdict: :approve, trace: trace}} = Verdict.from_map(minor)
+      assert %{segments: [%{id: "p1"}], gaps: [%{id: "g1", severity: "minor"}]} = trace
+    end
+
+    test "a major gap alone is reason enough to request changes; a minor one is not" do
+      request = %{"verdict" => "request_changes"}
+      assert {:ok, %{verdict: :request_changes, findings: [], trace: %{gaps: [%{id: "g1"}]}}} = Verdict.from_map(Map.put(request, "trace", ReviewTrace.trace_with_gap()))
+      assert {:error, :missing_request_changes_comments} = Verdict.from_map(Map.put(request, "trace", ReviewTrace.trace_with_gap("minor")))
+    end
+
+    test "one that cannot be read is refused, whatever the verdict" do
+      for verdict <- ["approve", "request_changes"], trace <- [%{"segments" => []}, "fine"] do
+        assert {:error, {:invalid_trace, _why}} = Verdict.from_map(%{"verdict" => verdict, "comments" => ["x"], "trace" => trace})
+      end
     end
   end
 
@@ -214,7 +243,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     end
 
     test "is unavailable without a reviewer process to record to" do
-      assert {:error, :review_verdict_unavailable} = Verdict.record(%{"verdict" => "approve"}, nil)
+      assert {:error, :review_verdict_unavailable} = Verdict.record(%{"verdict" => "approve", "trace" => ReviewTrace.trace()}, nil)
     end
   end
 
@@ -229,7 +258,7 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
     finding_schema = get_in(spec, ["inputSchema", "properties", "findings", "items"])
     assert finding_schema["required"] == ["summary", "file", "line_range", "quoted_snippet", "suggested_fix"]
     assert get_in(finding_schema, ["properties", "line_range", "minItems"]) == 2
-    assert Enum.sort(Verdict.tool_arguments()) == ["checks", "comments", "findings", "reason", "unread_files", "verdict"]
+    assert Enum.sort(Verdict.tool_arguments()) == ["checks", "comments", "findings", "reason", "trace", "unread_files", "verdict"]
 
     check_schema = get_in(spec, ["inputSchema", "properties", "checks", "items"])
     assert check_schema["required"] == ["id", "proved", "evidence"]
@@ -253,7 +282,11 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
           {:invalid_finding_suggested_fix, "each finding needs a non-empty `suggested_fix`."},
           {:invalid_finding_line_range, "each finding's `line_range` must be [start, end] with positive line numbers."},
           {:missing_block_reason, "a block needs a non-empty `reason`."},
-          {:missing_request_changes_comments, "request_changes needs at least one finding or comment."},
+          {:missing_request_changes_comments, "request_changes needs at least one finding, comment or major gap in its `trace`."},
+          {{:invalid_trace, "`segments` must be a list"}, "`trace` could not be read: `segments` must be a list."},
+          {:missing_trace, "approve needs the `trace` of the path the change lives on."},
+          {{:open_majors, ["g1"]}, "approve needs a `trace` that leaves no major gap open, and g1 is. Request changes for it."},
+          {{:open_majors, ["g1", "r1f1"]}, "approve needs a `trace` that leaves no major gap open, and g1, r1f1 are. Request changes for it."},
           {:unknown_field, "the verdict names a field the tool does not take; use only the fields of the valid shape."},
           {:invalid_finding_field, "a finding names a field the tool does not take; a finding takes summary, file, line_range, quoted_snippet, suggested_fix and decision."},
           {:invalid_finding_decision, "a finding's `decision` must be a recorded decision's id, such as D2."},

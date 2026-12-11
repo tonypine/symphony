@@ -93,8 +93,8 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert %Product.Catalog{kind: :gallery, product: "SymphonyGallery"} = app.catalog
 
       assert %Product.E2e{tool: "xcuitest", needs: [:desktop], run: run} = app.e2e
-      assert run == "xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeDragTests"
-      assert File.exists?("macos/UITests/SymphonyWindowTests/HomeDragTests.swift")
+      assert run == "xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests"
+      assert File.exists?("macos/UITests/SymphonyWindowTests/HomeTests.swift")
       assert {:ok, [%Product{name: "Symphony server"}, %Product{name: "Symphony.app"}]} = RepoManifest.app_order(manifest, "Symphony.app")
     end
 

@@ -179,6 +179,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"ticket.filed_from", %{from: "MOT-93", by: "conductor"}, [], %{title: "Filed by the Conductor from MOT-93", detail: nil}},
     {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "MOT-93"}, ["a1"], %{title: "Kept 1 design file from Linear", detail: "screens.html"}},
     {"ask.recorded", %{text: "Show the plan on the ticket page.", source: "linear"}, [], %{title: "Ask recorded", detail: "Show the plan on the ticket page."}},
+    {"plan.drafted", %{version: 1, summary: "The ticket page shows the plan."}, [], %{title: "Plan drafted", detail: "The ticket page shows the plan."}},
+    {"plan.traced", %{gaps: [%{severity: "major"}], earlier: [%{severity: "major", state: "open"}]}, [], %{title: "Plan traced", detail: "2 major gaps"}},
+    {"plan.publish_refused", %{draft_id: "evt-1", reason: "Its split leaves out MT-2."}, [], %{title: "Plan not published", detail: "Its split leaves out MT-2."}},
     {"plan.written", %{version: 1, reason: "Grooming", summary: "The ticket page shows the plan."}, [], %{title: "Plan written", detail: "The ticket page shows the plan."}},
     {"check.proved", %{check_id: "c1", by: "test", test: "plan_test.exs › shows the plan"}, [], %{title: "Check proved by a test", detail: "c1 · plan_test.exs › shows the plan"}},
     {"check.waived", %{check_id: "c2", reason: "Nothing can test it."}, [], %{title: "Check waived", detail: "c2 · Nothing can test it."}},
@@ -248,6 +251,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert render("ask.recorded", %{text: "Do part one.", source: "parent", from: "TP-1"}).title == "Ask given by TP-1"
     assert render("ask.recorded", %{text: "Do part one.", source: "parent"}).title == "Ask given by the parent ticket"
 
+    assert render("plan.traced", %{gaps: [%{severity: "minor"}], earlier: []}) == %{title: "Plan traced", detail: "No major gap left"}
+    assert render("plan.traced", %{gaps: [%{severity: "major"}], earlier: []}) == %{title: "Plan traced", detail: "1 major gap"}
     assert render("plan.written", %{version: 2, reason: "A sub-ticket ended.", summary: "Two parts."}) == %{title: "Plan changed", detail: "A sub-ticket ended."}
 
     for {by, title} <- [{"qa", "Check proved by QA"}, {"design", "Check proved against the design"}, {"attached", "Check proved by an attachment"}] do
@@ -802,6 +807,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"message.read", %{message_id: "evt_1", run_id: "run_4"}},
       {"note", %{text: @old_note}},
       {"ask.recorded", %{text: "Show the plan.", source: "parent", from: "TP-1"}},
+      {"plan.drafted", %{summary: "Two parts."}},
+      {"plan.traced", %{gaps: [], earlier: []}},
+      {"plan.publish_refused", %{reason: "Its split leaves out MT-2."}},
       {"plan.written", %{version: 2, reason: "A sub-ticket ended.", by: "recalibration", shape: "split", summary: "Two parts."}},
       {"check.proved", %{check_id: "c1", by: "attached", evidence: "evt_1"}},
       {"check.waived", %{check_id: "c1", reason: "Nothing can test it."}},

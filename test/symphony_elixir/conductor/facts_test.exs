@@ -357,7 +357,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
     test "a try after a refused answer reads why the earlier one was refused", ctx do
       why = "unreadable answer: `plan.layers` must name at least one of screen, gallery"
-      assert Grooming.failed(ctx.repo, ctx.issue_id, why) == :retry
+      assert Grooming.failed(ctx.repo, ctx.issue_id, why) == :ok
 
       assert [%{try: "1", reason: reason, event_id: id, at: at}] = Facts.build(ctx.record, "grooming", token_cap: 10).earlier_tries
       assert reason =~ why
@@ -392,6 +392,30 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert facts.siblings == [
                %{identifier: family.sibling.issue_identifier, title: "The API filter", phase: "Done", notes: [%{event_id: found.id, tag: "discovery", text: "The endpoint pages by 50."}]}
              ]
+    end
+
+    test "a sub-ticket reads the parts of its parent's traced path it owns, each with its neighbours", ctx do
+      family = family!(ctx)
+      child = %{family.child | title: "The list"}
+      part = %{name: "A part", where: "app", exists: "no", evidence: "read", tested_by: "a test"}
+      segment = fn id, owner -> Map.merge(part, %{id: id, owner: owner}) end
+      owners = [{"p1", nil}, {"p2", "s1"}, {"p3", "s2"}, {"p4", "s1"}, {"p5", "none needed"}, {"p6", "s1"}]
+      segments = for {id, owner} <- owners, do: segment.(id, owner)
+      traced = %{draft_id: "d1", segments: segments, gaps: [], earlier: []}
+      {:ok, _traced} = TicketEvents.record(ctx.repo, family.parent.issue_id, "plan.traced", traced)
+      owned = fn child -> Facts.build(child, "grooming", token_cap: nil).parent |> Map.get(:segments, []) |> Enum.map(& &1.id) end
+
+      # No plan of the parent's, or an entry of it that is another ticket's, owns nothing here.
+      assert owned.(child) == []
+      entries = [%{key: "s1", title: "The API", ask: "Add it.", identifier: "SIB-1"}, %{key: "s2", title: "The list", ask: "Read it."}]
+      {:ok, _plan} = TicketPlan.write(ctx.repo, family.parent.issue_id, %{plan() | sub_tickets: entries})
+      assert owned.(%{child | title: "Another"}) == []
+
+      # Found by its title until the entry names it, then by its identifier.
+      assert owned.(child) == ["p2", "p3", "p4"]
+      named = List.update_at(entries, 1, &Map.put(&1, :identifier, ctx.identifier))
+      {:ok, _plan} = TicketPlan.write(ctx.repo, family.parent.issue_id, %{plan() | sub_tickets: named})
+      assert owned.(%{child | title: "Renamed"}) == ["p2", "p3", "p4"]
     end
 
     test "a ticket that already has sub-tickets lists them, for a split to adopt", ctx do

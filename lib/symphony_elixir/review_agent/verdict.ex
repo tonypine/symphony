@@ -16,7 +16,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   (`SymphonyElixir.TicketEvents.VerdictFacts`).
   """
 
-  alias SymphonyElixir.{CheckType, TicketChecks}
+  alias SymphonyElixir.{CheckType, TicketChecks, TraceRecord}
 
   @tool_name "review_verdict"
 
@@ -84,6 +84,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
           "items" => @check_schema,
           "description" => "Each check of the ticket's plan, by its id, stated as proved or not. approve needs every check proved."
         },
+        "trace" => Map.put(TraceRecord.schema(), "description", "The path the change lives on, and its gaps. approve needs one that leaves no major gap open."),
         "reason" => %{"type" => "string", "description" => "Why the change is blocked; required for block."},
         "unread_files" => %{
           "type" => "array",
@@ -153,6 +154,8 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   `opts[:plan_checks]` are the ids of the plan checks the review answers for (`plan_checks/1`). A
   verdict's `checks` must name only those, and `approve` is refused while one of them is not stated
   as proved (`{:unproved_checks, ids}`), so a review cannot approve past a check it did not prove.
+  `approve` is refused too without a `trace` of the path the change lives on
+  (`SymphonyElixir.TraceRecord`), or with one that leaves a major gap open (`trace_fault/1`).
   """
   @spec from_map(term()) :: {:ok, map()} | {:error, term()}
   def from_map(decoded), do: from_map(decoded, [])
@@ -169,16 +172,19 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
          {:ok, unread_files} <- coerce_unread_files(Map.get(decoded, "unread_files")),
          {:ok, checks} <- coerce_checks(Map.get(decoded, "checks")),
          :ok <- known_checks(checks, plan_checks),
+         {:ok, trace} <- coerce_trace(Map.get(decoded, "trace")),
          result = %{
            verdict: verdict,
            comments: comments,
            findings: findings,
            reason: reason,
            unread_files: unread_files,
-           checks: checks
+           checks: checks,
+           trace: trace
          },
          {:ok, result} <- validate_result(result),
-         :ok <- proved_checks(result, plan_checks) do
+         :ok <- proved_checks(result, plan_checks),
+         :ok <- traced_path(result) do
       {:ok, compact_result(result)}
     end
   end
@@ -208,7 +214,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   def describe_error(:invalid_finding_suggested_fix), do: "each finding needs a non-empty `suggested_fix`."
   def describe_error(:invalid_finding_line_range), do: "each finding's `line_range` must be [start, end] with positive line numbers."
   def describe_error(:missing_block_reason), do: "a block needs a non-empty `reason`."
-  def describe_error(:missing_request_changes_comments), do: "request_changes needs at least one finding or comment."
+  def describe_error(:missing_request_changes_comments), do: "request_changes needs at least one finding, comment or major gap in its `trace`."
 
   def describe_error(:invalid_checks),
     do: "`checks` must be a list of objects, each with a plan check's `id`, `proved` (true or false) and a non-empty `evidence`."
@@ -220,6 +226,12 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     do:
       "approve needs every check of the plan stated as proved in `checks`, and #{Enum.join(ids, ", ")} #{if length(ids) == 1, do: "is", else: "are"} not. " <>
         "Prove each from the diff, its tests and the pull request's title and description, or request changes naming the check the change does not meet."
+
+  def describe_error({:invalid_trace, why}), do: "`trace` could not be read: #{why}."
+  def describe_error(:missing_trace), do: "approve needs the `trace` of the path the change lives on."
+
+  def describe_error({:open_majors, ids}),
+    do: "approve needs a `trace` that leaves no major gap open, and #{Enum.join(ids, ", ")} #{if length(ids) == 1, do: "is", else: "are"}. Request changes for it."
 
   def describe_error(reason), do: "#{inspect(reason)}."
 
@@ -310,6 +322,36 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   def unproved_checks(result, plan_checks) do
     stated = result |> Map.get(:checks, []) |> Map.new(&{&1.id, &1.proved})
     Enum.reject(plan_checks, &(Map.get(stated, &1) == true))
+  end
+
+  @doc """
+  Why `result`'s trace keeps it from being an approve: it has none (`:missing_trace`), or it leaves
+  major gaps open (`{:open_majors, ids}`); nil when nothing does. Whoever turns a verdict into an
+  approve asks it.
+  """
+  @spec trace_fault(map()) :: :missing_trace | {:open_majors, [String.t()]} | nil
+  def trace_fault(%{trace: %{} = trace}) do
+    case TraceRecord.open_majors(trace) do
+      [] -> nil
+      majors -> {:open_majors, Enum.map(majors, & &1.id)}
+    end
+  end
+
+  def trace_fault(_result), do: :missing_trace
+
+  defp traced_path(%{verdict: :approve} = result) do
+    case trace_fault(result) do
+      nil -> :ok
+      fault -> {:error, fault}
+    end
+  end
+
+  defp traced_path(_result), do: :ok
+
+  defp coerce_trace(nil), do: {:ok, nil}
+
+  defp coerce_trace(trace) do
+    with {:error, why} <- TraceRecord.parse(trace), do: {:error, {:invalid_trace, why}}
   end
 
   defp coerce_findings(nil), do: {:ok, []}
@@ -423,7 +465,15 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   defp coerce_reason(reason, _verdict) when is_binary(reason), do: {:ok, String.trim(reason)}
   defp coerce_reason(_reason, _verdict), do: {:ok, nil}
 
-  defp validate_result(%{verdict: :request_changes, comments: [], findings: []}), do: {:error, :missing_request_changes_comments}
+  # A major gap in the trace is reason enough to request changes: it may sit outside the diff, where
+  # no finding can quote a line.
+  defp validate_result(%{verdict: :request_changes, comments: [], findings: []} = result) do
+    case trace_fault(result) do
+      {:open_majors, _ids} -> {:ok, result}
+      _no_open_major -> {:error, :missing_request_changes_comments}
+    end
+  end
+
   defp validate_result(result), do: {:ok, result}
 
   defp compact_result(result) do
@@ -431,6 +481,7 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     |> drop_when(:reason, nil)
     |> drop_when(:unread_files, [])
     |> drop_when(:checks, [])
+    |> drop_when(:trace, nil)
   end
 
   defp drop_when(result, key, empty) do

@@ -157,6 +157,7 @@ defmodule SymphonyElixir.DirectorMoves do
     StateMachine,
     TicketEvents,
     TicketMoves,
+    TicketPlan,
     TicketPullRequest,
     TicketRecord,
     TicketSignals,
@@ -167,6 +168,7 @@ defmodule SymphonyElixir.DirectorMoves do
   }
 
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
+  alias SymphonyElixir.Conductor.PlanTrace
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.GitHub.PullRequest
@@ -613,10 +615,21 @@ defmodule SymphonyElixir.DirectorMoves do
   # Question keeps it as taken back, so the PR watcher's read drops its entry
   # (`SymphonyElixir.Questions.answers/2`). The Inbox lists the Question open again.
   defp reopen(issue, %{question_id: id}) do
-    with {:ok, _question} <- reopened(Questions.reopen({:ticket, issue.repo_key, issue.id}, id, by: Pauses.director()), issue), do: :ok
+    if plan_published?(issue, id), do: :ok, else: reopen_question(issue, id)
   end
 
   defp reopen(_issue, _last), do: :ok
+
+  # The answer let the ticket's plan be published (`SymphonyElixir.Conductor.PlanTrace`): nothing waits
+  # on it any more, so the question stays answered and pauses nothing.
+  defp plan_published?(issue, id) do
+    asked = Questions.answered({:ticket, issue.repo_key, issue.id})
+    Enum.any?(asked, &(&1.id == id and PlanTrace.loop_question?(&1))) and TicketPlan.groomed?(issue.id)
+  end
+
+  defp reopen_question(issue, id) do
+    with {:ok, _question} <- reopened(Questions.reopen({:ticket, issue.repo_key, issue.id}, id, by: Pauses.director()), issue), do: :ok
+  end
 
   defp reopened({:ok, question}, _issue), do: {:ok, question}
   defp reopened({:error, reason}, issue), do: {:error, {:store, ErrorSentence.describe_failure("Symphony could not reopen the question on #{issue.identifier}.", reason)}}
@@ -1323,7 +1336,15 @@ defmodule SymphonyElixir.DirectorMoves do
   # The answer goes into the ticket's scope now, so the run the answer lets through reads it.
   # Best-effort: the answer is already on the Question. A pick of an option that unlocks protected
   # paths records them, read from the Question (`SymphonyElixir.PathUnlock.picked_paths/2`).
+  # The answer to the plan's own loop (`SymphonyElixir.Conductor.PlanTrace`) is no decision: it says how the loop
+  # goes on, and a reviewer that read it as one would let the gaps it speaks of pass.
   defp record_decision(issue, request_comment_id, decision, picks, opts \\ []) do
+    if PlanTrace.loop_question?(decision),
+      do: :ok,
+      else: write_decision(issue, request_comment_id, decision, picks, opts)
+  end
+
+  defp write_decision(issue, request_comment_id, decision, picks, opts) do
     title = Map.get(decision, :title)
     question = Map.get(decision, :question) || Enum.map_join(picks, " / ", & &1.question)
     answers = Enum.map(picks, & &1.answer)

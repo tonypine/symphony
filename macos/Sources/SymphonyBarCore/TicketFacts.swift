@@ -241,6 +241,8 @@ public struct TicketFacts: Equatable {
     public var answer: StepAnswer?
     /// A code review verdict's findings.
     public var findings: [ReviewFinding] = []
+    /// The gaps a code review's trace found.
+    public var gaps: [TraceGap] = []
     /// What a run changed (`run.changed`).
     public var changes: RunChanges?
     /// A run's test result (`tests.ran`).
@@ -250,19 +252,20 @@ public struct TicketFacts: Equatable {
 
     public init(
         pictures: [TicketPicture] = [], measures: [TicketMeasure] = [], answer: StepAnswer? = nil, findings: [ReviewFinding] = [],
-        changes: RunChanges? = nil, testResult: TicketTestResult? = nil, provedCheck: TicketProvedCheck? = nil
+        gaps: [TraceGap] = [], changes: RunChanges? = nil, testResult: TicketTestResult? = nil, provedCheck: TicketProvedCheck? = nil
     ) {
         self.pictures = pictures
         self.measures = measures
         self.answer = answer
         self.findings = findings
+        self.gaps = gaps
         self.changes = changes
         self.testResult = testResult
         self.provedCheck = provedCheck
     }
 
     public var isEmpty: Bool {
-        pictures.isEmpty && measures.isEmpty && answer == nil && findings.isEmpty && changes == nil && testResult == nil && provedCheck == nil
+        pictures.isEmpty && measures.isEmpty && answer == nil && findings.isEmpty && gaps.isEmpty && changes == nil && testResult == nil && provedCheck == nil
     }
 }
 
@@ -274,7 +277,8 @@ extension TicketEventsPayload.Event {
             : []
         return TicketFacts(
             pictures: pictures, measures: payload.measures, answer: payload.answer.flatMap(Self.stepAnswer),
-            findings: type == "verdict.recorded" ? payload.findings : [], changes: type == "run.changed" ? payload.changes : nil,
+            findings: type == "verdict.recorded" ? payload.findings : [],
+            gaps: type == "verdict.recorded" ? payload.gaps : [], changes: type == "run.changed" ? payload.changes : nil,
             testResult: type == "tests.ran" ? payload.testResult : nil, provedCheck: type == "check.proved" ? payload.provedCheck : nil
         )
     }

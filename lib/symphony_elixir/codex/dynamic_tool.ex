@@ -9,6 +9,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     CodeLookup,
     GitHub,
     Linear,
+    ListTests,
     ManifestCheck,
     RunChecks,
     RunTests,
@@ -534,10 +535,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @ticket_tools MapSet.new(@ticket_tool_schemas, & &1["name"])
   @tool_schemas @tool_schemas ++ @ticket_tool_schemas
 
-  # Runs the repository's tests (`SymphonyElixir.AgentTools.RunTests`) and formats and checks the
+  # Runs the repository's tests (`SymphonyElixir.AgentTools.RunTests`), lists those of its test files
+  # (`SymphonyElixir.AgentTools.ListTests`) and formats and checks the
   # changed files (`SymphonyElixir.AgentTools.RunChecks`): a coding run's tools, never the
   # reviewer's or QA's.
-  @tool_schemas @tool_schemas ++ [RunTests.tool_spec(), RunChecks.tool_spec()]
+  @tool_schemas @tool_schemas ++ [RunTests.tool_spec(), ListTests.tool_spec(), RunChecks.tool_spec()]
 
   # Reads the workspace's repository manifest as Symphony does, and the manifest's format
   # (`SymphonyElixir.AgentTools.ManifestCheck`): a read tool, so every run kind has it.
@@ -599,6 +601,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_get_failed_run_log" => [],
     "github_ci_log" => ["run_id", "job_id", "pr_number", "failed_only"],
     "run_tests" => ["files"],
+    "list_tests" => ["files"],
     "run_checks" => [],
     "manifest_check" => ["show"],
     "review_verdict" => Verdict.tool_arguments(),
@@ -643,6 +646,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
                      "github_ci_log",
                      "manifest_check"
                    ])
+
+  # What the reviewer is not given: the ticket's history and the pull request's comments hold what
+  # earlier reviews found, and a review judges the change before it reads them
+  # (`SymphonyElixir.ReviewAgent`).
+  @kept_from_reviewer MapSet.new(["ticket_events", "github_list_pr_comments", "github_list_pr_review_comments", "github_list_pr_reviews"])
+  @reviewer_tools @read_only_tools |> MapSet.union(@ticket_tools) |> MapSet.difference(@kept_from_reviewer)
 
   # The QA agent reads like the reviewer and may attach evidence files; it never
   # moves the issue, comments, or writes to GitHub.
@@ -691,13 +700,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @spec tool_specs() :: [map()]
   def tool_specs, do: @tool_schemas
 
-  @spec tool_specs(:default | :read_only | :conductor | :qa | nil) :: [map()]
+  @spec tool_specs(:default | :read_only | :conductor | :plan_trace | :qa | nil) :: [map()]
   # The reviewer (`SymphonyElixir.ReviewAgent`) reads, and records its verdict with `review_verdict`.
-  def tool_specs(:read_only), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ [Verdict.tool_spec()]
+  def tool_specs(:read_only), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @reviewer_tools)) ++ [Verdict.tool_spec()]
 
   # A Conductor turn reads like the reviewer, records no verdict, and looks at the code through
   # Symphony (it has no file tool of its own).
   def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas ++ [@services_schema]
+
+  # The reviewer of a plan's draft (`SymphonyElixir.Conductor.PlanTrace`) has none: the ticket's record
+  # would tell it of the rounds before.
+  def tool_specs(:plan_trace), do: []
 
   def tool_specs(:qa) do
     @tool_schemas
@@ -746,7 +759,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp profile_run_kind(_profile), do: nil
 
   defp scope_run_kind(:read_only), do: "code_review"
-  defp scope_run_kind(:conductor), do: "conductor"
+  defp scope_run_kind(scope) when scope in [:conductor, :plan_trace], do: "conductor"
   defp scope_run_kind(:qa), do: "qa"
   defp scope_run_kind(_scope), do: "implementation"
 
@@ -772,6 +785,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("ticket_plan", context, _args, _opts), do: TicketLedger.plan(context)
   defp execute_tool("ticket_repo", context, _args, _opts), do: TicketLedger.repo(context)
   defp execute_tool("run_tests", context, args, opts), do: RunTests.run(context, args, opts)
+  defp execute_tool("list_tests", context, args, _opts), do: ListTests.run(context, args)
   defp execute_tool("infrastructure_" <> _rest = tool, context, args, _opts), do: InfrastructureTools.call(tool, context, args)
   defp execute_tool("run_checks", context, _args, opts), do: RunChecks.run(context, opts)
   defp execute_tool("manifest_check", context, args, _opts), do: ManifestCheck.run(context, args)
@@ -815,15 +829,21 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp authorize_tool_scope(tool, opts), do: scope_allows(Keyword.get(opts, :tool_scope), tool)
 
-  # A scoped session calls its scope's tools and the ticket tools, nothing else.
-  defp scope_allows(scope, tool) when scope in [:read_only, :conductor] do
-    if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, scope, tool}}
+  # A scoped session calls its scope's tools, nothing else; but for the reviewer, the ticket tools are
+  # among them.
+  defp scope_allows(:read_only, tool) do
+    if MapSet.member?(@reviewer_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :read_only, tool}}
+  end
+
+  defp scope_allows(:conductor, tool) do
+    if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :conductor, tool}}
   end
 
   defp scope_allows(:qa, tool) do
     if MapSet.member?(@qa_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :qa, tool}}
   end
 
+  defp scope_allows(:plan_trace, tool), do: {:error, {:tool_scope_rejected, :plan_trace, tool}}
   defp scope_allows(_scope, _tool), do: :ok
 
   defp execute_linear_tool("linear_update_state", context, args, opts) do
@@ -1117,6 +1137,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp tool_error_payload({:ticket_ledger, error}), do: %{"error" => error}
   defp tool_error_payload({:run_tests, error}), do: %{"error" => error}
+  defp tool_error_payload({:list_tests, error}), do: %{"error" => error}
   defp tool_error_payload({:run_checks, error}), do: %{"error" => error}
   defp tool_error_payload({:manifest_check, error}), do: %{"error" => error}
   defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
@@ -1239,6 +1260,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" => "A Conductor turn reads the ticket, its pull request and the code; #{tool} is not available to it.",
         "tool" => tool,
         "scope" => "conductor"
+      }
+    }
+  end
+
+  defp tool_error_payload({:tool_scope_rejected, :plan_trace, tool}) do
+    %{
+      "error" => %{
+        "code" => "tool_scope_rejected",
+        "message" => "The trace of a plan reads the plan and the code; #{tool} is not available to it.",
+        "tool" => tool,
+        "scope" => "plan_trace"
       }
     }
   end

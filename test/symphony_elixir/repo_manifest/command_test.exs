@@ -44,6 +44,19 @@ defmodule SymphonyElixir.RepoManifest.CommandTest do
     assert {:error, {:unbound, :test_names}} = Command.expand("x {test_names:-t %}", %{})
   end
 
+  test "a name bound to :none leaves its word out, with the option the word is the value of" do
+    run = &Command.expand(&1, %{test_names: :none})
+
+    assert run.("gradle test {test_names:--tests %} -q") == {:ok, ["gradle", "test", "-q"]}
+    assert run.("go test -run ^({test_names/|})$ ./...") == {:ok, ["go", "test", "./..."]}
+    assert run.("swift test --filter {test_names/|}") == {:ok, ["swift", "test"]}
+    assert run.("swift test {test_names}") == {:ok, ["swift", "test"]}
+    assert run.("go test -count=1 {test_names}") == {:ok, ["go", "test", "-count=1"]}
+    # A word that is an option itself is no other's value.
+    assert run.("go test -race -run=^({test_names/|})$ ./...") == {:ok, ["go", "test", "-race", "./..."]}
+    assert run.("{test_names} -v") == {:ok, ["-v"]}
+  end
+
   test "any other brace group is unsupported" do
     assert {:error, {:unsupported_placeholder, "{a,b}"}} = Command.expand("ls {a,b}", %{})
     assert {:error, {:unsupported_placeholder, "{Files}"}} = Command.expand("ls {Files}", %{})

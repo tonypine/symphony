@@ -2,7 +2,8 @@ import Foundation
 
 // The plan on top of a groomed ticket's page, in the Brief panel's place: what Grooming planned, in the Conductor's
 // summary, then the plan's checks, one line each with its state and how it is proved. Its title line says how far the
-// checks are ("3 of 5 checks proved"); unfolded it shows the plan as the runs read it and what was asked. A waived check says why on its line. A ticket
+// checks are ("3 of 5 checks proved"), or that the plan is a draft still; under the checks is the plan's trace
+// (`PlanTraceModel`). Unfolded it shows the plan as the runs read it and what was asked. A waived check says why on its line. A ticket
 // with no plan keeps the Brief panel (`BriefPanelModel`).
 
 // MARK: - The ticket read
@@ -221,11 +222,13 @@ public struct PlanPanelModel: Equatable {
 
     /// "Plan".
     public var title: String
-    /// "3 of 5 checks proved"; nil for a plan with no checks.
+    /// "3 of 5 checks proved", "Draft" for a plan not published yet; nil for a plan with no checks.
     public var note: String?
     /// The plan's summary, the panel's opening text; nil when it has none.
     public var summary: String?
     public var checks: [Check]
+    /// What tracing the plan found; nil before its first trace.
+    public var trace: PlanTraceModel?
     /// The plan as the runs read it, shown unfolded.
     public var text: String?
     /// What was asked, every ask in order, shown unfolded.
@@ -234,12 +237,13 @@ public struct PlanPanelModel: Equatable {
     public static let title = "Plan"
     public static let showMoreTitle = "Show more"
     public static let waived = "Waived"
+    public static let draft = "Draft"
 
     /// Whether the panel has a fold: only a plan with text for the runs, or an ask, does.
     public var folds: Bool { text != nil || asked != nil }
 
-    /// Nothing to draw: a plan with no summary, no checks and nothing under its fold.
-    public var isEmpty: Bool { summary == nil && checks.isEmpty && !folds }
+    /// Nothing to draw: a plan with no summary, no checks, no trace and nothing under its fold.
+    public var isEmpty: Bool { summary == nil && checks.isEmpty && trace == nil && !folds }
 
     /// The panel in one line: "Plan · 3 of 5 checks proved".
     public var line: String { [title, note].compactMap { $0 }.joined(separator: " · ") }
@@ -266,13 +270,14 @@ public struct PlanPanelModel: Equatable {
         }
     }
 
-    /// The panel from the ticket read; nil for a ticket with no plan, which keeps the Brief panel.
+    /// The panel from the ticket read: its plan, else the draft of one; nil for a ticket with neither, which keeps the Brief panel.
     public static func build(_ read: TicketDetailsRead?) -> PlanPanelModel? {
-        guard let read, let plan = read.plan else { return nil }
+        guard let read, let plan = read.plan ?? read.trace?.draft else { return nil }
+        let checks = read.plan == nil ? read.trace?.draftChecks ?? [] : read.checks
         let asks = read.asks.map { $0.text.trimmingWhitespace() }.filter { !$0.isEmpty }.map(BriefPanelModel.prose(of:))
         return PlanPanelModel(
-            title: title, note: progress(read.checks), summary: plan.summary.trimmingWhitespace().nonEmpty,
-            checks: read.checks.map(check), text: BriefPanelModel.prose(of: plan.text).nonEmpty,
+            title: title, note: read.plan == nil ? draft : progress(checks), summary: plan.summary.trimmingWhitespace().nonEmpty,
+            checks: checks.map(check), trace: PlanTraceModel.build(read.trace, checks: checks), text: BriefPanelModel.prose(of: plan.text).nonEmpty,
             asked: asks.joined(separator: "\n\n").nonEmpty
         )
     }

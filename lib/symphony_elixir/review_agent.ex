@@ -7,18 +7,21 @@ defmodule SymphonyElixir.ReviewAgent do
   require Logger
 
   alias SymphonyElixir.{AgentTmpDir, Config, GitConfigCommands, Messages, ProjectGuides, PromptSafety, SSH}
+  alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Decisions
   alias SymphonyElixir.EscalationRules
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.ReviewAgent.{Context, Verdict}
+  alias SymphonyElixir.ReviewAgent.{Context, EarlierReview, PlanTrace, Verdict}
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketPullRequest
 
   @max_diff_prompt_bytes 120_000
   @self_check_max_iterations 4
+  # The reviewer's conversation, kept between its turns (`run_review_turn/6`).
+  @conversation_key {__MODULE__, :conversation}
   @last_resort_comparison_base "origin/main"
   @unplaced_prefix "[could not be placed] "
   @agent_message_methods [
@@ -44,6 +47,7 @@ defmodule SymphonyElixir.ReviewAgent do
           optional(:reason) => String.t(),
           optional(:unread_files) => [String.t()],
           optional(:checks) => [%{id: String.t(), proved: boolean(), evidence: String.t()}],
+          optional(:trace) => SymphonyElixir.TraceRecord.trace(),
           optional(:source) => map(),
           optional(:escalation_reasons) => [EscalationRules.reason()]
         }
@@ -109,8 +113,8 @@ defmodule SymphonyElixir.ReviewAgent do
   Grounds a change request's or a block's findings in the reviewed head. A finding whose quote is
   found stays a finding (moved to the lines it quotes). One whose quote cannot be placed is kept as
   an unanchored comment marked as such, and the verdict stands. The verdict is unverifiable
-  (`review_agent_unverifiable`) only when it requests changes and none of its findings can be
-  placed (or it gave none).
+  (`review_agent_unverifiable`) only when it requests changes, none of its findings can be placed
+  (or it gave none) and its trace leaves no major gap open.
   """
   @spec validate_findings(result(), map()) :: {:ok, result()} | {:error, term()}
   def validate_findings(%{verdict: verdict} = result, source) when verdict in [:block, :request_changes] and is_map(source) do
@@ -122,14 +126,19 @@ defmodule SymphonyElixir.ReviewAgent do
     |> case do
       {[], failures} when verdict == :request_changes ->
         payload = %{verdict: verdict, failures: failures, comments: Map.get(result, :comments, [])}
-        {:error, {:review_agent_inconclusive, {:review_agent_unverifiable, payload}}}
+        unverifiable = {:error, {:review_agent_inconclusive, {:review_agent_unverifiable, payload}}}
+        if open_major_gap?(result), do: grounded(result, [], failures), else: unverifiable
 
       {valid_findings, failures} ->
-        {:ok, result |> Map.put(:findings, valid_findings) |> put_grounded_comments(failures)}
+        grounded(result, valid_findings, failures)
     end
   end
 
   def validate_findings(result, _source), do: {:ok, result}
+
+  defp grounded(result, findings, failures), do: {:ok, result |> Map.put(:findings, findings) |> put_grounded_comments(failures)}
+
+  defp open_major_gap?(result), do: match?({:open_majors, _ids}, Verdict.trace_fault(result))
 
   defp validate_finding(finding, source) do
     case Context.grounding_evidence(source, finding.file, finding.line_range) do
@@ -301,8 +310,9 @@ defmodule SymphonyElixir.ReviewAgent do
   (`"decision": "D1"`, read from its store record) is dropped from the change request. A change
   request left with no other finding approves, with the dropped findings as its comments (decision
   notes), under the rule every approve meets: each check of the plan the review answers for
-  (`Verdict.plan_checks/1`) stated as proved. With one left open it stays a change request whose
-  comments are the decision notes and the open checks. A finding that names no recorded decision
+  (`Verdict.plan_checks/1`) stated as proved, and a trace that leaves no major gap open
+  (`Verdict.trace_fault/1`). Without them it stays a change request whose comments are the decision
+  notes and what is missing. A finding that names no recorded decision
   stays a finding. `opts[:repo_key]` names the ticket's repo.
   """
   @spec honour_decisions(result(), Issue.t(), keyword()) :: result()
@@ -322,17 +332,24 @@ defmodule SymphonyElixir.ReviewAgent do
 
   # A change request left with only decision notes approves under the one rule every approve meets:
   # each check of the plan stated as proved (`Verdict.unproved_checks/2`). One left open keeps it a
-  # change request, with the decision notes and the open checks as its comments.
+  # change request, with the decision notes and the open checks as its comments, as does a trace left
+  # out or one that leaves a major gap open (`Verdict.trace_fault/1`).
   defp honoured(result, notes, [], plan_checks) do
-    case Verdict.unproved_checks(result, plan_checks) do
+    open_checks = result |> Verdict.unproved_checks(plan_checks) |> Enum.map(&open_check_comment/1)
+
+    case open_checks ++ trace_comments(Verdict.trace_fault(result)) do
       [] -> Map.merge(result, %{verdict: :approve, findings: [], comments: notes})
-      open -> Map.merge(result, %{findings: [], comments: notes ++ Enum.map(open, &open_check_comment/1)})
+      open -> Map.merge(result, %{findings: [], comments: notes ++ open})
     end
   end
 
   defp honoured(result, _notes, kept, _plan_checks), do: Map.merge(result, %{findings: kept, comments: Enum.map(kept, &finding_comment/1)})
 
   defp open_check_comment(id), do: "The review did not state check #{id} of the plan as proved, so the change cannot be approved yet."
+
+  defp trace_comments(nil), do: []
+  defp trace_comments(:missing_trace), do: ["The review did not trace the path the change lives on, so the change cannot be approved yet."]
+  defp trace_comments({:open_majors, ids}), do: ["The review's trace leaves major gaps open (#{Enum.join(ids, ", ")}), so the change cannot be approved yet."]
 
   defp decision_note(finding), do: "Against decision #{finding.decision}, so a note, not a change request: " <> finding_comment(finding)
 
@@ -344,6 +361,10 @@ defmodule SymphonyElixir.ReviewAgent do
     unplaced = Enum.map(failures, fn %{finding: finding} -> @unplaced_prefix <> finding_comment(finding) end)
     Map.put(result, :comments, Enum.map(findings, &finding_comment/1) ++ unplaced)
   end
+
+  @doc "Whether `comment`, one of a verdict's, is a finding whose quote Symphony could not find."
+  @spec unplaced?(String.t()) :: boolean()
+  def unplaced?(comment), do: String.starts_with?(comment, @unplaced_prefix)
 
   @doc "A finding as one line of a verdict's comments: its summary, where it is and its suggested fix."
   @spec finding_comment(finding()) :: String.t()
@@ -423,27 +444,32 @@ defmodule SymphonyElixir.ReviewAgent do
                run_id: Keyword.get(opts, :run_id),
                run_profile: Keyword.get(opts, :reviewer_run_profile) || reviewer_settings.execution.run,
                tool_scope: :read_only,
+               read_only: true,
                review_verdict_sink: self(),
                linear_comment_registry: Keyword.get(opts, :linear_comment_registry),
                agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),
                # The run's temp folder, which its settings already make writable.
                extra_env: AgentTmpDir.env(reviewer_settings.execution.harness, Keyword.get(opts, :agent_tmp_dir))
              ) do
+        Process.delete(@conversation_key)
+
         try do
           turn_opts =
             reviewer_turn_opts(opts, reviewer_settings, on_message, linear_comment_registry: Keyword.get(opts, :linear_comment_registry))
 
           with {:ok, verdict} <- review_or_nudge(agent_module, session, prompt, issue, message_collector, turn_opts),
                {:ok, verdict} <- whole_change_read(verdict),
+               {:ok, verdict} <- compare_earlier(agent_module, session, issue, verdict, message_collector, turn_opts),
                verdict = honour_decisions(verdict, issue, decision_opts),
                {:ok, checked} <- self_check(agent_module, session, issue, verdict, message_collector, turn_opts) do
-            checked = honour_decisions(checked, issue, decision_opts)
+            checked = checked |> EarlierReview.keep_settled(verdict) |> honour_decisions(issue, decision_opts)
             ground_findings(agent_module, session, issue, checked, source, message_collector, turn_opts)
           end
         after
           agent_module.stop_session(session)
           # A verdict recorded after the last turn's read must not reach the next review in this process.
           recorded_verdict(nil)
+          Process.delete(@conversation_key)
         end
       end
     end
@@ -465,9 +491,13 @@ defmodule SymphonyElixir.ReviewAgent do
 
   # The verdict the reviewer recorded with the `review_verdict` tool during the turn wins, even
   # over a turn that then failed; without one, the verdict is read from the turn's text.
+  #
+  # Claude starts a new conversation each turn unless told which one to go on with, so each turn after
+  # the first resumes the one before it (Codex keeps its thread itself).
   defp run_review_turn(agent_module, session, prompt, issue, message_collector, turn_opts) do
-    turn_result = agent_module.run_turn(session, prompt, issue, turn_opts)
+    turn_result = agent_module.run_turn(session, prompt, issue, resume_conversation(turn_opts))
     messages = drain_collected_messages(message_collector, [])
+    remember_conversation(messages, turn_result)
 
     case {recorded_verdict(nil), turn_result} do
       {%{} = verdict, _turn_result} ->
@@ -484,6 +514,23 @@ defmodule SymphonyElixir.ReviewAgent do
 
       {nil, {:error, reason}} ->
         {:error, classify_review_turn_failure(reason)}
+    end
+  end
+
+  defp resume_conversation(turn_opts) do
+    case Process.get(@conversation_key) do
+      nil -> turn_opts
+      session_id -> Keyword.put(turn_opts, :resume_session_id, session_id)
+    end
+  end
+
+  defp remember_conversation(messages, turn_result) do
+    started = for {:session_started, session_id} <- messages, do: session_id
+    ended = with {:ok, %{session_id: session_id}} <- turn_result, do: session_id
+
+    case List.last(started) || ended do
+      session_id when is_binary(session_id) -> Process.put(@conversation_key, session_id)
+      _unnamed -> :ok
     end
   end
 
@@ -551,10 +598,56 @@ defmodule SymphonyElixir.ReviewAgent do
     end
   end
 
+  # The review's second turn, when the newest review of the pull request asked for changes the code has
+  # not been past since (`EarlierReview`): only now is the reviewer given what that review asked for,
+  # and it marks each one closed or not. The first turn's verdict was provisional; this turn's is the
+  # review's. A turn that leaves one unmarked is asked once more, and one still unmarked is open. When
+  # what was asked for cannot be read, the review fails and runs again.
+  defp compare_earlier(agent_module, session, issue, verdict, message_collector, turn_opts) do
+    case EarlierReview.requested_changes(issue.id) do
+      {:error, reason} ->
+        {:error, {:earlier_reviews_unreadable, reason}}
+
+      {:ok, []} ->
+        {:ok, EarlierReview.settle(verdict, [])}
+
+      {:ok, requested} ->
+        turn = &review_or_nudge(agent_module, session, &1, issue, message_collector, turn_opts)
+
+        with {:ok, compared} <- turn.(earlier_review_prompt(verdict, requested)),
+             compared = EarlierReview.keep_trace(compared, EarlierReview.settle(verdict, [])),
+             {:ok, marked} <- mark_the_rest(compared, requested, turn) do
+          whole_change_read(marked)
+        end
+    end
+  end
+
+  defp mark_the_rest(compared, requested, turn) do
+    case EarlierReview.unmarked(compared, requested) do
+      [] ->
+        {:ok, EarlierReview.settle(compared, requested)}
+
+      unmarked ->
+        settled = EarlierReview.settle(compared, requested)
+
+        case turn.(unmarked_prompt(unmarked)) do
+          {:ok, marked} -> {:ok, marked |> EarlierReview.keep_trace(settled) |> EarlierReview.settle(requested)}
+          {:error, {:model_api_unreachable, _info}} = unreachable -> unreachable
+          {:error, _reason} -> {:ok, settled}
+        end
+    end
+  end
+
   defp self_check(_agent_module, _session, _issue, %{verdict: :approve} = verdict, _message_collector, _turn_opts), do: {:ok, verdict}
 
   defp self_check(agent_module, session, issue, %{verdict: verdict} = result, message_collector, turn_opts)
        when verdict in [:block, :request_changes] do
+    if Map.get(result, :findings, []) == [] and open_major_gap?(result),
+      do: {:ok, result},
+      else: check_findings(agent_module, session, issue, result, message_collector, turn_opts)
+  end
+
+  defp check_findings(agent_module, session, issue, result, message_collector, turn_opts) do
     prompt = self_check_prompt(result)
     turn_opts = Keyword.put(turn_opts, :max_iterations, @self_check_max_iterations)
 
@@ -606,7 +699,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
     case review_or_nudge(agent_module, session, prompt, issue, message_collector, turn_opts) do
       {:ok, requoted} ->
-        validate_findings(requoted, source)
+        requoted |> EarlierReview.keep_settled(result) |> validate_findings(source)
 
       {:error, {:model_api_unreachable, _info}} = unreachable ->
         unreachable
@@ -655,6 +748,29 @@ defmodule SymphonyElixir.ReviewAgent do
     |> Enum.map_join("\n", &("    " <> &1))
   end
 
+  defp earlier_review_prompt(result, requested) do
+    """
+    The earlier review of this pull request asked for these changes. Check each one at the reviewed head:
+
+    #{ChangeRequests.render(requested)}
+
+    Mark each in your verdict's `trace.earlier`, by its id: `closed`, `partly` or `open`, with the proof you read. One that a recorded decision settles is closed. Approve only when every one is closed.
+
+    Previous JSON:
+    #{Jason.encode!(review_json(result))}
+
+    #{follow_up_json_rule()}
+    """
+  end
+
+  defp unmarked_prompt(unmarked) do
+    """
+    Your verdict does not mark #{Enum.join(unmarked, ", ")} in `trace.earlier`. Mark each one.
+
+    #{follow_up_json_rule()}
+    """
+  end
+
   defp self_check_prompt(result) do
     """
     For each finding, paste the exact lines from the diff or file that prove it (use the read-only tools if necessary). If you cannot paste the lines, retract the finding by removing it from `findings`.
@@ -677,7 +793,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   defp review_json(result) do
     result
-    |> Map.take([:verdict, :findings, :reason, :checks])
+    |> Map.take([:verdict, :findings, :reason, :checks, :trace])
     |> Map.update!(:verdict, &Atom.to_string/1)
     |> Map.update(:findings, [], fn findings ->
       Enum.map(findings, fn finding -> %{finding | line_range: Tuple.to_list(finding.line_range)} end)
@@ -719,13 +835,13 @@ defmodule SymphonyElixir.ReviewAgent do
     Review the diff by reading it. Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI runs them after the push.
 
     Issue (context for what the diff is for):
-    #{present_issue(issue)}#{SymphonyElixir.Conductor.prompt_section(issue.id)}
+    #{present_issue(issue)}
     #{present_pull_request(pull_request)}
-    #{decisions_rule(issue, decision_opts)}
+    #{PlanTrace.prompt_section(issue.id)}#{decisions_rule(issue, decision_opts)}
     Review criteria. Review the code, not the ticket:
     - Correctness: bugs in the changed code, such as wrong conditions, unhandled cases, broken callers, races and resource leaks.
-    - Tests: each new branch, error path and edge case the diff adds has a test that exercises it, and changed behaviour has its tests updated.
-    - The path: trace the path the change lives on: what feeds it, and what it feeds, through to where it runs and who sees the result. For each segment, check how it is tested with this diff and look for gaps: something the change breaks, or needs and doesn't have. Gaps are covered with automated tests: unit where the logic is, integration where parts meet, and a few long end-to-end scenarios that walk a user story through the real parts together, extending an existing end-to-end scenario rather than adding a new one. Request changes for each gap the diff and its tests leave uncovered: name the gap and the test that would cover it, citing the changed lines that open it.
+    - Tests: each new branch, error path and edge case the diff adds has a test that exercises it, and changed behaviour has its tests updated. A test that skips the real entry point does not prove the path. A fix for an end-to-end or QA failure brings a cheap test that catches it. Every area keeps some end-to-end test.
+    - The path: trace the path the change lives on: what feeds it, and what it feeds, through to where it runs and who sees the result. For each segment, check how it is tested with this diff and look for gaps: something the change breaks, or needs and doesn't have. Gaps are covered with automated tests: unit where the logic is, integration where parts meet, and a few long end-to-end scenarios that walk a user story through the real parts together, extending an existing end-to-end scenario rather than adding a new one. Request changes for each gap the diff and its tests leave uncovered: name the gap and the test that would cover it, citing the changed lines that open it. Put the path in your verdict's `trace`, what is proven apart from what is not. A gap outside the diff goes in its `gaps` only. A gap is `major` when the change breaks or misses what was asked without it: a major gap needs no finding, but refuses an approve.
     - Error handling: errors are handled or returned, not swallowed, and failures leave no half-done state.
     - The repo's code rules: read the repo's agent instructions (`AGENTS.md`, `CLAUDE.md`) for its rules, such as required specs, style and module patterns. Narrow scope is a code rule: flag unrelated refactors, stray debug code and dead code left in the diff.
 
@@ -769,6 +885,30 @@ defmodule SymphonyElixir.ReviewAgent do
           "evidence": "<the test, the lines or the part of the pull request's description that proves it, or what is missing>"
         }
       ],
+      "trace": {
+        "segments": [
+          {
+            "id": "p1",
+            "name": "<a part of the path, in order>",
+            "where": "<the repository, host or service it lives in>",
+            "exists": "yes" | "partly" | "no",
+            "evidence": "<what you read that shows it>",
+            "owner": "<a check's id, `this change`, or `none needed`>",
+            "tested_by": "<the test that proves it, or null>"
+          }
+        ],
+        "gaps": [
+          {
+            "segment": "p1",
+            "missing": "<what is missing>",
+            "would_cause": "<what goes wrong without it>",
+            "suggested_fix": "<the smallest fix>",
+            "severity": "major" | "minor",
+            "needs_director": false
+          }
+        ],
+        "earlier": []
+      },
       "reason": "<the most important problem; required for block>",
       "unread_files": ["<only when you could not read the whole change: each changed file you did not read>"]
     }\

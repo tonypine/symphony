@@ -1511,7 +1511,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, entries} <- TicketJourney.check_proofs(issue_id, proofs),
          :ok <- find_tests(context, entries, "check.proved"),
          {:ok, events} <- record_check_events(context, entries) do
-      {:ok, %{"events" => events, "checks" => Enum.map(entries, & &1.check_id)}}
+      {:ok, Map.merge(%{"events" => events, "checks" => Enum.map(entries, & &1.check_id)}, TicketLedger.test_name_note(context))}
     end
   end
 

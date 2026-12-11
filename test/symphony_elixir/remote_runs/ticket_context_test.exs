@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Paths, TicketEvents, TicketPlan}
-  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.PhaseSteps.{Findings, LocalSink}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.TicketEvents.Event
 
@@ -71,6 +71,39 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     assert started.run_id == "run-old"
     assert found.id == finding.id and found.actor == %{kind: :agent, run_id: "run-qa", run_kind: "qa"}
     assert TicketEvents.findings(context.events) |> Enum.map(& &1.state) == [:open]
+  end
+
+  test "the change requests that stand ride along, and what else was judged does not", %{issue_id: issue_id, ticket: ticket} do
+    finding = %{summary: "Untested.", file: "lib/a.ex", line_range: %{start: 3, end: 4}, quoted_snippet: "x", suggested_fix: "Test it."}
+    verdict = &record!(issue_id, "verdict.recorded", Map.merge(%{kind: "code_review"}, &1), [])
+    verdict.(%{outcome: "request_changes", findings: [finding]})
+    verdict.(%{outcome: "approve"})
+    standing = verdict.(%{outcome: "request_changes", findings: [finding]})
+
+    context = round_trip(TicketContext.gather(ticket, :rework, run_id: "run-new", phase: "Rework"))
+
+    assert Enum.map(context.events, & &1.id) == [standing.id]
+    assert Findings.requested_changes(context.events) == "- [r#{standing.seq}f1] Untested. (lib/a.ex:3-4) Suggested fix: Test it."
+  end
+
+  test "a context cut to the spec's cap names what Code Review asked for as it was named", %{issue_id: issue_id, ticket: ticket} do
+    request = fn text, marks ->
+      comment = %{kind: "code_review", outcome: "request_changes", comments: [text]}
+      trace = %{segments: [%{id: "p1", name: "The list", where: "app", exists: "yes", evidence: "read"}], gaps: [], earlier: marks}
+      record!(issue_id, "verdict.recorded", Map.put(comment, :trace, trace), [])
+    end
+
+    first = request.(String.duplicate("a", 900), [])
+    second = request.("Second.", [])
+    third = request.("Third.", [%{id: "r#{second.seq}c1", state: "closed", proof: "Read it."}])
+
+    context = TicketContext.gather(ticket, :rework, run_id: "run-new", phase: "Rework")
+    size = context |> TicketContext.encode() |> Jason.encode!() |> byte_size()
+    cut = context |> TicketContext.cap(size - 1) |> round_trip()
+
+    assert Enum.map(context.events, & &1.id) == [first.id, second.id, third.id]
+    assert Enum.map(cut.events, & &1.id) == [second.id, third.id]
+    assert Findings.requested_changes(cut.events) == "- [r#{third.seq}c1] Third."
   end
 
   test "the ticket's answered questions ride along with their options' labels", %{issue_id: issue_id, ticket: ticket} do

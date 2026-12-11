@@ -1,7 +1,7 @@
 defmodule SymphonyElixirWeb.TicketPlanReadTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{TicketChecks, TicketPlan}
+  alias SymphonyElixir.{TicketChecks, TicketEvents, TicketPlan}
   alias SymphonyElixirWeb.Presenter
 
   @repo "default"
@@ -51,6 +51,36 @@ defmodule SymphonyElixirWeb.TicketPlanReadTest do
 
   defp read, do: Presenter.issue_payload(@identifier, orchestrator(), 1_000) |> elem(1)
   defp at(minutes), do: DateTime.add(@at, minutes * 60)
+
+  test "the trace is null before the first draft, then the draft as a plan, its rounds, its segments and its open gaps" do
+    assert %{trace: nil} = read()
+
+    {:ok, draft} = TicketPlan.draft(@repo, @id, Map.merge(@plan, %{began_at: DateTime.to_iso8601(at(0)), update: "One change."}), at: at(1))
+    assert %{trace: %{state: "tracing", round: 1, majors_by_round: [], segments: [], gaps: []}, plan: nil, checks: []} = read()
+
+    segment = %{id: "p1", name: "The list", where: "app", exists: "yes", evidence: "read", owner: nil, tested_by: "a test"}
+    gap = %{id: "g1", segment: "p1", missing: "The store.", would_cause: "It is lost.", suggested_fix: "Add it.", severity: "major", needs_director: false}
+    {:ok, _traced} = TicketEvents.record(@repo, @id, "plan.traced", %{draft_id: draft.id, segments: [segment], gaps: [gap], earlier: []}, at: at(2))
+
+    assert %{"plan" => nil, "trace" => trace} = read() |> Jason.encode!() |> Jason.decode!()
+
+    # A draft's checks read as a plan's, each open, with what a check of QA's starts from as its `needs`.
+    assert [%{"id" => "c1", "kind" => "outcome", "statement" => "The page shows the plan.", "type" => "test", "state" => "open", "proved_by" => nil}, qa, %{"id" => "c3"}] = trace["draft"]["checks"]
+    assert %{"id" => "c2", "state" => "open", "needs" => "A groomed ticket"} = qa
+
+    assert Map.drop(trace, ["draft"]) == %{
+             "state" => "drafting",
+             "round" => 2,
+             "majors_by_round" => [1],
+             "segments" => [%{"id" => "p1", "name" => "The list", "where" => "app", "exists" => "yes", "owner" => nil, "tested_by" => "a test"}],
+             "gaps" => [%{"id" => "g1", "segment" => "p1", "missing" => "The store.", "severity" => "major"}]
+           }
+
+    {:ok, _plan} = TicketPlan.write(@repo, @id, @plan, at: at(3))
+    assert %{"plan" => plan, "trace" => %{"state" => "published", "draft" => drafted}} = read() |> Jason.encode!() |> Jason.decode!()
+    assert drafted |> Map.keys() |> Enum.sort() == ["checks" | Map.keys(plan)] |> Enum.sort()
+    assert drafted["at"] == DateTime.to_iso8601(at(1))
+  end
 
   test "a ticket with no plan reads a null plan, no checks and no asks" do
     assert %{plan: nil, checks: [], asks: []} = read()

@@ -1430,9 +1430,10 @@ func briefPanel(_ story: BriefStory, width: CGFloat) -> some View {
 
 /// The plan in a groomed ticket's Brief place (`Tests/Fixtures/director-app/ticket-page`, TP-1247): as the page opens
 /// it, with its summary and a check in each state; unfolded, with the plan for the runs and what was asked; a plan
-/// that holds a summary alone; and one check in each state: open, proved by a test, proved by QA, waived with its reason.
+/// that holds a summary alone; one check in each state: open, proved by a test, proved by QA, waived with its reason; and
+/// a draft in its second round of tracing (TP-1248).
 enum PlanStory: String, CaseIterable {
-    case folded, unfolded, summaryOnly = "summary-only", checkStates = "check-states"
+    case folded, unfolded, summaryOnly = "summary-only", checkStates = "check-states", drafted
 
     static let eachState = [
         TicketCheckRead(id: "c1", kind: "outcome", statement: "The button on the paused line reads Release", proof: "test"),
@@ -1453,14 +1454,15 @@ enum PlanStory: String, CaseIterable {
 
 @MainActor
 func planPanel(_ story: PlanStory, width: CGFloat) -> some View {
-    var read = ticketPageRead("TP-1247").detailsRead
+    var read = ticketPageRead(story == .drafted ? "TP-1248" : "TP-1247").detailsRead
     if story == .summaryOnly {
+        read?.trace = nil
         read?.checks = []
         read?.asks = []
         read?.plan?.text = ""
     }
     if story == .checkStates { read?.checks = PlanStory.eachState }
-    guard let model = PlanPanelModel.build(read) else { fatalError("The ticket page's fixture TP-1247 holds no plan") }
+    guard let model = PlanPanelModel.build(read) else { fatalError("The ticket page's fixture holds no plan") }
     return PlanPanel(model: model, open: .constant(story == .unfolded))
         .frame(width: width, alignment: .leading)
         .padding(DesignTokens.Space.s5)
@@ -2142,7 +2144,7 @@ MainActor.assumeIsolated {
                 render(briefPanel(story, width: width), scheme, to: "brief-panel-\(story.rawValue)-\(name)-\(suffix).png")
             }
         }
-        // The plan in the brief's place on a groomed ticket: folded, unfolded and a plan of a summary alone.
+        // The plan in the brief's place on a groomed ticket: folded, unfolded, a plan of a summary alone and a draft.
         for story in PlanStory.allCases {
             for (name, width) in briefWidths {
                 render(planPanel(story, width: width), scheme, to: "plan-panel-\(story.rawValue)-\(name)-\(suffix).png")
@@ -2161,6 +2163,8 @@ MainActor.assumeIsolated {
         // A groomed ticket's page (TP-1247): the plan in the brief's place, folded and unfolded.
         renderScreen(scheme, to: "ticket-page-groomed") { ticketPage("TP-1247", window: $0) }
         renderScreen(scheme, to: "ticket-page-plan-unfolded") { ticketPage("TP-1247", window: $0, brief: .unfolded) }
+        // A ticket whose plan is a draft still, traced once (TP-1248).
+        renderScreen(scheme, to: "ticket-page-plan-drafted") { ticketPage("TP-1248", window: $0) }
         // Writing to a groomed ticket: the Conductor's reply under the message, and a message it has not answered yet.
         for moment in GroomedWriting.allCases {
             render(groomedTicketWriting(moment), scheme, to: "ticket-page-\(moment.rawValue)-\(suffix).png")

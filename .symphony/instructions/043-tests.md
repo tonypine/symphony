@@ -13,5 +13,7 @@
   times, to check the fix). CI is the
   gate for the full suite, the coverage report and Dialyzer: never run them
   locally.
-{% endif %}- `run_tests` returns the counts and the failures only, and records them on
+{% endif %}- Give `run_tests` files, never test names: Symphony picks the tests in them. When you need a
+  test's name, such as to record a proof, call `list_tests` with its file; never work it out yourself.
+- `run_tests` returns the counts and the failures only, and records them on
   the ticket as `tests.ran`: never record that event yourself.

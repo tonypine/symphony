@@ -78,6 +78,12 @@
   [
     {
       "type": "tool_use",
+      "name": "mcp__symphony__list_tests", "input": {"files": ["test/greet_check.exs"]}
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
       "name": "mcp__symphony__run_tests", "input": {"files": ["test/greet_check.exs"]}
     }
   ],

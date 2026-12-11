@@ -33,6 +33,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   @entries %{
     # Checks and tests
     "run_tests" => {"testtube.2", "Ran the tests"},
+    "list_tests" => {"testtube.2", "Listed the tests"},
     "run_checks" => {"checkmark.seal", "Ran the checks"},
     "manifest_check" => {"doc.badge.gearshape", "Checked the manifest"},
     # The code, as Symphony reads it

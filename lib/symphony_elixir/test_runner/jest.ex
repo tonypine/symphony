@@ -2,18 +2,22 @@ defmodule SymphonyElixir.TestRunner.Jest do
   @moduledoc """
   The `SymphonyElixir.TestRunner.Adapter` of Jest (`tool: jest`): `--json` writes Jest's own JSON
   report to the report path (a JUnit reporter is an extra package the project may lack), read by
-  `parse/2`.
+  `parse/2`. `--runTestsByPath` has Jest take the test files it is given as paths, not as patterns.
   """
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.JUnitReport
+  alias SymphonyElixir.TestRunner.{JavaScriptTests, JUnitReport}
 
   @impl true
   def name, do: "jest"
 
   @impl true
-  def report_arguments(%{report_path: report_path}), do: ["--json", "--outputFile=" <> report_path]
+  def report_arguments(%{report_path: report_path, files: files}),
+    do: if(files == [], do: [], else: ["--runTestsByPath"]) ++ ["--json", "--outputFile=" <> report_path]
+
+  @impl true
+  def tests_in(file, source), do: {:ok, %{select: [file], tests: JavaScriptTests.read(source)}}
 
   @impl true
   def read_results(%{report_path: report_path, project_dir: project_dir}) do
