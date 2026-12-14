@@ -53,16 +53,42 @@ defmodule SymphonyElixir.Runner.QaSteps do
     end
   end
 
-  # The pages the app opens on: the `page` values its product declares as a launch setting.
-  defp pages(%RepoManifest{products: products}), do: Enum.find_value(products, [], &(&1.ui && LaunchSettings.values(&1, "page")))
+  @doc """
+  The pages the app opens on: the `page` values the pass's product (`pass_product/1`) declares as a
+  launch setting, or the only UI product's when the pass names none.
+  """
+  @spec pages(RepoManifest.t()) :: [String.t()]
+  def pages(%RepoManifest{products: products} = manifest) do
+    name = pass_product(manifest)
+    Enum.find_value(products, [], &(&1.ui && name in [nil, &1.name] && LaunchSettings.values(&1, "page")))
+  end
+
+  @doc """
+  The product a stepped pass on `manifest` drives: nil when it has at most one UI product (the
+  `ui_*` tools take the only one), else its main app: the UI product no other product's catalog
+  names, the first in manifest order when several do. A Gallery a catalog names is reached through
+  that catalog, never driven as the pass's product.
+  """
+  @spec pass_product(RepoManifest.t()) :: String.t() | nil
+  def pass_product(%RepoManifest{products: products}) do
+    case Enum.filter(products, & &1.ui) do
+      [_, _ | _] = ui_products ->
+        cataloged = for %{catalog: %{product: name}} <- products, do: name
+        Enum.find_value(ui_products, &(&1.name not in cataloged && &1.name))
+
+      _one_or_none ->
+        nil
+    end
+  end
 
   defp ended({:ok, _run}), do: {:done, :handed_off}
   defp ended({:error, reason, _tokens}), do: {:failed, @step_id, "The QA pass could not end: #{inspect(reason, limit: 20)}"}
 
   @doc """
   The options of the pass's driver (`QaStepDriver.start_link/1`) in the walk's `context` for `job`:
-  its UI sessions, the QA target of the job's playbook, and the base's own pass of sessions for the
-  Gallery's comparison (`open_base`), whose pictures are compared, not kept.
+  its UI sessions, the product it drives (`pass_product/1` of the walk's manifest), the QA target
+  of the job's playbook, and the base's own pass of sessions for the Gallery's comparison
+  (`open_base`), whose pictures are compared, not kept.
   """
   @spec driver_options(map(), map()) :: keyword()
   def driver_options(context, job) do
@@ -70,6 +96,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
     [
       ui_sessions: context.ui_sessions,
+      product: pass_product(context.manifest),
       target: PlaybookSettings.window_size(playbook),
       appearance: PlaybookSettings.appearance(playbook),
       workspace: context.workspace,
