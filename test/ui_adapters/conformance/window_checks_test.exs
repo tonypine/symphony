@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.UiAdapters.WindowChecksTest do
-  # The window tests of macos/UITests/SymphonyWindowTests as conformance cases, one per window
-  # test (priv/ui_driver/window_test_mapping.json), against the adapter
+  # The old QA driver's XCUITest cases (retired from macos/UITests/SymphonyE2ETests) as conformance
+  # cases, one per XCUITest case (priv/ui_driver/xcuitest_mapping.json), against the adapter
   # `mix ui_adapters.conformance <adapter>` names; an adapter with no window pads passes them.
   use ExUnit.Case, async: false
 

@@ -80,8 +80,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   # What xcodebuild prints of a run: each failed test as it fails, the count, and the closing list.
   defp xcode(failing, executed) do
     Enum.map_join(failing, "", fn test ->
-      "/w/UITests/HomeTests.swift:44: error: -[SymphonyWindowTests.HomeTests #{test}] : #{test} broke\n" <>
-        "Test Case '-[SymphonyWindowTests.HomeTests #{test}]' failed (9.1 seconds).\n"
+      "/w/UITests/HomeTests.swift:44: error: -[SymphonyE2ETests.HomeTests #{test}] : #{test} broke\n" <>
+        "Test Case '-[SymphonyE2ETests.HomeTests #{test}]' failed (9.1 seconds).\n"
     end) <> executed(executed, 0, executed - length(failing)) <> closing(failing)
   end
 
@@ -93,7 +93,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       ended(skipped, "skipped") <> "\t Executed #{count} tests, with #{skipped} tests skipped and 0 failures (0 unexpected) in 213.341 (213.344) seconds\n"
   end
 
-  defp ended(count, result), do: Enum.map_join(1..count//1, "", &"Test Case '-[SymphonyWindowTests.HomeTests #{result}#{&1}]' #{result} (0.1 seconds).\n")
+  defp ended(count, result), do: Enum.map_join(1..count//1, "", &"Test Case '-[SymphonyE2ETests.HomeTests #{result}#{&1}]' #{result} (0.1 seconds).\n")
 
   # A change to the App, whose desktop suite fails printing `printed`.
   defp failing_app(ctx, printed), do: context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {65, printed}}))

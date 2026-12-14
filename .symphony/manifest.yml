@@ -141,9 +141,9 @@ products:
       draw_args: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"]
     e2e:
       tool: xcuitest
-      run: xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests
+      run: xcodebuild test -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests
       needs: [desktop]
-      source: "macos/UITests/project.yml (scheme SymphonyWindowTests; HomeTests)"
+      source: "macos/UITests/project.yml (scheme SymphonyE2ETests; HomeTests)"
   - name: SymphonyGallery
     kind: frontend
     platform: macos
@@ -199,7 +199,7 @@ toolchain:
     - "priv/static/assets/**"
     - "macos/build/**"
     - "macos/.build/**"
-    - "macos/UITests/SymphonyWindowTests.xcodeproj/**"
+    - "macos/UITests/SymphonyE2ETests.xcodeproj/**"
   format:
     - name: mix format
       check: mix format --check-formatted

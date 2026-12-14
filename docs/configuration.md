@@ -3693,7 +3693,7 @@ place, the repository manifest (`.symphony/manifest.yml`): each product may decl
 with one when the manifest itself changed); which of the suite's tests run is the tool's business,
 never the step's. It is skipped, saying why, when the change touches no product with a suite. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
-UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests` from `macos/`)
+UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests` from `macos/`)
 runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
 `symphony-desktop`, one at a time under the host's desktop lock
 ([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
@@ -3711,7 +3711,7 @@ that could not start), it pauses on a Question in the Inbox naming its cause, so
 before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
 `code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
 it): no separate Unblock is needed, whatever option the person
-picks. A v5 manifest's window tests (`macos/Tests/window-tests.json`) are read once, when the
+picks. A v5 manifest's end-to-end tests (`macos/Tests/window-tests.json`) are read once, when the
 manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
 frontend product.
 

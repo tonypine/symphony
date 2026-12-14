@@ -181,7 +181,7 @@ public struct DoneRow: View {
         .joined(separator: ", ")
     }
 
-    /// The row's identifier in the accessibility tree, which a window test finds it by.
+    /// The row's identifier in the accessibility tree, which an end-to-end test finds it by.
     public static func accessibilityIdentifier(_ ticket: String) -> String { QAElementNames.doneRow(ticket) }
 
     /// The cells after the title, drawn from `parts(_:epic:)` so the row draws what that function lists.

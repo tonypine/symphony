@@ -425,7 +425,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       checks = [%{name: "checks / macos checks", job_id: "7"}]
       jobs = %{"7" => job(%{failed_steps: ["Test the QA driver's scrolling"]})}
 
-      assert {:ok, {output, 0}} = FailedCheck.run(context(checks, jobs), 60_000, fn _command, _ms -> flunk("a window test never runs on the host") end)
+      assert {:ok, {output, 0}} = FailedCheck.run(context(checks, jobs), 60_000, fn _command, _ms -> flunk("an end-to-end test never runs on the host") end)
       assert output =~ "no way to run it: Symphony has no way to run the step Test the QA driver's scrolling of checks / macos checks outside GitHub"
     end
   end

@@ -21,7 +21,7 @@ echo "\$*" >> "$tmp/calls"
 [ "\$1" = -dump ] || exit 0
 cat <<DUMP
 --------------------------------------------------------------------------------
-path:                       /Users/admin/Library/Developer/Xcode/DerivedData/SymphonyWindowTests-a/Build/Products/Debug/QaFixture.app (0x7730)
+path:                       /Users/admin/Library/Developer/Xcode/DerivedData/SymphonyE2ETests-a/Build/Products/Debug/QaFixture.app (0x7730)
 name:                       QaFixture
 identifier:                 com.tonypine.symphony.qa-fixture
 --------------------------------------------------------------------------------
@@ -42,7 +42,7 @@ chmod +x "$tmp/lsregister"
 
 LSREGISTER="$tmp/lsregister" sh "$script" "$tmp/built/QaFixture.app" > "$tmp/out"
 expected="-dump
--u /Users/admin/Library/Developer/Xcode/DerivedData/SymphonyWindowTests-a/Build/Products/Debug/QaFixture.app
+-u /Users/admin/Library/Developer/Xcode/DerivedData/SymphonyE2ETests-a/Build/Products/Debug/QaFixture.app
 -u /Users/admin/Library/Developer/Xcode/DerivedData/With Space/QaFixture.app
 -f $tmp/built/QaFixture.app"
 if [ "$(cat "$tmp/calls")" != "$expected" ]; then

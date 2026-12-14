@@ -251,7 +251,7 @@ public struct QueueRow: View {
     public static func toggleTitle(open: Bool) -> String { open ? "Hide sub-tickets" : "Show sub-tickets" }
     public static func toggleDoneTitle(showing: Bool) -> String { showing ? "Hide done sub-tickets" : "Show done sub-tickets" }
 
-    /// The row's identifier in the accessibility tree, which a window test finds it by.
+    /// The row's identifier in the accessibility tree, which an end-to-end test finds it by.
     public static func accessibilityIdentifier(_ ticket: String) -> String { QAElementNames.queueRow(ticket) }
 
     /// The row's state as the accessibility tree says it (TP-1610): `Dragged` while it is the row left behind under a
@@ -408,7 +408,7 @@ public struct QueueDropLine: View {
             .qaName(componentName)
     }
 
-    /// The line in the accessibility tree (TP-1610): where a drop would land, which a window test reads mid-drag.
+    /// The line in the accessibility tree (TP-1610): where a drop would land, which an end-to-end test reads mid-drag.
     public static let accessibilityLabel = "Drop here"
     public static let accessibilityIdentifier = QAElementNames.queueDropLine
 }
@@ -443,8 +443,8 @@ extension View {
         dropTargetLook(on, in: shape)
     }
 
-    /// The accessibility tree's word for a slot under a dragged row (TP-1610), and the element's `identifier`, which a
-    /// window test finds the card or the strip line by. Call it after the element is made.
+    /// The accessibility tree's word for a slot under a dragged row (TP-1610), and the element's `identifier`, which an
+    /// end-to-end test finds the card or the strip line by. Call it after the element is made.
     public func dropTargetAccessibility(_ on: Bool, identifier: String) -> some View {
         accessibilityValue(on ? SlotDropTarget.accessibilityValue : "")
             .qaName(identifier)

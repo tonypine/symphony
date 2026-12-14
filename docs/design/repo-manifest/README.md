@@ -65,7 +65,7 @@ the product itself:
 
 **Upgrade from v5.** Symphony reads a v5 manifest as it is (checked against the v5 schema), then
 upgrades it in memory, writing nothing to the repository: `qa` becomes the `app` of the first
-`backend` product, else the first `frontend` one (a `qa` with neither is invalid); the window
+`backend` product, else the first `frontend` one (a `qa` with neither is invalid); the end-to-end
 tests the same commit declares in `macos/Tests/window-tests.json` become one `xcuitest` suite
 (`needs: [desktop]`) on the first `macos` frontend product, its `run` the first test's
 `xcodebuild test` line with every test's `-only-testing` target, the tests marked `off` left out

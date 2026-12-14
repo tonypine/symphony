@@ -1,6 +1,6 @@
 import XCTest
 
-// What the window tests share: where the checkout is, and waiting for a condition.
+// What the end-to-end tests share: where the checkout is, and waiting for a condition.
 
 /// Where the checkout is, from the test bundle's Info.plist.
 enum Built {
@@ -14,12 +14,12 @@ enum Built {
 }
 
 /// A check that leaves nothing for the rest of the test to check; the failure is already recorded.
-struct WindowTestStopped: Error {}
+struct TestStopped: Error {}
 
 /// Records a failure and stops the test.
-func stop(_ message: String, file: StaticString = #filePath, line: UInt = #line) -> WindowTestStopped {
+func stop(_ message: String, file: StaticString = #filePath, line: UInt = #line) -> TestStopped {
     XCTFail(message, file: file, line: line)
-    return WindowTestStopped()
+    return TestStopped()
 }
 
 /// The first value `condition` gives within `seconds`, asked every `every` seconds, and once more at

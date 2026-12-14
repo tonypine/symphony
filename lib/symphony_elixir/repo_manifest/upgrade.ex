@@ -6,7 +6,7 @@ defmodule SymphonyElixir.RepoManifest.Upgrade do
   - The top-level `qa` (the whole app running) moves under the product it starts, as its `app`: the
     first `backend` product, else the first `frontend` one. Its `host` stays the app's (`app.host`).
     A `qa` with no such product has nowhere to go, and the manifest is invalid.
-  - The window tests (`macos/Tests/window-tests.json` at the same commit, which v6 drops) become one
+  - The v5 end-to-end tests (`macos/Tests/window-tests.json` at the same commit, which v6 drops) become one
     end-to-end suite, `e2e: {tool: xcuitest, run, needs: [desktop]}`, on the first `macos` frontend
     product: `run` is the first test's `xcodebuild test` line with every test's `-only-testing`
     target, so the suite runs them all. A test marked `off` is left out, and each test's `covers`
@@ -15,22 +15,22 @@ defmodule SymphonyElixir.RepoManifest.Upgrade do
   The result is checked against the v6 schema by the caller (`SymphonyElixir.RepoManifest`).
   """
 
-  @window_tests_path "macos/Tests/window-tests.json"
+  @v5_e2e_tests_path "macos/Tests/window-tests.json"
   @only_testing "-only-testing"
 
-  @doc "Where a v5 repository declares its window tests, which the upgrade reads at the manifest's commit."
-  @spec window_tests_path() :: String.t()
-  def window_tests_path, do: @window_tests_path
+  @doc "Where a v5 repository declares its end-to-end tests, which the upgrade reads at the manifest's commit."
+  @spec v5_e2e_tests_path() :: String.t()
+  def v5_e2e_tests_path, do: @v5_e2e_tests_path
 
   @doc """
-  The v6 manifest a v5 one (`raw`, as YAML decodes it) is, with its window tests (`window_tests`,
+  The v6 manifest a v5 one (`raw`, as YAML decodes it) is, with its end-to-end tests (`e2e_tests`,
   `macos/Tests/window-tests.json` as JSON decodes it, nil when the commit has none) as a product's
   end-to-end suite (see the moduledoc).
   """
   @spec v5_to_v6(map(), map() | nil) :: {:ok, map()} | {:error, {:invalid, [String.t()]}}
-  def v5_to_v6(%{} = raw, window_tests) do
+  def v5_to_v6(%{} = raw, e2e_tests) do
     with {:ok, document} <- move_qa(Map.put(raw, "version", 6)),
-         {:ok, suite} <- suite(window_tests) do
+         {:ok, suite} <- suite(e2e_tests) do
       put_suite(document, suite)
     end
   end
@@ -62,11 +62,11 @@ defmodule SymphonyElixir.RepoManifest.Upgrade do
         [first | _rest] = on -> {:ok, run_line(first["run"], on)}
       end
     else
-      invalid("#{@window_tests_path}: every test needs a `run` line")
+      invalid("#{@v5_e2e_tests_path}: every test needs a `run` line")
     end
   end
 
-  defp suite(_window_tests), do: invalid("#{@window_tests_path} has no `tests` list")
+  defp suite(_e2e_tests), do: invalid("#{@v5_e2e_tests_path} has no `tests` list")
 
   defp run_line(first_run, tests) do
     targets = tests |> Enum.flat_map(&only_testing(OptionParser.split(&1["run"]))) |> Enum.uniq()
@@ -91,10 +91,10 @@ defmodule SymphonyElixir.RepoManifest.Upgrade do
 
     case Enum.find_index(products, &(is_map(&1) and &1["kind"] == "frontend" and &1["platform"] == "macos")) do
       nil ->
-        invalid("#{@window_tests_path}: a v6 manifest keeps the window tests as a macOS app's end-to-end suite (products[].e2e), and this manifest has no macos frontend product")
+        invalid("#{@v5_e2e_tests_path}: a v6 manifest keeps the end-to-end tests as a macOS app's end-to-end suite (products[].e2e), and this manifest has no macos frontend product")
 
       index ->
-        suite = %{"tool" => "xcuitest", "run" => run, "needs" => ["desktop"], "source" => @window_tests_path}
+        suite = %{"tool" => "xcuitest", "run" => run, "needs" => ["desktop"], "source" => @v5_e2e_tests_path}
         {:ok, Map.put(document, "products", List.update_at(products, index, &Map.put(&1, "e2e", suite)))}
     end
   end

@@ -45,8 +45,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       # The suite passes once the code says it is fixed.
       {output, status} =
         if File.read(Path.join(cwd, "a.swift")) == {:ok, "fixed\n"},
-          do:
-            {"Test Case '-[SymphonyWindowTests.HomeTests testDrag]' passed (0.1 seconds).\n\t Executed 1 test, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n** TEST EXECUTE SUCCEEDED **\n", 0},
+          do: {"Test Case '-[SymphonyE2ETests.HomeTests testDrag]' passed (0.1 seconds).\n\t Executed 1 test, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n** TEST EXECUTE SUCCEEDED **\n", 0},
           else: {"\t Executed 4 tests, with 1 failure (0 unexpected) in 2.3 (2.3) seconds\nFailing tests:\n\tHomeTests.testDrag()\n\n** TEST EXECUTE FAILED **\n", 65}
 
       conn

@@ -240,8 +240,8 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
   end
 
   test "a note is recorded on the run's ticket" do
-    assert Report.apply(@run_id, [report(1, "note", %{"text" => "WindowTests could not open a window"})]) == {:ok, 1}
-    assert [%{payload: %{text: "WindowTests could not open a window"}, run_id: @run_id}] = events(["note"])
+    assert Report.apply(@run_id, [report(1, "note", %{"text" => "SymphonyE2ETests could not open a window"})]) == {:ok, 1}
+    assert [%{payload: %{text: "SymphonyE2ETests could not open a window"}, run_id: @run_id}] = events(["note"])
   end
 
   describe "a refusal of the plan's checks" do
