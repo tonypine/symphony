@@ -95,11 +95,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
 
   defp ended(count, result), do: Enum.map_join(1..count//1, "", &"Test Case '-[SymphonyWindowTests.HomeTests #{result}#{&1}]' #{result} (0.1 seconds).\n")
 
-  # A change to the App, whose desktop suite prints `printed`, and what it does where the ticket branched.
-  defp failing_app(ctx, printed, base) do
-    base_suite = fn _context, %{name: "App"}, _deadline -> base end
-    context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {65, printed}}), base_suite: base_suite)
-  end
+  # A change to the App, whose desktop suite fails printing `printed`.
+  defp failing_app(ctx, printed), do: context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {65, printed}}))
 
   defp question(id), do: Questions.find({:ticket, @repo_key, @issue_id}, id)
 
@@ -256,123 +253,45 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     end
   end
 
-  describe "a failing desktop suite, run where the ticket branched too" do
-    test "only the tests that do not fail there go back to the code, with their messages last", ctx do
-      context = failing_app(ctx, xcode(~w(testDrag testNew), 4), {:ran, 65, xcode(~w(testDrag), 3)})
-      assert {:turn, %{id: "code"} = code, %{output: output} = carry} = walk(context)
+  describe "a failing desktop suite" do
+    test "goes back to the code whole, with its failing tests and their messages last", ctx do
+      assert {:turn, %{id: "code"} = code, %{output: output} = carry} = walk(failing_app(ctx, xcode(~w(testDrag testNew), 4)))
 
       assert String.ends_with?(output, """
              What each failing suite printed:
              - the App suite (xcuitest), exit status 65:
-               Not the ticket's, they fail where the ticket branched too: HomeTests.testDrag().
-               These tests do not fail there:
+                 HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)
                  HomeTests.testNew(): testNew broke (HomeTests.swift:44)
 
              (exit status 1)
              """)
 
-      # The step runner adds no list of its own, which would name the base's failures as the ticket's.
       refute output =~ "Failed tests, read from the output above"
       assert PhaseSteps.prompt_section(code, carry) =~ "HomeTests.testNew(): testNew broke"
-
-      assert [%{outcome: "failed", reason: reason, failures: [failure]}] = completed()
-      assert reason == "Failed: the App suite (xcuitest) exited 65: HomeTests.testNew(): testNew broke (HomeTests.swift:44)"
-      assert failure == %{product: "App", tool: "xcuitest", exit_status: 65, printed: "HomeTests.testNew(): testNew broke (HomeTests.swift:44)"}
+      assert [%{outcome: "failed", reason: reason, failures: [%{product: "App", exit_status: 65}]}] = completed()
+      assert reason == "Failed: the App suite (xcuitest) exited 65: HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)"
     end
 
-    test "all of them failing there too pauses on a Question that names them and recommends going on", ctx do
-      context = failing_app(ctx, xcode(~w(testDrag testFold), 4), {:ran, 65, xcode(~w(testFold testDrag testOther), 4)})
-      assert {:paused, %{id: "e2e_tests"}, question_id} = walk(context)
-      assert [%{outcome: "paused"} = paused] = completed()
-      assert output(paused) =~ "Not the ticket's, it fails the same way where the ticket branched:"
-
-      question = question(question_id)
-      assert question.title == "TP-77: the end-to-end tests fail without its change too"
-      assert question.why =~ "The tests that fail: testDrag in HomeTests, testFold in HomeTests."
-      assert question.why =~ "on the code TP-77 branched from"
-      assert [%{label: "Go on past it", recommended?: true} = go_on, %{label: "Run it again"} = again] = question.options
-      assert PhaseSteps.machine_resume(%{question | answer: %{option: 1, text: go_on.label}}) == :go_on
-      assert PhaseSteps.machine_resume(%{question | answer: %{option: 2, text: again.label}}) == :again
-      assert PhaseSteps.machine_resume(%{question | answer: %{option: nil, text: "Fix the header"}}) == :words
+    test "that fails without naming a test goes back to the code too, with its last lines", ctx do
+      assert {:ok, {output, 1}, %{failures: [_app]}} = EndToEndTests.run(failing_app(ctx, "** TEST BUILD FAILED **\n"), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
+      assert output =~ "    ** TEST BUILD FAILED **\n"
     end
 
-    test "a host that cannot run the suite at all is not the ticket's, whatever its own run named", ctx do
-      # Every test failing on both sides, while the ticket's holds another; neither names any.
-      for {printed, base} <- [
-            {xcode(~w(testDrag testAdded), 2), xcode(~w(testDrag), 1)},
-            {"** TEST BUILD FAILED **\n", "** TEST BUILD FAILED **\n"}
-          ] do
-        assert {:ask, _output, request} = EndToEndTests.run(failing_app(ctx, printed, {:ran, 65, base}), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
-        assert request.title == "TP-77: the end-to-end tests fail without its change too"
-        assert DecisionRequest.check(request) == :ok
-      end
-    end
-
-    test "a base whose every test fails does not excuse a ticket whose suite runs, or does not build", ctx do
-      base = {:ran, 65, xcode(~w(testDrag), 1)}
-
-      fixed_one_broke_another = failing_app(ctx, xcode(~w(testNew), 2), base)
-      assert {:ok, {output, 1}, _details} = EndToEndTests.run(fixed_one_broke_another, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
-      assert output =~ "These tests do not fail where the ticket branched:\n    HomeTests.testNew(): testNew broke"
-
-      does_not_build = failing_app(ctx, "** TEST BUILD FAILED **\n", base)
-      assert {:ok, {_output, 1}, _details} = EndToEndTests.run(does_not_build, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
-    end
-
-    test "a runner that crashed there, and only skipped tests once it ran again, does not excuse the ticket's own", ctx do
-      crashed =
-        executed(3) <> "Test Case '-[SymphonyWindowTests.HomeTests testDrag]' started.\nRestarting after unexpected exit, crash, or test timeout\n" <> executed(2, 2) <> closing(~w(testDrag))
-
-      context = failing_app(ctx, xcode(~w(testDrag testNew), 6), {:ran, 65, crashed})
-      assert {:ok, {output, 1}, _details} = EndToEndTests.run(context, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
-      assert output =~ "These tests do not fail there:\n    HomeTests.testNew(): testNew broke"
-    end
-
-    test "with nothing to compare the suite goes back to the code whole, the output saying why", ctx do
-      ours = xcode(~w(testDrag), 4)
-
-      for {printed, base, note} <- [
-            {ours, {:ran, 0, executed(4)}, "These tests do not fail where the ticket branched:\n    HomeTests.testDrag(): testDrag broke"},
-            {xcode(~w(testDrag), 2), {:ran, 65, xcode(~w(testDrag), 4)}, "It fails where the ticket branched too, but"},
-            {"built\nno list\n", {:ran, 65, xcode(~w(testDrag), 4)}, "It fails where the ticket branched too, but"},
-            {ours, {:ran, 65, "** TEST BUILD FAILED **\n"}, "Where the ticket branched it failed without naming a test, so there is nothing to compare."},
-            {"built\nno list\n", {:ran, 0, executed(4)}, "It passes where the ticket branched.\n    built\n    no list\n"},
-            {ours, {:not_run, "it has no such suite"}, "It was not run where the ticket branched, to tell whose failure it is: it has no such suite."}
-          ] do
-        assert {:ok, {output, 1}, %{failures: [_app]}} = EndToEndTests.run(failing_app(ctx, printed, base), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
-        assert output =~ note
-      end
-    end
-
-    test "it is not run there when the step's time left is under twice what the ticket's own run took", ctx do
-      slow = fn _context, [app], _deadline ->
-        Process.sleep(300)
-        {:ok, [{app, 65, xcode(~w(testDrag), 4)}], ""}
-      end
-
-      never = fn _context, _product, _deadline -> flunk("run where the ticket branched") end
-      context = context(ctx, ["macos/a.swift"], desktop_jobs: slow, base_suite: never)
-      assert {:ok, {output, 1}, _details} = EndToEndTests.run(context, 600, fn _line, _timeout -> {:ok, {"", 0}} end)
-      assert output =~ "to tell whose failure it is: the step's time left is too short."
-    end
-
-    test "another suite of the ticket's own sends the step to the code with that one alone", ctx do
+    test "beside another suite of the ticket's that fails, sends both to the code", ctx do
       web_suite!(ctx.repo, "echo it broke; exit 3\n")
-      printed = xcode(~w(testDrag), 4)
       changes = %{changed: ["web/a.ts", "macos/a.swift"], existing: [], tests: []}
-      context = %{failing_app(ctx, printed, {:ran, 65, printed}) | changes: changes}
+      context = %{failing_app(ctx, xcode(~w(testDrag), 4)) | changes: changes}
       assert {:turn, %{id: "code"}, _carry} = walk(context)
-      assert [%{failures: [%{product: "Web"}], reason: "Failed: the Web suite (playwright) exited 3: it broke"}] = completed()
+      assert [%{failures: [%{product: "Web"}, %{product: "App"}]}] = completed()
     end
 
     test "many failing tests are cut, and a test with no message or suite is named alone", ctx do
       tests = for n <- 1..25, do: "test#{n}"
-      crashed = executed(30) <> "Failing tests:\n\tcrashed\n\n"
-      assert {:ok, {output, 1}, _details} = EndToEndTests.run(failing_app(ctx, xcode(tests, 30), {:ran, 0, executed(30)}), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
+      assert {:ok, {output, 1}, _details} = EndToEndTests.run(failing_app(ctx, xcode(tests, 30)), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
       assert output =~ "HomeTests.test20(): test20 broke (HomeTests.swift:44)\n    and 5 more\n"
-      assert {:ask, _output, request} = EndToEndTests.run(failing_app(ctx, crashed, {:ran, 65, crashed}), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
-      assert request.why =~ "The tests that fail: crashed."
-      assert EndToEndTests.base_question(%{}, for(n <- 1..10, do: "HomeTests.testLogin#{n}()")).why =~ "testLogin8 in HomeTests and 2 more."
+      crashed = executed(30) <> "Failing tests:\n\tcrashed\n\n"
+      assert {:ok, {output, 1}, _details} = EndToEndTests.run(failing_app(ctx, crashed), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
+      assert output =~ "    crashed\n"
     end
   end
 

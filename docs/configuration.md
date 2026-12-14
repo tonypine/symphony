@@ -3702,13 +3702,10 @@ failing suite sends the run back to `code` with its failing tests and their mess
 it printed when it names none), and the step's
 result on the ticket names each failed suite in its reason and keeps that list. The manifest's
 `prepare` commands run in the workspace before a desktop suite, and one that fails sends the run
-back to `code`; an XCUITest suite that exits 0 but says it ran no test fails. A failing desktop suite runs
-once more on the commit the ticket branched from (`SymphonyElixir.Runner.BaseSuites`: a git worktree
-in `base` beside the workspace, removed after), while the step's time left is twice what the
-ticket's own suites took, and the two lists of failing tests xcodebuild closes with are compared.
-Tests that fail there too are never the ticket's: the others go back to `code` alone, and when none
-is left, that run failed every test, or neither run named any (the host cannot run them), the step pauses on
-a Question that names the tests and recommends going on past them. The step never
+back to `code`; an XCUITest suite that exits 0 but says it ran no test fails. A failing suite is the
+ticket's: the step never runs it again on the commit the ticket branched from, whose CI already ran
+it (a red base branch is Symphony's own watch, which files its fix ticket at the top of the queue).
+The step never
 passes by default: when it could not run (no macOS host's desktop, the host refused the job, a suite
 that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
 before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to

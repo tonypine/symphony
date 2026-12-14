@@ -3437,10 +3437,8 @@ of every product the change touches, and of every product with one when the mani
 changed, and is skipped otherwise; a suite that needs the desktop runs only as a desktop job of a
 macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
 run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
-desktop suite runs once more on the commit the ticket branched from, on the same host (while the
-step's time left is twice what it took): only the tests that do not fail there too go to `code`,
-and when they all do, that run failed every test, or neither run named any, the step pauses on a Question
-that recommends going on past it. A step out of time offers no way past it, and a step that could not run (no desktop to
+suite is the ticket's: the step never runs it again on the commit the ticket branched from, whose
+CI already ran it (a red base branch is Symphony's own watch, which files its fix ticket). A step out of time offers no way past it, and a step that could not run (no desktop to
 run a suite on, the host refused it, a suite that could not start) pauses on a Question, so it never
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
