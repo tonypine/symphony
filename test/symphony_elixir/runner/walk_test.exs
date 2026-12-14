@@ -642,7 +642,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     # The notes' check reads only notes/; the app's types check reads macos/.
     toolchain = %{
       "host" => "linux",
-      "lint" => [%{"name" => "notes", "check" => "true", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}],
+      "lint" => [%{"name" => "notes", "check" => "true {files}", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}],
       "types" => [%{"name" => "app", "check" => "true", "files" => ["macos/**"], "cost" => "fast", "tool" => "other", "source" => "test"}]
     }
 

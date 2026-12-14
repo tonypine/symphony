@@ -3641,9 +3641,12 @@ twice. What a step reads comes from the manifest, never from its command text
 tool versions file (`mise.toml`, `.tool-versions`, `.xcode-version`, ...); a box step reads what its
 entries name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (not in a folder
 of it: a tool reads its configuration where it runs, `.credo.exs`, `.formatter.exs`, `mix.exs`,
-`Package.swift`, a `Makefile`, which the manifest does not name), and, for an entry whose scope the manifest does not
-state (a test runner, a wider run, a check with no `files`, a generated step with no `when`), every
-file under its `dir` but an end-to-end suite's own files (`products[].e2e.test_files`); the
+`Package.swift`, a `Makefile`, which the manifest does not name), and, for an entry whose scope the
+manifest does not state (a test runner, a wider run, a check whose command is not given its `files`
+through `{files}` or `{sources}`, such as `mix format --check-formatted` or `mix compile`, whose
+`files` only trigger it, a generated step with no `when`), every file under its `dir` but an
+end-to-end suite's own files (`products[].e2e.test_files`). Files the toolchain ignores
+(`toolchain.ignore`) are no step's inputs. The
 `e2e_tests` step reads the paths of the products whose suites it runs. A step whose inputs no file
 states always runs: `tests_last_failures` (its work is the last failures), and Symphony's own
 `findings`, `plan_checks` and `failed_check`. A failure or a pause since the pass runs it again, so
