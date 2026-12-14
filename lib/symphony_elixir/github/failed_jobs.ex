@@ -105,8 +105,8 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   defp time(_at), do: nil
 
   @doc """
-  The evidence of the failed jobs of `jobs` (at most #{@max_jobs}), each log read from `repo`: every
-  cause (`causes/1`), and a job that started after another failed only when its own failed step gives
+  The evidence of the failed jobs of `jobs` (at most #{@max_jobs}, the causes first), each log read
+  from `repo`: every cause (`causes/1`), and a job that started after another failed only when its own failed step gives
   evidence of its own (`own_evidence`: a failed test, or an error line outside the runner's echo of
   its script and its `Process completed with exit code` line). A job that only sums up the others
   gives none and is left out. A job whose log cannot be read is left out. `opts[:manifest]`, the
@@ -115,9 +115,11 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   @spec read(String.t(), [map()], keyword()) :: [evidence()]
   def read(repo, jobs, opts) when is_binary(repo) and is_list(jobs) do
     causes = causes(jobs)
+    later = Enum.filter(jobs, &(Map.get(&1, :conclusion) in @failed_conclusions and &1 not in causes))
     {evidence_opts, gh_opts} = Keyword.split(opts, [:manifest])
 
-    for %{id: id} = job when is_binary(id) <- jobs |> Enum.filter(&(Map.get(&1, :conclusion) in @failed_conclusions)) |> Enum.take(@max_jobs),
+    # The causes first, whatever order the API lists them in, so a later job never takes a cause's place.
+    for %{id: id} = job when is_binary(id) <- Enum.take(causes ++ later, @max_jobs),
         {:ok, log} <- [PullRequest.job_log(repo, id, gh_opts)],
         evidence = evidence(job, log, evidence_opts),
         job in causes or evidence.own_evidence,

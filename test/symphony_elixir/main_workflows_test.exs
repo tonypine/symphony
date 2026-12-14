@@ -349,6 +349,16 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
     log = capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :run_store, DownStore)) end)
     assert log =~ "Could not record the fix ticket TP-1520 of release: :disk_full"
+
+    log = capture_log(fn -> assert MainWorkflows.passed(build(%{attempt: 2}), Keyword.put(opts, :run_store, DownStore)) == :ok end)
+    assert log =~ "Could not record the pass of release on main in symphony: :disk_full"
+
+    # A flaky fix ticket that fails again and cannot take back its failure's title is added to all the same.
+    put_fix("release", %{identifier: "TP-1520", sha: "0000000011111111222222223333333344444444", attempt: 1, red: false, flaky: true})
+    put_issue("TP-1520", "Todo")
+    Process.put({:main_workflows_reply, :retitle}, {:error, :linear_down})
+    log = capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(build(), opts) end)
+    assert log =~ "Could not give the fix ticket TP-1520 back its failure title: :linear_down"
   end
 
   test "the ticket is filed under the configured repo whose repository sent the delivery, never the primary one", %{opts: opts} do
@@ -543,8 +553,62 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert body =~ "The workflow `backend-ci` failed again on `main`. This ticket is back at the top of the queue."
       assert body =~ "* `#{test}` at `test/symphony_elixir/qa_seed_test.exs:155`"
       assert_received {:move, "TP-1520", :top}
+      # Red again, it takes back the failure's title and is no longer flaky.
+      assert_received {:retitle, "TP-1520", "backend-ci failed on main: Run coverage partition"}
+      refute Map.get(fix_of("symphony", "backend-ci"), :flaky)
       refute_received {:create, _attrs, _opts}
       assert [%{workflow: "backend-ci", fix_ticket: "TP-1520"}] = MainWorkflows.red_workflows(opts)
+    end
+
+    test "a pass delivered while the failure's evidence is still read turns the workflow green once the failure is recorded", %{opts: opts} do
+      put_issue("TP-1520", "Todo")
+      answers = gh_jobs(coverage_failed())
+
+      # The rerun's pass arrives while the failed job's log is read: no red fix is recorded yet.
+      reading = fn pass ->
+        fn
+          ["api", "repos/acme/symphony/actions/jobs/" <> _log] = args, gh_opts ->
+            assert MainWorkflows.passed(pass, opts) == :ok
+            answers.(args, gh_opts)
+
+          args, gh_opts ->
+            answers.(args, gh_opts)
+        end
+      end
+
+      log = capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), Keyword.put(opts, :gh_runner, reading.(run(%{attempt: 2})))) end)
+      assert log =~ "The workflow backend-ci passed when rerun on #{@sha} with no change in symphony: flaky"
+      assert_received {:create, _attrs, _opts}
+      assert_received {:retitle, "TP-1520", "Flaky in CI: Report coverage (backend-ci)"}
+      assert_received {:attach, "TP-1520", _flaky_comment}
+      assert_received {:move, "TP-1520", :end}
+      assert %{red: false, flaky: true} = fix_of("symphony", "backend-ci")
+      assert MainWorkflows.red_workflows(opts) == []
+
+      # The next failure, on a later merge, meets a pass of a later run still: added to the ticket, then green again.
+      second = run(%{sha: "1111111122222222333333334444444455555555", run_id: "41086214900", number: 3013})
+      later = run(%{sha: "2222222233333333444444445555555566666666", run_id: "41086214950", number: 3014})
+      log = capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(second, Keyword.put(opts, :gh_runner, reading.(later))) end)
+      assert log =~ "The workflow backend-ci passed again on 2222222233333333444444445555555566666666 in symphony"
+      assert_received {:attach, "TP-1520", _failed_again}
+      assert_received {:retitle, "TP-1520", "backend-ci failed on main: Report coverage"}
+      assert_received {:move, "TP-1520", :top}
+      assert_received {:attach, "TP-1520", passed_comment}
+      assert passed_comment =~ "passed"
+      assert %{red: false, sha: "1111111122222222333333334444444455555555"} = fix_of("symphony", "backend-ci")
+
+      # A pass kept from before a failure, or one of an older run, never turns it green.
+      third = run(%{sha: "3333333344444444555555556666666677777777", run_id: "41086215000", number: 3015})
+      older = run(%{sha: "0000000011111111222222223333333344444444", run_id: "41086214000", number: 3001})
+      capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(third, Keyword.put(opts, :gh_runner, reading.(older))) end)
+      assert %{red: true, sha: "3333333344444444555555556666666677777777"} = fix_of("symphony", "backend-ci")
+      assert [%{workflow: "backend-ci"}] = MainWorkflows.red_workflows(opts)
+
+      # Nor one of the same commit whose attempt is unknown.
+      fourth = run(%{sha: "4444444455555555666666667777777788888888", run_id: "41086215100", number: 3016})
+      unknown = %{fourth | attempt: nil, number: 3015}
+      capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(fourth, Keyword.put(opts, :gh_runner, reading.(unknown))) end)
+      assert %{red: true, sha: "4444444455555555666666667777777788888888"} = fix_of("symphony", "backend-ci")
     end
 
     test "a flaky failure's steps that fail are logged and the others go on; a closed ticket is left alone", %{opts: opts} do

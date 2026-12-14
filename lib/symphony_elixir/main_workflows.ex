@@ -57,10 +57,13 @@ defmodule SymphonyElixir.MainWorkflows do
       but it is no longer red on `main`: it is retitled to name the flaky tests (`Flaky in CI: …`,
       `SymphonyElixir.SelfHeal.Fixer.retitle/3`), a comment says the rerun passed with its link,
       and it moves from the top of the queue to its end, where a new ticket goes. Only a failure
-      still red keeps the top: the workflow's next failure adds to the same ticket and moves it back
-      there;
+      still red keeps the top: the workflow's next failure adds to the same ticket, gives it back the
+      failure's title and moves it back there;
     * the workflow is red from its failure until a later run passes or its fix ticket is terminal;
-      `red_workflows/1` lists the red ones, each with its fix ticket, for the state payload.
+      `red_workflows/1` lists the red ones, each with its fix ticket, for the state payload. A pass
+      delivered while a failure's evidence is still read counts all the same: the newest pass of each
+      workflow is kept (`{:main_workflow_passes, repo_key}`), and a failure recorded after a pass of
+      a later run, or of a later attempt of its own run, turns green at once.
 
   For the `release` workflow, a pass is also read from the builds `SymphonyElixir.ReleaseBuild`
   keeps (the failed commit's and the newest merge's) by `reconcile/3`, in case the delivery was
@@ -84,6 +87,10 @@ defmodule SymphonyElixir.MainWorkflows do
   alias SymphonyElixir.Repo.Status, as: RepoStatus
 
   @key :main_workflow_fixes
+  # The newest pass seen of each workflow, per repo: a failure recorded after it is green at once.
+  @passes_key :main_workflow_passes
+  # What a kept pass holds: what its comment and later checks read, never a build's options.
+  @pass_fields [:sha, :repo, :workflow, :path, :trigger, :url, :run_id, :number, :attempt]
   # Where the release gate kept its one fix ticket per repo before every workflow had its own.
   @gate_key :release_gate_fix
   @carry_over_marker "main_workflow_fixes_carry_over_v1"
@@ -242,7 +249,14 @@ defmodule SymphonyElixir.MainWorkflows do
 
   # A redelivery of the run and attempt the ticket already carries adds nothing.
   defp file_or_attach(repo_key, %{identifier: identifier} = fix, run, opts) do
-    if same_run?(fix, run), do: {:attached, identifier}, else: attach(repo_key, identifier, run, opts)
+    if same_run?(fix, run), do: {:attached, identifier}, else: attach(repo_key, fix, run, opts)
+  end
+
+  # A flaky fix ticket that fails again is red again: it takes back the failure's title (its record
+  # no longer says `flaky`, `red/3`).
+  defp unflake(identifier, run, opts) do
+    with {:error, reason} <- fixer(opts).retitle(identifier, title(run), opts),
+         do: Logger.warning("Could not give the fix ticket #{identifier} back its failure title: #{inspect(reason)}")
   end
 
   defp same_run?(fix, run) do
@@ -271,32 +285,95 @@ defmodule SymphonyElixir.MainWorkflows do
   """
   @spec passed(run(), keyword()) :: :green | :ok
   def passed(%{sha: sha, workflow: workflow} = run, opts) when is_binary(sha) and is_binary(workflow) do
-    with repo_key when is_binary(repo_key) <- repo_key(Map.get(run, :repo), opts),
-         %{red: true} = fix <- fix(repo_key, workflow, opts),
-         true <- later?(run, fix) do
-      green(repo_key, run, fix, opts)
-    else
-      _not_red_or_older -> :ok
+    case repo_key(Map.get(run, :repo), opts) do
+      repo_key when is_binary(repo_key) ->
+        turned = locked(repo_key, workflow, fn -> see_pass_and_turn(repo_key, run, opts) end)
+        tell_green(turned, repo_key, run, opts)
+
+      nil ->
+        :ok
     end
   end
 
   def passed(_run, _opts), do: :ok
 
-  defp green(repo_key, %{sha: sha, workflow: workflow} = run, %{identifier: identifier} = fix, opts) do
-    flaky? = Map.get(fix, :sha) == sha
+  defp see_pass_and_turn(repo_key, %{workflow: workflow} = run, opts) do
+    see_pass(repo_key, run, opts)
 
-    if flaky? do
+    with %{red: true} = fix <- fix(repo_key, workflow, opts),
+         true <- later?(run, fix),
+         do: turn_green(repo_key, run, fix, opts),
+         else: (_not_red_or_older -> nil)
+  end
+
+  defp green(repo_key, run, fix, opts), do: repo_key |> turn_green(run, fix, opts) |> tell_green(repo_key, run, opts)
+
+  # Records the workflow green after its fix ticket's failure: flaky when `run` passed on the commit
+  # that failed, with no change. What it says is told after (`tell_green/4`), outside any lock.
+  defp turn_green(repo_key, %{sha: sha, workflow: workflow}, fix, opts) do
+    if Map.get(fix, :sha) == sha do
       remember(repo_key, workflow, Map.merge(fix, %{red: false, flaky: true}), opts)
-      Logger.warning("#{what(run)} passed when rerun on #{sha} with no change in #{repo_key}: flaky")
-      tell_flaky(identifier, run, fix, opts)
+      {:flaky, fix}
     else
       remember(repo_key, workflow, %{fix | red: false}, opts)
-      Logger.warning("#{what(run)} passed again on #{sha} in #{repo_key}")
-      tell_passed(identifier, run, fix, opts)
+      {:passed, fix}
     end
+  end
 
+  defp tell_green({:flaky, %{identifier: identifier} = fix}, repo_key, run, opts) do
+    Logger.warning("#{what(run)} passed when rerun on #{run.sha} with no change in #{repo_key}: flaky")
+    tell_flaky(identifier, run, fix, opts)
     :green
   end
+
+  defp tell_green({:passed, %{identifier: identifier} = fix}, repo_key, run, opts) do
+    Logger.warning("#{what(run)} passed again on #{run.sha} in #{repo_key}")
+    tell_passed(identifier, run, fix, opts)
+    :green
+  end
+
+  defp tell_green(nil, _repo_key, _run, _opts), do: :ok
+
+  # A failure's evidence is read before its fix ticket is filed or added to, which takes a while: a
+  # pass delivered meanwhile finds no red fix to turn green. So every pass is kept, the newest per
+  # workflow, and a failure recorded red after a pass that is proven later (`caught_up?/2`) turns
+  # green at once, as if the pass came after it. The recording and the pass's check hold the same
+  # lock, so exactly one of them sees the other.
+  defp see_pass(repo_key, %{workflow: workflow} = run, opts) do
+    keep = fn passes ->
+      passes = passes || %{}
+      if caught_up?(Map.get(passes, workflow), run), do: passes, else: Map.put(passes, workflow, Map.take(run, @pass_fields))
+    end
+
+    with {:error, reason} <- store(opts).update_github_updates(passes_key(repo_key), keep),
+         do: Logger.warning("Could not record the pass of #{workflow} on #{@branch} in #{repo_key}: #{inspect(reason)}")
+  end
+
+  # Records `fix`, the workflow's failure, red; and turns it green at once when a pass seen before
+  # it is later. Returns what `tell_green/4` tells and the pass that turned it, or nil.
+  defp record_red(repo_key, %{workflow: workflow}, fix, opts) do
+    locked(repo_key, workflow, fn ->
+      remember(repo_key, workflow, fix, opts)
+
+      with %{^workflow => pass} <- store(opts).get_github_updates(passes_key(repo_key)),
+           true <- caught_up?(pass, fix),
+           do: {turn_green(repo_key, pass, fix, opts), pass},
+           else: (_no_later_pass -> nil)
+    end)
+  end
+
+  defp tell_caught_up(nil, _repo_key, _opts), do: :ok
+  defp tell_caught_up({turned, pass}, repo_key, opts), do: tell_green(turned, repo_key, pass, opts)
+
+  # Whether `pass` is proven later than `failure`: a later attempt of the same commit's run, or a
+  # later run. Unlike `later?/2`, nothing unknown counts, since a pass kept from long ago must never
+  # turn a new failure green.
+  defp caught_up?(%{sha: sha, attempt: attempt}, %{sha: sha, attempt: failed}) when is_integer(attempt) and is_integer(failed), do: attempt > failed
+  defp caught_up?(%{sha: sha}, %{sha: sha}), do: false
+  defp caught_up?(%{number: number}, %{number: failed}) when is_integer(number) and is_integer(failed), do: number > failed
+  defp caught_up?(_pass, _failure), do: false
+
+  defp locked(repo_key, workflow, fun), do: :global.trans({{__MODULE__, repo_key, workflow}, self()}, fun)
 
   # A pass of the commit that failed is a rerun when its attempt is later than the failed one's (or
   # either is unknown); an older run says nothing about the workflow now. A run whose number is
@@ -489,8 +566,9 @@ defmodule SymphonyElixir.MainWorkflows do
 
     case fixer(opts).create(attrs, Keyword.put(opts, :priority, @urgent)) do
       {:ok, %{identifier: identifier}} when is_binary(identifier) ->
-        remember(scope, run.workflow, red(identifier, run, evidence), opts)
+        caught_up = record_red(scope, run, red(identifier, run, evidence), opts)
         Logger.warning("#{what(run)} failed on #{run.sha} (#{place(run)}); filed #{identifier} to fix it, first in the queue")
+        tell_caught_up(caught_up, scope, opts)
         {:filed, identifier}
 
       {:error, reason} ->
@@ -503,14 +581,16 @@ defmodule SymphonyElixir.MainWorkflows do
     end
   end
 
-  defp attach(scope, identifier, run, opts) do
+  defp attach(scope, %{identifier: identifier} = fix, run, opts) do
     evidence = evidence(scope, run, opts)
 
     case fixer(opts).attach(identifier, comment(run, evidence), opts) do
       :ok ->
-        remember(scope, run.workflow, red(identifier, run, evidence), opts)
+        caught_up = record_red(scope, run, red(identifier, run, evidence), opts)
         Logger.warning("#{what(run)} failed again on #{run.sha} (#{place(run)}); added it to #{identifier}")
+        if Map.get(fix, :flaky), do: unflake(identifier, run, opts)
         move(identifier, :top, opts)
+        tell_caught_up(caught_up, scope, opts)
         {:attached, identifier}
 
       {:error, reason} ->
@@ -573,6 +653,7 @@ defmodule SymphonyElixir.MainWorkflows do
   end
 
   defp key(repo_key), do: {@key, repo_key}
+  defp passes_key(repo_key), do: {@passes_key, repo_key}
 
   defp terminal?(state, opts) when is_binary(state) do
     normalized = normalize(state)
