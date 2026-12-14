@@ -215,9 +215,28 @@ private struct Home {
         throw stop("no row past number \(number) shows however far Home scrolls")
     }
 
+    /// Scrolls until every one of `elements` is whole on the page and clear of the bands at its top and bottom edges
+    /// where a drag scrolls the list (HomeQueueDrag.edge, 48 pt): a row cut by the page's edge is hittable in its shown
+    /// part while its middle, where a drag takes it, lies off the page.
     private func bringIntoView(_ elements: XCUIElement...) {
         for element in elements { XCTAssertTrue(element.waitForExistence(timeout: 10), "\(element) is not on Home") }
-        for _ in 0..<10 where !elements.allSatisfy(\.isHittable) { page.scroll(byDeltaX: 0, deltaY: -150) }
+        let clear = 56.0
+        // The points the rows move for one unit of a scroll's delta, measured at each scroll.
+        var pointsPerUnit = 1.0
+        for _ in 0..<12 {
+            let shown = page.frame
+            let top = elements.map(\.frame.minY).min() ?? shown.minY
+            let bottom = elements.map(\.frame.maxY).max() ?? shown.maxY
+            // Negative moves the rows up; the middle of the room left once both bands are clear.
+            let lowest = shown.minY + clear - top, highest = shown.maxY - clear - bottom
+            guard lowest <= highest, !(lowest <= 0 && highest >= 0) else { break }
+            let move = (lowest + highest) / 2
+            page.scroll(byDeltaX: 0, deltaY: move / pointsPerUnit)
+            let moved = (elements.map(\.frame.minY).min() ?? top) - top
+            if abs(moved) > 4 { pointsPerUnit = moved / (move / pointsPerUnit) }
+            if abs(moved) <= 4, abs(move) > 4 { break }
+        }
+        XCTAssertTrue(elements.allSatisfy(\.isHittable), "\(elements) are not all on Home's page; \(seen())")
     }
 
     // MARK: Expecting
