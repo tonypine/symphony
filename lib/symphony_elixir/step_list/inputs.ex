@@ -14,11 +14,13 @@ defmodule SymphonyElixir.StepList.Inputs do
       on any host). An entry reads the files its globs name (`files`, `test_files`, `when`); every
       file directly in its `dir`, not in a folder of it, since a tool reads its configuration from
       where it runs (`.credo.exs`, `.formatter.exs`, `mix.exs`, `Package.swift`, a `Makefile`) and
-      the manifest names no such file; and, unless the manifest states its scope (a check's
-      `files`, a generated step's `when`), every file under its `dir` (the repository's root by
-      default; all of it when the `dir` can't be read) that is no end-to-end suite's file
-      (`products[].e2e.test_files`): a test runner reads the code its tests exercise, which no glob
-      of it names. Files the toolchain ignores are no entry's inputs.
+      the manifest names no such file; and, unless the manifest states its scope (the `files` of a
+      check whose command is given them, `{files}` or `{sources}`; a generated step's `when`),
+      every file under its `dir` (the repository's root by default; all of it when the `dir` can't
+      be read) that is no end-to-end suite's file (`products[].e2e.test_files`): a test runner reads
+      the code its tests exercise, and a check run on the whole project (`mix format
+      --check-formatted`, `mix compile`) what its tool's configuration names, which no glob names.
+    * Files the toolchain ignores (`toolchain.ignore`) are no step's inputs.
     * The End-to-end tests step reads the paths of the products whose suite it runs
       (`SymphonyElixir.StepList.e2e_products/2`).
     * A step whose inputs no file states reads everything (`stated?/1`): the tests that failed last
@@ -53,6 +55,8 @@ defmodule SymphonyElixir.StepList.Inputs do
   """
   @spec reads_any?(Step.t(), RepoManifest.t(), [String.t()]) :: boolean()
   def reads_any?(%Step{} = step, %RepoManifest{} = manifest, files) do
+    files = Enum.reject(files, &matches?(&1, ignored(manifest)))
+
     cond do
       not stated?(step) -> true
       Enum.any?(files, &shared?/1) -> true
@@ -61,18 +65,16 @@ defmodule SymphonyElixir.StepList.Inputs do
     end
   end
 
+  defp ignored(%RepoManifest{toolchains: [%Toolchain{ignore: ignore} | _rest]}), do: ignore
+  defp ignored(%RepoManifest{}), do: []
+
   defp shared?(file), do: file == @manifest_path or Path.basename(file) in Lockfiles.names() or Path.basename(file) in @tool_versions_files
 
-  defp box_reads_any?(step, %RepoManifest{toolchains: [%Toolchain{} = toolchain | _rest]} = manifest, files) do
+  defp box_reads_any?(step, manifest, files) do
     suite_files = StepList.e2e_test_files(manifest)
     entries = StepList.manifest_entries(step, manifest)
-
-    files
-    |> Enum.reject(&matches?(&1, toolchain.ignore))
-    |> Enum.any?(fn file -> Enum.any?(entries, &entry_reads?(&1, step, file, suite_files)) end)
+    Enum.any?(files, fn file -> Enum.any?(entries, &entry_reads?(&1, step, file, suite_files)) end)
   end
-
-  defp box_reads_any?(_step, _manifest, _files), do: false
 
   defp entry_reads?(entry, step, file, suite_files) do
     named = Enum.concat([entry["files"] || [], entry["test_files"] || [], entry["when"] || []])
@@ -80,9 +82,17 @@ defmodule SymphonyElixir.StepList.Inputs do
     matches?(file, named) or in_dir_root?(entry, file) or under_its_dir?
   end
 
-  # A check names its scope with `files`, a generated step with `when`.
+  # A generated step names its scope with `when`. A check names it with `files` only when its
+  # command is given them (`{files}`, `{sources}`): a check run on the whole project
+  # (`mix format --check-formatted`, `mix compile`) reads what its tool's own configuration says,
+  # which its `files` only trigger.
   defp scope_stated?(entry, %Step{box: :generated}), do: is_map_key(entry, "when")
-  defp scope_stated?(entry, %Step{box: box}) when box in [:fast, :types], do: is_map_key(entry, "files")
+
+  defp scope_stated?(entry, %Step{box: box}) when box in [:fast, :types] do
+    command = entry["check"] || entry["fix"]
+    is_map_key(entry, "files") and (ProjectFiles.uses?(command, :files) or ProjectFiles.uses?(command, :sources))
+  end
+
   defp scope_stated?(_entry, _step), do: false
 
   # A tool reads its configuration from the directory it runs in (`.credo.exs`, `mix.exs`,

@@ -1364,7 +1364,10 @@ defmodule SymphonyElixir.PhaseStepsTest do
     end
 
     test "a step of the central list is not run again on a later head of its run that changed none of its inputs; an input, another run or an unread diff runs it", ctx do
-      steps = StepList.steps(:rework, @format_only)
+      # A check given its files reads only those (a whole-project one reads its whole dir).
+      [format] = hd(@format_only.toolchains).format
+      manifest = put_in(@format_only.toolchains, [%Toolchain{host: :linux, format: [%{format | "check" => "mix format {files}"}]}])
+      steps = StepList.steps(:rework, manifest)
       parent = self()
 
       # The files changed since the pass, as git answers them in the workspace; nil when git can't.
@@ -1380,12 +1383,12 @@ defmodule SymphonyElixir.PhaseStepsTest do
         end
 
         on_head = %{run_id: run_id, changes: %{@clean | head: head}, command_runner: runner}
-        context = context(ctx, %{}, Map.merge(%{manifest: @format_only, steps: steps}, on_head))
+        context = context(ctx, %{}, Map.merge(%{manifest: manifest, steps: steps}, on_head))
         PhaseSteps.run_machine_step(step(steps, "fast_checks"), context)
       end
 
       assert inputs_run.("run-1", "1111111122222222", []) == :passed
-      assert_received {:ran, "mix format --check-formatted"}
+      assert_received {:ran, "mix format lib/symphony_elixir/foo.ex"}
 
       # Only a file no entry of the step reads changed since: the pass stands.
       assert inputs_run.("run-1", "3333333344444444", ["docs/notes.md"]) == :skipped
@@ -1396,13 +1399,13 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       # Another run, a diff git can't read, a lockfile or one of the step's files: it runs again.
       assert inputs_run.("run-2", "5555555566666666", ["docs/notes.md"]) == :passed
-      assert_received {:ran, "mix format --check-formatted"}
+      assert_received {:ran, "mix format lib/symphony_elixir/foo.ex"}
       assert inputs_run.("run-2", "7777777788888888", nil) == :passed
-      assert_received {:ran, "mix format --check-formatted"}
+      assert_received {:ran, "mix format lib/symphony_elixir/foo.ex"}
       assert inputs_run.("run-2", "9999999900000000", ["mix.lock"]) == :passed
-      assert_received {:ran, "mix format --check-formatted"}
+      assert_received {:ran, "mix format lib/symphony_elixir/foo.ex"}
       assert inputs_run.("run-2", "aaaaaaaabbbbbbbb", ["lib/symphony_elixir/foo.ex"]) == :passed
-      assert_received {:ran, "mix format --check-formatted"}
+      assert_received {:ran, "mix format lib/symphony_elixir/foo.ex"}
     end
 
     test "a step of phases is never reused on another head: what it reads is not stated", ctx do

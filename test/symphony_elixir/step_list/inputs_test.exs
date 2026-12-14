@@ -15,7 +15,7 @@ defmodule SymphonyElixir.StepList.InputsTest do
         host: :linux,
         ignore: ["_build/**"],
         install: [%{"run" => "mise install", "source" => "s"}],
-        format: [%{"name" => "mix format", "check" => "mix format --check-formatted", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "mix-format", "source" => "s"}],
+        format: [%{"name" => "mix format", "check" => "mix format {files}", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "mix-format", "source" => "s"}],
         lint: [%{"name" => "everything", "check" => "lint-all", "cost" => "fast", "dir" => "tools", "tool" => "other", "source" => "s"}],
         types: [%{"name" => "per module", "check" => "check", "dir" => "{module_dir}", "cost" => "fast", "tool" => "other", "source" => "s"}],
         generated: [%{"name" => "schema", "run" => "make schema", "when" => ["schema/**"], "source" => "s"}],
@@ -49,6 +49,18 @@ defmodule SymphonyElixir.StepList.InputsTest do
     for file <- [".symphony/manifest.yml", "mix.lock", "app/Package.resolved", "mise.toml", ".xcode-version"],
         id <- ["fast_checks", "build", "tests_changed", "e2e_tests"],
         do: assert(reads?(id, [file]), "#{file} should be an input of #{id}")
+  end
+
+  test "a check run on the whole project reads its whole dir: its files only trigger it" do
+    format = %{"check" => "mix format --check-formatted", "files" => ["lib/**/*.ex"], "cost" => "fast", "source" => "s"}
+    whole = put_in(@manifest.toolchains, [%{hd(@manifest.toolchains) | format: [format]}])
+    assert reads?("fast_checks", ["test/support/helper.ex"], whole)
+    refute reads?("fast_checks", ["test/support/helper.ex"])
+    refute reads?("fast_checks", ["app/UITests/HomeTests.swift"], whole)
+  end
+
+  test "a file the toolchain ignores is no step's input, a lockfile or the products' path included" do
+    for id <- ["fast_checks", "types", "tests_related", "e2e_tests"], do: refute(reads?(id, ["_build/dev/mix.lock", "_build/app/a.swift"]), id)
   end
 
   test "a check whose files the manifest names reads those; one that names none reads its dir; one whose dir can't be read reads everything" do
@@ -108,6 +120,16 @@ defmodule SymphonyElixir.StepList.InputsTest do
 
     # A change to the app's sources is read by the Swift tests, the gallery check and the end-to-end tests.
     assert reads?("tests_related", ["macos/Sources/SymphonyBarCore/QAMode.swift"], manifest)
+
+    # A project the suite's tool generated is ignored: it reruns nothing, whatever its name.
+    generated = ["macos/UITests/SymphonyWindowTests.xcodeproj/project.pbxproj", "macos/UITests/SymphonyE2ETests.xcodeproj/project.pbxproj"]
+    for id <- ~w(fast_checks types tests_related e2e_tests), do: refute(reads?(id, generated, manifest), id)
+
+    # The whole-project checks read what their tools' configuration names, beyond their files' globs:
+    # mix format's inputs (test/**/*.ex) and the templates mix compile embeds (@external_resource).
+    assert reads?("fast_checks", ["test/support/foo.ex"], manifest)
+    assert reads?("types", ["priv/playbook/x.liquid"], manifest)
+    assert reads?("types", ["priv/skills/a/SKILL.md"], manifest)
 
     # Their configuration is read too: the package's, the gallery's Makefile, the Elixir checks'.
     assert reads?("tests_related", ["macos/Package.swift"], manifest)

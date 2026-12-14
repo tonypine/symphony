@@ -201,7 +201,7 @@ toolchain:
     - "priv/static/assets/**"
     - "macos/build/**"
     - "macos/.build/**"
-    - "macos/UITests/SymphonyE2ETests.xcodeproj/**"
+    - "macos/UITests/*.xcodeproj/**"
   format:
     - name: mix format
       check: mix format --check-formatted
