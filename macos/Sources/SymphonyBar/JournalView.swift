@@ -256,8 +256,6 @@ struct JournalView: View {
                 show: { id in reveal(id, scrollTo: scrollTo) }, hover: { highlighted = $0 }, openMention: openMention
             )
         }
-        // The window bar's sidebar toggle starts where the reports do (SY-46).
-        .pageContentEdge()
         .padding(.horizontal, DesignTokens.Space.s5)
         .padding(.bottom, DesignTokens.Space.s5)
         .frame(maxWidth: .infinity, alignment: .top)

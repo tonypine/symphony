@@ -249,8 +249,9 @@ public struct BarGlass: View {
 /// The page column under the window bar (SY-46): the bar is the column's first row and the page the rest, so the page
 /// starts under the bar's hairline and nothing scrolls behind its controls. The bar is drawn in front of the page, so
 /// what hangs under it (Find a ticket's results) stays over the page. The page names its content edge with
-/// `pageContentEdge()`, measured from the column's leading edge; the bar gets it to start the sidebar toggle's glyph
-/// there, and gets the pages' `--space-8` while the page names none.
+/// `pageContentEdge()`, measured from the column's leading edge; the bar gets the edge the shown page names (see
+/// `PageContentEdgeKey` for which one when it names several) to start the sidebar toggle's glyph there, and gets the
+/// pages' `--space-8` while the page names none.
 public struct WindowBarPage<Bar: View, Page: View>: View {
     let bar: (Double) -> Bar
     let page: Page
@@ -269,43 +270,62 @@ public struct WindowBarPage<Bar: View, Page: View>: View {
             page
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .environment(\.pageContentEdgeSink, PageContentEdgeSink { contentEdge = $0 })
+                .onPreferenceChange(PageContentEdgeKey.self) { contentEdge = $0?.edge }
         }
-        .coordinateSpace(.named(PageContentEdgeSink.space))
+        .coordinateSpace(.named(PageContentEdgeKey.space))
     }
 }
 
-/// Where the page tells the window bar its content edge (SY-46): nil when the page that named one goes away.
-struct PageContentEdgeSink {
+/// Who names a page's content edge: the page itself, or a control bar at its top. The page's own edge wins.
+public enum PageContentEdgeSource: Int, Comparable, Sendable {
+    case controlBar
+    case page
+
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// One content edge a shown view names, in the window bar page's space.
+struct PageContentEdge: Equatable {
+    let source: PageContentEdgeSource
+    let edge: Double
+}
+
+/// The page's content edge as the window bar reads it (SY-46). It is a preference, so a view that goes away takes its
+/// edge with it and nothing has to clear it. When the shown views name several edges, the page's own edge wins over a
+/// control bar's, and among edges from the same source the first in the page's order (from the top) wins; nil when no
+/// shown view names one.
+struct PageContentEdgeKey: PreferenceKey {
     /// The coordinate space the edge is measured in: the window bar page's column.
     static let space = "window-bar-page"
 
-    let report: (Double?) -> Void
-    init(_ report: @escaping (Double?) -> Void) { self.report = report }
+    static let defaultValue: PageContentEdge? = nil
+
+    static func reduce(value: inout PageContentEdge?, nextValue: () -> PageContentEdge?) {
+        guard let next = nextValue() else { return }
+        if let current = value, current.source >= next.source { return }
+        value = next
+    }
 }
 
-extension EnvironmentValues {
-    @Entry var pageContentEdgeSink: PageContentEdgeSink?
-}
-
-/// Reports the leading edge of the view it modifies, in the window bar page's space, while it is shown.
+/// Names the leading edge of the view it modifies, in the window bar page's space, while it is shown.
 private struct PageContentEdgeReporter: ViewModifier {
-    @Environment(\.pageContentEdgeSink) private var sink
+    let source: PageContentEdgeSource
+    @State private var edge: Double?
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: Double.self) { Double($0.frame(in: .named(PageContentEdgeSink.space)).minX) } action: {
-                sink?.report($0)
+            .onGeometryChange(for: Double.self) { Double($0.frame(in: .named(PageContentEdgeKey.space)).minX) } action: {
+                edge = $0
             }
-            .onDisappear { sink?.report(nil) }
+            .preference(key: PageContentEdgeKey.self, value: edge.map { PageContentEdge(source: source, edge: $0) })
     }
 }
 
 extension View {
     /// Names this view's leading edge as the page's content edge: the window bar's sidebar toggle starts its glyph
-    /// there (SY-46).
-    public func pageContentEdge() -> some View {
-        modifier(PageContentEdgeReporter())
+    /// there (SY-46). A control bar names it as `.controlBar`, which a page's own edge overrides.
+    public func pageContentEdge(_ source: PageContentEdgeSource = .page) -> some View {
+        modifier(PageContentEdgeReporter(source: source))
     }
 }
 

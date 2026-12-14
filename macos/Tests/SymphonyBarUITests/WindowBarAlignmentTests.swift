@@ -108,6 +108,129 @@ final class WindowBarAlignmentTests: XCTestCase {
         XCTAssertEqual(clear.map(Double.init), DesignTokens.WindowBar.defaultContentEdge)
     }
 
+    // MARK: - Which edge the bar gets
+
+    /// What the page column shows, changed while it is drawn.
+    private final class Shown: ObservableObject {
+        @Published var reporters: [(source: PageContentEdgeSource, inset: Double)]
+        init(_ reporters: [(source: PageContentEdgeSource, inset: Double)]) { self.reporters = reporters }
+    }
+
+    /// A page column whose bar is black up to the edge it was given, over a page of `shown`'s reporters, one under the
+    /// other, each starting `inset` pt from the column's leading edge.
+    private struct Reporters: View {
+        @ObservedObject var shown: Shown
+
+        var body: some View {
+            WindowBarPage { edge in
+                Color.clear.frame(width: edge, height: 10).background(Color.black).frame(maxWidth: .infinity, alignment: .leading)
+            } page: {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(shown.reporters.indices, id: \.self) { index in
+                        Color.clear.frame(height: 10)
+                            .pageContentEdge(shown.reporters[index].source)
+                            .padding(.leading, shown.reporters[index].inset)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(width: 1208, height: WindowBarAlignmentTests.height)
+        }
+    }
+
+    /// The edge the bar was given: the first clear column of its band.
+    private func barEdge(_ renderer: ImageRenderer<some View>) throws -> Double {
+        _ = renderer.cgImage
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        _ = renderer.cgImage
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        let clear = (0..<bitmap.pixelsWide).first { (bitmap.colorAt(x: $0, y: 22)?.alphaComponent ?? 0) < 0.5 }
+        return try XCTUnwrap(clear.map(Double.init))
+    }
+
+    private func renderer(_ shown: Shown) -> ImageRenderer<Reporters> {
+        let renderer = ImageRenderer(content: Reporters(shown: shown))
+        renderer.scale = 1
+        return renderer
+    }
+
+    func testAPagesOwnEdgeWinsOverItsControlBarsWhicheverComesFirst() throws {
+        XCTAssertEqual(try barEdge(renderer(Shown([(.controlBar, 24), (.page, 60)]))), 60)
+        XCTAssertEqual(try barEdge(renderer(Shown([(.page, 60), (.controlBar, 24)]))), 60)
+    }
+
+    func testOfTwoEdgesFromTheSameSourceTheFirstWins() throws {
+        XCTAssertEqual(try barEdge(renderer(Shown([(.page, 60), (.page, 20)]))), 60)
+        XCTAssertEqual(try barEdge(renderer(Shown([(.controlBar, 20), (.controlBar, 60)]))), 20)
+    }
+
+    func testWhenOneOfTwoReportersGoesAwayTheBarKeepsTheOneStillShown() throws {
+        let shown = Shown([(.controlBar, 24), (.page, 60)])
+        let renderer = renderer(shown)
+        XCTAssertEqual(try barEdge(renderer), 60)
+        // The page's own reporter goes (a filter empties the list): the control bar's edge stays, not the default.
+        shown.reporters = [(.controlBar, 24)]
+        XCTAssertEqual(try barEdge(renderer), 24)
+        // The other way round: the control bar goes and the page's edge stays.
+        shown.reporters = [(.controlBar, 24), (.page, 60)]
+        XCTAssertEqual(try barEdge(renderer), 60)
+        shown.reporters = [(.page, 60)]
+        XCTAssertEqual(try barEdge(renderer), 60)
+        // Nothing names an edge any more: the pages' sides.
+        shown.reporters = []
+        XCTAssertEqual(try barEdge(renderer), DesignTokens.WindowBar.defaultContentEdge)
+    }
+
+    func testSwitchingPagesTheEdgeFollowsEachPageAndNeverFallsBackWhileOneNamesIt() throws {
+        let home: [(source: PageContentEdgeSource, inset: Double)] = [(.page, 100)]
+        let controlBarPage: [(source: PageContentEdgeSource, inset: Double)] = [(.controlBar, DesignTokens.ControlBar.pageInset)]
+        let shown = Shown(home)
+        let renderer = renderer(shown)
+        XCTAssertEqual(try barEdge(renderer), 100)
+        shown.reporters = controlBarPage
+        XCTAssertEqual(try barEdge(renderer), DesignTokens.ControlBar.pageInset)
+        shown.reporters = home
+        XCTAssertEqual(try barEdge(renderer), 100)
+        shown.reporters = controlBarPage
+        XCTAssertEqual(try barEdge(renderer), DesignTokens.ControlBar.pageInset)
+    }
+
+    /// The Journal as it lays out: its control bar at the top, which names the page's one edge, and its reports under
+    /// it (`--space-5` in), which name none; a filter that matches nothing takes the reports away.
+    private struct JournalShape: View {
+        @ObservedObject var shown: Shown
+
+        var body: some View {
+            WindowBarPage { edge in
+                Color.clear.frame(width: edge, height: 10).background(Color.black).frame(maxWidth: .infinity, alignment: .leading)
+            } page: {
+                VStack(spacing: 0) {
+                    ControlBar("Journal controls") { Text("Epic") }
+                    if !shown.reporters.isEmpty {
+                        Color.clear.frame(height: 200)
+                            .padding(.horizontal, DesignTokens.Space.s5)
+                            .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(width: 1208, height: 400)
+            .environment(\.offscreenSnapshot, true)
+        }
+    }
+
+    func testOnTheJournalTheToggleStartsWhereItsControlBarDoesWithOrWithoutReports() throws {
+        let shown = Shown([(.page, 0)])
+        let renderer = ImageRenderer(content: JournalShape(shown: shown))
+        renderer.scale = 1
+        XCTAssertEqual(try barEdge(renderer), DesignTokens.ControlBar.pageInset)
+        shown.reporters = []
+        XCTAssertEqual(try barEdge(renderer), DesignTokens.ControlBar.pageInset)
+        shown.reporters = [(.page, 0)]
+        XCTAssertEqual(try barEdge(renderer), DesignTokens.ControlBar.pageInset)
+    }
+
     func testWithTheSidebarFoldedTheToggleStillClearsTheWindowsButtons() throws {
         let width = CGFloat(DesignTokens.Layout.minWindowWidth - DesignTokens.Layout.collapsedSidebarWidth)
         let glyph = try firstInk(page(width: width, sidebarShown: false), width: width, rows: 8...36)
