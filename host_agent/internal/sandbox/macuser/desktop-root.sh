@@ -20,8 +20,11 @@ loginwindow=${LOGINWINDOW_PREFERENCES:-/Library/Preferences/com.apple.loginwindo
 if defaults read "$loginwindow" autoLoginUserScreenLocked >/dev/null 2>&1; then
   step defaults delete "$loginwindow" autoLoginUserScreenLocked
 fi
+# The user's domain holds the setting before its first login as after (the gui domain is there only during a
+# session); a session already running loses Notification Center now.
 for label in com.apple.notificationcenterui com.apple.notificationcenterui.agent com.apple.usernoted; do
-  step launchctl disable "gui/$uid/$label"
+  step launchctl disable "user/$uid/$label"
+  launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
 done
 
 if [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ]; then
@@ -32,6 +35,6 @@ if [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ]; then
   step defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
   step mdutil -a -i off
   step systemsetup -setusingnetworktime on
-  step sntp -sS time.apple.com
+  step sntp -t 5 -sS time.apple.com
 fi
 exit $failed

@@ -330,11 +330,11 @@ func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
 	argv := f.argv(t)
 	for _, want := range []string{
 		"defaults delete " + f.driver.LoginWindowPreferences + " " + lockedAtLogin,
-		"launchctl disable gui/501/com.apple.notificationcenterui",
+		"launchctl disable user/501/com.apple.notificationcenterui",
 		"pmset -a sleep 0 displaysleep 0 disksleep 0",
 		"defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false",
 		"mdutil -a -i off",
-		"sntp -sS time.apple.com",
+		"sntp -t 5 -sS time.apple.com",
 		"launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- /usr/bin/env HOME=" +
 			filepath.Join(f.driver.HomeRoot, DesktopUser) + " USER=symphony-desktop PATH=" + f.driver.ScriptPath + " /bin/bash -s",
 	} {

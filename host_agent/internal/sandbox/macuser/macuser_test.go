@@ -151,7 +151,7 @@ launchctl)
     exit 0 ;;
   esac
   # The desktop user's settings (desktopready.go), written as that user.
-  case "$1" in disable) exit 0 ;; esac
+  case "$1" in disable|bootout) exit 0 ;; esac
   # The desktop user's script (desktopready.go), on standard input.
   case "$*" in *"/bin/bash -s") cat > "$state/user-script"; env | sort > "$state/user-script-env"; [ ! -f "$state/user-script-fails" ]; exit ;; esac
   env | sort > "$state/env"

@@ -29,8 +29,9 @@ var desktopRootScript string
 //go:embed desktop-user.sh
 var desktopUserScript string
 
-// readyTimeout bounds readyDesktop, which runs under the desktop user's lock.
-const readyTimeout = time.Minute
+// scriptTimeout bounds each desktop script, which runs under the desktop user's lock: the two are
+// under the minute the agent's start gives the desktop user.
+const scriptTimeout = 25 * time.Second
 
 // scriptPath is the desktop scripts' PATH: ScriptPath, else macOS's own tools.
 func (d *Driver) scriptPath() string {
@@ -44,10 +45,10 @@ func (d *Driver) scriptPath() string {
 // login left in place stops it (and so the agent's start or a sandbox): a step that failed is logged,
 // and the desktop is still checked before each job.
 func (d *Driver) readyDesktop(ctx context.Context, user account) error {
-	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
-	defer cancel()
 	name := d.desktopUserName()
-	root := exec.CommandContext(ctx, "/bin/bash", "-s", name)
+	rootCtx, cancel := context.WithTimeout(ctx, scriptTimeout)
+	defer cancel()
+	root := exec.CommandContext(rootCtx, "/bin/bash", "-s", name)
 	root.Dir = "/"
 	root.Env = []string{"PATH=" + d.scriptPath(), "LOGINWINDOW_PREFERENCES=" + d.LoginWindowPreferences}
 	d.runDesktopScript(root, desktopRootScript, "the Mac's part")
@@ -58,7 +59,9 @@ func (d *Driver) readyDesktop(ctx context.Context, user account) error {
 	home := filepath.Join(d.HomeRoot, name)
 	argv := append([]string{"asuser", user.uid}, d.AsUser...)
 	argv = append(argv, user.uid, user.gid, "--", envTool, "HOME="+home, "USER="+name, "PATH="+d.scriptPath(), "/bin/bash", "-s")
-	own := exec.CommandContext(ctx, d.Tools.Launchctl, argv...)
+	userCtx, cancelUser := context.WithTimeout(ctx, scriptTimeout)
+	defer cancelUser()
+	own := exec.CommandContext(userCtx, d.Tools.Launchctl, argv...)
 	own.Dir = "/"
 	d.runDesktopScript(own, desktopUserScript, "the user's part")
 	return nil

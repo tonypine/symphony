@@ -12,6 +12,8 @@ uid=$(id -u)
 desktop="$(cd "$(dirname "$0")/../../host_agent/internal/sandbox/macuser" && pwd)"
 
 echo "== the Mac's part (desktop-root.sh)"
+# Without root, the lock at login and the Mac's sleep stay: nothing else here makes up for it.
+sudo -n true 2>/dev/null || { echo "!! the Mac's part needs passwordless sudo for $(id -un)"; exit 1; }
 sudo -n bash "$desktop/desktop-root.sh" "$(id -un)" || echo "!! the Mac's part failed in places (above)"
 echo "== the user's part (desktop-user.sh)"
 bash "$desktop/desktop-user.sh" || echo "!! the user's part failed in places (above)"
