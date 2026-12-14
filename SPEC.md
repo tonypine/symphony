@@ -644,7 +644,8 @@ Director's free move into any phase, with its note, or the Conductor's own move 
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
 `failed`, both required, and optionally `skipped`, `duration_ms`, the test `files` that ran, the `failed_files` among them and their `tests_not_run`, skipped or excluded, when the framework names them;
-the `run_tests` tool alone records it, from its test framework's results, so each one is a test run
+the `run_tests` tool records it, from its test framework's results, and the `run_e2e_tests` tool
+with the `product`, the end-to-end `tests` it ran and the `failed_tests` among them, so each one is a test run
 Symphony saw), `checks.ran` (one call of the
 `run_checks` tool, which alone records it: how many `findings` its static checks returned and how
 many files it `formatted`), `code.looked` (one lookup of a Conductor turn's `code_search` or
@@ -3438,7 +3439,8 @@ changed, and is skipped otherwise; a suite that needs the desktop runs only as a
 macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
 run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
 suite is the ticket's: the step never runs it again on the commit the ticket branched from, whose
-CI already ran it (a red base branch is Symphony's own watch, which files its fix ticket). A step out of time offers no way past it, and a step that could not run (no desktop to
+CI already ran it (a red base branch is Symphony's own watch, which files its fix ticket); its failing output
+points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the turn. A step out of time offers no way past it, and a step that could not run (no desktop to
 run a suite on, the host refused it, a suite that could not start) pauses on a Question, so it never
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
@@ -6022,6 +6024,15 @@ Scoped GitHub tool extension contract:
   result on the ticket as `tests.ran` with the files that ran. It MUST take files and never test
   names: the service picks the tests from the files' own contents, MUST run the whole target when it
   cannot read them all, and MUST NOT count a file the host does not build, or may not build, as run.
+- `run_e2e_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST
+  take a product of the repository's manifest and 1 to 10 XCUITest tests (`<Class>/<test>` or
+  `<Class>`, nothing that is not a Swift name), MUST run only an XCUITest suite that needs the
+  desktop, as `-only-testing:<scheme>/<test>` after the suite's own line, after the manifest's
+  `prepare` commands and as a desktop job of the macOS host, the way the End-to-end tests step runs
+  it, and MUST refuse, saying why, a run with no host desktop or any other suite (the manifest gives
+  no generic way to pick some tests of one). It MUST apply `run_tests`' limits by test, read from the
+  `tests.ran` it records with the product, the tests and the failed ones, and MUST return the counts
+  and the failing tests with their messages only, bounded; a call with no result records nothing.
 - `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and
   line, as the service itself picks them, saying so when it cannot list them.
 - A test step whose command passes MUST pass when it was given no test file, saying when no test ran

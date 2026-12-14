@@ -3713,7 +3713,9 @@ before Hand off and nothing is pushed; the answer runs it again, or sends the pe
 it): no separate Unblock is needed, whatever option the person
 picks. A v5 manifest's end-to-end tests (`macos/Tests/window-tests.json`) are read once, when the
 manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
-frontend product.
+frontend product. To check a fix to a failing XCUITest test without waiting for the whole step list,
+the agent runs that test alone during its turn with the `run_e2e_tests` tool (below); the step's
+failing output says so.
 
 The `failed_check` step is the CI Fix run's (TP-1555):
 it runs again, on the run's new commit, what failed on GitHub, so no run pushes a CI fix it has not
@@ -4217,6 +4219,28 @@ runs nothing. For each file it answers its `tests`, each with its `name`, its `l
 when the name is made as the tests run (given then as the file writes it); or why it cannot list them (`unknown`). It reads every language a runner
 above has names for, and Elixir, Vitest and Jest, on any host. It is where a proof's test name comes
 from.
+
+### The `run_e2e_tests` tool
+
+A coding run (not the reviewer, not QA) runs one or a few end-to-end (E2E) tests during its turn with
+`run_e2e_tests`, which takes `product` (a product of the manifest with an end-to-end suite) and
+`tests` (1 to 10, each `<Class>/<test>` or a whole `<Class>`; the `<Class>.<test>()` a failing suite
+names is taken too). Only an XCUITest suite that needs the desktop (`products[].e2e` with
+`tool: xcuitest` and `needs: [desktop]`) runs this way: the manifest has no generic way to pick some
+tests of another tool's suite, so any other suite is refused (`not_xcuitest`) and runs whole in the
+End-to-end tests step. Each test becomes `-only-testing:<scheme>/<Class>/<test>` after the suite's
+`run` line, the target being the line's `-scheme` (a line with none is refused, `no_test_target`).
+The manifest's `prepare` commands run in the workspace first, then the line runs as a desktop job of
+the macOS host, as the step runs it, building incrementally in the sandbox's own folders, within 30
+minutes. A run with no host desktop (on the Mac, or on a Linux host) is refused (`no_host_desktop`).
+
+It returns the counts (`passed`, `failed`, `skipped`), the duration, the failing tests with their
+messages (at most 20, plus `more_failures`) and `failed_tests`, the given tests whose run failed,
+never the full output, and records the result on the ticket as `tests.ran`, with the `product`, the
+`tests` it ran and the `failed_tests`. A call that reached no result (a prepare or build that failed,
+no test of those names, a timeout) answers its last 40 lines and records nothing. Its limits are
+`run_tests`', by test: a test whose last run passed runs once per round of the `code` step
+(`passed_before`), and a failed one at most 3 more times (`not_run`, then refused).
 
 ### The `manifest_check` tool
 

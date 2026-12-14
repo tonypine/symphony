@@ -17,3 +17,9 @@
   test's name, such as to record a proof, call `list_tests` with its file; never work it out yourself.
 - `run_tests` returns the counts and the failures only, and records them on
   the ticket as `tests.ran`: never record that event yourself.
+- When an end-to-end (E2E) test fails, check your fix with `run_e2e_tests` before
+  you end the turn: give it the product and the test (`<Class>/<test>`, or the
+  `<Class>.<test>()` the failure names). It runs that test alone on the host's
+  desktop, after the manifest's prepare, and records it as `run_tests` does, with
+  the same limits by test. It runs XCUITest suites only, in a run on a macOS host;
+  elsewhere it says why it cannot.

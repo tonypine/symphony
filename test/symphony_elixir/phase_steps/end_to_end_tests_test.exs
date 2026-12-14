@@ -231,6 +231,13 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
     end
 
+    test "a failing suite that is not a desktop XCUITest one points at no tool to run its tests alone", ctx do
+      web_suite!(ctx.repo, "echo it broke; exit 3\n")
+      assert {:turn, %{id: "code"}, %{output: output}} = walk(context(ctx, ["web/a.ts"], []))
+      assert output =~ "- the Web suite (playwright), exit status 3:"
+      refute output =~ "run_e2e_tests"
+    end
+
     test "a suite the host refuses could not run, naming why", ctx do
       refused = fn _context, _products, _deadline -> {:could_not_run, "the host does not run the App end-to-end suite as a desktop job: not allowed", "partial\n"} end
 
@@ -263,6 +270,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
                  HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)
                  HomeTests.testNew(): testNew broke (HomeTests.swift:44)
 
+             Run a failing end-to-end test alone with the `run_e2e_tests` tool (`product` "App", `tests` ["HomeTests.testDrag()"]) to check your fix before you end the turn.
+
              (exit status 1)
              """)
 
@@ -275,6 +284,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     test "that fails without naming a test goes back to the code too, with its last lines", ctx do
       assert {:ok, {output, 1}, %{failures: [_app]}} = EndToEndTests.run(failing_app(ctx, "** TEST BUILD FAILED **\n"), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
       assert output =~ "    ** TEST BUILD FAILED **\n"
+      assert output =~ ~s(`tests` ["<Class>/<test>"])
     end
 
     test "beside another suite of the ticket's that fails, sends both to the code", ctx do

@@ -70,6 +70,13 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
           | {:timeout, String.t()}
           | {:could_not_run, String.t(), String.t()}
 
+  @typedoc "How the manifest's `prepare` commands ended (`run_prepare/4`): all passed, or how the first that did not ended."
+  @type prepared ::
+          {:ok, String.t()}
+          | {:prepare_failed, String.t(), String.t()}
+          | {:timeout, String.t()}
+          | {:could_not_run, String.t(), String.t()}
+
   @typedoc "Runs a shell line in the workspace within a time, as the step runner's runner does."
   @type shell ::
           (String.t(), pos_integer() -> {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()})
@@ -155,11 +162,21 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   # The manifest's `prepare` commands, in the workspace, before its desktop suites.
   defp prepare(context, [_ | _], shell, deadline, output) do
-    commands = if option(context, :desktop_jobs), do: RepoManifest.prepare_commands(context.manifest), else: []
-    Enum.reduce_while(commands, {:ok, output}, &prepare_with(&1, &2, shell, deadline))
+    if option(context, :desktop_jobs), do: run_prepare(context.manifest, shell, deadline, output), else: {:ok, output}
   end
 
   defp prepare(_context, [], _shell, _deadline, output), do: {:ok, output}
+
+  @doc """
+  Runs the `manifest`'s `prepare` commands one after the other through `shell` until `deadline`
+  (monotonic milliseconds), each line and what it printed added to `output`, as the step does
+  before its desktop suites (the `run_e2e_tests` tool too, `SymphonyElixir.AgentTools.RunEndToEndTests`):
+  `{:ok, output}` when all passed, else how the first that did not pass ended.
+  """
+  @spec run_prepare(RepoManifest.t(), shell(), integer(), String.t()) :: prepared()
+  def run_prepare(manifest, shell, deadline, output) do
+    Enum.reduce_while(RepoManifest.prepare_commands(manifest), {:ok, output}, &prepare_with(&1, &2, shell, deadline))
+  end
 
   defp prepare_with(command, {:ok, output}, shell, deadline) do
     output = output <> "\n== Prepare: $ #{command}\n"
@@ -226,7 +243,21 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
           (failure |> said() |> elem(1) |> indent())
       end)
 
-    "\nWhat each failing suite printed:\n" <> suites
+    "\nWhat each failing suite printed:\n" <> suites <> run_one_hint(failing)
+  end
+
+  # A failing desktop XCUITest suite's tests run alone with the `run_e2e_tests` tool, in a turn.
+  defp run_one_hint(failing) do
+    case Enum.filter(failing, &(&1.product.e2e.tool == "xcuitest" and :desktop in &1.product.e2e.needs)) do
+      [] ->
+        ""
+
+      [failure | _rest] ->
+        example = failure.printed |> XcodeOutput.failing_tests() |> List.wrap() |> List.first("<Class>/<test>")
+
+        "\nRun a failing end-to-end test alone with the `run_e2e_tests` tool (`product` #{inspect(failure.product.name)}, " <>
+          "`tests` [#{inspect(example)}]) to check your fix before you end the turn.\n"
+    end
   end
 
   # The line that says why a suite failed, nil when it printed nothing, and its failing tests with
