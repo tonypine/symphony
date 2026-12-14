@@ -28,7 +28,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   changed or are new are copied into `qa-evidence/` for the design check.
 
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
-  nil for the manifest's only one), `launch_settings` (the names the product declares), `target`
+  `SymphonyElixir.Runner.QaSteps.pass_product/1`: nil for the manifest's only UI product, else its
+  main app), `launch_settings` (the names the product declares), `target`
   (`{width, height}`), `appearance`, `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by

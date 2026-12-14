@@ -15,6 +15,8 @@ defmodule SymphonyElixir.MixProject do
       cover_changed: [
         covering_tests: %{
           "lib/symphony_elixir/prompt_builder.ex" => ["test/symphony_elixir/groomed_prompts_test.exs"],
+          # The stepped QA pass (walk/1, HostAgent) runs in the walk's tests, which reach it without naming it.
+          "lib/symphony_elixir/runner/qa_steps.ex" => ["test/symphony_elixir/runner/walk_test.exs"],
           "lib/symphony_elixir/config/schema.ex" => [
             "test/symphony_elixir/agent_tools_linear_test.exs",
             "test/symphony_elixir/claude_code/app_server_test.exs",

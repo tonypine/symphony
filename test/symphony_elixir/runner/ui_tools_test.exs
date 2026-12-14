@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   alias SymphonyElixir.RepoManifest.{Product, Toolchain}
   alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
   alias SymphonyElixir.Runner.AppEnvironment.Keeper
-  alias SymphonyElixir.Runner.UiTools
+  alias SymphonyElixir.Runner.{QaSteps, UiTools}
   alias SymphonyElixir.TicketEvents.Types
   alias SymphonyElixir.UiDriver.{FakeAdapter, Protocol, Session}
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
@@ -514,6 +514,31 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_status, true, state} = call!(state, "ui_start_app")
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default"})
     {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_catalog_list")
+  end
+
+  test "on Symphony's 2 UI products, the stepped pass's product starts, and the Gallery's stories are answered by SymphonyGallery", context do
+    with_appium = fn product -> %{product | ui: %{product.ui | adapter: "macos-appium"}} end
+    app = with_appium.(desktop("Symphony.app", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"}))
+    gallery = with_appium.(desktop("SymphonyGallery", []))
+    {app_fake, gallery_fake} = {fixture(context), fixture(context)}
+    products = [app, gallery]
+    fakes = %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake}
+
+    # With no product named, the tools still ask for one.
+    {%{"error" => %{"code" => "invalid_params", "detail" => "Name the product to start: one of Symphony.app, SymphonyGallery."}}, false, _state} =
+      call!(new_state(context, products, fakes), "ui_start_app")
+
+    product = QaSteps.pass_product(manifest(products))
+    assert product == "Symphony.app"
+    {%{"state" => "running"}, true, state} = call!(new_state(context, products, fakes), "ui_start_app", %{"product" => product})
+    assert state.primary == "Symphony.app"
+
+    {%{"entries" => _entries}, true, state} = call!(state, "ui_catalog_list", %{"product" => product})
+    {%{}, true, state} = call!(state, "ui_open", %{"component" => "QueueRow", "state" => "dragging"})
+    assert state.current == "SymphonyGallery"
+    assert ["hello", "start", "catalog_list" | rest] = methods(gallery_fake)
+    assert List.last(rest) == "open"
+    refute "catalog_list" in methods(app_fake)
   end
 
   test "ui_catalog_draw draws on the catalog's product and keeps its pictures; a variant the adapter lacks is a gap", context do
