@@ -1074,7 +1074,7 @@
               "$ref": "#/$defs/globs"
             }
           ],
-          "description": "The suite's own files, relative to the root, which only the suite reads: no toolchain entry counts them among the files under its dir, so a change to them alone reruns no check or test runner the run already passed."
+          "description": "The suite's own files, relative to the root, which only the suite reads: no toolchain entry counts them among the files under its dir and no test runner's related command takes them as sources, so a change to them alone reruns no check or test runner the run already passed."
         },
         "grants": {
           "type": "array",

@@ -11,11 +11,14 @@ defmodule SymphonyElixir.StepList.Inputs do
       anywhere (`SymphonyElixir.RemoteRuns.Lockfiles.names/0`) and a tool versions file anywhere
       (`@tool_versions_files`). A change to one of them reads as a change to every step's inputs.
     * A box step reads what its box's entries read (`SymphonyElixir.StepList.manifest_entries/2`,
-      on any host). An entry reads the files its globs name (`files`, `test_files`, `when`); and,
-      unless the manifest states its scope (a check's `files`, a generated step's `when`), every file
-      under its `dir` (the repository's root by default; all of it when the `dir` can't be read) that
-      is no end-to-end suite's file (`products[].e2e.test_files`): a test runner reads the code its
-      tests exercise, which no glob of it names. Files the toolchain ignores are no entry's inputs.
+      on any host). An entry reads the files its globs name (`files`, `test_files`, `when`); every
+      file directly in its `dir`, not in a folder of it, since a tool reads its configuration from
+      where it runs (`.credo.exs`, `.formatter.exs`, `mix.exs`, `Package.swift`, a `Makefile`) and
+      the manifest names no such file; and, unless the manifest states its scope (a check's
+      `files`, a generated step's `when`), every file under its `dir` (the repository's root by
+      default; all of it when the `dir` can't be read) that is no end-to-end suite's file
+      (`products[].e2e.test_files`): a test runner reads the code its tests exercise, which no glob
+      of it names. Files the toolchain ignores are no entry's inputs.
     * The End-to-end tests step reads the paths of the products whose suite it runs
       (`SymphonyElixir.StepList.e2e_products/2`).
     * A step whose inputs no file states reads everything (`stated?/1`): the tests that failed last
@@ -27,7 +30,7 @@ defmodule SymphonyElixir.StepList.Inputs do
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StepList}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RemoteRuns.Lockfiles
-  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.StepList.Step
 
   @manifest_path ".symphony/manifest.yml"
@@ -61,7 +64,7 @@ defmodule SymphonyElixir.StepList.Inputs do
   defp shared?(file), do: file == @manifest_path or Path.basename(file) in Lockfiles.names() or Path.basename(file) in @tool_versions_files
 
   defp box_reads_any?(step, %RepoManifest{toolchains: [%Toolchain{} = toolchain | _rest]} = manifest, files) do
-    suite_files = Enum.flat_map(StepList.e2e_products(manifest), fn %Product{e2e: e2e} -> e2e.test_files end)
+    suite_files = StepList.e2e_test_files(manifest)
     entries = StepList.manifest_entries(step, manifest)
 
     files
@@ -74,13 +77,23 @@ defmodule SymphonyElixir.StepList.Inputs do
   defp entry_reads?(entry, step, file, suite_files) do
     named = Enum.concat([entry["files"] || [], entry["test_files"] || [], entry["when"] || []])
     under_its_dir? = not scope_stated?(entry, step) and under_dir?(entry, file) and not matches?(file, suite_files)
-    matches?(file, named) or under_its_dir?
+    matches?(file, named) or in_dir_root?(entry, file) or under_its_dir?
   end
 
   # A check names its scope with `files`, a generated step with `when`.
   defp scope_stated?(entry, %Step{box: :generated}), do: is_map_key(entry, "when")
   defp scope_stated?(entry, %Step{box: box}) when box in [:fast, :types], do: is_map_key(entry, "files")
   defp scope_stated?(_entry, _step), do: false
+
+  # A tool reads its configuration from the directory it runs in (`.credo.exs`, `mix.exs`,
+  # `Package.swift`, a `Makefile`), which the manifest does not name: every file directly in an
+  # entry's `dir` is one of its inputs.
+  defp in_dir_root?(entry, file) do
+    case ProjectFiles.command_dir(entry) do
+      {:ok, dir} -> Path.dirname(file) == dir
+      {:error, _unreadable} -> true
+    end
+  end
 
   defp under_dir?(entry, file) do
     case ProjectFiles.command_dir(entry) do

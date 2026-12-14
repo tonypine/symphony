@@ -3639,13 +3639,17 @@ reason "passed on these inputs at <head>; nothing it reads changed since": the s
 twice. What a step reads comes from the manifest, never from its command text
 (`SymphonyElixir.StepList.Inputs`): every step reads `.symphony/manifest.yml`, any lockfile and any
 tool versions file (`mise.toml`, `.tool-versions`, `.xcode-version`, ...); a box step reads what its
-entries name (`files`, `test_files`, `when`) and, for an entry whose scope the manifest does not
+entries name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (not in a folder
+of it: a tool reads its configuration where it runs, `.credo.exs`, `.formatter.exs`, `mix.exs`,
+`Package.swift`, a `Makefile`, which the manifest does not name), and, for an entry whose scope the manifest does not
 state (a test runner, a wider run, a check with no `files`, a generated step with no `when`), every
 file under its `dir` but an end-to-end suite's own files (`products[].e2e.test_files`); the
 `e2e_tests` step reads the paths of the products whose suites it runs. A step whose inputs no file
 states always runs: `tests_last_failures` (its work is the last failures), and Symphony's own
 `findings`, `plan_checks` and `failed_check`. A failure or a pause since the pass runs it again, so
-a person's "Run it again" always runs it; so does another run, or a head git can't diff.
+a person's "Run it again" always runs it; so does another run, or a head git can't diff. An
+end-to-end suite's own files are never a source of the related tests tier either, and `run_tests`
+refuses them, naming `run_e2e_tests`: a round that changed only them runs no related test at all.
 
 The `findings` step (`symphony:findings`) runs no shell command, while the run keeps its slot. It
 keeps the open findings by class from the ticket's history as the step's output, with what Code

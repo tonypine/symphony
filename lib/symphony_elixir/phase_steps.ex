@@ -579,7 +579,9 @@ defmodule SymphonyElixir.PhaseSteps do
   defp manifest_skip_reason(_step, _context), do: nil
 
   defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [last_failures: last_failures(context)] ++ manifest_opts(nil, context)
-  defp manifest_opts(_step, context), do: [host: Map.get(context, :host), workspace: Path.expand(context.workspace)]
+  # Called only with the run's manifest; its end-to-end suites' files are no source of the related tier.
+  defp manifest_opts(_step, %{manifest: %RepoManifest{} = manifest} = context),
+    do: [host: Map.get(context, :host), workspace: Path.expand(context.workspace), e2e_test_files: StepList.e2e_test_files(manifest)]
 
   @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
 

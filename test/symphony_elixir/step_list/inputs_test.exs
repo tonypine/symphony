@@ -78,6 +78,14 @@ defmodule SymphonyElixir.StepList.InputsTest do
     assert reads?("tests_wider", ["lib/other.ex"])
   end
 
+  test "a file directly in an entry's dir is its configuration, an input of the entry's step" do
+    assert reads?("fast_checks", [".credo.exs"])
+    assert reads?("build", ["Makefile"])
+    assert reads?("tests_changed", ["app/Package.swift"])
+    refute reads?("fast_checks", ["app/Package.swift"])
+    refute reads?("build", ["docs/Makefile"])
+  end
+
   test "the end-to-end tests read the paths of their products" do
     assert reads?("e2e_tests", ["app/UITests/HomeTests.swift"])
     assert reads?("e2e_tests", ["app/Sources/View.swift"])
@@ -100,5 +108,11 @@ defmodule SymphonyElixir.StepList.InputsTest do
 
     # A change to the app's sources is read by the Swift tests, the gallery check and the end-to-end tests.
     assert reads?("tests_related", ["macos/Sources/SymphonyBarCore/QAMode.swift"], manifest)
+
+    # Their configuration is read too: the package's, the gallery's Makefile, the Elixir checks'.
+    assert reads?("tests_related", ["macos/Package.swift"], manifest)
+    assert reads?("tests_related", ["macos/Makefile"], manifest)
+    assert reads?("fast_checks", [".credo.exs"], manifest)
+    assert reads?("types", [".formatter.exs"], manifest)
   end
 end

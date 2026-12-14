@@ -5492,11 +5492,13 @@ head MUST NOT run again when none of the files changed since that head is one of
 `skipped`, with a reason naming the pass ("passed on these inputs at <head>; nothing it reads changed
 since"). Its inputs come from the manifest (`SymphonyElixir.StepList.Inputs`): the manifest, any
 lockfile and any tool versions file for every step; for a box step, the files its entries' globs
-name (`files`, `test_files`, `when`) and, for an entry whose scope the manifest does not state, every
+name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (its configuration,
+which a tool reads where it runs) and, for an entry whose scope the manifest does not state, every
 file under its `dir` but an end-to-end suite's own files (`products[].e2e.test_files`); for
 `e2e_tests`, the paths of the products whose suites it runs. A step whose inputs no file states
 (`tests_last_failures`, Symphony's own steps) always runs, as does a step whose last end since is a
-failure or a pause (a person's "Run it again").
+failure or a pause (a person's "Run it again"). An end-to-end suite's own files are no source of
+the related tests tier.
 
 ### 10.1 Launch Contract
 

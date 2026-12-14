@@ -685,6 +685,26 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert Enum.sort(last_step().test_files) == Enum.sort(every)
     end
 
+    test "this repository's manifest: a change to Symphony.app's window tests alone runs no related test, even in the first round", ctx do
+      {:ok, manifest} = ".symphony/manifest.yml" |> File.read!() |> RepoManifest.parse()
+      window_tests = ["macos/UITests/SymphonyE2ETests/HomeTests.swift"]
+      steps = box_steps(manifest)
+      related = step(steps, "tests_related")
+      runner = fn command, env, ms -> send(self(), {:ran, command, env, ms}) && {:ok, {"", 0}} end
+      changes = %{changed: window_tests, existing: window_tests, tests: []}
+      extra = %{command_runner: runner, manifest: manifest, steps: steps, changes: changes, host: :macos, workspace: File.cwd!()}
+
+      assert PhaseSteps.run_machine_step(related, context(ctx, %{}, extra)) == :skipped
+      assert ran_commands([]) == []
+      assert %{outcome: "skipped", reason: "no test of the repository's manifest runs in the related tests tier"} = last_step()
+
+      # The suite's files are why: as sources they would run every runner's related command.
+      opts = [host: :macos, workspace: File.cwd!()]
+      assert StepList.command_lines(related, manifest, window_tests, opts) != []
+      suite_files = StepList.e2e_test_files(manifest)
+      assert StepList.command_lines(related, manifest, window_tests, [e2e_test_files: suite_files] ++ opts) == []
+    end
+
     test "a change to a file of Swift helpers alone runs the related tests", ctx do
       helper = write_file!(ctx, "macos/Tests/Core/Doubles.swift", "struct FakeClock {}\n")
       mac = %{host: :macos}

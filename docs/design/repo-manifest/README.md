@@ -58,7 +58,8 @@ the product itself:
   `playwright`, `cypress`, `espresso`, `maestro`, `other`), the line that runs it from the
   product's `path`, what it needs (`desktop`: a desktop job on a macOS host; `emulator`), and the
   suite's own files (`test_files`, globs from the root), which only the suite reads: no toolchain
-  entry counts them among the files under its `dir`, so a code round that changed only them reruns
+  entry counts them among the files under its `dir`, the related tests tier takes none of them as a
+  source and `run_tests` refuses them, so a code round that changed only them reruns
   no check or test runner the run already passed on its inputs. A
   coding run of a manifest with a desktop suite goes only to a macOS host whose desktop user is at
   the desktop (`desktop`). `grants`, which an older manifest may name, is accepted and ignored. One
