@@ -118,6 +118,17 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     assert [_coverage, %{job: "backend-ci", own_evidence: true, tests: [%{test: "test a (M)"}]}] = FailedJobs.read(@repo, jobs(), gh_runner: runner.(tests))
   end
 
+  test "the causes are read first, so later jobs listed before them never take their place" do
+    runner = fn
+      ["api", "repos/tonypine/symphony/actions/jobs/149720024670/logs"], _opts -> {coverage_log(), 0}
+      ["api", "repos/tonypine/symphony/actions/jobs/" <> _later], _opts -> {gate_log([]), 0}
+    end
+
+    gate = job("backend-ci")
+    later = for n <- 1..4, do: %{gate | id: "gate-#{n}", name: "gate #{n}"}
+    assert ["coverage (2/4)"] = @repo |> FailedJobs.read(later ++ [job("coverage (2/4)")], gh_runner: runner) |> Enum.map(& &1.job)
+  end
+
   test "lines GitHub's log does not place are read up to the job's first error, and the evidence says so" do
     untimed = %{job("coverage (2/4)") | steps: [%{name: "Run coverage partition", number: 8, conclusion: "FAILURE"}]}
     assert %{isolated: false, tests: [%{test: @test}]} = FailedJobs.evidence(untimed, coverage_log())

@@ -3939,11 +3939,15 @@ every published build.
 - A rerun of the failed run on the same commit, with no change, that passes shows a flaky check.
   The ticket stays open (a flaky check is a defect to fix at its cause) but is no longer red: its
   title becomes `Flaky in CI: <the flaky tests>` (the failed step when no test was named), in
-  Symphony's record and its Linear copy, a comment says the rerun passed with its link, and it moves
+  Symphony's record and its Linear copy (a Linear write that fails is written again by the reconcile
+  until Linear holds the record's title), a comment says the rerun passed with its link, and it moves
   from the top of the queue to its end, where a new ticket goes. Only a failure still red keeps the
-  top: the workflow's next failure adds its evidence to the same ticket and moves it back there.
+  top: the workflow's next failure adds its evidence to the same ticket, gives it back the failure's
+  title and moves it back there.
 - The workflow is red from its failure until a later run, or a rerun, passes or its fix ticket is
-  terminal; the state payload lists the red ones under `red_workflows`.
+  terminal; the state payload lists the red ones under `red_workflows`. A pass delivered while the
+  failure's evidence is still read counts: a failure recorded after a pass of a later run, or of a
+  later attempt of its own run, is green at once.
 
 ### 7.6 Ticket State Machine
 

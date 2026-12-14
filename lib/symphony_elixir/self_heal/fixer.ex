@@ -98,7 +98,9 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
   `opts[:store]`, `SymphonyElixir.RunStore` by default) takes it at once, and the change is announced
   (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`); then its Linear copy
   takes it after the identifier, as the copy was created (`SY-12 Title`). A copy still behind takes
-  it from the record when it is created.
+  it from the record when it is created. The record is the truth: a Linear write that fails marks
+  the title's projection (`:title`, `SymphonyElixir.TicketState.mark_projection/4`), which the
+  repo poll's reconcile writes again until Linear holds it, and the retitle is `:ok`.
   """
   @spec retitle(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def retitle(identifier, title, opts) when is_binary(identifier) and is_binary(title) do
@@ -107,7 +109,18 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
     with {:ok, issue} <- TicketRecord.fetch(identifier, Keyword.take(opts, [:store])),
          :ok <- store.update_ticket_state(issue.id, %{title: title, updated_at: DateTime.utc_now()}) do
       :ok = ObservabilityPubSub.broadcast_ticket_record_changed(issue.repo_key, issue.id, [:title])
-      tracker(opts).update_issue_title(issue.id, "#{issue.identifier} #{title}")
+      project_title(issue, title, store, opts)
+    end
+  end
+
+  defp project_title(issue, title, store, opts) do
+    case tracker(opts).update_issue_title(issue.id, "#{issue.identifier} #{title}") do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Self-heal: the Linear title write failed, the reconcile writes it again issue_identifier=#{issue.identifier}: #{inspect(reason)}")
+        store.mark_ticket_projection(issue.repo_key, issue.id, :title, reason)
     end
   end
 

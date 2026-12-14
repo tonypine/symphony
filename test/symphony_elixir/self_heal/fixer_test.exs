@@ -344,9 +344,10 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
       assert record("fix-id").title == "Flaky in CI: a test (M)"
       assert Process.get(:title) == {"fix-id", "SY-55 Flaky in CI: a test (M)"}
 
+      # A Linear write that fails leaves the record's title and marks it for the reconcile to write again.
       Process.put(:title_result, {:error, :rate_limited})
-      assert {:error, :rate_limited} = Fixer.retitle("SY-55", "Flaky in CI: b", tracker: CommentTracker)
-      assert record("fix-id").title == "Flaky in CI: b"
+      assert capture_log(fn -> assert :ok = Fixer.retitle("SY-55", "Flaky in CI: b", tracker: CommentTracker) end) =~ "the reconcile writes it again"
+      assert %{title: "Flaky in CI: b", pending_projection: [%{type: :title, error: ":rate_limited"}]} = record("fix-id")
     end
 
     test "reports an unreadable ticket and a record the store refuses" do
