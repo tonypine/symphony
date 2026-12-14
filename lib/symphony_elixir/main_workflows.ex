@@ -71,14 +71,16 @@ defmodule SymphonyElixir.MainWorkflows do
   Every effect is injectable: `opts[:fixer]`, `opts[:move]`
   (`(identifier, :top | :end) -> {:ok, map} | {:error, term}`), `opts[:run_store]`, `opts[:store]` (the store the
   fix ticket's record is read from, `SymphonyElixir.RunStore`), `opts[:github]` with
-  `opts[:gh_runner]`, `opts[:repos]` (`{:ok, repos}`, default `SymphonyElixir.Config.repos/0`),
+  `opts[:gh_runner]`, `opts[:manifest]` (`(repo_key, sha) -> manifest | nil`, the repository's
+  manifest, read for a failed XCUITest test's command), `opts[:repos]` (`{:ok, repos}`, default `SymphonyElixir.Config.repos/0`),
   `opts[:terminal_states]` and `opts[:supervisor]` (where `delivered/2` runs its read).
   """
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, ReleaseBuild, RunStore, TicketRecord}
+  alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, ReleaseBuild, RepoManifest, RunStore, TicketRecord}
   alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, Repo}
+  alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.Repo.Status, as: RepoStatus
 
   @key :main_workflow_fixes
@@ -480,7 +482,7 @@ defmodule SymphonyElixir.MainWorkflows do
   defp repo_key(_repo, _opts), do: nil
 
   defp file(scope, run, opts) do
-    evidence = evidence(run, opts)
+    evidence = evidence(scope, run, opts)
     description = description(run, evidence)
     attrs = %{scope: scope, repo_key: scope, component: @component, title: title(run), description: description}
     attrs = Map.put(attrs, :place, :top)
@@ -502,7 +504,7 @@ defmodule SymphonyElixir.MainWorkflows do
   end
 
   defp attach(scope, identifier, run, opts) do
-    evidence = evidence(run, opts)
+    evidence = evidence(scope, run, opts)
 
     case fixer(opts).attach(identifier, comment(run, evidence), opts) do
       :ok ->
@@ -585,15 +587,40 @@ defmodule SymphonyElixir.MainWorkflows do
   # its failed tests or the end of its failed step's own log (`FailedJobs`), and the commit's
   # subject, files and pull request. Each is left out when it cannot be read: the ticket is filed
   # with what is known.
-  defp evidence(run, opts) do
-    %{jobs: failed_jobs(run, opts), commit: commit(run, opts)}
+  defp evidence(repo_key, run, opts) do
+    %{jobs: failed_jobs(repo_key, run, opts), commit: commit(run, opts)}
   end
 
-  defp failed_jobs(%{repo: repo} = run, opts) do
+  defp failed_jobs(repo_key, %{repo: repo} = run, opts) do
+    read_opts = [manifest: fn -> manifest(repo_key, run.sha, opts) end] ++ gh_runner(opts)
+
     case Map.get(run, :jobs) || attempt_jobs(run, opts) do
-      jobs when is_list(jobs) -> FailedJobs.read(repo, jobs, gh_runner(opts))
-      {:ok, jobs} -> FailedJobs.read(repo, jobs, gh_runner(opts))
+      jobs when is_list(jobs) -> FailedJobs.read(repo, jobs, read_opts)
+      {:ok, jobs} -> FailedJobs.read(repo, jobs, read_opts)
       {:error, _reason} -> []
+    end
+  end
+
+  # The repository's manifest at the commit that failed, else at its base branch, from Symphony's
+  # clone of it; nil when neither can be read. Read only for a failed XCUITest test.
+  defp manifest(repo_key, sha, opts) do
+    Keyword.get(opts, :manifest, &read_manifest/2).(repo_key, sha)
+  end
+
+  defp manifest_at(clone, commit) do
+    case RepoManifest.read(clone, commit) do
+      {:ok, manifest} -> manifest
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp read_manifest(repo_key, sha) do
+    case RepoClone.path(repo_key) do
+      {:ok, clone} ->
+        Enum.find_value([sha, "origin/" <> Config.base_branch(repo_key)], &manifest_at(clone, &1))
+
+      {:error, _no_clone} ->
+        nil
     end
   end
 
@@ -870,13 +897,22 @@ defmodule SymphonyElixir.MainWorkflows do
   defp unplaced(_job), do: ""
 
   defp reproduce_section(jobs) do
-    case for(%{reproduce: commands} <- jobs, command <- commands, uniq: true, do: command) do
-      [] ->
+    commands = for %{reproduce: commands} <- jobs, command <- commands, uniq: true, do: command
+    notes = for %{unreproducible: notes} <- jobs, note <- notes, uniq: true, do: "* #{note}"
+
+    case {commands, notes} do
+      {[], []} ->
         nil
 
-      commands ->
-        "## Reproduce locally\n\nEach failed test alone. One that passes at once may fail only some of the time: run it again a few times.\n\n" <>
-          fenced(commands, "", "sh")
+      _some ->
+        [
+          "## Reproduce locally",
+          commands != [] && "Each failed test alone. One that passes at once may fail only some of the time: run it again a few times.",
+          commands != [] && fenced(commands, "", "sh"),
+          notes != [] && Enum.join(notes, "\n")
+        ]
+        |> Enum.filter(&is_binary/1)
+        |> Enum.join("\n\n")
     end
   end
 

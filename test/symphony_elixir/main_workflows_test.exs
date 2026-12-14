@@ -449,11 +449,17 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     defp sy55 do
       fixtures = "test/fixtures/github_actions"
 
-      gh(%{
-        jobs: {File.read!(Path.join(fixtures, "backend_ci_attempt_1_jobs.json")), 0},
-        log: {File.read!(Path.join(fixtures, "coverage_job.log")), 0},
-        pulls: {Jason.encode!([%{number: 1250, url: "https://github.com/acme/symphony/pull/1250"}]), 0}
-      })
+      answers =
+        gh(%{
+          jobs: {File.read!(Path.join(fixtures, "backend_ci_attempt_1_jobs.json")), 0},
+          log: {File.read!(Path.join(fixtures, "coverage_job.log")), 0},
+          pulls: {Jason.encode!([%{number: 1250, url: "https://github.com/acme/symphony/pull/1250"}]), 0}
+        })
+
+      fn
+        ["api", "repos/acme/symphony/actions/jobs/149721859241/logs"], _opts -> {File.read!(Path.join(fixtures, "gate_job.log")), 0}
+        args, opts -> answers.(args, opts)
+      end
     end
 
     # Runs `delivered/2` and waits for the read it started.
@@ -713,6 +719,58 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       passed_steps = [%{name: "s", conclusion: "SUCCESS"}]
       assert MainWorkflows.failure([%{name: "a", conclusion: "FAILURE", steps: passed_steps}]) == %{job: "a", step: nil}
       assert MainWorkflows.failure([%{name: "a", conclusion: "SUCCESS", steps: []}]) == nil
+    end
+
+    test "a failed XCUITest test is run again by its product's suite line from the manifest of Symphony's clone", %{opts: opts} do
+      xcode_log =
+        Enum.map_join(
+          [
+            "/Users/runner/HomeTests.swift:40: error: -[SymphonyE2ETests.HomeTests testDrag] : XCTAssertEqual failed",
+            "Test Case '-[SymphonyE2ETests.HomeTests testDrag]' failed (2.0 seconds).",
+            "Failing tests:",
+            "\tHomeTests.testDrag()",
+            "** TEST FAILED **"
+          ],
+          "\n",
+          &"2026-11-13T16:00:02.0Z #{&1}"
+        )
+
+      repos = [%SystemSchema.Repo{name: "default", team: "TP", workspace: %SystemSchema.Repo.Workspace{github: "acme/symphony"}}]
+      opts = Keyword.merge(opts, repos: {:ok, repos}, gh_runner: gh(%{jobs: jobs([job("macos e2e", "Run the end-to-end tests")]), log: {xcode_log, 0}}))
+
+      # No clone to read the manifest from: the ticket says why there is no command.
+      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), opts) end)
+      assert_received {:create, %{description: description}, _opts}
+
+      assert description =~
+               "## Reproduce locally\n\n* HomeTests.testDrag(): no product of the repository's manifest has an XCUITest suite whose `-scheme` is `SymphonyE2ETests`"
+
+      root = Path.join(System.tmp_dir!(), "main-workflows-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(root) end)
+      source = Path.join(root, "source")
+
+      git = fn dir, args ->
+        {_output, 0} =
+          System.cmd("git", ["-C", dir | args], env: [{"GIT_AUTHOR_NAME", "t"}, {"GIT_AUTHOR_EMAIL", "t@t"}, {"GIT_COMMITTER_NAME", "t"}, {"GIT_COMMITTER_EMAIL", "t@t"}], stderr_to_stdout: true)
+      end
+
+      File.mkdir_p!(Path.join(source, ".symphony"))
+      git.(root, ["init", "-q", "--bare", "-b", "main", Path.join(root, "origin.git")])
+      git.(source, ["init", "-q", "-b", "main"])
+      git.(source, ["remote", "add", "origin", Path.join(root, "origin.git")])
+      File.write!(Path.join(source, ".symphony/manifest.yml"), File.read!("test/fixtures/remote_run_e2e/mac_repo/.symphony/manifest.yml") |> String.replace("HelloUITests", "SymphonyE2ETests"))
+      git.(source, ["add", "."])
+      git.(source, ["commit", "-q", "-m", "base"])
+      git.(source, ["push", "-q", "-u", "origin", "main"])
+      write_workflow_file!(Workflow.workflow_file_path(), workspace_repo: source, workspace_strategy: "worktree")
+
+      # The failed commit is not in the clone: the base branch's manifest names the product.
+      put_fix("backend-ci", %{identifier: "TP-1520", red: true})
+      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), opts) end)
+      assert_received {:create, %{description: description}, _opts}
+
+      assert description =~
+               "```sh\ncd App && xcodebuild test -project Hello.xcodeproj -scheme SymphonyE2ETests -only-testing:SymphonyE2ETests/HomeTests/testDrag\n```"
     end
 
     test "a run that passes while the ticket is open turns the workflow green and says so; the ticket is kept", %{opts: opts} do

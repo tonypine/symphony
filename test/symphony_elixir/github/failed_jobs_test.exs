@@ -8,6 +8,8 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, StepLog}
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.TestSupport.JobLogs
 
   @fixtures "test/fixtures/github_actions"
@@ -77,6 +79,45 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     assert FailedJobs.read(@repo, [other, %{other | id: nil}], gh_runner: runner) == []
   end
 
+  # The `backend-ci` gate job's step: the runner's echo of its script (which reads `failed=0`), the
+  # results it sums up, and the runner's exit line, then `extra` printed by the step itself.
+  defp gate_log(extra) do
+    [
+      {"03:39:09.1", "##[group]Run if [ \"$CODE\" = \"false\" ]; then"},
+      {"03:39:09.1", "failed=0"},
+      {"03:39:09.1", "##[endgroup]"},
+      {"03:39:09.2", "format: success"},
+      {"03:39:09.2", "coverage report: skipped"}
+    ]
+    |> Kernel.++(Enum.map(extra, &{"03:39:09.5", &1}))
+    |> Kernel.++([{"03:39:10.1", "##[error]Process completed with exit code 1."}])
+    |> Enum.map_join("\n", fn {at, line} -> "2026-12-11T#{at}Z #{line}" end)
+  end
+
+  test "a failed job that started after another is kept when its own step gives evidence, and left out when it only sums up" do
+    runner = fn log ->
+      fn
+        ["api", "repos/tonypine/symphony/actions/jobs/149720024670/logs"], _opts -> {coverage_log(), 0}
+        ["api", "repos/tonypine/symphony/actions/jobs/149721859241/logs"], _opts -> {log, 0}
+      end
+    end
+
+    # The gate prints nothing of its own, in its real log as in a made one: only the coverage job.
+    real_gate = File.read!(Path.join(@fixtures, "gate_job.log"))
+    assert ["coverage (2/4)"] = @repo |> FailedJobs.read(jobs(), gh_runner: runner.(real_gate)) |> Enum.map(& &1.job)
+    assert %{own_evidence: false} = FailedJobs.evidence(job("backend-ci"), real_gate)
+    assert ["coverage (2/4)"] = @repo |> FailedJobs.read(jobs(), gh_runner: runner.(gate_log([]))) |> Enum.map(& &1.job)
+    assert %{own_evidence: false, error: "failed=0"} = FailedJobs.evidence(job("backend-ci"), gate_log([]))
+
+    # A later job whose step prints an error of its own is kept, with that error.
+    own = gate_log(["error: the coverage report is missing"])
+    assert [_coverage, %{job: "backend-ci", own_evidence: true, error: "error: the coverage report is missing"}] = FailedJobs.read(@repo, jobs(), gh_runner: runner.(own))
+
+    # And one whose step names a failed test.
+    tests = gate_log(["  1) test a (M)", "     test/m_test.exs:3", "     boom"])
+    assert [_coverage, %{job: "backend-ci", own_evidence: true, tests: [%{test: "test a (M)"}]}] = FailedJobs.read(@repo, jobs(), gh_runner: runner.(tests))
+  end
+
   test "lines GitHub's log does not place are read up to the job's first error, and the evidence says so" do
     untimed = %{job("coverage (2/4)") | steps: [%{name: "Run coverage partition", number: 8, conclusion: "FAILURE"}]}
     assert %{isolated: false, tests: [%{test: @test}]} = FailedJobs.evidence(untimed, coverage_log())
@@ -128,11 +169,34 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
         &"2026-12-11T03:35:03.1Z #{&1}"
       )
 
-    assert %{tool: :xcode, counts: %{passed: 1, failed: 1}, reproduce: [], tests: [%{test: "HomeTests.testDrag()", location: nil} = test]} =
-             FailedJobs.evidence(%{name: "mac", steps: []}, xcode_log)
+    mac = %{name: "mac", steps: []}
 
-    lines = test.lines
+    assert %{tool: :xcode, counts: %{passed: 1, failed: 1}, tests: [%{test: "HomeTests.testDrag()", target: "SymphonyWindowTests", location: nil} = test]} =
+             FailedJobs.evidence(mac, xcode_log)
 
-    assert lines == ["XCTAssertEqual failed (HomeTests.swift:40)"]
+    assert test.lines == ["XCTAssertEqual failed (HomeTests.swift:40)"]
+
+    # The manifest's XCUITest product whose `-scheme` is the test's target runs it alone, from its
+    # path, as run_e2e_tests does; with no such product the evidence says so.
+    suite = %Product.E2e{tool: "xcuitest", run: "xcodebuild test -project UITests/W.xcodeproj -scheme SymphonyWindowTests", needs: [:desktop]}
+    app = %Product{name: "App", kind: :frontend, platform: :macos, path: "macos", e2e: suite}
+    web = %Product{name: "Web", kind: :frontend, platform: :web, path: "web", e2e: %Product.E2e{tool: "playwright", run: "npx playwright test"}}
+    manifest = %RepoManifest{version: 6, products: [web, app]}
+
+    assert %{reproduce: [command], unreproducible: []} = FailedJobs.evidence(mac, xcode_log, manifest: manifest)
+    assert command == "cd macos && xcodebuild test -project UITests/W.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeTests/testDrag"
+
+    at_root = fn -> %{manifest | products: [%{app | path: "."}]} end
+    assert %{reproduce: ["xcodebuild test " <> _rest]} = FailedJobs.evidence(mac, xcode_log, manifest: at_root)
+
+    for none <- [%{manifest | products: [web]}, nil] do
+      assert %{reproduce: [], unreproducible: [note]} = FailedJobs.evidence(mac, xcode_log, manifest: none)
+      assert note =~ "HomeTests.testDrag(): no product of the repository's manifest has an XCUITest suite whose `-scheme` is `SymphonyWindowTests`"
+    end
+
+    # A failing list with no test case line names no target.
+    listed_only = Enum.map_join(["Failing tests:", "\tHomeTests.testDrag()", "** TEST FAILED **"], "\n", &"2026-12-11T03:35:03.1Z #{&1}")
+    assert %{reproduce: [], unreproducible: [note]} = FailedJobs.evidence(mac, listed_only, manifest: manifest)
+    assert note =~ "names no test target"
   end
 end

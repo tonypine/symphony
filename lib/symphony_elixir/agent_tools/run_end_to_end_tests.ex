@@ -115,10 +115,22 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   end
 
   # The suite's line with one `-only-testing` for each test, run from the product's path.
-  defp only(%Product{e2e: e2e} = product, target, tests) do
-    selectors = Enum.map_join(tests, " ", &"-only-testing:#{target}/#{&1}")
-    %{product | e2e: %{e2e | run: e2e.run <> " " <> selectors}}
+  defp only(%Product{e2e: e2e} = product, target, tests), do: %{product | e2e: %{e2e | run: only_testing_line(product, target, tests)}}
+
+  @doc """
+  The XCUITest `product`'s `e2e.run` line with one `-only-testing:<target>/<test>` for each of
+  `tests` (`<Class>` or `<Class>/<test>`): the line this tool runs, from the product's path. The
+  fix ticket of a workflow on `main` quotes it to run a failed test again
+  (`SymphonyElixir.GitHub.FailedJobs`).
+  """
+  @spec only_testing_line(Product.t(), String.t(), [String.t()]) :: String.t()
+  def only_testing_line(%Product{e2e: e2e}, target, tests) do
+    e2e.run <> " " <> Enum.map_join(tests, " ", &"-only-testing:#{target}/#{&1}")
   end
+
+  @doc "The test target of an XCUITest `product`'s suite: its line's `-scheme`, or nil when it names none."
+  @spec test_target(Product.t()) :: String.t() | nil
+  def test_target(%Product{e2e: e2e}), do: scheme(OptionParser.split(e2e.run))
 
   defp shell(opts, workspace) do
     case Keyword.get(opts, :test_command_runner) do
@@ -249,7 +261,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
 
   # The test target the tests are in: the suite's scheme.
   defp target(%Product{e2e: e2e} = product) do
-    case scheme(OptionParser.split(e2e.run)) do
+    case test_target(product) do
       nil -> refusal("no_test_target", "The #{product.name} suite's line (#{e2e.run}) names no `-scheme`, the test target run_e2e_tests puts before each test.")
       scheme -> {:ok, scheme}
     end

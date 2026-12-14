@@ -3915,11 +3915,13 @@ every published build.
   record, in Todo, at the top of the dispatch queue. It carries what GitHub's jobs API says of the
   failed attempt (never the run's latest attempt): the run and attempt links, the commit, its pull
   request and what it changed, the workflow, and for each job that caused the failure (a job that
-  started only after another failed job completed, such as a gate that sums up the others, is not
-  one) its page, its failed step with a link to the step's log, the tests the step's own lines name
+  started only after another failed job completed is one only when its own failed step names a
+  failed test or prints an error line of its own; a gate that only sums up the others is not) its page, its failed step with a link to the step's log, the tests the step's own lines name
   as failed (read by the test runners' readers: ExUnit, `go test -json`, `xcodebuild`) with their
   `file:line`, assertion or message and code line, the totals, and the commands that run those tests
-  again (`mix test <file:line>`, `go test -run`); for a step that names no failed test, its first
+  again (`mix test <file:line>`, `go test -run`, and for an XCUITest test the `e2e.run` line of the
+  manifest's product whose suite's `-scheme` is the test's target with `-only-testing`, as
+  `run_e2e_tests` runs it, or a line saying no product's suite has that target); for a step that names no failed test, its first
   error line and the end of its own lines. Then what done means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
@@ -3927,6 +3929,8 @@ every published build.
   evidence to it as a comment and moves it back to the top of the queue (the same move as
   `/control/queue/move`); a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
+- The release build watch names the gate's failed job and step from the same jobs API, with the
+  jobs' times, so a job that only waited on a failed one is not the one named.
 - A fix ticket MUST NOT hold any other ticket at dispatch: it goes first by its queue place, and
   the rest is dispatched as usual. No update hold waits on it (Section 8.2).
 - A run of the workflow on a later commit that passes on `main` while its fix ticket is open adds a
