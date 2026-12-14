@@ -2,9 +2,9 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product
-  alias SymphonyElixir.RepoManifest.Product.Ui
-  alias SymphonyElixir.Runner.UiSessions
+  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.Product.{Catalog, Ui}
+  alias SymphonyElixir.Runner.{QaStepDriver, QaSteps, UiSessions}
   alias SymphonyElixir.UiDriver.{FakeAdapter, Session}
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 
@@ -30,19 +30,29 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     )
   end
 
-  # A host agent on `socket` that hands each session request to the test and answers it with `answer`.
+  # A host agent on `socket` that hands each session request to the test and answers it with `answer`,
+  # every connection in a process of its own.
   defp start_agent(socket, answer) do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
     test = self()
+    acceptor = spawn_link(fn -> accept(listener, test, answer) end)
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
+  end
 
-    acceptor =
+  defp accept(listener, test, answer) do
+    {:ok, connection} = :gen_tcp.accept(listener)
+    send(test, {:session_request, read_request(connection, "")})
+
+    handler =
       spawn_link(fn ->
-        {:ok, connection} = :gen_tcp.accept(listener)
-        send(test, {:session_request, read_request(connection, "")})
-        answer.(connection)
+        receive do
+          :owned -> answer.(connection)
+        end
       end)
 
-    :ok = :gen_tcp.controlling_process(listener, acceptor)
+    :ok = :gen_tcp.controlling_process(connection, handler)
+    send(handler, :owned)
+    accept(listener, test, answer)
   end
 
   defp read_request(connection, buffer) do
@@ -88,6 +98,26 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
 
     assert {:ok, %{"state" => "running"}} = Session.call(session, "start", %{"target" => %{"bundle_id" => "dev.symphony.app"}}, 5_000)
     Session.close(session)
+  end
+
+  test "a stepped pass's driver on 2 UI products builds and launches the main app through the host agent", context do
+    start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
+    app = %{desktop_app() | catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"}}
+    gallery = %{desktop_app() | name: "SymphonyGallery", ui: %Ui{adapter: "macos-appium", target: %{bundle_id: "dev.symphony.gallery"}}}
+    manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :macos}], products: [gallery, app]}
+
+    {:ok, sessions} = UiSessions.start_link(options(context, manifest: manifest, workspace: context.root, pass_id: "run-9"))
+    walk = %{ui_sessions: sessions, manifest: manifest, workspace: context.root, base_branch: "main", spec: %{}, run_id: "run-9", agent_socket: context.socket}
+    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, %{playbooks: [%{kind: "macos_app"}]}))
+
+    assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}
+    assert_received {:session_request, %{body: %{"target" => %{"bundle_id" => "dev.symphony.app"}, "pass_id" => "run-9"}}}
+
+    assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:ok, %{"pid" => 1, "root" => 1}}
+    assert_receive {:session_request, %{body: %{"target" => %{"bundle_id" => "dev.symphony.app"}}}}
+    assert %{"success" => true, "output" => output} = UiSessions.call_tool(sessions, "ui_app_status", %{})
+    assert %{"state" => "running"} = Jason.decode!(output)
+    GenServer.stop(sessions)
   end
 
   test "an adapter the sandbox does not hold is relayed too; a product with no ui sends no target", context do
