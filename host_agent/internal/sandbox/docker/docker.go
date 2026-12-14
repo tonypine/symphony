@@ -106,6 +106,7 @@ const (
 	cacheDir       = "/cache"
 	runnersDir     = "/opt/symphony/runners"
 	controlTimeout = 10 * time.Second
+	sharedMemory   = "1g"
 )
 
 // RunImageRepository is the repository of the run image (SymphonyElixir.BuildInfo.run_image/0),
@@ -321,6 +322,9 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	args := []string{
 		"create", "--name", containerName(ticket), "--label", "symphony.ticket=" + ticket,
 		"--init", "--security-opt", "no-new-privileges",
+		// A browser a test drives (Chromium, Playwright) keeps its pages in /dev/shm: Docker's
+		// 64 MB crashes it. It counts against the memory limit, as any tmpfs does.
+		"--shm-size", sharedMemory,
 		"--cpus", strconv.FormatFloat(spec.Limits.CPUs, 'f', -1, 64),
 		"--memory", strconv.Itoa(spec.Limits.MemoryMB) + "m",
 		"--network", networkName(ticket),

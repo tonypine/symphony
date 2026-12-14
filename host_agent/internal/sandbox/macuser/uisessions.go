@@ -201,10 +201,12 @@ func (d *Driver) Capabilities() map[string]string {
 			offered[CapabilityXcode] = strings.TrimSpace(version)
 		}
 	}
-	// The desktop is offered while the desktop user is at it: a desktop job or session is refused
-	// with anyone else there, or no one.
+	// The desktop is offered while the desktop user is at it, past the lock screen: a desktop job or
+	// session is refused with anyone else there, no one, or the lock screen up.
 	if console, found, err := d.consoleUser(ctx); err == nil && found && console.name == d.desktopUserName() {
-		offered[CapabilityDesktop] = d.desktopUserName()
+		if locked, err := d.desktopLocked(ctx, console.uid); err == nil && !locked {
+			offered[CapabilityDesktop] = d.desktopUserName()
+		}
 	}
 	if _, major := d.nodeBin(); major > 0 {
 		offered[CapabilityNode] = strconv.Itoa(major)

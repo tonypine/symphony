@@ -70,10 +70,22 @@ chmod)
   esac
   exit 0 ;;
 defaults)
-  case "$1" in
-  read) cat "$state/auto-login" 2> /dev/null || exit 1 ;;
-  write) [ -f "$state/defaults-fails" ] && exit 1; echo "$4" > "$state/auto-login" ;;
+  # The auto-login is <root>/s/auto-login; loginwindow's other keys are <root>/s/defaults-<key>.
+  case "$1 $3" in
+  "read autoLoginUser") cat "$state/auto-login" 2> /dev/null || exit 1 ;;
+  "write autoLoginUser") [ -f "$state/defaults-fails" ] && exit 1; echo "$4" > "$state/auto-login" ;;
+  "read "*) cat "$state/defaults-$3" 2> /dev/null || exit 1 ;;
+  "delete "*) [ -f "$state/defaults-fails" ] && exit 1; rm -f "$state/defaults-$3" ;;
   esac
+  exit 0 ;;
+sysctl)
+  # A VM unless <root>/s/not-vm is there.
+  [ -f "$state/not-vm" ] && echo 0 || echo 1
+  exit 0 ;;
+pmset|mdutil|systemsetup|sntp) [ -f "$state/$tool-fails" ] && exit 1; exit 0 ;;
+ioreg)
+  # The desktop's sessions: <root>/s/ioreg, else the desktop user's, unlocked.
+  cat "$state/ioreg" 2> /dev/null || echo '"IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})'
   exit 0 ;;
 dseditgroup)
   case "$2" in
@@ -89,7 +101,7 @@ launchctl)
     # The desktop's screen script (screen.go), on standard input.
     cat > "$state/screen"; env | sort > "$state/screen-env"
     cat "$state/screen-says" 2> /dev/null
-    [ ! -f "$state/screen-fails" ]; exit ;;
+    [ -f "$state/screen-fails" ] && exit "$(cat "$state/screen-fails" | grep . || echo 1)"; exit 0 ;;
   esac
   case "$*" in *" registry --json "*)
     # mise's registry, asked by a runtime fill: pnpm's first backend is aqua, prettier's npm; any
@@ -138,6 +150,10 @@ launchctl)
     echo "desktop build: $*"
     exit 0 ;;
   esac
+  # The desktop user's settings (desktopready.go), written as that user.
+  case "$1" in disable|bootout) exit 0 ;; esac
+  # The desktop user's script (desktopready.go), on standard input.
+  case "$*" in *"/bin/bash -s") cat > "$state/user-script"; env | sort > "$state/user-script-env"; [ ! -f "$state/user-script-fails" ]; exit ;; esac
   env | sort > "$state/env"
   case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
@@ -183,13 +199,18 @@ func newFixture(t *testing.T) *fixture {
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
 		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild, "swift": &tools.Swift,
 		"mise": &tools.Mise, "defaults": &tools.Defaults, "createhomedir": &tools.Createhomedir,
-		"dseditgroup": &tools.Dseditgroup,
+		"dseditgroup": &tools.Dseditgroup, "ioreg": &tools.Ioreg,
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeTool), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		*field = path
+	}
+	for _, name := range []string{"sysctl", "pmset", "mdutil", "systemsetup", "sntp"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(fakeTool), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	proxy := egress.New(log.New(io.Discard, "", 0))
 	t.Cleanup(proxy.Close)
@@ -216,7 +237,9 @@ func newFixture(t *testing.T) *fixture {
 		// loginwindow's preferences and the auto-login's password file are the test's.
 		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
 		KcpasswordFile:         filepath.Join(root, "kcpassword"),
-		Log:                    log.New(io.Discard, "", 0),
+		// The desktop scripts find the fake tools first.
+		ScriptPath: bin + ":/usr/bin:/bin",
+		Log:        log.New(io.Discard, "", 0),
 	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}

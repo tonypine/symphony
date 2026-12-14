@@ -56,6 +56,8 @@ func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context
 	}
 	switch {
 	case err != nil:
+	case state.Locked:
+		logger.Printf("the desktop user %s is at the desktop behind the lock screen: desktop jobs are refused until it is unlocked", name)
 	case state.AtDesktop:
 		logger.Printf("the desktop user %s is at the desktop", name)
 	case state.Existing:
