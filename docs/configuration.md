@@ -4261,7 +4261,9 @@ never the full output, and records the result on the ticket as `tests.ran`, with
 `tests` it ran and the `failed_tests`. A call that reached no result (a prepare or build that failed,
 no test of those names, a timeout) answers its last 40 lines and records nothing. Its limits are
 `run_tests`', by test: a test whose last run passed runs once per round of the `code` step
-(`passed_before`), and a failed one at most 3 more times (`not_run`, then refused).
+(`passed_before`), and a failed one at most 3 more times (`not_run`, then refused). A run of a class
+counts for every test of it, and a run of a test for its class, so the limit holds whichever form
+names it; a class counts as passed only when it ran whole and passed.
 
 ### The `manifest_check` tool
 

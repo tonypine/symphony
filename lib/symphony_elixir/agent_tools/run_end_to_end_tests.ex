@@ -20,7 +20,9 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
 
   Its limits are `run_tests`' (`SymphonyElixir.AgentTools.RunTests`), by test: a test whose last run
   passed runs once per round of the run's `code` step (`SymphonyElixir.AgentTools.CodeStep`); one
-  whose last run in the round failed may run #{@reruns_after_failure} more times. A call that reached
+  whose last run in the round failed may run #{@reruns_after_failure} more times. A test's runs are
+  every run of it in any form: itself, its class, or for a class any test of it, so naming it another
+  way never gets around the limit; a class passed only when it ran whole and passed. A call that reached
   results records them on the ticket as `tests.ran`, with its `product`, the `tests` it ran and the
   `failed_tests` among them; one that reached none (a build error, a prepare that failed, no test of
   that name) answers the last lines it printed and records nothing.
@@ -212,7 +214,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
 
   defp spent_message(tests),
     do:
-      "#{Enum.join(tests, ", ")} failed #{@reruns_after_failure + 1} times in this round of the code step, the first run and #{@reruns_after_failure} reruns. " <>
+      "#{Enum.join(tests, ", ")} ran #{@reruns_after_failure + 1} times in this round of the code step (as itself, its class or a test of it), the first run and #{@reruns_after_failure} reruns, and did not pass. " <>
         "Commit your work and end the turn: the step list runs the end-to-end tests again."
 
   defp tests_argument(tests) when is_list(tests) and tests != [] and length(tests) <= @max_tests do
@@ -309,15 +311,30 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     if round.run == [] and round.passed == [], do: refusal("reruns_spent", spent_message(round.spent)), else: {:ok, round}
   end
 
+  # A test's runs this round are the runs that ran it in any form: itself, its class, or (for a class)
+  # any test of the class, so naming a test another way never gets around the limit. Its last such
+  # run proves it passed only when it ran the whole of it (itself or its class) and nothing of it failed.
   defp rerun_verdict(test, runs) do
-    case Enum.filter(runs, &(test in Map.get(&1.payload, :tests, []))) do
-      [] -> :ok
-      earlier when length(earlier) > @reruns_after_failure -> if failed_in?(List.last(earlier), test), do: :spent, else: :passed
-      earlier -> if failed_in?(List.last(earlier), test), do: :ok, else: :passed
+    case Enum.filter(runs, &overlaps_any?(test, Map.get(&1.payload, :tests, []))) do
+      [] ->
+        :ok
+
+      earlier ->
+        last = List.last(earlier)
+        passed? = Enum.any?(Map.get(last.payload, :tests, []), &covers?(&1, test)) and not overlaps_any?(test, Map.get(last.payload, :failed_tests, []))
+
+        cond do
+          passed? -> :passed
+          length(earlier) > @reruns_after_failure -> :spent
+          true -> :ok
+        end
     end
   end
 
-  defp failed_in?(event, test), do: test in Map.get(event.payload, :failed_tests, [])
+  defp overlaps_any?(test, tests), do: Enum.any?(tests, &(covers?(&1, test) or covers?(test, &1)))
+
+  # Whether running `ran` runs all of `test`: the same test, or the class it is in.
+  defp covers?(ran, test), do: ran == test or String.starts_with?(test, ran <> "/")
 
   defp put_when(map, true, key, value), do: Map.put(map, key, value)
   defp put_when(map, false, _key, _value), do: map

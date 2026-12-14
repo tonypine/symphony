@@ -6061,7 +6061,8 @@ Scoped GitHub tool extension contract:
   desktop, as `-only-testing:<scheme>/<test>` after the suite's own line, after the manifest's
   `prepare` commands and as a desktop job of the macOS host, the way the End-to-end tests step runs
   it, and MUST refuse, saying why, a run with no host desktop or any other suite (the manifest gives
-  no generic way to pick some tests of one). It MUST apply `run_tests`' limits by test, read from the
+  no generic way to pick some tests of one). It MUST apply `run_tests`' limits by test, a class run counting for each
+  of its tests and a test run for its class whatever form names them, read from the
   `tests.ran` it records with the product, the tests and the failed ones, and MUST return the counts
   and the failing tests with their messages only, bounded; a call with no result records nothing.
 - `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and

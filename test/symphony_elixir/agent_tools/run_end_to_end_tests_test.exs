@@ -125,10 +125,37 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     for _run <- 1..4, do: assert({true, %{"failed_tests" => ["HomeTests/testDrag"]}} = call(args(["HomeTests/testDrag"]), opts))
 
     assert {"reruns_spent", message} = refused(args(["HomeTests/testDrag"]), opts)
-    assert message =~ "failed 4 times"
+    assert message =~ "ran 4 times"
 
     assert {true, %{"passed" => 1, "not_run" => %{"tests" => ["HomeTests/testDrag"]}}} =
              call(args(["HomeTests/testDrag", "HomeTests/testFold"]), session(ctx, desktop_jobs: jobs([{0, "Test Case '-[W.HomeTests testFold]' passed (0.1 seconds).\n"}])))
+  end
+
+  test "the limit holds whichever form names a test: a class run counts for its tests, and a test run for its class", ctx do
+    opts = session(ctx, desktop_jobs: jobs(List.duplicate({65, @failed}, 4)))
+
+    # Four failing runs, alternating the class, the test and the failure list's form of it.
+    for tests <- [["HomeTests"], ["HomeTests/testDrag"], ["HomeTests.testDrag()"], ["HomeTests"]] do
+      assert {true, %{"failed" => 1}} = call(args(tests), opts)
+    end
+
+    for tests <- [["HomeTests/testDrag"], ["HomeTests.testDrag()"], ["HomeTests"]] do
+      assert {"reruns_spent", _message} = refused(args(tests), opts)
+    end
+
+    # A test of the class ran only in the two class runs, and another class is its own: both may run.
+    assert {true, %{"ran" => ["HomeTests/testFold", "OtherTests"]}} =
+             call(args(["HomeTests/testFold", "OtherTests"]), session(ctx, desktop_jobs: jobs([{0, @passed}])))
+  end
+
+  test "a class passes only when the class ran whole and passed, not when one of its tests did", ctx do
+    opts = session(ctx, desktop_jobs: jobs([{0, @passed}, {0, @passed}]))
+
+    assert {true, %{"failed_tests" => []}} = call(args(["HomeTests/testDrag"]), opts)
+    # The class has not run whole: it runs.
+    assert {true, %{"failed_tests" => []}} = call(args(["HomeTests"]), opts)
+    # Now the class and every test of it passed this round.
+    assert {true, %{"ran" => false, "passed_before" => ["HomeTests", "HomeTests/testFold"]}} = call(args(["HomeTests", "HomeTests.testFold()"]), opts)
   end
 
   test "a suite that failed with no failing test named fails every test given, and more than 20 failures are counted", ctx do
