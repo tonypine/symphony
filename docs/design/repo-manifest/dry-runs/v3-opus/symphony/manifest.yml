@@ -430,7 +430,7 @@ unmapped:
   - what: "AppKit crash dialog probe (mix test test/symphony_elixir/agent_sandbox_appkit_test.exs --only appkit_dialog)"
     source: ".github/workflows/macos-dialog-check.yml"
     reason: "needs the app running: belongs to QA (puts windows and crash dialogs on a desktop; docs/development.md says never run it on a Mac)."
-  - what: "QA driver and window tests (Tests/qa-appearance-test.sh, Tests/qa-scroll-test.py, Tests/qa-key-test.py; also Tests/qa-drag-test.py, Tests/home-drag-test.py listed in Tests/window-tests.json)"
+  - what: "QA driver and end-to-end tests (Tests/qa-appearance-test.sh, Tests/qa-scroll-test.py, Tests/qa-key-test.py; also Tests/qa-drag-test.py, Tests/home-drag-test.py listed in Tests/window-tests.json)"
     source: ".github/workflows/macos-checks.yml job tests (driver group); macos/Tests/window-tests.json"
     reason: "needs the app running: belongs to QA (they drive windows with the mouse and keyboard; window-tests.json says no run can launch them on Symphony's host)."
   - what: "Build and test the Swift package inside sandbox-exec with a probe profile"

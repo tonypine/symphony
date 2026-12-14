@@ -780,7 +780,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp check(tool, _status, result, _context) when tool in ~w(ui_context_menu ui_menu_bar), do: Enum.each(result["items"], &element!/1)
   defp check(_tool, _status, _result, _context), do: :ok
 
-  # A macOS window reads a drag only from HID events, as its window tests send them; a browser
+  # A macOS window reads a drag only from HID events, as XCUITest sends them; a browser
   # or an emulator also takes synthetic ones.
   defp drag_events(%{platform: "macos"}), do: ["hid"]
   defp drag_events(_context), do: ["hid", "synthetic"]

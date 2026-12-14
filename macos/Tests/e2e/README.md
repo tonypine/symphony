@@ -6,10 +6,10 @@ and checks the three things only a real install can prove. It is in two halves:
 - the **harness**, `update_restart_e2e.py`: it builds releases N and N+1, serves the signed local update feed,
   launches the app, holds and releases the stub agent's runs, and checks what only the machine shows: the
   processes and their pids, the app folder, `symphony.yml`, the logs and the notifications;
-- the **XCUITests**, `UpdateRestartTests` in [`macos/UITests`](../../UITests/SymphonyWindowTests/UpdateRestartTests.swift)
-  (scheme `SymphonyWindowTests`): they click the app's real status-bar menu items and read and answer its real
+- the **XCUITests**, `UpdateRestartTests` in [`macos/UITests`](../../UITests/SymphonyE2ETests/UpdateRestartTests.swift)
+  (scheme `SymphonyE2ETests`): they click the app's real status-bar menu items and read and answer its real
   alerts, as a person would. Each is one phase of a scenario: the harness prepares the state, then runs that one
-  test (`xcodebuild test-without-building -only-testing:SymphonyWindowTests/UpdateRestartTests/<test>`) with a
+  test (`xcodebuild test-without-building -only-testing:SymphonyE2ETests/UpdateRestartTests/<test>`) with a
   phase file that names the app's bundle, its pid and the menu lines and texts to expect
   (`SYMPHONY_E2E_PHASE`), then checks the machine again. [`ui_phases.py`](ui_phases.py) runs a phase. Without a
   phase file the tests skip, so the scheme's other runs never touch an app.
@@ -109,7 +109,7 @@ Other options:
 | --- | --- |
 | `SYMPHONY_E2E_SYMPHONY_RELEASE_N`, `SYMPHONY_E2E_SYMPHONY_RELEASE_N1` | use these release directories (`_build/prod/rel/symphony`) instead of building them (they must be built with the matching `SYMPHONY_BUILD_NUMBER`) |
 | `SYMPHONY_E2E_APP_EXECUTABLE` | use this `SymphonyBar` executable instead of `swift build -c release`; the XCUITests' build copies it too |
-| `SYMPHONY_E2E_UI_TESTS_BUILD` | use this `xcodebuild build-for-testing` derived data folder of the `SymphonyWindowTests` scheme instead of building it (CI builds it outside the desktop lock) |
+| `SYMPHONY_E2E_UI_TESTS_BUILD` | use this `xcodebuild build-for-testing` derived data folder of the `SymphonyE2ETests` scheme instead of building it (CI builds it outside the desktop lock) |
 | `SYMPHONY_E2E_BUILD_N` | build number of release N (default 90001); N+1 is the next number |
 | `SYMPHONY_E2E_WORK_ROOT` | where the work folder is made (default the temporary folder) |
 

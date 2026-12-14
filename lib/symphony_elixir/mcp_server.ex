@@ -5,6 +5,7 @@ defmodule SymphonyElixir.McpServer do
 
   require Logger
 
+  alias SymphonyElixir.AgentTools.RunEndToEndTests
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config
@@ -27,7 +28,7 @@ defmodule SymphonyElixir.McpServer do
   # Linear and GitHub tools, the ticket's ledger and repository and the infrastructure tools. The
   # Conductor's look at the code (`code_search`, `code_read`) is not among them: it reads a scope a
   # coding run's session does not have.
-  @local_tool_names ["run_checks", "run_tests", "list_tests", "manifest_check"]
+  @local_tool_names ["run_checks", "run_tests", "list_tests", "manifest_check", "run_e2e_tests"]
   @forwarded_families ~w(linear_ github_ ticket_ infrastructure_)
   # Of those families, the tools that read or write the run's workspace, which Symphony does not
   # hold: a run fetches and pushes through Symphony's git endpoint
@@ -1007,6 +1008,8 @@ defmodule SymphonyElixir.McpServer do
   # `run_tests` stops its own commands at `TestRunner.timeout_ms/0`, so it outlives them by a minute
   # and returns what they printed rather than being stopped first.
   defp tool_timeout_ms("run_tests", _context), do: SymphonyElixir.TestRunner.timeout_ms() + 60_000
+  # `run_e2e_tests` gives its prepare commands and its desktop job `RunEndToEndTests.timeout_ms/0`.
+  defp tool_timeout_ms("run_e2e_tests", _context), do: RunEndToEndTests.timeout_ms() + 60_000
 
   # `run_checks` likewise: its commands stop at `StaticChecks.timeout_ms/0`.
   defp tool_timeout_ms("run_checks", _context), do: SymphonyElixir.StaticChecks.timeout_ms() + 60_000

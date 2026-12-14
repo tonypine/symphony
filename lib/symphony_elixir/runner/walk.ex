@@ -91,7 +91,8 @@ defmodule SymphonyElixir.Runner.Walk do
   default), `session_options` (more options for its sessions), `run_token` (reads the token,
   `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), `desktop_socket`
   (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
-  exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs),
+  exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs, and the
+  agent's `run_e2e_tests` tool some of their tests, `SymphonyElixir.AgentTools.RunEndToEndTests`),
   `agent_socket` (the host agent's socket, `SymphonyElixir.Runner.UiSessions.agent_socket_path/1`,
   which relays a QA run's UI sessions the sandbox cannot open itself and starts its app services),
   `app_services` (a module with `start/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
@@ -627,7 +628,8 @@ defmodule SymphonyElixir.Runner.Walk do
           workspace: context.workspace,
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
           on_question: &asked(owner, &1, &2, context.answers),
-          path_unlocks: context.path_unlocks
+          path_unlocks: context.path_unlocks,
+          desktop_jobs: Keyword.get(context.e2e_tests_opts, :desktop_jobs)
         ),
         context.session_options
       )

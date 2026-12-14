@@ -4,7 +4,6 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   # here), any other suite in the workspace through the step's shell.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.DecisionRequest
   alias SymphonyElixir.{PathSafety, PhaseSteps, Questions, RepoManifest, StepList, TicketEvents}
   alias SymphonyElixir.PhaseSteps.EndToEndTests
 
@@ -80,8 +79,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   # What xcodebuild prints of a run: each failed test as it fails, the count, and the closing list.
   defp xcode(failing, executed) do
     Enum.map_join(failing, "", fn test ->
-      "/w/UITests/HomeTests.swift:44: error: -[SymphonyWindowTests.HomeTests #{test}] : #{test} broke\n" <>
-        "Test Case '-[SymphonyWindowTests.HomeTests #{test}]' failed (9.1 seconds).\n"
+      "/w/UITests/HomeTests.swift:44: error: -[SymphonyE2ETests.HomeTests #{test}] : #{test} broke\n" <>
+        "Test Case '-[SymphonyE2ETests.HomeTests #{test}]' failed (9.1 seconds).\n"
     end) <> executed(executed, 0, executed - length(failing)) <> closing(failing)
   end
 
@@ -93,7 +92,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       ended(skipped, "skipped") <> "\t Executed #{count} tests, with #{skipped} tests skipped and 0 failures (0 unexpected) in 213.341 (213.344) seconds\n"
   end
 
-  defp ended(count, result), do: Enum.map_join(1..count//1, "", &"Test Case '-[SymphonyWindowTests.HomeTests #{result}#{&1}]' #{result} (0.1 seconds).\n")
+  defp ended(count, result), do: Enum.map_join(1..count//1, "", &"Test Case '-[SymphonyE2ETests.HomeTests #{result}#{&1}]' #{result} (0.1 seconds).\n")
 
   # A change to the App, whose desktop suite fails printing `printed`.
   defp failing_app(ctx, printed), do: context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {65, printed}}))
@@ -231,6 +230,13 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
     end
 
+    test "a failing suite that is not a desktop XCUITest one points at no tool to run its tests alone", ctx do
+      web_suite!(ctx.repo, "echo it broke; exit 3\n")
+      assert {:turn, %{id: "code"}, %{output: output}} = walk(context(ctx, ["web/a.ts"], []))
+      assert output =~ "- the Web suite (playwright), exit status 3:"
+      refute output =~ "run_e2e_tests"
+    end
+
     test "a suite the host refuses could not run, naming why", ctx do
       refused = fn _context, _products, _deadline -> {:could_not_run, "the host does not run the App end-to-end suite as a desktop job: not allowed", "partial\n"} end
 
@@ -263,6 +269,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
                  HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)
                  HomeTests.testNew(): testNew broke (HomeTests.swift:44)
 
+             Run a failing end-to-end test alone with the `run_e2e_tests` tool (`product` "App", `tests` ["HomeTests.testDrag()"]) to check your fix before you end the turn.
+
              (exit status 1)
              """)
 
@@ -275,6 +283,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     test "that fails without naming a test goes back to the code too, with its last lines", ctx do
       assert {:ok, {output, 1}, %{failures: [_app]}} = EndToEndTests.run(failing_app(ctx, "** TEST BUILD FAILED **\n"), 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
       assert output =~ "    ** TEST BUILD FAILED **\n"
+      assert output =~ ~s(`tests` ["<Class>/<test>"])
     end
 
     test "beside another suite of the ticket's that fails, sends both to the code", ctx do

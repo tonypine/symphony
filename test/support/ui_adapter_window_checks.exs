@@ -1,9 +1,9 @@
 defmodule SymphonyElixir.UiAdapterWindowChecks do
   @moduledoc """
-  The window tests of `macos/UITests/SymphonyWindowTests` as conformance cases: each checks,
-  through the protocol, what one window test checked through the old QA driver, on the same
-  QaFixture pads. `priv/ui_driver/window_test_mapping.json` maps each window test to its case's
-  name; `run/2` runs a case by that name.
+  The old QA driver's XCUITest cases (retired from `macos/UITests/SymphonyE2ETests`) as conformance
+  cases: each checks, through the protocol, what one XCUITest case checked through the old QA driver,
+  on the same QaFixture pads. `priv/ui_driver/xcuitest_mapping.json` maps each XCUITest case to its
+  conformance case's name; `run/2` runs a case by that name.
 
   The pads come from the fixture's `window_pads`, a target per pad (`scroll`, `key`, `deep`,
   `drag`, `appearance`); an adapter whose fixture has none has no window to check, and every case
@@ -44,9 +44,9 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   # The drag pad's width in the app's points (DragPad.swift): its frame on the wire, in pixels, over
   # it is the screen's backing scale, which the pad's label (points) is read with.
   @drag_pad_points 440
-  @mapping Path.expand("../../priv/ui_driver/window_test_mapping.json", __DIR__)
+  @mapping Path.expand("../../priv/ui_driver/xcuitest_mapping.json", __DIR__)
 
-  @doc "The window tests and their cases, as `priv/ui_driver/window_test_mapping.json` maps them."
+  @doc "The XCUITest cases and their conformance cases, as `priv/ui_driver/xcuitest_mapping.json` maps them."
   def mapping, do: @mapping |> File.read!() |> Jason.decode!() |> Map.fetch!("cases")
 
   @doc "The names of the cases this module checks, in the mapping's order."

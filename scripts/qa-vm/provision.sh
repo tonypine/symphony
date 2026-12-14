@@ -1,6 +1,6 @@
 #!/bin/sh
 # Gives a QA VM (`auto_review.worker_host`) the toolchain project QA passes build with: Go,
-# Postgres 18's server binaries, jq, minisign and xcodegen, and the desktop user window tests run as. Run it from the Symphony Mac; it runs itself on the VM over
+# Postgres 18's server binaries, jq, minisign and xcodegen, and the desktop user end-to-end tests run as. Run it from the Symphony Mac; it runs itself on the VM over
 # SSH, as the QA user, and needs that user's passwordless sudo for the links in /usr/local/bin.
 #
 #   * Go from the official go.dev darwin-arm64 package, under /usr/local/go. The version is the
@@ -13,16 +13,16 @@
 #   * jq, from Homebrew when the VM has none.
 #   * minisign, from Homebrew when the VM has none: the QA release pair's build signs the update
 #     with it (qa_build_release_pair).
-#   * xcodegen, from Homebrew when the VM has none: the window tests' Xcode project is made from
+#   * xcodegen, from Homebrew when the VM has none: the end-to-end tests' Xcode project is made from
 #     macos/UITests/project.yml before they run.
 #   * mise, from Homebrew at /opt/homebrew/bin/mise when the VM has none: the host agent's runners
 #     and its runtime cache run that one.
-#   * The desktop user, symphony-desktop: the console user window tests (XCUITest, `xcodebuild
+#   * The desktop user, symphony-desktop: the console user end-to-end tests (XCUITest, `xcodebuild
 #     test`) run as, the only user a desktop job runs as. A standard user, hidden from the login
 #     window, logged in automatically at boot (its password is random, made on the VM, kept only in
 #     /etc/kcpassword for the auto-login and never printed), with no keychain items added. Developer
 #     mode and UI automation are on for it (DevToolsSecurity, the _developer group,
-#     automationmodetool); the window tests are plain XCUITest, which needs no other grant. The
+#     automationmodetool); the end-to-end tests are plain XCUITest, which needs no other grant. The
 #     auto-login takes effect at the next boot: restart the VM once after the first run.
 #   * symphony-desktop's network: a pf anchor (com.apple/symphony.desktop, which the system's
 #     pf.conf already evaluates through its com.apple/* anchor) lets its TCP and UDP out only on the
@@ -107,7 +107,7 @@ valid_grant() {
 
 # -- On the VM ---------------------------------------------------------------------------------
 
-# The desktop user window tests run as (symphony-desktop): created once, then kept as it is.
+# The desktop user end-to-end tests run as (symphony-desktop): created once, then kept as it is.
 desktop_user() {
   user=symphony-desktop
 
@@ -168,7 +168,7 @@ desktop_user() {
   desktop_qa_folder "$user"
 }
 
-# Automation Mode without authentication, which XCTest runners (the window tests', WebDriverAgentMac)
+# Automation Mode without authentication, which XCTest runners (the end-to-end tests', WebDriverAgentMac)
 # need to drive the desktop with no one there to type a password.
 automation_mode() {
   if automationmodetool 2>&1 | automation_mode_free; then

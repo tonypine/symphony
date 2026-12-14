@@ -945,7 +945,7 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 
 	// No shell or interpreter, no other tool or xcodebuild action, no project outside the sandbox's
 	// repo (by its path, by climbing out of the folder, or by a link in the home), no workspace or
-	// prebuilt test run in its place, no option a window test does not pass, and no line that sets
+	// prebuilt test run in its place, no option an end-to-end test does not pass, and no line that sets
 	// the sandbox's own folders itself.
 	outside := filepath.Join(f.driver.HomeRoot, "symphony-desktop", "W.xcodeproj")
 	_ = os.MkdirAll(outside, 0o755)
@@ -1122,7 +1122,7 @@ func TestADesktopJobsRefusalSaysWhy(t *testing.T) {
 		"xcodebuild build -project W.xcodeproj":                                    `"xcodebuild build -project W.xcodeproj" is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)`,
 		"xcodebuild test -scheme W":                                                "the desktop job names no -project: it runs xcodebuild test on a project in the sandbox's repo",
 		"xcodebuild test -project " + filepath.Join(root, "W.xcodeproj"):           `the desktop job's project "` + filepath.Join(root, "W.xcodeproj") + `" is not in the sandbox's repo`,
-		"xcodebuild test -project W.xcodeproj -xctestrun x":                        "the desktop job passes xcodebuild -xctestrun, which a window test does not (-project, -scheme, -destination, -configuration, -testPlan, -only-testing, -skip-testing, -quiet)",
+		"xcodebuild test -project W.xcodeproj -xctestrun x":                        "the desktop job passes xcodebuild -xctestrun, which an end-to-end test does not (-project, -scheme, -destination, -configuration, -testPlan, -only-testing, -skip-testing, -quiet)",
 		"xcodebuild test -project W.xcodeproj -clonedSourcePackagesDirPath=/tmp/s": "the desktop job sets -clonedSourcePackagesDirPath itself: the host sets it to a folder of the sandbox's own",
 	} {
 		if _, err := desktopCommand(strings.Fields(argv), home, macos); err == nil || err.Error() != why {

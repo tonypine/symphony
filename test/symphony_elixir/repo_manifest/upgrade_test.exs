@@ -5,7 +5,7 @@ defmodule SymphonyElixir.RepoManifest.UpgradeTest do
 
   @run "xcodebuild test -project UITests/W.xcodeproj -scheme W"
 
-  defp window_test(class, extra \\ %{}), do: Map.merge(%{"script" => "#{class}.swift", "title" => class, "run" => "#{@run} -only-testing:W/#{class}", "covers" => ["macos/**"]}, extra)
+  defp v5_e2e_test(class, extra \\ %{}), do: Map.merge(%{"script" => "#{class}.swift", "title" => class, "run" => "#{@run} -only-testing:W/#{class}", "covers" => ["macos/**"]}, extra)
 
   defp v5(products, extra \\ %{}), do: Map.merge(%{"version" => 5, "status" => "mapped", "products" => products}, extra)
 
@@ -39,15 +39,15 @@ defmodule SymphonyElixir.RepoManifest.UpgradeTest do
       assert {:error, {:invalid, [_problem]}} = Upgrade.v5_to_v6(v5([library], %{"qa" => @qa}), nil)
     end
 
-    test "a manifest with no qa and no window tests changes only its version" do
+    test "a manifest with no qa and no end-to-end tests changes only its version" do
       assert Upgrade.v5_to_v6(v5([@web]), nil) == {:ok, %{"version" => 6, "status" => "mapped", "products" => [@web]}}
       assert {:ok, %{"version" => 6}} = Upgrade.v5_to_v6(%{"version" => 5, "status" => "empty"}, nil)
     end
   end
 
-  describe "the window tests" do
+  describe "the v5 end-to-end tests" do
     test "become one xcuitest suite on the first macOS frontend product, running every test that is on" do
-      tests = [window_test("HomeDragTests"), window_test("QaKeyTests", %{"off" => "fails on main"}), window_test("QaDragTests"), window_test("HomeDragTests")]
+      tests = [v5_e2e_test("HomeDragTests"), v5_e2e_test("QaKeyTests", %{"off" => "fails on main"}), v5_e2e_test("QaDragTests"), v5_e2e_test("HomeDragTests")]
 
       assert {:ok, %{"products" => [web, mac, other]}} = Upgrade.v5_to_v6(v5([@web, @mac, %{@mac | "name" => "Other"}]), %{"tests" => tests})
 
@@ -69,13 +69,13 @@ defmodule SymphonyElixir.RepoManifest.UpgradeTest do
       assert {:ok, %{"products" => [%{"e2e" => %{"run" => "xcodebuild test -scheme W -quiet -only-testing:W/A -only-testing:W/B"}}]}} =
                Upgrade.v5_to_v6(v5([@mac]), %{"tests" => [spaced, joined]})
 
-      assert {:ok, %{"products" => [mac]}} = Upgrade.v5_to_v6(v5([@mac]), %{"tests" => [window_test("A", %{"off" => "why"})]})
+      assert {:ok, %{"products" => [mac]}} = Upgrade.v5_to_v6(v5([@mac]), %{"tests" => [v5_e2e_test("A", %{"off" => "why"})]})
       refute Map.has_key?(mac, "e2e")
       assert {:ok, %{"products" => [_mac]}} = Upgrade.v5_to_v6(v5([@mac]), %{"tests" => []})
     end
 
     test "with no macOS frontend product, or a file that is not a list of tests, the manifest is invalid" do
-      assert {:error, {:invalid, [problem]}} = Upgrade.v5_to_v6(v5([@web]), %{"tests" => [window_test("A")]})
+      assert {:error, {:invalid, [problem]}} = Upgrade.v5_to_v6(v5([@web]), %{"tests" => [v5_e2e_test("A")]})
       assert problem =~ "products[].e2e"
 
       assert Upgrade.v5_to_v6(v5([@mac]), %{"scripts" => []}) == {:error, {:invalid, ["macos/Tests/window-tests.json has no `tests` list"]}}

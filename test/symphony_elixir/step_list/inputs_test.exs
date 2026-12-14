@@ -91,7 +91,7 @@ defmodule SymphonyElixir.StepList.InputsTest do
 
   test "this repository's manifest: a round that changed only Symphony.app's window tests reruns the end-to-end tests and no check or test runner" do
     {:ok, manifest} = ".symphony/manifest.yml" |> File.read!() |> RepoManifest.parse()
-    delta = ["macos/UITests/SymphonyWindowTests/HomeTests.swift"]
+    delta = ["macos/UITests/SymphonyE2ETests/HomeTests.swift"]
 
     assert reads?("e2e_tests", delta, manifest)
 

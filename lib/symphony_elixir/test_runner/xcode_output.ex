@@ -9,7 +9,7 @@ defmodule SymphonyElixir.TestRunner.XcodeOutput do
 
   alias SymphonyElixir.TestRunner.SwiftPackage
 
-  # `Test Case '-[SymphonyWindowTests.HomeTests testDrag]' passed`; tests run in parallel print
+  # `Test Case '-[SymphonyE2ETests.HomeTests testDrag]' passed`; tests run in parallel print
   # `Test case 'HomeTests.testDrag()' passed`.
   @ended ~r/Test [Cc]ase '(?|-\[([^\]]+)\]|([^']+))' (passed|failed|skipped)/
   @test_line ~r/Test [Cc]ase '/
@@ -70,7 +70,7 @@ defmodule SymphonyElixir.TestRunner.XcodeOutput do
     end
   end
 
-  # A failure names its test `SymphonyWindowTests.HomeTests testDrag`.
+  # A failure names its test `SymphonyE2ETests.HomeTests testDrag`.
   defp listed_name(test) do
     case String.split(test, " ") do
       [suite, method] -> "#{suite |> String.split(".") |> List.last()}.#{method}()"

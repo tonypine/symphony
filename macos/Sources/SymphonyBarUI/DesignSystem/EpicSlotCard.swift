@@ -158,7 +158,7 @@ public struct EpicSlotCard: View {
     /// The band's action, as VoiceOver names it.
     public static func upcomingTitle(open: Bool) -> String { open ? "Hide what is to come" : "Show what is to come" }
 
-    /// The identifiers a window test finds the parts by.
+    /// The identifiers an end-to-end test finds the parts by.
     public static func identifier(_ slot: Int) -> String { QAElementNames.epicSlotCard(slot) }
     public static func bandIdentifier(_ slot: Int) -> String { QAElementNames.epicSlotBand(slot) }
     public static func doneCountIdentifier(_ slot: Int) -> String { QAElementNames.epicSlotDoneCount(slot) }

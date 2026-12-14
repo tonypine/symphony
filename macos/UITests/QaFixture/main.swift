@@ -1,6 +1,6 @@
 import AppKit
 
-// The window tests' host app. Its launch argument picks what it shows:
+// The end-to-end tests' host app. Its launch argument picks what it shows:
 //
 //   -QaFixturePad scroll   a ScrollView that loads pages at its end, and a List (the scroll window checks)
 //   -QaFixturePad key      the Director's menus and a SwiftUI pane of controls (the key window checks);

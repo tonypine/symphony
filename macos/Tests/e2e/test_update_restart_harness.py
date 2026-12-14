@@ -18,24 +18,24 @@ import update_restart_e2e as harness  # noqa: E402
 
 FORMAT_1 = {
     "__xctestrun_metadata__": {"FormatVersion": 1},
-    "SymphonyWindowTests": {"EnvironmentVariables": {"TERM": "dumb"}, "IsUITestBundle": True},
+    "SymphonyE2ETests": {"EnvironmentVariables": {"TERM": "dumb"}, "IsUITestBundle": True},
 }
 FORMAT_2 = {
     "__xctestrun_metadata__": {"FormatVersion": 2},
-    "TestConfigurations": [{"TestTargets": [{"BlueprintName": "SymphonyWindowTests"}]}],
+    "TestConfigurations": [{"TestTargets": [{"BlueprintName": "SymphonyE2ETests"}]}],
 }
-PASSED = "Test Case '-[SymphonyWindowTests.UpdateRestartTests testQuit]' passed (3.1 seconds).\n"
+PASSED = "Test Case '-[SymphonyE2ETests.UpdateRestartTests testQuit]' passed (3.1 seconds).\n"
 
 
 class WithPhaseTests(unittest.TestCase):
     def test_format_1_sets_the_phase_file_on_the_target_and_leaves_the_plan_given_unchanged(self):
         phase = "/work/logs/ui-01-testQuit.json"
         plan = ui_phases.with_phase(FORMAT_1, phase)
-        target = plan["SymphonyWindowTests"]
+        target = plan["SymphonyE2ETests"]
         self.assertEqual(target["EnvironmentVariables"], {"TERM": "dumb", "SYMPHONY_E2E_PHASE": phase})
         self.assertEqual(target["TestingEnvironmentVariables"], {"SYMPHONY_E2E_PHASE": phase})
         self.assertEqual(plan["__xctestrun_metadata__"], {"FormatVersion": 1})
-        self.assertNotIn("SYMPHONY_E2E_PHASE", FORMAT_1["SymphonyWindowTests"]["EnvironmentVariables"])
+        self.assertNotIn("SYMPHONY_E2E_PHASE", FORMAT_1["SymphonyE2ETests"]["EnvironmentVariables"])
 
     def test_format_2_sets_it_on_every_test_target(self):
         plan = ui_phases.with_phase(FORMAT_2, "/p.json")
@@ -51,7 +51,7 @@ class PassedTests(unittest.TestCase):
     def test_only_the_named_test_passing_counts(self):
         self.assertTrue(ui_phases.passed(PASSED, "testQuit"))
         self.assertFalse(ui_phases.passed(PASSED, "testRetry"))
-        skipped = "Test Case '-[SymphonyWindowTests.UpdateRestartTests testQuit]' skipped (0.1 seconds).\n"
+        skipped = "Test Case '-[SymphonyE2ETests.UpdateRestartTests testQuit]' skipped (0.1 seconds).\n"
         self.assertFalse(ui_phases.passed(skipped, "testQuit"), "a skipped phase, as without its file, didn't run")
 
 
@@ -60,7 +60,7 @@ class UITestsTests(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp())
         products = self.folder / "build" / "Build" / "Products"
         products.mkdir(parents=True)
-        self.test_run = products / "SymphonyWindowTests_macosx27.2-arm64.xctestrun"
+        self.test_run = products / "SymphonyE2ETests_macosx27.2-arm64.xctestrun"
         with open(self.test_run, "wb") as file:
             plistlib.dump(FORMAT_1, file)
         self.logs = self.folder / "logs"
@@ -94,9 +94,9 @@ class UITestsTests(unittest.TestCase):
                          {"app": "/work/Applications/Symphony.app", "pid": 4321, "retry_title": "Retry v1"})
         self.assertIn("test-without-building", seen["args"])
         self.assertIn("platform=macOS", seen["args"])
-        self.assertIn("-only-testing:SymphonyWindowTests/UpdateRestartTests/testQuit", seen["args"])
+        self.assertIn("-only-testing:SymphonyE2ETests/UpdateRestartTests/testQuit", seen["args"])
         self.assertEqual(seen["env"]["TEST_RUNNER_SYMPHONY_E2E_PHASE"], str(phase_file))
-        environment = seen["plan"]["SymphonyWindowTests"]["EnvironmentVariables"]
+        environment = seen["plan"]["SymphonyE2ETests"]["EnvironmentVariables"]
         self.assertEqual(environment["SYMPHONY_E2E_PHASE"], str(phase_file))
         self.assertEqual(sorted(p.name for p in self.test_run.parent.iterdir()), [self.test_run.name],
                          "the phase's copy of the test run is removed")

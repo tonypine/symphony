@@ -83,7 +83,7 @@ defmodule SymphonyElixir.RepoManifest do
   @toolchain_fields Map.new(@toolchain_keys, &{&1, String.to_atom(&1)})
 
   @doc """
-  The manifest of `commit` in the clone at `clone_path`. A v5 one is upgraded with the window tests
+  The manifest of `commit` in the clone at `clone_path`. A v5 one is upgraded with the end-to-end tests
   the same commit declares (`macos/Tests/window-tests.json`), read only for a v5 manifest.
   """
   @spec read(Path.t(), String.t()) ::
@@ -93,7 +93,7 @@ defmodule SymphonyElixir.RepoManifest do
          :ok <- presence(clone_path, commit, @manifest_path),
          {:ok, yaml} <- git(clone_path, ["show", "#{commit}:#{@manifest_path}"]),
          {:ok, document} <- decode(yaml) do
-      load(document, fn -> window_tests(clone_path, commit) end)
+      load(document, fn -> read_v5_e2e_tests(clone_path, commit) end)
     end
   end
 
@@ -105,19 +105,19 @@ defmodule SymphonyElixir.RepoManifest do
     end
   end
 
-  # The commit resolved, so a window tests file it cannot show is one the commit does not have.
-  defp window_tests(clone_path, commit) do
-    path = Upgrade.window_tests_path()
+  # The commit resolved, so a v5 end-to-end tests file it cannot show is one the commit does not have.
+  defp read_v5_e2e_tests(clone_path, commit) do
+    path = Upgrade.v5_e2e_tests_path()
 
     case git(clone_path, ["show", "#{commit}:#{path}"]) do
-      {:ok, text} -> decode_window_tests(text, path)
+      {:ok, text} -> decode_v5_e2e_tests(text, path)
       {:error, {:git, _output}} -> {:ok, nil}
     end
   end
 
-  defp decode_window_tests(text, path) do
+  defp decode_v5_e2e_tests(text, path) do
     case Jason.decode(text) do
-      {:ok, window_tests} -> {:ok, window_tests}
+      {:ok, e2e_tests} -> {:ok, e2e_tests}
       {:error, _reason} -> {:error, {:invalid, ["#{path} is not JSON"]}}
     end
   end
@@ -143,22 +143,22 @@ defmodule SymphonyElixir.RepoManifest do
 
   @doc """
   The manifest a decoded document holds (a run spec's `manifest`), validated as `parse/1` validates
-  YAML; a v5 one is upgraded with no window tests.
+  YAML; a v5 one is upgraded with no end-to-end tests.
   """
   @spec from_document(map()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
   def from_document(document) when is_map(document), do: load(document, fn -> {:ok, nil} end)
 
-  # A v5 document is checked as v5, upgraded with its window tests (read only then), and checked as
+  # A v5 document is checked as v5, upgraded with its end-to-end tests (read only then), and checked as
   # v6; any other is checked as v6, which names a version it does not know.
-  defp load(%{"version" => 5} = document, window_tests) do
+  defp load(%{"version" => 5} = document, read_e2e_tests) do
     with :ok <- validate(document, 5),
-         {:ok, window_tests} <- window_tests.(),
-         {:ok, upgraded} <- Upgrade.v5_to_v6(document, window_tests) do
-      load(upgraded, window_tests)
+         {:ok, e2e_tests} <- read_e2e_tests.(),
+         {:ok, upgraded} <- Upgrade.v5_to_v6(document, e2e_tests) do
+      load(upgraded, read_e2e_tests)
     end
   end
 
-  defp load(document, _window_tests) do
+  defp load(document, _read_e2e_tests) do
     with :ok <- test_id_attributes(document),
          :ok <- validate(document, 6),
          :ok <- launch_settings(document),
