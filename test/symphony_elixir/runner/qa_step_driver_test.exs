@@ -167,6 +167,21 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert QaStepDriver.call_tool(driver, "qa_gallery", nil) == {:error, {:qa_tool, "no_session", "start first"}}
     end
 
+    test "on a manifest with 2 UI products, the build, the launch and the gallery name the pass's product", ctx do
+      list = {:ok, %{"entries" => [%{"component" => "Button"}]}}
+      driver = driver(ctx, %{"ui_catalog_list" => list}, product: "Symphony.app", launch_settings: ~w(page))
+
+      assert {:ok, %{"exit_status" => 0}} = QaStepDriver.call_tool(driver, "qa_build", %{})
+      assert [{:head, true, "ui_start_app", %{"product" => "Symphony.app"} = build}, {:head, true, "ui_stop_app", %{}}] = calls()
+      assert map_size(build) == 1
+
+      assert {:ok, %{"pid" => 1}} = QaStepDriver.call_tool(driver, "qa_launch_app", %{"page" => "home"})
+      assert [{:head, true, "ui_start_app", %{"product" => "Symphony.app", "settings" => %{"page" => "home"}}}] = calls()
+
+      assert {:ok, %{"entries" => [%{"id" => "Button"}]}} = QaStepDriver.call_tool(driver, "qa_gallery", %{})
+      assert [{:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}}] = calls()
+    end
+
     test "any other tool is not a host's, and an answer the driver cannot read is a failed call", ctx do
       driver = driver(ctx, %{"ui_app_status" => {:raw, %{"output" => "not json", "success" => false}}})
 
@@ -245,6 +260,9 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert Enum.all?(recorded, fn {_label, kept?, _name, _arguments} -> not kept? end)
       assert {:head, false, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 1400, "appearance" => "dark"}} in recorded
       assert {:base, false, "ui_start_app", %{"product" => "Symphony.app"}} in recorded
+      # Both catalogs are listed on the pass's product, the change's and the base's.
+      assert {:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
+      assert {:base, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
       assert {:base, false, "ui_stop_app", %{}} in recorded
     end
 
