@@ -212,6 +212,10 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert options[:run_id] == "run-1"
     assert options[:issue_id] == "issue-1"
     assert is_function(options[:forward_tool], 2)
+    # `run_e2e_tests` runs its tests with the host's desktop jobs the walk has, and refuses without.
+    assert options[:desktop_jobs] == nil
+    jobs = fn _context, _products, _deadline -> {:ok, [], ""} end
+    assert Mcp.session_options(@spec_map, "code", desktop_jobs: jobs)[:desktop_jobs] == jobs
   end
 
   test "session options carry what the workspace tools read in the runner: the ticket's repository, the base branch, the buffer and the secrets" do
