@@ -77,9 +77,8 @@ type Tools struct {
 	Defaults      string
 	Createhomedir string
 	Dseditgroup   string
-	// SwVers and Ioreg ready the desktop and say whether it is locked (desktopready.go).
-	SwVers string
-	Ioreg  string
+	// Ioreg says whether the desktop is locked (desktopready.go).
+	Ioreg string
 	// Mise is the host's mise, which runtime fills run (runtimes.go).
 	Mise string
 }
@@ -102,7 +101,6 @@ func SystemTools() Tools {
 		Defaults:      "/usr/bin/defaults",
 		Createhomedir: "/usr/sbin/createhomedir",
 		Dseditgroup:   "/usr/sbin/dseditgroup",
-		SwVers:        "/usr/bin/sw_vers",
 		Ioreg:         "/usr/sbin/ioreg",
 		Mise:          "/opt/homebrew/bin/mise",
 	}
@@ -160,9 +158,8 @@ type Driver struct {
 	// (desktopuser.go).
 	LoginWindowPreferences string
 	KcpasswordFile         string
-	// InVM says whether the agent runs in a VM, where macOS's own updates are turned off
-	// (desktopready.go); nil asks macOS.
-	InVM func() bool
+	// ScriptPath is the desktop scripts' PATH (desktopready.go); "" is macOS's own tools.
+	ScriptPath string
 	// CABundle is the system's roots and Symphony's own CA as one file every sandbox reads, when
 	// Symphony serves hosts with its own CA (caBundleEnv); empty for the system's bundle.
 	CABundle string

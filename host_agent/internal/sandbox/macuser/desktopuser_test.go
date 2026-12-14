@@ -316,9 +316,8 @@ func TestAnExistingDesktopUserIsUsedAsItIsAndNeverChanged(t *testing.T) {
 	}
 }
 
-// The desktop user the agent made reaches a desktop a test can use: loginwindow no longer logs it
-// in behind the lock screen, Setup Assistant's first-login window, the screen saver, crash dialogs,
-// restored windows and macOS's own updates are off, each setting of the user's written as the user.
+// The desktop user the agent made gets a desktop a test can use: the Mac's part of the desktop
+// scripts runs as root, the user's as the user with its own home, and the lock at login is gone.
 func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
 	f := bareHost(t)
 	f.write(t, "defaults-"+lockedAtLogin, "1\n")
@@ -329,62 +328,67 @@ func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
 		t.Fatal("the auto-login still logs in behind the lock screen")
 	}
 	argv := f.argv(t)
-	asUser := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- /usr/bin/env HOME=" +
-		filepath.Join(f.driver.HomeRoot, DesktopUser) + " USER=symphony-desktop " + f.driver.Tools.Defaults + " "
 	for _, want := range []string{
 		"defaults delete " + f.driver.LoginWindowPreferences + " " + lockedAtLogin,
-		"defaults write " + softwareUpdatePreferences + " AutomaticallyInstallMacOSUpdates -bool false",
-		asUser + "-currentHost write com.apple.loginwindow MiniBuddyLaunch -bool false",
-		asUser + "write com.apple.loginwindow MiniBuddyLaunch -bool false",
-		asUser + "write com.apple.SetupAssistant DidSeePrivacy -bool true",
-		asUser + "write com.apple.SetupAssistant LastSeenBuddyBuildVersion -string 25G83",
-		asUser + "write com.apple.SetupAssistant LastSeenCloudProductVersion -string 26.6.2",
-		asUser + "-currentHost write com.apple.screensaver idleTime -int 0",
-		asUser + "write com.apple.CrashReporter DialogType -string none",
+		"launchctl disable gui/501/com.apple.notificationcenterui",
+		"pmset -a sleep 0 displaysleep 0 disksleep 0",
+		"defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false",
+		"mdutil -a -i off",
+		"sntp -sS time.apple.com",
+		"launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- /usr/bin/env HOME=" +
+			filepath.Join(f.driver.HomeRoot, DesktopUser) + " USER=symphony-desktop PATH=" + f.driver.ScriptPath + " /bin/bash -s",
 	} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
 		}
 	}
-
-	// Without the flag, nothing is deleted.
-	f.resetArgv()
-	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if count(f.argv(t), "defaults delete") != 0 {
-		t.Fatal("deleted a flag that is not there")
+	if f.read(t, "user-script") != desktopUserScript {
+		t.Fatal("the user's part is not desktop-user.sh")
 	}
 }
 
-// A setting of the desktop user's that could not be written is logged and stops nothing; macOS's
-// updates are left as they are on a person's Mac.
-func TestADesktopSettingThatCannotBeWrittenStopsNothing(t *testing.T) {
+// What is the whole Mac's is left as it is on a person's Mac; the lock at login is still removed.
+func TestAPersonsMacKeepsItsOwnSleepUpdatesSpotlightAndClock(t *testing.T) {
+	f := bareHost(t)
+	f.write(t, "not-vm", "")
+	f.write(t, "defaults-"+lockedAtLogin, "1\n")
+	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"pmset", "mdutil", "sntp", "systemsetup", "defaults write /Library/Preferences/com.apple.SoftwareUpdate"} {
+		if count(f.argv(t), tool) != 0 {
+			t.Fatalf("%s ran on a person's Mac", tool)
+		}
+	}
+	if f.read(t, "defaults-"+lockedAtLogin) != "" {
+		t.Fatal("the lock at login stayed")
+	}
+}
+
+// A step that fails is logged and stops nothing.
+func TestADesktopStepThatFailsStopsNothing(t *testing.T) {
 	f := newFixture(t)
 	var logged strings.Builder
 	f.driver.Log = log.New(&logged, "", 0)
-	f.driver.InVM = func() bool { return false }
-	f.write(t, "user-defaults-fails", "")
+	f.write(t, "mdutil-fails", "")
+	f.write(t, "user-script-fails", "")
 	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logged.String(), "MiniBuddyLaunch -bool false could not be written") || !strings.Contains(logged.String(), "settings could not be written") {
+	if !strings.Contains(logged.String(), "!! mdutil -a -i off") || !strings.Contains(logged.String(), "the user's part") {
 		t.Fatalf("logged %q", logged.String())
-	}
-	if count(f.argv(t), "defaults write "+softwareUpdatePreferences) != 0 {
-		t.Fatal("macOS's updates turned off outside a VM")
 	}
 }
 
-// A desktop the agent cannot ready says so: the agent's start logs it.
-func TestADesktopThatCannotBeReadiedSaysWhy(t *testing.T) {
+// A lock at login that cannot be removed stops the agent's start and the sandbox, saying why.
+func TestALockAtLoginThatCannotBeRemovedSaysWhy(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "defaults-"+lockedAtLogin, "1\n")
 	f.write(t, "defaults-fails", "")
 	f.write(t, "auto-login", DesktopUser+"\n")
 	_ = os.WriteFile(f.driver.KcpasswordFile, []byte("x"), 0o600)
-	if _, err := f.driver.EnsureDesktopUser(context.Background()); err == nil {
-		t.Fatal("no error")
+	if _, err := f.driver.EnsureDesktopUser(context.Background()); err == nil || !strings.Contains(err.Error(), "lock screen") {
+		t.Fatalf("%v", err)
 	}
 }
 

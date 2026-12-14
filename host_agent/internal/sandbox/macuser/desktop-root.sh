@@ -1,0 +1,37 @@
+#!/bin/bash
+# The Mac's own part of a desktop a test can use, run as root: by the agent for the desktop user it made
+# (desktopready.go), and by scripts/qa/vm-hygiene.sh in a CI or QA VM. Safe to run again; a step that fails says so
+# and the others still run. Argument: the user at the desktop.
+#
+#   - loginwindow never logs the auto-login user in behind the lock screen (autoLoginUserScreenLocked);
+#   - that user's Notification Center never starts: a banner over a window takes the click meant for the app.
+# On a VM only (kern.hv_vmm_present), what is the whole Mac's, which a person's Mac keeps as it is:
+#   - the Mac never sleeps, its display neither;
+#   - macOS installs no update by itself, and so never restarts for one in the middle of a job;
+#   - Spotlight indexes nothing: its indexing takes the CPU a build and a test need;
+#   - the clock is right: a VM's stops while its host sleeps, and a wrong clock fails TLS, tokens and signing.
+set -u
+user=${1:?usage: desktop-root.sh <user>}
+uid=$(id -u "$user") || exit 1
+failed=0
+step() { "$@" >/dev/null 2>&1 || { echo "!! $*"; failed=1; }; }
+
+loginwindow=${LOGINWINDOW_PREFERENCES:-/Library/Preferences/com.apple.loginwindow}
+if defaults read "$loginwindow" autoLoginUserScreenLocked >/dev/null 2>&1; then
+  step defaults delete "$loginwindow" autoLoginUserScreenLocked
+fi
+for label in com.apple.notificationcenterui com.apple.notificationcenterui.agent com.apple.usernoted; do
+  step launchctl disable "gui/$uid/$label"
+done
+
+if [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ]; then
+  step pmset -a sleep 0 displaysleep 0 disksleep 0
+  for key in AutomaticallyInstallMacOSUpdates AutomaticDownload AutomaticCheckEnabled; do
+    step defaults write /Library/Preferences/com.apple.SoftwareUpdate "$key" -bool false
+  done
+  step defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
+  step mdutil -a -i off
+  step systemsetup -setusingnetworktime on
+  step sntp -sS time.apple.com
+fi
+exit $failed

@@ -78,9 +78,11 @@ defaults)
   "delete "*) [ -f "$state/defaults-fails" ] && exit 1; rm -f "$state/defaults-$3" ;;
   esac
   exit 0 ;;
-sw_vers)
-  case "$1" in -productVersion) echo 26.6.2 ;; -buildVersion) echo 25G83 ;; esac
+sysctl)
+  # A VM unless <root>/s/not-vm is there.
+  [ -f "$state/not-vm" ] && echo 0 || echo 1
   exit 0 ;;
+pmset|mdutil|systemsetup|sntp) [ -f "$state/$tool-fails" ] && exit 1; exit 0 ;;
 ioreg)
   # The desktop's sessions: <root>/s/ioreg, else the desktop user's, unlocked.
   cat "$state/ioreg" 2> /dev/null || echo '"IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})'
@@ -99,7 +101,7 @@ launchctl)
     # The desktop's screen script (screen.go), on standard input.
     cat > "$state/screen"; env | sort > "$state/screen-env"
     cat "$state/screen-says" 2> /dev/null
-    [ ! -f "$state/screen-fails" ]; exit ;;
+    [ -f "$state/screen-fails" ] && exit "$(cat "$state/screen-fails" | grep . || echo 1)"; exit 0 ;;
   esac
   case "$*" in *" registry --json "*)
     # mise's registry, asked by a runtime fill: pnpm's first backend is aqua, prettier's npm; any
@@ -149,7 +151,9 @@ launchctl)
     exit 0 ;;
   esac
   # The desktop user's settings (desktopready.go), written as that user.
-  case "$*" in *"/bin/defaults "*) [ -f "$state/user-defaults-fails" ] && exit 1; exit 0 ;; esac
+  case "$1" in disable) exit 0 ;; esac
+  # The desktop user's script (desktopready.go), on standard input.
+  case "$*" in *"/bin/bash -s") cat > "$state/user-script"; env | sort > "$state/user-script-env"; [ ! -f "$state/user-script-fails" ]; exit ;; esac
   env | sort > "$state/env"
   case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
@@ -195,13 +199,18 @@ func newFixture(t *testing.T) *fixture {
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
 		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild, "swift": &tools.Swift,
 		"mise": &tools.Mise, "defaults": &tools.Defaults, "createhomedir": &tools.Createhomedir,
-		"dseditgroup": &tools.Dseditgroup, "sw_vers": &tools.SwVers, "ioreg": &tools.Ioreg,
+		"dseditgroup": &tools.Dseditgroup, "ioreg": &tools.Ioreg,
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeTool), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		*field = path
+	}
+	for _, name := range []string{"sysctl", "pmset", "mdutil", "systemsetup", "sntp"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(fakeTool), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	proxy := egress.New(log.New(io.Discard, "", 0))
 	t.Cleanup(proxy.Close)
@@ -228,8 +237,9 @@ func newFixture(t *testing.T) *fixture {
 		// loginwindow's preferences and the auto-login's password file are the test's.
 		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
 		KcpasswordFile:         filepath.Join(root, "kcpassword"),
-		InVM:                   func() bool { return true },
-		Log:                    log.New(io.Discard, "", 0),
+		// The desktop scripts find the fake tools first.
+		ScriptPath: bin + ":/usr/bin:/bin",
+		Log:        log.New(io.Discard, "", 0),
 	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}

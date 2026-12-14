@@ -1,5 +1,27 @@
+import AppKit
 import CoreGraphics
 import Foundation
+
+// First, what covers the desktop: the lock screen, Setup Assistant or a system dialog over a quarter
+// of the screen or more, or in front. A test finds nothing of the app under it: exit 3 says so.
+let covering: Set<String> = ["loginwindow", "Setup Assistant", "SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "Software Update"]
+let bounds = CGDisplayBounds(CGMainDisplayID())
+let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+for window in shown {
+    guard let owner = window[kCGWindowOwnerName as String] as? String, covering.contains(owner),
+          let frame = window[kCGWindowBounds as String] as? NSDictionary,
+          let rect = CGRect(dictionaryRepresentation: frame) else { continue }
+    let over = rect.intersection(bounds)
+    if (window[kCGWindowAlpha as String] as? Double ?? 1) > 0, over.width * over.height >= bounds.width * bounds.height / 4 {
+        print("the desktop is covered by \(owner)")
+        exit(3)
+    }
+}
+if let front = NSWorkspace.shared.frontmostApplication?.localizedName, covering.contains(front) {
+    print("\(front) is in front of the desktop")
+    exit(3)
+}
+if ProcessInfo.processInfo.environment["SYMPHONY_DESKTOP_CHECK_ONLY"] != nil { exit(0) }
 
 // The Symphony app's window opens at 1440x900; the rest is the menu bar's and the window's shadow.
 let enough = CGSize(width: 1600, height: 1000)
