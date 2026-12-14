@@ -4,6 +4,7 @@ package macuser
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -328,7 +329,8 @@ func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
 		t.Fatal("the auto-login still logs in behind the lock screen")
 	}
 	argv := f.argv(t)
-	asUser := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- " + f.driver.Tools.Defaults + " "
+	asUser := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- /usr/bin/env HOME=" +
+		filepath.Join(f.driver.HomeRoot, DesktopUser) + " USER=symphony-desktop " + f.driver.Tools.Defaults + " "
 	for _, want := range []string{
 		"defaults delete " + f.driver.LoginWindowPreferences + " " + lockedAtLogin,
 		"defaults write " + softwareUpdatePreferences + " AutomaticallyInstallMacOSUpdates -bool false",
@@ -355,6 +357,25 @@ func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
 	}
 }
 
+// A setting of the desktop user's that could not be written is logged and stops nothing; macOS's
+// updates are left as they are on a person's Mac.
+func TestADesktopSettingThatCannotBeWrittenStopsNothing(t *testing.T) {
+	f := newFixture(t)
+	var logged strings.Builder
+	f.driver.Log = log.New(&logged, "", 0)
+	f.driver.InVM = func() bool { return false }
+	f.write(t, "user-defaults-fails", "")
+	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), "MiniBuddyLaunch -bool false could not be written") || !strings.Contains(logged.String(), "settings could not be written") {
+		t.Fatalf("logged %q", logged.String())
+	}
+	if count(f.argv(t), "defaults write "+softwareUpdatePreferences) != 0 {
+		t.Fatal("macOS's updates turned off outside a VM")
+	}
+}
+
 // A desktop the agent cannot ready says so: the agent's start logs it.
 func TestADesktopThatCannotBeReadiedSaysWhy(t *testing.T) {
 	f := newFixture(t)
@@ -370,7 +391,7 @@ func TestADesktopThatCannotBeReadiedSaysWhy(t *testing.T) {
 // A desktop behind the lock screen is not offered, refuses a job and is said at the agent's start.
 func TestALockedDesktopIsNotOfferedAndRefusesAJob(t *testing.T) {
 	f := newFixture(t)
-	f.write(t, "ioreg", `"IOConsoleUsers" = ({"kCGSSessionUserNameKey"="other","kCGSSessionUserIDKey"=503},{"kCGSSessionUserNameKey"="symphony-desktop","CGSSessionScreenIsLocked"=Yes,"kCGSSessionUserIDKey"=502})`)
+	f.write(t, "ioreg", `"IOConsoleUsers" = ({"kCGSSessionUserNameKey"="other","kCGSSessionUserIDKey"=503},{"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserNameKey"="symphony-desktop","CGSSessionScreenIsLocked"=Yes,"kCGSSessionUserIDKey"=502})`)
 	if _, offered := f.driver.Capabilities()[CapabilityDesktop]; offered {
 		t.Fatal("a locked desktop was offered")
 	}
@@ -386,7 +407,13 @@ func TestALockedDesktopIsNotOfferedAndRefusesAJob(t *testing.T) {
 	}
 
 	// Another user's lock screen is not the desktop user's.
-	f.write(t, "ioreg", `"IOConsoleUsers" = ({"kCGSSessionUserNameKey"="other","CGSSessionScreenIsLocked"=Yes,"kCGSSessionUserIDKey"=503},{"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})`)
+	f.write(t, "ioreg", `"IOConsoleUsers" = ({"kCGSSessionUserNameKey"="other","CGSSessionScreenIsLocked"=Yes,"kCGSSessionUserIDKey"=503},{"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})`)
+	if got := f.driver.Capabilities()[CapabilityDesktop]; got != DesktopUser {
+		t.Fatalf("offered %q", got)
+	}
+
+	// The desktop user's locked session that is not on the console is not the desktop.
+	f.write(t, "ioreg", `"IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=No,"CGSSessionScreenIsLocked"=Yes,"kCGSSessionUserIDKey"=502})`)
 	if got := f.driver.Capabilities()[CapabilityDesktop]; got != DesktopUser {
 		t.Fatalf("offered %q", got)
 	}

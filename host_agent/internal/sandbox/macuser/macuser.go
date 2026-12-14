@@ -160,6 +160,9 @@ type Driver struct {
 	// (desktopuser.go).
 	LoginWindowPreferences string
 	KcpasswordFile         string
+	// InVM says whether the agent runs in a VM, where macOS's own updates are turned off
+	// (desktopready.go); nil asks macOS.
+	InVM func() bool
 	// CABundle is the system's roots and Symphony's own CA as one file every sandbox reads, when
 	// Symphony serves hosts with its own CA (caBundleEnv); empty for the system's bundle.
 	CABundle string

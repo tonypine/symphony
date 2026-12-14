@@ -390,7 +390,7 @@ agent only checks it is there, in `_developer`, and at the desktop. At every sta
 readies the desktop of a user it made: it removes loginwindow's `autoLoginUserScreenLocked` (which logs
 the user in behind the lock screen), turns off Setup Assistant's first-login window (`MiniBuddyLaunch`
 false, its panes marked seen for the host's macOS version and build), the screen saver, crash dialogs,
-windows restored at login and macOS's own update installs, the user's settings written as the user.
+windows restored at login and, on a VM, macOS's own update installs; the user's settings are written as the user, and one that cannot be written is logged and stops nothing.
 Whatever the user, a desktop behind the lock screen (ioreg's `CGSSessionScreenIsLocked`) is not offered
 and refuses a desktop job. The desktop user has an
 inherit-only ACL entry on it (what is made in the home carries its rights, the home itself gives it

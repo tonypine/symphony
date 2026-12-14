@@ -4,8 +4,12 @@ package macuser
 
 import (
 	"context"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A desktop job needs a desktop a test can use: the desktop user's session open, unlocked, with no
@@ -54,18 +58,27 @@ const softwareUpdatePreferences = "/Library/Preferences/com.apple.SoftwareUpdate
 // lockedAtLogin is loginwindow's key that logs the auto-login user in behind the lock screen.
 const lockedAtLogin = "autoLoginUserScreenLocked"
 
+// readyTimeout bounds readyDesktop, which runs under the desktop user's lock.
+const readyTimeout = time.Minute
+
 // readyDesktop gives the desktop user, one the agent made, a desktop a test can use, as the comment
-// above says.
+// above says. Only the lock at login stops it (and so the agent's start or a sandbox): a setting
+// that could not be written is logged, and the desktop is still checked before each job.
 func (d *Driver) readyDesktop(ctx context.Context, user account) error {
+	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	defer cancel()
 	if _, err := d.run(ctx, d.Tools.Defaults, "read", d.LoginWindowPreferences, lockedAtLogin); err == nil {
 		if _, err := d.run(ctx, d.Tools.Defaults, "delete", d.LoginWindowPreferences, lockedAtLogin); err != nil {
 			return err
 		}
 	}
-	// macOS installs its own updates, and restarts for them, with no regard for a job: never.
-	for _, key := range []string{"AutomaticallyInstallMacOSUpdates", "AutomaticDownload"} {
-		if _, err := d.run(ctx, d.Tools.Defaults, "write", softwareUpdatePreferences, key, "-bool", "false"); err != nil {
-			return err
+	// macOS installs its own updates, and restarts for them, with no regard for a job: never, on a
+	// VM. A person's Mac keeps its own.
+	if d.inVM() {
+		for _, key := range []string{"AutomaticallyInstallMacOSUpdates", "AutomaticDownload"} {
+			if _, err := d.run(ctx, d.Tools.Defaults, "write", softwareUpdatePreferences, key, "-bool", "false"); err != nil {
+				d.Log.Printf("the desktop: macOS's %s could not be turned off: %v", key, err)
+			}
 		}
 	}
 	writes := [][]string{
@@ -94,27 +107,47 @@ func (d *Driver) readyDesktop(ctx context.Context, user account) error {
 			writes = append(writes, []string{"write", "com.apple.SetupAssistant", key, "-string", value})
 		}
 	}
+	// The user's home and name are said, not inherited: the agent's are root's.
+	home := filepath.Join(d.HomeRoot, d.desktopUserName())
+	failed := 0
 	for _, write := range writes {
 		argv := append([]string{"asuser", user.uid}, d.AsUser...)
-		argv = append(argv, user.uid, user.gid, "--", d.Tools.Defaults)
+		argv = append(argv, user.uid, user.gid, "--", envTool, "HOME="+home, "USER="+d.desktopUserName(), d.Tools.Defaults)
 		if _, err := d.run(ctx, d.Tools.Launchctl, append(argv, write...)...); err != nil {
-			return err
+			failed++
+			d.Log.Printf("the desktop: %s could not be written: %v", strings.Join(write, " "), err)
 		}
 	}
+	if failed > 0 {
+		d.Log.Printf("the desktop: %d of %d of the desktop user's settings could not be written", failed, len(writes))
+	}
 	return nil
+}
+
+// envTool runs the desktop user's defaults with its own home and name.
+const envTool = "/usr/bin/env"
+
+// inVM says whether the agent runs in a VM (InVM, else macOS's kern.hv_vmm_present).
+func (d *Driver) inVM() bool {
+	if d.InVM != nil {
+		return d.InVM()
+	}
+	present, err := unix.SysctlUint32("kern.hv_vmm_present")
+	return err == nil && present == 1
 }
 
 // consoleSession is one session in ioreg's IOConsoleUsers, with its user id.
 var consoleSession = regexp.MustCompile(`\{[^{}]*"kCGSSessionUserIDKey"=(\d+)[^{}]*\}`)
 
-// desktopLocked says whether the login session of the user uid at the desktop shows the lock screen.
+// desktopLocked says whether the login session of the user uid on the console shows the lock screen.
 func (d *Driver) desktopLocked(ctx context.Context, uid string) (bool, error) {
 	output, err := d.run(ctx, d.Tools.Ioreg, "-n", "Root", "-d1")
 	if err != nil {
 		return false, err
 	}
 	for _, session := range consoleSession.FindAllStringSubmatch(string(output), -1) {
-		if session[1] == uid && strings.Contains(session[0], `"CGSSessionScreenIsLocked"=Yes`) {
+		if session[1] == uid && strings.Contains(session[0], `"kCGSSessionOnConsoleKey"=Yes`) &&
+			strings.Contains(session[0], `"CGSSessionScreenIsLocked"=Yes`) {
 			return true, nil
 		}
 	}

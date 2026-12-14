@@ -83,7 +83,7 @@ sw_vers)
   exit 0 ;;
 ioreg)
   # The desktop's sessions: <root>/s/ioreg, else the desktop user's, unlocked.
-  cat "$state/ioreg" 2> /dev/null || echo '"IOConsoleUsers" = ({"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})'
+  cat "$state/ioreg" 2> /dev/null || echo '"IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})'
   exit 0 ;;
 dseditgroup)
   case "$2" in
@@ -149,7 +149,7 @@ launchctl)
     exit 0 ;;
   esac
   # The desktop user's settings (desktopready.go), written as that user.
-  case "$*" in *"/bin/defaults "*) exit 0 ;; esac
+  case "$*" in *"/bin/defaults "*) [ -f "$state/user-defaults-fails" ] && exit 1; exit 0 ;; esac
   env | sort > "$state/env"
   case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
@@ -228,6 +228,7 @@ func newFixture(t *testing.T) *fixture {
 		// loginwindow's preferences and the auto-login's password file are the test's.
 		LoginWindowPreferences: filepath.Join(root, "loginwindow"),
 		KcpasswordFile:         filepath.Join(root, "kcpassword"),
+		InVM:                   func() bool { return true },
 		Log:                    log.New(io.Discard, "", 0),
 	}
 	t.Cleanup(driver.Close)
