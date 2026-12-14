@@ -23,6 +23,7 @@ defmodule SymphonyElixir.TicketObservationTest do
     def fetch_issue_states_by_ids(issue_ids), do: answer({:fetch_issue_states_by_ids, issue_ids}, {:ok, []})
     def create_reply(issue_id, comment_id, body), do: answer({:create_reply, issue_id, comment_id, body}, :ok)
     def update_issue_description(issue_id, description), do: answer({:update_issue_description, issue_id, description}, :ok)
+    def update_issue_title(issue_id, title), do: answer({:update_issue_title, issue_id, title}, :ok)
 
     defp answer(call, default) do
       send(ReconcileProbe, {:tracker, call})
@@ -491,6 +492,29 @@ defmodule SymphonyElixir.TicketObservationTest do
       reconcile(repo_key, [issue])
       refute_received {:tracker, {:update_issue_state, _issue_id, _state}}
       assert TicketObservation.summary().reconcile.reapplied == 1
+    end
+
+    test "a title Symphony gave whose Linear write failed is written until Linear holds it, and its mark cleared", %{repo_key: repo_key} do
+      on_exit(fn -> :persistent_term.erase({ReconcileTracker, :update_issue_title}) end)
+      marked!(repo_key, "In Progress", :title)
+      :ok = RunStore.update_ticket_state("issue-observed", %{title: "Flaky in CI: a test (M)"})
+      polled = linear_issue(%{state: "In Progress", updated_at: @read_at})
+
+      reply(:update_issue_title, {:error, :linear_down})
+      capture_log(fn -> reconcile(repo_key, [polled]) end)
+      assert_received {:tracker, {:update_issue_title, "issue-observed", "ACME-7 Flaky in CI: a test (M)"}}
+      assert [%{type: :title}] = record(repo_key).pending_projection
+
+      reply(:update_issue_title, :ok)
+      reconcile(repo_key, [polled])
+      assert_received {:tracker, {:update_issue_title, "issue-observed", "ACME-7 Flaky in CI: a test (M)"}}
+      assert %{title: "Flaky in CI: a test (M)", pending_projection: []} = record(repo_key)
+
+      # A poll that already shows the title drops the mark with no write.
+      :ok = TicketSignals.mark_projection(repo_key, "issue-observed", :title, :linear_down)
+      reconcile(repo_key, [%{polled | title: "ACME-7 Flaky in CI: a test (M)"}])
+      refute_received {:tracker, {:update_issue_title, _issue_id, _title}}
+      assert record(repo_key).pending_projection == []
     end
 
     test "the labels the pause projector could not write are written once Linear answers, and no decision reaches the description (TP-1243)", %{repo_key: repo_key} do

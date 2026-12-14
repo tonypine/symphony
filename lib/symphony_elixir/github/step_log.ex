@@ -1,14 +1,15 @@
 defmodule SymphonyElixir.GitHub.StepLog do
   @moduledoc """
   A failed step's own lines, cut out of a job's log as `gh run view --log` or `--log-failed` prints
-  it (`job<TAB>step<TAB>timestamp line`).
+  it (`job<TAB>step<TAB>timestamp line`), or as the jobs API serves one job's log (`timestamp line`,
+  no columns: its lines are placed by their times alone).
 
   `gh` names each line's step only when it can match the log to the job's steps. When it cannot, its
   step column reads `UNKNOWN STEP` (or names something else) and `--log-failed` prints the whole
   job, so the end of its output is whatever ran last: steps that run after a failure, an installer, a
-  cleanup. The CI log tool (`SymphonyElixir.GitHub.CiLog`) and the release gate's fix ticket
-  (`SymphonyElixir.GitHub.FailedLog`, `SymphonyElixir.MainWorkflows`) read a failed step through
-  `isolate/3`, which tries in order:
+  cleanup. The CI log tool (`SymphonyElixir.GitHub.CiLog`), `SymphonyElixir.GitHub.FailedLog` and
+  the fix tickets of workflows on `main` (`SymphonyElixir.GitHub.FailedJobs`) read a failed step
+  through `isolate/3`, which tries in order:
 
     1. `gh`'s step column, when it names the step;
     2. the lines' timestamps against the step's `started_at`..`completed_at` from the jobs API.
@@ -19,7 +20,7 @@ defmodule SymphonyElixir.GitHub.StepLog do
   """
 
   @failed_conclusions ~w(FAILURE TIMED_OUT CANCELLED STARTUP_FAILURE ACTION_REQUIRED)
-  @line ~r/\A([^\t]*)\t([^\t]*)\t\x{FEFF}?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z ?(.*)\z/su
+  @line ~r/\A(?:([^\t]*)\t([^\t]*)\t)?\x{FEFF}?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z ?(.*)\z/su
   @step_opening "##[group]Run "
 
   @typedoc "A step of a job, as the jobs API or `gh run view --json jobs` lists it."

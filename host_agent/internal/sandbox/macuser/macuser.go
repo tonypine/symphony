@@ -9,12 +9,12 @@
 // control socket. The CPU share is lowered with `taskpolicy -c utility` (a scheduling clamp, not a
 // count of cores); macOS has no memory limit for a process tree, so the memory limit is not applied.
 //
-// A window test (xcodebuild test, XCUITest) needs the desktop, so it is a desktop job: the runner
+// An end-to-end test (xcodebuild test, XCUITest) needs the desktop, so it is a desktop job: the runner
 // asks for it on the socket beside its control socket (POST /run/desktop), and the agent builds it
 // as the sandbox's user under a profile like the runner's with the test services besides, then runs
 // its tests as symphony-desktop (DesktopUser), the standard user logged in at the desktop that holds
 // no secrets, outside any profile, one at a time under the host's desktop lock (package desktop,
-// windowTest). With anyone else at the desktop the job is refused. A desktop app's UI
+// xcodebuildTestParts). With anyone else at the desktop the job is refused. A desktop app's UI
 // session is asked for on the same socket and runs the same way, as a long-lived desktop session
 // (uisessions.go).
 //
@@ -754,9 +754,9 @@ func (d *Driver) Close() {
 // else is at the desktop.
 const DesktopUser = "symphony-desktop"
 
-// A desktop job is only a window test: xcodebuild test on a project in the sandbox's repo, with the
-// options a window test passes. No shell and no interpreter: a job never runs a line of its own, and
-// no other tool. The host runs it in two parts (windowTest): the build, which runs the repo's build
+// A desktop job is only an end-to-end test: xcodebuild test on a project in the sandbox's repo, with the
+// options an end-to-end test passes. No shell and no interpreter: a job never runs a line of its own, and
+// no other tool. The host runs it in two parts (xcodebuildTestParts): the build, which runs the repo's build
 // scripts, as the sandbox's user under its profile, then the tests, as the desktop user.
 const xcodebuildPath = "/usr/bin/xcodebuild"
 
@@ -767,7 +767,7 @@ type xcodebuildOption struct {
 	build, test bool
 }
 
-// xcodebuildOptions are the options a window test passes, each with its value or not; a value may
+// xcodebuildOptions are the options an end-to-end test passes, each with its value or not; a value may
 // also follow the name after "=" or ":" (-only-testing:Tests/Class). -quiet is the build's alone: the
 // tests print each test as it ends, which the run reads.
 var xcodebuildOptions = []xcodebuildOption{
@@ -791,7 +791,7 @@ const desktopLibraryHome = "home"
 // there, never in /tmp, which the profile does not write, nor in the desktop user's own.
 const desktopTemporary = "tmp"
 
-// windowTest is a desktop job's line as the host runs it. xcodebuild test cannot run under
+// xcodebuildTestParts is a desktop job's line as the host runs it. xcodebuild test cannot run under
 // sandbox-exec: xcodebuild launches the test runner through Launch Services, suspended, and resumes
 // it, which no profile allows, and a runner started from a sandboxed process does not load XCTest.
 // So build is xcodebuild build-for-testing, which runs the repo's build scripts, under the sandbox's
@@ -800,18 +800,18 @@ const desktopTemporary = "tmp"
 // profile, as the test bundle (the repo's code) always ran, kept to the sandbox's home by the
 // desktop user's rights (openHome) and the network rules. runs starts the name of the run file
 // test runs ("<scheme>_", "<scheme>_<test plan>_"; "" takes any).
-type windowTest struct {
+type xcodebuildTestParts struct {
 	build, test []string
 	runs        string
 }
 
-// desktopCommand is argv as the job runs it from cwd (windowTest): xcodebuild by its absolute path,
+// desktopCommand is argv as the job runs it from cwd (xcodebuildTestParts): xcodebuild by its absolute path,
 // with the sandbox's own folders under home, or why it is not a desktop job's. The project must be
 // in the sandbox's repo (under home, its links followed). A line that sets one of the sandbox's
 // folders itself is refused, never quietly overridden.
-func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
+func desktopCommand(argv []string, home, cwd string) (xcodebuildTestParts, error) {
 	if len(argv) < 2 || !is(argv[0], xcodebuildPath) || argv[1] != "test" {
-		return windowTest{}, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
+		return xcodebuildTestParts{}, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
 	}
 	state := func(folder string) string { return filepath.Join(home, desktopState, folder) }
 	folders := []string{
@@ -820,9 +820,9 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 		"-packageCachePath", state("PackageCache"),
 	}
 	if _, err := own(argv, 0, folders); err != nil {
-		return windowTest{}, err
+		return xcodebuildTestParts{}, err
 	}
-	command := windowTest{build: []string{xcodebuildPath, "build-for-testing"}, test: []string{xcodebuildPath, "test-without-building"}}
+	command := xcodebuildTestParts{build: []string{xcodebuildPath, "build-for-testing"}, test: []string{xcodebuildPath, "test-without-building"}}
 	command.build, command.test = append(command.build, folders...), append(command.test, folders...)
 	var projects []string
 	var scheme, plan string
@@ -833,16 +833,16 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 		words := argv[i : i+1]
 		switch {
 		case !strings.HasPrefix(argv[i], "-"):
-			return windowTest{}, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
+			return xcodebuildTestParts{}, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
 		case option < 0 || joined && !xcodebuildOptions[option].value:
 			names := make([]string, 0, len(xcodebuildOptions))
 			for _, o := range xcodebuildOptions {
 				names = append(names, o.name)
 			}
-			return windowTest{}, fmt.Errorf("the desktop job passes xcodebuild %s, which a window test does not (%s)", name, strings.Join(names, ", "))
+			return xcodebuildTestParts{}, fmt.Errorf("the desktop job passes xcodebuild %s, which an end-to-end test does not (%s)", name, strings.Join(names, ", "))
 		case xcodebuildOptions[option].value && !joined:
 			if i+1 >= len(argv) {
-				return windowTest{}, fmt.Errorf("the desktop job's xcodebuild %s has no value", name)
+				return xcodebuildTestParts{}, fmt.Errorf("the desktop job's xcodebuild %s has no value", name)
 			}
 			i++
 			value, words = argv[i], argv[i-1:i+1]
@@ -864,7 +864,7 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 			destination = true
 		}
 	}
-	// A window test runs on this Mac: test-without-building on a run file refuses to start without a
+	// An end-to-end test runs on this Mac: test-without-building on a run file refuses to start without a
 	// destination, which xcodebuild test would have taken from the scheme.
 	if !destination {
 		command.build = append(command.build, "-destination", "platform=macOS")
@@ -872,17 +872,17 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 	}
 	switch len(projects) {
 	case 0:
-		return windowTest{}, errors.New("the desktop job names no -project: it runs xcodebuild test on a project in the sandbox's repo")
+		return xcodebuildTestParts{}, errors.New("the desktop job names no -project: it runs xcodebuild test on a project in the sandbox's repo")
 	case 1:
 	default:
-		return windowTest{}, errors.New("the desktop job names more than one -project")
+		return xcodebuildTestParts{}, errors.New("the desktop job names more than one -project")
 	}
 	project := projects[0]
 	if !filepath.IsAbs(project) {
 		project = filepath.Join(cwd, project)
 	}
 	if resolved, err := filepath.EvalSymlinks(project); err != nil || !strings.HasPrefix(resolved, home+"/") {
-		return windowTest{}, fmt.Errorf("the desktop job's project %q is not in the sandbox's repo", projects[0])
+		return xcodebuildTestParts{}, fmt.Errorf("the desktop job's project %q is not in the sandbox's repo", projects[0])
 	}
 	if scheme != "" {
 		command.runs = scheme + "_"
@@ -893,7 +893,7 @@ func desktopCommand(argv []string, home, cwd string) (windowTest, error) {
 	return command, nil
 }
 
-// testRun is the run file (.xctestrun) a window test's build made in the home's derived data whose
+// testRun is the run file (.xctestrun) an end-to-end test's build made in the home's derived data whose
 // name starts with runs, the newest when several do (an earlier build's stay), as a path in the
 // home.
 func testRun(home, runs string) (string, error) {
@@ -948,7 +948,7 @@ func own(argv []string, at int, flags []string) ([]string, error) {
 	return append(append(slices.Clone(argv[:at]), flags...), argv[at:]...), nil
 }
 
-// prepareDesktopJob makes a runner's request a job (windowTest) in a folder of the sandbox's home:
+// prepareDesktopJob makes a runner's request a job (xcodebuildTestParts) in a folder of the sandbox's home:
 // its build as the sandbox's user under the sandbox's profile with the Mach services a build for
 // the desktop reaches besides, and its tests as the desktop user (DesktopUser), with nothing of the
 // desktop user's home. It is refused while anyone else is at the desktop: the jobs never run as an

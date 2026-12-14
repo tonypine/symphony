@@ -71,9 +71,11 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
       :repo_key,
       :base_branch,
       :secrets,
-      # ... and its `run_tests` and `run_checks` run their commands with the manifest's runtimes.
+      # ... and its `run_tests` and `run_checks` run their commands with the manifest's runtimes,
+      # and `run_e2e_tests` its tests as the host's desktop jobs.
       :test_command_runner,
-      :checks_command_runner
+      :checks_command_runner,
+      :desktop_jobs
     ])
   end
 

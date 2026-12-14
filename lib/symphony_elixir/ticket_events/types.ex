@@ -83,7 +83,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `skipped` (skipped or excluded), how long they took (`duration_ms`), the test `files` that ran and
   the `failed_files` among them. The tool reads them to let a file whose last run passed run once
   per round of the `code` step, and a failed one run again up to 3 times, and a proof by a test
-  counts only on such a run or a test step's (`SymphonyElixir.CheckProof`).
+  counts only on such a run or a test step's (`SymphonyElixir.CheckProof`). A call of the
+  `run_e2e_tests` tool (`SymphonyElixir.AgentTools.RunEndToEndTests`) records it too, with the
+  `product` whose end-to-end suite ran, the `tests` it ran and the `failed_tests` among them, and no
+  `files`; the tool counts its runs by test as `run_tests` counts them by file.
 
   `checks.ran` is one call of the `run_checks` tool (`SymphonyElixir.AgentTools.RunChecks`), which
   records it for the run and never through `ticket_record` (`tool: false`): how many `findings` its
@@ -998,8 +1001,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
         ] ++ @signal,
       idempotency: :writer
     },
-    # A `run_tests` call's result: its counts, and the test files it ran. The tool records it for the
-    # run; `ticket_record` never takes it, so every one is a run Symphony saw (`SymphonyElixir.CheckProof`).
+    # A `run_tests` call's result: its counts, and the test files it ran; or a `run_e2e_tests` call's:
+    # its counts, the product, the end-to-end tests it ran and the failed ones. The tools record it for
+    # the run; `ticket_record` never takes it, so every one is a run Symphony saw (`SymphonyElixir.CheckProof`).
     "tests.ran" => %{
       writers: [:agent],
       run_kinds: :any,
@@ -1010,7 +1014,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
         duration_ms: :non_neg_integer,
         files: {:list, {:string, 500}, 100},
         failed_files: {:list, {:string, 500}, 100},
-        tests_not_run: @tests_not_run
+        tests_not_run: @tests_not_run,
+        product: {:string, 200},
+        tests: {:list, {:string, 500}, 100},
+        failed_tests: {:list, {:string, 500}, 100}
       ],
       idempotency: :writer
     },

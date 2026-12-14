@@ -82,7 +82,7 @@ final class QAElementReportTests: XCTestCase {
         XCTAssertEqual(leftovers, ["42.json"])
     }
 
-    /// The scheme keeps the identifiers window tests already find rows by, and the playbook quotes every pattern,
+    /// The scheme keeps the identifiers end-to-end tests already find rows by, and the playbook quotes every pattern,
     /// so a QA plan names elements without searching the code.
     func testTheSchemeKeepsTheOldIdentifiersAndThePlaybookQuotesIt() throws {
         XCTAssertEqual(QAElementNames.queueRow("TP-1"), "queue-row-TP-1")

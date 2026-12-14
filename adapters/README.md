@@ -118,12 +118,12 @@ has its own case (`tool ui_install`, `tool ui_update_feed`, `tool ui_requests`, 
 `tool ui_catalog_draw`, `tool ui_open.catalog`, `tool ui_look.crop`, `tool ui_scroll.edge`,
 `tool ui_scroll.lines`, `tool ui_drag`, `tool ui_upload`, `tool ui_upload.downloads`, `tool ui_dialog`,
 `tool ui_select`, `tool ui_tabs`, `tool ui_open.back`, `tool ui_appearance.reduced_motion`) that checks what the tool does, not only its answer's shape;
-`tool_cases` in `priv/ui_driver/window_test_mapping.json` names the old tools each one proves.
+`tool_cases` in `priv/ui_driver/xcuitest_mapping.json` names the old tools each one proves.
 `tool ui_update_feed` runs the whole update flow: install N with the feed of N+1, an up-to-date check
 (`none`), a refused one (`forbidden`, 403), then an update the app installs itself and the relaunch it
 asks for, followed to N+1. The old QA
-driver's window tests are cases too, one each (`test/support/ui_adapter_window_checks.exs`), on the fixture's
-`window_pads`; `priv/ui_driver/window_test_mapping.json` maps each window test to its case.
+driver's XCUITest cases are conformance cases too, one each (`test/support/ui_adapter_window_checks.exs`), on the fixture's
+`window_pads`; `priv/ui_driver/xcuitest_mapping.json` maps each XCUITest case to its conformance case.
 
 `macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
 `qa-fixture://home` and `qa-fixture://other`; a gallery with `--entries`, `--open <component>

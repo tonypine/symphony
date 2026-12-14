@@ -42,7 +42,7 @@ defmodule SymphonyElixir.Tracker.Memory do
 
   A priority (`update_issue_priority/2`, Linear's number) is the issue's `"priority"` in the
   issues file, read back as the issue's `priority`; with `:memory_tracker_issues` set, it edits the
-  issue's `priority` there.
+  issue's `priority` there. A title (`update_issue_title/2`) is written the same way.
   """
 
   @behaviour SymphonyElixir.Tracker
@@ -295,6 +295,30 @@ defmodule SymphonyElixir.Tracker.Memory do
     with :ok <- next_result(:memory_tracker_add_related_result) do
       send_event({:memory_tracker_related_added, related, issue_id})
       :ok
+    end
+  end
+
+  @doc """
+  Writes the title of an issue, in `:memory_tracker_issues` or the issues file, so the next read sees
+  it, and reports `{:memory_tracker_title_updated, issue_id, title}`.
+  """
+  @spec update_issue_title(String.t(), String.t()) :: :ok | {:error, term()}
+  def update_issue_title(issue_id, title) do
+    with :ok <- next_result(:memory_tracker_update_issue_title_result) do
+      put_title(issue_id, title)
+      send_event({:memory_tracker_title_updated, issue_id, title})
+      :ok
+    end
+  end
+
+  defp put_title(issue_id, title) do
+    case Application.fetch_env(:symphony_elixir, :memory_tracker_issues) do
+      {:ok, issues} ->
+        issues = Enum.map(issues, &if(match?(%Issue{id: ^issue_id}, &1), do: %{&1 | title: title}, else: &1))
+        Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+
+      :error ->
+        update_file_issue(issue_id, &Map.put(&1, "title", title))
     end
   end
 

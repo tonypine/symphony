@@ -83,10 +83,12 @@ defmodule SymphonyElixir.ReleaseBuildTest do
           runs -> {Jason.encode!(runs), 0}
         end
 
-      ["run", "view", id, "--json", "jobs", "-R", @repo], _opts ->
+      ["api", "repos/" <> @repo <> "/actions/runs/" <> jobs_path], _opts ->
+        [id | _attempt] = String.split(jobs_path, "/")
+
         case jobs(Agent.get(github, & &1)) do
           :down -> {"HTTP 502", 1}
-          jobs -> {Jason.encode!(%{"jobs" => Enum.map(jobs, &Map.put(&1, "databaseId", id))}), 0}
+          jobs -> {Jason.encode!(%{"jobs" => Enum.map(jobs, &Map.put_new(&1, "id", id))}), 0}
         end
 
       ["run", "rerun", id, "-R", @repo], _opts ->
@@ -348,6 +350,33 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       assert_received {:gate_failed, %{failure: %{job: "release gate / macos checks (tests)", step: "Run tests"}}}
       refute_received {:asked, _ticket, _request}
       assert symphony_conditions() == []
+    end
+
+    test "a gate job that started after another failed and only sums it up is not the one named", %{github: github, opts: opts} do
+      Process.put(:main_workflows_test, self())
+      opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
+
+      set(github, :started, [
+        %{
+          "name" => "release gate / summary",
+          "conclusion" => "failure",
+          "started_at" => "2026-12-11T03:39:08Z",
+          "completed_at" => "2026-12-11T03:39:11Z",
+          "steps" => [%{"name" => "Summarize gate results", "conclusion" => "failure"}]
+        },
+        %{
+          "name" => "release gate / macos checks (tests)",
+          "conclusion" => "failure",
+          "started_at" => "2026-12-11T03:34:44Z",
+          "completed_at" => "2026-12-11T03:37:59Z",
+          "steps" => [%{"name" => "Run tests", "conclusion" => "failure"}]
+        }
+      ])
+
+      runs(github, [run(1, "completed", "failure")])
+
+      assert {:ok, %{state: :failed, fix: %{identifier: "TP-1520"}}} = check(opts)
+      assert_received {:gate_failed, %{failure: %{job: "release gate / macos checks (tests)", step: "Run tests"}}}
     end
 
     test "a build that passes tells the release gate once (TP-1528)", %{github: github, opts: opts} do

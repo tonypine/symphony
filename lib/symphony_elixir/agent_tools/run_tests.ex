@@ -20,6 +20,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   A file that holds no test (a helper) runs the manifest's `related` tests in place of its own.
 
+  A file of an end-to-end suite (`products[].e2e.test_files`) is no runner's: it is refused, naming
+  `run_e2e_tests`, which runs its tests, and is never a source of the related tests either.
+
   A file no runner takes, or none on this host, is refused with what the tool looked for, the
   manifest's runners with the files each takes, and `manifest_check`
   (`SymphonyElixir.AgentTools.ManifestCheck`), which reads the manifest as Symphony does.
@@ -31,7 +34,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   """
 
   alias SymphonyElixir.AgentTools.CodeStep
-  alias SymphonyElixir.{RepoManifest, TestRunner}
+  alias SymphonyElixir.QaAgent.Selection
+  alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
 
   @max_files 50
   @failure_limit 20
@@ -76,7 +80,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          {:ok, ticket} <- ticket(context),
          {:ok, toolchain} <- toolchain(context),
          :ok <- in_workspace(files, workspace),
-         :ok <- test_files(toolchain, files),
+         :ok <- test_files(toolchain, files, context.manifest),
          {:ok, round} <- round_plan(context, ticket, files) do
       run_round(round, toolchain, workspace, ticket, context, opts)
     end
@@ -114,7 +118,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       workspace: workspace,
       command_runner: Keyword.get(opts, :test_command_runner),
       report_dir: Map.get(context, :agent_tmp_dir),
-      secrets: Map.get(context, :secrets)
+      secrets: Map.get(context, :secrets),
+      e2e_test_files: StepList.e2e_test_files(context.manifest)
     ]
 
     runner_opts = Enum.reject(runner_opts, &is_nil(elem(&1, 1)))
@@ -181,21 +186,36 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   defp plain_file?(file, workspace), do: Path.type(file) == :relative and ".." not in Path.split(file) and File.regular?(Path.join(workspace, file))
 
-  defp test_files(toolchain, files) do
+  defp test_files(toolchain, files, manifest) do
+    suite_files = StepList.e2e_test_files(manifest)
+
     case Enum.find(files, &(not TestRunner.test_file?(toolchain, &1, :any))) do
       nil ->
         :ok
 
       file ->
-        refusal(
-          "invalid_files",
-          "#{inspect(file)} is not a test file of any test runner in the repository's manifest. " <>
-            "run_tests looked in the manifest this run started with for a `toolchain.tests` entry whose `test_files` globs match the file. " <>
-            "The manifest's runners: #{runners(toolchain)}. " <>
-            "An entry such as `{name, tool, run, test_files: [<glob of the file>]}` in `toolchain.tests` would run it. " <>
-            "Call manifest_check to see the runners Symphony reads from the workspace's manifest, and its format."
-        )
+        if Enum.any?(suite_files, &Selection.glob_match?(file, &1)), do: suite_file_refusal(file), else: not_test_file_refusal(file, toolchain)
     end
+  end
+
+  # A file of an end-to-end suite is run by the suite, never by a test runner (`products[].e2e.test_files`).
+  defp suite_file_refusal(file) do
+    refusal(
+      "invalid_files",
+      "#{inspect(file)} is a file of an end-to-end suite of the repository's manifest (`products[].e2e.test_files`), which no test runner runs. " <>
+        "Run its tests with run_e2e_tests; the End-to-end tests step runs the whole suite after the step ends."
+    )
+  end
+
+  defp not_test_file_refusal(file, toolchain) do
+    refusal(
+      "invalid_files",
+      "#{inspect(file)} is not a test file of any test runner in the repository's manifest. " <>
+        "run_tests looked in the manifest this run started with for a `toolchain.tests` entry whose `test_files` globs match the file. " <>
+        "The manifest's runners: #{runners(toolchain)}. " <>
+        "An entry such as `{name, tool, run, test_files: [<glob of the file>]}` in `toolchain.tests` would run it. " <>
+        "Call manifest_check to see the runners Symphony reads from the workspace's manifest, and its format."
+    )
   end
 
   # Each test runner with the files it takes, as a refusal names them.

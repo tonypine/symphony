@@ -9,7 +9,7 @@ defmodule SymphonyElixir.TestRunner.XcodeOutput do
 
   alias SymphonyElixir.TestRunner.SwiftPackage
 
-  # `Test Case '-[SymphonyWindowTests.HomeTests testDrag]' passed`; tests run in parallel print
+  # `Test Case '-[SymphonyE2ETests.HomeTests testDrag]' passed`; tests run in parallel print
   # `Test case 'HomeTests.testDrag()' passed`.
   @ended ~r/Test [Cc]ase '(?|-\[([^\]]+)\]|([^']+))' (passed|failed|skipped)/
   @test_line ~r/Test [Cc]ase '/
@@ -70,7 +70,21 @@ defmodule SymphonyElixir.TestRunner.XcodeOutput do
     end
   end
 
-  # A failure names its test `SymphonyWindowTests.HomeTests testDrag`.
+  @doc """
+  The test target of each failed test, by the name the closing list gives it: the target its
+  `Test Case '-[<Target>.<Class> <test>]' failed` line names. A test whose line names no target is
+  left out.
+  """
+  @spec failed_targets(String.t()) :: %{String.t() => String.t()}
+  def failed_targets(output) when is_binary(output) do
+    for [test, "failed"] <- Regex.scan(@ended, output, capture: :all_but_first),
+        [target, _class] <- [String.split(test |> String.split(" ") |> hd(), ".", parts: 2)],
+        String.contains?(test, " "),
+        into: %{},
+        do: {listed_name(test), target}
+  end
+
+  # A failure names its test `SymphonyE2ETests.HomeTests testDrag`.
   defp listed_name(test) do
     case String.split(test, " ") do
       [suite, method] -> "#{suite |> String.split(".") |> List.last()}.#{method}()"

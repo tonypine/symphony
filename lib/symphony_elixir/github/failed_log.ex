@@ -127,7 +127,12 @@ defmodule SymphonyElixir.GitHub.FailedLog do
   @spec first_error(String.t()) :: String.t()
   def first_error(excerpt) when is_binary(excerpt), do: error_line(excerpt) || excerpt |> lines() |> List.first("")
 
-  defp error_line(excerpt), do: excerpt |> lines() |> Enum.find(&String.match?(&1, @error_line))
+  @doc """
+  The first line of `excerpt` that reads like an error, trimmed and without `gh`'s job, step and
+  timestamp columns; nil when none does.
+  """
+  @spec error_line(String.t()) :: String.t() | nil
+  def error_line(excerpt) when is_binary(excerpt), do: excerpt |> lines() |> Enum.find(&String.match?(&1, @error_line))
 
   defp lines(excerpt), do: excerpt |> String.split("\n") |> Enum.map(&content/1) |> Enum.reject(&(&1 == ""))
 

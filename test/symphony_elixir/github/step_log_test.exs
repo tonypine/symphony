@@ -64,4 +64,9 @@ defmodule SymphonyElixir.GitHub.StepLogTest do
     # Lines before any with columns have no time.
     assert StepLog.isolate("no columns\nat all", nil, failed_step()) == :error
   end
+
+  test "isolate/3 reads one job's log as the jobs API serves it, its lines placed by their times alone" do
+    api_log = "\uFEFF" <> (JobLogs.log() |> String.replace("release gate / mac checks (app)\tUNKNOWN STEP\t", ""))
+    assert contents(StepLog.isolate(api_log, nil, failed_step())) == @failed_lines
+  end
 end

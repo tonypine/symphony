@@ -1,13 +1,13 @@
-defmodule SymphonyElixir.UiAdapters.WindowTestMappingTest do
-  # The mapping of the old QA driver's window tests onto conformance cases holds every window test
+defmodule SymphonyElixir.UiAdapters.XcuitestMappingTest do
+  # The mapping of the old QA driver's XCUITest cases onto conformance cases holds every XCUITest case
   # once, each with a case the window checks run.
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.UiAdapterConformance, as: Cases
   alias SymphonyElixir.UiAdapterWindowChecks, as: WindowChecks
 
-  @window_tests Path.expand("../../macos/UITests/SymphonyWindowTests", __DIR__)
-  @mapping_file Path.expand("../../priv/ui_driver/window_test_mapping.json", __DIR__)
+  @xcuitest_folder Path.expand("../../macos/UITests/SymphonyE2ETests", __DIR__)
+  @mapping_file Path.expand("../../priv/ui_driver/xcuitest_mapping.json", __DIR__)
   @tool_mapping_file Path.expand("../../priv/ui_driver/tool_mapping.json", __DIR__)
 
   # The four classes of the old QA driver (QaScrollTests, QaKeyTests, QaDragTests,
@@ -16,19 +16,19 @@ defmodule SymphonyElixir.UiAdapters.WindowTestMappingTest do
   @retired_classes ~w(QaScrollTests QaKeyTests QaDragTests QaAppearanceTests)
   @macos_adapter_conformance Path.expand("../../adapters/macos-appium/conformance.json", __DIR__)
 
-  test "every check of the four deleted window test classes has a named case the macOS adapter runs" do
-    for class <- @retired_classes, do: refute(File.exists?(Path.join(@window_tests, class <> ".swift")), "#{class} is not deleted")
+  test "every check of the four deleted XCUITest classes has a named case the macOS adapter runs" do
+    for class <- @retired_classes, do: refute(File.exists?(Path.join(@xcuitest_folder, class <> ".swift")), "#{class} is not deleted")
 
     mapping = WindowChecks.mapping()
-    window_tests = Enum.map(mapping, & &1["window_test"])
+    xcuitest_cases = Enum.map(mapping, & &1["xcuitest_case"])
 
-    assert length(window_tests) == 18
-    assert Enum.uniq(window_tests) == window_tests
-    assert window_tests |> Enum.map(&(&1 |> String.split(".") |> hd())) |> Enum.uniq() |> Enum.sort() == Enum.sort(@retired_classes)
+    assert length(xcuitest_cases) == 18
+    assert Enum.uniq(xcuitest_cases) == xcuitest_cases
+    assert xcuitest_cases |> Enum.map(&(&1 |> String.split(".") |> hd())) |> Enum.uniq() |> Enum.sort() == Enum.sort(@retired_classes)
     assert Enum.map(mapping, & &1["conformance_case"]) == WindowChecks.names()
 
     macos_pads = macos_adapter_window_pads()
-    for %{"window_test" => test, "pad" => pad} <- mapping, do: assert(pad in macos_pads, "#{test}: the macOS adapter has no #{pad} pad")
+    for %{"xcuitest_case" => test, "pad" => pad} <- mapping, do: assert(pad in macos_pads, "#{test}: the macOS adapter has no #{pad} pad")
   end
 
   test "every conformance tool case is named once, with old QA tools tool_mapping.json maps" do

@@ -644,7 +644,8 @@ Director's free move into any phase, with its note, or the Conductor's own move 
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
 `failed`, both required, and optionally `skipped`, `duration_ms`, the test `files` that ran, the `failed_files` among them and their `tests_not_run`, skipped or excluded, when the framework names them;
-the `run_tests` tool alone records it, from its test framework's results, so each one is a test run
+the `run_tests` tool records it, from its test framework's results, and the `run_e2e_tests` tool
+with the `product`, the end-to-end `tests` it ran and the `failed_tests` among them, so each one is a test run
 Symphony saw), `checks.ran` (one call of the
 `run_checks` tool, which alone records it: how many `findings` its static checks returned and how
 many files it `formatted`), `code.looked` (one lookup of a Conductor turn's `code_search` or
@@ -3437,10 +3438,9 @@ of every product the change touches, and of every product with one when the mani
 changed, and is skipped otherwise; a suite that needs the desktop runs only as a desktop job of a
 macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
 run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
-desktop suite runs once more on the commit the ticket branched from, on the same host (while the
-step's time left is twice what it took): only the tests that do not fail there too go to `code`,
-and when they all do, that run failed every test, or neither run named any, the step pauses on a Question
-that recommends going on past it. A step out of time offers no way past it, and a step that could not run (no desktop to
+suite is the ticket's: the step never runs it again on the commit the ticket branched from, whose
+CI already ran it (a red base branch is Symphony's own watch, which files its fix ticket); its failing output
+points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the turn. A step out of time offers no way past it, and a step that could not run (no desktop to
 run a suite on, the host refused it, a suite that could not start) pauses on a Question, so it never
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
@@ -3912,20 +3912,42 @@ every published build.
 
 - A failed run (`failure`, `timed_out`) whose jobs ran a step files one Urgent fix ticket for its
   workflow under the configured repo whose GitHub repository sent the delivery, through Symphony's
-  record, in Todo, at the top of the dispatch queue. It carries the commit, the workflow, job and step
-  that failed, the first error line and the end of the step's log, and what done means. A run whose
+  record, in Todo, at the top of the dispatch queue. It carries what GitHub's jobs API says of the
+  failed attempt (never the run's latest attempt): the run and attempt links, the commit, its pull
+  request and what it changed, the workflow, and for each job that caused the failure (a job that
+  started only after another failed job completed is one only when its own failed step names a
+  failed test or prints an error line of its own; a gate that only sums up the others is not) its page, its failed step with a link to the step's log, the tests the step's own lines name
+  as failed (read by the test runners' readers: ExUnit, `go test -json`, `xcodebuild`) with their
+  `file:line`, assertion or message and code line, the totals, and the commands that run those tests
+  again (`mix test <file:line>`, `go test -run`, and for an XCUITest test the `e2e.run` line of the
+  manifest's product whose suite's `-scheme` is the test's target with `-only-testing`, as
+  `run_e2e_tests` runs it, or a line saying no product's suite has that target); for a step that names no failed test, its first
+  error line and the end of its own lines. Then what done means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
   evidence to it as a comment and moves it back to the top of the queue (the same move as
   `/control/queue/move`); a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
+- The release build watch names the gate's failed job and step from the same jobs API, with the
+  jobs' times, so a job that only waited on a failed one is not the one named.
 - A fix ticket MUST NOT hold any other ticket at dispatch: it goes first by its queue place, and
   the rest is dispatched as usual. No update hold waits on it (Section 8.2).
-- A run of the workflow that passes on `main` while its fix ticket is open adds a comment saying so
-  and what the ticket still asks for (a check that fails at random is a defect in the check); the
-  ticket is neither closed nor moved. The workflow is red from its failure until a later run passes
-  or its fix ticket is terminal; the state payload lists the red ones under `red_workflows`.
+- A run of the workflow on a later commit that passes on `main` while its fix ticket is open adds a
+  comment saying so and what the ticket still asks for (a check that fails at random is a defect in
+  the check); the ticket is neither closed nor moved.
+- A rerun of the failed run on the same commit, with no change, that passes shows a flaky check.
+  The ticket stays open (a flaky check is a defect to fix at its cause) but is no longer red: its
+  title becomes `Flaky in CI: <the flaky tests>` (the failed step when no test was named), in
+  Symphony's record and its Linear copy (a Linear write that fails is written again by the reconcile
+  until Linear holds the record's title), a comment says the rerun passed with its link, and it moves
+  from the top of the queue to its end, where a new ticket goes. Only a failure still red keeps the
+  top: the workflow's next failure adds its evidence to the same ticket, gives it back the failure's
+  title and moves it back there.
+- The workflow is red from its failure until a later run, or a rerun, passes or its fix ticket is
+  terminal; the state payload lists the red ones under `red_workflows`. A pass delivered while the
+  failure's evidence is still read counts: a failure recorded after a pass of a later run, or of a
+  later attempt of its own run, is green at once.
 
 ### 7.6 Ticket State Machine
 
@@ -5487,6 +5509,21 @@ with the same walker as the Mac's kinds (`SymphonyElixir.PhaseSteps`), recording
 API, and starts where the ticket's last run stopped or at a step a gone run's answered question
 names.
 
+A machine step whose last run in the same run, of the same commands, passed on an earlier clean
+head MUST NOT run again when none of the files changed since that head is one of its inputs: it is
+`skipped`, with a reason naming the pass ("passed on these inputs at <head>; nothing it reads changed
+since"). Its inputs come from the manifest (`SymphonyElixir.StepList.Inputs`): the manifest, any
+lockfile and any tool versions file for every step; for a box step, the files its entries' globs
+name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (its configuration,
+which a tool reads where it runs) and, for an entry whose scope the manifest does not state (a
+check's `files` state it only when its command is given them, `{files}` or `{sources}`), every
+file under its `dir` but an end-to-end suite's own files (`products[].e2e.test_files`); no file
+the toolchain ignores; for
+`e2e_tests`, the paths of the products whose suites it runs. A step whose inputs no file states
+(`tests_last_failures`, Symphony's own steps) always runs, as does a step whose last end since is a
+failure or a pause (a person's "Run it again"). An end-to-end suite's own files are no source of
+the related tests tier.
+
 ### 10.1 Launch Contract
 
 Subprocess launch parameters:
@@ -6024,6 +6061,16 @@ Scoped GitHub tool extension contract:
   result on the ticket as `tests.ran` with the files that ran. It MUST take files and never test
   names: the service picks the tests from the files' own contents, MUST run the whole target when it
   cannot read them all, and MUST NOT count a file the host does not build, or may not build, as run.
+- `run_e2e_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST
+  take a product of the repository's manifest and 1 to 10 XCUITest tests (`<Class>/<test>` or
+  `<Class>`, nothing that is not a Swift name), MUST run only an XCUITest suite that needs the
+  desktop, as `-only-testing:<scheme>/<test>` after the suite's own line, after the manifest's
+  `prepare` commands and as a desktop job of the macOS host, the way the End-to-end tests step runs
+  it, and MUST refuse, saying why, a run with no host desktop or any other suite (the manifest gives
+  no generic way to pick some tests of one). It MUST apply `run_tests`' limits by test, a class run counting for each
+  of its tests and a test run for its class whatever form names them, read from the
+  `tests.ran` it records with the product, the tests and the failed ones, and MUST return the counts
+  and the failing tests with their messages only, bounded; a call with no result records nothing.
 - `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and
   line, as the service itself picks them, saying so when it cannot list them.
 - A test step whose command passes MUST pass when it was given no test file, saying when no test ran

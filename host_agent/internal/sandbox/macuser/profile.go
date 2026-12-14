@@ -74,7 +74,7 @@ var runnerServices = []string{
 // the simulators and the test manager (destinations), the file type map xcodebuild reads
 // (lsd.mapdb: read only; opening and launching go through launchservicesd and lsd.modifydb, still
 // denied), file events, and the power assertion xcodebuild takes. The job's tests run outside any
-// profile (windowTest): xcodebuild launches the test runner through LaunchServices.
+// profile (xcodebuildTestParts): xcodebuild launches the test runner through LaunchServices.
 var desktopServices = []string{
 	"com.apple.CoreSimulator.CoreSimulatorService",
 	"com.apple.testmanagerd",

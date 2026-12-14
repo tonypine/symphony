@@ -13,7 +13,8 @@ defmodule SymphonyElixir.TestRunner do
     when its `when` matched: a whole suite runs only in `:wider`;
   - `:last_failures`: the same with the test files the last run failed (`:last_failures`);
   - `:related`: each runner's `related` command on the changed files that are no runner's test
-    files, not ignored and under its `dir`, and on its own test files that are helpers (below);
+    files, no end-to-end suite's files (`:e2e_test_files`, the globs of `products[].e2e.test_files`),
+    not ignored and under its `dir`, and on its own test files that are helpers (below);
   - `:wider`: each of the toolchain's `wider` runs whose `when` matched a changed file.
 
   Of the test files a tier picks, the ones that are gone from the workspace are left out, and so are
@@ -206,7 +207,7 @@ defmodule SymphonyElixir.TestRunner do
   @doc """
   The commands `run/4` would run for `tier` and `files`, as the manifest writes them (placeholders
   unbound), in order; none when the tier is empty. `opts` as `run/4`'s (`:workspace`, `:host`,
-  `:last_failures`, `:machine`); without a workspace no file is read.
+  `:last_failures`, `:machine`, `:e2e_test_files`); without a workspace no file is read.
   """
   @spec planned_commands(Toolchain.t(), tier(), [String.t()], keyword()) :: [String.t()]
   def planned_commands(%Toolchain{} = toolchain, tier, files, opts) when tier in @tiers,
@@ -225,7 +226,8 @@ defmodule SymphonyElixir.TestRunner do
   defp plan(:last_failures, _toolchain, runners, _files, opts), do: given_tests(runners, Keyword.get(opts, :last_failures, []), opts)
 
   defp plan(:related, toolchain, runners, files, opts) do
-    sources = Enum.reject(files, &(test_file?(toolchain, &1, :any) or matches?(&1, toolchain.ignore)))
+    not_sources = toolchain.ignore ++ Keyword.get(opts, :e2e_test_files, [])
+    sources = Enum.reject(files, &(test_file?(toolchain, &1, :any) or matches?(&1, not_sources)))
 
     for %{"related" => related} = runner <- runners,
         {:ok, dir} <- [ProjectFiles.command_dir(runner)],

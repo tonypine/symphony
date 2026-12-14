@@ -145,8 +145,10 @@ send you findings: fix each, in the same session.
      `url_template`).
    - `e2e`: its one end-to-end suite, from its config and the CI job that runs it: `tool`
      (`playwright`, `cypress`, `xcuitest`, `espresso`, `maestro`, else `other`), the `run` line
-     from the product's `path` that runs the whole suite, and `needs` (`desktop` for a suite that
-     drives a desktop app's windows, `emulator` for Android). One map: a product with two
+     from the product's `path` that runs the whole suite, `needs` (`desktop` for a suite that
+     drives a desktop app's windows, `emulator` for Android), and `test_files`: the globs of the
+     suite's own files when they sit outside every test runner's sources (an Xcode UI test target
+     no package builds, a `e2e/` folder only the suite's tool reads). One map: a product with two
      suites names the one its pull requests are gated on, and the other goes to `unmapped`.
 8. **Actions.** Commands an agent runs on purpose, from the repository's scripts and docs:
    re-record screenshots, regenerate a client, create a migration. Each with one line on when

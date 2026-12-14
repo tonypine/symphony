@@ -2,14 +2,14 @@ import XCTest
 
 /// Every design-system component takes its name (`componentName`, `.named(_:)` to give another, `NamedComponent`) and
 /// sets it as its accessibility identifier without changing its accessibility structure, so a UI adapter finds each one
-/// by its test id and the elements window tests and QA already query stay as they are:
+/// by its test id and the elements end-to-end tests and QA already query stay as they are:
 /// - a component that is already one element takes the name on that element: `componentElement(named:)`, or, when QA
 ///   names the element per instance (`queue-row-TP-1`), `qaName(componentName)` with that name as its default;
 /// - only a layout of several elements becomes a group for it: `componentGroup(named:)`.
 /// A component with no element of its own takes no name, and is listed below with the reason.
 ///
 /// The guard reads the components' sources (a hosted SwiftUI view builds no accessibility tree in `swift test`, so
-/// the tree itself is the window tests'): a component that sets no name, or groups a view that is already an element,
+/// the tree itself is the end-to-end tests'): a component that sets no name, or groups a view that is already an element,
 /// or names a plain stack as one element, is listed by name.
 final class DesignSystemIdentifierTests: XCTestCase {
     /// The components with no element of their own to name.
@@ -52,7 +52,7 @@ final class DesignSystemIdentifierTests: XCTestCase {
         XCTAssertEqual(misnamed, [])
     }
 
-    /// The elements window tests and QA query keep their identifiers, and the switch stays one toggle element.
+    /// The elements end-to-end tests and QA query keep their identifiers, and the switch stays one toggle element.
     func testTheRowsAndTheSwitchKeepTheirElements() throws {
         let components = Dictionary(try Self.components().map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         for (name, identifier) in [

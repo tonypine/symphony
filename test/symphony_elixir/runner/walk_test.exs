@@ -3,8 +3,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{AgentProcesses, PhaseSteps, RepoManifest, StepList}
+  alias SymphonyElixir.{AgentProcesses, McpServer, PhaseSteps, RepoManifest, StepList}
   alias SymphonyElixir.Config.Schema.Phases
+  alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, Walk}
@@ -39,12 +40,19 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     def call(conn, test) do
       {:ok, raw, conn} = Plug.Conn.read_body(conn)
-      send(test, {:desktop_job, Jason.decode!(raw)["cwd"]})
-      output = "\t Executed 4 tests, with 1 failure (0 unexpected) in 2.3 (2.3) seconds\nFailing tests:\n\tHomeTests.testDrag()\n\n** TEST EXECUTE FAILED **\n"
+      %{"cwd" => cwd, "argv" => argv} = Jason.decode!(raw)
+      send(test, {:desktop_job, cwd})
+      send(test, {:desktop_argv, argv})
+
+      # The suite passes once the code says it is fixed.
+      {output, status} =
+        if File.read(Path.join(cwd, "a.swift")) == {:ok, "fixed\n"},
+          do: {"Test Case '-[SymphonyE2ETests.HomeTests testDrag]' passed (0.1 seconds).\n\t Executed 1 test, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n** TEST EXECUTE SUCCEEDED **\n", 0},
+          else: {"\t Executed 4 tests, with 1 failure (0 unexpected) in 2.3 (2.3) seconds\nFailing tests:\n\tHomeTests.testDrag()\n\n** TEST EXECUTE FAILED **\n", 65}
 
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, Jason.encode!(%{output: output, status: 65}))
+      |> Plug.Conn.send_resp(200, Jason.encode!(%{output: output, status: status}))
     end
   end
 
@@ -620,36 +628,49 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Task.await(task, 20_000) == {:done, :handed_off}
   end
 
-  test "end-to-end tests that fail where the ticket branched too ask: run again asks anew, and going on hands off", context do
+  test "a desktop suite that fails sends the run back to the code with its failing test, the fix is checked with run_e2e_tests in the turn, and hands off; a check whose inputs the fix missed is not run again",
+       context do
     product = %{
       "name" => "App",
       "kind" => "frontend",
       "platform" => "macos",
       "path" => "macos",
       "source" => "test",
-      "e2e" => %{"tool" => "xcuitest", "run" => "xcodebuild test -project W.xcodeproj", "needs" => ["desktop"]}
+      "e2e" => %{"tool" => "xcuitest", "run" => "xcodebuild test -project W.xcodeproj -scheme W", "needs" => ["desktop"]}
     }
 
-    manifest = %{context.spec["manifest"] | "version" => 6, "products" => [product]}
-    base = Map.merge(context.spec["repo"], %{"base_branch" => "main"})
-    spec = %{context.spec | "manifest" => manifest, "steps" => encoded_steps(manifest), "repo" => base}
+    # The notes' check reads only notes/; the app's types check reads macos/.
+    toolchain = %{
+      "host" => "linux",
+      "lint" => [%{"name" => "notes", "check" => "true {files}", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}],
+      "types" => [%{"name" => "app", "check" => "true", "files" => ["macos/**"], "cost" => "fast", "tool" => "other", "source" => "test"}]
+    }
 
-    # The commit the ticket branches from holds the suite.
-    seed = Path.join(context.root, "seed")
-    File.mkdir_p!(Path.join(seed, ".symphony"))
-    File.write!(Path.join(seed, ".symphony/manifest.yml"), Jason.encode!(manifest))
-    commit!(seed, "manifest")
-    git!(seed, ["push", "-q", context.origin, "main"])
-    spec = put_in(spec, ["repo", "base_commit"], seed |> git!(["rev-parse", "HEAD"]) |> String.trim())
+    manifest = %{context.spec["manifest"] | "version" => 6, "products" => [product], "toolchain" => toolchain}
+    spec = %{context.spec | "manifest" => manifest, "steps" => encoded_steps(manifest)}
 
-    # The host's desktop jobs: the same test fails wherever it runs.
+    # The host's desktop jobs: the test fails until the code fixes it.
     test = self()
     start_supervised!({Bandit, plug: {__MODULE__.FakeDesktop, test}, ip: {:local, Path.join(context.root, "desktop.sock")}, port: 0, startup_log: false})
+    mcp_server = :"walk_mcp_#{System.unique_integer([:positive])}"
+    start_supervised!({McpServer, name: mcp_server})
 
     script = fn
-      "code", _prompt, session, _turn_options ->
-        File.mkdir_p!(Path.join(session.workspace, "macos"))
-        File.write!(Path.join(session.workspace, "macos/a.swift"), "let a = 1\n")
+      "code", prompt, session, _turn_options ->
+        file = Path.join(session.workspace, "macos/a.swift")
+        send(test, {:code_turn, prompt})
+        File.mkdir_p!(Path.dirname(file))
+        fixing? = File.exists?(file)
+        File.write!(file, if(fixing?, do: "fixed\n", else: "let a = 1\n"))
+
+        # The first round writes the notes too; the fix changes the app alone.
+        unless fixing? do
+          File.mkdir_p!(Path.join(session.workspace, "notes"))
+          File.write!(Path.join(session.workspace, "notes/n.txt"), "notes\n")
+        end
+
+        # The fix is checked in the turn: the failing test alone, through the runner's MCP server.
+        if fixing?, do: send(test, {:run_e2e_tests, call_tool!(session, mcp_server, "run_e2e_tests", %{"product" => "App", "tests" => ["HomeTests.testDrag()"]})})
         commit!(session.workspace, "change")
         record_step(session, "code", %{outcome: "passed"})
 
@@ -658,23 +679,29 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
 
     task = start_walk(%{context | spec: spec}, script)
-    assert_receive {:question, %{"step_id" => "e2e_tests", "title" => "TP-1: the end-to-end tests fail without its change too", "why" => why}}, 20_000
-    assert why =~ "testDrag in HomeTests"
+    assert Task.await(task, 30_000) == {:done, :handed_off}
     ticket_cwd = Path.join(context.workspace, "macos")
-    base_cwd = Path.join(context.root, "base/macos")
+    assert_received {:code_turn, _first}
+    assert_received {:code_turn, second}
+    assert second =~ "HomeTests.testDrag()"
+    assert second =~ "`run_e2e_tests`"
+    assert_received {:run_e2e_tests, %{"isError" => false, "content" => [%{"text" => answer}]}}
+    assert %{"passed" => 1, "failed" => 0, "ran" => ["HomeTests/testDrag"], "recorded" => "runner:" <> _seq} = Jason.decode!(answer)
+    assert_received {:desktop_argv, ["xcodebuild", "test", "-project", "W.xcodeproj", "-scheme", "W"]}
+    assert_received {:desktop_argv, ["xcodebuild", "test", "-project", "W.xcodeproj", "-scheme", "W", "-only-testing:W/HomeTests/testDrag"]}
+    assert_received {:desktop_argv, ["xcodebuild", "test", "-project", "W.xcodeproj", "-scheme", "W"]}
     assert_received {:desktop_job, ^ticket_cwd}
-    assert_received {:desktop_job, ^base_cwd}
-
-    send_answer(context, "q-1", %{text: "Run it again", option: 2, label: PhaseSteps.run_again()})
-    assert_receive {:question, %{"step_id" => "e2e_tests"}}, 20_000
     assert_received {:desktop_job, ^ticket_cwd}
-    assert_received {:desktop_job, ^base_cwd}
-    refute_received {:turn, "handoff", _session, _prompt}
-
-    send_answer(context, "q-2", %{text: "Go on past it", option: 1, label: PhaseSteps.go_on_past()})
-    assert Task.await(task, 20_000) == {:done, :handed_off}
+    assert_received {:desktop_job, ^ticket_cwd}
+    refute_received {:desktop_job, _elsewhere}
+    assert Enum.any?(ReportBuffer.journal(context.names.buffer), &match?(%{"type" => "tests.ran", "payload" => %{"product" => "App", "failed_tests" => []}}, &1))
     assert_received {:turn, "handoff", _session, _prompt}
-    refute File.exists?(Path.join(context.root, "base"))
+
+    # The fix changed only macos/a.swift: the notes' check stands on its first pass, the app's runs again.
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => id} = payload} <- ReportBuffer.journal(context.names.buffer), id in ["fast_checks", "types"], do: {id, payload}
+    assert [{"fast_checks", %{"outcome" => "passed"}}, {"types", %{"outcome" => "passed"}}, {"fast_checks", skipped}, {"types", %{"outcome" => "passed"}}] = ends
+    assert %{"outcome" => "skipped", "reason" => "passed on these inputs at " <> _} = skipped
+    assert skipped["reason"] =~ "nothing it reads changed since"
   end
 
   test "a list that ends on a machine step ends handed off past it, also when its question says to go on", context do
@@ -1589,6 +1616,41 @@ defmodule SymphonyElixir.Runner.WalkTest do
       # No host agent serves one here: a desktop end-to-end suite could not run.
       desktop_socket: Path.join(context.root, "desktop.sock")
     ]
+  end
+
+  # A tool call as the agent makes it: through the runner's MCP server, in a tool session started
+  # with the turn's session options.
+  defp call_tool!(session, server, name, arguments) do
+    {:ok, tool_session} = ToolSession.start(session.workspace, nil, session.options ++ [mcp_server: server, mcp_shim_path: "/tmp/shim"])
+
+    {family, address} =
+      if tool_session.transport == :unix,
+        do: {:local, %{family: :local, path: tool_session.socket_path}},
+        else: {:inet, %{family: :inet, addr: {127, 0, 0, 1}, port: tool_session.tcp_port}}
+
+    {:ok, socket} = :socket.open(family, :stream)
+
+    try do
+      :ok = :socket.connect(socket, address)
+      :ok = :socket.send(socket, "symphony-session-token: #{tool_session.token}\r\n\r\n")
+      request = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/call", "params" => %{"name" => name, "arguments" => arguments}}
+      :ok = :socket.send(socket, Jason.encode!(request) <> "\n")
+      read_response!(socket, "")["result"]
+    after
+      :socket.close(socket)
+      McpServer.stop_session(tool_session, server: server)
+    end
+  end
+
+  defp read_response!(socket, buffer) do
+    case String.split(buffer, "\n", parts: 2) do
+      [line, _rest] when line != "" ->
+        Jason.decode!(line)
+
+      _more ->
+        {:ok, data} = :socket.recv(socket)
+        read_response!(socket, String.trim_leading(buffer) <> data)
+    end
   end
 
   # The agent's end of a step, recorded through the forwarded ledger tool as the agent would.

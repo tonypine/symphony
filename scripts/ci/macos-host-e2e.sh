@@ -245,7 +245,7 @@ YAML
   sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
   sudo chmod 0755 /opt/symphony/symphony-agent
   # One desktop lock on this Mac: the agent's desktop jobs wait for the CI steps that drive the screen (the app's
-  # window tests, the update test), and those for them.
+  # end-to-end tests, the update test), and those for them.
   ci_locks="${DESKTOP_LOCK_DIR:-$HOME/.ci-locks}"
   mkdir -p "$ci_locks" && touch "$ci_locks/desktop.lock"
   sudo ln -sfn "$ci_locks/desktop.lock" "$agent_desktop_lock"
