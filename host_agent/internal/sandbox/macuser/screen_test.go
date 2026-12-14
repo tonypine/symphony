@@ -63,8 +63,19 @@ func TestAnExistingDesktopUserKeepsItsScreen(t *testing.T) {
 
 	openTheDesktop(t, f)
 
-	if strings.Contains(f.read(t, "argv"), "/swift -") {
-		t.Fatal("the screen of a user the agent does not own was set")
+	if !strings.Contains(f.read(t, "screen-env"), "SYMPHONY_DESKTOP_CHECK_ONLY=1") {
+		t.Fatal("the screen of a user the agent does not own was set, or what covers it not checked")
+	}
+}
+
+// A desktop that the lock screen, Setup Assistant or a system dialog covers refuses the job.
+func TestACoveredDesktopRefusesTheJob(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "screen-fails", "3")
+	f.write(t, "screen-says", "the desktop is covered by Setup Assistant\n")
+
+	if _, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))(); err == nil || !strings.Contains(err.Error(), "Setup Assistant") {
+		t.Fatalf("a job on a covered desktop: %v", err)
 	}
 }
 

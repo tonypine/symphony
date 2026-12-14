@@ -386,7 +386,18 @@ symphony-agent", set as it makes the user; one made before that is known by its 
 desktop"): a person's user of that name is left as it is. The agent's `-desktop-user <name>` option
 (or `/etc/symphony-agent/desktop-user`) names instead a user already at the desktop, a CI VM's runner
 user say, used as it is: never made, its password, keychains and the auto-login never changed; the
-agent only checks it is there, in `_developer`, and at the desktop. The desktop user has an
+agent only checks it is there, in `_developer`, and at the desktop. At every start, and before each sandbox, the agent also
+readies the desktop of a user it made, with two scripts every Mac VM runs alike (CI and QA VMs through
+`scripts/qa/vm-hygiene.sh`): `desktop-root.sh` as root removes loginwindow's `autoLoginUserScreenLocked`
+(which logs the user in behind the lock screen) and the user's Notification Center, and on a VM turns
+off sleep, macOS's own update installs and Spotlight indexing and sets the clock (a VM's stops while its
+host sleeps); `desktop-user.sh` as the user turns off Setup Assistant's first-login window
+(`MiniBuddyLaunch` false, its panes marked seen for the host's macOS version and build), the screen
+saver and its password, crash dialogs, windows restored at login, App Nap, widgets and the Dock. A step
+that fails is logged and stops nothing; only a lock at login left in place stops the start. Whatever
+the user, a desktop behind the lock screen (ioreg's `CGSSessionScreenIsLocked`) is not offered, and a
+desktop job is refused while the desktop is locked or covered: the screen script finds the lock
+screen, Setup Assistant or a system dialog over a quarter of the screen or in front. The desktop user has an
 inherit-only ACL entry on it (what is made in the home carries its rights, the home itself gives it
 nothing, so nothing in the home is reached) and the home's own search right only while one of the
 sandbox's desktop jobs holds the desktop lock: the agent adds it when the job starts and takes it back

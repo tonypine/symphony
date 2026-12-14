@@ -86,6 +86,8 @@ type DesktopState struct {
 	AutoLoginSet bool
 	// AtDesktop: the desktop user is the one logged in at the desktop now.
 	AtDesktop bool
+	// Locked: the desktop user is at the desktop behind the lock screen, so desktop jobs are refused.
+	Locked bool
 }
 
 // desktopPasswordLength is the random password's length, in letters and digits.
@@ -137,9 +139,7 @@ func (d *Driver) EnsureDesktopUser(ctx context.Context) (DesktopState, error) {
 		return state, err
 	} else if !ours {
 		state.NotOurs = true
-		console, atDesktop, err := d.consoleUser(ctx)
-		state.AtDesktop = err == nil && atDesktop && console.uid == user.uid
-		return state, nil
+		return d.atDesktop(ctx, state, user), nil
 	}
 	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-create", "/Users/"+name, "IsHidden", "1"); err != nil {
 		return state, err
@@ -155,9 +155,20 @@ func (d *Driver) EnsureDesktopUser(ctx context.Context) (DesktopState, error) {
 		}
 		state.AutoLoginSet = true
 	}
+	if err := d.readyDesktop(ctx, user); err != nil {
+		return state, err
+	}
+	return d.atDesktop(ctx, state, user), nil
+}
+
+// atDesktop is state with whether the desktop user is at the desktop, and behind the lock screen.
+func (d *Driver) atDesktop(ctx context.Context, state DesktopState, user account) DesktopState {
 	console, atDesktop, err := d.consoleUser(ctx)
 	state.AtDesktop = err == nil && atDesktop && console.uid == user.uid
-	return state, nil
+	if state.AtDesktop {
+		state.Locked, _ = d.desktopLocked(ctx, user.uid)
+	}
+	return state
 }
 
 // checkExistingDesktopUser is EnsureDesktopUser for a user named with UseExistingDesktopUser: it is
@@ -171,9 +182,7 @@ func (d *Driver) checkExistingDesktopUser(ctx context.Context, user account, fou
 	if _, err := d.run(ctx, d.Tools.Dseditgroup, "-o", "checkmember", "-m", name, "_developer"); err != nil {
 		state.NotDeveloper = true
 	}
-	console, atDesktop, err := d.consoleUser(ctx)
-	state.AtDesktop = err == nil && atDesktop && console.uid == user.uid
-	return state, nil
+	return d.atDesktop(ctx, state, user), nil
 }
 
 // madeByAgentUser says whether the agent made the user name (the comment above): its Comment is

@@ -77,6 +77,8 @@ type Tools struct {
 	Defaults      string
 	Createhomedir string
 	Dseditgroup   string
+	// Ioreg says whether the desktop is locked (desktopready.go).
+	Ioreg string
 	// Mise is the host's mise, which runtime fills run (runtimes.go).
 	Mise string
 }
@@ -99,6 +101,7 @@ func SystemTools() Tools {
 		Defaults:      "/usr/bin/defaults",
 		Createhomedir: "/usr/sbin/createhomedir",
 		Dseditgroup:   "/usr/sbin/dseditgroup",
+		Ioreg:         "/usr/sbin/ioreg",
 		Mise:          "/opt/homebrew/bin/mise",
 	}
 }
@@ -155,6 +158,8 @@ type Driver struct {
 	// (desktopuser.go).
 	LoginWindowPreferences string
 	KcpasswordFile         string
+	// ScriptPath is the desktop scripts' PATH (desktopready.go); "" is macOS's own tools.
+	ScriptPath string
 	// CABundle is the system's roots and Symphony's own CA as one file every sandbox reads, when
 	// Symphony serves hosts with its own CA (caBundleEnv); empty for the system's bundle.
 	CABundle string
