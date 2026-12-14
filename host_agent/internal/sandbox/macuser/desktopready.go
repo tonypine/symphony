@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // A desktop job needs a desktop a test can use: the desktop user's session open, unlocked, with no
@@ -132,8 +130,7 @@ func (d *Driver) inVM() bool {
 	if d.InVM != nil {
 		return d.InVM()
 	}
-	present, err := unix.SysctlUint32("kern.hv_vmm_present")
-	return err == nil && present == 1
+	return hostIsVM()
 }
 
 // consoleSession is one session in ioreg's IOConsoleUsers, with its user id.
