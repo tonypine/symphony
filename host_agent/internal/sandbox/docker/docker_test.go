@@ -290,6 +290,7 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--name symphony-sbx-formbricks-SY-1 ",
 		"--cpus 2 ",
 		"--memory 4096m ",
+		"--shm-size 1g ",
 		"--network symphony-sbx-formbricks-SY-1-net ",
 		"--mount type=volume,src=symphony-sbx-formbricks-SY-1-work,dst=/work ",
 		"--mount type=bind,src=" + filepath.Join(f.control, "formbricks-SY-1") + ",dst=/run/symphony ",

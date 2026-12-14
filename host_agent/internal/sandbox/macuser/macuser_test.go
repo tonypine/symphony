@@ -70,10 +70,20 @@ chmod)
   esac
   exit 0 ;;
 defaults)
-  case "$1" in
-  read) cat "$state/auto-login" 2> /dev/null || exit 1 ;;
-  write) [ -f "$state/defaults-fails" ] && exit 1; echo "$4" > "$state/auto-login" ;;
+  # The auto-login is <root>/s/auto-login; loginwindow's other keys are <root>/s/defaults-<key>.
+  case "$1 $3" in
+  "read autoLoginUser") cat "$state/auto-login" 2> /dev/null || exit 1 ;;
+  "write autoLoginUser") [ -f "$state/defaults-fails" ] && exit 1; echo "$4" > "$state/auto-login" ;;
+  "read "*) cat "$state/defaults-$3" 2> /dev/null || exit 1 ;;
+  "delete "*) [ -f "$state/defaults-fails" ] && exit 1; rm -f "$state/defaults-$3" ;;
   esac
+  exit 0 ;;
+sw_vers)
+  case "$1" in -productVersion) echo 26.6.2 ;; -buildVersion) echo 25G83 ;; esac
+  exit 0 ;;
+ioreg)
+  # The desktop's sessions: <root>/s/ioreg, else the desktop user's, unlocked.
+  cat "$state/ioreg" 2> /dev/null || echo '"IOConsoleUsers" = ({"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})'
   exit 0 ;;
 dseditgroup)
   case "$2" in
@@ -138,6 +148,8 @@ launchctl)
     echo "desktop build: $*"
     exit 0 ;;
   esac
+  # The desktop user's settings (desktopready.go), written as that user.
+  case "$*" in *"/bin/defaults "*) exit 0 ;; esac
   env | sort > "$state/env"
   case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac
@@ -183,7 +195,7 @@ func newFixture(t *testing.T) *fixture {
 		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
 		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild, "swift": &tools.Swift,
 		"mise": &tools.Mise, "defaults": &tools.Defaults, "createhomedir": &tools.Createhomedir,
-		"dseditgroup": &tools.Dseditgroup,
+		"dseditgroup": &tools.Dseditgroup, "sw_vers": &tools.SwVers, "ioreg": &tools.Ioreg,
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeTool), 0o755); err != nil {

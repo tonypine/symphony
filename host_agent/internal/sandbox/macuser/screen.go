@@ -24,13 +24,21 @@ var screenScript string
 const screenTimeout = 20 * time.Second
 
 // openDesktop readies the desktop for a job or a session of ticket's, which holds the desktop lock:
-// the desktop's screen (growScreen), then the ticket's home (openHome). A screen that could not be
-// set stops nothing: a test that needs more of it says so itself.
+// it refuses a desktop behind the lock screen, which no test gets past, then sets the desktop's
+// screen (growScreen) and opens the ticket's home (openHome). A screen that could not be set stops
+// nothing: a test that needs more of it says so itself.
 func (d *Driver) openDesktop(ticket, home string) func() (func(), error) {
 	open := d.openHome(ticket, home)
 	return func() (func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), screenTimeout)
 		defer cancel()
+		if console, found, err := d.consoleUser(ctx); err == nil && found && console.name == d.desktopUserName() {
+			if locked, err := d.desktopLocked(ctx, console.uid); err != nil {
+				return nil, fmt.Errorf("whether the desktop is locked: %w", err)
+			} else if locked {
+				return nil, fmt.Errorf("%s is at the desktop behind the lock screen, which no test gets past", console.name)
+			}
+		}
 		if err := d.growScreen(ctx); err != nil {
 			d.Log.Printf("the desktop's screen could not be set: %v", err)
 		}

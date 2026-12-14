@@ -87,7 +87,7 @@ func TestTheDesktopUserIsMadeAStandardHiddenDeveloperLoggedInAtBootWithAPassword
 	if err != nil || state != (DesktopState{AtDesktop: true}) {
 		t.Fatalf("again: %+v %v", state, err)
 	}
-	if count(f.argv(t), "sysadminctl") != 0 || count(f.argv(t), "defaults write") != 0 || count(f.argv(t), "dseditgroup -o edit") != 0 {
+	if count(f.argv(t), "sysadminctl") != 0 || count(f.argv(t), "defaults write "+f.driver.LoginWindowPreferences) != 0 || count(f.argv(t), "dseditgroup -o edit") != 0 {
 		t.Fatalf("made or set again:\n%s", strings.Join(f.argv(t), "\n"))
 	}
 	if f.passwordSet(t) != password {
@@ -312,5 +312,96 @@ func TestAnExistingDesktopUserIsUsedAsItIsAndNeverChanged(t *testing.T) {
 	g.driver.UseExistingDesktopUser("nobody-here")
 	if _, err := g.driver.EnsureDesktopUser(context.Background()); err == nil || !strings.Contains(err.Error(), "nobody-here named to the agent is not a user") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// The desktop user the agent made reaches a desktop a test can use: loginwindow no longer logs it
+// in behind the lock screen, Setup Assistant's first-login window, the screen saver, crash dialogs,
+// restored windows and macOS's own updates are off, each setting of the user's written as the user.
+func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
+	f := bareHost(t)
+	f.write(t, "defaults-"+lockedAtLogin, "1\n")
+	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.read(t, "defaults-"+lockedAtLogin) != "" {
+		t.Fatal("the auto-login still logs in behind the lock screen")
+	}
+	argv := f.argv(t)
+	asUser := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- " + f.driver.Tools.Defaults + " "
+	for _, want := range []string{
+		"defaults delete " + f.driver.LoginWindowPreferences + " " + lockedAtLogin,
+		"defaults write " + softwareUpdatePreferences + " AutomaticallyInstallMacOSUpdates -bool false",
+		asUser + "-currentHost write com.apple.loginwindow MiniBuddyLaunch -bool false",
+		asUser + "write com.apple.loginwindow MiniBuddyLaunch -bool false",
+		asUser + "write com.apple.SetupAssistant DidSeePrivacy -bool true",
+		asUser + "write com.apple.SetupAssistant LastSeenBuddyBuildVersion -string 25G83",
+		asUser + "write com.apple.SetupAssistant LastSeenCloudProductVersion -string 26.6.2",
+		asUser + "-currentHost write com.apple.screensaver idleTime -int 0",
+		asUser + "write com.apple.CrashReporter DialogType -string none",
+	} {
+		if !contains(argv, want) {
+			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
+		}
+	}
+
+	// Without the flag, nothing is deleted.
+	f.resetArgv()
+	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if count(f.argv(t), "defaults delete") != 0 {
+		t.Fatal("deleted a flag that is not there")
+	}
+}
+
+// A desktop the agent cannot ready says so: the agent's start logs it.
+func TestADesktopThatCannotBeReadiedSaysWhy(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "defaults-"+lockedAtLogin, "1\n")
+	f.write(t, "defaults-fails", "")
+	f.write(t, "auto-login", DesktopUser+"\n")
+	_ = os.WriteFile(f.driver.KcpasswordFile, []byte("x"), 0o600)
+	if _, err := f.driver.EnsureDesktopUser(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+}
+
+// A desktop behind the lock screen is not offered, refuses a job and is said at the agent's start.
+func TestALockedDesktopIsNotOfferedAndRefusesAJob(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "ioreg", `"IOConsoleUsers" = ({"kCGSSessionUserNameKey"="other","kCGSSessionUserIDKey"=503},{"kCGSSessionUserNameKey"="symphony-desktop","CGSSessionScreenIsLocked"=Yes,"kCGSSessionUserIDKey"=502})`)
+	if _, offered := f.driver.Capabilities()[CapabilityDesktop]; offered {
+		t.Fatal("a locked desktop was offered")
+	}
+	if _, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))(); err == nil || !strings.Contains(err.Error(), "lock screen") {
+		t.Fatalf("a job on a locked desktop: %v", err)
+	}
+	if strings.Contains(f.read(t, "argv"), "/swift -") {
+		t.Fatal("the screen of a locked desktop was set")
+	}
+	state, err := f.driver.EnsureDesktopUser(context.Background())
+	if err != nil || !state.Locked || !state.AtDesktop {
+		t.Fatalf("%+v %v", state, err)
+	}
+
+	// Another user's lock screen is not the desktop user's.
+	f.write(t, "ioreg", `"IOConsoleUsers" = ({"kCGSSessionUserNameKey"="other","CGSSessionScreenIsLocked"=Yes,"kCGSSessionUserIDKey"=503},{"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})`)
+	if got := f.driver.Capabilities()[CapabilityDesktop]; got != DesktopUser {
+		t.Fatalf("offered %q", got)
+	}
+}
+
+// A desktop whose lock no one can read refuses a job: it is not known to be usable.
+func TestADesktopWhoseLockCannotBeReadRefusesAJob(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(f.driver.Tools.Ioreg, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))(); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("%v", err)
+	}
+	if _, offered := f.driver.Capabilities()[CapabilityDesktop]; offered {
+		t.Fatal("offered")
 	}
 }

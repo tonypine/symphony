@@ -386,7 +386,13 @@ symphony-agent", set as it makes the user; one made before that is known by its 
 desktop"): a person's user of that name is left as it is. The agent's `-desktop-user <name>` option
 (or `/etc/symphony-agent/desktop-user`) names instead a user already at the desktop, a CI VM's runner
 user say, used as it is: never made, its password, keychains and the auto-login never changed; the
-agent only checks it is there, in `_developer`, and at the desktop. The desktop user has an
+agent only checks it is there, in `_developer`, and at the desktop. At every start the agent also
+readies the desktop of a user it made: it removes loginwindow's `autoLoginUserScreenLocked` (which logs
+the user in behind the lock screen), turns off Setup Assistant's first-login window (`MiniBuddyLaunch`
+false, its panes marked seen for the host's macOS version and build), the screen saver, crash dialogs,
+windows restored at login and macOS's own update installs, the user's settings written as the user.
+Whatever the user, a desktop behind the lock screen (ioreg's `CGSSessionScreenIsLocked`) is not offered
+and refuses a desktop job. The desktop user has an
 inherit-only ACL entry on it (what is made in the home carries its rights, the home itself gives it
 nothing, so nothing in the home is reached) and the home's own search right only while one of the
 sandbox's desktop jobs holds the desktop lock: the agent adds it when the job starts and takes it back
