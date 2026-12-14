@@ -3910,8 +3910,15 @@ every published build.
 
 - A failed run (`failure`, `timed_out`) whose jobs ran a step files one Urgent fix ticket for its
   workflow under the configured repo whose GitHub repository sent the delivery, through Symphony's
-  record, in Todo, at the top of the dispatch queue. It carries the commit, the workflow, job and step
-  that failed, the first error line and the end of the step's log, and what done means. A run whose
+  record, in Todo, at the top of the dispatch queue. It carries what GitHub's jobs API says of the
+  failed attempt (never the run's latest attempt): the run and attempt links, the commit, its pull
+  request and what it changed, the workflow, and for each job that caused the failure (a job that
+  started only after another failed job completed, such as a gate that sums up the others, is not
+  one) its page, its failed step with a link to the step's log, the tests the step's own lines name
+  as failed (read by the test runners' readers: ExUnit, `go test -json`, `xcodebuild`) with their
+  `file:line`, assertion or message and code line, the totals, and the commands that run those tests
+  again (`mix test <file:line>`, `go test -run`); for a step that names no failed test, its first
+  error line and the end of its own lines. Then what done means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
@@ -3920,10 +3927,17 @@ every published build.
   after the ticket is terminal files a new one.
 - A fix ticket MUST NOT hold any other ticket at dispatch: it goes first by its queue place, and
   the rest is dispatched as usual. No update hold waits on it (Section 8.2).
-- A run of the workflow that passes on `main` while its fix ticket is open adds a comment saying so
-  and what the ticket still asks for (a check that fails at random is a defect in the check); the
-  ticket is neither closed nor moved. The workflow is red from its failure until a later run passes
-  or its fix ticket is terminal; the state payload lists the red ones under `red_workflows`.
+- A run of the workflow on a later commit that passes on `main` while its fix ticket is open adds a
+  comment saying so and what the ticket still asks for (a check that fails at random is a defect in
+  the check); the ticket is neither closed nor moved.
+- A rerun of the failed run on the same commit, with no change, that passes shows a flaky check.
+  The ticket stays open (a flaky check is a defect to fix at its cause) but is no longer red: its
+  title becomes `Flaky in CI: <the flaky tests>` (the failed step when no test was named), in
+  Symphony's record and its Linear copy, a comment says the rerun passed with its link, and it moves
+  from the top of the queue to its end, where a new ticket goes. Only a failure still red keeps the
+  top: the workflow's next failure adds its evidence to the same ticket and moves it back there.
+- The workflow is red from its failure until a later run, or a rerun, passes or its fix ticket is
+  terminal; the state payload lists the red ones under `red_workflows`.
 
 ### 7.6 Ticket State Machine
 

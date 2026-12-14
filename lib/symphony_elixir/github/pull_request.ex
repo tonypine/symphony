@@ -768,6 +768,61 @@ defmodule SymphonyElixir.GitHub.PullRequest do
     %{name: job["name"], conclusion: upcase(job["conclusion"]), steps: StepLog.steps(job["steps"])}
   end
 
+  @typedoc "A job of one attempt of a workflow run, as the jobs API lists it: what `attempt_jobs/4` reads."
+  @type attempt_job :: %{
+          id: String.t() | nil,
+          name: String.t() | nil,
+          conclusion: String.t() | nil,
+          url: String.t() | nil,
+          started_at: String.t() | nil,
+          completed_at: String.t() | nil,
+          steps: [StepLog.step()]
+        }
+
+  @doc """
+  The jobs of attempt `attempt` of workflow run `run_id` of `repo` (`owner/repo` or
+  `host/owner/repo`), from the jobs API in one request (at most 100 jobs): each job's id, name,
+  conclusion (upcased), page, start and end times and steps (`SymphonyElixir.GitHub.StepLog.steps/1`).
+  An attempt that is not a positive whole number reads the run's latest attempt. A later rerun of
+  the run does not change what an attempt's jobs read.
+  """
+  @spec attempt_jobs(String.t(), String.t(), pos_integer() | nil, keyword()) ::
+          {:ok, [attempt_job()]} | {:error, term()}
+  def attempt_jobs(repo, run_id, attempt, opts \\ []) when is_binary(repo) and is_binary(run_id) do
+    path = if is_integer(attempt) and attempt > 0, do: "runs/#{run_id}/attempts/#{attempt}/jobs", else: "runs/#{run_id}/jobs"
+
+    with {:ok, host, owner, name} <- split_repo(repo),
+         {:ok, output} <- run_gh(github_api_args(host, "repos/#{owner}/#{name}/actions/#{path}?per_page=100"), opts) do
+      case Jason.decode(output) do
+        {:ok, %{"jobs" => jobs}} when is_list(jobs) -> {:ok, for(%{} = job <- jobs, do: normalize_attempt_job(job))}
+        _other -> {:error, :invalid_run_jobs_payload}
+      end
+    end
+  end
+
+  defp normalize_attempt_job(job) do
+    %{
+      id: normalize_id(job["id"]),
+      name: job["name"],
+      conclusion: upcase(job["conclusion"]),
+      url: job["html_url"],
+      started_at: job["started_at"],
+      completed_at: job["completed_at"],
+      steps: StepLog.steps(job["steps"])
+    }
+  end
+
+  @doc """
+  The whole log of job `job_id` of `repo` (`owner/repo` or `host/owner/repo`), as the jobs API
+  serves it: every line `timestamp line`, with no job or step column.
+  """
+  @spec job_log(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def job_log(repo, job_id, opts \\ []) when is_binary(repo) and is_binary(job_id) do
+    with {:ok, host, owner, name} <- split_repo(repo) do
+      run_gh(github_api_args(host, "repos/#{owner}/#{name}/actions/jobs/#{job_id}/logs"), opts)
+    end
+  end
+
   defp list_runs(args, opts) do
     with {:ok, output} <- run_gh(args, opts) do
       case Jason.decode(output) do

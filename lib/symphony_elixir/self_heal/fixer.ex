@@ -35,8 +35,9 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
 
   require Logger
 
-  alias SymphonyElixir.{Config, RepoTeams, TicketCreation, TicketRecord}
+  alias SymphonyElixir.{Config, RepoTeams, RunStore, TicketCreation, TicketRecord}
   alias SymphonyElixir.Linear.{Client, Issue}
+  alias SymphonyElixirWeb.ObservabilityPubSub
 
   # Linear's priority scale: 0 none, 1 urgent, 2 high, 3 medium, 4 low.
   @priority 2
@@ -89,6 +90,24 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
   def attach(identifier, body, opts) when is_binary(identifier) and is_binary(body) do
     with {:ok, issue} <- TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
       tracker(opts).create_comment(issue.id, body)
+    end
+  end
+
+  @doc """
+  Gives the fix ticket named `identifier` the title `title`: its record in Symphony (the store
+  `opts[:store]`, `SymphonyElixir.RunStore` by default) takes it at once, and the change is announced
+  (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`); then its Linear copy
+  takes it after the identifier, as the copy was created (`SY-12 Title`). A copy still behind takes
+  it from the record when it is created.
+  """
+  @spec retitle(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def retitle(identifier, title, opts) when is_binary(identifier) and is_binary(title) do
+    store = Keyword.get(opts, :store, RunStore)
+
+    with {:ok, issue} <- TicketRecord.fetch(identifier, Keyword.take(opts, [:store])),
+         :ok <- store.update_ticket_state(issue.id, %{title: title, updated_at: DateTime.utc_now()}) do
+      :ok = ObservabilityPubSub.broadcast_ticket_record_changed(issue.repo_key, issue.id, [:title])
+      tracker(opts).update_issue_title(issue.id, "#{issue.identifier} #{title}")
     end
   end
 
