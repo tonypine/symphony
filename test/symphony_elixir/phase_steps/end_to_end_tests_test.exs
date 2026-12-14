@@ -4,7 +4,6 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   # here), any other suite in the workspace through the step's shell.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.DecisionRequest
   alias SymphonyElixir.{PathSafety, PhaseSteps, Questions, RepoManifest, StepList, TicketEvents}
   alias SymphonyElixir.PhaseSteps.EndToEndTests
 
