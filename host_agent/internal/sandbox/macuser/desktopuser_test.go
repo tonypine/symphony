@@ -331,6 +331,7 @@ func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
 	for _, want := range []string{
 		"defaults delete " + f.driver.LoginWindowPreferences + " " + lockedAtLogin,
 		"launchctl disable user/501/com.apple.notificationcenterui",
+		"launchctl bootout gui/501/com.apple.notificationcenterui",
 		"pmset -a sleep 0 displaysleep 0 disksleep 0",
 		"defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false",
 		"mdutil -a -i off",
