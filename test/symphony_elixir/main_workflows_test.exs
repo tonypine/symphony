@@ -45,6 +45,22 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     end
   end
 
+  # A store whose first read of `key` runs the test's `:meanwhile` (a failure recorded meanwhile),
+  # then answers as the run store does.
+  defmodule MeanwhileStore do
+    @moduledoc false
+    def get_ticket_state(id), do: meanwhile(fn -> RunStore.get_ticket_state(id) end)
+    def list_all_ticket_states, do: RunStore.list_all_ticket_states()
+    def get_github_updates({:release_build, _sha} = key), do: meanwhile(fn -> RunStore.get_github_updates(key) end)
+    def get_github_updates(key), do: RunStore.get_github_updates(key)
+    def update_github_updates(key, fun), do: RunStore.update_github_updates(key, fun)
+
+    defp meanwhile(read) do
+      with fun when is_function(fun, 0) <- Process.delete(:meanwhile), do: fun.()
+      read.()
+    end
+  end
+
   setup do
     :ok = RunStore.clear()
     on_exit(fn -> :ok = RunStore.clear() end)
@@ -882,6 +898,28 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       log = capture_log(fn -> assert MainWorkflows.reconcile([], "symphony", opts) == :ok end)
       assert log =~ "The fix ticket TP-1520 of backend-ci on main is Done; backend-ci is no longer red in symphony"
       assert MainWorkflows.red_workflows(opts) == []
+    end
+
+    test "a poll that read a fix before a new failure was recorded leaves the new failure red", %{opts: opts} do
+      newer = %{identifier: "TP-1600", sha: "1111111122222222333333334444444455555555", number: 3013, attempt: 1, red: true}
+      meanwhile = fn workflow -> Process.put(:meanwhile, fn -> put_fix(workflow, newer) end) end
+
+      # The terminal ticket's read is made before the lock; the failure recorded meanwhile stays.
+      put_fix("backend-ci", %{identifier: "TP-1520", sha: @sha, number: 3012, attempt: 1, red: true})
+      put_issue("TP-1520", "Done")
+      meanwhile.("backend-ci")
+      log = capture_log(fn -> assert MainWorkflows.reconcile([], "symphony", Keyword.put(opts, :store, MeanwhileStore)) == :ok end)
+      refute log =~ "no longer red"
+      assert fix_of("symphony", "backend-ci") == newer
+
+      # So does the release gate's, against the build read before the lock.
+      put_fix("release", %{identifier: "TP-1520", sha: @sha, number: 950, attempt: 1, red: true})
+      put_build(@sha, %{state: :built, attempt: 2})
+      meanwhile.("release")
+      log = capture_log(fn -> assert MainWorkflows.reconcile([%{identifier: "TP-1520"}], "symphony", Keyword.put(opts, :run_store, MeanwhileStore)) == :ok end)
+      refute log =~ "passed"
+      refute_received {:attach, _identifier, _body}
+      assert fix_of("symphony", "release") == newer
     end
   end
 

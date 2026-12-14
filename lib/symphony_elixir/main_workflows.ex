@@ -306,8 +306,6 @@ defmodule SymphonyElixir.MainWorkflows do
          else: (_not_red_or_older -> nil)
   end
 
-  defp green(repo_key, run, fix, opts), do: repo_key |> turn_green(run, fix, opts) |> tell_green(repo_key, run, opts)
-
   # Records the workflow green after its fix ticket's failure: flaky when `run` passed on the commit
   # that failed, with no change. What it says is told after (`tell_green/4`), outside any lock.
   defp turn_green(repo_key, %{sha: sha, workflow: workflow}, fix, opts) do
@@ -438,9 +436,20 @@ defmodule SymphonyElixir.MainWorkflows do
 
   defp reconcile_red(issues, repo_key, workflow, fix, opts) do
     case passed_build(repo_key, workflow, fix, opts) do
-      nil -> reconcile_ticket(issues, repo_key, workflow, fix, opts)
-      build -> green(repo_key, Map.put(build, :workflow, workflow), fix, opts)
+      nil ->
+        reconcile_ticket(issues, repo_key, workflow, fix, opts)
+
+      build ->
+        build = Map.put(build, :workflow, workflow)
+        turned = still(repo_key, workflow, fix, opts, fn -> turn_green(repo_key, build, fix, opts) end)
+        tell_green(turned, repo_key, build, opts)
     end
+  end
+
+  # Runs `write` under the workflow's lock only while its fix is still `fix`, the one read before the
+  # lock: a failure recorded meanwhile is never overwritten by the older fix. nil otherwise.
+  defp still(repo_key, workflow, fix, opts, write) do
+    locked(repo_key, workflow, fn -> if fix(repo_key, workflow, opts) == fix, do: write.() end)
   end
 
   # The published build, kept by `ReleaseBuild`, that passed the release gate since it failed: a
@@ -459,11 +468,13 @@ defmodule SymphonyElixir.MainWorkflows do
   defp reconcile_ticket(issues, repo_key, workflow, %{identifier: identifier} = fix, opts) do
     with false <- Enum.any?(issues, &match?(%{identifier: ^identifier}, &1)),
          {:ok, %{state: state}} <- read(identifier, opts),
-         true <- terminal?(state, opts) do
-      remember(repo_key, workflow, %{fix | red: false}, opts)
+         true <- terminal?(state, opts),
+         :ok <- still(repo_key, workflow, fix, opts, fn -> turn_terminal(repo_key, workflow, fix, opts) end) do
       Logger.warning("The fix ticket #{identifier} of #{workflow} on #{@branch} is #{state}; #{workflow} is no longer red in #{repo_key}")
     end
   end
+
+  defp turn_terminal(repo_key, workflow, fix, opts), do: remember(repo_key, workflow, %{fix | red: false}, opts)
 
   @doc """
   Once: the release gate's fix ticket a repo kept under the store's older key
