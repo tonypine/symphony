@@ -10,8 +10,8 @@
 set -eu
 
 gate="${1:-}"
-build=false unit=false sandbox=false helpers=false update=false smoke=false installer=false window=false
-all() { build=true unit=true sandbox=true helpers=true update=true smoke=true installer=true window=true; }
+build=false unit=false sandbox=false helpers=false update=false smoke=false installer=false e2e=false
+all() { build=true unit=true sandbox=true helpers=true update=true smoke=true installer=true e2e=true; }
 
 while IFS= read -r path; do
   case "$path" in
@@ -38,7 +38,7 @@ while IFS= read -r path; do
   esac
   case "$path" in
     macos/Resources/update-helper.sh | macos/Sources/*/Update* | macos/Sources/*/AutoUpdate* | macos/Sources/*Updater* | macos/Tests/e2e/* | macos/Info.plist | macos/Makefile | rel/* | mix.exs | mix.lock | \
-      macos/UITests/SymphonyWindowTests/UpdateRestartTests.swift | macos/UITests/project.yml | macos/Sources/*/QANotification* | \
+      macos/UITests/SymphonyE2ETests/UpdateRestartTests.swift | macos/UITests/project.yml | macos/Sources/*/QANotification* | \
       scripts/release/* | test/support/macos_release/* | test/support/stubs/* | lib/symphony_elixir/tracker/memory.ex | .xcode-version) update=true ;;
   esac
   case "$path" in
@@ -50,19 +50,19 @@ while IFS= read -r path; do
     scripts/install-macos.sh) installer=true ;;
   esac
   case "$path" in
-    # The app, and the window tests that drive it on the API fixtures (macos/UITests/SymphonyWindowTests/HomeTests.swift).
+    # The app, and the end-to-end tests that drive it on the API fixtures (macos/UITests/SymphonyE2ETests/HomeTests.swift).
     macos/Sources/* | macos/UITests/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | \
-      macos/Tests/Fixtures/director-app/* | .symphony/manifest.yml | .xcode-version) window=true ;;
+      macos/Tests/Fixtures/director-app/* | .symphony/manifest.yml | .xcode-version) e2e=true ;;
   esac
 done
 
 if [ "$gate" = failure ]; then all; fi
 
 any=false
-for value in $build $unit $sandbox $helpers $update $smoke $installer $window; do
+for value in $build $unit $sandbox $helpers $update $smoke $installer $e2e; do
   if [ "$value" = true ]; then any=true; fi
 done
 
-for group in any build unit sandbox helpers update smoke installer window; do
+for group in any build unit sandbox helpers update smoke installer e2e; do
   eval "echo \"$group=\$$group\""
 done

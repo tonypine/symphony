@@ -3632,6 +3632,25 @@ box applies to the changed files; a box the manifest leaves empty keeps its step
 empty, never as passed or skipped. When the handoff's agent turn ends, the runner pushes the branch
 through Symphony and Symphony opens the pull request.
 
+**A step that passed on its inputs is not run again.** After a `code` round, a machine step whose last
+run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
+it is now) is `skipped` when none of the files changed since that head is one it reads, with the
+reason "passed on these inputs at <head>; nothing it reads changed since": the same inputs never pay
+twice. What a step reads comes from the manifest, never from its command text
+(`SymphonyElixir.StepList.Inputs`): every step reads `.symphony/manifest.yml`, any lockfile and any
+tool versions file (`mise.toml`, `.tool-versions`, `.xcode-version`, ...); a box step reads what its
+entries name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (not in a folder
+of it: a tool reads its configuration where it runs, `.credo.exs`, `.formatter.exs`, `mix.exs`,
+`Package.swift`, a `Makefile`, which the manifest does not name), and, for an entry whose scope the manifest does not
+state (a test runner, a wider run, a check with no `files`, a generated step with no `when`), every
+file under its `dir` but an end-to-end suite's own files (`products[].e2e.test_files`); the
+`e2e_tests` step reads the paths of the products whose suites it runs. A step whose inputs no file
+states always runs: `tests_last_failures` (its work is the last failures), and Symphony's own
+`findings`, `plan_checks` and `failed_check`. A failure or a pause since the pass runs it again, so
+a person's "Run it again" always runs it; so does another run, or a head git can't diff. An
+end-to-end suite's own files are never a source of the related tests tier either, and `run_tests`
+refuses them, naming `run_e2e_tests`: a round that changed only them runs no related test at all.
+
 The `findings` step (`symphony:findings`) runs no shell command, while the run keeps its slot. It
 keeps the open findings by class from the ticket's history as the step's output, with what Code
 Review's change requests still ask for, which the `code` step's prompt carries too. When QA failed
@@ -3693,7 +3712,7 @@ place, the repository manifest (`.symphony/manifest.yml`): each product may decl
 with one when the manifest itself changed); which of the suite's tests run is the tool's business,
 never the step's. It is skipped, saying why, when the change touches no product with a suite. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
-UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests` from `macos/`)
+UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests` from `macos/`)
 runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
 `symphony-desktop`, one at a time under the host's desktop lock
 ([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
@@ -3713,9 +3732,11 @@ that could not start), it pauses on a Question in the Inbox naming its cause, so
 before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
 `code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
 it): no separate Unblock is needed, whatever option the person
-picks. A v5 manifest's window tests (`macos/Tests/window-tests.json`) are read once, when the
+picks. A v5 manifest's end-to-end tests (`macos/Tests/window-tests.json`) are read once, when the
 manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
-frontend product.
+frontend product. To check a fix to a failing XCUITest test without waiting for the whole step list,
+the agent runs that test alone during its turn with the `run_e2e_tests` tool (below); the step's
+failing output says so.
 
 The `failed_check` step is the CI Fix run's (TP-1555):
 it runs again, on the run's new commit, what failed on GitHub, so no run pushes a CI fix it has not
@@ -4219,6 +4240,28 @@ runs nothing. For each file it answers its `tests`, each with its `name`, its `l
 when the name is made as the tests run (given then as the file writes it); or why it cannot list them (`unknown`). It reads every language a runner
 above has names for, and Elixir, Vitest and Jest, on any host. It is where a proof's test name comes
 from.
+
+### The `run_e2e_tests` tool
+
+A coding run (not the reviewer, not QA) runs one or a few end-to-end (E2E) tests during its turn with
+`run_e2e_tests`, which takes `product` (a product of the manifest with an end-to-end suite) and
+`tests` (1 to 10, each `<Class>/<test>` or a whole `<Class>`; the `<Class>.<test>()` a failing suite
+names is taken too). Only an XCUITest suite that needs the desktop (`products[].e2e` with
+`tool: xcuitest` and `needs: [desktop]`) runs this way: the manifest has no generic way to pick some
+tests of another tool's suite, so any other suite is refused (`not_xcuitest`) and runs whole in the
+End-to-end tests step. Each test becomes `-only-testing:<scheme>/<Class>/<test>` after the suite's
+`run` line, the target being the line's `-scheme` (a line with none is refused, `no_test_target`).
+The manifest's `prepare` commands run in the workspace first, then the line runs as a desktop job of
+the macOS host, as the step runs it, building incrementally in the sandbox's own folders, within 30
+minutes. A run with no host desktop (on the Mac, or on a Linux host) is refused (`no_host_desktop`).
+
+It returns the counts (`passed`, `failed`, `skipped`), the duration, the failing tests with their
+messages (at most 20, plus `more_failures`) and `failed_tests`, the given tests whose run failed,
+never the full output, and records the result on the ticket as `tests.ran`, with the `product`, the
+`tests` it ran and the `failed_tests`. A call that reached no result (a prepare or build that failed,
+no test of those names, a timeout) answers its last 40 lines and records nothing. Its limits are
+`run_tests`', by test: a test whose last run passed runs once per round of the `code` step
+(`passed_before`), and a failed one at most 3 more times (`not_run`, then refused).
 
 ### The `manifest_check` tool
 

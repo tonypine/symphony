@@ -41,14 +41,14 @@ type Job struct {
 	Env     []string
 	Timeout time.Duration
 	// Build, when set, runs first, in Dir with BuildEnv, before the job waits for the desktop lock:
-	// the part of the job that needs no desktop (a window test's build), so it never holds the lock
+	// the part of the job that needs no desktop (an end-to-end test's build), so it never holds the lock
 	// while it builds. Its output comes back before the command's. A build that fails or runs past
 	// the timeout is the job's result, and the command does not run; the command gets what is left
 	// of the timeout.
 	Build    []string
 	BuildEnv []string
 	// Built, when set, runs once the build succeeded, before the job waits for the lock, and
-	// answers the command in Argv's place (Argv with what only the build made: a window test's run
+	// answers the command in Argv's place (Argv with what only the build made: an end-to-end test's run
 	// file). Its error ends the job, failed (status 1) with the error at the end of its output: the
 	// build passed and made nothing to run.
 	Built func(argv []string) ([]string, error)

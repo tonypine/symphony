@@ -8,11 +8,11 @@
 #   drag, the appearance probe), and the UI adapters' conformance app (macos-appium, its window pads
 #   and qa-fixture:// views).
 # - SymphonyApp: Symphony.app, built with `make app` into macos/build, for HomeTests.
-# - SymphonyWindowTests: one UI testing bundle: HomeTests, the end-to-end suite;
+# - SymphonyE2ETests: one UI testing bundle: HomeTests, the end-to-end suite;
 #   UpdateRestartTests, the UI half of the update, restart and rollback test, which only its harness
 #   runs (macos/Tests/e2e/README.md). The old QA driver's classes are retired: their checks run as
-#   Mac2 conformance cases in ui-adapters-ci (priv/ui_driver/window_test_mapping.json).
-name: SymphonyWindowTests
+#   Mac2 conformance cases in ui-adapters-ci (priv/ui_driver/xcuitest_mapping.json).
+name: SymphonyE2ETests
 options:
   bundleIdPrefix: com.tonypine.symphony
   deploymentTarget:
@@ -44,20 +44,20 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: QaFixture/Info.plist
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
-  SymphonyWindowTests:
+  SymphonyE2ETests:
     type: bundle.ui-testing
     platform: macOS
     sources:
-      - path: SymphonyWindowTests
+      - path: SymphonyE2ETests
         excludes: [Info.plist]
     dependencies:
       - target: QaFixture
       - target: SymphonyApp
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.SymphonyWindowTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.SymphonyE2ETests
         TEST_TARGET_NAME: QaFixture
-        INFOPLIST_FILE: SymphonyWindowTests/Info.plist
+        INFOPLIST_FILE: SymphonyE2ETests/Info.plist
         GENERATE_INFOPLIST_FILE: NO
 aggregateTargets:
   SymphonyApp:
@@ -80,11 +80,11 @@ aggregateTargets:
           exec env -i "$@" make -C "$SRCROOT/.." app ${prebuilt:+"$prebuilt"} \
             SWIFT_FLAGS="--disable-sandbox --cache-path $cache/cache --config-path $cache/config --security-path $cache/security"
 schemes:
-  SymphonyWindowTests:
+  SymphonyE2ETests:
     build:
       targets:
         QaFixture: all
         SymphonyApp: all
-        SymphonyWindowTests: [test]
+        SymphonyE2ETests: [test]
     test:
-      targets: [SymphonyWindowTests]
+      targets: [SymphonyE2ETests]

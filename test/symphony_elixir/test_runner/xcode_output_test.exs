@@ -4,9 +4,9 @@ defmodule SymphonyElixir.TestRunner.XcodeOutputTest do
   alias SymphonyElixir.TestRunner.XcodeOutput
 
   # As xcodebuild 26 prints them.
-  @output "/path/HomeTests.swift:44: error: -[SymphonyWindowTests.HomeTests testDrag] : message\n" <>
-            "/path/HomeTests.swift:45: error: -[SymphonyWindowTests.HomeTests testDrag] : another\n" <>
-            "Test Case '-[SymphonyWindowTests.HomeTests testFold]' failed (9.1 seconds).\n" <>
+  @output "/path/HomeTests.swift:44: error: -[SymphonyE2ETests.HomeTests testDrag] : message\n" <>
+            "/path/HomeTests.swift:45: error: -[SymphonyE2ETests.HomeTests testDrag] : another\n" <>
+            "Test Case '-[SymphonyE2ETests.HomeTests testFold]' failed (9.1 seconds).\n" <>
             "\t Executed 2 tests, with 2 failures (0 unexpected) in 13.341 (13.344) seconds\n" <>
             "\t Executed 4 tests, with 1 test skipped and 0 failures (0 unexpected) in 213.341 (213.344) seconds\n" <>
             "Failing tests:\n\tHomeTests.testDrag()\n\tHomeTests.testFold()\n\n** TEST EXECUTE FAILED **\n"
