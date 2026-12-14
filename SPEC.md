@@ -3071,6 +3071,11 @@ not require recognizing or validating extension fields unless that extension is 
   - Every `claude` run starts with `CLAUDE_CODE_FORK_SUBAGENT=0`, on this host and on a worker: a
     run never forks itself (a fork copies the session's whole context and reads it again on each
     call).
+  - Every `claude` run of every kind (implementation, review, QA, Conductor, plan trace) starts
+    with none of the operator's personal Claude context: `--setting-sources ""` (no user, project
+    or local settings, nor the CLAUDE.md files they bring) and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+    (no auto-memory), on this host and on a worker. The project's instructions reach it in its
+    prompt (`prompts.include_project_guides`).
   - A `claude` run whose provider is `openrouter` also starts with
     `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, `ANTHROPIC_AUTH_TOKEN` set from the
     `OPENROUTER_API_KEY` environment variable of the Symphony process, an empty

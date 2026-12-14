@@ -1237,6 +1237,16 @@ error with `workers.ssh_hosts`.
 - Every `claude` run starts with `CLAUDE_CODE_FORK_SUBAGENT=0`: a run never forks itself. A fork
   is a copy of the session with its whole context, on the same model, so each of its calls reads
   that context again. A sub-agent started from a brief stays available.
+- Every `claude` run (implementation, review, QA, Conductor, plan trace, on this host, on a worker
+  and in a remote run's runner) starts with none of the operator's personal Claude context. Its
+  argv carries `--setting-sources ""`, so no user, project or local settings file and none of the
+  CLAUDE.md files they bring load, only Symphony's own `--settings` and `--mcp-config`. Its env
+  carries `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so the operator's auto-memory
+  (`~/.claude/projects/<repository>/memory/MEMORY.md`, which the CLI keys by git repository and so
+  finds from every workspace of a repository the operator works in) never loads. The project's own
+  instructions reach the run in its prompt (`prompts.include_project_guides`). Sign-in is
+  untouched: the CLI keeps its own login, so the logged-in account's email still reaches the
+  session as the CLI's account context.
 - `claude` starts with `--model <model>` and, when an effort resolves, `--effort <effort>`,
   appended after Symphony's own flags. On `anthropic` Symphony sets no provider env. On
   `openrouter` it sets:
