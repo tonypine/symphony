@@ -1068,6 +1068,14 @@
           },
           "description": "desktop: runs on the macOS host's desktop as a desktop job. emulator: needs an Android emulator."
         },
+        "test_files": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "The suite's own files, relative to the root, which only the suite reads: no toolchain entry counts them among the files under its dir, so a change to them alone reruns no check or test runner the run already passed."
+        },
         "grants": {
           "type": "array",
           "items": {

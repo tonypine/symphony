@@ -1343,6 +1343,59 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert_received {:ran, "make all", _env, _timeout}
     end
 
+    test "a step of the central list is not run again on a later head of its run that changed none of its inputs; an input, another run or an unread diff runs it", ctx do
+      steps = StepList.steps(:rework, @format_only)
+      parent = self()
+
+      # The files changed since the pass, as git answers them in the workspace; nil when git can't.
+      inputs_run = fn run_id, head, changed_since ->
+        runner = fn
+          "git diff --name-only" <> _rest = command, env, _timeout ->
+            send(parent, {:diff, command, env})
+            if changed_since, do: {:ok, {Enum.join(changed_since, "\n") <> "\n", 0}}, else: {:ok, {"fatal: bad object\n", 128}}
+
+          command, _env, _timeout ->
+            send(parent, {:ran, command})
+            {:ok, {"", 0}}
+        end
+
+        on_head = %{run_id: run_id, changes: %{@clean | head: head}, command_runner: runner}
+        context = context(ctx, %{}, Map.merge(%{manifest: @format_only, steps: steps}, on_head))
+        PhaseSteps.run_machine_step(step(steps, "fast_checks"), context)
+      end
+
+      assert inputs_run.("run-1", "1111111122222222", []) == :passed
+      assert_received {:ran, "mix format --check-formatted"}
+
+      # Only a file no entry of the step reads changed since: the pass stands.
+      assert inputs_run.("run-1", "3333333344444444", ["docs/notes.md"]) == :skipped
+      refute_received {:ran, _command}
+      assert_received {:diff, _script, %{"SYMPHONY_PASSED_HEAD" => "1111111122222222"}}
+      assert %{payload: %{outcome: "skipped", reason: reason}} = List.last(events("step.completed"))
+      assert reason =~ ~r/^passed on these inputs at 11111111 \(.* UTC\); nothing it reads changed since$/
+
+      # Another run, a diff git can't read, a lockfile or one of the step's files: it runs again.
+      assert inputs_run.("run-2", "5555555566666666", ["docs/notes.md"]) == :passed
+      assert_received {:ran, "mix format --check-formatted"}
+      assert inputs_run.("run-2", "7777777788888888", nil) == :passed
+      assert_received {:ran, "mix format --check-formatted"}
+      assert inputs_run.("run-2", "9999999900000000", ["mix.lock"]) == :passed
+      assert_received {:ran, "mix format --check-formatted"}
+      assert inputs_run.("run-2", "aaaaaaaabbbbbbbb", ["lib/symphony_elixir/foo.ex"]) == :passed
+      assert_received {:ran, "mix format --check-formatted"}
+    end
+
+    test "a step of phases is never reused on another head: what it reads is not stated", ctx do
+      steps = steps()
+      context = context(ctx, passing(), %{run_id: "run-same", changes: @clean})
+      assert {:turn, _handoff, nil} = PhaseSteps.run_machine_steps(steps, step(steps, "build"), context)
+      assert_received {:ran, "make build", _env, _timeout}
+      later = %{context | changes: %{@clean | head: "3333333344444444"}}
+      assert {:turn, _handoff, nil} = PhaseSteps.run_machine_steps(steps, step(steps, "build"), later)
+      assert_received {:ran, "make build", _env, _timeout}
+      refute_received {:ran, "git diff" <> _script, _env, _timeout}
+    end
+
     test "Symphony's own commands always run: they read the ticket, not the head", ctx do
       [step] = steps([%{"id" => "launch", "mode" => "machine", "command" => "symphony:own_launch", "timeout_ms" => 5_000}])
       parent = self()

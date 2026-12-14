@@ -54,9 +54,12 @@ the product itself:
   `url`; the catalog's `product`, a `url_template` or `launch_args`). A gallery's `draw_args`
   draw one entry with no window (`{component}`, `{state}`, `{width}`, `{appearance}`, `{out}`, an
   argument with no value left out with the flag before it), for `ui_catalog_draw`.
-- `e2e`: the product's one end-to-end suite, `{tool, run, needs}`: the tool (`xcuitest`,
+- `e2e`: the product's one end-to-end suite, `{tool, run, needs, test_files}`: the tool (`xcuitest`,
   `playwright`, `cypress`, `espresso`, `maestro`, `other`), the line that runs it from the
-  product's `path`, what it needs (`desktop`: a desktop job on a macOS host; `emulator`). A
+  product's `path`, what it needs (`desktop`: a desktop job on a macOS host; `emulator`), and the
+  suite's own files (`test_files`, globs from the root), which only the suite reads: no toolchain
+  entry counts them among the files under its `dir`, so a code round that changed only them reruns
+  no check or test runner the run already passed on its inputs. A
   coding run of a manifest with a desktop suite goes only to a macOS host whose desktop user is at
   the desktop (`desktop`). `grants`, which an older manifest may name, is accepted and ignored. One
   map, never a list. The End-to-end tests step of a coding run runs the whole suite of every

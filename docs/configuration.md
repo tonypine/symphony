@@ -3632,6 +3632,21 @@ box applies to the changed files; a box the manifest leaves empty keeps its step
 empty, never as passed or skipped. When the handoff's agent turn ends, the runner pushes the branch
 through Symphony and Symphony opens the pull request.
 
+**A step that passed on its inputs is not run again.** After a `code` round, a machine step whose last
+run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
+it is now) is `skipped` when none of the files changed since that head is one it reads, with the
+reason "passed on these inputs at <head>; nothing it reads changed since": the same inputs never pay
+twice. What a step reads comes from the manifest, never from its command text
+(`SymphonyElixir.StepList.Inputs`): every step reads `.symphony/manifest.yml`, any lockfile and any
+tool versions file (`mise.toml`, `.tool-versions`, `.xcode-version`, ...); a box step reads what its
+entries name (`files`, `test_files`, `when`) and, for an entry whose scope the manifest does not
+state (a test runner, a wider run, a check with no `files`, a generated step with no `when`), every
+file under its `dir` but an end-to-end suite's own files (`products[].e2e.test_files`); the
+`e2e_tests` step reads the paths of the products whose suites it runs. A step whose inputs no file
+states always runs: `tests_last_failures` (its work is the last failures), and Symphony's own
+`findings`, `plan_checks` and `failed_check`. A failure or a pause since the pass runs it again, so
+a person's "Run it again" always runs it; so does another run, or a head git can't diff.
+
 The `findings` step (`symphony:findings`) runs no shell command, while the run keeps its slot. It
 keeps the open findings by class from the ticket's history as the step's output, with what Code
 Review's change requests still ask for, which the `code` step's prompt carries too. When QA failed

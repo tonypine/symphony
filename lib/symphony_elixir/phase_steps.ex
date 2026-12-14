@@ -38,8 +38,13 @@ defmodule SymphonyElixir.PhaseSteps do
   - a step whose last run of the same commands passed on the head the workspace holds now, with
     nothing uncommitted then and now (`changes/1`'s `head` and `clean`), is `skipped` naming that
     pass: a run restarted on the same head goes on past it. A pass records the head it ran on
-    (`head_sha`) only from a clean workspace; a failure or pause since, another head or other
-    commands run it again, and a step of Symphony's own commands below always runs;
+    (`head_sha`) only from a clean workspace; a failure or pause since (a person's "Run it again"
+    answers a pause), another head or other commands run it again, and a step of Symphony's own
+    commands below always runs;
+  - a step of the central list whose last run in the same run, of the same commands, passed on an
+    earlier clean head is `skipped` too when none of the files changed since that head (`git diff`
+    in the workspace) is one it reads (`SymphonyElixir.StepList.Inputs`): "passed on these inputs at
+    <head>; nothing it reads changed since";
   - a step that ends `failed` says why on its `step.completed` (`reason`, `failure_reason/1`): the
     command that ended it, how it ended and the last line it printed. A test or checks step of the
     central list says it from what its runners read (`SymphonyElixir.PhaseSteps.StepSentence`):
@@ -101,6 +106,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
   alias SymphonyElixir.{ProjectFiles, QaPreCheck, RepoManifest, StaticChecks, StepList}
   alias SymphonyElixir.RemoteRuns.Control
+  alias SymphonyElixir.StepList.Inputs
   alias SymphonyElixir.StepList.Step, as: ListStep
   alias SymphonyElixir.{TestRunner, TicketEvents, Workspace}
 
@@ -131,6 +137,8 @@ defmodule SymphonyElixir.PhaseSteps do
     "failed_check" => Phases.failed_check_command()
   }
   @back_to_code "Send it back to the code"
+  # The files changed between the head a step passed on and the workspace's head, both sides of a rename.
+  @changed_since_script ~S(git diff --name-only --no-renames "$SYMPHONY_PASSED_HEAD" HEAD)
   # What the changed-files script prints: one `<status>\t<path>` line a change (`D` a deletion),
   # then `T\t<path>` for each test file the workspace tracks,
   # `Y\t<base64>` with each of its GitHub workflow files, which the failed-check step reads,
@@ -476,11 +484,13 @@ defmodule SymphonyElixir.PhaseSteps do
   defp empty_reason(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest}), do: StepList.empty_reason(step, manifest)
   defp empty_reason(_step, _context), do: nil
 
-  # A step whose last run, of the same commands, passed on the head the workspace holds now, with
-  # nothing uncommitted then and now, would only pass again: a run restarted on that head goes on
-  # past it. A pass carries its head only from a clean workspace (`clean_head/1`), and a later end
-  # that ran the commands (failed, paused) is the step's last result. A skip ran nothing, so it
-  # never counts. Symphony's own commands read the ticket's state, which a head does not hold.
+  # A step whose last run, of the same commands, passed on what the workspace holds now would only
+  # pass again: on the same head, with nothing uncommitted then and now (a run restarted on that
+  # head goes on past it), or, in the same run, on an earlier head none of whose changes since is
+  # one the step reads (`SymphonyElixir.StepList.Inputs`). A pass carries its head only from a clean
+  # workspace (`clean_head/1`), and a later end that ran the commands (failed, paused: a person's
+  # "Run it again" answers a pause) is the step's last result. A skip ran nothing, so it never
+  # counts. Symphony's own commands read the ticket's state, which a head does not hold.
   defp passed_reason(step, context) do
     commands = commands(step, context)
     head = clean_head(context)
@@ -489,18 +499,49 @@ defmodule SymphonyElixir.PhaseSteps do
       events = Enum.sort_by(step_events(context), &{DateTime.to_unix(&1.at, :microsecond), &1.seq})
 
       case Enum.filter(events, &(&1.type == "step.completed" and &1.payload.step_id == step.id and &1.payload.outcome not in ["skipped", "empty"])) do
-        [_ | _] = ends -> ends |> List.last() |> reused(events, head, command_line(commands))
+        [_ | _] = ends -> ends |> List.last() |> reused(events, head, command_line(commands), step, context)
         [] -> nil
       end
     end
   end
 
-  defp reused(%{payload: %{outcome: "passed"}, head_sha: head} = pass, events, head, command) do
-    if started_command(events, pass) == command,
-      do: "passed on #{String.slice(head, 0, 8)} at #{Calendar.strftime(pass.at, "%Y-%m-%d %H:%M")} UTC, with nothing changed since"
+  defp reused(%{payload: %{outcome: "passed"}, head_sha: passed_head} = pass, events, head, command, step, context) when is_binary(passed_head) do
+    cond do
+      started_command(events, pass) != command ->
+        nil
+
+      passed_head == head ->
+        "passed on #{String.slice(head, 0, 8)} at #{passed_at(pass)} UTC, with nothing changed since"
+
+      pass.run_id != nil and pass.run_id == Map.get(context, :run_id) and inputs_unchanged?(step, passed_head, context) ->
+        "passed on these inputs at #{String.slice(passed_head, 0, 8)} (#{passed_at(pass)} UTC); nothing it reads changed since"
+
+      true ->
+        nil
+    end
   end
 
-  defp reused(_last, _events, _head, _command), do: nil
+  defp reused(_last, _events, _head, _command, _step, _context), do: nil
+
+  defp passed_at(pass), do: Calendar.strftime(pass.at, "%Y-%m-%d %H:%M")
+
+  # Whether none of the files changed since `passed_head` is an input of the step; an input that
+  # can't be read (a step the manifest states none for, a head git no longer has) never is.
+  defp inputs_unchanged?(%ListStep{} = step, passed_head, %{manifest: %RepoManifest{} = manifest} = context) do
+    case Inputs.stated?(step) && files_changed_since(passed_head, context) do
+      {:ok, files} -> not Inputs.reads_any?(step, manifest, files)
+      _unstated_or_unread -> false
+    end
+  end
+
+  defp inputs_unchanged?(_step, _passed_head, _context), do: false
+
+  defp files_changed_since(passed_head, context) do
+    case runner(context).(@changed_since_script, %{"SYMPHONY_PASSED_HEAD" => passed_head}, 60_000) do
+      {:ok, {output, 0}} -> {:ok, String.split(output, "\n", trim: true)}
+      _unread -> :error
+    end
+  end
 
   # The command the step's `step.started` of the run that recorded `pass` names.
   defp started_command(events, %{run_id: run_id, payload: %{step_id: id}} = pass) do

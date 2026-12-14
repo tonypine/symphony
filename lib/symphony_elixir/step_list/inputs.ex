@@ -1,0 +1,93 @@
+defmodule SymphonyElixir.StepList.Inputs do
+  @moduledoc """
+  What a machine step of the central list (`SymphonyElixir.StepList`) reads, as the repository's
+  manifest states it: the step runner reuses a step's pass on a later head of the same run when none
+  of the files changed since are among them (`SymphonyElixir.PhaseSteps`). A result belongs to its
+  inputs: the same inputs never pay twice.
+
+  The rule, one for every step:
+
+    * Every step reads the shared inputs: the manifest itself (`.symphony/manifest.yml`), a lockfile
+      anywhere (`SymphonyElixir.RemoteRuns.Lockfiles.names/0`) and a tool versions file anywhere
+      (`@tool_versions_files`). A change to one of them reads as a change to every step's inputs.
+    * A box step reads what its box's entries read (`SymphonyElixir.StepList.manifest_entries/2`,
+      on any host). An entry reads the files its globs name (`files`, `test_files`, `when`); and,
+      unless the manifest states its scope (a check's `files`, a generated step's `when`), every file
+      under its `dir` (the repository's root by default; all of it when the `dir` can't be read) that
+      is no end-to-end suite's file (`products[].e2e.test_files`): a test runner reads the code its
+      tests exercise, which no glob of it names. Files the toolchain ignores are no entry's inputs.
+    * The End-to-end tests step reads the paths of the products whose suite it runs
+      (`SymphonyElixir.StepList.e2e_products/2`).
+    * A step whose inputs no file states reads everything (`stated?/1`): the tests that failed last
+      (its work is the last failures, which are not a file), Symphony's own steps that read the
+      ticket's state (`findings`, `plan_checks`, `failed_check`), an agent step, and a step of
+      `phases`.
+  """
+
+  alias SymphonyElixir.{ProjectFiles, RepoManifest, StepList}
+  alias SymphonyElixir.QaAgent.Selection
+  alias SymphonyElixir.RemoteRuns.Lockfiles
+  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.StepList.Step
+
+  @manifest_path ".symphony/manifest.yml"
+  # The files that pin the versions of the tools a step runs with.
+  @tool_versions_files ~w(mise.toml .mise.toml .tool-versions .xcode-version .nvmrc .node-version .python-version .ruby-version .java-version)
+
+  @doc """
+  Whether the manifest states what `step` reads, so that a change can be told to miss it: the
+  End-to-end tests step, and a step bound to a box of the manifest other than the tests that failed
+  last.
+  """
+  @spec stated?(Step.t()) :: boolean()
+  def stated?(%Step{id: "e2e_tests"}), do: true
+  def stated?(%Step{tier: :last_failures}), do: false
+  def stated?(%Step{} = step), do: StepList.manifest_step?(step)
+
+  @doc """
+  Whether any of `files` (relative to the workspace) is an input of `step` in `manifest` (see the
+  moduledoc). Always true for a step whose inputs are not stated (`stated?/1`).
+  """
+  @spec reads_any?(Step.t(), RepoManifest.t(), [String.t()]) :: boolean()
+  def reads_any?(%Step{} = step, %RepoManifest{} = manifest, files) do
+    cond do
+      not stated?(step) -> true
+      Enum.any?(files, &shared?/1) -> true
+      step.id == "e2e_tests" -> StepList.e2e_products(manifest, files) != []
+      true -> box_reads_any?(step, manifest, files)
+    end
+  end
+
+  defp shared?(file), do: file == @manifest_path or Path.basename(file) in Lockfiles.names() or Path.basename(file) in @tool_versions_files
+
+  defp box_reads_any?(step, %RepoManifest{toolchains: [%Toolchain{} = toolchain | _rest]} = manifest, files) do
+    suite_files = Enum.flat_map(StepList.e2e_products(manifest), fn %Product{e2e: e2e} -> e2e.test_files end)
+    entries = StepList.manifest_entries(step, manifest)
+
+    files
+    |> Enum.reject(&matches?(&1, toolchain.ignore))
+    |> Enum.any?(fn file -> Enum.any?(entries, &entry_reads?(&1, step, file, suite_files)) end)
+  end
+
+  defp box_reads_any?(_step, _manifest, _files), do: false
+
+  defp entry_reads?(entry, step, file, suite_files) do
+    named = Enum.concat([entry["files"] || [], entry["test_files"] || [], entry["when"] || []])
+    under_its_dir? = not scope_stated?(entry, step) and under_dir?(entry, file) and not matches?(file, suite_files)
+    matches?(file, named) or under_its_dir?
+  end
+
+  # A check names its scope with `files`, a generated step with `when`.
+  defp scope_stated?(entry, %Step{box: :generated}), do: is_map_key(entry, "when")
+  defp scope_stated?(entry, %Step{box: box}) when box in [:fast, :types], do: is_map_key(entry, "files")
+  defp scope_stated?(_entry, _step), do: false
+
+  defp under_dir?(entry, file) do
+    case ProjectFiles.command_dir(entry) do
+      {:ok, dir} -> ProjectFiles.under_dir([file], dir) != []
+      {:error, _unreadable} -> true
+    end
+  end
+
+  defp matches?(file, globs), do: Enum.any?(globs, &Selection.glob_match?(file, &1))
+end

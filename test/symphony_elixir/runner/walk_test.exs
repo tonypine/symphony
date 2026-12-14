@@ -627,7 +627,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Task.await(task, 20_000) == {:done, :handed_off}
   end
 
-  test "a desktop suite that fails sends the run back to the code with its failing test, and the fix hands off", context do
+  test "a desktop suite that fails sends the run back to the code with its failing test, and the fix hands off; a check whose inputs the fix missed is not run again", context do
     product = %{
       "name" => "App",
       "kind" => "frontend",
@@ -637,7 +637,14 @@ defmodule SymphonyElixir.Runner.WalkTest do
       "e2e" => %{"tool" => "xcuitest", "run" => "xcodebuild test -project W.xcodeproj", "needs" => ["desktop"]}
     }
 
-    manifest = %{context.spec["manifest"] | "version" => 6, "products" => [product]}
+    # The notes' check reads only notes/; the app's types check reads macos/.
+    toolchain = %{
+      "host" => "linux",
+      "lint" => [%{"name" => "notes", "check" => "true", "files" => ["notes/**"], "cost" => "fast", "tool" => "other", "source" => "test"}],
+      "types" => [%{"name" => "app", "check" => "true", "files" => ["macos/**"], "cost" => "fast", "tool" => "other", "source" => "test"}]
+    }
+
+    manifest = %{context.spec["manifest"] | "version" => 6, "products" => [product], "toolchain" => toolchain}
     spec = %{context.spec | "manifest" => manifest, "steps" => encoded_steps(manifest)}
 
     # The host's desktop jobs: the test fails until the code fixes it.
@@ -649,7 +656,16 @@ defmodule SymphonyElixir.Runner.WalkTest do
         file = Path.join(session.workspace, "macos/a.swift")
         send(test, {:code_turn, prompt})
         File.mkdir_p!(Path.dirname(file))
-        File.write!(file, if(File.exists?(file), do: "fixed\n", else: "let a = 1\n"))
+
+        # The first round writes the notes too; the fix changes the app alone.
+        if File.exists?(file) do
+          File.write!(file, "fixed\n")
+        else
+          File.write!(file, "let a = 1\n")
+          File.mkdir_p!(Path.join(session.workspace, "notes"))
+          File.write!(Path.join(session.workspace, "notes/n.txt"), "notes\n")
+        end
+
         commit!(session.workspace, "change")
         record_step(session, "code", %{outcome: "passed"})
 
@@ -667,6 +683,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:desktop_job, ^ticket_cwd}
     refute_received {:desktop_job, _elsewhere}
     assert_received {:turn, "handoff", _session, _prompt}
+
+    # The fix changed only macos/a.swift: the notes' check stands on its first pass, the app's runs again.
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => id} = payload} <- ReportBuffer.journal(context.names.buffer), id in ["fast_checks", "types"], do: {id, payload}
+    assert [{"fast_checks", %{"outcome" => "passed"}}, {"types", %{"outcome" => "passed"}}, {"fast_checks", skipped}, {"types", %{"outcome" => "passed"}}] = ends
+    assert %{"outcome" => "skipped", "reason" => "passed on these inputs at " <> _} = skipped
+    assert skipped["reason"] =~ "nothing it reads changed since"
   end
 
   test "a list that ends on a machine step ends handed off past it, also when its question says to go on", context do
