@@ -823,6 +823,51 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
     assert {:error, {:gh_failed, _args, 1, "HTTP 404"}} = PullRequest.run_jobs("14", gh_runner: runner)
   end
 
+  test "attempt_jobs reads one attempt's jobs from the jobs API, and job_log one job's whole log" do
+    runner = fn
+      ["api", "repos/acme/symphony/actions/runs/41/attempts/1/jobs?per_page=100"], _opts ->
+        jobs = [
+          %{
+            "id" => 7001,
+            "name" => "coverage (2/4)",
+            "conclusion" => "failure",
+            "html_url" => "https://github.com/acme/symphony/actions/runs/41/job/7001",
+            "started_at" => "2026-12-11T03:34:44Z",
+            "completed_at" => "2026-12-11T03:37:59Z",
+            "steps" => [%{"name" => "Run coverage partition", "number" => 8, "conclusion" => "failure"}]
+          },
+          "not a job"
+        ]
+
+        {Jason.encode!(%{"total_count" => 1, "jobs" => jobs}), 0}
+
+      ["api", "--hostname", "ghe.acme.dev", "repos/acme/symphony/actions/runs/41/jobs?per_page=100"], _opts ->
+        {Jason.encode!(%{"message" => "Not Found"}), 0}
+
+      ["api", "repos/acme/symphony/actions/jobs/7001/logs"], _opts ->
+        {"2026-12-11T03:35:02.7Z line", 0}
+    end
+
+    assert {:ok, [job]} = PullRequest.attempt_jobs("acme/symphony", "41", 1, gh_runner: runner)
+
+    assert %{
+             id: "7001",
+             name: "coverage (2/4)",
+             conclusion: "FAILURE",
+             url: "https://github.com/acme/symphony/actions/runs/41/job/7001",
+             started_at: "2026-12-11T03:34:44Z",
+             completed_at: "2026-12-11T03:37:59Z",
+             steps: [%{name: "Run coverage partition", number: 8, conclusion: "FAILURE"}]
+           } = job
+
+    # No attempt reads the latest one.
+    assert PullRequest.attempt_jobs("ghe.acme.dev/acme/symphony", "41", nil, gh_runner: runner) == {:error, :invalid_run_jobs_payload}
+    assert PullRequest.attempt_jobs("acme", "41", 1, gh_runner: runner) == {:error, :invalid_github_repo}
+
+    assert PullRequest.job_log("acme/symphony", "7001", gh_runner: runner) == {:ok, "2026-12-11T03:35:02.7Z line"}
+    assert PullRequest.job_log("acme", "7001", gh_runner: runner) == {:error, :invalid_github_repo}
+  end
+
   test "run_steps reads each job of the run with the steps it ran, and refuses an answer without jobs" do
     runner = fn
       ["run", "view", "21", "--json", "jobs"], _opts ->

@@ -29,19 +29,10 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   step's `step.completed` names each failing suite in its `reason` and keeps them in `failures`
   (`details/1`).
 
-  A failing desktop suite runs once more on the commit the ticket branched from
-  (`SymphonyElixir.Runner.BaseSuites`, which the walk hands the step as `:base_suite` in
-  `e2e_tests_opts`), while the step's time left is twice what the ticket's own desktop suites took.
-  The two runs are compared by xcodebuild's closing list of failing tests
-  (`SymphonyElixir.TestRunner.XcodeOutput`):
-
-    * some of the ticket's failing tests do not fail there: those alone are the ticket's, and go to
-      the code;
-    * all of them fail there too, that run failed every test it ran, or neither run named any (the
-      host cannot run them): they are not the ticket's, and when no other suite failed the step pauses on a Question that
-      recommends going on past them (`base_question/2`);
-    * otherwise (one run alone has no list, or the ticket's ran fewer tests than that one), or with no such run
-      to compare, the suite goes back to the code whole, the output saying why.
+  A failing suite is the ticket's: it goes back to the code. The step never runs a suite again on
+  the commit the ticket branched from to tell whose failure it is. That commit is on the base branch,
+  whose CI already ran these suites: a red base branch is Symphony's own watch
+  (`SymphonyElixir.MainWorkflows` files its fix ticket at the top of the queue), not this step's.
 
   The step never passes by default. When it could not run (no host desktop, or the host refused or
   could not run a suite), it answers `{:ask, output, question}`: the step ends `paused` on a
@@ -64,10 +55,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   @why_chars 600
   @tests_max 20
   @test_chars 400
-  @question_tests_max 8
   @ran_no_test "it ran no test, so it proves nothing"
-  # How the output and the Questions name the commit the base run is of.
-  @branched "where the ticket branched"
 
   @typedoc "What `run/3` answers, before the failing suites are judged: a command's result or a Question to pause on."
   @type result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:ask, String.t(), map()}
@@ -79,6 +67,13 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   """
   @type ran ::
           {:ok, [{Product.t(), non_neg_integer(), String.t()}], String.t()}
+          | {:timeout, String.t()}
+          | {:could_not_run, String.t(), String.t()}
+
+  @typedoc "How the manifest's `prepare` commands ended (`run_prepare/4`): all passed, or how the first that did not ended."
+  @type prepared ::
+          {:ok, String.t()}
+          | {:prepare_failed, String.t(), String.t()}
           | {:timeout, String.t()}
           | {:could_not_run, String.t(), String.t()}
 
@@ -121,9 +116,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   @doc """
   Runs the suites `context` selects within `timeout_ms` (see the moduledoc), shell lines through
   `shell`. `context.e2e_tests_opts`: `:desktop_jobs` (`fn context, products, deadline -> t:ran/0 end`),
-  the host's desktop jobs; without it a suite that needs the desktop could not run; and `:base_suite`
-  (`fn context, product, deadline -> t:SymphonyElixir.Runner.BaseSuites.result/0 end`), a failing
-  desktop suite on the commit the ticket branched from; without it none is compared.
+  the host's desktop jobs; without it a suite that needs the desktop could not run.
   """
   @spec run(map(), pos_integer(), shell()) :: run_result()
   def run(context, timeout_ms, shell) do
@@ -136,7 +129,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
            do: run_desktop(context, desktop, deadline, results, output)
 
     case ran do
-      {:ok, results, output, desktop_ms} -> judge(results, output, desktop_ms, context, deadline)
+      {:ok, results, output} -> judge(results, output)
       {:prepare_failed, reason, output} -> {:ok, {output, 1}, %{reason: StepAnswer.reason("Failed: " <> reason)}}
       {:timeout, output} -> {:timeout, output}
       {:could_not_run, why, output} -> {:ask, could_not_run_output(output, why), question(context, why)}
@@ -169,11 +162,21 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   # The manifest's `prepare` commands, in the workspace, before its desktop suites.
   defp prepare(context, [_ | _], shell, deadline, output) do
-    commands = if option(context, :desktop_jobs), do: RepoManifest.prepare_commands(context.manifest), else: []
-    Enum.reduce_while(commands, {:ok, output}, &prepare_with(&1, &2, shell, deadline))
+    if option(context, :desktop_jobs), do: run_prepare(context.manifest, shell, deadline, output), else: {:ok, output}
   end
 
   defp prepare(_context, [], _shell, _deadline, output), do: {:ok, output}
+
+  @doc """
+  Runs the `manifest`'s `prepare` commands one after the other through `shell` until `deadline`
+  (monotonic milliseconds), each line and what it printed added to `output`, as the step does
+  before its desktop suites (the `run_e2e_tests` tool too, `SymphonyElixir.AgentTools.RunEndToEndTests`):
+  `{:ok, output}` when all passed, else how the first that did not pass ended.
+  """
+  @spec run_prepare(RepoManifest.t(), shell(), integer(), String.t()) :: prepared()
+  def run_prepare(manifest, shell, deadline, output) do
+    Enum.reduce_while(RepoManifest.prepare_commands(manifest), {:ok, output}, &prepare_with(&1, &2, shell, deadline))
+  end
 
   defp prepare_with(command, {:ok, output}, shell, deadline) do
     output = output <> "\n== Prepare: $ #{command}\n"
@@ -198,9 +201,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   defp option(context, key), do: context |> Map.get(:e2e_tests_opts, []) |> Keyword.get(key)
 
-  # Only the host's desktop jobs run a suite that needs the desktop, as symphony-desktop. Answers how
-  # long they took too.
-  defp run_desktop(_context, [], _deadline, results, output), do: {:ok, results, output, 0}
+  # Only the host's desktop jobs run a suite that needs the desktop, as symphony-desktop.
+  defp run_desktop(_context, [], _deadline, results, output), do: {:ok, results, output}
 
   defp run_desktop(context, products, deadline, results, output) do
     case option(context, :desktop_jobs) do
@@ -208,13 +210,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
         {:could_not_run, "a suite that needs the desktop runs only as desktop jobs of a macOS host, as symphony-desktop, and this run is on none", output}
 
       jobs ->
-        started_ms = System.monotonic_time(:millisecond)
-
-        ran = jobs.(context, products, deadline)
-        took_ms = System.monotonic_time(:millisecond) - started_ms
-
-        case ran do
-          {:ok, ran, printed} -> {:ok, results ++ ran, output <> printed, took_ms}
+        case jobs.(context, products, deadline) do
+          {:ok, ran, printed} -> {:ok, results ++ ran, output <> printed}
           {:timeout, printed} -> {:timeout, output <> printed}
           {:could_not_run, why, printed} -> {:could_not_run, why, output <> printed}
         end
@@ -222,100 +219,49 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   end
 
   # Every suite passed: the step passes. Any failing suite fails the step back to the code, with
-  # what each printed at the end of the output, unless none of the failures is the ticket's.
-  defp judge(results, output, desktop_ms, context, deadline) do
+  # what each printed at the end of the output.
+  defp judge(results, output) do
     failing =
       for {product, status, printed} <- results, not passed?(product, status, printed) do
-        failure = %{product: product, status: status, printed: printed}
-        Map.put(failure, :on_base, on_base(failure, context, desktop_ms, deadline))
+        %{product: product, status: status, printed: printed}
       end
 
-    case {failing, Enum.reject(failing, &match?({:same, _tests}, &1.on_base))} do
-      {[], []} -> {:ok, {output, 0}}
-      {failing, []} -> {:ask, output <> summary(failing), base_question(context, same_tests(failing))}
-      {failing, own} -> {:ok, {output <> summary((failing -- own) ++ own), 1}, details(failures(own))}
+    case failing do
+      [] -> {:ok, {output, 0}}
+      failing -> {:ok, {output <> summary(failing), 1}, details(failures(failing))}
     end
   end
-
-  defp same_tests(failing), do: for(%{on_base: {:same, tests}} <- failing, test <- tests, do: test)
 
   defp passed?(%Product{e2e: %{tool: "xcuitest"}}, 0, printed), do: not XcodeOutput.ran_none?(printed)
   defp passed?(_product, status, _printed), do: status == 0
-
-  # What the same suite says where the ticket branched: nil for a suite that is never run there,
-  # `{:not_run, why}`, `{:own, its own failing tests, the ones that fail there too}`, `{:same, tests}`
-  # when none is the ticket's, or `{:unreadable, :passed | :failed | :unnamed}`, how it ended there.
-  defp on_base(%{product: product} = failure, context, desktop_ms, deadline) do
-    base_suite = if :desktop in product.e2e.needs, do: option(context, :base_suite)
-
-    cond do
-      is_nil(base_suite) -> nil
-      left(deadline) < 2 * desktop_ms -> {:not_run, "the step's time left is too short"}
-      true -> context |> base_suite.(product, deadline) |> compare(failure)
-    end
-  end
-
-  defp compare({:not_run, _why} = not_run, _failure), do: not_run
-
-  defp compare({:ran, status, printed}, failure) do
-    own = XcodeOutput.failing_tests(failure.printed)
-    base = if passed?(failure.product, status, printed), do: [], else: XcodeOutput.failing_tests(printed)
-
-    case {own, base} do
-      {nil, nil} -> {:same, []}
-      # The ticket's run named its failing tests, so the host can run them.
-      {_own, nil} -> {:unreadable, :unnamed}
-      {own, []} -> passed_on_base(own, failure.printed, printed)
-      {own, base} -> failed_on_base(own || [], base, failure.printed, printed)
-    end
-  end
-
-  defp passed_on_base(own, own_printed, printed) do
-    if own == nil or ran_fewer?(own_printed, printed), do: {:unreadable, :passed}, else: {:own, own, []}
-  end
-
-  defp failed_on_base(own, base, own_printed, printed) do
-    cond do
-      # Every test failing on both sides, whatever tests each holds, is a host that cannot run the suite.
-      XcodeOutput.all_failed?(printed) and XcodeOutput.all_failed?(own_printed) -> {:same, own}
-      own == [] or ran_fewer?(own_printed, printed) -> {:unreadable, :failed}
-      own -- base == [] -> {:same, own}
-      true -> {:own, own -- base, Enum.filter(own, &(&1 in base))}
-    end
-  end
-
-  defp ran_fewer?(printed, base_printed), do: ran(printed) < ran(base_printed)
-
-  defp ran(printed), do: printed |> XcodeOutput.results() |> Map.values() |> Enum.concat() |> length()
 
   # What each failing suite says of its failure, its failing tests last, for the code step and the person.
   defp summary(failing) do
     suites =
       Enum.map_join(Enum.take(failing, @failures_max), "", fn failure ->
         "- the #{failure.product.name} suite (#{failure.product.e2e.tool}), exit status #{failure.status}:\n" <>
-          note(failure.on_base) <> (failure |> said() |> elem(1) |> indent())
+          (failure |> said() |> elem(1) |> indent())
       end)
 
-    "\nWhat each failing suite printed:\n" <> suites
+    "\nWhat each failing suite printed:\n" <> suites <> run_one_hint(failing)
   end
 
-  defp note(nil), do: ""
-  defp note({:not_run, why}), do: "  It was not run #{@branched}, to tell whose failure it is: #{why}.\n"
-  defp note({:unreadable, :passed}), do: "  It passes #{@branched}.\n"
-  defp note({:unreadable, :failed}), do: "  It fails #{@branched} too, but the two runs' failing tests could not be compared.\n"
-  defp note({:unreadable, :unnamed}), do: "  #{String.capitalize(@branched)} it failed without naming a test, so there is nothing to compare.\n"
-  defp note({:own, _own, []}), do: "  These tests do not fail #{@branched}:\n"
-  defp note({:own, _own, shared}), do: "  Not the ticket's, they fail #{@branched} too: #{listed(shared, @tests_max)}.\n  These tests do not fail there:\n"
-  defp note({:same, _tests}), do: "  Not the ticket's, it fails the same way #{@branched}:\n"
+  # A failing desktop XCUITest suite's tests run alone with the `run_e2e_tests` tool, in a turn.
+  defp run_one_hint(failing) do
+    case Enum.filter(failing, &(&1.product.e2e.tool == "xcuitest" and :desktop in &1.product.e2e.needs)) do
+      [] ->
+        ""
 
-  defp listed(tests, most) do
-    more = if length(tests) > most, do: " and #{length(tests) - most} more", else: ""
-    (tests |> Enum.take(most) |> Enum.join(", ")) <> more
+      [failure | _rest] ->
+        example = failure.printed |> XcodeOutput.failing_tests() |> List.wrap() |> List.first("<Class>/<test>")
+
+        "\nRun a failing end-to-end test alone with the `run_e2e_tests` tool (`product` #{inspect(failure.product.name)}, " <>
+          "`tests` [#{inspect(example)}]) to check your fix before you end the turn.\n"
+    end
   end
 
   # The line that says why a suite failed, nil when it printed nothing, and its failing tests with
-  # their messages: the ticket's own when they are known, the tests its tool named, else the last
-  # lines it printed.
+  # their messages: the tests its tool named, else the last lines it printed.
   defp said(failure) do
     case tests(failure) do
       [] ->
@@ -329,7 +275,6 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   end
 
   defp tests(%{status: 0}), do: [@ran_no_test]
-  defp tests(%{on_base: {:own, own, _shared}, printed: printed}), do: with_messages(own, printed)
 
   defp tests(%{printed: printed}) do
     case XcodeOutput.failing_tests(printed) do
@@ -455,49 +400,5 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
         tradeoffs: [%{kind: "cost", text: "The run goes back to writing the code, and the end-to-end tests run again after it."}]
       }
     ]
-  end
-
-  @doc """
-  The Question the step pauses on when none of its failures is the ticket's: `tests`, as xcodebuild's
-  closing list names them, fail on this host where the ticket branched too, or the host could not run
-  that commit's suite (none may be named). Going on past them is recommended; the person's own words
-  go to the code step.
-  """
-  @spec base_question(map(), [String.t()]) :: map()
-  def base_question(context, tests) do
-    name = Map.get(context, :identifier) || "this ticket"
-    named = if tests == [], do: "", else: " The tests that fail: #{tests |> Enum.map(&plain_test/1) |> listed(@question_tests_max)}."
-
-    %{
-      title: String.slice("#{name}: the end-to-end tests fail without its change too", 0, 120),
-      question: "The end-to-end tests of #{name} fail on this run's Mac host, and they fail there on the code it branched from too. Should Symphony go on past them?",
-      why:
-        "Symphony ran the failing tests on this run's Mac host once more, on the code #{name} branched from, without its change, and they failed there too. " <>
-          "So the host or the base branch is broken, not #{name}, and it needs a person to look." <> named,
-      if_unanswered: "#{name} stays paused before its hand off, and nothing is pushed.",
-      recommendation_reason: "The change did not break them, and its pull request's own checks still run before it merges.",
-      options: [
-        %{
-          label: SymphonyElixir.PhaseSteps.go_on_past(),
-          effect: "Symphony counts the end-to-end tests as done on #{name} and runs the next step.",
-          recommended: true,
-          tradeoffs: [%{kind: "risk", text: "What these tests check is not checked on this run."}]
-        },
-        %{
-          label: @run_again,
-          effect: "Symphony runs the end-to-end tests of #{name} again, once the host or the base branch is fixed.",
-          recommended: false,
-          tradeoffs: [%{kind: "cost", text: "It stops here again while they stay broken."}]
-        }
-      ]
-    }
-  end
-
-  # `HomeTests.testDrag()` reads as a file name to the questions' check of plain words.
-  defp plain_test(test) do
-    case test |> String.trim_trailing("()") |> String.split(".") do
-      [suite, method] -> PlainWords.scrub("#{method} in #{suite}")
-      _other -> PlainWords.scrub(test)
-    end
   end
 end

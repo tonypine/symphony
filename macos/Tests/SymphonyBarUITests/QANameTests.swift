@@ -210,7 +210,7 @@ final class QANameTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(QAMode.elementsFolder).path))
     }
 
-    /// The names keep the identifiers window tests already find the rows by.
+    /// The names keep the identifiers end-to-end tests already find the rows by.
     func testTheRowsKeepTheirIdentifiers() {
         XCTAssertEqual(QueueRow.accessibilityIdentifier("TP-1"), "queue-row-TP-1")
         XCTAssertEqual(DoneRow.accessibilityIdentifier("TP-1"), "done-row-TP-1")

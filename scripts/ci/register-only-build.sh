@@ -3,7 +3,7 @@
 # registered copy (an older build in another job's DerivedData, say) is unregistered first. Mac2
 # launches an app, and opens its URLs, by bundle id, and Launch Services then picks one of the
 # copies it knows, not necessarily the one just built: on ci-macos the conformance suite got the
-# window tests' older QaFixture, without the conformance pad.
+# end-to-end tests' older QaFixture, without the conformance pad.
 #
 # LSREGISTER overrides lsregister, for scripts/ci/register-only-build-test.sh.
 set -eu

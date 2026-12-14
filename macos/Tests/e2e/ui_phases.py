@@ -16,9 +16,9 @@ import time
 from pathlib import Path
 
 MACOS = Path(__file__).resolve().parents[2]
-PROJECT = MACOS / "UITests" / "SymphonyWindowTests.xcodeproj"
+PROJECT = MACOS / "UITests" / "SymphonyE2ETests.xcodeproj"
 SPEC = MACOS / "UITests" / "project.yml"
-SCHEME = "SymphonyWindowTests"
+SCHEME = "SymphonyE2ETests"
 TEST_CLASS = "UpdateRestartTests"
 PHASE_KEY = "SYMPHONY_E2E_PHASE"
 # A build-for-testing CI made: its -derivedDataPath folder.

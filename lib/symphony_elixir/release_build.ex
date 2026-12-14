@@ -557,9 +557,11 @@ defmodule SymphonyElixir.ReleaseBuild do
   # Whether a job started decides starvation, not the run's conclusion: GitHub ends a run whose
   # job it cancelled for lack of a machine as `cancelled` or as `failure`. A run whose jobs ran no
   # step was starved; once a job ran a step, whatever the conclusion, it is a failure, kept with the
-  # job and step that failed.
+  # job and step that failed. The attempt's jobs come from the jobs API with their times, so a job
+  # that only waited on a failed one and summed it up is not the one named
+  # (`SymphonyElixir.MainWorkflows.failure/1`).
   defp unsuccessful(record, run) do
-    case github(record).run_steps(run.id, gh_opts(record)) do
+    case github(record).attempt_jobs(record.repo, run.id, run.attempt, gh_opts(record)) do
       {:ok, jobs} ->
         if run.conclusion in @starved_conclusions and not Enum.any?(jobs, &(&1.steps != [])),
           do: starved(record, run),

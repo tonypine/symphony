@@ -128,8 +128,16 @@ defmodule SymphonyElixir.Tracker.MemoryIssuesFileTest do
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_priority_result, [{:error, :boom}])
     assert Memory.update_issue_priority("issue-1", 1) == {:error, :boom}
     assert {:ok, %Issue{priority: 4}} = Memory.fetch_issue_by_identifier("QA-1")
+
+    # A title is written the same way, as a flaky fix ticket's retitle writes it.
+    assert Tracker.update_issue_title("issue-1", "QA-1 Flaky in CI: a test") == :ok
+    assert_received {:memory_tracker_title_updated, "issue-1", "QA-1 Flaky in CI: a test"}
+    assert {:ok, %Issue{title: "QA-1 Flaky in CI: a test"}} = Memory.fetch_issue_by_identifier("QA-1")
+    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_title_result, [{:error, :boom}])
+    assert Memory.update_issue_title("issue-1", "other") == {:error, :boom}
   after
     Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_priority_result)
+    Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_title_result)
   end
 
   test "the tracker boundary reads labels, a team's states and labels, and the projects and teams from the adapter" do
@@ -161,6 +169,9 @@ defmodule SymphonyElixir.Tracker.MemoryIssuesFileTest do
     assert Memory.update_issue_priority("issue-1", 1) == :ok
     assert {:ok, %Issue{priority: 1}} = Memory.fetch_issue_by_identifier("QA-1")
     assert {:ok, %Issue{priority: 3}} = Memory.fetch_issue_by_identifier("QA-2")
+
+    assert Memory.update_issue_title("issue-2", "QA-2 Flaky") == :ok
+    assert {:ok, %Issue{title: "QA-2 Flaky"}} = Memory.fetch_issue_by_identifier("QA-2")
   end
 
   describe "create_issue/1 and add_related/2" do

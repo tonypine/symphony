@@ -22,7 +22,8 @@ defmodule SymphonyElixir.Linear.AdapterProvisioningTest do
       {"SymphonyCreateIssueRelation", :create_issue_relation},
       {"SymphonyCreateIssue", :create_issue},
       {"SymphonyIssueId", :issue_id},
-      {"SymphonyUpdateIssuePriority", :update_issue_priority}
+      {"SymphonyUpdateIssuePriority", :update_issue_priority},
+      {"SymphonyUpdateIssueTitle", :update_issue_title}
     ]
 
     def graphql(query, variables) do
@@ -30,6 +31,7 @@ defmodule SymphonyElixir.Linear.AdapterProvisioningTest do
         {_operation, :create_workflow_state} -> create_workflow_state(query, variables)
         {_operation, :create_issue} -> create_issue(variables)
         {_operation, :update_issue_priority} -> update_issue_priority(variables)
+        {_operation, :update_issue_title} -> update_issue_title(variables)
         {_operation, key} when key in [:team_workflow_states, :team_labels] -> team_read(key, query, variables)
         {_operation, key} -> result(key, default(key))
         nil -> flunk("unexpected query: #{query}")
@@ -79,6 +81,7 @@ defmodule SymphonyElixir.Linear.AdapterProvisioningTest do
     defp default(:create_issue), do: created_issue()
     defp default(:issue_id), do: %{"data" => %{"issue" => %{"id" => "blocker-id"}}}
     defp default(:update_issue_priority), do: %{"data" => %{"issueUpdate" => %{"success" => true}}}
+    defp default(:update_issue_title), do: %{"data" => %{"issueUpdate" => %{"success" => true}}}
 
     defp team_scope do
       %{
@@ -118,6 +121,11 @@ defmodule SymphonyElixir.Linear.AdapterProvisioningTest do
     defp update_issue_priority(variables) do
       send(self(), {:priority_update, variables})
       result(:update_issue_priority, default(:update_issue_priority))
+    end
+
+    defp update_issue_title(variables) do
+      send(self(), {:title_update, variables})
+      result(:update_issue_title, default(:update_issue_title))
     end
 
     defp result(key, default), do: Process.get({__MODULE__, key}, {:ok, default})
@@ -552,6 +560,19 @@ defmodule SymphonyElixir.Linear.AdapterProvisioningTest do
 
       assert {:error, :invalid_issue_priority} = Adapter.update_issue_priority("issue-id", 5)
       assert {:error, :invalid_issue_priority} = Adapter.update_issue_priority(nil, 1)
+    end
+  end
+
+  describe "update_issue_title/2" do
+    test "writes the title on the issue, and reports an update that did not succeed and a failed request" do
+      assert :ok = Adapter.update_issue_title("issue-id", "SY-55 Flaky in CI: a test")
+      assert_received {:title_update, %{issueId: "issue-id", title: "SY-55 Flaky in CI: a test"}}
+
+      put(:update_issue_title, {:ok, %{"data" => %{"issueUpdate" => %{"success" => false}}}})
+      assert {:error, :issue_update_failed} = Adapter.update_issue_title("issue-id", "t")
+
+      put(:update_issue_title, {:error, :rate_limited})
+      assert {:error, :rate_limited} = Adapter.update_issue_title("issue-id", "t")
     end
   end
 

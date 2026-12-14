@@ -1,0 +1,288 @@
+{
+  "total_count": 4,
+  "jobs": [
+    {
+      "id": 149720024654,
+      "run_id": 48706815977,
+      "run_attempt": 1,
+      "name": "coverage (1/4)",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/tonypine/symphony/actions/runs/48706815977/job/149720024654",
+      "started_at": "2026-12-11T03:34:45Z",
+      "completed_at": "2026-12-11T03:38:57Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:45Z",
+          "completed_at": "2026-12-11T03:34:47Z"
+        },
+        {
+          "name": "Checkout",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:47Z",
+          "completed_at": "2026-12-11T03:34:49Z"
+        },
+        {
+          "name": "Set up mise tools",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:49Z",
+          "completed_at": "2026-12-11T03:34:52Z"
+        },
+        {
+          "name": "Restore deps and build",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:52Z",
+          "completed_at": "2026-12-11T03:34:54Z"
+        },
+        {
+          "name": "Install dependencies",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:54Z",
+          "completed_at": "2026-12-11T03:34:56Z"
+        },
+        {
+          "name": "Test the apt install retry",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:56Z",
+          "completed_at": "2026-12-11T03:34:56Z"
+        },
+        {
+          "name": "Install the dev server sandbox tools",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:56Z",
+          "completed_at": "2026-12-11T03:35:04Z"
+        },
+        {
+          "name": "Run coverage partition",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:35:04Z",
+          "completed_at": "2026-12-11T03:38:53Z"
+        },
+        {
+          "name": "Save deps and build",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:38:53Z",
+          "completed_at": "2026-12-11T03:38:54Z"
+        },
+        {
+          "name": "Annotate test failures",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-11T03:38:54Z",
+          "completed_at": "2026-12-11T03:38:54Z"
+        },
+        {
+          "name": "Upload coverage partition",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:38:54Z",
+          "completed_at": "2026-12-11T03:38:55Z"
+        },
+        {
+          "name": "Post Checkout",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:38:55Z",
+          "completed_at": "2026-12-11T03:38:56Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:38:56Z",
+          "completed_at": "2026-12-11T03:38:56Z"
+        }
+      ]
+    },
+    {
+      "id": 149720024670,
+      "run_id": 48706815977,
+      "run_attempt": 1,
+      "name": "coverage (2/4)",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/tonypine/symphony/actions/runs/48706815977/job/149720024670",
+      "started_at": "2026-12-11T03:34:44Z",
+      "completed_at": "2026-12-11T03:37:59Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:45Z",
+          "completed_at": "2026-12-11T03:34:46Z"
+        },
+        {
+          "name": "Checkout",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:46Z",
+          "completed_at": "2026-12-11T03:34:48Z"
+        },
+        {
+          "name": "Set up mise tools",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:48Z",
+          "completed_at": "2026-12-11T03:34:51Z"
+        },
+        {
+          "name": "Restore deps and build",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:51Z",
+          "completed_at": "2026-12-11T03:34:53Z"
+        },
+        {
+          "name": "Install dependencies",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:53Z",
+          "completed_at": "2026-12-11T03:34:54Z"
+        },
+        {
+          "name": "Test the apt install retry",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:54Z",
+          "completed_at": "2026-12-11T03:34:54Z"
+        },
+        {
+          "name": "Install the dev server sandbox tools",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:34:54Z",
+          "completed_at": "2026-12-11T03:35:02Z"
+        },
+        {
+          "name": "Run coverage partition",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-11T03:35:02Z",
+          "completed_at": "2026-12-11T03:37:57Z"
+        },
+        {
+          "name": "Save deps and build",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-11T03:37:57Z",
+          "completed_at": "2026-12-11T03:37:57Z"
+        },
+        {
+          "name": "Annotate test failures",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:37:57Z",
+          "completed_at": "2026-12-11T03:37:57Z"
+        },
+        {
+          "name": "Upload coverage partition",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-11T03:37:57Z",
+          "completed_at": "2026-12-11T03:37:57Z"
+        },
+        {
+          "name": "Post Checkout",
+          "number": 22,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:37:57Z",
+          "completed_at": "2026-12-11T03:37:57Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 23,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:37:57Z",
+          "completed_at": "2026-12-11T03:37:57Z"
+        }
+      ]
+    },
+    {
+      "id": 149721859241,
+      "run_id": 48706815977,
+      "run_attempt": 1,
+      "name": "backend-ci",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/tonypine/symphony/actions/runs/48706815977/job/149721859241",
+      "started_at": "2026-12-11T03:39:08Z",
+      "completed_at": "2026-12-11T03:39:11Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:39:09Z",
+          "completed_at": "2026-12-11T03:39:09Z"
+        },
+        {
+          "name": "Summarize gate results",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-11T03:39:09Z",
+          "completed_at": "2026-12-11T03:39:10Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-11T03:39:10Z",
+          "completed_at": "2026-12-11T03:39:10Z"
+        }
+      ]
+    },
+    {
+      "id": 149721860618,
+      "run_id": 48706815977,
+      "run_attempt": 1,
+      "name": "coverage report",
+      "status": "completed",
+      "conclusion": "skipped",
+      "html_url": "https://github.com/tonypine/symphony/actions/runs/48706815977/job/149721860618",
+      "started_at": "2026-12-11T03:39:06Z",
+      "completed_at": "2026-12-11T03:39:06Z",
+      "steps": []
+    }
+  ]
+}

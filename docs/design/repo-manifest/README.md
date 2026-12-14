@@ -54,9 +54,13 @@ the product itself:
   `url`; the catalog's `product`, a `url_template` or `launch_args`). A gallery's `draw_args`
   draw one entry with no window (`{component}`, `{state}`, `{width}`, `{appearance}`, `{out}`, an
   argument with no value left out with the flag before it), for `ui_catalog_draw`.
-- `e2e`: the product's one end-to-end suite, `{tool, run, needs}`: the tool (`xcuitest`,
+- `e2e`: the product's one end-to-end suite, `{tool, run, needs, test_files}`: the tool (`xcuitest`,
   `playwright`, `cypress`, `espresso`, `maestro`, `other`), the line that runs it from the
-  product's `path`, what it needs (`desktop`: a desktop job on a macOS host; `emulator`). A
+  product's `path`, what it needs (`desktop`: a desktop job on a macOS host; `emulator`), and the
+  suite's own files (`test_files`, globs from the root), which only the suite reads: no toolchain
+  entry counts them among the files under its `dir`, the related tests tier takes none of them as a
+  source and `run_tests` refuses them, so a code round that changed only them reruns
+  no check or test runner the run already passed on its inputs. A
   coding run of a manifest with a desktop suite goes only to a macOS host whose desktop user is at
   the desktop (`desktop`). `grants`, which an older manifest may name, is accepted and ignored. One
   map, never a list. The End-to-end tests step of a coding run runs the whole suite of every
@@ -65,7 +69,7 @@ the product itself:
 
 **Upgrade from v5.** Symphony reads a v5 manifest as it is (checked against the v5 schema), then
 upgrades it in memory, writing nothing to the repository: `qa` becomes the `app` of the first
-`backend` product, else the first `frontend` one (a `qa` with neither is invalid); the window
+`backend` product, else the first `frontend` one (a `qa` with neither is invalid); the end-to-end
 tests the same commit declares in `macos/Tests/window-tests.json` become one `xcuitest` suite
 (`needs: [desktop]`) on the first `macos` frontend product, its `run` the first test's
 `xcodebuild test` line with every test's `-only-testing` target, the tests marked `off` left out

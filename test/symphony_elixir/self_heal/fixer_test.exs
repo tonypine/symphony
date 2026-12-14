@@ -13,6 +13,7 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
   defmodule Store do
     def get_ticket_state(_issue_id), do: nil
     def list_all_ticket_states, do: Process.get(:records, [])
+    def update_ticket_state(_issue_id, _attrs), do: {:error, :ticket_state_not_found}
   end
 
   # A store that refuses the record's write.
@@ -28,6 +29,11 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
     def create_comment(issue_id, body) do
       Process.put(:comment, {issue_id, body})
       Process.get(:comment_result, :ok)
+    end
+
+    def update_issue_title(issue_id, title) do
+      Process.put(:title, {issue_id, title})
+      Process.get(:title_result, :ok)
     end
   end
 
@@ -327,6 +333,28 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
       Process.put(:comment_result, {:error, :rate_limited})
 
       assert {:error, :rate_limited} = Fixer.attach("TP-900", "the evidence", tracker: CommentTracker, store: Store)
+    end
+  end
+
+  describe "retitle/3" do
+    test "the record takes the title at once, and its Linear copy after the identifier" do
+      :ok = RunStore.put_ticket_state(TicketState.new("repo-symphony", "fix-id", %{issue_identifier: "SY-55", title: "backend-ci failed on main"}))
+
+      assert :ok = Fixer.retitle("SY-55", "Flaky in CI: a test (M)", tracker: CommentTracker)
+      assert record("fix-id").title == "Flaky in CI: a test (M)"
+      assert Process.get(:title) == {"fix-id", "SY-55 Flaky in CI: a test (M)"}
+
+      # A Linear write that fails leaves the record's title and marks it for the reconcile to write again.
+      Process.put(:title_result, {:error, :rate_limited})
+      assert capture_log(fn -> assert :ok = Fixer.retitle("SY-55", "Flaky in CI: b", tracker: CommentTracker) end) =~ "the reconcile writes it again"
+      assert %{title: "Flaky in CI: b", pending_projection: [%{type: :title, error: ":rate_limited"}]} = record("fix-id")
+    end
+
+    test "reports an unreadable ticket and a record the store refuses" do
+      assert {:error, :ticket_record_not_found} = Fixer.retitle("TP-900", "Flaky", tracker: CommentTracker, store: Store)
+      Process.put(:records, [TicketState.new("repo-symphony", "fix-id", %{issue_identifier: "TP-900"})])
+      assert {:error, :ticket_state_not_found} = Fixer.retitle("TP-900", "Flaky", tracker: CommentTracker, store: Store)
+      assert Process.get(:title) == nil
     end
   end
 end

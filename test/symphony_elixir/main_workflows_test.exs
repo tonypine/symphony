@@ -22,6 +22,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     @moduledoc false
     def create(attrs, opts), do: reply({:create, attrs, opts})
     def attach(identifier, body, _opts), do: reply({:attach, identifier, body})
+    def retitle(identifier, title, _opts), do: reply({:retitle, identifier, title})
 
     defp reply(message) do
       send(SymphonyElixir.MainWorkflowsTest.test_pid(), message)
@@ -30,6 +31,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
     defp default(:create), do: {:ok, %{id: "issue-1520", identifier: "TP-1520", url: "https://linear.app/t/TP-1520"}}
     defp default(:attach), do: :ok
+    defp default(:retitle), do: :ok
   end
 
   defmodule Tracker do
@@ -43,17 +45,33 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     end
   end
 
+  # A store whose first read of `key` runs the test's `:meanwhile` (a failure recorded meanwhile),
+  # then answers as the run store does.
+  defmodule MeanwhileStore do
+    @moduledoc false
+    def get_ticket_state(id), do: meanwhile(fn -> RunStore.get_ticket_state(id) end)
+    def list_all_ticket_states, do: RunStore.list_all_ticket_states()
+    def get_github_updates({:release_build, _sha} = key), do: meanwhile(fn -> RunStore.get_github_updates(key) end)
+    def get_github_updates(key), do: RunStore.get_github_updates(key)
+    def update_github_updates(key, fun), do: RunStore.update_github_updates(key, fun)
+
+    defp meanwhile(read) do
+      with fun when is_function(fun, 0) <- Process.delete(:meanwhile), do: fun.()
+      read.()
+    end
+  end
+
   setup do
     :ok = RunStore.clear()
     on_exit(fn -> :ok = RunStore.clear() end)
     Process.put(:main_workflows_test, self())
 
-    to_top = fn identifier ->
-      send(test_pid(), {:to_top, identifier})
-      test_get(:main_workflows_to_top_reply, {:ok, %{}})
+    move = fn identifier, target ->
+      send(test_pid(), {:move, identifier, target})
+      test_get(:main_workflows_move_reply, {:ok, %{}})
     end
 
-    opts = [fixer: Fixer, tracker: Tracker, to_top: to_top, gh_runner: gh(), repos: {:ok, repos()}]
+    opts = [fixer: Fixer, tracker: Tracker, move: move, gh_runner: gh(), repos: {:ok, repos()}]
     opts = Keyword.put(opts, :terminal_states, ["Done", "Canceled"])
     {:ok, opts: opts}
   end
@@ -89,26 +107,42 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     ]
   end
 
-  # `gh` as GitHub answers the failed log of the run, its jobs and the commit.
+  # A failed job of the run as the jobs API lists it, its one failed step from 16:00:01 to 16:00:03.
+  defp job(name, step, fields \\ %{}) do
+    step = %{name: step, number: 3, conclusion: "failure", started_at: "2026-11-13T16:00:01Z", completed_at: "2026-11-13T16:00:03Z"}
+
+    Map.merge(
+      %{id: 7001, name: name, conclusion: "failure", html_url: "#{@url}/job/7001", started_at: "2026-11-13T16:00:00Z", completed_at: "2026-11-13T16:00:04Z", steps: [step]},
+      fields
+    )
+  end
+
+  defp jobs(jobs), do: {Jason.encode!(%{jobs: jobs}), 0}
+
+  # `gh` as GitHub answers the failed attempt's jobs, a job's log, the commit and its pull requests.
   defp gh(overrides \\ %{}) do
     fn
-      ["run", "view", @run_id, "--json", "jobs" | _rest], _opts ->
-        Map.get(overrides, :jobs, {Jason.encode!(%{jobs: [%{name: "release gate", conclusion: "failure", steps: [%{name: "Test the update", conclusion: "failure"}]}]}), 0})
+      ["api", "repos/acme/symphony/actions/runs/" <> _jobs], _opts ->
+        Map.get(overrides, :jobs, jobs([job("release gate", "Test the update")]))
 
-      ["run", "view", @run_id, "--log-failed" | _rest], _opts ->
+      ["api", "repos/acme/symphony/actions/jobs/" <> _log], _opts ->
         Map.get(
           overrides,
           :log,
-          {"release gate\tTest the update\t2026-11-13T16:00:01.0Z ok [build]\nrelease gate\tTest the update\t2026-11-13T16:00:02.0Z 1 failed: rollback ```\nrelease gate\tTest the update\t2026-11-13T16:00:03.0Z ##[error]Process completed with exit code 1.\n",
-           0}
+          {"2026-11-13T16:00:01.0Z ok [build]\n2026-11-13T16:00:02.0Z 1 failed: rollback ```\n2026-11-13T16:00:03.0Z ##[error]Process completed with exit code 1.\n", 0}
         )
 
-      ["api", "repos/" <> _path, "--jq", _filter], _opts ->
-        Map.get(overrides, :commit, {Jason.encode!(%{message: "TP-1507 Shared Row (#914)\n\nbody", url: "https://github.com/acme/symphony/commit/9f54098", files: ["macos/Sources/A.swift", 7]}), 0})
+      ["api", "repos/acme/symphony/commits/" <> path, "--jq", _filter], _opts ->
+        if String.ends_with?(path, "/pulls"),
+          do: Map.get(overrides, :pulls, {"[]", 0}),
+          else:
+            Map.get(
+              overrides,
+              :commit,
+              {Jason.encode!(%{message: "TP-1507 Shared Row (#914)\n\nbody", url: "https://github.com/acme/symphony/commit/9f54098", files: ["macos/Sources/A.swift", 7]}), 0}
+            )
     end
   end
-
-  defp gh_log, do: gh().(["run", "view", @run_id, "--log-failed"], [])
 
   defp put_build(sha, fields),
     do: :ok = RunStore.put_github_updates({:release_build, sha}, Map.merge(%{sha: sha, repo: @repo, number: 950, state: :built}, fields))
@@ -141,9 +175,9 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
     for part <- [
           "was not published",
-          "* Run: #{@url}\n",
-          "* Commit: `9f54098b` TP-1507 Shared Row (#914) ([commit](https://github.com/acme/symphony/commit/9f54098))",
-          "* Job “release gate”, step “Test the update”",
+          "* Run: #{@url} ([attempt 1](#{@url}/attempts/1))\n",
+          "* Commit: `9f54098b` TP-1507 Shared Row (#914) ([commit](https://github.com/acme/symphony/commit/9f54098))\n",
+          "* Job “release gate”, step “Test the update” ([log](#{@url}/job/7001#step:3:1))",
           "* First error: `1 failed: rollback '''`",
           "```text\n1 failed: rollback '''\n##[error]Process completed with exit code 1.\n```",
           "## What the commit changed\n\n* `macos/Sources/A.swift`",
@@ -154,7 +188,17 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     end
 
     assert fix_of("symphony", "release") ==
-             %{identifier: "TP-1520", sha: @sha, job: "release gate", step: "Test the update", run_id: @run_id, number: 950, attempt: 1, red: true}
+             %{
+               identifier: "TP-1520",
+               sha: @sha,
+               job: "release gate",
+               step: "Test the update",
+               run_id: @run_id,
+               number: 950,
+               attempt: 1,
+               tests: [],
+               red: true
+             }
   end
 
   test "while that ticket is open, the next failure is added to it; once it is closed, a new one is filed", %{opts: opts} do
@@ -167,9 +211,9 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     assert log =~ "added it to TP-1520"
     assert_received {:attach, "TP-1520", body}
     assert body =~ "failed again on `main`"
-    assert body =~ "(attempt 2)"
+    assert body =~ "([attempt 2](#{@url}/attempts/2))"
     assert body =~ "* Commit: `11111111`"
-    assert_received {:to_top, "TP-1520"}
+    assert_received {:move, "TP-1520", :top}
     refute_received {:create, _attrs, _opts}
 
     # The same run and attempt delivered again adds nothing.
@@ -218,11 +262,11 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     assert TicketState.linear_behind?(record)
 
     # Reused, it is moved to the top of the queue as the Director's move puts it there.
-    opts = Keyword.delete(opts, :to_top)
+    opts = Keyword.delete(opts, :move)
     capture_log(fn -> assert {:attached, ^identifier} = MainWorkflows.failed(build(%{attempt: 2}), opts) end)
     assert_received {:comment, comment_id, body}
     assert comment_id == record.issue_id
-    assert body =~ "(attempt 2)"
+    assert body =~ "[attempt 2]"
     assert length(RunStore.list_all_ticket_states()) == 2
 
     # Moved below the other ticket, the next failure puts it back on top.
@@ -235,14 +279,14 @@ defmodule SymphonyElixir.MainWorkflowsTest do
   test "a reused fix ticket the queue cannot move is added to all the same, and the refusal logged", %{opts: opts} do
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), opts) end)
     put_issue("TP-1520", "Todo")
-    Process.put(:main_workflows_to_top_reply, {:error, {:conflict, "TP-1520 holds no place in the queue."}})
+    Process.put(:main_workflows_move_reply, {:error, {:conflict, "TP-1520 holds no place in the queue."}})
     log = capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(build(%{attempt: 2}), opts) end)
     assert log =~ "Could not move the fix ticket TP-1520 to the top of the queue"
   end
 
   test "what GitHub cannot say is left out, and the ticket is filed all the same", %{opts: opts} do
     opts = Keyword.put(opts, :gh_runner, gh(%{log: {"HTTP 502", 1}, commit: {"not json", 0}}))
-    unknown = build(%{url: nil, number: nil, failure: %{job: "release gate", step: nil}})
+    unknown = build(%{url: nil, number: nil, attempt: nil, failure: %{job: "release gate", step: nil}})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(unknown, opts) end)
     assert_received {:create, attrs, _opts}
     assert attrs.title == "Release gate failed on main: the job “release gate” (release build not published)"
@@ -251,19 +295,29 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     refute attrs.description =~ "## The end of the failed step's log"
     refute attrs.description =~ "## What the commit changed"
 
-    no_run = build(%{run_id: nil})
+    no_run = build(%{run_id: nil, attempt: nil})
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(no_run, Keyword.put(opts, :gh_runner, gh(%{commit: {"HTTP 404", 1}}))) end)
 
-    silent = Keyword.put(opts, :gh_runner, gh(%{log: {"", 0}, commit: {Jason.encode!(%{message: "subject only", files: []}), 0}}))
-    capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), silent) end)
     assert_received {:create, %{description: no_run_description}, _opts}
     refute no_run_description =~ "## The end of the failed step's log"
+    assert no_run_description =~ "* Run: #{@url}\n"
+
+    # A log with no line, jobs GitHub cannot list, and a pull request read that fails say nothing.
+    silent = gh(%{log: {"", 0}, commit: {Jason.encode!(%{message: "subject only", files: []}), 0}, pulls: {"HTTP 502", 1}})
+    capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :gh_runner, silent)) end)
     assert_received {:create, attrs, _opts}
     assert attrs.description =~ "* Commit: `9f54098b` subject only\n"
+    refute attrs.description =~ "## The end of the failed step's log"
+
+    unlisted = gh(%{jobs: {"HTTP 502", 1}})
+    capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :gh_runner, unlisted)) end)
+    assert_received {:create, attrs, _opts}
+    refute attrs.description =~ "## The end of the failed step's log"
+    assert MainWorkflows.failed(build(%{repo: nil}), opts) == {:error, {:unknown_repo, nil}}
   end
 
   test "the excerpt and first error are the failed step's own lines, though later steps of its job printed more", %{opts: opts} do
-    jobs = fn times -> {Jason.encode!(%{jobs: [%{name: "release gate", conclusion: "failure", steps: JobLogs.steps(:camel, times: times)}]}), 0} end
+    jobs = fn times -> jobs([job("release gate", nil, %{steps: JobLogs.steps(:snake, times: times)})]) end
     gate = build(%{failure: %{job: "release gate", step: "Test the desktop lock"}})
 
     opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(job: "release gate"), 0}, jobs: jobs.(true)}))
@@ -274,12 +328,13 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     refute attrs.description =~ "Downloading"
     refute attrs.description =~ "Pruned"
 
-    # Without the step's times, its lines cannot be told apart: the ticket says so and quotes none.
+    # Without the step's times, its lines cannot be told apart: the job's lines up to its first error
+    # stand in, and the ticket says so.
     opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(job: "release gate"), 0}, jobs: jobs.(false)}))
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(gate, opts) end)
     assert_received {:create, attrs, _opts}
-    assert attrs.description =~ "The lines of the failed step “Test the desktop lock” (job “release gate”) could not be separated from the job's log"
-    refute attrs.description =~ "* First error"
+    assert attrs.description =~ "GitHub's log did not place the failed step's lines, so these are read from the job's lines up to its first error."
+    assert attrs.description =~ "* First error: `#{JobLogs.failure()}`"
     refute attrs.description =~ "Downloading"
   end
 
@@ -310,6 +365,16 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
     log = capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :run_store, DownStore)) end)
     assert log =~ "Could not record the fix ticket TP-1520 of release: :disk_full"
+
+    log = capture_log(fn -> assert MainWorkflows.passed(build(%{attempt: 2}), Keyword.put(opts, :run_store, DownStore)) == :ok end)
+    assert log =~ "Could not record the pass of release on main in symphony: :disk_full"
+
+    # A flaky fix ticket that fails again and cannot take back its failure's title is added to all the same.
+    put_fix("release", %{identifier: "TP-1520", sha: "0000000011111111222222223333333344444444", attempt: 1, red: false, flaky: true})
+    put_issue("TP-1520", "Todo")
+    Process.put({:main_workflows_reply, :retitle}, {:error, :linear_down})
+    log = capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(build(), opts) end)
+    assert log =~ "Could not give the fix ticket TP-1520 back its failure title: :linear_down"
   end
 
   test "the ticket is filed under the configured repo whose repository sent the delivery, never the primary one", %{opts: opts} do
@@ -397,24 +462,30 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       )
     end
 
-    # `gh` answering the run's jobs as `jobs`, and the log and commit as `gh/1` does.
-    # The release gate's log, its lines named for the job and step `jobs` failed in.
-    defp gh_jobs(jobs) do
-      fallback = gh(%{log: {String.replace(elem(gh_log(), 0), "release gate\tTest the update", "coverage report\tReport coverage"), 0}})
-
-      fn
-        ["run", "view", _run_id, "--json", "jobs" | _rest], _opts -> jobs
-        args, opts -> fallback.(args, opts)
-      end
-    end
+    # `gh` answering the failed attempt's jobs as `jobs`, and the log and commit as `gh/1` does.
+    defp gh_jobs(jobs), do: gh(%{jobs: jobs})
 
     defp coverage_failed do
-      jobs = [
-        %{name: "lint", conclusion: "success", steps: [%{name: "Run lint", conclusion: "success"}]},
-        %{name: "coverage report", conclusion: "failure", steps: [%{name: "Report coverage", conclusion: "failure"}]}
-      ]
+      jobs([%{id: 7000, name: "lint", conclusion: "success", steps: [%{name: "Run lint", conclusion: "success"}]}, job("coverage report", "Report coverage")])
+    end
 
-      {Jason.encode!(%{jobs: jobs}), 0}
+    # GitHub's answers for SY-55: run 48706815977's first attempt, whose `coverage (2/4)` job failed
+    # one ExUnit test and whose `backend-ci` gate job failed only because of it, and the pull
+    # request of the commit.
+    defp sy55 do
+      fixtures = "test/fixtures/github_actions"
+
+      answers =
+        gh(%{
+          jobs: {File.read!(Path.join(fixtures, "backend_ci_attempt_1_jobs.json")), 0},
+          log: {File.read!(Path.join(fixtures, "coverage_job.log")), 0},
+          pulls: {Jason.encode!([%{number: 1250, url: "https://github.com/acme/symphony/pull/1250"}]), 0}
+        })
+
+      fn
+        ["api", "repos/acme/symphony/actions/jobs/149721859241/logs"], _opts -> {File.read!(Path.join(fixtures, "gate_job.log")), 0}
+        args, opts -> answers.(args, opts)
+      end
     end
 
     # Runs `delivered/2` and waits for the read it started.
@@ -430,22 +501,33 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       result
     end
 
-    test "a failed backend-ci run on main files one Urgent ticket naming the workflow, job and step, first in the queue", %{opts: opts} do
-      opts = Keyword.put(opts, :gh_runner, gh_jobs(coverage_failed()))
+    test "a failed backend-ci run on main files one Urgent ticket naming the failed test with its evidence, first in the queue (SY-55)",
+         %{opts: opts} do
+      opts = Keyword.put(opts, :gh_runner, sy55())
       log = capture_log(fn -> assert deliver(event(), opts) == :started end)
-      assert log =~ "The workflow backend-ci failed on #{@sha} (Report coverage); filed TP-1520 to fix it, first in the queue"
+      assert log =~ "The workflow backend-ci failed on #{@sha} (Run coverage partition); filed TP-1520 to fix it, first in the queue"
 
       assert_received {:create, attrs, create_opts}
       assert create_opts[:priority] == 1
-      assert %{scope: "symphony", place: :top, title: "backend-ci failed on main: Report coverage"} = attrs
+      # The job that failed its test, not the gate job that only summed it up.
+      assert %{scope: "symphony", place: :top, title: "backend-ci failed on main: Run coverage partition"} = attrs
+      job_url = "https://github.com/tonypine/symphony/actions/runs/48706815977/job/149720024670"
+      test = "test TP-1560: a merged parent waits on its one sub-ticket, and closes once the Director cancels it (SymphonyElixir.QaSeedTest)"
 
       for part <- [
             "The workflow `backend-ci` failed on `main`, on a merge. This ticket is first in the queue; other tickets keep running.",
-            "* Run: #{@url}\n",
-            "* Workflow: `backend-ci`\n* Job “coverage report”, step “Report coverage”",
-            "* First error: `1 failed: rollback '''`",
+            "* Run: #{@url} ([attempt 1](#{@url}/attempts/1))\n",
+            "([commit](https://github.com/acme/symphony/commit/9f54098)), from pull request [#1250](https://github.com/acme/symphony/pull/1250)\n",
+            "* Workflow: `backend-ci`\n* Job “coverage (2/4)”, step “Run coverage partition” ([log](#{job_url}#step:8:1))\n\n## The failed tests",
+            "Job “coverage (2/4)”, step “Run coverage partition” ([log](#{job_url}#step:8:1)): 2713 tests, 1 failed.\n\n" <>
+              "* `#{test}` at `test/symphony_elixir/qa_seed_test.exs:155`\n\n" <>
+              "  ```text\n  Expected false or nil, got true\n  code: refute RunStore.merged_wait?(\"qa-seed-114\")\n  stacktrace:\n" <>
+              "    test/symphony_elixir/qa_seed_test.exs:204: (test)\n  ```",
+            "## Reproduce locally\n\n" <>
+              "Each failed test alone. One that passes at once may fail only some of the time: run it again a few times.\n\n" <>
+              "```sh\nmix test test/symphony_elixir/qa_seed_test.exs:155\n```",
             "## Goal\n\nThe workflow `backend-ci` passes on `main` again.",
-            "* The step “Report coverage” passes on this ticket's pull request when `backend-ci` runs on pull requests",
+            "* The step “Run coverage partition” passes on this ticket's pull request when `backend-ci` runs on pull requests",
             "* After the merge, the next `backend-ci` run on `main` passes.",
             "never skipped, loosened or removed",
             "* The workflow is `.github/workflows/backend-ci.yml`."
@@ -453,8 +535,139 @@ defmodule SymphonyElixir.MainWorkflowsTest do
         assert attrs.description =~ part
       end
 
-      assert %{identifier: "TP-1520", job: "coverage report", step: "Report coverage", run_id: @run_id, number: 3012, red: true} = fix_of("symphony", "backend-ci")
+      for summary <- ["Summarize gate results", "Process completed with exit code", "* First error", "## The end of the failed step's log", "backend-ci”"],
+          do: refute(attrs.description =~ summary)
+
+      assert %{identifier: "TP-1520", job: "coverage (2/4)", step: "Run coverage partition", run_id: @run_id, number: 3012, tests: [^test], red: true} =
+               fix_of("symphony", "backend-ci")
+
       assert MainWorkflows.fix_ticket?("symphony", "TP-1520")
+
+      # The same commit's run, rerun with no change, passes: the test is flaky. The ticket stays open,
+      # retitled to name it, with a comment linking the rerun, and leaves the top for the queue's end.
+      put_issue("TP-1520", "Todo")
+      rerun = event(%{conclusion: "success", run_attempt: 2})
+      log = capture_log(fn -> assert deliver(rerun, opts) == :started end)
+      assert log =~ "The workflow backend-ci passed when rerun on #{@sha} with no change in symphony: flaky"
+
+      assert_received {:retitle, "TP-1520", "Flaky in CI: TP-1560: a merged parent waits on its one sub-ticket, and closes once the Director cancels it (SymphonyElixir.QaSeedTest)"}
+
+      assert_received {:attach, "TP-1520", body}
+      assert body =~ "The workflow `backend-ci` passed when the run that failed was run again on the same commit `9f54098b`, with no change made for it: "
+      assert body =~ "#{@url} ([attempt 2](#{@url}/attempts/2)). `#{test}` failed and then passed: it is flaky."
+      assert body =~ "This ticket stays open"
+      assert body =~ "moved from the top of the queue to its end, where a new ticket goes"
+      assert_received {:move, "TP-1520", :end}
+      assert %{red: false, flaky: true} = fix_of("symphony", "backend-ci")
+      assert MainWorkflows.red_workflows(opts) == []
+      assert MainWorkflows.fix_ticket?("symphony", "TP-1520")
+
+      # The flaky test fails again on a later merge: red again, its evidence added to the same ticket, back on top.
+      again = event(%{head_sha: "1111111122222222333333334444444455555555", run_id: "41086214900", run_number: 3013})
+      capture_log(fn -> assert deliver(again, opts) == :started end)
+      assert_received {:attach, "TP-1520", body}
+      assert body =~ "The workflow `backend-ci` failed again on `main`. This ticket is back at the top of the queue."
+      assert body =~ "* `#{test}` at `test/symphony_elixir/qa_seed_test.exs:155`"
+      assert_received {:move, "TP-1520", :top}
+      # Red again, it takes back the failure's title and is no longer flaky.
+      assert_received {:retitle, "TP-1520", "backend-ci failed on main: Run coverage partition"}
+      refute Map.get(fix_of("symphony", "backend-ci"), :flaky)
+      refute_received {:create, _attrs, _opts}
+      assert [%{workflow: "backend-ci", fix_ticket: "TP-1520"}] = MainWorkflows.red_workflows(opts)
+    end
+
+    test "a pass delivered while the failure's evidence is still read turns the workflow green once the failure is recorded", %{opts: opts} do
+      put_issue("TP-1520", "Todo")
+      answers = gh_jobs(coverage_failed())
+
+      # The rerun's pass arrives while the failed job's log is read: no red fix is recorded yet.
+      reading = fn pass ->
+        fn
+          ["api", "repos/acme/symphony/actions/jobs/" <> _log] = args, gh_opts ->
+            assert MainWorkflows.passed(pass, opts) == :ok
+            answers.(args, gh_opts)
+
+          args, gh_opts ->
+            answers.(args, gh_opts)
+        end
+      end
+
+      log = capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), Keyword.put(opts, :gh_runner, reading.(run(%{attempt: 2})))) end)
+      assert log =~ "The workflow backend-ci passed when rerun on #{@sha} with no change in symphony: flaky"
+      assert_received {:create, _attrs, _opts}
+      assert_received {:retitle, "TP-1520", "Flaky in CI: Report coverage (backend-ci)"}
+      assert_received {:attach, "TP-1520", _flaky_comment}
+      assert_received {:move, "TP-1520", :end}
+      assert %{red: false, flaky: true} = fix_of("symphony", "backend-ci")
+      assert MainWorkflows.red_workflows(opts) == []
+
+      # The next failure, on a later merge, meets a pass of a later run still: added to the ticket, then green again.
+      second = run(%{sha: "1111111122222222333333334444444455555555", run_id: "41086214900", number: 3013})
+      later = run(%{sha: "2222222233333333444444445555555566666666", run_id: "41086214950", number: 3014})
+      log = capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(second, Keyword.put(opts, :gh_runner, reading.(later))) end)
+      assert log =~ "The workflow backend-ci passed again on 2222222233333333444444445555555566666666 in symphony"
+      assert_received {:attach, "TP-1520", _failed_again}
+      assert_received {:retitle, "TP-1520", "backend-ci failed on main: Report coverage"}
+      assert_received {:move, "TP-1520", :top}
+      assert_received {:attach, "TP-1520", passed_comment}
+      assert passed_comment =~ "passed"
+      assert %{red: false, sha: "1111111122222222333333334444444455555555"} = fix_of("symphony", "backend-ci")
+
+      # A pass kept from before a failure, or one of an older run, never turns it green.
+      third = run(%{sha: "3333333344444444555555556666666677777777", run_id: "41086215000", number: 3015})
+      older = run(%{sha: "0000000011111111222222223333333344444444", run_id: "41086214000", number: 3001})
+      capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(third, Keyword.put(opts, :gh_runner, reading.(older))) end)
+      assert %{red: true, sha: "3333333344444444555555556666666677777777"} = fix_of("symphony", "backend-ci")
+      assert [%{workflow: "backend-ci"}] = MainWorkflows.red_workflows(opts)
+
+      # Nor one of the same commit whose attempt is unknown.
+      fourth = run(%{sha: "4444444455555555666666667777777788888888", run_id: "41086215100", number: 3016})
+      unknown = %{fourth | attempt: nil, number: 3015}
+      capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(fourth, Keyword.put(opts, :gh_runner, reading.(unknown))) end)
+      assert %{red: true, sha: "4444444455555555666666667777777788888888"} = fix_of("symphony", "backend-ci")
+    end
+
+    test "a flaky failure's steps that fail are logged and the others go on; a closed ticket is left alone", %{opts: opts} do
+      put_fix("backend-ci", %{identifier: "TP-1520", sha: @sha, attempt: 1, step: "Report coverage", red: true})
+      put_issue("TP-1520", "Todo")
+      Process.put({:main_workflows_reply, :attach}, {:error, :linear_down})
+      Process.put({:main_workflows_reply, :retitle}, {:error, :ticket_record_not_found})
+      Process.put(:main_workflows_move_reply, {:error, {:conflict, "TP-1520 holds no place in the queue."}})
+
+      log = capture_log(fn -> assert MainWorkflows.passed(run(%{attempt: 2}), opts) == :green end)
+      assert log =~ "Could not tell TP-1520 that the workflow backend-ci is flaky: :linear_down"
+      assert log =~ "Could not retitle the flaky fix ticket TP-1520: :ticket_record_not_found"
+      assert log =~ "Could not move the fix ticket TP-1520 to the end of the queue"
+      # With no failed test known, the title names the step.
+      assert_received {:retitle, "TP-1520", "Flaky in CI: Report coverage (backend-ci)"}
+      assert_received {:attach, "TP-1520", _refused}
+
+      put_fix("backend-ci", %{identifier: "TP-1520", sha: @sha, attempt: 1, tests: ["test a (M)", "test b (M)", "test c (M)"], red: true})
+      Process.put({:main_workflows_reply, :retitle}, :ok)
+      capture_log(fn -> assert MainWorkflows.passed(run(%{attempt: 2, url: nil}), opts) == :green end)
+      assert_received {:retitle, "TP-1520", "Flaky in CI: a (M); b (M) and 1 more"}
+      assert_received {:attach, "TP-1520", body}
+      assert body =~ "with no change made for it: the same run. `test a (M)`, `test b (M)`, `test c (M)` failed and then passed"
+
+      assert_received {:move, "TP-1520", :end}
+      assert_received {:move, "TP-1520", :end}
+
+      # A fix ticket that named no job is titled by its workflow; one with no record is left alone.
+      put_fix("backend-ci", %{identifier: "TP-1520", sha: @sha, attempt: 1, red: true})
+      capture_log(fn -> assert MainWorkflows.passed(run(%{attempt: 2}), opts) == :green end)
+      assert_received {:retitle, "TP-1520", "Flaky in CI: backend-ci"}
+      assert_received {:move, "TP-1520", :end}
+
+      put_fix("backend-ci", %{identifier: "TP-1520", sha: @sha, attempt: 1, red: true})
+      put_issue("TP-1520", nil)
+      capture_log(fn -> assert MainWorkflows.passed(run(%{attempt: 2}), opts) == :green end)
+      refute_received {:retitle, _identifier, _title}
+
+      put_fix("backend-ci", %{identifier: "TP-1520", sha: @sha, attempt: 1, red: true})
+      put_issue("TP-1520", "Done")
+      capture_log(fn -> assert MainWorkflows.passed(run(%{attempt: 2}), opts) == :green end)
+      refute_received {:retitle, _identifier, _title}
+      refute_received {:move, _identifier, _target}
     end
 
     test "a second failure of the same workflow adds to its ticket; another workflow files its own", %{opts: opts} do
@@ -468,12 +681,14 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert_received {:attach, "TP-1520", body}
       assert body =~ "The workflow `backend-ci` failed again on `main`. This ticket is back at the top of the queue."
       assert body =~ "* Commit: `11111111`"
-      assert_received {:to_top, "TP-1520"}
+      assert body =~ "* First error: `1 failed: rollback '''`"
+      assert body =~ "## The end of the failed step's log"
+      assert_received {:move, "TP-1520", :top}
       refute_received {:create, _attrs, _opts}
 
       # A scheduled sandbox-profile-check run fails: its own ticket, the backend-ci one untouched.
       Process.put({:main_workflows_reply, :create}, {:ok, %{identifier: "TP-1521"}})
-      jobs = {Jason.encode!(%{jobs: [%{name: "profile", conclusion: "failure", steps: [%{name: "Profile the agent", conclusion: "failure"}]}]}), 0}
+      jobs = jobs([job("profile", "Profile the agent")])
       scheduled = event(%{workflow: "sandbox-profile-check", workflow_path: nil, trigger: "schedule", run_id: "41086215000", run_number: 12})
       capture_log(fn -> assert deliver(scheduled, Keyword.put(opts, :gh_runner, gh_jobs(jobs))) == :started end)
       assert_received {:create, attrs, _opts}
@@ -520,7 +735,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     end
 
     test "a run whose jobs ran no step had no machine: nothing is filed; a run GitHub cannot read is filed with what is known", %{opts: opts} do
-      starved = {Jason.encode!(%{jobs: [%{name: "coverage report", conclusion: "failure", steps: []}]}), 0}
+      starved = jobs([job("coverage report", nil, %{steps: []})])
       log = capture_log(fn -> assert deliver(event(%{conclusion: "timed_out"}), Keyword.put(opts, :gh_runner, gh_jobs(starved))) == :started end)
       assert log =~ "ran no step (no machine took it); filed no fix ticket"
       refute_received {:create, _attrs, _opts}
@@ -546,9 +761,96 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert_received {:create, %{description: description}, _opts}
       assert description =~ "failed on `main`. This ticket"
 
+      # Several jobs caused it: each is named with its log, each step's own evidence quoted apart.
+      failed_jobs = [
+        job("lint", "Run lint"),
+        job("build", nil, %{id: 7002, html_url: "#{@url}/job/7002", steps: [%{name: "Checkout", conclusion: "success"}]}),
+        job("format", "Check format", %{id: 7003, html_url: "#{@url}/job/7003"})
+      ]
+
+      several = fn
+        ["api", "repos/acme/symphony/actions/jobs/7002/logs"], _opts ->
+          {"2026-11-13T16:00:02.0Z   1) test a (M)\n2026-11-13T16:00:02.0Z      test/m_test.exs:3\n2026-11-13T16:00:02.0Z      boom\n", 0}
+
+        ["api", "repos/acme/symphony/actions/jobs/7003/logs"], _opts ->
+          {"2026-11-13T16:00:02.0Z error: format differs\n", 0}
+
+        args, opts ->
+          gh(%{jobs: jobs(failed_jobs), log: {"2026-11-13T16:00:02.0Z error: lint failed\n", 0}}).(args, opts)
+      end
+
+      Process.put({:main_workflows_reply, :create}, {:ok, %{identifier: "TP-1522"}})
+      capture_log(fn -> assert deliver(event(%{workflow: "lint-ci", run_id: "41086215100"}), Keyword.put(opts, :gh_runner, several)) == :started end)
+      assert_received {:create, %{title: "lint-ci failed on main: Run lint", description: description}, _opts}
+
+      for part <- [
+            "* Job “lint”, step “Run lint” ([log](#{@url}/job/7001#step:3:1))\n* Also failed: job “build” ([log](#{@url}/job/7002))\n" <>
+              "* Also failed: job “format”, step “Check format” ([log](#{@url}/job/7003#step:3:1))\n* First error: `error: lint failed`",
+            "## The failed tests\n\nJob “build” ([log](#{@url}/job/7002)). GitHub's log did not place the failed step's lines",
+            "* `test a (M)` at `test/m_test.exs:3`",
+            "## Reproduce locally",
+            "mix test test/m_test.exs:3",
+            "## The end of the failed step's log: job “lint”, step “Run lint”\n\n```text\nerror: lint failed\n```",
+            "## The end of the failed step's log: job “format”, step “Check format”\n\n```text\nerror: format differs\n```"
+          ] do
+        assert description =~ part
+      end
+
       passed_steps = [%{name: "s", conclusion: "SUCCESS"}]
       assert MainWorkflows.failure([%{name: "a", conclusion: "FAILURE", steps: passed_steps}]) == %{job: "a", step: nil}
       assert MainWorkflows.failure([%{name: "a", conclusion: "SUCCESS", steps: []}]) == nil
+    end
+
+    test "a failed XCUITest test is run again by its product's suite line from the manifest of Symphony's clone", %{opts: opts} do
+      xcode_log =
+        Enum.map_join(
+          [
+            "/Users/runner/HomeTests.swift:40: error: -[SymphonyE2ETests.HomeTests testDrag] : XCTAssertEqual failed",
+            "Test Case '-[SymphonyE2ETests.HomeTests testDrag]' failed (2.0 seconds).",
+            "Failing tests:",
+            "\tHomeTests.testDrag()",
+            "** TEST FAILED **"
+          ],
+          "\n",
+          &"2026-11-13T16:00:02.0Z #{&1}"
+        )
+
+      repos = [%SystemSchema.Repo{name: "default", team: "TP", workspace: %SystemSchema.Repo.Workspace{github: "acme/symphony"}}]
+      opts = Keyword.merge(opts, repos: {:ok, repos}, gh_runner: gh(%{jobs: jobs([job("macos e2e", "Run the end-to-end tests")]), log: {xcode_log, 0}}))
+
+      # No clone to read the manifest from: the ticket says why there is no command.
+      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), opts) end)
+      assert_received {:create, %{description: description}, _opts}
+
+      assert description =~
+               "## Reproduce locally\n\n* HomeTests.testDrag(): no product of the repository's manifest has an XCUITest suite whose `-scheme` is `SymphonyE2ETests`"
+
+      root = Path.join(System.tmp_dir!(), "main-workflows-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(root) end)
+      source = Path.join(root, "source")
+
+      git = fn dir, args ->
+        {_output, 0} =
+          System.cmd("git", ["-C", dir | args], env: [{"GIT_AUTHOR_NAME", "t"}, {"GIT_AUTHOR_EMAIL", "t@t"}, {"GIT_COMMITTER_NAME", "t"}, {"GIT_COMMITTER_EMAIL", "t@t"}], stderr_to_stdout: true)
+      end
+
+      File.mkdir_p!(Path.join(source, ".symphony"))
+      git.(root, ["init", "-q", "--bare", "-b", "main", Path.join(root, "origin.git")])
+      git.(source, ["init", "-q", "-b", "main"])
+      git.(source, ["remote", "add", "origin", Path.join(root, "origin.git")])
+      File.write!(Path.join(source, ".symphony/manifest.yml"), File.read!("test/fixtures/remote_run_e2e/mac_repo/.symphony/manifest.yml") |> String.replace("HelloUITests", "SymphonyE2ETests"))
+      git.(source, ["add", "."])
+      git.(source, ["commit", "-q", "-m", "base"])
+      git.(source, ["push", "-q", "-u", "origin", "main"])
+      write_workflow_file!(Workflow.workflow_file_path(), workspace_repo: source, workspace_strategy: "worktree")
+
+      # The failed commit is not in the clone: the base branch's manifest names the product.
+      put_fix("backend-ci", %{identifier: "TP-1520", red: true})
+      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(), opts) end)
+      assert_received {:create, %{description: description}, _opts}
+
+      assert description =~
+               "```sh\ncd App && xcodebuild test -project Hello.xcodeproj -scheme SymphonyE2ETests -only-testing:SymphonyE2ETests/HomeTests/testDrag\n```"
     end
 
     test "a run that passes while the ticket is open turns the workflow green and says so; the ticket is kept", %{opts: opts} do
@@ -569,7 +871,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
       assert MainWorkflows.red_workflows(opts) == []
       assert MainWorkflows.fix_ticket?("symphony", "TP-1520")
-      refute_received {:to_top, _identifier}
+      refute_received {:move, _identifier, _target}
 
       # A fix ticket whose failure named no job says the run.
       put_fix("backend-ci", %{identifier: "TP-1520", red: true})
@@ -596,6 +898,28 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       log = capture_log(fn -> assert MainWorkflows.reconcile([], "symphony", opts) == :ok end)
       assert log =~ "The fix ticket TP-1520 of backend-ci on main is Done; backend-ci is no longer red in symphony"
       assert MainWorkflows.red_workflows(opts) == []
+    end
+
+    test "a poll that read a fix before a new failure was recorded leaves the new failure red", %{opts: opts} do
+      newer = %{identifier: "TP-1600", sha: "1111111122222222333333334444444455555555", number: 3013, attempt: 1, red: true}
+      meanwhile = fn workflow -> Process.put(:meanwhile, fn -> put_fix(workflow, newer) end) end
+
+      # The terminal ticket's read is made before the lock; the failure recorded meanwhile stays.
+      put_fix("backend-ci", %{identifier: "TP-1520", sha: @sha, number: 3012, attempt: 1, red: true})
+      put_issue("TP-1520", "Done")
+      meanwhile.("backend-ci")
+      log = capture_log(fn -> assert MainWorkflows.reconcile([], "symphony", Keyword.put(opts, :store, MeanwhileStore)) == :ok end)
+      refute log =~ "no longer red"
+      assert fix_of("symphony", "backend-ci") == newer
+
+      # So does the release gate's, against the build read before the lock.
+      put_fix("release", %{identifier: "TP-1520", sha: @sha, number: 950, attempt: 1, red: true})
+      put_build(@sha, %{state: :built, attempt: 2})
+      meanwhile.("release")
+      log = capture_log(fn -> assert MainWorkflows.reconcile([%{identifier: "TP-1520"}], "symphony", Keyword.put(opts, :run_store, MeanwhileStore)) == :ok end)
+      refute log =~ "passed"
+      refute_received {:attach, _identifier, _body}
+      assert fix_of("symphony", "release") == newer
     end
   end
 
@@ -649,14 +973,18 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       put_issue("TP-1520", "In Progress")
 
       log = capture_log(fn -> assert MainWorkflows.passed(build(%{attempt: 2}), opts) == :green end)
-      assert log =~ "The release gate passed again on 9f54098b"
+      assert log =~ "The release gate passed when rerun on 9f54098b"
       assert MainWorkflows.fix_ticket?("symphony", "TP-1520")
       assert_received {:attach, "TP-1520", body}
-      assert body =~ "The step “Test the update” failed on `9f54098b` and passed when the same run was run again with no change made for it."
+      assert body =~ "The release gate passed when the run that failed was run again on the same commit `9f54098b`"
+      assert body =~ "The step “Test the update” failed and then passed: it is flaky."
+      assert_received {:retitle, "TP-1520", "Flaky in CI: Test the update (the release gate)"}
+      assert_received {:move, "TP-1520", :end}
 
       # A fix record kept before attempts were kept: any pass of the failed commit is a rerun.
       put_fix("release", %{identifier: "TP-1520", sha: @sha, number: 950, red: true})
       capture_log(fn -> assert MainWorkflows.passed(build(), opts) == :green end)
+      assert_received {:retitle, "TP-1520", "Flaky in CI: the job “release gate” (the release gate)"}
     end
 
     test "a poll turns the gate green from the builds kept, when the delivery was missed (TP-1583)", %{opts: opts} do
@@ -679,7 +1007,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       # The failed commit's run, rerun and published: green at the poll.
       put_build(@sha, %{state: :built, attempt: 2})
       log = capture_log(fn -> assert MainWorkflows.reconcile([%{identifier: "TP-1"}], "symphony", opts) == :ok end)
-      assert log =~ "The release gate passed again on 9f54098b"
+      assert log =~ "The release gate passed when rerun on 9f54098b"
       assert MainWorkflows.red_workflows(opts) == []
       assert_received {:attach, "TP-1520", _body}
 

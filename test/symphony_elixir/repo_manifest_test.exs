@@ -292,7 +292,7 @@ defmodule SymphonyElixir.RepoManifestTest do
                RepoManifest.read(dir, "HEAD")
     end
 
-    test "a v5 commit's manifest and window tests upgrade to v6: one desktop suite running every test that is on" do
+    test "a v5 commit's manifest and end-to-end tests upgrade to v6: one desktop suite running every test that is on" do
       v5 = Path.expand("../fixtures/manifests/symphony_v5", __DIR__)
       dir = repo_with(%{".symphony/manifest.yml" => File.read!(Path.join(v5, "manifest.yml")), "macos/Tests/window-tests.json" => File.read!(Path.join(v5, "window-tests.json"))})
 

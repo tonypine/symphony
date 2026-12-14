@@ -18,7 +18,7 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<!-- Where the tests find the checkout's fixtures (WindowTestSupport.swift). -->
+	<!-- Where the tests find the checkout's fixtures (TestSupport.swift). -->
 	<key>SymphonyMacosFolder</key>
 	<string>$(SRCROOT)/..</string>
 </dict>

@@ -1,0 +1,295 @@
+defmodule SymphonyElixir.GitHub.FailedJobs do
+  @moduledoc """
+  What one attempt of a failed workflow run says about its failure, read from GitHub's jobs API: the
+  jobs that caused it, and for each the failed step, its own lines, the tests they name as failed
+  and the command that runs those tests again. The fix ticket of a workflow on `main`
+  (`SymphonyElixir.MainWorkflows`) quotes it.
+
+  The causes come first (`causes/1`): a failed job that started at or after another failed job
+  completed waited for it. Timing alone does not drop such a later job: it is kept when its own
+  failed step names a failed test or prints an error line of its own, and left out only when it
+  adds no evidence of its own, as a gate that sums up the others' results (`needs:` them,
+  `if: always()`) does. Jobs whose times GitHub does not give are all causes.
+
+  Each failed job's log is read whole (`SymphonyElixir.GitHub.PullRequest.job_log/3`), and its
+  failed step's lines are cut out of it by their times (`SymphonyElixir.GitHub.StepLog.isolate/3`).
+  When they cannot be, the job's lines up to its first `##[error]` line stand in, and the evidence
+  says so (`isolated: false`). The lines are read by the test runners' own readers, the first that
+  finds a result: ExUnit's (`SymphonyElixir.TestRunner.ExUnit.parse/1`), `go test -json`'s
+  (`SymphonyElixir.TestRunner.GoTest.parse/1`) and `xcodebuild test`'s
+  (`SymphonyElixir.TestRunner.XcodeOutput`). A step that names no failed test (a compile error, a
+  lint) gives the end of its lines and their first error line instead.
+
+  The command that runs a failed test again is `mix test <file:line>` for ExUnit and
+  `go test -run '^<Test>$' <package>` for Go. For an XCUITest test it is the line `run_e2e_tests`
+  runs (`SymphonyElixir.AgentTools.RunEndToEndTests.only_testing_line/3`): the `e2e.run` line of
+  the manifest's product whose XCUITest suite's `-scheme` is the test's target, with
+  `-only-testing:<Target>/<Class>/<test>`, from the product's path. When no product's suite has
+  that target, the evidence says so instead of a command.
+  """
+
+  alias SymphonyElixir.AgentTools.RunEndToEndTests
+  alias SymphonyElixir.GitHub.{FailedLog, PullRequest, StepLog}
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.TestRunner.{ExUnit, GoTest, XcodeOutput}
+
+  @log_lines 60
+  @max_jobs 4
+  @failed_conclusions ["FAILURE", "TIMED_OUT"]
+  @columns ~r/^(?:[^\t\n]*\t[^\t\n]*\t)?\x{FEFF}?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/mu
+  @error_marker "##[error]"
+  @exit_line "Process completed with exit code"
+  @ansi ~r/\e\[[0-9;]*[A-Za-z]/
+  @go_test ~r/\A(.+)\.(Test\w*)\z/
+
+  @typedoc "One failed test, as the test runners' readers give it, and the tool that ran it."
+  @type test :: %{
+          required(:test) => String.t(),
+          required(:location) => String.t() | nil,
+          required(:lines) => [String.t()],
+          optional(:target) => String.t() | nil
+        }
+
+  @typedoc """
+  What a cause job's log says: the job (`job`, its page `url`), the failed `step` and the page's
+  anchor on it (`step_url`), whether the step's own lines were told apart (`isolated`), the `tool`
+  whose reader found the failed `tests` and the `counts`, the commands that run them again
+  (`reproduce`) and why a test has none (`unreproducible`), and, when no test is named, the end of
+  the lines (`excerpt`) and their first error line (`error`). `own_evidence` says whether the step
+  gave a failed test or an error line of its own (see `read/3`).
+  """
+  @type evidence :: %{
+          job: String.t() | nil,
+          url: String.t() | nil,
+          step: StepLog.step() | nil,
+          step_url: String.t() | nil,
+          isolated: boolean(),
+          tool: :exunit | :go | :xcode | nil,
+          tests: [test()],
+          counts: map() | nil,
+          reproduce: [String.t()],
+          unreproducible: [String.t()],
+          excerpt: String.t() | nil,
+          error: String.t() | nil,
+          own_evidence: boolean()
+        }
+
+  @doc """
+  The failed jobs of `jobs` (`failure`, `timed_out`) that no other failed job held up, in order, as
+  the moduledoc says.
+  """
+  @spec causes([map()]) :: [map()]
+  def causes(jobs) when is_list(jobs) do
+    failed = Enum.filter(jobs, &(Map.get(&1, :conclusion) in @failed_conclusions))
+    Enum.reject(failed, fn job -> Enum.any?(failed, &(&1 != job and held_up?(job, &1))) end)
+  end
+
+  # Whether `job` started at or after `other` completed: it waited for it.
+  defp held_up?(job, other) do
+    with %DateTime{} = started <- time(Map.get(job, :started_at)),
+         %DateTime{} = completed <- time(Map.get(other, :completed_at)) do
+      DateTime.compare(started, completed) != :lt
+    else
+      _unknown -> false
+    end
+  end
+
+  defp time(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, datetime, _offset} -> datetime
+      _invalid -> nil
+    end
+  end
+
+  defp time(_at), do: nil
+
+  @doc """
+  The evidence of the failed jobs of `jobs` (at most #{@max_jobs}, the causes first), each log read
+  from `repo`: every cause (`causes/1`), and a job that started after another failed only when its own failed step gives
+  evidence of its own (`own_evidence`: a failed test, or an error line outside the runner's echo of
+  its script and its `Process completed with exit code` line). A job that only sums up the others
+  gives none and is left out. A job whose log cannot be read is left out. `opts[:manifest]`, the
+  repository's manifest or a function that reads it, goes to `evidence/3`; the other `opts` go to `gh`.
+  """
+  @spec read(String.t(), [map()], keyword()) :: [evidence()]
+  def read(repo, jobs, opts) when is_binary(repo) and is_list(jobs) do
+    causes = causes(jobs)
+    later = Enum.filter(jobs, &(Map.get(&1, :conclusion) in @failed_conclusions and &1 not in causes))
+    {evidence_opts, gh_opts} = Keyword.split(opts, [:manifest])
+
+    # The causes first, whatever order the API lists them in, so a later job never takes a cause's place.
+    for %{id: id} = job when is_binary(id) <- Enum.take(causes ++ later, @max_jobs),
+        {:ok, log} <- [PullRequest.job_log(repo, id, gh_opts)],
+        evidence = evidence(job, log, evidence_opts),
+        job in causes or evidence.own_evidence,
+        do: evidence
+  end
+
+  @doc """
+  The evidence of `job` (a job of `SymphonyElixir.GitHub.PullRequest.attempt_jobs/4`) in its whole
+  `log`. `opts[:manifest]` (a `SymphonyElixir.RepoManifest`, or a function that reads it, called
+  only for an `xcodebuild` failure) gives the command that runs a failed XCUITest test again.
+  """
+  @spec evidence(map(), String.t(), keyword()) :: evidence()
+  def evidence(job, log, opts \\ []) when is_map(job) and is_binary(log) do
+    step = job |> Map.get(:steps, []) |> StepLog.failed() |> List.first()
+    {isolated?, lines} = step_lines(log, step)
+    text = lines |> Enum.map_join("\n", &String.replace(&1, @columns, "")) |> String.replace(@ansi, "")
+    url = Map.get(job, :url)
+    own_error = own_error(text)
+
+    base = %{
+      job: Map.get(job, :name),
+      url: url,
+      step: step,
+      step_url: step_url(url, step),
+      isolated: isolated?,
+      tool: nil,
+      tests: [],
+      counts: nil,
+      reproduce: [],
+      unreproducible: [],
+      excerpt: nil,
+      error: nil,
+      own_evidence: own_error != nil
+    }
+
+    case tests(text) do
+      {tool, counts, [_ | _] = tests} ->
+        {commands, unreproducible} = reproduce(tool, tests, opts)
+
+        %{base | tool: tool, counts: counts, tests: tests, reproduce: commands, unreproducible: unreproducible}
+        |> Map.put(:own_evidence, true)
+
+      _none ->
+        excerpt = FailedLog.excerpt(text, @log_lines)
+        %{base | excerpt: excerpt, error: (own_error || FailedLog.first_error(excerpt)) |> blank_to_nil()}
+    end
+  end
+
+  # The first error line the step printed itself: not in the runner's echo of its script and
+  # environment (`##[group]` … `##[endgroup]`), and not the runner's `Process completed with exit
+  # code` line, which every failed step ends with.
+  defp own_error(text) do
+    text
+    |> String.split("\n")
+    |> Enum.reduce({[], false}, fn line, {kept, echo?} ->
+      cond do
+        String.starts_with?(line, "##[group]") -> {kept, true}
+        String.starts_with?(line, "##[endgroup]") -> {kept, false}
+        echo? or String.contains?(line, @exit_line) -> {kept, echo?}
+        true -> {[line | kept], echo?}
+      end
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+    |> Enum.join("\n")
+    |> FailedLog.error_line()
+  end
+
+  defp step_lines(log, %{} = step) do
+    case StepLog.isolate(log, nil, step) do
+      {:ok, lines} -> {true, lines}
+      :error -> {false, up_to_first_error(log)}
+    end
+  end
+
+  defp step_lines(log, nil), do: {false, up_to_first_error(log)}
+
+  defp up_to_first_error(log) do
+    lines = log |> String.replace_invalid("?") |> String.trim_trailing() |> String.split("\n")
+
+    case Enum.find_index(lines, &String.contains?(&1, @error_marker)) do
+      nil -> lines
+      index -> Enum.take(lines, index + 1)
+    end
+  end
+
+  # The job page's anchor on the step: GitHub opens the step's log at its first line.
+  defp step_url(url, %{number: number}) when is_binary(url) and is_integer(number), do: "#{url}#step:#{number}:1"
+  defp step_url(url, _step), do: url
+
+  # The first reader that names a failed test: its tool, counts and failures.
+  defp tests(text) do
+    Enum.find_value([&exunit/1, &go/1, &xcode/1], fn read -> read.(text) end)
+  end
+
+  defp exunit(text) do
+    case ExUnit.parse(text) do
+      {_counts, [], _duration} -> nil
+      {counts, failures, _duration} -> {:exunit, counts, failures}
+    end
+  end
+
+  defp go(text) do
+    case GoTest.parse(text) do
+      {counts, [_ | _] = failures, _duration} -> {:go, counts, failures}
+      _none -> nil
+    end
+  end
+
+  defp xcode(text) do
+    case XcodeOutput.failing_tests(text) do
+      nil ->
+        nil
+
+      failing ->
+        messages = XcodeOutput.messages(text)
+        %{passed: passed, skipped: skipped} = XcodeOutput.results(text)
+        counts = %{passed: length(passed), failed: length(failing), skipped: length(skipped), excluded: 0}
+        targets = XcodeOutput.failed_targets(text)
+        {:xcode, counts, for(test <- failing, do: %{test: test, target: targets[test], location: nil, lines: List.wrap(messages[test])})}
+    end
+  end
+
+  # The commands that run the failed tests again, each once, and the tests none runs, saying why.
+  defp reproduce(:exunit, tests, _opts) do
+    {for(%{location: location} when is_binary(location) <- tests, uniq: true, do: "mix test #{location}"), []}
+  end
+
+  defp reproduce(:go, tests, _opts) do
+    {for(%{test: test} <- tests, [package, name] <- [Regex.run(@go_test, test, capture: :all_but_first)], uniq: true, do: "go test -run '^#{name}$' #{package}"), []}
+  end
+
+  # The XCUITest product whose suite's target is the test's runs it alone, from its path, as
+  # `run_e2e_tests` runs it.
+  defp reproduce(:xcode, tests, opts) do
+    products = xcuitest_products(Keyword.get(opts, :manifest))
+
+    tests
+    |> Enum.map(fn test -> xcode_command(test, Enum.find(products, &(RunEndToEndTests.test_target(&1) == test.target))) end)
+    |> Enum.uniq()
+    |> Enum.split_with(&match?({:command, _line}, &1))
+    |> then(fn {commands, notes} -> {Enum.map(commands, &elem(&1, 1)), Enum.map(notes, &elem(&1, 1))} end)
+  end
+
+  defp xcode_command(%{test: test, target: target}, %Product{path: path} = product) do
+    selector = test |> String.trim_trailing("()") |> String.replace(".", "/")
+    line = RunEndToEndTests.only_testing_line(product, target, [selector])
+    {:command, if(path in [".", ""], do: line, else: "cd #{path} && #{line}")}
+  end
+
+  defp xcode_command(%{test: test, target: nil}, nil), do: {:note, "#{test}: its output names no test target, so no product's suite is known to run it."}
+
+  defp xcode_command(%{test: test, target: target}, nil),
+    do: {:note, "#{test}: no product of the repository's manifest has an XCUITest suite whose `-scheme` is `#{target}`, so there is no command to run it alone."}
+
+  defp xcuitest_products(read) when is_function(read, 0), do: xcuitest_products(read.())
+
+  defp xcuitest_products(%RepoManifest{products: products}),
+    do: Enum.filter(products, &match?(%Product{e2e: %{tool: "xcuitest"}}, &1))
+
+  defp xcuitest_products(_none), do: []
+
+  @doc """
+  The name a failed test goes by in a title: ExUnit's without its leading `test ` (`TP-1560: … (Module)`),
+  another tool's as its reader gives it.
+  """
+  @spec test_name(String.t()) :: String.t()
+  def test_name("test " <> name), do: name
+  def test_name(name) when is_binary(name), do: name
+
+  defp blank_to_nil(""), do: nil
+  defp blank_to_nil(value), do: value
+end

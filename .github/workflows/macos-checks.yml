@@ -69,7 +69,7 @@ on:
         description: The install script, against the latest published release.
         type: boolean
         default: false
-      window:
+      e2e:
         description: The app's end-to-end tests, XCUITests that drive its window.
         type: boolean
         default: false
@@ -105,7 +105,7 @@ jobs:
   # The app's executable and everything that runs on it or on the Symphony release.
   app:
     name: macos checks (app)
-    if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.window || inputs.helpers }}
+    if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.e2e || inputs.helpers }}
     # The app targets macOS 26 (DD3): its tests run only on 26 or later, built with the Xcode pinned
     # in .xcode-version, which the runner has beside the image's own.
     runs-on: [self-hosted, macOS, tahoe]
@@ -251,51 +251,51 @@ jobs:
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.update }}
         run: make -C macos e2e-harness-test
 
-      # The window tests (macos/UITests), built for testing once: the app's end-to-end tests (HomeTests) and the
+      # The XCUITests (macos/UITests), built for testing once: the app's end-to-end tests (HomeTests) and the
       # XCUITests that drive the app in the update test (UpdateRestartTests). A build, so outside the
       # desktop lock. XcodeGen makes their project. The scheme's Symphony.app copies the store's
       # SymphonyBar instead of building one, which is built and filed there when it has none; Homebrew's
       # bin goes last on this step's PATH only, so its Python never shadows Xcode's.
-      - name: Build the window tests
-        id: window-tests
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && (inputs.window || inputs.update) }}
+      - name: Build the end-to-end tests
+        id: e2e-tests
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && (inputs.e2e || inputs.update) }}
         working-directory: macos
         env:
-          PREBUILT_EXECUTABLE: ${{ runner.temp }}/window-pieces/SymphonyBar
+          PREBUILT_EXECUTABLE: ${{ runner.temp }}/e2e-pieces/SymphonyBar
         run: |
           only=""; if [ "$CLEAN" = true ]; then only="--clean"; fi
-          rm -rf "$RUNNER_TEMP/window-pieces"; mkdir -p "$RUNNER_TEMP/window-pieces"
+          rm -rf "$RUNNER_TEMP/e2e-pieces"; mkdir -p "$RUNNER_TEMP/e2e-pieces"
           bash "$GITHUB_WORKSPACE/scripts/ci/build-store.sh" app "$PREBUILT_EXECUTABLE" $only
           export PATH="$PATH:/opt/homebrew/bin"
           command -v xcodegen > /dev/null 2>&1 || brew install xcodegen
           xcodegen generate --spec UITests/project.yml --quiet
           rm -rf "$RUNNER_TEMP/update-ui-tests"
-          time xcodebuild build-for-testing -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -quiet
+          time xcodebuild build-for-testing -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -quiet
 
       # The end-to-end tests a ticket's run takes on its Mac host (.symphony/manifest.yml, products[].e2e), so one that fails
       # there fails here first: before the merge, and on main before a release.
-      - name: Test the app's window
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.window && steps.window-tests.outcome == 'success' }}
+      - name: Run the app's end-to-end tests
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.e2e && steps.e2e-tests.outcome == 'success' }}
         shell: bash scripts/ci/desktop-lock.sh --wait 30 --limit 15 -- bash -e {0}
         timeout-minutes: 45
         run: |
           cd macos
-          rm -rf "$RUNNER_TEMP/window-tests.xcresult"
-          time xcodebuild test-without-building -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeTests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -resultBundlePath "$RUNNER_TEMP/window-tests.xcresult"
+          rm -rf "$RUNNER_TEMP/e2e-tests.xcresult"
+          time xcodebuild test-without-building -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -only-testing:SymphonyE2ETests/HomeTests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -resultBundlePath "$RUNNER_TEMP/e2e-tests.xcresult"
 
-      - name: Upload the window tests' results
-        if: ${{ failure() && inputs.window }}
+      - name: Upload the end-to-end tests' results
+        if: ${{ failure() && inputs.e2e }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: window-tests
-          path: ${{ runner.temp }}/window-tests.xcresult
+          name: e2e-tests
+          path: ${{ runner.temp }}/e2e-tests.xcresult
           if-no-files-found: ignore
           retention-days: 7
 
       # The test runs the app, signs with a throwaway identity on the keychain search list and
       # trusts it, and its XCUITests click the app's menu and alerts, so it holds the desktop.
       - name: Test update, restart and rollback
-        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.update && steps.update-pieces.outcome == 'success' && steps.window-tests.outcome == 'success' }}
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.update && steps.update-pieces.outcome == 'success' && steps.e2e-tests.outcome == 'success' }}
         shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 25 -- bash -e {0}
         timeout-minutes: 40
         env:

@@ -61,7 +61,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, AppServices, BaseSuites, DesktopJobs, Git, Mcp, Prepare}
+  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
   alias SymphonyElixir.Runner.{KnownFacts, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
   alias SymphonyElixir.Runner.{UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
@@ -91,8 +91,8 @@ defmodule SymphonyElixir.Runner.Walk do
   default), `session_options` (more options for its sessions), `run_token` (reads the token,
   `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), `desktop_socket`
   (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
-  exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs, and a
-  failing one again where the ticket branched, `SymphonyElixir.Runner.BaseSuites`),
+  exists, the End-to-end tests step runs the suites that need the desktop as desktop jobs, and the
+  agent's `run_e2e_tests` tool some of their tests, `SymphonyElixir.AgentTools.RunEndToEndTests`),
   `agent_socket` (the host agent's socket, `SymphonyElixir.Runner.UiSessions.agent_socket_path/1`,
   which relays a QA run's UI sessions the sandbox cannot open itself and starts its app services),
   `app_services` (a module with `start/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
@@ -292,7 +292,7 @@ defmodule SymphonyElixir.Runner.Walk do
       prompt: spec["prompt"] || "",
       path_unlocks: path_unlocks(spec["path_unlocks"]),
       session_id: get_in(spec, ["session", "resume_id"]),
-      e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket), run_command),
+      e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
       agent_socket: Keyword.get(options, :agent_socket),
       app_services: Keyword.get(options, :app_services, AppServices),
       run_services: Keyword.put(Keyword.get(options, :run_services, []), :report_buffer, report_buffer),
@@ -364,18 +364,16 @@ defmodule SymphonyElixir.Runner.Walk do
   defp stop_app_services(_context), do: :ok
 
   # On a macOS host the agent serves the desktop socket, and the end-to-end suites that need the
-  # desktop run as its desktop jobs; one that fails runs on the commit the ticket branched from too
-  # (`SymphonyElixir.Runner.BaseSuites`).
-  defp e2e_tests_opts(socket, run_command) when is_binary(socket) do
+  # desktop run as its desktop jobs.
+  defp e2e_tests_opts(socket) when is_binary(socket) do
     if File.exists?(socket) do
-      desktop_jobs = &DesktopJobs.run(socket, &1, &2, &3)
-      [desktop_jobs: desktop_jobs, base_suite: &BaseSuites.run(&1, &2, &3, desktop_jobs: desktop_jobs, run_command: run_command)]
+      [desktop_jobs: &DesktopJobs.run(socket, &1, &2, &3)]
     else
       []
     end
   end
 
-  defp e2e_tests_opts(nil, _run_command), do: []
+  defp e2e_tests_opts(nil), do: []
 
   defp host, do: if(match?({:unix, :darwin}, :os.type()), do: :macos, else: :linux)
 
@@ -630,7 +628,8 @@ defmodule SymphonyElixir.Runner.Walk do
           workspace: context.workspace,
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
           on_question: &asked(owner, &1, &2, context.answers),
-          path_unlocks: context.path_unlocks
+          path_unlocks: context.path_unlocks,
+          desktop_jobs: Keyword.get(context.e2e_tests_opts, :desktop_jobs)
         ),
         context.session_options
       )

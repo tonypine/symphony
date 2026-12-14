@@ -72,6 +72,7 @@ defmodule SymphonyElixir.Tracker do
               {:ok, [term()], [{String.t(), term()}]} | {:error, term()}
   @callback fetch_issue_states_by_ids([String.t()]) :: {:ok, [term()]} | {:error, term()}
   @callback update_issue_description(String.t(), String.t()) :: :ok | {:error, term()}
+  @callback update_issue_title(String.t(), String.t()) :: :ok | {:error, term()}
   @callback create_comment(String.t(), String.t()) :: :ok | {:error, term()}
   @callback update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
   @callback add_issue_label(String.t(), String.t()) :: :ok | {:error, term()}
@@ -195,6 +196,11 @@ defmodule SymphonyElixir.Tracker do
   @spec update_issue_description(String.t(), String.t()) :: :ok | {:error, term()}
   def update_issue_description(issue_id, description) when is_binary(issue_id) and is_binary(description),
     do: on_linear(issue_id, :ok, &adapter().update_issue_description(&1, description))
+
+  @doc "Replaces the issue's title with `title`. A ticket with no `linear` reference has nothing to write."
+  @spec update_issue_title(String.t(), String.t()) :: :ok | {:error, term()}
+  def update_issue_title(issue_id, title) when is_binary(issue_id) and is_binary(title),
+    do: on_linear(issue_id, :ok, &adapter().update_issue_title(&1, title))
 
   @doc "Posts `body` on the issue as a reply under the comment `parent_comment_id`."
   @spec create_reply(String.t(), String.t(), String.t()) :: :ok | {:error, term()}

@@ -225,7 +225,7 @@ jobs:
         working-directory: macos
         run: |
           xcodegen generate --spec UITests/project.yml --quiet
-          xcodebuild build -quiet -project UITests/SymphonyWindowTests.xcodeproj -target QaFixture -configuration Debug \
+          xcodebuild build -quiet -project UITests/SymphonyE2ETests.xcodeproj -target QaFixture -configuration Debug \
             SYMROOT="$RUNNER_TEMP/qa-fixture"
           rm -rf /tmp/symphony-qa-fixture && mkdir -p /tmp/symphony-qa-fixture
           ditto "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app" /tmp/symphony-qa-fixture/QaFixture.app
@@ -244,7 +244,7 @@ jobs:
         timeout-minutes: 40
         env:
           TMPDIR: ${{ runner.temp }}
-        # Under the lock, so no window test registers or opens its own QaFixture meanwhile: Mac2
+        # Under the lock, so no end-to-end test registers or opens its own QaFixture meanwhile: Mac2
         # launches the app, and opens its qa-fixture:// views, by bundle id, so the build above must
         # be the only one Launch Services knows.
         run: |

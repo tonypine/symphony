@@ -1,0 +1,278 @@
+﻿2026-12-11T03:34:45.3284012Z Current runner version: '2.338.2'
+2026-12-11T03:35:01.4806131Z No containers need to be restarted.
+2026-12-11T03:35:01.4806312Z 
+2026-12-11T03:35:01.4806432Z No user sessions are running outdated binaries.
+2026-12-11T03:35:01.4806611Z 
+2026-12-11T03:35:01.4806787Z No VM guests are running outdated hypervisor (qemu) binaries on this host.
+2026-12-11T03:35:02.7398872Z apt-install: installed on attempt 1
+2026-12-11T03:35:02.7461600Z kernel.apparmor_restrict_unprivileged_userns = 0
+2026-12-11T03:35:02.7502096Z ##[group]Run set -o pipefail
+2026-12-11T03:35:02.7502314Z [36;1mset -o pipefail[0m
+2026-12-11T03:35:02.7502531Z [36;1mtime mix test --cover --partitions 4 2>&1 | tee "$RUNNER_TEMP/test.log"[0m
+2026-12-11T03:35:02.7530916Z shell: /usr/bin/bash -e {0}
+2026-12-11T03:35:02.7531077Z env:
+2026-12-11T03:35:02.7531199Z   MISE_LOG_LEVEL: info
+2026-12-11T03:35:02.7532648Z   MISE_GITHUB_TOKEN: ***
+2026-12-11T03:35:02.7532838Z   MISE_TRUSTED_CONFIG_PATHS: /home/runner/work/symphony/symphony
+2026-12-11T03:35:02.7533041Z   MISE_YES: 1
+2026-12-11T03:35:02.7533208Z   GOBIN: /home/runner/.local/share/mise/installs/go/1.26.11/bin
+2026-12-11T03:35:02.7533436Z   GOROOT: /home/runner/.local/share/mise/installs/go/1.26.11
+2026-12-11T03:35:02.7533716Z   MIX_ARCHIVES: /home/runner/.local/share/mise/installs/elixir/1.19.5-otp-28/.mix/archives
+2026-12-11T03:35:02.7534021Z   MIX_HOME: /home/runner/.local/share/mise/installs/elixir/1.19.5-otp-28/.mix
+2026-12-11T03:35:02.7534255Z   MIX_TEST_PARTITION: 2
+2026-12-11T03:35:02.7534418Z ##[endgroup]
+2026-12-11T03:35:03.2281809Z Compiling 651 files (.ex)
+2026-12-11T03:35:25.6817201Z Generated symphony_elixir app
+2026-12-11T03:35:25.7396774Z Cover compiling modules ...
+2026-12-11T03:35:45.9359742Z warning: the following files do not match any of the configured `:test_load_filters` / `:test_ignore_filters`:
+2026-12-11T03:35:45.9360144Z 
+2026-12-11T03:35:45.9360267Z test/fixtures/inbox/backfilled_questions.exs
+2026-12-11T03:35:45.9360543Z test/fixtures/inbox/situation.exs
+2026-12-11T03:35:45.9360813Z test/fixtures/remote_run_e2e/mac_repo/lib/greet.ex
+2026-12-11T03:35:45.9361102Z test/fixtures/remote_run_e2e/mac_repo/mix.exs
+2026-12-11T03:35:45.9361405Z test/fixtures/remote_run_e2e/mac_repo/test/greet_check.exs
+2026-12-11T03:35:45.9361721Z test/fixtures/run_store/write_pre_epic_1_store.exs
+2026-12-11T03:35:45.9361991Z test/support/fake_tailscale.exs
+2026-12-11T03:35:45.9362532Z test/support/host_dispatch_double.exs
+2026-12-11T03:35:45.9362722Z test/support/pr_watch_parity.exs
+2026-12-11T03:35:45.9362820Z 
+2026-12-11T03:35:45.9362999Z This might indicate a typo in a test file name (for example, using "foo_tests.exs" instead of "foo_test.exs").
+2026-12-11T03:35:45.9363213Z 
+2026-12-11T03:35:45.9363350Z See the configuration for `:test_pattern` under `mix help test` for more information.
+2026-12-11T03:35:45.9363537Z 
+2026-12-11T03:35:47.6844580Z Running ExUnit with seed: 644321, max_cases: 8
+2026-12-11T03:35:47.6911968Z Excluding tags: [:keychain, :appkit_dialog, :srt_profile, :real_claude, :ui_adapter_conformance, :qa_dashboard_e2e, :seatbelt]
+2026-12-11T03:35:47.6935093Z 
+2026-12-11T03:35:49.7856833Z .............................................................................................................................................................    warning: module attribute @active_states was set but never used
+2026-12-11T03:35:49.7876234Z     │
+2026-12-11T03:35:49.7900605Z   6 │   @active_states ["Todo", "In Progress", "Code Review", "Rework"]
+2026-12-11T03:35:49.7930106Z     │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+2026-12-11T03:35:49.7955870Z     │
+2026-12-11T03:35:49.7956845Z     └─ test/symphony_elixir/start_issue_test.exs:6: SymphonyElixir.StartIssueTest (module)
+2026-12-11T03:35:49.7957418Z 
+2026-12-11T03:35:51.1216591Z ...................................................    warning: module attribute @active_states was set but never used
+2026-12-11T03:35:51.1217560Z     │
+2026-12-11T03:35:51.1225771Z  13 │   @active_states ["Todo", "In Progress", "Code Review", "QA", "CI Fix", "Merging", "Rework"]
+2026-12-11T03:35:51.1230258Z     │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+2026-12-11T03:35:51.1230832Z     │
+2026-12-11T03:35:51.1231489Z     └─ test/symphony_elixir/orchestrator_slots_test.exs:13: SymphonyElixir.OrchestratorSlotsTest (module)
+2026-12-11T03:35:51.1245335Z 
+2026-12-11T03:35:52.3596414Z ....................    warning: unused alias TicketObservation
+2026-12-11T03:35:52.3615305Z     │
+2026-12-11T03:35:52.3616068Z   5 │   alias SymphonyElixir.{Messages, TicketObservation, TicketPlan, TicketPullRequest, TicketState}
+2026-12-11T03:35:52.3616649Z     │   ~
+2026-12-11T03:35:52.3617021Z     │
+2026-12-11T03:35:52.3617434Z     └─ test/symphony_elixir/pr_review_poller_test.exs:5:3
+2026-12-11T03:35:52.3617758Z 
+2026-12-11T03:35:54.9901061Z .................................................................................................................    warning: module attribute @active_states was set but never used
+2026-12-11T03:35:54.9902983Z     │
+2026-12-11T03:35:54.9904041Z   7 │   @active_states ["Todo", "In Progress", "Rework"]
+2026-12-11T03:35:54.9905249Z     │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+2026-12-11T03:35:54.9905766Z     │
+2026-12-11T03:35:54.9906311Z     └─ test/symphony_elixir/orchestrator_operator_stop_test.exs:7: SymphonyElixir.OrchestratorOperatorStopTest (module)
+2026-12-11T03:35:54.9906796Z 
+2026-12-11T03:35:55.8855239Z ................    warning: unused alias TicketObservation
+2026-12-11T03:35:55.8855879Z     │
+2026-12-11T03:35:55.8856269Z   5 │   alias SymphonyElixir.{QualityGate, TicketObservation, TicketState}
+2026-12-11T03:35:55.8856650Z     │   ~
+2026-12-11T03:35:55.8856840Z     │
+2026-12-11T03:35:55.8857180Z     └─ test/symphony_elixir/orchestrator_dispatch_source_test.exs:5:3
+2026-12-11T03:35:55.8857437Z 
+2026-12-11T03:35:57.4794496Z ......................................................................................................find_limit: a find of the crowd's lines answered in 8 ms, 0 ms per element (bound 5000 ms)
+2026-12-11T03:35:58.9718560Z .....................................warning: setting `adapter` to a function is deprecated in favour of setting it to a module
+2026-12-11T03:35:58.9719548Z   (req 0.7.4) lib/req/request.ex:1069: Req.Request.adapter/1
+2026-12-11T03:35:58.9720742Z   (req 0.7.4) lib/req/request.ex:1053: Req.Request.run_request/2
+2026-12-11T03:35:58.9730000Z   (req 0.7.4) lib/req/request.ex:997: Req.Request.run/1
+2026-12-11T03:35:58.9730811Z   (symphony_elixir 0.0.1) lib/symphony_elixir/runner/run_api_client.ex:129: SymphonyElixir.Runner.RunApiClient.request/4
+2026-12-11T03:35:58.9731767Z   (symphony_elixir 0.0.1) lib/symphony_elixir/runner/run_api_client.ex:101: SymphonyElixir.Runner.RunApiClient.call_tool/3
+2026-12-11T03:35:58.9732607Z   (symphony_elixir 0.0.1) lib/symphony_elixir/runner/mcp.ex:228: SymphonyElixir.Runner.Mcp.forward/3
+2026-12-11T03:35:58.9733830Z   test/symphony_elixir/runner/mcp_test.exs:385: SymphonyElixir.Runner.McpTest."test the files the ledger tool attaches, with the docker sandbox's own folders files that together fill one request through Cloudflare are sent; a byte more is refused before anything is sent"/1
+2026-12-11T03:35:58.9735186Z   (ex_unit 1.19.5) lib/ex_unit/runner.ex:528: ExUnit.Runner.exec_test/2
+2026-12-11T03:35:58.9735979Z   (stdlib 7.3) timer.erl:599: :timer.tc/2
+2026-12-11T03:35:58.9736539Z   (ex_unit 1.19.5) lib/ex_unit/runner.ex:450: anonymous fn/6 in ExUnit.Runner.spawn_test_monitor/4
+2026-12-11T03:35:58.9736872Z 
+2026-12-11T03:36:02.3824275Z .......................................................................................................................................................    warning: module attribute @active_states was set but never used
+2026-12-11T03:36:02.3825551Z     │
+2026-12-11T03:36:02.3831718Z  10 │   @active_states ["Todo", "In Progress", "Merging", "Rework", @waiting]
+2026-12-11T03:36:02.3835844Z     │   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+2026-12-11T03:36:02.3836340Z     │
+2026-12-11T03:36:02.3837012Z     └─ test/symphony_elixir/dispatch/candidates_test.exs:10: SymphonyElixir.Dispatch.CandidatesTest (module)
+2026-12-11T03:36:02.3837916Z 
+2026-12-11T03:36:02.3862349Z     warning: unused alias TicketObservation
+2026-12-11T03:36:02.3862786Z     │
+2026-12-11T03:36:02.3863232Z   7 │   alias SymphonyElixir.{TicketObservation, TicketState}
+2026-12-11T03:36:02.3863705Z     │   ~
+2026-12-11T03:36:02.3863999Z     │
+2026-12-11T03:36:02.3864889Z     └─ test/symphony_elixir/dispatch/candidates_test.exs:7:3
+2026-12-11T03:36:02.3865220Z 
+2026-12-11T03:36:02.7426620Z .find_limit: a find of the crowd's lines answered in 65 ms, no element described (bound 5000 ms)
+2026-12-11T03:36:02.9133755Z ..    warning: default values for the optional arguments in the private function symphony/2 are never used
+2026-12-11T03:36:02.9134724Z     │
+2026-12-11T03:36:02.9135437Z   7 │   defp symphony(repos, issues \\ %{"provider" => "memory"}) do
+2026-12-11T03:36:02.9135936Z     │        ~
+2026-12-11T03:36:02.9136314Z     │
+2026-12-11T03:36:02.9136894Z     └─ test/symphony_elixir/repo_prefix_test.exs:7:8: SymphonyElixir.RepoPrefixTest (module)
+2026-12-11T03:36:02.9137355Z 
+2026-12-11T03:36:08.8886999Z ...............................TP-921/TP-891, by poll and by webhook (8 actions): TP-1 closed out (Done); TP-2 QA, R9 wait
+2026-12-11T03:36:08.9476662Z .TP-917, by poll and by webhook (12 actions): TP-1 closed out (Done)
+2026-12-11T03:36:08.9981516Z .TP-896, by poll and by webhook (9 actions): TP-1 closed out (Done)
+2026-12-11T03:36:09.0351086Z .TP-920/TP-892, by poll and by webhook (7 actions): TP-1 QA, R27 dispatch
+2026-12-11T03:36:09.1112881Z .a check that keeps failing (D15 (c)), by poll and by webhook (18 actions): TP-1 QA, R27 dispatch
+2026-12-11T03:36:09.1675979Z .TP-886, by poll and by webhook (11 actions): TP-1 closed out (Done); TP-2 closed out (Done)
+2026-12-11T03:36:09.2453279Z .TP-903, by poll and by webhook (11 actions): TP-1 closed out (Done); TP-2 closed out (Done)
+2026-12-11T03:36:09.3171373Z .two tickets racing for SPEC.md (D14), by poll and by webhook (10 actions): TP-1 closed out (Done); TP-2 closed out (Done)
+2026-12-11T03:36:09.5124620Z .......hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:36:09.5125323Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:36:09.5125995Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:36:09.5126360Z hint: call:
+2026-12-11T03:36:09.5126538Z hint:
+2026-12-11T03:36:09.5126782Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:36:09.5126989Z hint:
+2026-12-11T03:36:09.5127206Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:36:09.5127639Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:36:09.5127966Z hint:
+2026-12-11T03:36:09.5128149Z hint: 	git branch -m <name>
+2026-12-11T03:36:09.5128361Z hint:
+2026-12-11T03:36:09.5128641Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:36:09.7315392Z ..hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:36:09.7315831Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:36:09.7316117Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:36:09.7316361Z hint: call:
+2026-12-11T03:36:09.7316494Z hint:
+2026-12-11T03:36:09.7316651Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:36:09.7316823Z hint:
+2026-12-11T03:36:09.7316998Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:36:09.7317362Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:36:09.7317701Z hint:
+2026-12-11T03:36:09.7317893Z hint: 	git branch -m <name>
+2026-12-11T03:36:09.7318106Z hint:
+2026-12-11T03:36:09.7318404Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:36:09.7563269Z Cloning into '/tmp/symphony-elixir-remote-containment-271235/peer'...
+2026-12-11T03:36:09.7606635Z done.
+2026-12-11T03:36:10.1297235Z ..hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:36:10.1297670Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:36:10.1298217Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:36:10.1298440Z hint: call:
+2026-12-11T03:36:10.1298563Z hint:
+2026-12-11T03:36:10.1298720Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:36:10.1298901Z hint:
+2026-12-11T03:36:10.1299076Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:36:10.1299572Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:36:10.1299957Z hint:
+2026-12-11T03:36:10.1300079Z hint: 	git branch -m <name>
+2026-12-11T03:36:10.1300217Z hint:
+2026-12-11T03:36:10.1300508Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:36:10.1556786Z Cloning into '/tmp/symphony-elixir-remote-containment-310722/peer'...
+2026-12-11T03:36:10.1598849Z done.
+2026-12-11T03:36:10.9252065Z ..hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:36:10.9252452Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:36:10.9252835Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:36:10.9253090Z hint: call:
+2026-12-11T03:36:10.9253214Z hint:
+2026-12-11T03:36:10.9253372Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:36:10.9253548Z hint:
+2026-12-11T03:36:10.9253721Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:36:10.9253995Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:36:10.9254230Z hint:
+2026-12-11T03:36:10.9254348Z hint: 	git branch -m <name>
+2026-12-11T03:36:10.9254516Z hint:
+2026-12-11T03:36:10.9254904Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:36:10.9539868Z Cloning into '/tmp/symphony-elixir-remote-containment-264932/peer'...
+2026-12-11T03:36:10.9583437Z done.
+2026-12-11T03:36:11.2793358Z ..hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:36:11.2794010Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:36:11.2794300Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:36:11.2794515Z hint: call:
+2026-12-11T03:36:11.2794633Z hint:
+2026-12-11T03:36:11.2794959Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:36:11.2795137Z hint:
+2026-12-11T03:36:11.2795347Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:36:11.2795742Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:36:11.2796035Z hint:
+2026-12-11T03:36:11.2796209Z hint: 	git branch -m <name>
+2026-12-11T03:36:11.2796356Z hint:
+2026-12-11T03:36:11.2796597Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:36:11.3041570Z Cloning into '/tmp/symphony-elixir-remote-containment-264996/peer'...
+2026-12-11T03:36:11.3083761Z done.
+2026-12-11T03:36:11.6146754Z .hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:36:11.6147287Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:36:11.6147652Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:36:11.6147872Z hint: call:
+2026-12-11T03:36:11.6147988Z hint:
+2026-12-11T03:36:11.6148145Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:36:11.6148325Z hint:
+2026-12-11T03:36:11.6148496Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:36:11.6148776Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:36:11.6148992Z hint:
+2026-12-11T03:36:11.6149109Z hint: 	git branch -m <name>
+2026-12-11T03:36:11.6149252Z hint:
+2026-12-11T03:36:11.6149527Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:36:11.6512818Z Cloning into '/tmp/symphony-elixir-remote-containment-311042/peer'...
+2026-12-11T03:36:11.6555831Z done.
+2026-12-11T03:36:11.9143931Z .hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-11T03:36:11.9144323Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-11T03:36:11.9144610Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-11T03:36:11.9145084Z hint: call:
+2026-12-11T03:36:11.9145200Z hint:
+2026-12-11T03:36:11.9145359Z hint: 	git config --global init.defaultBranch <name>
+2026-12-11T03:36:11.9145543Z hint:
+2026-12-11T03:36:11.9145773Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-11T03:36:11.9146135Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-11T03:36:11.9146412Z hint:
+2026-12-11T03:36:11.9146587Z hint: 	git branch -m <name>
+2026-12-11T03:36:11.9146736Z hint:
+2026-12-11T03:36:11.9146992Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-11T03:36:11.9396156Z Cloning into '/tmp/symphony-elixir-remote-containment-311074/peer'...
+2026-12-11T03:36:11.9438710Z done.
+2026-12-11T03:36:12.5637741Z .....
+2026-12-11T03:36:12.5657059Z 
+2026-12-11T03:36:12.5657534Z   1) test TP-1560: a merged parent waits on its one sub-ticket, and closes once the Director cancels it (SymphonyElixir.QaSeedTest)
+2026-12-11T03:36:12.5658152Z      test/symphony_elixir/qa_seed_test.exs:155
+2026-12-11T03:36:12.5658479Z      Expected false or nil, got true
+2026-12-11T03:36:12.5658823Z      code: refute RunStore.merged_wait?("qa-seed-114")
+2026-12-11T03:36:12.5659142Z      stacktrace:
+2026-12-11T03:36:12.5659418Z        test/symphony_elixir/qa_seed_test.exs:204: (test)
+2026-12-11T03:36:12.5659632Z 
+2026-12-11T03:37:30.2511219Z ...................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................symphony-mcp-shim transport event=socket_recv_stopped reason=:closed
+2026-12-11T03:37:30.8326300Z .......symphony-mcp-shim transport event=socket_recv_stopped reason=:closed
+2026-12-11T03:37:55.6783767Z ........................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+2026-12-11T03:37:55.6785515Z Finished in 127.9 seconds (20.6s async, 107.3s sync)
+2026-12-11T03:37:55.6791565Z 2713 tests, 1 failure
+2026-12-11T03:37:55.6791753Z 
+2026-12-11T03:37:55.6810127Z Exporting cover results ...
+2026-12-11T03:37:55.6810775Z 
+2026-12-11T03:37:57.5224691Z Run "mix test.coverage" once all exports complete
+2026-12-11T03:37:57.5755227Z 
+2026-12-11T03:37:57.5755714Z real	2m54.817s
+2026-12-11T03:37:57.5755909Z user	4m52.502s
+2026-12-11T03:37:57.5756038Z sys	0m35.131s
+2026-12-11T03:37:57.5767975Z ##[error]Process completed with exit code 2.
+2026-12-11T03:37:57.5820144Z ##[group]Run scripts/ci/annotate-test-failures.sh "$RUNNER_TEMP/test.log"
+2026-12-11T03:37:57.5820468Z [36;1mscripts/ci/annotate-test-failures.sh "$RUNNER_TEMP/test.log"[0m
+2026-12-11T03:37:57.5848517Z shell: /usr/bin/bash -e {0}
+2026-12-11T03:37:57.5848666Z env:
+2026-12-11T03:37:57.5848788Z   MISE_LOG_LEVEL: info
+2026-12-11T03:37:57.5850214Z   MISE_GITHUB_TOKEN: ***
+2026-12-11T03:37:57.5850405Z   MISE_TRUSTED_CONFIG_PATHS: /home/runner/work/symphony/symphony
+2026-12-11T03:37:57.5850613Z   MISE_YES: 1
+2026-12-11T03:37:57.5850780Z   GOBIN: /home/runner/.local/share/mise/installs/go/1.26.11/bin
+2026-12-11T03:37:57.5851008Z   GOROOT: /home/runner/.local/share/mise/installs/go/1.26.11
+2026-12-11T03:37:57.5851286Z   MIX_ARCHIVES: /home/runner/.local/share/mise/installs/elixir/1.19.5-otp-28/.mix/archives
+2026-12-11T03:37:57.5851589Z   MIX_HOME: /home/runner/.local/share/mise/installs/elixir/1.19.5-otp-28/.mix
+2026-12-11T03:37:57.5851804Z ##[endgroup]
+2026-12-11T03:37:57.5963134Z ##[error]  1) test TP-1560: a merged parent waits on its one sub-ticket, and closes once the Director cancels it (SymphonyElixir.QaSeedTest)
+     test/symphony_elixir/qa_seed_test.exs:155
+     Expected false or nil, got true
+     code: refute RunStore.merged_wait?("qa-seed-114")
+     stacktrace:
+       test/symphony_elixir/qa_seed_test.exs:204: (test)
+
+...................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................symphony-mcp-shim transport event=socket_recv_stopped reason=:closed
+.......symphony-mcp-shim transport event=socket_recv_stopped reason=:closed
+........................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+2026-12-11T03:37:57.5967056Z ##[error]2713 tests, 1 failure
+2026-12-11T03:37:57.6028478Z Post job cleanup.
+2026-12-11T03:37:57.6604151Z [command]/usr/bin/git version
+2026-12-11T03:37:57.6670699Z git version 2.56.1
+2026-12-11T03:37:57.6695550Z Temporarily overriding HOME='/home/runner/work/_temp/463fad00-f3b0-4c8d-b761-ab82f8e72676' before making global git config changes
+2026-12-11T03:37:57.6696396Z Adding repository directory to the temporary git global config as a safe directory

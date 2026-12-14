@@ -43,6 +43,14 @@ defmodule SymphonyElixir.Linear.Adapter do
   }
   """
 
+  @update_title_mutation """
+  mutation SymphonyUpdateIssueTitle($issueId: String!, $title: String!) {
+    issueUpdate(id: $issueId, input: {title: $title}) {
+      success
+    }
+  }
+  """
+
   @update_state_mutation """
   mutation SymphonyUpdateIssueState($issueId: String!, $stateId: String!) {
     issueUpdate(id: $issueId, input: {stateId: $stateId}) {
@@ -377,6 +385,17 @@ defmodule SymphonyElixir.Linear.Adapter do
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :issue_update_failed}
+    end
+  end
+
+  @spec update_issue_title(String.t(), String.t()) :: :ok | {:error, term()}
+  def update_issue_title(issue_id, title) when is_binary(issue_id) and is_binary(title) do
+    with {:ok, response} <- client_module().graphql(@update_title_mutation, %{issueId: issue_id, title: title}),
+         true <- get_in(response, ["data", "issueUpdate", "success"]) == true do
+      :ok
+    else
+      {:error, reason} -> {:error, reason}
+      _failed -> {:error, :issue_update_failed}
     end
   end
 

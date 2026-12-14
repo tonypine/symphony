@@ -67,6 +67,15 @@ defmodule SymphonyElixir.StepList do
   def e2e_products(%RepoManifest{products: products}), do: Enum.filter(products, &match?(%Product{e2e: %Product.E2e{}}, &1))
 
   @doc """
+  The globs of the end-to-end suites' own files (`products[].e2e.test_files`), which only their
+  suites read: no test runner takes them as sources (`SymphonyElixir.TestRunner`'s related tier)
+  and no toolchain entry counts them among the files under its `dir`
+  (`SymphonyElixir.StepList.Inputs`).
+  """
+  @spec e2e_test_files(RepoManifest.t()) :: [String.t()]
+  def e2e_test_files(%RepoManifest{} = manifest), do: Enum.flat_map(e2e_products(manifest), & &1.e2e.test_files)
+
+  @doc """
   The products whose whole end-to-end suite a change to `files` (relative to the workspace) runs:
   those with a suite whose path a file is under (a product at `.` holds every file), and every one
   with a suite when the manifest itself changed.

@@ -15,7 +15,7 @@ import (
 
 // screenScript gives the login session a screen that holds the Symphony app's window, when its own
 // is smaller: a Mac VM's guest starts at 1024x768 whatever screen its VM has (tart), and macOS shrinks a
-// window to the screen it opens on, so a window test finds less in it than the app shows.
+// window to the screen it opens on, so an end-to-end test finds less in it than the app shows.
 //
 //go:embed screen.swift
 var screenScript string

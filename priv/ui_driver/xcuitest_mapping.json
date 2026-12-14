@@ -1,0 +1,43 @@
+{
+  "description": "Each XCUITest case of the old QA driver (retired from macos/UITests/SymphonyE2ETests, on the QaFixture app) and the UI adapter conformance case that checks the same behaviour through the protocol (test/support/ui_adapter_window_checks.exs, run by test/ui_adapters/conformance/window_checks_test.exs on the macOS adapter's window_pads fixtures). The appearance cases check the macOS adapter's way of setting an appearance (a launch argument), which replaced the injected library those XCUITest cases checked.",
+  "cases": [
+    { "xcuitest_case": "QaScrollTests.testAnEdgeScrollReachesTheEndOfAScrollViewPastThePagesItLoads", "pad": "scroll", "conformance_case": "scroll: an edge scroll reaches the end of a ScrollView past the pages it loads" },
+    { "xcuitest_case": "QaScrollTests.testAnEdgeScrollReachesTheLastRowOfAList", "pad": "scroll", "conformance_case": "scroll: an edge scroll reaches the last row of a List" },
+    { "xcuitest_case": "QaScrollTests.testAnEdgeScrollAtAPointScrollsTheListBackToItsFirstRow", "pad": "scroll", "conformance_case": "scroll: an edge scroll at a point scrolls the List back to its first row" },
+    { "xcuitest_case": "QaScrollTests.testADeltaScrollMovesTheListByAboutThePointsAskedForAndALineDeltaMovesItDown", "pad": "scroll", "conformance_case": "scroll: a delta scroll moves the List by about the points asked for, and a small one moves it down" },
+    { "xcuitest_case": "QaKeyTests.testCommandBracketRunsBackAndCommandOneRunsInbox", "pad": "key", "conformance_case": "key: command-[ runs Back and command-1 runs Inbox" },
+    { "xcuitest_case": "QaKeyTests.testCommandCommaOpensSettings", "pad": "key", "conformance_case": "key: command-comma opens Settings" },
+    { "xcuitest_case": "QaKeyTests.testCommandWClosesSettingsThenTheMainWindow", "pad": "key", "conformance_case": "key: command-W closes Settings, then the main window" },
+    { "xcuitest_case": "QaKeyTests.testAPlainKeyTypesTextIntoTheFocusedField", "pad": "key", "conformance_case": "key: a plain key types text into the focused field" },
+    { "xcuitest_case": "QaKeyTests.testAClickPressesAButtonAndSelectsAListRow", "pad": "key", "conformance_case": "key: a click presses a button and selects a list row" },
+    { "xcuitest_case": "QaKeyTests.testAClickOpensThePopoverAndAClickOutsideClosesIt", "pad": "key", "conformance_case": "key: a click opens the popover and a click outside closes it" },
+    { "xcuitest_case": "QaKeyTests.testAClickFoldsAControlDeepInALongPane", "pad": "deep", "conformance_case": "key: a click folds a control deep in a long pane" },
+    { "xcuitest_case": "QaKeyTests.testAClickOpensALinkInText", "pad": "key", "conformance_case": "key: a click opens a link in text" },
+    { "xcuitest_case": "QaDragTests.testADragFromAnElementToAPointArrivesAsOneMouseDragEndingWhereItWasAimed", "pad": "drag", "conformance_case": "drag: from an element to a point, one mouse drag ending where it was aimed" },
+    { "xcuitest_case": "QaDragTests.testADragFromAPointToAnElementEndsAtTheElementsCentre", "pad": "drag", "conformance_case": "drag: from a point to an element, ending at the element's centre" },
+    { "xcuitest_case": "QaDragTests.testADragToAPointOffTheAppIsRefusedAndSendsNothing", "pad": "drag", "conformance_case": "drag: to a point off the app, refused, sending nothing" },
+    { "xcuitest_case": "QaAppearanceTests.testDarkSetsTheDarkAppearance", "pad": "appearance", "conformance_case": "appearance: dark sets the dark appearance" },
+    { "xcuitest_case": "QaAppearanceTests.testLightSetsTheLightAppearance", "pad": "appearance", "conformance_case": "appearance: light sets the light appearance" },
+    { "xcuitest_case": "QaAppearanceTests.testNoAppearanceAskedForSetsNone", "pad": "appearance", "conformance_case": "appearance: none asked for sets none" }
+  ],
+  "tool_cases_description": "Each conformance tool case (test/support/ui_adapter_conformance.exs, run by test/ui_adapters/conformance/conformance_test.exs as \"tool <name>\") and the old QA tools whose job it proves the adapters keep.",
+  "tool_cases": [
+    { "tool_case": "ui_install", "old_tools": ["qa_build_release_pair", "qa_android_install"], "conformance_case": "tool ui_install" },
+    { "tool_case": "ui_update_feed", "old_tools": ["qa_build_release_pair", "qa_update_feed", "qa_relaunched_app"], "conformance_case": "tool ui_update_feed" },
+    { "tool_case": "ui_requests", "old_tools": ["qa_api_requests"], "conformance_case": "tool ui_requests" },
+    { "tool_case": "ui_catalog_list", "old_tools": ["qa_gallery"], "conformance_case": "tool ui_catalog_list" },
+    { "tool_case": "ui_catalog_draw", "old_tools": ["qa_gallery"], "conformance_case": "tool ui_catalog_draw" },
+    { "tool_case": "ui_open.catalog", "old_tools": ["qa_gallery_open"], "conformance_case": "tool ui_open.catalog" },
+    { "tool_case": "ui_look.crop", "old_tools": ["qa_crop"], "conformance_case": "tool ui_look.crop" },
+    { "tool_case": "ui_scroll.edge", "old_tools": ["qa_scroll"], "conformance_case": "tool ui_scroll.edge" },
+    { "tool_case": "ui_scroll.lines", "old_tools": ["qa_scroll"], "conformance_case": "tool ui_scroll.lines" },
+    { "tool_case": "ui_drag", "old_tools": ["qa_drag"], "conformance_case": "tool ui_drag" },
+    { "tool_case": "ui_upload", "old_tools": ["browser_file_upload", "browser_drop"], "conformance_case": "tool ui_upload" },
+    { "tool_case": "ui_upload.downloads", "old_tools": ["qa_android_put_file"], "conformance_case": "tool ui_upload.downloads" },
+    { "tool_case": "ui_dialog", "old_tools": ["browser_handle_dialog"], "conformance_case": "tool ui_dialog" },
+    { "tool_case": "ui_select", "old_tools": ["browser_select_option"], "conformance_case": "tool ui_select" },
+    { "tool_case": "ui_tabs", "old_tools": ["browser_tabs"], "conformance_case": "tool ui_tabs" },
+    { "tool_case": "ui_open.back", "old_tools": ["browser_navigate_back"], "conformance_case": "tool ui_open.back" },
+    { "tool_case": "ui_appearance.reduced_motion", "old_tools": ["browser_emulate_media"], "conformance_case": "tool ui_appearance.reduced_motion" }
+  ]
+}
