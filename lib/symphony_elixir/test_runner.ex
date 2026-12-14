@@ -462,10 +462,7 @@ defmodule SymphonyElixir.TestRunner do
         passed_with_no_test(read, output, command, finished)
 
       {:ok, {counts, failures, duration_ms}} ->
-        error =
-          if status != 0 and counts.failed == 0,
-            do: [command |> runner_error(no_failing_test_reason(command, status), output, :failed) |> coverage_gap(command)],
-            else: []
+        error = if status != 0 and counts.failed == 0, do: [no_failing_test_error(command, status, output)], else: []
 
         %{
           results: {counts, unsteady(failures, status), duration_ms || elapsed_ms},
@@ -514,8 +511,11 @@ defmodule SymphonyElixir.TestRunner do
 
   defp no_failing_test_reason(_command, status), do: "the command ended with exit status #{status} and no failing test"
 
-  defp coverage_gap(error, %{entry: %{"coverage" => true}}), do: Map.put(error, :coverage_gap, true)
-  defp coverage_gap(error, _command), do: error
+  # A coverage runner's says it is a coverage gap (`t:runner_error/0`).
+  defp no_failing_test_error(command, status, output) do
+    error = runner_error(command, no_failing_test_reason(command, status), output, :failed)
+    if command.entry["coverage"] == true, do: Map.put(error, :coverage_gap, true), else: error
+  end
 
   @doc """
   The last lines the runners whose coverage check of what changed failed printed (`coverage_gap`

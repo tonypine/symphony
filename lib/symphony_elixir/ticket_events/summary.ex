@@ -305,7 +305,13 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   # A run's test result, from the counts it recorded: the failures first, as they are what a person acts on.
   defp summary("tests.ran", payload, _event) do
-    counts = [failed_count(count(payload, :failed)), "#{count(payload, :passed) || 0} passed", skipped_count(count(payload, :skipped)), coverage_gap(field(payload, :coverage_gap))]
+    counts = [
+      failed_count(count(payload, :failed)),
+      "#{count(payload, :passed) || 0} passed",
+      skipped_count(count(payload, :skipped)),
+      coverage_gap(field(payload, :coverage_gap))
+    ]
+
     {"Tests ran: " <> Enum.join(present(counts), ", "), [duration(count(payload, :duration_ms))]}
   end
 
