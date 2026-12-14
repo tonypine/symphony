@@ -286,6 +286,24 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Map.delete(remembered, "received_at") == event
   end
 
+  test "SY-60: the code step's end is refused before it is forwarded while the run's own last run_tests left a coverage gap", context do
+    forwarding = start_client(context, tool_result(Jason.encode!(%{"event" => %{"id" => "event-1", "type" => "step.completed"}})))
+    code_passed = %{"type" => "step.completed", "payload" => %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}}
+    gap = %{passed: 2, failed: 0, files: ["test/a_test.exs"], failed_files: [], coverage_gap: ["cover.changed: App 50.00%, uncovered: lib/app.ex:2"]}
+    ReportBuffer.append("tests.ran", gap, nil, server: context.buffer)
+
+    assert %{"success" => false, "output" => output} = Mcp.forward_tool("ticket_record", code_passed, forwarding)
+    assert %{"error" => %{"reason" => "tests_not_passed", "message" => message}} = Jason.decode!(output)
+    assert message =~ "cover.changed: App 50.00%"
+    refute_received {:request, "POST", "/run-api/run-1/tools/ticket_record", _body}
+
+    # Another step's end goes through; so does the code step's once the file ran clean.
+    assert %{"success" => true} = Mcp.forward_tool("ticket_record", put_in(code_passed, ["payload", "step_id"], "handoff"), forwarding)
+    ReportBuffer.append("tests.ran", %{gap | coverage_gap: []}, nil, server: context.buffer)
+    assert %{"success" => true} = Mcp.forward_tool("ticket_record", code_passed, forwarding)
+    assert_received {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"payload" => %{"step_id" => "code"}}}
+  end
+
   describe "the files the ledger tool attaches, with the docker sandbox's own folders" do
     # The Linux sandbox as a run sees it: the clone in ~/workspace, and /tmp as its $TMPDIR.
     setup context do

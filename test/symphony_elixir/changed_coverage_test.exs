@@ -114,7 +114,8 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
     assert {:error, message} = ChangedCoverage.run([], deps(%{coverage: coverage}))
     assert message =~ "2 changed module(s) below 100% coverage: SymphonyElixir.Foo, SymphonyElixir.Foo.Helper."
-    assert message =~ "mix cover.changed <test files>"
+    # SY-60: the lever a coding run holds is the lasting map in mix.exs, not a command-line argument.
+    assert message =~ "mix.exs `cover_changed` `covering_tests`"
 
     lines = infos()
     assert "SymphonyElixir.Bar 100.00% (lib/symphony_elixir/bar.ex)" in lines
@@ -277,6 +278,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
   test "fails when no test file covers the changed modules" do
     assert {:error, message} = ChangedCoverage.run([], deps(%{test_files: fn -> [] end}))
     assert message =~ "no test file found for SymphonyElixir.Bar, SymphonyElixir.Foo, SymphonyElixir.Foo.Helper."
+    assert message =~ "mix.exs `cover_changed` `covering_tests`"
     refute_received {:run_parts, _parts, _modules}
   end
 

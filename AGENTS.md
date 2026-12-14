@@ -50,8 +50,9 @@ and the coverage run in one: don't run `mix test` on the same files before it. I
 `test/<path>_test.exs` of each changed `lib/<path>.ex` and the test files that name a changed
 module. When the branch deletes a test file, it also checks every module that test named at the
 merge-base, since the deleted file may have been their only coverage. When the tests that cover a
-module don't name it, pass them:
-`mix cover.changed <test files>`. It cover-compiles only the modules it checks, so it costs no more
+module don't name it, map its `lib/` file to them in `mix.exs`'s `cover_changed` `covering_tests`:
+they then run whenever the file changes, here and in a run's Changed tests step
+(`mix cover.changed <test files>` checks them once by hand). It cover-compiles only the modules it checks, so it costs no more
 than the same `mix test`. A test that failed runs first, alone, on the next run.
 
 Do not run `make all`, `make check`, `make coverage`, the full `mix test`, `mix test --stale` (it

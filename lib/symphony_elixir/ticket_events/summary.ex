@@ -305,7 +305,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   # A run's test result, from the counts it recorded: the failures first, as they are what a person acts on.
   defp summary("tests.ran", payload, _event) do
-    counts = [failed_count(count(payload, :failed)), "#{count(payload, :passed) || 0} passed", skipped_count(count(payload, :skipped))]
+    counts = [failed_count(count(payload, :failed)), "#{count(payload, :passed) || 0} passed", skipped_count(count(payload, :skipped)), coverage_gap(field(payload, :coverage_gap))]
     {"Tests ran: " <> Enum.join(present(counts), ", "), [duration(count(payload, :duration_ms))]}
   end
 
@@ -783,6 +783,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp skipped_count(skipped) when is_integer(skipped) and skipped > 0, do: "#{skipped} skipped"
   defp skipped_count(_skipped), do: nil
+
+  # A run whose coverage check of what changed failed with every test passed did not pass.
+  defp coverage_gap([_ | _]), do: "coverage below 100%"
+  defp coverage_gap(_none), do: nil
 
   defp formatted_count(formatted) when is_integer(formatted) and formatted > 0, do: plural(formatted, "file") <> " formatted"
   defp formatted_count(_formatted), do: nil

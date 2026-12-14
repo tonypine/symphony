@@ -22,7 +22,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   of the ticket (`unknown_finding`) or one already resolved (`already_resolved`, naming the
   resolution), or carrying no head that fixes it (`no_head`), a `check.proved` naming no check of the
   current plan (`unknown_check`, with the ids it `known`s), a `step.completed` `paused` on a
-  `question_id` that is not a question this run asked, open or answered (`unknown_question`), a proof naming a test the run's checkout
+  `question_id` that is not a question this run asked, open or answered (`unknown_question`), a
+  `step.completed` of the step `code` `passed` while the run's own last `run_tests` of a file in
+  the step's round failed or left a coverage gap (`tests_not_passed`,
+  `SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`), a proof naming a test the run's checkout
   lacks (`test_not_found`, a `check.proved` with `by: test` or an `evidence` whose `proof` has a
   `test`, looked up by `SymphonyElixir.QaPreCheck.missing_test/3`), a `parent` that is no event of the ticket (`unknown_parent`)
   and an artifact that is not a regular file under the workspace or the run's `$TMPDIR`
@@ -52,7 +55,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     WorkspaceHead
   }
 
-  alias SymphonyElixir.AgentTools.TicketRepo
+  alias SymphonyElixir.AgentTools.{RunTests, TicketRepo}
   alias SymphonyElixir.TicketEvents.{Event, Types}
 
   @max_limit 200
@@ -285,6 +288,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
          :ok <- finding(type, payload, stored, head),
          :ok <- check(type, payload, stored),
          :ok <- paused_on(type, payload, ticket, context),
+         :ok <- tests_hold_handoff(type, payload, ticket, context),
          :ok <- proof_test(type, payload, context),
          {:ok, parent} <- parent(type, Map.get(args, "parent"), stored),
          {:ok, sources} <- sources(type, Map.get(args, "artifacts"), context),
@@ -445,6 +449,19 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   defp paused_on(_type, _payload, _ticket, _context), do: :ok
+
+  # The `code` step ends `passed` only once the run's own last run_tests of each file passed, its
+  # coverage check of what changed included (`SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`).
+  # A forwarded call holds no workspace: the remote run's runner checks its own record before it
+  # forwards the end (`SymphonyElixir.Runner.Mcp`).
+  defp tests_hold_handoff("step.completed" = type, %{step_id: "code", outcome: "passed"}, ticket, %{workspace: workspace} = context) when is_binary(workspace) do
+    case RunTests.handoff_refusal(context, ticket) do
+      :ok -> :ok
+      {:refused, message} -> refusal("tests_not_passed", message, type)
+    end
+  end
+
+  defp tests_hold_handoff(_type, _payload, _ticket, _context), do: :ok
 
   defp unknown_question(type, id, question) do
     why = if question, do: "is not a question this run asked that is still open or answered", else: "is not a question of this ticket"

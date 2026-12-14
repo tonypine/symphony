@@ -81,7 +81,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   records it for the run and never through `ticket_record` (`tool: false`), so each one is a test
   run Symphony saw: how many tests `passed` and how many `failed` (both required), how many were
   `skipped` (skipped or excluded), how long they took (`duration_ms`), the test `files` that ran and
-  the `failed_files` among them. The tool reads them to let a file whose last run passed run once
+  the `failed_files` among them, and, when the runner's coverage check of what changed failed with
+  every test passed, the last lines it printed (`coverage_gap`: the modules below 100% and their
+  uncovered lines). The tool reads them to let a file whose last run passed run once
   per round of the `code` step, and a failed one run again up to 3 times, and a proof by a test
   counts only on such a run or a test step's (`SymphonyElixir.CheckProof`). A call of the
   `run_e2e_tests` tool (`SymphonyElixir.AgentTools.RunEndToEndTests`) records it too, with the
@@ -1015,6 +1017,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         files: {:list, {:string, 500}, 100},
         failed_files: {:list, {:string, 500}, 100},
         tests_not_run: @tests_not_run,
+        coverage_gap: {:list, {:string, 500}, 20},
         product: {:string, 200},
         tests: {:list, {:string, 500}, 100},
         failed_tests: {:list, {:string, 500}, 100}

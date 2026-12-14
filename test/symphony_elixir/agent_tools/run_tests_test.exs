@@ -167,6 +167,74 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     end
   end
 
+  describe "SY-60: the code step ends passed only once the run's own last run of each file passed" do
+    @covered %{@exunit | "run" => "mix cover.changed {files}"} |> Map.put("coverage", true)
+    @gap_line "cover.changed: SymphonyElixir.Runner.QaSteps 57.14%, uncovered: lib/symphony_elixir/runner/qa_steps.ex:40"
+
+    setup ctx do
+      runner = fn _command, _dir, _env, _timeout_ms -> {:ok, Process.get(:covered_result, {"3 tests, 0 failures\n" <> @gap_line <> "\n", 1})} end
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [@covered]}]}
+      %{covered: session(ctx, test_command_runner: runner, manifest: manifest)}
+    end
+
+    defp end_code_step(session) do
+      payload = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}
+      call_tool("ticket_record", %{"type" => "step.completed", "payload" => payload}, session)
+    end
+
+    defp call_tool(name, args, opts) do
+      response = DynamicTool.execute(name, args, opts)
+      {response["success"], Jason.decode!(response["output"])}
+    end
+
+    test "a coverage gap is recorded with the check's own lines, holds the step, and clears on a clean rerun", ctx do
+      machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
+
+      assert {true, %{"passed" => 3, "failed" => 0, "errors" => [%{"lines" => lines}]}} = call(%{"files" => ["test/a_test.exs"]}, ctx.covered)
+      assert @gap_line in lines
+      assert [%{payload: %{coverage_gap: gap, failed_files: []}}] = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
+      assert @gap_line in gap
+
+      assert {false, %{"error" => %{"reason" => "tests_not_passed", "message" => message}}} = end_code_step(ctx.covered)
+      assert message =~ "the last run_tests of test/a_test.exs in this round did not pass"
+      assert message =~ @gap_line
+      assert RunStore.list_ticket_events(@issue_id, types: ["step.completed"]) == []
+
+      # A gap counts as a failure of the files it ran: they may run again once it is closed.
+      Process.put(:covered_result, {"3 tests, 0 failures\n", 0})
+      assert {true, %{"failed" => 0, "ran" => ["test/a_test.exs"]}} = call(%{"files" => ["test/a_test.exs"]}, ctx.covered)
+      assert {true, %{"event" => %{"type" => "step.completed"}}} = end_code_step(ctx.covered)
+    end
+
+    test "a failing test holds the step until it passes or its reruns are spent; another file passing does not clear it", ctx do
+      machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
+      assert {true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+      Process.put(:test_output, "3 tests, 0 failures\n")
+      runner = fn _command, _dir, _env, _timeout_ms -> {:ok, {"3 tests, 0 failures\n", 0}} end
+      assert {true, %{"failed" => 0}} = call(%{"files" => ["test/b_test.exs"]}, session(ctx, test_command_runner: runner))
+
+      assert {false, %{"error" => %{"reason" => "tests_not_passed", "message" => message}}} = end_code_step(session(ctx))
+      assert message =~ "Tests failed in test/a_test.exs"
+      refute message =~ "test/b_test.exs"
+
+      # Its reruns spent, the file no longer holds the step: the step list runs it again.
+      Process.delete(:test_output)
+      for _rerun <- 1..3, do: assert({true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx)))
+      assert {true, _event} = end_code_step(session(ctx))
+    end
+
+    test "a step that is not the code step, an end that is not passed, and a run with no tests are not held", ctx do
+      machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
+      assert {true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+
+      skipped = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "skipped", "reason" => "nothing to change"}
+      assert {true, _event} = call_tool("ticket_record", %{"type" => "step.completed", "payload" => skipped}, session(ctx))
+      handoff = %{"step_id" => "handoff", "title" => "Hand off", "mode" => "delegated", "outcome" => "passed"}
+      assert {true, _event} = call_tool("ticket_record", %{"type" => "step.completed", "payload" => handoff}, session(ctx))
+      assert {true, _event} = end_code_step(session(ctx, run_id: "run-2"))
+    end
+  end
+
   test "a runner that reaches no results is reported with its lines and recorded nowhere", ctx do
     Process.put(:test_output, "== Compilation error in file lib/app.ex ==\n** (CompileError) lib/app.ex:3: undefined function x/0\n")
 
@@ -308,6 +376,16 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
       ReportBuffer.append("step.started", %{step_id: "code", title: "Code", mode: "delegated"}, nil, server: ctx.buffer)
       assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+    end
+
+    test "the code step's end is held on the run's own reports, a coverage gap included", ctx do
+      gap = %{passed: 3, failed: 0, files: ["test/a_test.exs"], failed_files: [], coverage_gap: ["cover.changed: App 50.00%, uncovered: lib/app.ex:2"]}
+      ReportBuffer.append("tests.ran", gap, nil, server: ctx.buffer)
+      assert {:refused, message} = RunTests.handoff_refusal(%{report_buffer: ctx.buffer}, nil)
+      assert message =~ "cover.changed: App 50.00%"
+
+      ReportBuffer.append("tests.ran", %{gap | coverage_gap: []}, nil, server: ctx.buffer)
+      assert :ok = RunTests.handoff_refusal(%{report_buffer: ctx.buffer}, nil)
     end
 
     test "the secrets its runner names are read with the session's reader", ctx do

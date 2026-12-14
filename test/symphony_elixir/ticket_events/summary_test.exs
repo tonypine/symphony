@@ -54,6 +54,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"finding.resolved", %{finding_id: "01FINDING", how: "Let the row wrap", head: "e051234abcdef"}, [], %{title: "Finding marked resolved", detail: "Let the row wrap · on e051234"}},
     {"finding.confirmed", %{finding_id: "01FINDING", resolution: "01RESOLUTION", head: "f00ba12abcdef"}, [], %{title: "QA confirmed a finding fixed", detail: "on f00ba12"}},
     {"tests.ran", %{passed: 41, failed: 1, skipped: 2, duration_ms: 95_000}, [], %{title: "Tests ran: 1 failed, 41 passed, 2 skipped", detail: "2 min"}},
+    {"tests.ran", %{passed: 3, failed: 0, coverage_gap: ["cover.changed: App 50.00%"]}, [], %{title: "Tests ran: 3 passed, coverage below 100%", detail: nil}},
     {"checks.ran", %{findings: 2, formatted: 1}, [], %{title: "Checks ran: 2 findings", detail: "1 file formatted"}},
     {"code.looked", %{tool: "code_search", pattern: "job queue", path: "lib", ref: "origin/main", found: 0}, [],
      %{title: "The Conductor searched the code for `job queue`", detail: "lib · origin/main"}},

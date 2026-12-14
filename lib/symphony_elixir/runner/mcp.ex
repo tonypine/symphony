@@ -18,6 +18,10 @@ defmodule SymphonyElixir.Runner.Mcp do
       (`SymphonyElixir.Runner.Walk`). The agent gets the `question_id` to pause its step on. An
       option's `unlocks` and `waives` go with it, so the Director's pick grants those protected paths to the
       ticket as it does on the Mac.
+    * the ledger tool's end of the `code` step `passed` is refused here, before it is forwarded,
+      while the run's own last `run_tests` of a file failed or left a coverage gap, read from the
+      run's reports (`SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`): Symphony may not
+      have them yet.
     * an event the ledger tool (`ticket_record`) recorded is kept in the report buffer
       (`SymphonyElixir.Runner.ReportBuffer.remember/2`), so the walk reads the agent's end of a step
       as it reads the ledger on the Mac.
@@ -29,6 +33,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       `invalid_artifact` refusal, naming the two folders, and nothing is sent.
   """
 
+  alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace}
   alias SymphonyElixir.RemoteRuns.TransferLimits
@@ -217,7 +222,23 @@ defmodule SymphonyElixir.Runner.Mcp do
     end
   end
 
-  def forward_tool(@ledger_tool, %{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
+  def forward_tool(@ledger_tool, arguments, forwarding) do
+    case code_step_handoff(arguments, forwarding) do
+      :ok -> forward_ledger(arguments, forwarding)
+      {:refused, message} -> %{"output" => Jason.encode!(%{"error" => %{"reason" => "tests_not_passed", "message" => message}}), "success" => false}
+    end
+  end
+
+  def forward_tool(name, arguments, forwarding), do: forward(name, arguments, forwarding)
+
+  # The `code` step ends `passed` only once the run's own last run_tests of each file passed, read
+  # from the run's reports here, where they are recorded first (`RunTests.handoff_refusal/2`).
+  defp code_step_handoff(%{"type" => "step.completed", "payload" => %{"step_id" => "code", "outcome" => "passed"}}, forwarding),
+    do: RunTests.handoff_refusal(%{report_buffer: forwarding.report_buffer}, nil)
+
+  defp code_step_handoff(_arguments, _forwarding), do: :ok
+
+  defp forward_ledger(%{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
     with {:ok, files} <- artifact_files(paths, forwarding),
          :ok <- one_request(files, paths) do
       forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
@@ -226,7 +247,7 @@ defmodule SymphonyElixir.Runner.Mcp do
     end
   end
 
-  def forward_tool(name, arguments, forwarding), do: forward(name, arguments, forwarding)
+  defp forward_ledger(arguments, forwarding), do: forward(@ledger_tool, arguments, forwarding)
 
   defp forward(name, arguments, forwarding) do
     case RunApiClient.call_tool(name, arguments, forwarding.run_api) do

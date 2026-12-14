@@ -44,6 +44,10 @@ defmodule SymphonyElixir.ChangedCoverage do
   # More failures than this are not load: they are printed, not run again alone.
   @max_failed_alone 30
   @failure_lines 400
+  # What a module's coverage needs when the tests that run its lines don't name it: a lasting map,
+  # which a coding run's step list reads too, never a one-off argument.
+  @covering_hint "map the lib/ file to those test files in mix.exs `cover_changed` `covering_tests` " <>
+                   "(they then run whenever the file changes; `mix cover.changed <test files>` checks it once by hand)"
   @tail_lines 60
 
   @type git_runner :: ([String.t()] -> {:ok, String.t()} | {:error, String.t()})
@@ -114,7 +118,7 @@ defmodule SymphonyElixir.ChangedCoverage do
       {_modules, []} ->
         {:error,
          "no test file found for #{Enum.map_join(modules, ", ", &inspect(elem(&1, 0)))}. " <>
-           "Pass the test files that cover them: mix cover.changed <test files>"}
+           "Add tests for them, or, when tests that don't name them cover them, " <> @covering_hint}
 
       {_modules, tests} ->
         names = Enum.map(modules, &elem(&1, 0))
@@ -521,7 +525,7 @@ defmodule SymphonyElixir.ChangedCoverage do
         {:error,
          "#{length(below)} changed module(s) below 100% coverage: " <>
            Enum.map_join(below, ", ", &inspect(&1.module)) <>
-           ". Add tests that run the uncovered lines, or pass the test files that cover them: mix cover.changed <test files>"}
+           ". Add tests that run the uncovered lines, or, when tests that don't name the module already run them, " <> @covering_hint}
     end
   end
 

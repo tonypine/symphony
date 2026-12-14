@@ -63,9 +63,16 @@ defmodule SymphonyElixir.TestRunner do
   A command that reached no results: its runner's name, why, the last lines it printed, and how it
   ended (`ended`): `:failed` when the code may be at fault (a `before` step or the command exited
   non-zero with no failing test read), `:no_result` when it is not (the command timed out, its tool
-  is missing, it could not run or start).
+  is missing, it could not run or start). A runner whose `coverage` is on that exited non-zero with
+  every test passed failed its coverage check of what changed: its error says so (`coverage_gap`).
   """
-  @type runner_error :: %{runner: String.t(), reason: String.t(), lines: [String.t()], ended: :failed | :no_result}
+  @type runner_error :: %{
+          required(:runner) => String.t(),
+          required(:reason) => String.t(),
+          required(:lines) => [String.t()],
+          required(:ended) => :failed | :no_result,
+          optional(:coverage_gap) => true
+        }
 
   @typedoc "Why a command that passed has no counts: it had no test to run, or its results could not be read."
   @type note :: :no_tests | :no_results
@@ -457,7 +464,7 @@ defmodule SymphonyElixir.TestRunner do
       {:ok, {counts, failures, duration_ms}} ->
         error =
           if status != 0 and counts.failed == 0,
-            do: [runner_error(command, no_failing_test_reason(command, status), output, :failed)],
+            do: [command |> runner_error(no_failing_test_reason(command, status), output, :failed) |> coverage_gap(command)],
             else: []
 
         %{
@@ -506,6 +513,19 @@ defmodule SymphonyElixir.TestRunner do
     do: "every test passed, and the runner's coverage check of what changed failed (exit status #{status})"
 
   defp no_failing_test_reason(_command, status), do: "the command ended with exit status #{status} and no failing test"
+
+  defp coverage_gap(error, %{entry: %{"coverage" => true}}), do: Map.put(error, :coverage_gap, true)
+  defp coverage_gap(error, _command), do: error
+
+  @doc """
+  The last lines the runners whose coverage check of what changed failed printed (`coverage_gap`
+  on their error, `t:runner_error/0`), at most `limit`, in order: what names the modules below
+  100% and their uncovered lines. `[]` when no coverage check failed.
+  """
+  @spec coverage_gap_lines(outcome(), pos_integer()) :: [String.t()]
+  def coverage_gap_lines(%{errors: errors}, limit) do
+    errors |> Enum.filter(&Map.get(&1, :coverage_gap, false)) |> Enum.flat_map(& &1.lines) |> Enum.take(-limit)
+  end
 
   defp unrun(command, reason, output, ended \\ :no_result), do: %{results: nil, ran: [], errors: [runner_error(command, reason, output, ended)], notes: [], not_run: []}
 

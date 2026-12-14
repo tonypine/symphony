@@ -16,7 +16,12 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   only when every file spent its reruns: the step list runs the tests again once the step ends. The record is the only source: the files a call ran are
   recorded on its `tests.ran`, with the counts and the `failed_files` (the files of its failures;
   a call with one file ran fails that file when it has any failure, and a file in a failed call
-  with no failure of its own counts as passed), on the ticket.
+  with no failure of its own counts as passed), on the ticket. A call whose runner's coverage check
+  of what changed failed with every test passed records the last lines the check printed
+  (`coverage_gap`, `SymphonyElixir.TestRunner.coverage_gap_lines/2`), and its files count as
+  failed: they may run again once the gap is closed. The `code` step does not end `passed` while
+  a file's last run in the round failed or left a coverage gap
+  (`SymphonyElixir.AgentTools.CodeStep.handoff_refusal/2`).
 
   A file that holds no test (a helper) runs the manifest's `related` tests in place of its own.
 
@@ -33,12 +38,15 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   read from the runner's environment (`SymphonyElixir.Runner.Mcp.secret_reader/1`).
   """
 
-  alias SymphonyElixir.AgentTools.CodeStep
+  alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
 
   @max_files 50
   @failure_limit 20
+  # What a `tests.ran` keeps of a coverage check's output (`SymphonyElixir.TicketEvents.Types`).
+  @coverage_gap_lines 20
+  @coverage_gap_line_max 500
 
   @type error :: {:run_tests, %{String.t() => String.t()}}
 
@@ -96,6 +104,42 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     with {:ok, outcome} <- run_changed(toolchain, round.run, workspace, context, opts) do
       {:ok, outcome |> response(record(outcome, ticket, context, workspace)) |> with_round(round)}
     end
+  end
+
+  @doc """
+  Whether the session `context`'s run may end its `code` step `passed`, from the `tests.ran` its
+  `run_tests` calls recorded in the step's round (`SymphonyElixir.AgentTools.CodeStep`): `:ok`, or
+  `{:refused, message}` while a file's last run failed or left a coverage gap of what changed
+  (`CodeStep.failed_in?/2`) and the file may still run again. The message names the files, the
+  failed tests' files and the coverage check's own lines. A file that spent its reruns does not hold
+  the step: the step list runs the tests again once it ends. `ticket` is the run's
+  (`CodeStep.ticket/1`); the runner's record needs none.
+  """
+  @spec handoff_refusal(map(), TicketRepo.ticket() | nil) :: :ok | {:refused, String.t()}
+  def handoff_refusal(context, ticket) do
+    runs = context |> CodeStep.round_events(ticket, "tests.ran") |> Enum.filter(&is_list(Map.get(&1.payload, :files)))
+
+    holding =
+      for file <- runs |> Enum.flat_map(& &1.payload.files) |> Enum.uniq(),
+          earlier = Enum.filter(runs, &(file in &1.payload.files)),
+          length(earlier) <= @reruns_after_failure,
+          last = List.last(earlier),
+          CodeStep.failed_in?(last, file),
+          do: {file, last}
+
+    if holding == [], do: :ok, else: {:refused, handoff_message(holding)}
+  end
+
+  defp handoff_message(holding) do
+    files = Enum.map(holding, &elem(&1, 0))
+    failed = for {file, last} <- holding, file in Map.get(last.payload, :failed_files, []), do: file
+    gap = holding |> Enum.map(&Map.get(elem(&1, 1).payload, :coverage_gap, [])) |> Enum.reject(&(&1 == [])) |> List.last()
+
+    "The code step cannot end passed: the last run_tests of #{Enum.join(files, ", ")} in this round did not pass" <>
+      if(failed != [], do: ". Tests failed in #{Enum.join(failed, ", ")}", else: "") <>
+      if(gap, do: ". The runner's coverage check of what changed failed; it printed:\n" <> Enum.join(gap, "\n") <> "\n", else: "") <>
+      ". The step list would fail the same way. Fix it (add tests that run the uncovered lines, or follow what the coverage check says), " <>
+      "then run those files again with run_tests, and end the step once they pass."
   end
 
   # The files the call did not run, and why: they passed already, or spent their reruns.
@@ -255,7 +299,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
-  defp failed_in?(event, file), do: file in Map.get(event.payload, :failed_files, [])
+  defp failed_in?(event, file), do: CodeStep.failed_in?(event, file)
 
   defp record(%{counts: nil}, _ticket, _context, _workspace), do: nil
 
@@ -270,7 +314,14 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     }
 
     payload = if not_run = TestRunner.not_run_of_picked(outcome), do: Map.put(payload, :tests_not_run, not_run), else: payload
-    CodeStep.record(context, ticket, "tests.ran", payload, workspace)
+    CodeStep.record(context, ticket, "tests.ran", with_coverage_gap(payload, outcome), workspace)
+  end
+
+  defp with_coverage_gap(payload, outcome) do
+    case TestRunner.coverage_gap_lines(outcome, @coverage_gap_lines) do
+      [] -> payload
+      lines -> Map.put(payload, :coverage_gap, Enum.map(lines, &String.slice(&1, 0, @coverage_gap_line_max)))
+    end
   end
 
   defp response(outcome, event_id) do

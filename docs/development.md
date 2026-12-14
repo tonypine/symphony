@@ -117,7 +117,9 @@ test files that name a changed module, once, then prints each changed module's
 coverage with its uncovered lines and fails when a test fails or a module is below 100%. Changes count from the
 merge-base with `origin/main` (`--base <ref>` for another branch), uncommitted and untracked files
 included. Modules in `mix.exs`'s `test_coverage` `ignore_modules` are skipped, as in CI. When the
-tests that cover a module don't name it, pass them: `mix cover.changed <test files>`.
+tests that cover a module don't name it, map its `lib/` file to them in `mix.exs`'s `cover_changed`
+`covering_tests` (below), so they run whenever it changes; `mix cover.changed <test files>` runs
+them once by hand. A module below 100% says both.
 
 A test file names a module when the module's full name stands in its source as a whole token
 (`SymphonyElixir.Foo`, `SymphonyElixir.Foo.run()`, `alias SymphonyElixir.Foo`), or as a member of
