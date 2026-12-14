@@ -175,6 +175,7 @@ private struct Home {
     /// Drags `ticket`'s row, by its middle, into the gap above `other`'s.
     func drag(_ ticket: String, above other: String) {
         bringIntoView(row(ticket), row(other))
+        print("drag \(ticket) at y \(Int(row(ticket).frame.midY)) above \(other) at y \(Int(row(other).frame.minY)); page y \(Int(page.frame.minY))-\(Int(page.frame.maxY))")
         row(ticket).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).drop(at: row(other).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)))
     }
 
@@ -233,7 +234,9 @@ private struct Home {
         for (ticket, number) in expected.sorted(by: { $0.key < $1.key }) {
             let row = row(ticket)
             guard wait(for: row, "exists == true AND label BEGINSWITH %@", "Number \(number),") else {
-                return XCTFail("\(ticket) is not number \(number) in the queue: \(row.exists ? row.label : "it has no row")", file: file, line: line)
+                return XCTFail(
+                    "\(ticket) is not number \(number) in the queue: \(row.exists ? row.label : "it has no row"); \(seen())", file: file, line: line
+                )
             }
         }
     }
@@ -258,6 +261,20 @@ private struct Home {
         XCTAssertTrue(crumb.firstMatch.waitForExistence(timeout: 10), "the click did not open \(ticket)'s page", file: file, line: line)
         app.buttons["sidebar-home"].click()
         XCTAssertTrue(element("slot-card-1").waitForExistence(timeout: 10), "Home did not come back", file: file, line: line)
+    }
+
+    /// What Home shows when a check fails: the page's frame, each queue row's number and frame, and a screenshot kept with
+    /// the result, so a failure says where the rows stood and not only that a number was wrong.
+    func seen() -> String {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "home-when-it-failed"
+        shot.lifetime = .keepAlways
+        XCTContext.runActivity(named: "Home when the check failed") { $0.add(shot) }
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'queue-row-'")).allElementsBoundByIndex
+        let shown = rows.map { row in
+            "\(row.identifier.dropFirst("queue-row-".count)) #\(Self.number(of: row)) y \(Int(row.frame.minY))-\(Int(row.frame.maxY))"
+        }
+        return "page y \(Int(page.frame.minY))-\(Int(page.frame.maxY)); rows: " + shown.joined(separator: ", ")
     }
 
     /// The number a row's label opens with: "Number 1,204, TP-1, …" is "1,204".
