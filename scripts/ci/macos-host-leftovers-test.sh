@@ -17,7 +17,8 @@ setup() {
   export LEFTOVERS_TMP_ROOT="$scratch/root/none"
   export LEFTOVERS_LIST_USERS="printf admin\n" LEFTOVERS_LIST_LISTENERS="true" LEFTOVERS_LIST_AGENTS="true"
   export LEFTOVERS_REMOVE_PATH="rm -rf" LEFTOVERS_DELETE_USER="echo deleted-user" LEFTOVERS_DELETE_GROUP="true"
-  export LEFTOVERS_STOP_AGENTS="true"
+  export LEFTOVERS_STOP_AGENTS="true" LEFTOVERS_REMOTE_LOGIN_RECORD="$scratch/root/remote-login"
+  export LEFTOVERS_RESTORE_REMOTE_LOGIN="echo restored: Remote Login off"
   mkdir -p "$scratch/root/sudoers.d" "$scratch/root/sshd_config.d"
   export LEFTOVERS_SUDOERS_ROOT="$scratch/root/sudoers.d" LEFTOVERS_SSHD_ROOT="$scratch/root/sshd_config.d"
 }
@@ -72,6 +73,15 @@ expect "the operator's sudoers file fails" 1 "operator file .*sudoers.d/symphony
 setup
 touch "$scratch/root/sshd_config.d/010-symphony-operator.conf"
 expect "the operator's sshd file fails" 1 "operator file .*010-symphony-operator.conf"
+
+setup
+echo off >"$scratch/root/remote-login"
+expect "a killed job's Remote Login is restored and reported" 1 "now restored: Remote Login off"
+
+setup
+echo off >"$scratch/root/remote-login"
+export LEFTOVERS_RESTORE_REMOTE_LOGIN="ls $scratch/none"
+expect "one that could not be restored says why" 1 "could not be restored: .*No such file"
 
 setup
 export LEFTOVERS_AS_ROOT="false"

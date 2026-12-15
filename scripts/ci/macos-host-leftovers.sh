@@ -6,7 +6,8 @@
 # /private/tmp of a user that no longer exists (Claude Code's /tmp/claude-<uid> among them), an
 # egress proxy listener on the agent's ports (47200-47455), a running symphony-agent, or what its
 # provision-operator made for a person's SSH sessions: the user symphony-operator, its home, its
-# sudoers file and its part of sshd's configuration.
+# sudoers file and its part of sshd's configuration, or the record of a Remote Login it did not put
+# back (macos-host-remote-login.sh), which is put back here at once, with --remove or without.
 # /var/db/symphony-desktop-grants.json is not one: it is the host's provisioning record of the grants
 # its desktop sessions hold (scripts/qa-vm/provision.sh), kept between jobs.
 #
@@ -46,6 +47,8 @@ stop_agents="${LEFTOVERS_STOP_AGENTS:-sudo -n pkill -f /opt/symphony/symphony-ag
 # Lists the folders only root lists (the agent makes the state folder's parent 0700 and the
 # evidence root 0711); the override is for this script's own test.
 as_root="${LEFTOVERS_AS_ROOT-sudo -n}"
+remote_login_record="${LEFTOVERS_REMOTE_LOGIN_RECORD:-/var/db/symphony-ci/remote-login}"
+restore_remote_login="${LEFTOVERS_RESTORE_REMOTE_LOGIN:-$(dirname "$0")/macos-host-remote-login.sh restore}"
 
 found=0
 leftover() {
@@ -58,6 +61,14 @@ agents="$($list_agents 2>/dev/null)"
 if [ -n "$agents" ]; then
   leftover "a running host agent: $agents"
   [ "$remove" -eq 1 ] && { $stop_agents >/dev/null 2>&1; sleep 2; }
+fi
+# Before its user goes: the operator is in the SSH access group by name.
+if [ -e "$remote_login_record" ]; then
+  if restored="$($restore_remote_login 2>&1)"; then
+    leftover "Remote Login as an earlier job left it; now $restored"
+  else
+    leftover "Remote Login as an earlier job left it, and it could not be restored: $restored"
+  fi
 fi
 for user in $($list_users 2>/dev/null | grep '^symphony-run-'); do
   leftover "sandbox user $user"

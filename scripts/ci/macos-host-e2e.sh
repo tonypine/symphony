@@ -78,19 +78,15 @@ teardown() {
     sudo rm -f "$agent_plist"
   fi
   [ -f /var/log/symphony-agent.log ] && sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
-  # What provision-operator made, and Remote Login off again where the run found it off.
+  # What provision-operator made, and Remote Login as the run found it.
   sudo rm -f /etc/sudoers.d/symphony-operator /etc/ssh/sshd_config.d/010-symphony-operator.conf
+  "$repo/scripts/ci/macos-host-remote-login.sh" restore >&2 || echo "Remote Login was not restored (above): its record is kept" >&2
   if dscl . -read /Users/symphony-operator >/dev/null 2>&1; then
-    sudo dseditgroup -o edit -d symphony-operator -t user com.apple.access_ssh 2>/dev/null || true
     # shellcheck disable=SC2024 # the log is this user's, as every other
     sudo /usr/sbin/sysadminctl -deleteUser symphony-operator >"$work/logs/delete-operator.log" 2>&1 \
       || { echo "deleting symphony-operator failed:" >&2; cat "$work/logs/delete-operator.log" >&2; }
   fi
   sudo rm -rf /Users/symphony-operator
-  if [ -f "$work/remote-login-was-off" ]; then
-    sudo launchctl bootout system/com.openssh.sshd 2>/dev/null || true
-    sudo launchctl disable system/com.openssh.sshd
-  fi
   sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent /var/db/symphony-agent "$agent_desktop_lock"
   [ -f "$work/adapter-folder" ] && sudo rm -rf "$(cat "$work/adapter-folder")"
   for pid_file in "$work"/*.pid; do
@@ -298,14 +294,17 @@ YAML
   sudo chmod 0755 /opt/symphony/symphony-agent
   # A person's SSH access, by the script's own line, twice: the second run changes nothing. This VM is
   # kept between jobs and Symphony did not make it, so it keeps its SSH host keys and its users'
-  # logins (-keep-ssh-settings): nothing to put back, even when a job is killed before its teardown.
+  # logins (-keep-ssh-settings). Remote Login and com.apple.access_ssh do change: what they were is
+  # recorded first, in a file of root's a killed job leaves behind, and put back by the teardown, or
+  # by the next job (macos-host-remote-login.sh).
   ssh_settings() {
     sudo sh -c 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null; true'
     sudo /usr/sbin/sshd -T -C "user=$(id -un),host=localhost,addr=127.0.0.1" | sort
   }
   sudo ssh-keygen -A >/dev/null
   ssh_settings >"$work/logs/ssh-settings-before.txt"
-  sudo launchctl print system/com.openssh.sshd >/dev/null 2>&1 || touch "$work/remote-login-was-off"
+  "$repo/scripts/ci/macos-host-remote-login.sh" restore >&2
+  "$repo/scripts/ci/macos-host-remote-login.sh" record
   provision_operator="$(grep '^/opt/symphony/symphony-agent provision-operator ' "$work/enrolment.sh")" \
     || { log "the host VM's enrolment script provisions no operator"; exit 1; }
   for pass in 1 2; do
