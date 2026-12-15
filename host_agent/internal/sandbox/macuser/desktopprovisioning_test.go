@@ -64,6 +64,7 @@ security)
 csreq) cat > "$state/csreq-stdin"; printf '\372\336\014' > "$3" ;;
 sqlite3)
   case "$2" in
+  SELECT*sshd-keygen-wrapper*) [ -f "$state/no-ssh-grant" ] || echo 1 ;;
   SELECT*) cat "$state/tcc-granted" 2> /dev/null ;;
   INSERT*) echo "$2" >> "$state/tcc-inserts" ;;
   esac ;;
@@ -124,6 +125,7 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 	driver := &Driver{
 		Tools:      tools,
 		MiseShared: filepath.Join(root, "mise"),
+		HomeRoot:   filepath.Join(root, "Users"),
 		GrantsFile: filepath.Join(root, "db", "grants.json"),
 		ProvisioningPaths: DesktopProvisioningPaths{
 			WebDriverAgentRoot:  filepath.Join(root, "wda-mac"),
@@ -275,6 +277,45 @@ func TestTheDisplayTakesTheVMsOwnSize(t *testing.T) {
 	}
 	if progress, err := f.provision(t); err != nil || !strings.Contains(progress, "skipped: display at the VM's own size (no size saved)\n") {
 		t.Fatalf("again: %v\n%s", err, progress)
+	}
+}
+
+// A screenshot over SSH raises no prompt on a new VM: macOS finds its own record that it asked. An image
+// that does not let SSH capture the screen fails the provisioning; a person's desktop is left.
+func TestScreenshotsOverSSHAreApprovedBeforeTheFirstLogin(t *testing.T) {
+	f := newProvisioningFixture(t)
+	file := filepath.Join(f.driver.HomeRoot, DesktopUser, screenCaptureApprovalsFile)
+	if progress, err := f.provision(t); err != nil || !strings.Contains(progress, "installed: screenshots over SSH without a prompt\n") {
+		t.Fatalf("%v\n%s", err, progress)
+	}
+	kept, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(kept), "<key>/usr/libexec/sshd-keygen-wrapper</key>") {
+		t.Fatalf("%v: %s", err, kept)
+	}
+	info, _ := os.Stat(file)
+	container, _ := os.Stat(filepath.Dir(file))
+	if info.Mode().Perm() != 0o600 || container.Mode().Perm() != 0o700 {
+		t.Fatalf("modes %v, %v", info.Mode(), container.Mode())
+	}
+	for _, path := range []string{file, filepath.Dir(file), filepath.Dir(filepath.Dir(file))} {
+		if count(f.argv(), "chown -h 502:20 "+path) == 0 {
+			t.Fatalf("%s is not the desktop user's:\n%s", path, strings.Join(f.argv(), "\n"))
+		}
+	}
+	if progress, err := f.provision(t); err != nil || !strings.Contains(progress, "skipped: screenshots over SSH without a prompt (set)\n") {
+		t.Fatalf("again: %v\n%s", err, progress)
+	}
+
+	f = newProvisioningFixture(t)
+	f.set("no-ssh-grant", "")
+	if _, err := f.provision(t); err == nil || !strings.Contains(err.Error(), "screenshots over SSH: the image does not grant") {
+		t.Fatalf("an image without the grant: %v", err)
+	}
+
+	f = newProvisioningFixture(t)
+	f.driver.UseExistingDesktopUser("person")
+	if progress, err := f.provision(t); err != nil || !strings.Contains(progress, "skipped: screenshots over SSH without a prompt (the desktop user's own setting)\n") {
+		t.Fatalf("a person's desktop: %v\n%s", err, progress)
 	}
 }
 

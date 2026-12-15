@@ -713,17 +713,50 @@ func (a *Agent) recordOutcome(step string, err error) {
 	a.awaitHostReport()
 }
 
+// RecreateTries and RecreateRetry are how often, and how far apart, a recreate tries to have what the
+// new VM needs before it fails.
+const RecreateTries = 4
+
+var RecreateRetry = 30 * time.Second
+
+// readyToRecreate has what the new VM needs (its network, its image, its enrolment) before the old one
+// is removed, so a failure leaves the machine its VM. It tries again within the same command: a
+// recreate tried again later could remove a VM that has come back and taken runs since.
+func (a *Agent) readyToRecreate(ctx context.Context) (enrolment channel.HostVMEnrolment, err error) {
+	for try := 1; ; try++ {
+		if enrolment, err = a.recreateNeeds(ctx); err == nil || try == RecreateTries {
+			return enrolment, err
+		}
+		a.Log.Printf("vm.recreate: not ready (try %d of %d): %v", try, RecreateTries, err)
+		select {
+		case <-ctx.Done():
+			return enrolment, errors.Join(err, ctx.Err())
+		case <-time.After(RecreateRetry):
+		}
+	}
+}
+
+func (a *Agent) recreateNeeds(ctx context.Context) (enrolment channel.HostVMEnrolment, err error) {
+	if err := a.VM.EnsureNetwork(ctx); err != nil {
+		return enrolment, err
+	}
+	if err := a.VM.FetchImage(ctx); err != nil {
+		return enrolment, err
+	}
+	if enrolment, err = a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform()); err != nil {
+		return enrolment, fmt.Errorf("the host VM's enrolment: %w", err)
+	}
+	return enrolment, nil
+}
+
 func (a *Agent) recreate(ctx context.Context) error {
 	settings, err := a.currentSettings()
 	if err != nil {
 		return err
 	}
-	if err := a.VM.FetchImage(ctx); err != nil {
-		return err
-	}
-	enrolment, err := a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform())
+	enrolment, err := a.readyToRecreate(ctx)
 	if err != nil {
-		return fmt.Errorf("the host VM's enrolment: %w", err)
+		return err
 	}
 	defer a.markCreating()()
 	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, hostvm.Owner{MachineID: a.machineID(), HostID: enrolment.HostID}); err != nil {

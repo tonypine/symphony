@@ -8,7 +8,10 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -93,3 +96,39 @@ func (d *Driver) checkDesktop(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Screenshot writes a PNG of the whole desktop, as its user sees it, to out: the read a person makes
+// with `symphony host screenshot`. It changes nothing and waits for no desktop job.
+func (d *Driver) Screenshot(ctx context.Context, out io.Writer) error {
+	console, found, err := d.consoleUser(ctx)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("nobody is at the desktop")
+	}
+	// The user's own folder under /tmp: the capture writes the picture as that user.
+	folder, err := os.MkdirTemp("/tmp", "symphony-screenshot")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(folder)
+	if _, err := d.run(ctx, d.Tools.Chown, console.owner(), folder); err != nil {
+		return err
+	}
+	picture := filepath.Join(folder, "desktop.png")
+	argv := append([]string{"asuser", console.uid}, d.AsUser...)
+	argv = append(argv, console.uid, console.gid, "--", screenCaptureTool, "-x", "-t", "png", picture)
+	if _, err := d.run(ctx, d.Tools.Launchctl, argv...); err != nil {
+		return fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
+	}
+	data, err := os.ReadFile(picture)
+	if err != nil {
+		return fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
+	}
+	_, err = out.Write(data)
+	return err
+}
+
+// screenCaptureTool is macOS's own.
+const screenCaptureTool = "/usr/sbin/screencapture"

@@ -80,6 +80,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "screenshot" {
+		if err := screenshot(os.Stdout, os.Stderr); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "tray" {
 		if err := tray.Run(windowsLogPath()); err != nil {
 			log.Fatal(err)
@@ -195,6 +201,7 @@ func machineVM(vmDir, tartPath, image string, board *status.Board, logger *log.L
 	}
 	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
 	vm.Stage = board.AtVMStage
+	vm.Log = logger
 	vm.Fetch = hyperv.DownloadReporting(func(done, total int64) { board.AtVMStage(hyperv.StageImage, done, total) })
 	return vm
 }

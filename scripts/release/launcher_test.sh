@@ -127,6 +127,10 @@ check_session "host ssh keeps the streams and the status" "the input|7|host ssh 
 grep -q "and an error" "$work/err" || { echo "not ok - host ssh keeps standard error"; failures=$((failures + 1)); }
 
 status=0
+"$session/bin/symphony-app" host screenshot vm desk.png < /dev/null > "$work/out" 2> /dev/null || status=$?
+check_session "host screenshot runs as host ssh does" "|7|host screenshot vm desk.png;host ssh-ended ssh_1 7;"
+
+status=0
 END_STATUS=1 "$session/bin/symphony-app" host ssh vm -- cat < /dev/null > "$work/out" 2> /dev/null || status=$?
 check_session "an end that is not recorded leaves the status" "|7|host ssh vm -- cat;host ssh-ended ssh_1 7;"
 

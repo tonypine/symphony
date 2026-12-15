@@ -39,18 +39,27 @@ func ensureDesktopUser(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	// The desktop user's settings are set by this program, run again as that user (as-user).
+	logger := log.New(os.Stderr, "", 0)
+	driver, err := desktopUserDriver(logger, desktopUserOption(*named, *configDir))
+	if err != nil {
+		logger.Print(err)
+		return err
+	}
+	return provisionDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
+}
+
+// desktopUserDriver is the driver that makes the desktop user, or uses the one named existing. The
+// user's settings are set by this program, run again as that user (as-user), so it takes its own path.
+func desktopUserDriver(logger *log.Logger, existing string) (*macuser.Driver, error) {
 	executable, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("the agent's own path: %w", err)
+		return nil, fmt.Errorf("the agent's own path: %w", err)
 	}
-	logger := log.New(os.Stderr, "", 0)
 	driver := macuser.New(nil, nil, executable, logger)
-	if name := desktopUserOption(*named, *configDir); name != "" {
-		driver.UseExistingDesktopUser(name)
+	if existing != "" {
+		driver.UseExistingDesktopUser(existing)
 	}
-	state, err := logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
-	return errors.Join(err, state.Unset)
+	return driver, nil
 }
 
 // provisionDesktop is `symphony-agent provision-desktop [-config-dir dir] [-desktop-user name]`,
@@ -118,6 +127,28 @@ func runProvisioning(timeout time.Duration, provision func(context.Context, io.W
 		fmt.Fprintf(failures, "error: %v\n", err)
 	}
 	return err
+}
+
+// screenshot is `symphony-agent screenshot`, run as root: a PNG of the desktop on picture
+// (macuser.Screenshot). `symphony host screenshot` runs it over SSH.
+func screenshot(picture, failures io.Writer) error {
+	driver, err := desktopUserDriver(log.New(failures, "", 0), "")
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err = driver.Screenshot(ctx, picture)
+	}
+	if err != nil {
+		fmt.Fprintf(failures, "error: %v\n", err)
+	}
+	return err
+}
+
+// provisionDesktopUser ensures the desktop user name as a host VM's provisioning does: a setting that
+// could not be set fails it.
+func provisionDesktopUser(logger *log.Logger, name string, ensure func(context.Context) (macuser.DesktopState, error)) error {
+	state, err := logDesktopUser(logger, name, ensure)
+	return errors.Join(err, state.Unset)
 }
 
 // logDesktopUser ensures the desktop user name and says what it found and did.

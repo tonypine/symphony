@@ -41,6 +41,8 @@ import (
 //   - the Accessibility and Screen Recording grants in the system TCC database (SIP is off on these
 //     VMs, so root writes it) for the runner and for Xcode Helper where Xcode has one, each pinned
 //     to the app's own designated requirement;
+//   - the desktop user's approval of screenshots over SSH (`symphony host screenshot`), so none raises a
+//     prompt over the desktop;
 //   - the desktop user's pf anchor, which lets its TCP and UDP out only on the loopback (the egress
 //     proxy's), loaded now and by a LaunchDaemon at every boot;
 //   - last, GrantsFile with the grants given, which the agent offers as capabilities (grants).
@@ -60,6 +62,7 @@ func (d *Driver) ProvisionDesktop(ctx context.Context, progress io.Writer) error
 		{"WebDriverAgentMac " + appiumMac2DriverVersion, d.ensureWebDriverAgentBuilt},
 		{"WebDriverAgentMac signature", d.ensureWebDriverAgentSigned},
 		{"TCC grants", d.ensureTCCGrants},
+		{"screenshots over SSH", d.ensureScreenshotsOverSSH},
 		{"desktop network (pf)", d.ensureDesktopNetwork},
 		// Last: the grants it records are offered only once everything else is in place.
 		{"grants file", d.writeGrantsFile},
@@ -601,6 +604,72 @@ func (d *Driver) ensureTCCGrant(ctx context.Context, progress io.Writer, service
 		"VALUES ('%s', '%s', 0, 2, 4, 1, X'%s', 0, CAST(strftime('%%s', 'now') AS INTEGER))", service, client, csreqHex)
 	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Sqlite3, args: []string{d.ProvisioningPaths.TCCDatabase, grant}}); err != nil {
 		return err
+	}
+	printInstalled(progress, what)
+	return nil
+}
+
+// sshScreenCaptureClient is who macOS takes for the one that captures the screen in an SSH session.
+const sshScreenCaptureClient = "/usr/libexec/sshd-keygen-wrapper"
+
+// screenCaptureApprovalsFile is where macOS (replayd) keeps, in a user's home, whom it has asked about
+// capturing the screen without its window picker, and when it asks again.
+const screenCaptureApprovalsFile = "Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+
+// screenCaptureApprovals says the SSH client was asked, and is not to be asked again before 2100.
+const screenCaptureApprovals = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>` + sshScreenCaptureClient + `</key><dict>
+<key>kScreenCaptureApprovalLastAlerted</key><date>2100-01-01T00:00:00Z</date>
+<key>kScreenCaptureApprovalLastUsed</key><date>2100-01-01T00:00:00Z</date>
+<key>kScreenCapturePrivacyHintDate</key><date>2100-01-01T00:00:00Z</date>
+<key>kScreenCapturePrivacyHintPolicy</key><integer>2592000</integer>
+</dict></dict></plist>
+`
+
+// ensureScreenshotsOverSSH lets `symphony host screenshot` capture the desktop with no prompt, which
+// would stay over it and refuse every desktop job: the image grants SSH the screen (checked here), and
+// macOS asks once more, by itself, at a capture without its window picker, unless it has before. It is
+// set before the desktop user's first login, as macOS reads it once a session. The desktop of a user
+// the agent did not make is left.
+func (d *Driver) ensureScreenshotsOverSSH(ctx context.Context, progress io.Writer) error {
+	const what = "screenshots over SSH without a prompt"
+	if d.existingDesktopUser {
+		printSkipped(progress, what, "the desktop user's own setting")
+		return nil
+	}
+	query := fmt.Sprintf("SELECT 1 FROM access WHERE service = 'kTCCServiceScreenCapture' AND client = '%s' AND auth_value = 2", sshScreenCaptureClient)
+	granted, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Sqlite3, args: []string{d.ProvisioningPaths.TCCDatabase, query}})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(granted)) != "1" {
+		return fmt.Errorf("the image does not grant %s the screen (kTCCServiceScreenCapture)", sshScreenCaptureClient)
+	}
+	user, found, err := d.lookup(ctx, d.desktopUserName())
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("there is no desktop user %s", d.desktopUserName())
+	}
+	file := filepath.Join(d.HomeRoot, user.name, screenCaptureApprovalsFile)
+	if kept, err := os.ReadFile(file); err == nil && string(kept) == screenCaptureApprovals {
+		printSkipped(progress, what, "set")
+		return nil
+	}
+	if err := replaceFile(file, []byte(screenCaptureApprovals), 0o600); err != nil {
+		return err
+	}
+	// The folders are the user's own, as macOS makes them.
+	container := filepath.Dir(file)
+	if err := os.Chmod(container, 0o700); err != nil {
+		return err
+	}
+	for _, path := range []string{filepath.Dir(container), container, file} {
+		if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Chown, args: []string{"-h", user.owner(), path}}); err != nil {
+			return err
+		}
 	}
 	printInstalled(progress, what)
 	return nil

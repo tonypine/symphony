@@ -106,6 +106,11 @@ launchctl)
     cat "$state/screen-says" 2> /dev/null
     [ -f "$state/screen-fails" ] && exit "$(cat "$state/screen-fails" | grep . || echo 1)"; exit 0 ;;
   esac
+  case "$*" in *"/usr/sbin/screencapture "*)
+    for argument; do last="$argument"; done
+    [ -f "$state/capture-fails" ] && { cat "$state/capture-fails" >&2; exit 1; }
+    printf picture > "$last"; exit 0 ;;
+  esac
   case "$*" in *" registry --json "*)
     # mise's registry, asked by a runtime fill: pnpm's first backend is aqua, prettier's npm; any
     # other name is not in it.

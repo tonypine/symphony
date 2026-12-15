@@ -339,7 +339,7 @@ func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
 		"mdutil -a -i off",
 		"sntp -t 5 -sS time.apple.com",
 		"launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- /usr/bin/env HOME=" +
-			filepath.Join(f.driver.HomeRoot, DesktopUser) + " USER=symphony-desktop PATH=" + f.driver.ScriptPath + " /bin/bash -s",
+			filepath.Join(f.driver.HomeRoot, DesktopUser) + " USER=symphony-desktop PATH=" + f.driver.ScriptPath + " DESKTOP_STEPS=1 /bin/bash -s",
 	} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))

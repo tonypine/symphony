@@ -4,6 +4,7 @@ package macuser
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"os"
 	"path/filepath"
@@ -92,6 +93,36 @@ func TestAScreenNoDesktopUserIsAtIsLeft(t *testing.T) {
 
 	if strings.Contains(f.read(t, "argv"), "/swift -") {
 		t.Fatal("another user's screen was set")
+	}
+}
+
+// A person's picture of the desktop is taken as the user at it, whoever that is, and leaves nothing behind.
+func TestAScreenshotIsTakenAsTheUserAtTheDesktop(t *testing.T) {
+	f := newFixture(t)
+	var picture bytes.Buffer
+	if err := f.driver.Screenshot(context.Background(), &picture); err != nil || picture.String() != "picture" {
+		t.Fatalf("picture %q, %v", picture.String(), err)
+	}
+	capture := ""
+	for _, line := range f.argv(t) {
+		if strings.Contains(line, "screencapture") {
+			capture = line
+		}
+	}
+	const want = "launchctl asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- /usr/sbin/screencapture -x -t png "
+	file, found := strings.CutPrefix(capture, want)
+	if !found {
+		t.Fatalf("capture = %s", capture)
+	}
+	if _, err := os.Stat(filepath.Dir(file)); !os.IsNotExist(err) {
+		t.Fatalf("%s is left: %v", file, err)
+	}
+
+	f.write(t, "capture-fails", "could not create image from display\n")
+	picture.Reset()
+	err := f.driver.Screenshot(context.Background(), &picture)
+	if err == nil || !strings.Contains(err.Error(), "could not create image from display") || picture.Len() != 0 {
+		t.Fatalf("picture %q, %v", picture.String(), err)
 	}
 }
 

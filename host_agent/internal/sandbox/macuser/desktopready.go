@@ -52,7 +52,7 @@ func (d *Driver) readyDesktop(ctx context.Context, user account) (unset, err err
 	defer cancel()
 	root := exec.CommandContext(rootCtx, "/bin/bash", "-s", name)
 	root.Dir = "/"
-	root.Env = []string{"PATH=" + d.scriptPath(), "LOGINWINDOW_PREFERENCES=" + d.LoginWindowPreferences}
+	root.Env = []string{"PATH=" + d.scriptPath(), "LOGINWINDOW_PREFERENCES=" + d.LoginWindowPreferences, "DESKTOP_STEPS=1"}
 	unset = d.runDesktopScript(root, desktopRootScript, "the Mac's part")
 	if _, err := d.run(ctx, d.Tools.Defaults, "read", d.LoginWindowPreferences, lockedAtLogin); err == nil {
 		return unset, fmt.Errorf("loginwindow still logs %s in behind the lock screen (%s)", name, lockedAtLogin)
@@ -60,7 +60,7 @@ func (d *Driver) readyDesktop(ctx context.Context, user account) (unset, err err
 	// The user's home and name are said, not inherited: the agent's are root's.
 	home := filepath.Join(d.HomeRoot, name)
 	argv := append([]string{"asuser", user.uid}, d.AsUser...)
-	argv = append(argv, user.uid, user.gid, "--", envTool, "HOME="+home, "USER="+name, "PATH="+d.scriptPath(), "/bin/bash", "-s")
+	argv = append(argv, user.uid, user.gid, "--", envTool, "HOME="+home, "USER="+name, "PATH="+d.scriptPath(), "DESKTOP_STEPS=1", "/bin/bash", "-s")
 	userCtx, cancelUser := context.WithTimeout(ctx, scriptTimeout)
 	defer cancelUser()
 	own := exec.CommandContext(userCtx, d.Tools.Launchctl, argv...)
@@ -75,12 +75,32 @@ func (d *Driver) runDesktopScript(command *exec.Cmd, script, part string) error 
 	command.Stdout, command.Stderr = &output, &output
 	command.WaitDelay = time.Second
 	err := command.Run()
+	said, last := splitSteps(output.String())
 	if err == nil {
+		if said != "" {
+			d.Log.Printf("the desktop, %s: %s", part, said)
+		}
 		return nil
 	}
-	err = fmt.Errorf("the desktop, %s: %w: %s", part, err, strings.TrimSpace(output.String()))
+	if said == "" {
+		said = "ended at: " + last
+	}
+	err = fmt.Errorf("the desktop, %s: %w: %s", part, err, said)
 	d.Log.Print(err)
 	return err
+}
+
+// splitSteps is what a desktop script said beyond the steps it named ("-- "), and the last step named.
+func splitSteps(output string) (said, last string) {
+	var lines []string
+	for _, line := range strings.SplitAfter(output, "\n") {
+		if step, named := strings.CutPrefix(line, "-- "); named {
+			last = strings.TrimSpace(step)
+		} else {
+			lines = append(lines, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines, "")), last
 }
 
 // envTool runs the desktop user's script with its own home and name.
