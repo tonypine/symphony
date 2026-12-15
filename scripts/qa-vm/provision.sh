@@ -41,7 +41,7 @@
 #     the Accessibility and Screen Recording grants in the system TCC database for its runner
 #     (WebDriverAgentRunner-Runner.app) and for Xcode Helper where Xcode has one (27 has none), each pinned to the binary's own
 #     designated requirement (without Screen Recording its screenshots show only the desktop); and
-#     /var/db/symphony-agent/grants.json, the grants the host agent offers as capabilities
+#     /var/db/symphony-desktop-grants.json, the grants the host agent offers as capabilities
 #     (`accessibility-grant`, `screen-capture-grant`, `automation-mode-grant`), so placement sends
 #     macOS UI sessions only to a host that has them. Each grant is recorded as true, false, or
 #     {"unknown": <why>} when the TCC database can't be read here (SIP): a grant then given by hand
@@ -344,7 +344,7 @@ tcc_grant() {
 # Records <grant> in grants.json as <state> (true, false, or unknown with <reason>), keeping the
 # file's other grants.
 write_grant() {
-  grants_file=/var/db/symphony-agent/grants.json
+  grants_file=/var/db/symphony-desktop-grants.json
   current=$(sudo -n cat "$grants_file" 2>/dev/null || true)
   next=$(printf '%s' "$current" | merged_grants "$node_bin/node" "$1" "$2" "${3:-}")
   if [ "$next" = "$current" ]; then
@@ -670,7 +670,7 @@ ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" "$mode" "${grant:-non
 
 if [ "$mode" != full ]; then
   # shellcheck disable=SC2086
-  ssh $ssh_opts "$host" 'ls -d /opt/symphony/wda-mac/*/Build/Products/Debug/WebDriverAgentRunner-Runner.app; cat /var/db/symphony-agent/grants.json; echo'
+  ssh $ssh_opts "$host" 'ls -d /opt/symphony/wda-mac/*/Build/Products/Debug/WebDriverAgentRunner-Runner.app; cat /var/db/symphony-desktop-grants.json; echo'
   exit 0
 fi
 

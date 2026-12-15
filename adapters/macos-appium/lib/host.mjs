@@ -26,7 +26,7 @@ export const PROVISIONING_HINT =
 // The grants the host's provisioning recorded (symphony-agent provision-desktop, or
 // scripts/qa-vm/provision.sh on the CI VM): each true, false, or {"unknown": <why>} when the script
 // could not read the system TCC database.
-export const GRANTS_FILE = "/var/db/symphony-agent/grants.json";
+export const GRANTS_FILE = "/var/db/symphony-desktop-grants.json";
 
 export function freePort() {
   return new Promise((resolve, reject) => {

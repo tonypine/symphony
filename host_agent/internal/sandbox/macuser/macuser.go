@@ -257,7 +257,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRoot:            "/opt/symphony/adapters",
 		AdapterRegistry:        adapterRegistry,
 		EvidenceRoot:           "/var/db/symphony-ui-evidence",
-		GrantsFile:             "/var/db/symphony-agent/grants.json",
+		GrantsFile:             "/var/db/symphony-desktop-grants.json",
 		ProvisioningPaths:      DefaultDesktopProvisioningPaths(),
 		AndroidSDK:             DefaultAndroidSDK,
 		Android:                androidEmulatorProbe(DefaultAndroidSDK),

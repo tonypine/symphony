@@ -275,7 +275,7 @@ provision, once, what the macOS UI adapter's sessions and desktop jobs need beyo
 (`symphony-agent provision-desktop`, `macuser.Driver.ProvisionDesktop`: Node 22 in mise's shared installs,
 Automation Mode without authentication, WebDriverAgentMac built from the adapter's pinned Mac2 driver at
 `/opt/symphony/wda-mac/<version>` and signed with the VM's own certificate, its Accessibility and Screen
-Recording grants in the system TCC database, `/var/db/symphony-agent/grants.json`, and the desktop user's pf
+Recording grants in the system TCC database, `/var/db/symphony-desktop-grants.json`, and the desktop user's pf
 anchor), and installs it as a launchd daemon. A step that fails ends the script (`set -eu`) with the step,
 the command, its exit status and the tail of its stderr and stdout as the last lines of its output, which
 the machine's `tart exec` error keeps (its last 8000 bytes) and reports as the step's error

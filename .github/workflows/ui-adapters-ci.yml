@@ -203,9 +203,9 @@ jobs:
             exit 1
           fi
           for grant in accessibility screen-capture; do
-            state=$(node -p "JSON.stringify(require('/var/db/symphony-agent/grants.json')['$grant'] ?? false)" 2>&1 || true)
+            state=$(node -p "JSON.stringify(require('/var/db/symphony-desktop-grants.json')['$grant'] ?? false)" 2>&1 || true)
             if [ "$state" != true ]; then
-              echo "::error::grant $grant is $state in /var/db/symphony-agent/grants.json: $provision, or give it by hand and run provision.sh --record-grant $grant"
+              echo "::error::grant $grant is $state in /var/db/symphony-desktop-grants.json: $provision, or give it by hand and run provision.sh --record-grant $grant"
               exit 1
             fi
           done

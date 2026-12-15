@@ -182,7 +182,7 @@ session ends. What it writes under
 (`GET /run/ui-session/evidence`). The agent refuses the session, naming the folder and its mode, when
 the adapter's user cannot pass through a folder above its own: the adapter would die on its first
 write. The host offers each OS grant provisioning recorded as given in
-`/var/db/symphony-agent/grants.json` as a capability (`accessibility-grant`), so placement sends the
+`/var/db/symphony-desktop-grants.json` as a capability (`accessibility-grant`), so placement sends the
 run only where its adapter's grants are. A grant provisioning could not read (the TCC database
 behind SIP) is recorded as unknown and not offered; once given by hand in System Settings, it is
 recorded with `scripts/qa-vm/provision.sh --record-grant <grant> <host>`, and a later
