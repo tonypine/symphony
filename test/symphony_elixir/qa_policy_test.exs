@@ -156,7 +156,7 @@ defmodule SymphonyElixir.QaPolicyTest do
 
       # A reach the ticket's record refuses is logged, and the decision stands.
       unrecorded = %{ticket | id: nil}
-      log = ExUnit.CaptureLog.capture_log(fn -> assert {:run, _playbooks, _reason} = decide(unrecorded, settings, opts) end)
+      log = ExUnit.CaptureLog.capture_log(fn -> assert {:run, _, _} = decide(unrecorded, settings, opts) end)
       assert log =~ "Failed to record the change's reach for TP-816"
 
       # A caller with no selection options reads no map: every enabled playbook runs.
