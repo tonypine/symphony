@@ -541,8 +541,8 @@ func TestTheDesktopNetworkIsLoadedAgainOnlyWhenAPartOfItDrifted(t *testing.T) {
 				t.Fatalf("%v %q", err, progress.String())
 			}
 			if count(f.argv(), "pfctl -a com.apple/symphony.desktop -f "+f.driver.ProvisioningPaths.PfRulesFile) != 1 || count(f.argv(), "pfctl -E") != 1 ||
-				!isDesktopFileInPlace(f.driver.ProvisioningPaths.PfRulesFile, getDesktopPfRules(DesktopUser)) ||
-				!isDesktopFileInPlace(f.driver.ProvisioningPaths.PfLaunchDaemon, f.driver.getDesktopPfLaunchDaemon()) {
+				!isFileInPlace(f.driver.ProvisioningPaths.PfRulesFile, getDesktopPfRules(DesktopUser), 0o644) ||
+				!isFileInPlace(f.driver.ProvisioningPaths.PfLaunchDaemon, f.driver.getDesktopPfLaunchDaemon(), 0o644) {
 				t.Fatalf("not loaded again:\n%s", strings.Join(f.argv(), "\n"))
 			}
 		})

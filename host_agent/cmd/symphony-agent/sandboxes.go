@@ -67,16 +67,41 @@ func provisionDesktop(args []string, progress, failures io.Writer) error {
 	if name := desktopUserOption(*named, *configDir); name != "" {
 		driver.UseExistingDesktopUser(name)
 	}
-	return runDesktopProvisioning(driver.ProvisionDesktop, progress, failures)
+	return runProvisioning(desktopProvisioningTimeout, driver.ProvisionDesktop, progress, failures)
 }
 
-// desktopProvisioningTimeout bounds the whole provisioning: WebDriverAgentMac's build takes several
-// minutes, and Node's download is the network's.
-const desktopProvisioningTimeout = 45 * time.Minute
+// provisionOperator is `symphony-agent provision-operator -authorized-key <public key>`, run once as
+// root by the host VM's provisioning: the user a person's SSH session opens as, let in by that key
+// only, and root through sudo (macuser.ProvisionOperator). It prints and fails as provisionDesktop.
+func provisionOperator(args []string, progress, failures io.Writer) error {
+	if runtime.GOOS != "darwin" {
+		err := errors.New("provision-operator runs on macOS only")
+		fmt.Fprintf(failures, "error: %v\n", err)
+		return err
+	}
+	flags := flag.NewFlagSet("provision-operator", flag.ContinueOnError)
+	flags.SetOutput(failures)
+	authorizedKey := flags.String("authorized-key", "", "Symphony's operator key: the public half, an ssh-ed25519 line")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	driver := macuser.New(nil, nil, "", log.New(failures, "", 0))
+	return runProvisioning(operatorProvisioningTimeout, func(ctx context.Context, progress io.Writer) error {
+		return driver.ProvisionOperator(ctx, *authorizedKey, progress)
+	}, progress, failures)
+}
 
-// runDesktopProvisioning runs provision and writes its error, when it fails, to failures.
-func runDesktopProvisioning(provision func(context.Context, io.Writer) error, progress, failures io.Writer) error {
-	ctx, cancel := context.WithTimeout(context.Background(), desktopProvisioningTimeout)
+const (
+	// desktopProvisioningTimeout bounds the whole provisioning: WebDriverAgentMac's build takes
+	// several minutes, and Node's download is the network's.
+	desktopProvisioningTimeout = 45 * time.Minute
+	// operatorProvisioningTimeout bounds the operator's: every step is local.
+	operatorProvisioningTimeout = 5 * time.Minute
+)
+
+// runProvisioning runs provision within timeout and writes its error, when it fails, to failures.
+func runProvisioning(timeout time.Duration, provision func(context.Context, io.Writer) error, progress, failures io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	err := provision(ctx, progress)
 	if err != nil {

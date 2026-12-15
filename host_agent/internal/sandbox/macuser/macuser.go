@@ -96,6 +96,11 @@ type Tools struct {
 	Sqlite3            string
 	XcodeSelect        string
 	Pfctl              string
+	// SSHKeygen, Sshd, Visudo and Sudo provision the operator (operatoraccess.go).
+	SSHKeygen string
+	Sshd      string
+	Visudo    string
+	Sudo      string
 }
 
 // SystemTools are macOS's own.
@@ -131,6 +136,11 @@ func SystemTools() Tools {
 		Sqlite3:            "/usr/bin/sqlite3",
 		XcodeSelect:        "/usr/bin/xcode-select",
 		Pfctl:              "/sbin/pfctl",
+
+		SSHKeygen: "/usr/bin/ssh-keygen",
+		Sshd:      "/usr/sbin/sshd",
+		Visudo:    "/usr/sbin/visudo",
+		Sudo:      "/usr/bin/sudo",
 	}
 }
 
@@ -176,6 +186,8 @@ type Driver struct {
 	GrantsFile string
 	// ProvisioningPaths are the places the host's provisioning of the desktop writes (ProvisionDesktop).
 	ProvisioningPaths DesktopProvisioningPaths
+	// OperatorPaths are the places the host's provisioning of the operator writes (ProvisionOperator).
+	OperatorPaths OperatorPaths
 	// AndroidSDK is the host's Android SDK, whose emulator an Android adapter starts (emulator.go);
 	// Android reads whether the host offers it.
 	AndroidSDK string
@@ -265,6 +277,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		EvidenceRoot:           "/var/db/symphony-ui-evidence",
 		GrantsFile:             "/var/db/symphony-desktop-grants.json",
 		ProvisioningPaths:      DefaultDesktopProvisioningPaths(),
+		OperatorPaths:          DefaultOperatorPaths(),
 		AndroidSDK:             DefaultAndroidSDK,
 		Android:                androidEmulatorProbe(DefaultAndroidSDK),
 		DesktopProcesses:       desktop.UserProcesses(DesktopUser),

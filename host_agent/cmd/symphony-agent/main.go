@@ -22,7 +22,9 @@
 // what the macOS UI adapter's sessions and the desktop jobs need beyond the desktop user (Node 22,
 // Automation Mode, WebDriverAgentMac signed with the VM's own certificate, its TCC grants and the
 // grants file, the desktop user's pf anchor: macuser.Driver.ProvisionDesktop), and exits 1 with the
-// failed step on stderr when one fails.
+// failed step on stderr when one fails. `symphony-agent provision-operator -authorized-key <public
+// key>` gives it, once, the user a person's SSH session opens as (macuser.Driver.ProvisionOperator),
+// and fails the same way.
 package main
 
 import (
@@ -68,6 +70,12 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "provision-desktop" {
 		if err := provisionDesktop(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "provision-operator" {
+		if err := provisionOperator(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			os.Exit(1)
 		}
 		return

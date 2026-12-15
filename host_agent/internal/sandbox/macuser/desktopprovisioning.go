@@ -706,22 +706,12 @@ func (d *Driver) ensureDesktopNetwork(ctx context.Context, progress io.Writer) e
 	return nil
 }
 
-// isDesktopFileInPlace says whether path holds exactly content, readable by all (0644).
-func isDesktopFileInPlace(path, content string) bool {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
-		return false
-	}
-	data, err := os.ReadFile(path)
-	return err == nil && string(data) == content
-}
-
 // isDesktopNetworkInPlace says whether the desktop user's network is as ProvisionDesktop leaves it:
 // the anchor's rules file and its LaunchDaemon as wanted, the anchor loaded with the desktop user's
 // rules (pfctl shows them with its uid: "user = 502"), and pf on.
 func (d *Driver) isDesktopNetworkInPlace(ctx context.Context, user string) (bool, error) {
-	if !isDesktopFileInPlace(d.ProvisioningPaths.PfRulesFile, getDesktopPfRules(user)) ||
-		!isDesktopFileInPlace(d.ProvisioningPaths.PfLaunchDaemon, d.getDesktopPfLaunchDaemon()) {
+	if !isFileInPlace(d.ProvisioningPaths.PfRulesFile, getDesktopPfRules(user), 0o644) ||
+		!isFileInPlace(d.ProvisioningPaths.PfLaunchDaemon, d.getDesktopPfLaunchDaemon(), 0o644) {
 		return false, nil
 	}
 	desktopUser, found, err := d.lookup(ctx, user)
