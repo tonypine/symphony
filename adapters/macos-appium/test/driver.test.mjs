@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
+import { AdapterError } from "../lib/errors.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
@@ -105,12 +106,25 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
-  const world = { source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], elementFinds: [], sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
+  // lookups are the host's app lookups, each [name, bundle id, options]; appPidFails makes appPid's
+  // listing fail as host.appPid does, with an environment_fault.
+  const world = { lookups: [], source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], elementFinds: [], sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows ?? [{ isMain: true, rect: frameOf(flatten(parseSource(world.source)).find((node) => node.type === "Window")) }], "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
-    appPid: async () => 4242,
-    appPids: async () => world.instances,
-    appInstances: async () => world.instances.map((pid) => ({ pid, path: "/Applications/QaFixture.app" })),
+    appPid: async (bundleId, options) => {
+      world.lookups.push(["appPid", bundleId, options]);
+      if (world.appPidFails) throw new AdapterError("environment_fault", `Launch Services did not list the running apps, so ${bundleId}'s pid is not known (lsappinfo: status 1)`);
+      return 4242;
+    },
+    appPids: async (bundleId, options) => {
+      world.lookups.push(["appPids", bundleId, options]);
+      options?.stage?.("Launch Services did not list the running apps (lsappinfo: status 1); the app is taken for not running");
+      return world.instances;
+    },
+    appInstances: async (bundleId, options) => {
+      world.lookups.push(["appInstances", bundleId, options]);
+      return world.instances.map((pid) => ({ pid, path: "/Applications/QaFixture.app" }));
+    },
     processName: async () => "QaFixture",
     alive: () => world.alive,
     kill: (pid) => {
@@ -198,6 +212,28 @@ test("start and stop end every running copy of the app, not only the one launche
   await driver.stop();
   assert.deepEqual(world.killed.slice(2).sort(), [1600, 4242]);
   assert.deepEqual(world.instances, []);
+});
+
+// The lookups that read a failed listing as "not running" say so, through the driver's stage, once a
+// session for each distinct failure, however often they poll; the pid lookup fails instead, as an
+// environment_fault, never as the app gone.
+test("host app lookups say a failed listing once a session through the driver's stage, and a pid not known is an environment_fault", async () => {
+  const { driver, world, stages } = await fixture();
+  world.instances = [1467];
+  await driver.start({ target });
+  await driver.stop();
+  const names = world.lookups.map(([name]) => name);
+  assert.ok(names.includes("appPids") && names.includes("appInstances") && names.includes("appPid"), names.join(" "));
+  for (const [name, bundleId, options] of world.lookups) {
+    assert.equal(bundleId, target.bundle_id);
+    if (name !== "appPid") assert.equal(typeof options?.stage, "function", `${name} is given the driver's stage`);
+  }
+  assert.ok(names.filter((name) => name === "appPids").length > 1, "the listing was polled more than once");
+  assert.equal(stages.filter((line) => line.startsWith("Launch Services did not list")).length, 1, "said once a session");
+
+  const failing = await fixture();
+  failing.world.appPidFails = true;
+  await assert.rejects(failing.driver.start({ target }), (error) => error.code === "environment_fault" && /pid is not known/.test(error.detail));
 });
 
 test("a target naming its executable runs only as that program, never as the app whose bundle it is launched through", async () => {

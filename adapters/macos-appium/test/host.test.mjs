@@ -40,6 +40,8 @@ test("the prebuilt WebDriverAgentMac's test run is found, and its absence is an 
 test("the app's pid and program name come from Launch Services and ps", async () => {
   assert.equal(await appPid("com.example", { runTool: answering(' 1) "Fixture" ASN:0x0-0x1:\n    bundleID="com.example"\n    pid = 4242 type="Foreground"\n') }), 4242);
   assert.equal(await appPid("com.example", { runTool: answering("") }), null);
+  // A listing that fails is no app gone: the pid is not known.
+  await assert.rejects(appPid("com.example", { runTool: failing("") }), (error) => error.code === "environment_fault" && /com.example's pid is not known \(lsappinfo: status 1\)/.test(error.detail));
   assert.equal(await processName(4242, answering("/Applications/Fixture.app/Contents/MacOS/QaFixture\n")), "QaFixture");
 });
 
@@ -161,7 +163,7 @@ test("every running copy of an app is listed by Launch Services' pid", async () 
   // A listing that fails reads as not running, as the driver needs, and is said.
   const said = [];
   assert.deepEqual(await appPids("com.example.none", { runTool: failing(""), stage: (line) => said.push(line) }), []);
-  assert.deepEqual(said, ["Launch Services did not list the running apps (lsappinfo: status 1); com.example.none is taken for not running"]);
+  assert.deepEqual(said, ["Launch Services did not list the running apps (lsappinfo: status 1); the app is taken for not running"]);
   assert.deepEqual((await appInstances("com.tonypine.symphony.qa-fixture", { runTool: answering(list) })).map((instance) => instance.path), [
     "/Users/admin/runner/_work/_temp/qa-fixture/Debug/QaFixture.app",
     null,
@@ -191,8 +193,18 @@ const hostTools = ({ apps = twoRunners, listener = "1501\n", environments = {} }
 
 test("a session ends only its own runner, the one listening on its port, never a newer or older session's", async () => {
   const ended = [];
-  assert.deepEqual(await endOwnRunner({ own: 1501, answered: true, port: 4723, wdaRoot: wda, runTool: hostTools(), end: (pid) => ended.push(pid) }), [1501]);
+  const said = [];
+  const own = { port: 4723, wdaRoot: wda, stage: (line) => said.push(line), end: (pid) => ended.push(pid) };
+  assert.deepEqual(await endOwnRunner({ ...own, own: 1501, runTool: hostTools() }), [1501]);
   assert.deepEqual(ended, [1501], "the other session's runner, 1620, and the Finder live on");
+  // A pid that is no longer a runner (the runner ended, the pid reused) is not ended.
+  assert.deepEqual(await endOwnRunner({ ...own, own: 1777, runTool: hostTools() }), []);
+  assert.deepEqual(await endOwnRunner({ ...own, own: 1501, runTool: failing("") }), []);
+  assert.deepEqual(ended, [1501]);
+  assert.deepEqual(said, [
+    `servers: WebDriverAgentMac's runner, pid 1777, is no longer a runner under ${wda}, so it is not ended`,
+    "servers: could not list WebDriverAgentMac's runners, so none is ended: status 1",
+  ]);
   assert.equal(await listeningPid(4723, answering("1501\n")), 1501);
   await assert.rejects(listeningPid(4723, answering("")), /lsof named no process listening on 4723/);
   await assert.rejects(listeningPid(4723, failing("")), /status 1/);
@@ -210,10 +222,10 @@ test("the listener is the session's runner only when it is a runner under the We
   ]);
 });
 
-test("a session whose WebDriverAgentMac never answered ends the runner its port's environment names, and none it cannot prove its own", async () => {
+test("a session with no runner pid known ends the runner its port's environment names, and none it cannot prove its own", async () => {
   const ended = [];
   const said = [];
-  const base = { own: null, answered: false, port: 4723, wdaRoot: wda, stage: (line) => said.push(line), end: (pid) => ended.push(pid) };
+  const base = { own: null, port: 4723, wdaRoot: wda, stage: (line) => said.push(line), end: (pid) => ended.push(pid) };
   // A sibling session started at the same time: its runner listens on its own port.
   const environments = { 1501: "WebDriverAgentRunner-Runner USE_HOST=127.0.0.1 USE_PORT=4724", 1620: "WebDriverAgentRunner-Runner USE_PORT=4723 USE_HOST=127.0.0.1" };
   assert.deepEqual(await endOwnRunner({ ...base, runTool: hostTools({ environments }) }), [1620]);
@@ -223,12 +235,10 @@ test("a session whose WebDriverAgentMac never answered ends the runner its port'
   await assert.rejects(appPidsUnder(wda, failing("")), /status 1/, "a listing that fails is not read as no runner");
   assert.deepEqual(await endOwnRunner({ ...base, runTool: failing("") }), []);
   assert.deepEqual(await endOwnRunner({ ...base, runTool: hostTools({ environments: { 1620: "WebDriverAgentRunner-Runner USE_PORT=47230" } }) }), []);
-  assert.deepEqual(await endOwnRunner({ ...base, answered: true, runTool: hostTools({ environments }) }), []);
   assert.deepEqual(ended, [], "nothing ended that the session cannot prove its own");
   assert.deepEqual(said, [
     "servers: could not list WebDriverAgentMac's runners, so none is ended: status 1",
     "servers: could not read runner 1501's environment, so it is not ended: ps: operation not permitted",
-    "servers: WebDriverAgentMac's runner is not known, so none is ended",
   ]);
 });
 
@@ -287,25 +297,25 @@ test("startServers whose Appium never answers stops on the way out, ending its r
   assert.ok(started.said.includes("servers: failed: The Appium server did not answer"));
 });
 
-test("startServers whose WebDriverAgentMac never answers ends the runner its port names, and an answered one with no runner known ends none", async () => {
+test("startServers with no runner pid known, its WebDriverAgentMac silent or its listener not found, ends the runner its port names", async () => {
   // The runner's port is the free port the session picked: the fake environment names every port.
   const anyPort = { get: (_environments, pid) => (pid === "1620" ? `WebDriverAgentRunner-Runner USE_PORT=${lastPort}` : "WebDriverAgentRunner-Runner USE_PORT=1") };
   let lastPort = 0;
-  const tools = hostTools({ environments: new Proxy({}, anyPort) });
-  const portReading = async (file, args) => {
+  const portReading = (tools) => async (file, args) => {
     if (file.endsWith("plutil") && args.includes("xml1")) {
       const planned = JSON.parse(readFileSync(args[args.length - 1], "utf8"));
       lastPort = Number(Object.values(planned).find((target) => target?.EnvironmentVariables)?.EnvironmentVariables.USE_PORT ?? 0);
     }
     return tools(file, args);
   };
-  const never = await fakeServers({ wdaAnswers: false, tools: portReading });
+  const environments = new Proxy({}, anyPort);
+  const never = await fakeServers({ wdaAnswers: false, tools: portReading(hostTools({ environments })) });
   assert.match(String(never.servers.error), /WebDriverAgentMac did not answer/);
   assert.deepEqual(never.ended, [1620], "only the runner whose environment names the session's port");
 
-  const unknown = await fakeServers({ appiumAnswers: false, tools: hostTools({ listener: "" }) });
-  assert.deepEqual(unknown.ended, [], "an answered session with no runner known leaves the runners alive");
-  assert.ok(unknown.said.includes("servers: WebDriverAgentMac's runner is not known, so none is ended"));
+  const unknown = await fakeServers({ appiumAnswers: false, tools: portReading(hostTools({ listener: "", environments })) });
+  assert.deepEqual(unknown.ended, [1620], "an answered session whose listener was not found proves its runner by its port");
+  assert.ok(unknown.said.some((line) => line.startsWith("servers: could not find WebDriverAgentMac's runner listening on")));
 });
 
 test("Appium starts on loopback with its log filtered of what is typed and the keys pressed", () => {

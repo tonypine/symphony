@@ -242,7 +242,7 @@ export async function startServers({
   const planned = await testRunOnPort({ testRun, host: "127.0.0.1", port: wdaPort, folder: logs, runTool });
   // The session's own runner: known by its pid once WebDriverAgentMac answers (findOwnRunner), else
   // by the port in its environment (endOwnRunner).
-  const runner = { port: wdaPort, own: null, answered: false };
+  const runner = { port: wdaPort, own: null };
   const results = join(logs, `wda-${startedAt}.xcresult`);
   stage(`servers: starting WebDriverAgentMac on 127.0.0.1:${wdaPort} (${planned})`);
   const wda = spawnChild(
@@ -267,7 +267,6 @@ export async function startServers({
   try {
     await waitForAnswer(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
     stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
-    runner.answered = true;
     runner.own = await findOwnRunner({ port: wdaPort, wdaRoot, stage, runTool });
     const appiumPort = await freePort();
     const appiumHome = await prepareAppiumHome(folder, {
@@ -293,10 +292,11 @@ export async function startServers({
 // Every running copy of the app with bundleId, {pid, path}, as Launch Services lists them
 // (`lsappinfo list`; `lsappinfo info <bundle id>` answers for another app on some releases): one
 // copy per registered build can run at once, and the driver ends them all.
-// A listing that fails reads as no copy running, and is said in stage.
+// A listing that fails reads as no copy running, and is said in stage (the driver says each distinct
+// failure once a session).
 export async function appInstances(bundleId, { runTool = run, stage = () => {} } = {}) {
   const apps = await runningApps(runTool).catch((error) => {
-    stage(`Launch Services did not list the running apps (lsappinfo: ${error?.message ?? error}); ${bundleId} is taken for not running`);
+    stage(`Launch Services did not list the running apps (lsappinfo: ${error?.message ?? error}); the app is taken for not running`);
     return [];
   });
   return apps.filter((app) => app.bundleId === bundleId).map(({ pid, path }) => ({ pid, path }));
@@ -344,25 +344,25 @@ export async function findOwnRunner({ port, wdaRoot, stage = () => {}, runTool =
 }
 
 // Ends the session's own WebDriverAgentMac runner, and nothing it cannot prove is its own: the pid
-// that listened on the session's port (own), or, when WebDriverAgentMac never answered, each runner
-// under wdaRoot whose environment says USE_PORT=<port>, the port the session's test run gave it
-// (testRunOnPort): a sibling session's, started at the same time, has its own port. A runner whose
-// environment does not read, a listing that fails, or an answered session with no runner known
-// ends nothing, said in stage. It answers the pids ended.
-export async function endOwnRunner({ own, answered, port, wdaRoot, stage = () => {}, runTool = run, end = kill }) {
-  if (own) {
-    end(own);
-    return [own];
-  }
-  if (answered) {
-    stage("servers: WebDriverAgentMac's runner is not known, so none is ended");
-    return [];
-  }
+// that listened on the session's port (own), when it is still a runner under wdaRoot (a pid since
+// reused is not), or, with no such pid, each runner under wdaRoot whose environment says
+// USE_PORT=<port>, the port the session's test run gave it (testRunOnPort): a sibling session's,
+// started at the same time, has its own port. A runner whose environment does not read, or a
+// listing that fails, ends nothing, said in stage. It answers the pids ended.
+export async function endOwnRunner({ own, port, wdaRoot, stage = () => {}, runTool = run, end = kill }) {
   let runners;
   try {
     runners = await appPidsUnder(wdaRoot, runTool);
   } catch (error) {
     stage(`servers: could not list WebDriverAgentMac's runners, so none is ended: ${error?.message ?? error}`);
+    return [];
+  }
+  if (own) {
+    if (runners.includes(own)) {
+      end(own);
+      return [own];
+    }
+    stage(`servers: WebDriverAgentMac's runner, pid ${own}, is no longer a runner under ${wdaRoot}, so it is not ended`);
     return [];
   }
   const ended = [];
@@ -384,9 +384,13 @@ export async function appPids(bundleId, options = {}) {
   return (await appInstances(bundleId, options)).map((instance) => instance.pid);
 }
 
-// The pid of the app with bundleId, the copy launched last; null when it does not run.
-export async function appPid(bundleId, options = {}) {
-  return (await appPids(bundleId, options)).at(-1) ?? null;
+// The pid of the app with bundleId, the copy launched last; null when it does not run. A listing
+// that fails is an environment_fault: the app's pid is not known, which is not the app gone.
+export async function appPid(bundleId, { runTool = run } = {}) {
+  const apps = await runningApps(runTool).catch((error) => {
+    throw new AdapterError("environment_fault", `Launch Services did not list the running apps, so ${bundleId}'s pid is not known (lsappinfo: ${error?.message ?? error})`);
+  });
+  return apps.filter((app) => app.bundleId === bundleId).at(-1)?.pid ?? null;
 }
 
 export function alive(pid) {
