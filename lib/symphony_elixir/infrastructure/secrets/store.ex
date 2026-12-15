@@ -73,8 +73,8 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
   end
 
   @doc "The file the store writes when no `file:` is configured."
-  @spec default_file() :: Path.t()
-  def default_file, do: Path.join([Paths.state_root(), "infrastructure", "secrets.enc"])
+  @spec default_file(Path.t()) :: Path.t()
+  def default_file(root \\ Paths.state_root()), do: Path.join([root, "infrastructure", "secrets.enc"])
 
   @doc "Keeps `value` (any term) under `id`, replacing the value the id held."
   @spec put(String.t(), term(), GenServer.server()) :: :ok | {:error, term()}

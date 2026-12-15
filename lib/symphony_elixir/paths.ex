@@ -20,6 +20,14 @@ defmodule SymphonyElixir.Paths do
       default_state_root()
   end
 
+  @doc """
+  Every state root a Symphony on this machine may use: the one in use, the default one (`mix run`, the
+  escript) and the packaged release's inside it. One given elsewhere (`SYMPHONY_STATE_ROOT`) is known
+  only to the Symphony it was given to.
+  """
+  @spec state_roots() :: [Path.t()]
+  def state_roots, do: Enum.uniq([state_root(), base_state_root(), Path.join(base_state_root(), @release_subdir)])
+
   @spec logs_root() :: Path.t()
   def logs_root do
     configured_root(@logs_root_override_key) ||
@@ -48,25 +56,17 @@ defmodule SymphonyElixir.Paths do
     Path.join(state_root(), "audit")
   end
 
-  @spec secret_key_base_file() :: Path.t()
-  def secret_key_base_file do
-    Path.join(state_root(), "secret_key_base")
-  end
+  @spec secret_key_base_file(Path.t()) :: Path.t()
+  def secret_key_base_file(root \\ state_root()), do: Path.join(root, "secret_key_base")
 
-  @spec erlang_cookie_file() :: Path.t()
-  def erlang_cookie_file do
-    Path.join(state_root(), "erlang_cookie")
-  end
+  @spec erlang_cookie_file(Path.t()) :: Path.t()
+  def erlang_cookie_file(root \\ state_root()), do: Path.join(root, "erlang_cookie")
 
-  @spec control_token_file() :: Path.t()
-  def control_token_file do
-    Path.join(state_root(), "control_token")
-  end
+  @spec control_token_file(Path.t()) :: Path.t()
+  def control_token_file(root \\ state_root()), do: Path.join(root, "control_token")
 
-  @spec github_webhook_secret_file() :: Path.t()
-  def github_webhook_secret_file do
-    Path.join(state_root(), "github_webhook_secret")
-  end
+  @spec github_webhook_secret_file(Path.t()) :: Path.t()
+  def github_webhook_secret_file(root \\ state_root()), do: Path.join(root, "github_webhook_secret")
 
   @doc """
   The file the macOS app keeps its secrets in (`MigratingSecretStore` in `SecretStore.swift`): beside
@@ -141,12 +141,13 @@ defmodule SymphonyElixir.Paths do
   # On macOS, the app's folders under ~/Library. Elsewhere (a Linux server, CI), the XDG base
   # directories: state in the data home (`$XDG_DATA_HOME`, else ~/.local/share), logs in the state
   # home (`$XDG_STATE_HOME`, else ~/.local/state), so neither sits inside the other.
-  defp default_state_root do
+  defp default_state_root, do: maybe_append_release_subdir(base_state_root())
+
+  defp base_state_root do
     case platform() do
       :darwin -> Path.join([System.user_home!(), "Library", "Application Support", "symphony"])
       _other -> Path.join(xdg_home("XDG_DATA_HOME", [".local", "share"]), "symphony")
     end
-    |> maybe_append_release_subdir()
   end
 
   defp default_logs_root do

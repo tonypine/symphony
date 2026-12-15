@@ -19,8 +19,8 @@ defmodule SymphonyElixir.Infrastructure.OperatorKey do
   @type error :: {:error, {:operator_key_failed, String.t()}}
 
   @doc "The folder the key is kept in: `<state root>/operator-ssh`."
-  @spec directory() :: Path.t()
-  def directory, do: Path.join(Paths.state_root(), "operator-ssh")
+  @spec directory(Path.t()) :: Path.t()
+  def directory(root \\ Paths.state_root()), do: Path.join(root, "operator-ssh")
 
   @doc "The private key's file in `directory`."
   @spec private_key_file(Path.t()) :: Path.t()

@@ -43,8 +43,8 @@ A managed permission profile carries a built-in **credential/config read-deny li
 such as `~/.ssh`, `~/.aws`, `~/.config/gh`, `*.pem`, `*.key`, and the harness credential
 stores under `~/.codex` and `~/.claude`. `execution.permissions.filesystem.allow_read_paths` lets you carve narrow
 exceptions when a repo legitimately needs something like `~/.npmrc`. No exception opens the
-credentials in Symphony's own state (`SymphonyElixir.StateSecrets` lists them), denied under whichever state root
-is in use.
+credentials in Symphony's own state (`SymphonyElixir.StateSecrets` lists them), denied under the state root
+in use and the default ones; an entry ignored for them is logged once, with why.
 `execution.permissions.filesystem.allow_write_paths` is the write-side counterpart: it adds entries to the claude
 harness's `sandbox.filesystem.allowWrite` so the agent can write under specific host paths beyond
 the Claude Code default (workspace + `/tmp`). Codex/SRT already authors a broader writable set

@@ -5266,11 +5266,13 @@ Current Elixir sandbox behavior:
 - Every file and folder of Symphony's own state that holds a credential is read-denied, from one list
   (`SymphonyElixir.StateSecrets`): `control_token`, `erlang_cookie`, `secret_key_base`,
   `github_webhook_secret`, `operator-ssh`, `hosts-tls`, `infrastructure` and `machine-agent/state` under
-  the state root in use, and the macOS app's `secrets.json`. Each is denied by its configured and its
+  the state root in use, the default one and the packaged release's (an engine on one must not open
+  another's), and the macOS app's `secrets.json`. Each is denied by its configured and its
   real path, in the Claude, SRT and Codex settings and in the sandbox of dev servers, tests and OpenCode
   turns. Claude's file tools are
   denied them with `Read(<path>)` and `Edit(<path>)` rules as well. Operator `allow_read_paths`
-  entries cannot re-allow them.
+  entries cannot re-allow them: one that is or is in such a path is ignored, and SRT also ignores one
+  that holds such a path. Each is logged once, with why.
 - Shared write denies protect workflow and runtime guardrail files such as `WORKFLOW.md`,
   `symphony.yml`, `symphony.local.yml`, `.claude/settings.json`, `.git`, `mise.toml`,
   `.tool-versions`, `.github` (CI workflows, actions, `CODEOWNERS`, dependabot),

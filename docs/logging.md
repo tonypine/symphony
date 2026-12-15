@@ -74,6 +74,9 @@ When logging Codex execution lifecycle events, include:
   `QA build failed; moving the ticket to Rework` with `outcome=`.
 - `QaVerification`: a blocked QA pass logs `QA blocked for` with issue context, `head=`, `model=`,
   `needs_person=`, `playbooks=`, the attempt, `retrying` or `self-healing`, and the block's reason.
+- `AgentSandboxConfig`: an operator's `allow_read_paths` entry that would open one of Symphony's own
+  credentials logs `Sandbox allow_read_paths entry ignored` at warning level with `path=` and
+  `reason=`, once per entry and reason until Symphony restarts. It is a setting's, so it has no issue context.
 - `Codex.AppServer`: log session start/completion/error with issue context and `session_id`.
 - `McpServer`: log JSON decode/framing failures, handler crashes, and response-send failures with MCP method, tool name, request ID, MCP session ID, payload byte size, and transport when available. Raw payload logging must stay redacted and preview-limited.
 - `RemoteRuns.GitEndpoint` (a remote run's git through Symphony): each push it passed on logs one

@@ -2,7 +2,8 @@ defmodule SymphonyElixir.StateSecrets do
   @moduledoc """
   Every file and folder of Symphony's own state that holds a credential: the one list of what no agent
   run may read there (`SymphonyElixir.AgentSandboxConfig.state_secret_paths/0` denies it on every
-  harness). **A new secret in the state root is added here**, and nowhere else; a folder is listed
+  harness), in every state root a Symphony on this machine may use (`SymphonyElixir.Paths.state_roots/0`):
+  a run of the release must not read the secrets of one started from source, nor the other way round. **A new secret in the state root is added here**, and nowhere else; a folder is listed
   whole when all it holds is a secret's, so the files a write goes through are covered too.
 
   | Path | What it opens |
@@ -26,19 +27,20 @@ defmodule SymphonyElixir.StateSecrets do
   alias SymphonyElixir.Infrastructure.Secrets.Store
   alias SymphonyElixir.Paths
 
-  @doc "The paths, under the state root in use."
+  @doc "The paths, under each state root (the one in use first), each once."
   @spec paths() :: [Path.t()]
-  def paths do
+  def paths, do: Enum.uniq(Enum.flat_map(Paths.state_roots(), &paths_under/1) ++ [Paths.app_secrets_file()])
+
+  defp paths_under(root) do
     [
-      Paths.control_token_file(),
-      Paths.erlang_cookie_file(),
-      Paths.secret_key_base_file(),
-      Paths.github_webhook_secret_file(),
-      OperatorKey.directory(),
-      HostsTls.directory(),
-      Path.dirname(Store.default_file()),
-      ThisMac.state_directory(),
-      Paths.app_secrets_file()
+      Paths.control_token_file(root),
+      Paths.erlang_cookie_file(root),
+      Paths.secret_key_base_file(root),
+      Paths.github_webhook_secret_file(root),
+      OperatorKey.directory(root),
+      HostsTls.directory(root),
+      Path.dirname(Store.default_file(root)),
+      ThisMac.state_directory(root)
     ]
   end
 end

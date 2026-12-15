@@ -49,10 +49,10 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
   end
 
   @doc "Where this Mac's agent keeps its credential: `<state root>/machine-agent/state`."
-  @spec state_directory() :: Path.t()
-  def state_directory, do: Path.join(directory(), "state")
+  @spec state_directory(Path.t()) :: Path.t()
+  def state_directory(root \\ Paths.state_root()), do: Path.join(directory(root), "state")
 
-  defp directory, do: Path.join(Paths.state_root(), "machine-agent")
+  defp directory(root), do: Path.join(root, "machine-agent")
 
   @doc """
   This Mac's surroundings, which `ensure/1` takes: `os_type`, `tart` (its path, or nil),
@@ -67,7 +67,7 @@ defmodule SymphonyElixir.Infrastructure.ThisMac do
       tart: System.find_executable("tart") || @tart_paths |> Enum.map(&Path.expand/1) |> Enum.find(&File.exists?/1),
       agent_binary: AgentBinary.path("darwin-arm64"),
       port: HttpServer.bound_port(),
-      dir: directory(),
+      dir: directory(Paths.state_root()),
       launch_agents: Path.expand("~/Library/LaunchAgents"),
       uid: System.cmd("id", ["-u"]) |> elem(0) |> String.trim(),
       name: :inet.gethostname() |> elem(1) |> to_string() |> String.replace_suffix(".local", ""),

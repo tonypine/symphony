@@ -214,7 +214,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
 
   @doc """
   What an agent may never read of Symphony's own state: `SymphonyElixir.StateSecrets.paths/0`, under
-  the state root in use (`SYMPHONY_STATE_ROOT` included). Each is named as configured and, where links lead elsewhere, by its real path too.
+  the state root in use (`SYMPHONY_STATE_ROOT` included) and the default ones. Each is named as configured and, where links lead elsewhere, by its real path too.
   """
   @spec state_secret_paths() :: [Path.t()]
   def state_secret_paths do
@@ -224,11 +224,46 @@ defmodule SymphonyElixir.AgentSandboxConfig do
         do: form
   end
 
-  # Whether the operator's `path` is, or sits in, one of Symphony's own secrets.
-  defp in_state_secret?(path), do: Enum.any?(state_secret_paths(), &within?(Path.expand(path), &1))
+  # The operator's `allow_read_paths` without those that are, or sit in, one of Symphony's own secrets:
+  # no harness opens them.
+  defp reject_in_state_secret(allow_read_paths) do
+    secrets = state_secret_paths()
 
-  # Whether `path` holds one of them.
-  defp holds_state_secret?(path), do: Enum.any?(state_secret_paths(), &within?(&1, Path.expand(path)))
+    reject_read_paths(
+      allow_read_paths,
+      fn path -> Enum.any?(secrets, &within?(Path.expand(path), &1)) end,
+      "no setting opens Symphony's own credentials"
+    )
+  end
+
+  # And without those that hold one, for SRT.
+  defp reject_holding_state_secret(allow_read_paths) do
+    secrets = state_secret_paths()
+
+    reject_read_paths(
+      allow_read_paths,
+      fn path -> Enum.any?(secrets, &within?(&1, Path.expand(path))) end,
+      "it holds Symphony's own credentials, which SRT's allowRead would open; it stays closed if a folder above it is read-denied"
+    )
+  end
+
+  defp reject_read_paths(allow_read_paths, reject?, reason) do
+    Enum.reject(allow_read_paths, fn path ->
+      rejected? = reject?.(path)
+      if rejected?, do: warn_once("Sandbox allow_read_paths entry ignored path=#{inspect(path)} reason=#{inspect(reason)}")
+      rejected?
+    end)
+  end
+
+  # A sandbox is built for every session and test run; the setting is the same in each.
+  defp warn_once(message) do
+    key = {__MODULE__, :warned_once, message}
+
+    unless :persistent_term.get(key, false) do
+      :persistent_term.put(key, true)
+      Logger.warning(message)
+    end
+  end
 
   defp within?(path, folder), do: path == folder or String.starts_with?(path, String.trim_trailing(folder, "/") <> "/")
 
@@ -608,9 +643,10 @@ defmodule SymphonyElixir.AgentSandboxConfig do
        "network" => network,
        "filesystem" => %{
          "denyRead" => (@deny_read_paths |> Enum.reject(&(&1 in allow_read_paths)) |> expand_home_paths()) ++ state_secret_paths(),
-         # SRT lets `allowRead` win over `denyRead`, so a folder that holds a secret is not in it: it
-         # is off `denyRead`, which opens it unless a folder above it is denied.
-         "allowRead" => Enum.reject(allow_read_paths, &(in_state_secret?(&1) or holds_state_secret?(&1))),
+         # SRT lets `allowRead` win over `denyRead`, so an entry that holds a secret would open the
+         # secret and is left out. One that is itself a default deny is still off `denyRead` above, so
+         # the rest of it is readable; one under a folder that stays denied is not readable at all.
+         "allowRead" => allow_read_paths |> reject_in_state_secret() |> reject_holding_state_secret(),
          "allowWrite" => srt_allow_write_paths(Keyword.get(opts, :allow_write_paths, [])),
          "denyWrite" => srt_deny_write_paths(Keyword.get(opts, :deny_write_paths, []), Keyword.get(opts, :unlocked_paths, []))
        },
@@ -622,7 +658,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   defp codex_filesystem_policy(allow_read_paths, extra_deny_read_paths, opts) do
     allow_read_paths = normalize_allow_read_paths(allow_read_paths)
     extra_deny_read_paths = normalize_sandbox_paths(extra_deny_read_paths)
-    operator_allow_read_paths = Enum.reject(allow_read_paths, &(codex_runtime_read_override_path?(&1) or in_state_secret?(&1)))
+    operator_allow_read_paths = allow_read_paths |> Enum.reject(&codex_runtime_read_override_path?/1) |> reject_in_state_secret()
 
     deny_read_paths =
       @deny_read_paths
