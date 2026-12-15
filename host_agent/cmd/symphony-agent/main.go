@@ -18,7 +18,11 @@
 // starts a sandbox's runner and the desktop jobs as their user (macuser.ExecAsUser).
 // `symphony-agent desktop-user` makes a macOS host's desktop user and its auto-login
 // (macuser.Driver.EnsureDesktopUser), as the agent does at every start: a Mac's host VM provisioning
-// runs it before the VM's first restart.
+// runs it before the VM's first restart. `symphony-agent provision-desktop` then gives that VM, once,
+// what the macOS UI adapter's sessions and the desktop jobs need beyond the desktop user (Node 22,
+// Automation Mode, WebDriverAgentMac signed with the VM's own certificate, its TCC grants and the
+// grants file, the desktop user's pf anchor: macuser.Driver.ProvisionDesktop), and exits 1 with the
+// failed step on stderr when one fails.
 package main
 
 import (
@@ -58,6 +62,12 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "desktop-user" {
 		if err := ensureDesktopUser(os.Args[2:]); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "provision-desktop" {
+		if err := provisionDesktop(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			os.Exit(1)
 		}
 		return

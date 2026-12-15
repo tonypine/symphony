@@ -465,3 +465,16 @@ func TestExecRunsTheProgramWithItsStandardInput(t *testing.T) {
 		t.Fatal("tail")
 	}
 }
+
+// A provisioning script that fails says why last: the whole of it reaches the error, after any
+// amount of output before it.
+func TestAFailedProvisioningScriptsLastWordsReachTheError(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "tart")
+	failure := "error: provisioning the desktop: WebDriverAgentMac 5.3.0: /usr/bin/xcodebuild build-for-testing exited with status 65; stderr: " +
+		strings.Repeat("e", 1500) + "; stdout: " + strings.Repeat("o", 1500)
+	os.WriteFile(program, []byte("#!/bin/sh\nyes building | head -2000\necho '"+failure+"' >&2\nexit 1\n"), 0o755)
+	_, err := Exec{}.Run(context.Background(), "", program, "exec", "-i", "vm")
+	if err == nil || !strings.HasSuffix(err.Error(), "\n"+failure) || !strings.HasPrefix(err.Error(), "tart exec -i: exit status 1: ") {
+		t.Fatalf("err = %v", err)
+	}
+}

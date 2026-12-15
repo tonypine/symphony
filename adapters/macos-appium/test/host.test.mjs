@@ -31,7 +31,7 @@ test("Automation Mode that needs a password is an environment_fault naming the g
 
 test("the prebuilt WebDriverAgentMac's test run is found, and its absence is an environment_fault", async () => {
   const root = await mkdtemp(join(tmpdir(), "wda-"));
-  await assert.rejects(xctestrun(root), (error) => error.code === "environment_fault" && /provision\.sh/.test(error.detail));
+  await assert.rejects(xctestrun(root), (error) => error.code === "environment_fault" && /symphony-agent provision-desktop.*recreate the host VM.*provision\.sh --appium-mac2/.test(error.detail));
   await mkdir(join(root, "Build", "Products"), { recursive: true });
   await writeFile(join(root, "Build", "Products", "WebDriverAgentRunner_macosx15.0-arm64.xctestrun"), "");
   assert.equal(await xctestrun(root), join(root, "Build", "Products", "WebDriverAgentRunner_macosx15.0-arm64.xctestrun"));
@@ -81,9 +81,9 @@ test("the grants the host recorded are read, and a missing or unreadable file is
 test("Screen Recording not granted, or not known, is an environment_fault naming the grant", () => {
   checkScreenCapture({ "screen-capture": true });
   for (const [recorded, hint] of [
-    [{}, /provision\.sh/],
-    [{ "screen-capture": false }, /provision\.sh/],
-    [{ "screen-capture": { unknown: "authorization denied" } }, /authorization denied.*--record-grant screen-capture/],
+    [{}, /symphony-agent provision-desktop.*provision\.sh --appium-mac2/],
+    [{ "screen-capture": false }, /symphony-agent provision-desktop/],
+    [{ "screen-capture": { unknown: "authorization denied" } }, /authorization denied.*scripts\/qa-vm\/provision\.sh --record-grant screen-capture/],
   ]) {
     assert.throws(() => checkScreenCapture(recorded), (error) => {
       assert.deepEqual([error.code, error.grant], ["environment_fault", "screen-capture-grant"]);

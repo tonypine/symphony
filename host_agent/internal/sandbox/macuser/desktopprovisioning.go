@@ -1,0 +1,750 @@
+//go:build !windows
+
+package macuser
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// ProvisionDesktop gives a macOS host VM, once, at its provisioning (`symphony-agent
+// provision-desktop`, run as root by the enrolment script right after `desktop-user`), what the
+// desktop sessions of the macOS UI adapter (adapters/macos-appium) and the desktop jobs need beyond
+// the desktop user. It is scripts/qa-vm/provision.sh's `--appium-mac2` part and its desktop network,
+// in the agent, so a recreated host VM has them with no one running a script:
+//
+//   - developer mode (DevToolsSecurity), already on in the image, checked;
+//   - Node 22 in mise's shared installs (MiseShared), world-readable, where the agent finds the
+//     adapter's Node (nodeBin);
+//   - Automation Mode without authentication (automationmodetool), which XCTest runners need to
+//     drive the desktop with no one there to type a password;
+//   - WebDriverAgentMac built once, from the Mac2 driver the adapter pins
+//     (appiumMac2DriverVersion), at <WebDriverAgentRoot>/<version>, root's and world-readable;
+//   - the VM's own code-signing certificate (webDriverAgentCertificateName, self-signed, in the System
+//     keychain) and WebDriverAgentMac signed with it, so its designated requirement names the
+//     certificate, not one build;
+//   - the Accessibility and Screen Recording grants in the system TCC database (SIP is off on these
+//     VMs, so root writes it) for the runner and for Xcode Helper where Xcode has one, each pinned
+//     to the app's own designated requirement;
+//   - the desktop user's pf anchor, which lets its TCP and UDP out only on the loopback (the egress
+//     proxy's), loaded now and by a LaunchDaemon at every boot;
+//   - last, GrantsFile with the grants given, which the agent offers as capabilities (grants).
+//
+// Each step is skipped when it is done already, and says on progress what it did or skipped. The
+// first step that fails ends it: its error names the step, the command, its exit status and the
+// tail of what the command said.
+func (d *Driver) ProvisionDesktop(ctx context.Context, progress io.Writer) error {
+	steps := []struct {
+		name string
+		run  func(context.Context, io.Writer) error
+	}{
+		{"developer mode", d.ensureDeveloperMode},
+		{"Node " + provisionedNodeMajor, d.ensureSharedNode},
+		{"Automation Mode", d.ensureAutomationMode},
+		{"WebDriverAgentMac " + appiumMac2DriverVersion, d.ensureWebDriverAgentBuilt},
+		{"WebDriverAgentMac signature", d.ensureWebDriverAgentSigned},
+		{"TCC grants", d.ensureTCCGrants},
+		{"desktop network (pf)", d.ensureDesktopNetwork},
+		// Last: the grants it records are offered only once everything else is in place.
+		{"grants file", d.writeGrantsFile},
+	}
+	for _, step := range steps {
+		if err := step.run(ctx, progress); err != nil {
+			return fmt.Errorf("provisioning the desktop: %s: %w", step.name, err)
+		}
+	}
+	return nil
+}
+
+// appiumMac2DriverVersion is the appium-mac2-driver adapters/macos-appium/package.json pins: the
+// WebDriverAgentMac built here is its, and adapters/macos-appium/lib/host.mjs reads it from
+// <WebDriverAgentRoot>/<this version>.
+const appiumMac2DriverVersion = "5.3.0"
+
+// provisionedNodeMajor is the Node release line the adapter's host gets in mise's shared installs.
+const provisionedNodeMajor = "22"
+
+// webDriverAgentCertificateName is the common name of the VM's own code-signing certificate.
+const webDriverAgentCertificateName = "Symphony WebDriverAgent signing"
+
+// DesktopProvisioningPaths are the places ProvisionDesktop writes and reads besides the driver's own.
+type DesktopProvisioningPaths struct {
+	// WebDriverAgentRoot holds a WebDriverAgentMac build per Mac2 driver version.
+	WebDriverAgentRoot string
+	// SystemKeychain holds the code-signing certificate.
+	SystemKeychain string
+	// TCCDatabase is the system TCC database.
+	TCCDatabase string
+	// PfRulesFile is the desktop user's pf anchor's rules, and PfLaunchDaemon the job that loads
+	// them at boot.
+	PfRulesFile    string
+	PfLaunchDaemon string
+}
+
+// DefaultDesktopProvisioningPaths are macOS's places, the ones adapters/macos-appium reads.
+func DefaultDesktopProvisioningPaths() DesktopProvisioningPaths {
+	return DesktopProvisioningPaths{
+		WebDriverAgentRoot: "/opt/symphony/wda-mac",
+		SystemKeychain:     "/Library/Keychains/System.keychain",
+		TCCDatabase:        "/Library/Application Support/com.apple.TCC/TCC.db",
+		PfRulesFile:        "/etc/pf.anchors/symphony.desktop",
+		PfLaunchDaemon:     "/Library/LaunchDaemons/com.symphony.desktop-pf.plist",
+	}
+}
+
+// desktopPfAnchor is the desktop user's pf anchor: the system's pf.conf evaluates com.apple/*.
+const desktopPfAnchor = "com.apple/symphony.desktop"
+
+// commandOutputTailSize is how much of a failed command's stderr (and of its stdout) its error
+// keeps: the end, where a tool says why it stopped.
+const commandOutputTailSize = 1500
+
+// stepCommand is one command a provisioning step runs.
+type stepCommand struct {
+	tool  string
+	args  []string
+	env   []string
+	dir   string
+	stdin string
+	// secret is an argument the error shows masked (a one-time password).
+	secret string
+}
+
+// stepCommandError is a provisioning command that failed: the command, its exit status (-1 when it
+// did not start) and the tail of its stderr and stdout.
+type stepCommandError struct {
+	command    string
+	exitStatus int
+	stderr     string
+	stdout     string
+	err        error
+}
+
+func (e *stepCommandError) Error() string {
+	message := fmt.Sprintf("%s exited with status %d", e.command, e.exitStatus)
+	if e.exitStatus < 0 {
+		message = fmt.Sprintf("%s did not run: %v", e.command, e.err)
+	}
+	if e.stderr != "" {
+		message += "; stderr: " + e.stderr
+	}
+	if e.stdout != "" {
+		message += "; stdout: " + e.stdout
+	}
+	if e.stderr == "" && e.stdout == "" && e.exitStatus >= 0 {
+		message += "; it said nothing"
+	}
+	return message
+}
+
+func (e *stepCommandError) Unwrap() error { return e.err }
+
+// getCommandLine is the command line as an error shows it, its secret masked.
+func (c stepCommand) getCommandLine() string {
+	words := []string{c.tool}
+	for _, arg := range c.args {
+		if c.secret != "" && strings.Contains(arg, c.secret) {
+			arg = strings.ReplaceAll(arg, c.secret, "<one-time password>")
+		}
+		words = append(words, arg)
+	}
+	return strings.Join(words, " ")
+}
+
+// runStepCommand runs command and answers its stdout; one that fails answers a stepCommandError.
+func runStepCommand(ctx context.Context, command stepCommand) ([]byte, error) {
+	process := exec.CommandContext(ctx, command.tool, command.args...)
+	if command.env != nil {
+		process.Env = append(os.Environ(), command.env...)
+	}
+	process.Dir = command.dir
+	if command.stdin != "" {
+		process.Stdin = strings.NewReader(command.stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	process.Stdout, process.Stderr = &stdout, &stderr
+	if err := process.Run(); err != nil {
+		return stdout.Bytes(), &stepCommandError{
+			command:    command.getCommandLine(),
+			exitStatus: exitCode(err),
+			stderr:     getTail(stderr.String(), commandOutputTailSize),
+			stdout:     getTail(stdout.String(), commandOutputTailSize),
+			err:        err,
+		}
+	}
+	return stdout.Bytes(), nil
+}
+
+// runStepCommandForCombinedOutput runs command for what it says on stdout and stderr together, whatever its
+// exit status: a tool that answers a state there (automationmodetool, codesign -d).
+func runStepCommandForCombinedOutput(ctx context.Context, command stepCommand) (string, error) {
+	process := exec.CommandContext(ctx, command.tool, command.args...)
+	output, err := process.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return "", &stepCommandError{command: command.getCommandLine(), exitStatus: -1, err: err}
+	}
+	return string(output), nil
+}
+
+func getTail(text string, size int) string {
+	text = strings.TrimSpace(text)
+	if len(text) > size {
+		return "..." + text[len(text)-size:]
+	}
+	return text
+}
+
+func printInstalled(progress io.Writer, what string) { fmt.Fprintf(progress, "installed: %s\n", what) }
+
+func printSkipped(progress io.Writer, what, why string) {
+	fmt.Fprintf(progress, "skipped: %s (%s)\n", what, why)
+}
+
+func (d *Driver) ensureDeveloperMode(ctx context.Context, progress io.Writer) error {
+	status, err := runStepCommandForCombinedOutput(ctx, stepCommand{tool: d.Tools.DevToolsSecurity, args: []string{"-status"}})
+	if err != nil {
+		return err
+	}
+	// "Developer mode is currently enabled." or "... disabled.": "enabled" alone matches both.
+	if strings.Contains(status, "currently enabled") {
+		printSkipped(progress, "developer mode", "on")
+		return nil
+	}
+	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.DevToolsSecurity, args: []string{"-enable"}}); err != nil {
+		return err
+	}
+	printInstalled(progress, "developer mode")
+	return nil
+}
+
+// findSharedNodeBin is the bin folder of the newest Node of provisionedNodeMajor in mise's shared
+// installs, "" when there is none.
+func (d *Driver) findSharedNodeBin() string {
+	found, _ := filepath.Glob(filepath.Join(d.MiseShared, "installs", "node", provisionedNodeMajor+".*", "bin", "node"))
+	newest, newestVersion := "", ""
+	for _, node := range found {
+		version := filepath.Base(filepath.Dir(filepath.Dir(node)))
+		if newest == "" || isNewerVersion(version, newestVersion) {
+			newest, newestVersion = filepath.Dir(node), version
+		}
+	}
+	return newest
+}
+
+// isNewerVersion says whether the dotted version a is after b, part by part as numbers.
+func isNewerVersion(a, b string) bool {
+	aParts, bParts := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(aParts) && i < len(bParts); i++ {
+		var aNumber, bNumber int
+		fmt.Sscan(aParts[i], &aNumber)
+		fmt.Sscan(bParts[i], &bNumber)
+		if aNumber != bNumber {
+			return aNumber > bNumber
+		}
+	}
+	return len(aParts) > len(bParts)
+}
+
+func (d *Driver) ensureSharedNode(ctx context.Context, progress io.Writer) error {
+	what := "Node " + provisionedNodeMajor + " (mise shared)"
+	if d.findSharedNodeBin() != "" {
+		printSkipped(progress, what, "present")
+		return nil
+	}
+	install := stepCommand{
+		tool: d.Tools.Mise,
+		args: []string{"install", "node@" + provisionedNodeMajor},
+		env:  []string{"MISE_DATA_DIR=" + d.MiseShared, "MISE_CACHE_DIR=" + filepath.Join(d.MiseShared, "cache")},
+	}
+	if _, err := runStepCommand(ctx, install); err != nil {
+		return err
+	}
+	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Chmod, args: []string{"-R", "go+rX", d.MiseShared}}); err != nil {
+		return err
+	}
+	if d.findSharedNodeBin() == "" {
+		return fmt.Errorf("mise installed no Node %s in %s", provisionedNodeMajor, filepath.Join(d.MiseShared, "installs", "node"))
+	}
+	printInstalled(progress, what)
+	return nil
+}
+
+// isAutomationModeWithoutAuthentication says whether automationmodetool's answer says Automation Mode needs no
+// password: it is on, or it needs no authentication to turn on. Some releases print the state in
+// capitals, so the match ignores case.
+var isAutomationModeWithoutAuthentication = regexp.MustCompile(`(?i)automation mode is enabled|does not require user authentication`).MatchString
+
+func (d *Driver) ensureAutomationMode(ctx context.Context, progress io.Writer) error {
+	query := stepCommand{tool: d.Tools.Automationmodetool}
+	answer, err := runStepCommandForCombinedOutput(ctx, query)
+	if err != nil {
+		return err
+	}
+	if isAutomationModeWithoutAuthentication(answer) {
+		printSkipped(progress, "Automation Mode without authentication", "on")
+		return nil
+	}
+	enable := stepCommand{tool: d.Tools.Automationmodetool, args: []string{"enable-automationmode-without-authentication"}}
+	if _, err := runStepCommand(ctx, enable); err != nil {
+		return err
+	}
+	if answer, err = runStepCommandForCombinedOutput(ctx, query); err != nil {
+		return err
+	}
+	if !isAutomationModeWithoutAuthentication(answer) {
+		return fmt.Errorf("%s still asks for authentication after %s: %s", query.getCommandLine(), enable.getCommandLine(), getTail(answer, commandOutputTailSize))
+	}
+	printInstalled(progress, "Automation Mode without authentication")
+	return nil
+}
+
+// getWebDriverAgentBuildFolder is the folder WebDriverAgentMac is built in (xcodebuild's derived data).
+func (d *Driver) getWebDriverAgentBuildFolder() string {
+	return filepath.Join(d.ProvisioningPaths.WebDriverAgentRoot, appiumMac2DriverVersion)
+}
+
+// getWebDriverAgentRunnerApp is the built runner app, the one the grants name.
+func (d *Driver) getWebDriverAgentRunnerApp() string {
+	return filepath.Join(d.getWebDriverAgentBuildFolder(), "Build", "Products", "Debug", "WebDriverAgentRunner-Runner.app")
+}
+
+// isWebDriverAgentBuilt: the runner and the test run file the adapter starts it from are there.
+func (d *Driver) isWebDriverAgentBuilt() bool {
+	if info, err := os.Stat(d.getWebDriverAgentRunnerApp()); err != nil || !info.IsDir() {
+		return false
+	}
+	testRuns, _ := filepath.Glob(filepath.Join(d.getWebDriverAgentBuildFolder(), "Build", "Products", "*.xctestrun"))
+	return len(testRuns) > 0
+}
+
+func (d *Driver) ensureWebDriverAgentBuilt(ctx context.Context, progress io.Writer) error {
+	build := d.getWebDriverAgentBuildFolder()
+	what := "WebDriverAgentMac " + appiumMac2DriverVersion
+	if d.isWebDriverAgentBuilt() {
+		printSkipped(progress, what, "built at "+build)
+		return nil
+	}
+	nodeBin := d.findSharedNodeBin()
+	if nodeBin == "" {
+		return fmt.Errorf("no Node %s in %s to fetch appium-mac2-driver with", provisionedNodeMajor, d.MiseShared)
+	}
+	work, err := os.MkdirTemp("", "wda-mac")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	driverPackage := "appium-mac2-driver@" + appiumMac2DriverVersion
+	pack := stepCommand{
+		tool: filepath.Join(nodeBin, "npm"),
+		args: []string{"pack", "--silent", driverPackage},
+		// npm's cache is the work folder's: root's files never land in another user's home.
+		env: []string{"PATH=" + nodeBin + ":/usr/bin:/bin:/usr/sbin:/sbin", "npm_config_cache=" + filepath.Join(work, "npm-cache")},
+		dir: work,
+	}
+	commands := []stepCommand{
+		pack,
+		{tool: d.Tools.Tar, args: []string{"-xzf", filepath.Join(work, "appium-mac2-driver-"+appiumMac2DriverVersion+".tgz"), "-C", work}},
+		// Built ad hoc, then signed with the VM's certificate (ensureWebDriverAgentSigned).
+		{tool: d.Tools.Xcodebuild, args: []string{
+			"build-for-testing", "-quiet",
+			"-project", filepath.Join(work, "package", "WebDriverAgentMac", "WebDriverAgentMac.xcodeproj"),
+			"-scheme", "WebDriverAgentRunner", "-destination", "platform=macOS", "-derivedDataPath", build,
+			"CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=", "COMPILER_INDEX_STORE_ENABLE=NO",
+		}},
+	}
+	if err := os.MkdirAll(build, 0o755); err != nil {
+		return err
+	}
+	for _, command := range commands {
+		if _, err := runStepCommand(ctx, command); err != nil {
+			return err
+		}
+	}
+	// The build's scratch, which the runner does not need.
+	for _, scratch := range []string{filepath.Join(build, "Build", "Intermediates.noindex"), filepath.Join(build, "Index.noindex")} {
+		if err := os.RemoveAll(scratch); err != nil {
+			return err
+		}
+	}
+	for _, command := range []stepCommand{
+		{tool: d.Tools.Chown, args: []string{"-R", "root:wheel", build}},
+		{tool: d.Tools.Chmod, args: []string{"-R", "go+rX", build}},
+	} {
+		if _, err := runStepCommand(ctx, command); err != nil {
+			return err
+		}
+	}
+	if !d.isWebDriverAgentBuilt() {
+		return fmt.Errorf("xcodebuild left no WebDriverAgentRunner-Runner.app and .xctestrun under %s", filepath.Join(build, "Build", "Products"))
+	}
+	printInstalled(progress, what+" at "+build)
+	return nil
+}
+
+func (d *Driver) ensureWebDriverAgentSigned(ctx context.Context, progress io.Writer) error {
+	runner := d.getWebDriverAgentRunnerApp()
+	signature, err := runStepCommandForCombinedOutput(ctx, stepCommand{tool: d.Tools.Codesign, args: []string{"-dvv", runner}})
+	if err != nil {
+		return err
+	}
+	if strings.Contains(signature, "Authority="+webDriverAgentCertificateName) {
+		printSkipped(progress, "WebDriverAgentMac signature", webDriverAgentCertificateName)
+		return nil
+	}
+	identity, err := d.ensureSigningIdentity(ctx, progress)
+	if err != nil {
+		return err
+	}
+	// Signed by the certificate's hash: a self-signed certificate is not trusted, which signing allows.
+	sign := stepCommand{tool: d.Tools.Codesign, args: []string{
+		"--force", "--deep", "--sign", identity, "--keychain", d.ProvisioningPaths.SystemKeychain,
+		"--preserve-metadata=identifier,entitlements", runner,
+	}}
+	if _, err := runStepCommand(ctx, sign); err != nil {
+		return err
+	}
+	printInstalled(progress, "WebDriverAgentMac signed with \""+webDriverAgentCertificateName+"\"")
+	return nil
+}
+
+// findSigningIdentity is the SHA-1 of the VM's own code-signing identity, "" when there is none.
+func (d *Driver) findSigningIdentity(ctx context.Context) (string, error) {
+	output, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Security, args: []string{"find-identity", "-p", "codesigning", d.ProvisioningPaths.SystemKeychain}})
+	if err != nil {
+		return "", err
+	}
+	quotedName := `"` + webDriverAgentCertificateName + `"`
+	for _, line := range strings.Split(string(output), "\n") {
+		if fields := strings.Fields(line); strings.Contains(line, quotedName) && len(fields) >= 2 {
+			return fields[1], nil
+		}
+	}
+	return "", nil
+}
+
+// ensureSigningIdentity makes the VM's own code-signing certificate, self-signed, in the System
+// keychain when it has none, and answers its SHA-1.
+func (d *Driver) ensureSigningIdentity(ctx context.Context, progress io.Writer) (string, error) {
+	identity, err := d.findSigningIdentity(ctx)
+	if err != nil || identity != "" {
+		return identity, err
+	}
+	work, err := os.MkdirTemp("", "wda-signing")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+	certificateConfig := "[req]\ndistinguished_name = name\nprompt = no\nx509_extensions = extensions\n" +
+		"[name]\nCN = " + webDriverAgentCertificateName + "\n" +
+		"[extensions]\nbasicConstraints = critical, CA:false\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = critical, codeSigning\n"
+	if err := os.WriteFile(filepath.Join(work, "certificate.cnf"), []byte(certificateConfig), 0o600); err != nil {
+		return "", err
+	}
+	// A password made here for the import only, never printed: an error shows it masked.
+	random := make([]byte, 24)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	password := hex.EncodeToString(random)
+	for _, command := range []stepCommand{
+		{tool: d.Tools.Openssl, args: []string{"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
+			"-config", filepath.Join(work, "certificate.cnf"), "-keyout", filepath.Join(work, "key.pem"), "-out", filepath.Join(work, "certificate.pem")}},
+		{tool: d.Tools.Openssl, args: []string{"pkcs12", "-export", "-inkey", filepath.Join(work, "key.pem"), "-in", filepath.Join(work, "certificate.pem"),
+			"-out", filepath.Join(work, "identity.p12"), "-passout", "pass:" + password}, secret: password},
+		{tool: d.Tools.Security, args: []string{"import", filepath.Join(work, "identity.p12"), "-k", d.ProvisioningPaths.SystemKeychain,
+			"-P", password, "-T", d.Tools.Codesign}, secret: password},
+	} {
+		if _, err := runStepCommand(ctx, command); err != nil {
+			return "", err
+		}
+	}
+	if identity, err = d.findSigningIdentity(ctx); err != nil {
+		return "", err
+	}
+	if identity == "" {
+		return "", fmt.Errorf("the code-signing certificate %q is not in %s after its import", webDriverAgentCertificateName, d.ProvisioningPaths.SystemKeychain)
+	}
+	printInstalled(progress, "code-signing certificate \""+webDriverAgentCertificateName+"\" in the System keychain")
+	return identity, nil
+}
+
+// tccServices are the grants given in the TCC database, by grants file key.
+var tccServices = []struct{ grant, service string }{
+	{"accessibility", "kTCCServiceAccessibility"},
+	{"screen-capture", "kTCCServiceScreenCapture"},
+}
+
+// getGrantedApps are the apps the TCC grants name: the runner, and Xcode Helper where Xcode has one
+// (Xcode 27 has none: the runner's own grant is the one that counts there).
+func (d *Driver) getGrantedApps(ctx context.Context) ([]string, error) {
+	apps := []string{d.getWebDriverAgentRunnerApp()}
+	developerDir, err := runStepCommand(ctx, stepCommand{tool: d.Tools.XcodeSelect, args: []string{"-p"}})
+	if err != nil {
+		return nil, err
+	}
+	helper := filepath.Join(strings.TrimSpace(string(developerDir)), "..", "Applications", "Xcode Helper.app")
+	if info, err := os.Stat(helper); err == nil && info.IsDir() {
+		apps = append(apps, filepath.Clean(helper))
+	}
+	return apps, nil
+}
+
+func (d *Driver) ensureTCCGrants(ctx context.Context, progress io.Writer) error {
+	apps, err := d.getGrantedApps(ctx)
+	if err != nil {
+		return err
+	}
+	for _, app := range apps {
+		client, csreqHex, err := d.getTCCClientAndRequirement(ctx, app)
+		if err != nil {
+			return err
+		}
+		for _, tcc := range tccServices {
+			if err := d.ensureTCCGrant(ctx, progress, tcc.service, client, csreqHex); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// getTCCClientAndRequirement is app's bundle identifier and its designated requirement compiled
+// (csreq), as hex: what a TCC grant pinned to the app holds.
+func (d *Driver) getTCCClientAndRequirement(ctx context.Context, app string) (string, string, error) {
+	bundleID, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Defaults, args: []string{"read", filepath.Join(app, "Contents", "Info"), "CFBundleIdentifier"}})
+	if err != nil {
+		return "", "", err
+	}
+	client := strings.TrimSpace(string(bundleID))
+	readRequirement := stepCommand{tool: d.Tools.Codesign, args: []string{"-d", "-r-", app}}
+	signature, err := runStepCommandForCombinedOutput(ctx, readRequirement)
+	if err != nil {
+		return "", "", err
+	}
+	var requirement string
+	for _, line := range strings.Split(signature, "\n") {
+		if found, ok := strings.CutPrefix(line, "designated => "); ok {
+			requirement = strings.TrimSpace(found)
+		}
+	}
+	if requirement == "" {
+		return "", "", fmt.Errorf("%s names no designated requirement: %s", readRequirement.getCommandLine(), getTail(signature, commandOutputTailSize))
+	}
+	compiled, err := os.CreateTemp("", "csreq")
+	if err != nil {
+		return "", "", err
+	}
+	compiled.Close()
+	defer os.Remove(compiled.Name())
+	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Csreq, args: []string{"-r-", "-b", compiled.Name()}, stdin: requirement + "\n"}); err != nil {
+		return "", "", err
+	}
+	data, err := os.ReadFile(compiled.Name())
+	if err != nil {
+		return "", "", err
+	}
+	if len(data) == 0 {
+		return "", "", fmt.Errorf("csreq compiled an empty requirement for %s", app)
+	}
+	return client, hex.EncodeToString(data), nil
+}
+
+// ensureTCCGrant grants service to client in the system TCC database, pinned to csreqHex, unless it
+// is granted with that requirement already.
+func (d *Driver) ensureTCCGrant(ctx context.Context, progress io.Writer, service, client, csreqHex string) error {
+	what := service + " for " + client
+	query := fmt.Sprintf("SELECT 1 FROM access WHERE service = '%s' AND client = '%s' AND auth_value = 2 AND hex(csreq) = upper('%s')", service, client, csreqHex)
+	granted, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Sqlite3, args: []string{d.ProvisioningPaths.TCCDatabase, query}})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(granted)) == "1" {
+		printSkipped(progress, what, "granted")
+		return nil
+	}
+	grant := fmt.Sprintf("INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) "+
+		"VALUES ('%s', '%s', 0, 2, 4, 1, X'%s', 0, CAST(strftime('%%s', 'now') AS INTEGER))", service, client, csreqHex)
+	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Sqlite3, args: []string{d.ProvisioningPaths.TCCDatabase, grant}}); err != nil {
+		return err
+	}
+	printInstalled(progress, what)
+	return nil
+}
+
+// provisionedGrants are the grants ProvisionDesktop gives: each step before the grants file gave
+// its grant or failed.
+var provisionedGrants = []string{"accessibility", "screen-capture", "automation-mode"}
+
+// writeGrantsFile records provisionedGrants as true in GrantsFile, in the shape grants reads,
+// keeping the file's other grants.
+func (d *Driver) writeGrantsFile(_ context.Context, progress io.Writer) error {
+	recorded := map[string]json.RawMessage{}
+	if data, err := os.ReadFile(d.GrantsFile); err == nil {
+		if err := json.Unmarshal(data, &recorded); err != nil || recorded == nil {
+			recorded = map[string]json.RawMessage{}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	what := "grants " + strings.Join(provisionedGrants, ", ") + " in " + d.GrantsFile
+	if hasGrants(recorded, provisionedGrants) {
+		printSkipped(progress, what, "recorded")
+		return nil
+	}
+	for _, grant := range provisionedGrants {
+		recorded[grant] = json.RawMessage("true")
+	}
+	data, err := json.Marshal(recorded)
+	if err != nil {
+		return err
+	}
+	if err := replaceFile(d.GrantsFile, data, 0o644); err != nil {
+		return err
+	}
+	printInstalled(progress, what)
+	return nil
+}
+
+// hasGrants says whether recorded holds every one of grants as true.
+func hasGrants(recorded map[string]json.RawMessage, grants []string) bool {
+	for _, grant := range grants {
+		if strings.TrimSpace(string(recorded[grant])) != "true" {
+			return false
+		}
+	}
+	return true
+}
+
+// replaceFile writes data to path through a file beside it renamed over it, so a reader
+// never sees half of it, with its folder made when missing.
+func replaceFile(path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	next := path + ".next"
+	if err := os.WriteFile(next, data, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(next, mode); err != nil {
+		return err
+	}
+	return os.Rename(next, path)
+}
+
+// getDesktopPfRules are the desktop user's anchor's rules: its TCP and UDP leave only on the
+// loopback, where the agent's egress proxy listens; everything else it sends is refused at once.
+func getDesktopPfRules(user string) string {
+	return "pass out quick on lo0 proto { tcp udp } from any to any user " + user + "\n" +
+		"block return out quick proto { tcp udp } from any to any user " + user + "\n"
+}
+
+// getDesktopPfLaunchDaemon is the LaunchDaemon that loads the anchor and turns pf on at every boot.
+func (d *Driver) getDesktopPfLaunchDaemon() string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.symphony.desktop-pf</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/sh</string><string>-c</string><string>` + d.Tools.Pfctl + ` -a ` + desktopPfAnchor + ` -f ` + d.ProvisioningPaths.PfRulesFile + ` &amp;&amp; ` + d.Tools.Pfctl + ` -E</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+`
+}
+
+func (d *Driver) ensureDesktopNetwork(ctx context.Context, progress io.Writer) error {
+	user := d.desktopUserName()
+	what := user + " network (pf), loopback only"
+	inPlace, err := d.isDesktopNetworkInPlace(ctx, user)
+	if err != nil {
+		return err
+	}
+	if inPlace {
+		printSkipped(progress, what, "in place")
+		return nil
+	}
+	if err := replaceFile(d.ProvisioningPaths.PfRulesFile, []byte(getDesktopPfRules(user)), 0o644); err != nil {
+		return err
+	}
+	if err := replaceFile(d.ProvisioningPaths.PfLaunchDaemon, []byte(d.getDesktopPfLaunchDaemon()), 0o644); err != nil {
+		return err
+	}
+	// Loaded now too, not only from the next boot.
+	for _, command := range []stepCommand{
+		{tool: d.Tools.Pfctl, args: []string{"-a", desktopPfAnchor, "-f", d.ProvisioningPaths.PfRulesFile}},
+		{tool: d.Tools.Pfctl, args: []string{"-E"}},
+	} {
+		if _, err := runStepCommand(ctx, command); err != nil {
+			return err
+		}
+	}
+	printInstalled(progress, what)
+	return nil
+}
+
+// isDesktopFileInPlace says whether path holds exactly content, readable by all (0644).
+func isDesktopFileInPlace(path, content string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && string(data) == content
+}
+
+// isDesktopNetworkInPlace says whether the desktop user's network is as ProvisionDesktop leaves it:
+// the anchor's rules file and its LaunchDaemon as wanted, the anchor loaded with the desktop user's
+// rules (pfctl shows them with its uid: "user = 502"), and pf on.
+func (d *Driver) isDesktopNetworkInPlace(ctx context.Context, user string) (bool, error) {
+	if !isDesktopFileInPlace(d.ProvisioningPaths.PfRulesFile, getDesktopPfRules(user)) ||
+		!isDesktopFileInPlace(d.ProvisioningPaths.PfLaunchDaemon, d.getDesktopPfLaunchDaemon()) {
+		return false, nil
+	}
+	desktopUser, found, err := d.lookup(ctx, user)
+	if err != nil || !found {
+		return false, err
+	}
+	loaded, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-a", desktopPfAnchor, "-s", "rules"}})
+	if err != nil {
+		return false, err
+	}
+	if !areDesktopPfRulesLoaded(string(loaded), desktopUser.uid) {
+		return false, nil
+	}
+	info, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-s", "info"}})
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(string(info), "Status: Enabled"), nil
+}
+
+// areDesktopPfRulesLoaded says whether loaded, the anchor's rules as pfctl shows them, are the
+// desktop user's (uid): a loopback pass and a block, each naming that user only.
+func areDesktopPfRulesLoaded(loaded, uid string) bool {
+	var passes, blocks bool
+	for _, line := range strings.Split(loaded, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.Contains(line, "user = "+uid+" ") && !strings.HasSuffix(line, "user = "+uid) {
+			return false
+		}
+		passes = passes || strings.HasPrefix(line, "pass out quick on lo0 ")
+		blocks = blocks || strings.HasPrefix(line, "block return out quick ")
+	}
+	return passes && blocks
+}

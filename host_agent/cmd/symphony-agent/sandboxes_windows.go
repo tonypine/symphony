@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"log"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
@@ -19,3 +20,8 @@ func sandboxes(*egress.Proxy, *log.Logger, sandboxOptions) (sandbox.Driver, *run
 
 // ensureDesktopUser is macOS's; a Windows machine has no desktop user.
 func ensureDesktopUser([]string) error { return errors.New("desktop-user runs on macOS only") }
+
+// provisionDesktop is macOS's; a Windows machine has no desktop to provision.
+func provisionDesktop([]string, io.Writer, io.Writer) error {
+	return errors.New("provision-desktop runs on macOS only")
+}
