@@ -706,7 +706,10 @@ next draft reads). An ask, a message or an answer in a person's own words that c
 draft's turn began is drafted again before anything is published. When the repository has an
 architecture map, Grooming's facts hold it (`map`) and the draft names the `parts` it touches,
 which Symphony refuses when the map does not hold one, and each new `qa_step` check names the client
-it drives (`part`, a client the parts reach) and its `platform`; the trace's facts hold the `slice`
+it drives (`part`, a client the parts reach) and its `platform`, so it names a QA pass the plan's
+parts reach. Every plan the Conductor writes is checked the same way, at Grooming and at every later
+turn, whose facts hold the map's parts: a version that leaves `parts` out keeps the ones before it,
+and a stored plan written before plans named parts is read as written; the trace's facts hold the `slice`
 the parts cut (`RepoManifest.Slice`: the parts and what reaches them, every connection touching them
 in both directions, the scenarios crossing them and each part's delivery), which it walks one
 segment per connection and part, and, when an earlier draft was traced on the same slice, that
@@ -2621,7 +2624,10 @@ The QA agent:
   whose change did not build sends it to `Rework`; else the worst verdict (fail, blocked,
   inconclusive) is the ticket's, naming its pass, and all passed is a pass. A pass that does not
   end (held, or its run failed) ends the QA run there; the next QA run runs every pass again, since
-  verdicts bind to the head.
+  verdicts bind to the head. A plan's QA check that names its client and platform (`part`,
+  `platform`) is walked by that pass alone, one that names none by every pass; one whose client and
+  platform no pass of the change drives is walked by none, listed on the verdict as not covered,
+  and stays open, so the ticket does not merge until a pass proves it or the plan changes.
 - Every QA pass MUST run on a host, never on the Symphony host, where PR code would run with the
   operator's access. Its agent drives each product through the `ui_*` tools the runner serves,
   each through the product's UI adapter: `web-playwright` (a browser on the product's `app`),
