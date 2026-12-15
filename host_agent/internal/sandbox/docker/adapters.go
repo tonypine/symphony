@@ -183,7 +183,7 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := command.StdoutPipe()
+	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
 		return nil, err
 	}
@@ -192,12 +192,15 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	// A process the adapter started may keep its stderr open past its end: Wait reads it that long
 	// at most.
 	command.WaitDelay = stderrDrainGrace
-	if err := command.Start(); err != nil {
+	err = command.Start()
+	stdout.Started(err)
+	if err != nil {
 		return nil, err
 	}
-	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout, stderr: stderr, container: l.container, pidFile: pidFile, done: make(chan struct{})}
+	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, container: l.container, pidFile: pidFile, done: make(chan struct{})}
 	go func() {
 		process.waitErr = command.Wait()
+		stdout.Ended()
 		close(process.done)
 	}()
 	return process, nil

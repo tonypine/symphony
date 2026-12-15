@@ -228,7 +228,7 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := command.StdoutPipe()
+	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
 		return nil, err
 	}
@@ -237,12 +237,15 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 	// The emulator the adapter starts, in a session of its own, may keep its stderr open past its
 	// end: Wait reads it that long at most.
 	command.WaitDelay = stderrDrainGrace
-	if err := command.Start(); err != nil {
+	err = command.Start()
+	stdout.Started(err)
+	if err != nil {
 		return nil, err
 	}
-	process := &userProcess{command: command, stdin: stdin, stdout: stdout, stderr: stderr, done: make(chan struct{}), started: make(chan struct{})}
+	process := &userProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, done: make(chan struct{}), started: make(chan struct{})}
 	go func() {
 		err := command.Wait()
+		stdout.Ended()
 		// onExit is set, if at all, before started closes.
 		<-process.started
 		if process.onExit != nil {

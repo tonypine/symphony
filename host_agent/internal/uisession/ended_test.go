@@ -94,18 +94,21 @@ func (l childLauncher) Launch(context.Context, string, Request) (Process, error)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := command.StdoutPipe()
+	stdout, err := NewAdapterOutput(command)
 	if err != nil {
 		return nil, err
 	}
 	stderr := &Tail{}
 	command.Stderr = stderr
-	if err := command.Start(); err != nil {
+	err = command.Start()
+	stdout.Started(err)
+	if err != nil {
 		return nil, err
 	}
-	child := &childProcess{command: command, stdin: stdin, stdout: stdout, stderr: stderr, done: make(chan struct{})}
+	child := &childProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, done: make(chan struct{})}
 	go func() {
 		child.waitErr = command.Wait()
+		stdout.Ended()
 		close(child.done)
 	}()
 	return child, nil
@@ -161,7 +164,9 @@ func TestAnAdapterThatDiesAtItsStartSendsItsExitStatusAndStderrBeforeTheStreamCl
 
 func TestASessionTheRunnerClosesSendsNoEndedLineAndLogsHowTheAdapterEnded(t *testing.T) {
 	var logged bytes.Buffer
-	launcher := childLauncher{script: `echo starting >&2; while read -r line; do echo "echo: $line"; done`}
+	// Its input closed, the adapter keeps running, so the relay's stop is what ends it (a SIGKILL),
+	// not the end of its input racing that stop.
+	launcher := childLauncher{script: `echo starting >&2; while read -r line; do echo "echo: $line"; done; exec sleep 30`}
 	server := &Server{Fetcher: &fakeFetcher{}, Launcher: launcher, Log: log.New(&logged, "", 0)}
 	socket := listen(t, server)
 
