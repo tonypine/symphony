@@ -23,7 +23,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   `start`, the port of its local ready URL must be free: a leftover of this runner's is stopped and
   the port checked once more; any other holder (`SymphonyElixir.Runner.PortHolder`: another start of
   this runner, another user's process, one no record names) is never stopped, and the start fails
-  as `{:port_held, product, port, holder}`. `close_owned/1` stops what this runner still holds.
+  as `{:port_held, product, port, holder}` (a holder it could not name carries why, as
+  `{:unnamed, reason}`). `close_owned/1` stops what this runner still holds.
 
   Every command gets only the allow-listed variables of the runner's environment (`PATH`, `HOME`,
   `TMPDIR`, `LANG`, `LC_*`, the CA bundle the host agent names (`SSL_CERT_FILE`, `HEX_CACERTS_PATH`:
@@ -97,10 +98,10 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @typedoc """
   A port the product's server needs (its local ready URL's), held by a process the start must not
   stop: the product, the port, and the holder (`SymphonyElixir.Runner.PortHolder.holder/0`, with
-  the `product` of this runner's environment that holds it, if one does), nil when it could not be
-  named.
+  the `product` of this runner's environment that holds it, if one does), or `{:unnamed, reason}`
+  when it could not be named, with the lookup's error (`SymphonyElixir.Runner.PortHolder.lookup/2`).
   """
-  @type port_held :: {:port_held, String.t(), :inet.port_number(), map() | nil}
+  @type port_held :: {:port_held, String.t(), :inet.port_number(), map() | nil | {:unnamed, term()}}
 
   @doc """
   Starts `products` in order (see the moduledoc). Options: `workspace` (required), `log_directory`
@@ -509,7 +510,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     case port_holder(options).(port) do
       :none -> :ok
       {:ok, holder} -> claim_from(holder, name, port, options)
-      {:error, _reason} -> {:error, {:port_held, name, port, nil}}
+      {:error, reason} -> {:error, {:port_held, name, port, {:unnamed, reason}}}
     end
   end
 
@@ -526,13 +527,25 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
   defp port_holder(options), do: Keyword.get(options, :port_holder, &PortHolder.lookup(&1, Keyword.take(options, [:agent_socket])))
 
+  @unnamed "a process Symphony could not name"
+
   @doc "The words for a port a product's server needs and another process holds (`t:port_held/0`)."
   @spec port_held_text(port_held()) :: String.t()
   def port_held_text({:port_held, product, port, holder}), do: "#{product} could not start: port #{port}, which its server needs, is held by #{holder_text(holder)}"
 
-  defp holder_text(nil), do: "a process Symphony could not name"
+  defp holder_text(nil), do: @unnamed
+  defp holder_text({:unnamed, reason}), do: "#{@unnamed}: #{unnamed_text(reason)}"
   defp holder_text(%{product: owner} = holder), do: "#{owner}'s app environment, still running (#{process_text(holder)})"
   defp holder_text(holder), do: process_text(holder)
+
+  # Why the host agent could not name a port's holder (`SymphonyElixir.Runner.PortHolder.agent/2`).
+  defp unnamed_text({:port_holder_refused, 404, _body}),
+    do: "the host agent does not answer /run/port-holder (HTTP 404), its build is older than this runner"
+
+  defp unnamed_text({:port_holder_refused, status, _body}), do: "the host agent refused /run/port-holder (HTTP #{status})"
+  defp unnamed_text(:no_agent_socket), do: "no host agent socket to ask"
+  defp unnamed_text({:port_holder_unreadable, _body}), do: "the host agent's answer could not be read"
+  defp unnamed_text(other), do: "the host agent could not be asked (#{inspect(other)})"
 
   defp process_text(holder), do: "#{holder.command}, pid #{holder.pid}, process group #{holder.pgid}, user #{holder.user}"
 
