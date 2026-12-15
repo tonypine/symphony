@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   @moduledoc """
-  The settings a QA pass may start a product's app in (`products[].ui.launch_settings`): an
+  The settings a QA pass may start a product's app in (its part's `ui.<platform>.launch_settings`): an
   allow-list, so a pass picks only what the manifest declares, never a variable, an argument or a
   route of its own.
 

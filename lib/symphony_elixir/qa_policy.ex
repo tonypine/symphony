@@ -193,7 +193,7 @@ defmodule SymphonyElixir.QaPolicy do
       %{kind: "macos_app"} = playbook, note ->
         case Selection.live(issue) do
           {true, why} ->
-            why = "the repository's manifest gives the app no server to start (`app.needs`), though #{why}"
+            why = "the repository's manifest gives the app no server to start (no connection to a part with an app environment), though #{why}"
             {Map.put(playbook, :live_reason, why), note <> "; the app reads fixtures only: " <> why}
 
           {false, _why} ->

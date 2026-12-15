@@ -1,6 +1,6 @@
-# Repo manifest: design (v6)
+# Repo manifest: design (v7)
 
-Status: draft, 2026-12-04; v6 2026-12-08. The schema lives at `priv/manifest.schema.json` (repository root), not in this folder; the v5 schema stays beside it as `priv/manifest.v5.schema.json`, to check a v5 manifest before Symphony upgrades it. Dry runs in `dry-runs/`, grading in `dry-runs/grading-v*.md`.
+Status: draft, 2026-12-04; v6 2026-12-08; v7 (the architecture map) 2026-12-14. The schema lives at `priv/manifest.schema.json` (repository root), not in this folder; the v6 and v5 schemas stay beside it as `priv/manifest.v6.schema.json` and `priv/manifest.v5.schema.json`, to check an older manifest before Symphony upgrades it. Dry runs in `dry-runs/`, grading in `dry-runs/grading-v*.md`.
 
 ## What it is
 
@@ -8,21 +8,72 @@ Status: draft, 2026-12-04; v6 2026-12-08. The schema lives at `priv/manifest.sch
 
 | Need | Manifest section | Written by |
 |---|---|---|
-| 1. What ships, for infrastructure | `products`: kind, platform or roles, the module it is built from, build, artifact | agent |
-| 1b. Running and testing what ships | `products[]`: `app` (the app running), `ui` (how QA drives it), `catalog` (its component catalog), `e2e` (its one end-to-end suite) | agent |
+| 1. What the software is made of | `parts`, `connections`, `shared`: each part's kind, platforms, paths, what it uses, runs in and ships with, how it is delivered and built; how parts talk | agent |
+| 1b. Running and testing it | `parts[]`: `app` (the app running), `ui` (how QA drives it, by platform), `catalog` (its component catalog); `scenarios` (end-to-end workflows and what they cover) | agent |
 | 2. What production is made of | `services`: postgres, redis…, with version and the stages that need them | agent |
 | 3. Running a change: structure, dependencies and tooling, mapped to Symphony's tool adapters | `toolchain`: runtimes, install, and the checks of each box (format, lint, types, generated, tests), scoped by globs | agent; structure and dependencies from the facts pack |
-| 4. A UI drawing the repository's outline | nothing: drawn from products, services and the facts pack's modules and dependencies | derived |
+| 4. A UI drawing the repository's outline | nothing: drawn from parts, connections and the facts pack's modules and dependencies | derived |
 
 The repository's internal structure (packages, Gradle modules, Mix apps, and their
-dependencies) is the facts pack's. The manifest never restates it: products name the module
+dependencies) is the facts pack's. The manifest never restates it: parts name the paths
 they are built from, and checks reach modules through `{module}`, `{module_dir}` and
 `dependents`. Also: `actions`, `ci` and `unmapped`.
 
-### Products: app, ui, catalog, e2e (v6)
+### The architecture map (v7)
 
-v5 had one top-level `qa`, the whole app running. v6 keeps how a product runs and is tested on
-the product itself:
+v6 listed `products`. v7 lists what the software is made of, whether it ships or not:
+
+- `parts[]`: `id` (dash-case, unique across parts and scenarios, the only way anything names a
+  part), `kind` (`client`, `service`, `worker`, `library`, `catalog`, `database`, `queue`,
+  `cache`, `runtime`, `external`), `platforms` (`web`, `ios`, `android`, `macos`, `windows`,
+  `linux`; left out: platform-independent), `framework`, `paths` (what it owns), `uses` (parts
+  whose code it uses), `runs_in`, `ships_with` (the part it is delivered inside) or `delivery`
+  (`release`, `deploy`, `publish`, `none`), `build` (per platform), and the v6 blocks `app`, `ui`
+  and `catalog`. A `catalog` part lists the parts it shows (`catalogs`); it shares a platform with
+  each, is never under test and never a QA pass's subject. A database, cache or queue may run a
+  stock `service` image; an `external` part may name its `stand_in`.
+- `connections[]`: `from`, `to` and `protocol` (`http`, `websocket`, `grpc`, `sql`, `queue`,
+  `git`, `ssh`, `ui-driver`, `file`); `from>to` is its id. `app.needs` is gone: a client's app
+  starts the apps it connects to first.
+- `scenarios[]`: an end-to-end workflow, `id`, what it `covers` (part ids or `from>to`
+  connections), and either a `run` line with its `tool`, `dir`, `needs` and `test_files`, or the CI
+  `workflow` it runs in.
+- `shared[]`: paths no part owns (docs, CI, tooling) and the parts a change to them `reaches`.
+
+**Ownership.** Every file the repository tracks has one owner: the longest matching path among the
+parts' `paths`, the scenarios' `test_files`, the `shared` entries and the `unmapped` entries'
+`paths`. A glob is as long as its characters before the first wildcard; a plain path beats a glob
+as long; `.` is the shortest. A change reaches its files' owners and every part that uses them, at
+any depth; the End-to-end tests step runs each scenario with a `run` line that covers a reached
+part or a connection with a reached end, or whose `test_files` changed (every one when the
+manifest changed).
+
+**Rules.** Besides the schema, Symphony refuses a map, naming the place and the part, when: an id
+repeats; a reference (`uses`, `runs_in`, `ships_with`, `stand_in`, `catalogs`, `covers`,
+connection ends, `shared.reaches`, `ci[].parts`, `services[].required_by[].parts`) names nothing;
+a `ui` key, build platform or UI adapter is off the part's platforms; `uses`, `runs_in` or
+`ships_with` loops, or a `ships_with` chain reaches no delivery; a client, service, worker or
+catalog has neither or both of `ships_with` and `delivery`; a field sits on a kind it does not
+belong to; a catalog shares no platform with a part it shows; a connection repeats or has no
+protocol; two clients share an app id on a platform; two parts claim one path. Against the
+repository's tracked files (at a push and in `manifest_check`): a file no entry owns, a file two
+claims as long hold, a `.github/workflows/*` file no `ci` entry, scenario or `unmapped` path names,
+and a path, test glob or workflow that matches nothing. A manifest upgraded from an older version
+is spared both sets: it never said what they read.
+
+**Upgrade from v6.** Symphony upgrades a v6 manifest in memory (`upgraded_from: 6`): each product
+becomes a part whose id is its name in dash case (`-2` on a clash), `frontend` a client,
+`backend` a service, `cli` a client, `library` a library; a product another names as its
+catalog's `product` becomes a catalog of it, taking the catalog's arguments; `platform` becomes
+`platforms`, `path` `paths`, `build`/`artifact` `build`; `ui` is keyed by platform with its
+`bundle_id`, `app_package` or `base_url` as `app_id`; `app.needs` becomes connections with no
+protocol; `e2e` becomes the scenario `<id>-e2e` covering the part, run from its path; `ci` and
+`services` name parts. A v5 manifest goes through v6 first.
+
+### A part's app, ui, catalog; e2e (v6)
+
+v5 had one top-level `qa`, the whole app running. v6 kept how a product runs and is tested on
+the product itself; v7 keeps `app`, `ui` and `catalog` on the part, and moves `e2e` to `scenarios`:
 
 - `app`: how the product's app environment is prepared, started and known to be up (`prepare`,
   `start`, `foreground`, `ready`, `stop`), with its `env` (stand-ins and fixtures, never a
@@ -137,7 +188,7 @@ folders to projects. v5 has one toolchain for the whole repository:
 Run after every round, cheapest first. A layer runs only when the one before passed. Each
 failure is a finding with the manifest path, what is wrong and the evidence.
 
-1. **Schema.** `validate.py`: YAML parses and matches the schema of its version, `priv/manifest.schema.json` (v6) or `priv/manifest.v5.schema.json` (v5) at the repository root (moved there: Symphony validates manifests against it, with ExJsonSchema, in `lib/symphony_elixir/repo_manifest/schema.ex`).
+1. **Schema.** `validate.py`: YAML parses and matches the schema of its version, `priv/manifest.schema.json` (v7), `priv/manifest.v6.schema.json` (v6) or `priv/manifest.v5.schema.json` (v5) at the repository root (moved there: Symphony validates manifests against it, with ExJsonSchema, in `lib/symphony_elixir/repo_manifest/schema.ex`).
 2. **Cross-check against the facts.** Mechanical:
    - every product's `path` is a facts module; every glob in `files` and `test_files` matches a file; product names in `services` and `ci` exist;
    - every `unclassified` entry is resolved;

@@ -246,8 +246,8 @@ defmodule SymphonyElixir.QaAgent do
 
     Never stand in for the system under test: the project's own server, API or CLI, and the
     database it stores in, are what the change runs on, and a stub you write of them judges the
-    stub, not the PR. Servers the app talks to are products of the repository's manifest
-    (`app.needs`); `ui_start_app` starts them in order. Otherwise use only the fixtures the playbook
+    stub, not the PR. Servers the app talks to are parts of the repository's manifest it connects
+    to (`connections`); `ui_start_app` starts them in order. Otherwise use only the fixtures the playbook
     names. When one cannot build or start (a missing toolchain, a database that refuses to start),
     mark each step that needs it `blocked` with the error in `details`: that is never a reason to
     write a stub of it.

@@ -1620,7 +1620,7 @@ Fields:
   - A QA pass runs the project's server as a product of its manifest. A `macos_app` pass the
     ticket's plan marks live (a QA check QA walks whose setting is the live server, a `qa:live` or
     `qa:fixture` label overriding) counts as running it, for the unprovable rule, when the
-    manifest's macOS product needs another product (`app.needs`). Nothing else decides a live pass
+    manifest's macOS client connects to another part with an app environment (`connections`). Nothing else decides a live pass
     or a server start: no word in a ticket or walkthrough and no changed path.
   - A file that sets the retired `dev_server.runs` is migrated: the key is removed, and with
     `every_qa_pass` or `live_qa_pass` so is `verification.dev_server`, since that server never ran
@@ -2394,7 +2394,13 @@ Every QA pass goes to a host (`SymphonyElixir.RemoteRuns.QaPass`); a repository 
 Symphony's loader refuses holds it and its coding runs ("Invalid manifest", with the loader's
 problems) until a push to the base branch changes the manifest; a branch's push that changes the
 manifest into one the loader refuses is refused with the same problems, so no pull request
-carries one. Its guards run in Symphony first, on
+carries one. The loader reads the manifest as an architecture map (version 7): `parts` (dash-case
+ids, closed kinds and platforms, the paths each owns), `connections`, `scenarios` and `shared`
+paths; it upgrades an older version in memory, and refuses a map whose references do not resolve,
+whose ids repeat or whose kinds and platforms do not fit, naming the place and the part. A push,
+and `manifest_check` in a git workspace, also check the map against the tree: every tracked file
+has one owner (the longest matching path), every workflow is mapped, and no claimed path matches
+nothing; a push that leaves the manifest alone is refused only for its tree's problems. Its guards run in Symphony first, on
 Symphony's clone of the repository at the PR
 head, fetched from the PR's branch, or from the PR's own head (`refs/pull/<number>/head`) when its
 branch is not known (`QaVerification.run_on_host/2`): the PR and CI checks, a carried pass, the
@@ -3438,9 +3444,10 @@ shell: it fails, naming them, while a check of the ticket's plan that a test or 
 is open, and passes at once for a ticket with no plan; the second coding run in a row it (or the
 handoff itself) refuses, with no new plan version and no waiver in between, pauses the ticket on a
 question to the person (send it back, waive the checks and pass it on, cancel). `e2e_tests`
-(End-to-end tests) runs the whole end-to-end suite (`products[].e2e` in the repository's manifest)
-of every product the change touches, and of every product with one when the manifest itself
-changed, and is skipped otherwise; a suite that needs the desktop runs only as a desktop job of a
+(End-to-end tests) runs the whole suite of every end-to-end scenario with a `run` line
+(`scenarios[]` in the repository's manifest) that the change reaches: one covering a part that owns
+a changed file or uses one that does, or a connection with such a part at an end, or whose own test
+files changed; every one when the manifest itself changed, and none otherwise; a suite that needs the desktop runs only as a desktop job of a
 macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
 run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
 suite is the ticket's: the step never runs it again on the commit the ticket branched from, whose
@@ -3924,9 +3931,9 @@ every published build.
   failed test or prints an error line of its own; a gate that only sums up the others is not) its page, its failed step with a link to the step's log, the tests the step's own lines name
   as failed (read by the test runners' readers: ExUnit, `go test -json`, `xcodebuild`) with their
   `file:line`, assertion or message and code line, the totals, and the commands that run those tests
-  again (`mix test <file:line>`, `go test -run`, and for an XCUITest test the `e2e.run` line of the
-  manifest's product whose suite's `-scheme` is the test's target with `-only-testing`, as
-  `run_e2e_tests` runs it, or a line saying no product's suite has that target); for a step that names no failed test, its first
+  again (`mix test <file:line>`, `go test -run`, and for an XCUITest test the `run` line of the
+  manifest's scenario whose suite's `-scheme` is the test's target with `-only-testing`, as
+  `run_e2e_tests` runs it, or a line saying no scenario's suite has that target); for a step that names no failed test, its first
   error line and the end of its own lines. Then what done means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
@@ -5504,8 +5511,8 @@ A coding run follows Symphony's own step list (`SymphonyElixir.StepList`), the s
 repository; no repository and no `symphony.yml` changes it (`phases` takes no coding kind). The
 repository supplies only the commands, through its manifest's toolchain boxes. Implementation:
 `prepare`, `code` (delegated), `fast_checks`, `types`, `build`, `tests_last_failures`,
-`tests_changed`, `tests_related`, `tests_wider`, `e2e_tests` (only when a product declares a
-suite), `plan_checks`, `handoff` (delegated); every machine step returns to `code` on failure.
+`tests_changed`, `tests_related`, `tests_wider`, `e2e_tests` (only when a scenario has a run
+line), `plan_checks`, `handoff` (delegated); every machine step returns to `code` on failure.
 Rework reads the open findings first (`findings`) and enters at `code`, as Review Feedback does;
 CI Fix enters at `fix`, runs `failed_check` after the wider tests and hands off with no plan check.
 A step bound to a box runs when an entry of that box applies to the changed files; a box the
@@ -5522,9 +5529,9 @@ lockfile and any tool versions file for every step; for a box step, the files it
 name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (its configuration,
 which a tool reads where it runs) and, for an entry whose scope the manifest does not state (a
 check's `files` state it only when its command is given them, `{files}` or `{sources}`), every
-file under its `dir` but an end-to-end suite's own files (`products[].e2e.test_files`); no file
+file under its `dir` but an end-to-end suite's own files (`scenarios[].test_files`); no file
 the toolchain ignores; for
-`e2e_tests`, the paths of the products whose suites it runs. A step whose inputs no file states
+`e2e_tests`, the dirs of the scenarios whose suites it runs. A step whose inputs no file states
 (`tests_last_failures`, Symphony's own steps) always runs, as does a step whose last end since is a
 failure or a pause (a person's "Run it again"). An end-to-end suite's own files are no source of
 the related tests tier.
@@ -6067,7 +6074,7 @@ Scoped GitHub tool extension contract:
   names: the service picks the tests from the files' own contents, MUST run the whole target when it
   cannot read them all, and MUST NOT count a file the host does not build, or may not build, as run.
 - `run_e2e_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST
-  take a product of the repository's manifest and 1 to 10 XCUITest tests (`<Class>/<test>` or
+  take a scenario of the repository's manifest and 1 to 10 XCUITest tests (`<Class>/<test>` or
   `<Class>`, nothing that is not a Swift name), MUST run only an XCUITest suite that needs the
   desktop, as `-only-testing:<scheme>/<test>` after the suite's own line, after the manifest's
   `prepare` commands and as a desktop job of the macOS host, the way the End-to-end tests step runs
@@ -6093,7 +6100,8 @@ Scoped GitHub tool extension contract:
   MUST validate the repository manifest of the session's workspace, as the file is on disk, with
   the loader Symphony reads a manifest with, and return whether it is accepted, each error with its
   place in the document, and for an accepted manifest what Symphony derives from it (the toolchain,
-  the entries of each step of the coding step list, the products and their services). It MUST be
+  the entries of each step of the coding step list, the map's parts, connections and scenarios,
+  the products and their services), checking the map against the workspace's tree when git can list it. It MUST be
   able to return the manifest's format reference and schema with no workspace. A `run_checks` or
   `run_tests` answer that ran nothing because no manifest entry applies MUST say what it looked for
   and SHOULD name this tool.

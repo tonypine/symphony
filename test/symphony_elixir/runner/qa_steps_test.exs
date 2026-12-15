@@ -18,57 +18,57 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     context = %{ui_sessions: self(), workspace: "/w", base_branch: "dev", manifest: manifest, spec: spec}
     context = Map.merge(context, %{run_id: "run-base", agent_socket: nil})
 
-    options = QaSteps.driver_options(context, %{playbooks: [%{kind: "cli"}, %{kind: "macos_app", appearance: "light"}]})
+    assert {:ok, "web"} = QaSteps.pass_product(manifest)
+    options = QaSteps.driver_options(context, %{playbooks: [%{kind: "cli"}, %{kind: "macos_app", appearance: "light"}]}, "web")
     assert options[:appearance] == "light"
     assert options[:base_branch] == "dev"
 
     assert {:ok, sessions} = options[:open_base].(checkout)
     assert UiSessions.pass_result(sessions).evidence == []
-    # One UI product: the driver names none, as before.
-    assert options[:product] == nil
+    assert options[:product] == "web"
     GenServer.stop(sessions)
   end
 
   describe "the pass's product" do
     defp product(name, extra \\ []) do
       ui = %Ui{target: %{bundle_id: "dev.symphony.#{name}"}, launch_settings: Keyword.get(extra, :settings, %{})}
-      %Product{name: name, kind: :frontend, path: ".", platform: :macos, ui: ui, catalog: extra[:catalog]}
+      %Product{name: name, kind: Keyword.get(extra, :kind, :frontend), platform: :macos, ui: ui, catalog: extra[:catalog]}
     end
 
     defp gallery_of(name), do: %Catalog{kind: :gallery, product: name}
-    defp manifest(products), do: %RepoManifest{version: 6, toolchains: [%Toolchain{host: :macos}], products: products}
+    defp manifest(products), do: %RepoManifest{version: 7, toolchains: [%Toolchain{host: :macos}], products: products}
 
-    test "on Symphony's manifest it is the main app, whose catalog names the Gallery, in either order" do
-      app = product("Symphony.app", catalog: gallery_of("SymphonyGallery"))
-      gallery = product("SymphonyGallery")
+    test "on Symphony's manifest it is the main app, never the gallery that shows its components, in either order" do
+      app = product("mac-app", catalog: gallery_of("gallery"))
+      gallery = product("gallery", kind: :catalog)
 
-      assert QaSteps.pass_product(manifest([app, gallery])) == "Symphony.app"
-      assert QaSteps.pass_product(manifest([gallery, app])) == "Symphony.app"
+      assert QaSteps.pass_product(manifest([app, gallery])) == {:ok, "mac-app"}
+      assert QaSteps.pass_product(manifest([gallery, app])) == {:ok, "mac-app"}
     end
 
-    test "one UI product, or none, names none; several root ones give the first; products with no UI are left out" do
-      server = %Product{name: "Server", kind: :backend, path: ".", platform: :linux, catalog: gallery_of("Two")}
+    test "the one app with a UI is the pass's; none names none; several, with nothing naming one, are refused" do
+      server = %Product{name: "server", kind: :backend, platform: :linux, catalog: gallery_of("two")}
 
-      assert QaSteps.pass_product(manifest([product("Only"), server])) == nil
-      assert QaSteps.pass_product(manifest([server])) == nil
-      assert QaSteps.pass_product(manifest([product("One"), product("Two"), server])) == "One"
-      assert QaSteps.pass_product(manifest([server, product("Two"), product("One"), product("Three")])) == "One"
-      # A catalog that names no other product leaves its own product a root.
-      assert QaSteps.pass_product(manifest([product("Web", catalog: %Catalog{kind: :storybook}), product("Admin")])) == "Web"
+      assert QaSteps.pass_product(manifest([product("only"), server])) == {:ok, "only"}
+      assert QaSteps.pass_product(manifest([server])) == {:ok, nil}
+      assert QaSteps.pass_product(manifest([product("gallery", kind: :catalog)])) == {:ok, nil}
+
+      assert {:error, why} = QaSteps.pass_product(manifest([product("one"), product("two"), server]))
+      assert why == "The repository's manifest has 2 apps a QA pass can drive (one, two), and nothing names the one this pass drives, so Symphony will not pick one by its order."
     end
 
-    test "the driver drives the picked product and its pages are the picked product's" do
+    test "the driver drives the product it is given and the pages are that product's" do
       pages = %{"page" => %{values: %{"home" => %{}, "inbox" => %{}}}}
-      app = product("Symphony.app", catalog: gallery_of("SymphonyGallery"), settings: pages)
-      gallery = product("SymphonyGallery", settings: %{"page" => %{values: %{"story" => %{}}}})
+      app = product("mac-app", catalog: gallery_of("gallery"), settings: pages)
+      gallery = product("gallery", kind: :catalog, settings: %{"page" => %{values: %{"story" => %{}}}})
       two = manifest([gallery, app])
 
       context = %{ui_sessions: self(), workspace: "/w", base_branch: "main", manifest: two, spec: %{}}
       context = Map.merge(context, %{run_id: "run", agent_socket: nil})
-      assert QaSteps.driver_options(context, %{playbooks: []})[:product] == "Symphony.app"
-      assert QaSteps.pages(two) == ["home", "inbox"]
-      assert QaSteps.pages(manifest([gallery])) == ["story"]
-      assert QaSteps.pages(manifest([])) == []
+      assert QaSteps.driver_options(context, %{playbooks: []}, "mac-app")[:product] == "mac-app"
+      assert QaSteps.pages(two, "mac-app") == ["home", "inbox"]
+      assert QaSteps.pages(two, "gallery") == ["story"]
+      assert QaSteps.pages(two, nil) == []
     end
   end
 end

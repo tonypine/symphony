@@ -670,7 +670,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         end
 
         # The fix is checked in the turn: the failing test alone, through the runner's MCP server.
-        if fixing?, do: send(test, {:run_e2e_tests, call_tool!(session, mcp_server, "run_e2e_tests", %{"product" => "App", "tests" => ["HomeTests.testDrag()"]})})
+        if fixing?, do: send(test, {:run_e2e_tests, call_tool!(session, mcp_server, "run_e2e_tests", %{"scenario" => "app-e2e", "tests" => ["HomeTests.testDrag()"]})})
         commit!(session.workspace, "change")
         record_step(session, "code", %{outcome: "passed"})
 
@@ -694,7 +694,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:desktop_job, ^ticket_cwd}
     assert_received {:desktop_job, ^ticket_cwd}
     refute_received {:desktop_job, _elsewhere}
-    assert Enum.any?(ReportBuffer.journal(context.names.buffer), &match?(%{"type" => "tests.ran", "payload" => %{"product" => "App", "failed_tests" => []}}, &1))
+    assert Enum.any?(ReportBuffer.journal(context.names.buffer), &match?(%{"type" => "tests.ran", "payload" => %{"scenario" => "app-e2e", "failed_tests" => []}}, &1))
     assert_received {:turn, "handoff", _session, _prompt}
 
     # The fix changed only macos/a.swift: the notes' check stands on its first pass, the app's runs again.
@@ -1116,7 +1116,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"qa" => %{"faults" => [fault]}}} =
              context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
 
-    assert %{"kind" => "services", "product" => "Web", "detail" => "Web (nosuch) need app.services the host did not start: " <> _why} = fault
+    assert %{"kind" => "services", "product" => "web", "detail" => "web (nosuch) need app.services the host did not start: " <> _why} = fault
   end
 
   test "a pass whose change builds silently and fails reports a build fault Symphony accepts at the run's end", context do

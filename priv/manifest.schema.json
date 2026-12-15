@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://symphony.local/repo-manifest/v6",
+  "$id": "https://symphony.local/repo-manifest/v7",
   "title": "Symphony repo manifest",
-  "description": "What one repository ships, what production needs, and how Symphony checks a change to it. Lives at .symphony/manifest.yml. Written by the setup turn, reviewed as a pull request. The repository's internal structure (packages, modules, their dependencies) is not written here: Symphony reads it from the facts pack.",
+  "description": "What one repository is made of (its architecture map: parts, the connections between them, the scenarios that test them and the paths no part owns), and how Symphony checks a change to it. Lives at .symphony/manifest.yml. Written by the setup turn, reviewed as a pull request.",
   "type": "object",
   "required": [
     "version",
@@ -11,7 +11,7 @@
   "additionalProperties": false,
   "properties": {
     "version": {
-      "const": 6
+      "const": 7
     },
     "status": {
       "enum": [
@@ -25,19 +25,12 @@
       "minLength": 8,
       "description": "The hash of the facts pack this manifest was written from, copied from facts.json. A different hash later means the repository's declarations changed: Symphony offers a rescan."
     },
-    "products": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/product"
-      },
-      "description": "What the repository ships: apps, servers, command-line tools, published packages. Internal packages and modules are not products."
-    },
     "services": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/service"
       },
-      "description": "Programs the products need but the repository does not write: databases, caches, queues, mail catchers, object stores."
+      "description": "Programs the parts need but the repository does not write: databases, caches, queues, mail catchers, object stores."
     },
     "toolchain": {
       "$ref": "#/$defs/toolchain"
@@ -74,10 +67,53 @@
           },
           "reason": {
             "type": "string"
+          },
+          "paths": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/globs"
+              }
+            ],
+            "description": "The repository paths the unmapped check is, when it is files: they count as owned, and a CI workflow among them counts as listed."
           }
         }
       },
       "description": "Checks found but not placed, each with the reason. Nothing is left out silently."
+    },
+    "upgraded_from": {
+      "enum": [
+        5,
+        6
+      ],
+      "description": "Written by Symphony alone, when it upgrades an older manifest in memory: the version the file has. The map rules that need what an older manifest never said (delivery, protocols, the tree's ownership) are not applied to it. Never written in a file."
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/part"
+      },
+      "description": "What the repository is made of: every client, service, worker, library, catalog and runtime it builds, and the databases, queues, caches and external systems they talk to. Each repository path belongs to the part (or shared entry) with the longest matching path."
+    },
+    "connections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/connection"
+      },
+      "description": "Which part talks to which at run time, and over what. Each from>to pair appears once."
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/scenario"
+      },
+      "description": "The end-to-end tests: what each covers (parts, or from>to connections), the line that runs it (run) and the CI workflow that runs it (workflow)."
+    },
+    "shared": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/shared"
+      },
+      "description": "Paths no part owns (docs, CI config, root lockfiles) and the parts a change to them reaches; reaches: [] means machine checks only."
     }
   },
   "allOf": [
@@ -92,7 +128,7 @@
       "then": {
         "required": [
           "facts_hash",
-          "products",
+          "parts",
           "toolchain"
         ]
       }
@@ -431,164 +467,32 @@
               "none"
             ]
           },
-          "description": "Every box the check covers. app: needs the app running. e2e: a product's end-to-end suite runs the same tests. unmapped: listed under unmapped. none: not a code check."
+          "description": "Every box the check covers. app: needs the app running. e2e: a scenario's suite runs the same tests. unmapped: listed under unmapped. none: not a code check."
         },
         "shards": {
           "type": "integer",
           "minimum": 2,
           "description": "When the check runs split in parts, how many."
         },
-        "products": {
+        "parts": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "A part's id (parts[].id): dash-case, unique across parts and scenarios."
           },
-          "description": "Product names the check is about, when not all."
+          "description": "The parts the check is about, when not all."
+        },
+        "workflow": {
+          "type": "string",
+          "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$",
+          "description": "The GitHub Actions workflow file the check runs in."
+        },
+        "job": {
+          "type": "string",
+          "description": "The job's id in the workflow."
         }
       }
-    },
-    "product": {
-      "type": "object",
-      "required": [
-        "kind",
-        "name",
-        "path",
-        "source"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "The product's own name: the app, binary, image or release name the repository gives it."
-        },
-        "kind": {
-          "enum": [
-            "frontend",
-            "backend",
-            "cli",
-            "library"
-          ],
-          "description": "frontend: an interface a person uses (a web app, a mobile or desktop app). backend: a server written in this repository. cli: a command-line tool people install or run. library: a package the repository publishes for others to install (npm, PyPI, Hex, Maven); an internal package is not one. Scripts, build logic, git hooks and CI helpers are not products. Programs only configured and run (databases, caches) are services."
-        },
-        "platform": {
-          "enum": [
-            "web",
-            "android",
-            "ios",
-            "macos",
-            "windows",
-            "linux"
-          ],
-          "description": "frontend only."
-        },
-        "roles": {
-          "type": "array",
-          "items": {
-            "enum": [
-              "api",
-              "worker",
-              "scheduled"
-            ]
-          },
-          "minItems": 1,
-          "description": "backend only. api: answers requests from outside. worker: background jobs. scheduled: runs on a timer."
-        },
-        "path": {
-          "type": "string",
-          "description": "The module it is built from, as the facts pack gives its path; \".\" for the root."
-        },
-        "build": {
-          "type": "string",
-          "description": "How it is built for running or release: a Dockerfile path, or the repository's build command."
-        },
-        "artifact": {
-          "type": "string",
-          "description": "What the build leaves: an APK path, an app bundle, an image name."
-        },
-        "app_ids": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "android and ios: the application or bundle IDs."
-        },
-        "port": {
-          "type": "integer",
-          "description": "backend with role api, and web frontends served by their own server: the port it listens on."
-        },
-        "source": {
-          "$ref": "#/$defs/source"
-        },
-        "app": {
-          "$ref": "#/$defs/app"
-        },
-        "ui": {
-          "$ref": "#/$defs/ui"
-        },
-        "catalog": {
-          "$ref": "#/$defs/catalog"
-        },
-        "e2e": {
-          "$ref": "#/$defs/e2e"
-        }
-      },
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "kind": {
-                "const": "frontend"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "platform"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "kind": {
-                "const": "backend"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "roles"
-            ]
-          }
-        },
-        {
-          "if": {
-            "not": {
-              "required": [
-                "platform"
-              ],
-              "properties": {
-                "platform": {
-                  "const": "web"
-                }
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "ui": {
-                "properties": {
-                  "target": {
-                    "properties": {
-                      "test_id_attribute": false
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      ]
     },
     "service": {
       "type": "object",
@@ -629,12 +533,14 @@
                 ],
                 "description": "tests: the test runners in a workspace. qa: the app running for QA and end-to-end checks. live: the deployed app."
               },
-              "products": {
+              "parts": {
                 "type": "array",
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                  "description": "A part's id (parts[].id): dash-case, unique across parts and scenarios."
                 },
-                "description": "Product names, when only some need it."
+                "description": "Part ids, when only some need it."
               }
             }
           }
@@ -778,7 +684,7 @@
     "app": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The product's app environment running, for QA and its end-to-end suite: how it is prepared, started and known to be up, in the run's sandbox (or, for a desktop app, its host's desktop session).",
+      "description": "The part's app environment running, for QA: how it is prepared, started and known to be up, in the run's sandbox (or, for a desktop app, its host's desktop session). The parts it connects to with an app environment of their own start first.",
       "properties": {
         "host": {
           "enum": [
@@ -833,13 +739,6 @@
             "type": "string"
           },
           "description": "Names of services (services[].name) started first, in the same environment."
-        },
-        "needs": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Other products (products[].name) whose app environment starts first, in the same environment."
         },
         "builds": {
           "type": "array",
@@ -896,105 +795,21 @@
     },
     "ui": {
       "type": "object",
-      "additionalProperties": false,
-      "description": "How Symphony's QA tools drive the product: the UI adapter, what it opens, and the settings a QA pass may start the app in.",
-      "properties": {
-        "adapter": {
-          "enum": [
-            "web-playwright",
-            "macos-appium",
-            "android-appium"
-          ],
-          "description": "Left out: the platform's default (web: web-playwright, macos: macos-appium, android: android-appium)."
-        },
-        "version": {
-          "type": "string",
-          "description": "The adapter's pinned version, when not the one Symphony ships."
-        },
-        "target": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "base_url": {
-              "type": "string",
-              "description": "web: the URL the app answers on."
-            },
-            "bundle_id": {
-              "type": "string",
-              "description": "macos and ios: the app's bundle identifier."
-            },
-            "app_package": {
-              "type": "string",
-              "description": "android: the application ID."
-            },
-            "test_id_attribute": {
-              "type": "string",
-              "minLength": 1,
-              "description": "web only: the attribute the markup names its test ids with, as the project uses it (a Playwright config's testIdAttribute, else the most used of data-testid, data-cy, data-test, data-qa). Left out: data-testid. macOS reads accessibilityIdentifier and Android resource-id, so the key is invalid there."
-            },
-            "build": {
-              "type": "string",
-              "minLength": 1,
-              "description": "macos and android: the app.builds entry (its name) the QA session starts, built once per tree before the app starts. Left out: the app the system knows by bundle_id or app_package."
-            },
-            "update": {
-              "type": "object",
-              "required": [
-                "feed_url_env",
-                "relaunch_env"
-              ],
-              "additionalProperties": false,
-              "description": "macos: how QA drives the app's own updater. feed_url_env: the variable the app reads its update feed's URL from; relaunch_env: the variable its update helper runs in place of `open` to start the app again.",
-              "properties": {
-                "feed_url_env": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-                },
-                "relaunch_env": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-                }
-              }
-            },
-            "qa_root": {
-              "type": "object",
-              "required": [
-                "env"
-              ],
-              "additionalProperties": false,
-              "description": "macos: the folder a QA-mode launch of the app writes its own reports in, when the app has one. env: the variable the app reads the folder's path from (QA sets it at each start); element_report: the app's element report in it, {pid} its process id (ui_look's app_report); request_logs: its request logs in it, one JSON line a request with at, method and path, a move's body, a read's query and status (ui_requests). Left out: the app gets no such variable, and ui_look's app_report and ui_requests are not available.",
-              "properties": {
-                "env": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-                },
-                "element_report": {
-                  "type": "string",
-                  "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
-                },
-                "request_logs": {
-                  "type": "array",
-                  "minItems": 1,
-                  "items": {
-                    "type": "string",
-                    "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "launch_settings": {
-          "type": "object",
-          "description": "The settings a QA pass may start the app in (ui_start_app's settings), and no others: each a name the pass picks one value of, and what that value sets when the app starts. A setting lists its values, or takes any value matching its pattern, or naming a folder under its directory. env (macos: variables the app starts with) and arguments (macos and android: launch arguments; android passes them as the start intent's arguments) and route (web: the path the first page opens) are each taken by those platforms alone. In an open setting's effect, {value} is the value picked; a directory's {value} is the folder's path from the repository root.",
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9_]*$"
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/launch_setting"
-          }
-        }
-      }
+      "description": "How Symphony's QA tools drive the part, by platform: each key one of the part's platforms.",
+      "propertyNames": {
+        "enum": [
+          "web",
+          "ios",
+          "android",
+          "macos",
+          "windows",
+          "linux"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/ui_platform"
+      },
+      "minProperties": 1
     },
     "catalog": {
       "type": "object",
@@ -1002,7 +817,7 @@
         "kind"
       ],
       "additionalProperties": false,
-      "description": "Where QA opens one component in one state: a Storybook, a gallery app, or a URL.",
+      "description": "Where QA opens one component in one state, on a catalog part (or on a client that draws its own catalog): a Storybook, a gallery app, or a URL.",
       "properties": {
         "kind": {
           "enum": [
@@ -1010,10 +825,6 @@
             "gallery",
             "url"
           ]
-        },
-        "product": {
-          "type": "string",
-          "description": "The product (products[].name) that draws the catalog, when not this one."
         },
         "url_template": {
           "type": "string",
@@ -1032,62 +843,6 @@
             "type": "string"
           },
           "description": "gallery: the arguments its program draws one component in one state with, with no window, into a folder of pictures: {component}, {state}, {width}, {appearance} and {out} (the folder). An argument whose value is not given is left out with the flag before it."
-        }
-      }
-    },
-    "e2e": {
-      "type": "object",
-      "required": [
-        "tool",
-        "run"
-      ],
-      "additionalProperties": false,
-      "description": "The product's end-to-end suite: one suite, run whole when a change touches the product. Which tests it runs is the tool's own business (-only-testing, --grep), never the manifest's.",
-      "properties": {
-        "tool": {
-          "enum": [
-            "xcuitest",
-            "playwright",
-            "cypress",
-            "espresso",
-            "maestro",
-            "other"
-          ]
-        },
-        "run": {
-          "type": "string",
-          "description": "The line that runs the suite, from the product's path."
-        },
-        "needs": {
-          "type": "array",
-          "items": {
-            "enum": [
-              "desktop",
-              "emulator"
-            ]
-          },
-          "description": "desktop: runs on the macOS host's desktop as a desktop job. emulator: needs an Android emulator."
-        },
-        "test_files": {
-          "allOf": [
-            {
-              "$ref": "#/$defs/globs"
-            }
-          ],
-          "description": "The suite's own files, relative to the root, which only the suite reads: no toolchain entry counts them among the files under its dir and no test runner's related command takes them as sources, so a change to them alone reruns no check or test runner the run already passed."
-        },
-        "grants": {
-          "type": "array",
-          "items": {
-            "enum": [
-              "accessibility",
-              "screen-capture"
-            ]
-          },
-          "description": "No longer used: accepted so a manifest that still names it loads, and ignored. A desktop suite is plain XCUITest, which needs no OS grant."
-        },
-        "source": {
-          "$ref": "#/$defs/source"
         }
       }
     },
@@ -1223,6 +978,431 @@
           "type": "string",
           "pattern": "^/",
           "description": "web: the path under base_url the first page opens."
+        }
+      }
+    },
+    "ui_platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How Symphony's QA tools drive the part on one platform: the UI adapter, the app it opens (app_id), what else it opens, and the settings a QA pass may start the app in.",
+      "properties": {
+        "adapter": {
+          "enum": [
+            "web-playwright",
+            "macos-appium",
+            "android-appium"
+          ],
+          "description": "Left out: the platform's default (web: web-playwright, macos: macos-appium, android: android-appium)."
+        },
+        "version": {
+          "type": "string",
+          "description": "The adapter's pinned version, when not the one Symphony ships."
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "test_id_attribute": {
+              "type": "string",
+              "minLength": 1,
+              "description": "web only: the attribute the markup names its test ids with, as the project uses it (a Playwright config's testIdAttribute, else the most used of data-testid, data-cy, data-test, data-qa). Left out: data-testid. macOS reads accessibilityIdentifier and Android resource-id, so the key is invalid there."
+            },
+            "build": {
+              "type": "string",
+              "minLength": 1,
+              "description": "macos and android: the app.builds entry (its name) the QA session starts, built once per tree before the app starts. Left out: the app the system knows by bundle_id or app_package."
+            },
+            "update": {
+              "type": "object",
+              "required": [
+                "feed_url_env",
+                "relaunch_env"
+              ],
+              "additionalProperties": false,
+              "description": "macos: how QA drives the app's own updater. feed_url_env: the variable the app reads its update feed's URL from; relaunch_env: the variable its update helper runs in place of `open` to start the app again.",
+              "properties": {
+                "feed_url_env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "relaunch_env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                }
+              }
+            },
+            "qa_root": {
+              "type": "object",
+              "required": [
+                "env"
+              ],
+              "additionalProperties": false,
+              "description": "macos: the folder a QA-mode launch of the app writes its own reports in, when the app has one. env: the variable the app reads the folder's path from (QA sets it at each start); element_report: the app's element report in it, {pid} its process id (ui_look's app_report); request_logs: its request logs in it, one JSON line a request with at, method and path, a move's body, a read's query and status (ui_requests). Left out: the app gets no such variable, and ui_look's app_report and ui_requests are not available.",
+              "properties": {
+                "env": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "element_report": {
+                  "type": "string",
+                  "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+                },
+                "request_logs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "launch_settings": {
+          "type": "object",
+          "description": "The settings a QA pass may start the app in (ui_start_app's settings), and no others: each a name the pass picks one value of, and what that value sets when the app starts. A setting lists its values, or takes any value matching its pattern, or naming a folder under its directory. env (macos: variables the app starts with) and arguments (macos and android: launch arguments; android passes them as the start intent's arguments) and route (web: the path the first page opens) are each taken by those platforms alone. In an open setting's effect, {value} is the value picked; a directory's {value} is the folder's path from the repository root.",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/launch_setting"
+          }
+        },
+        "app_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "web: the URL the app answers on; macos and ios: its bundle identifier; android: its application ID."
+        }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "required": [
+        "id",
+        "covers",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "One end-to-end scenario: the parts and connections it covers, how the step list runs it (run, from dir) and the CI workflow that runs it (workflow). A scenario with only a workflow runs in CI alone.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "The scenario's id: dash-case, unique across parts and scenarios."
+        },
+        "covers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(>[a-z0-9]+(-[a-z0-9]+)*)?$"
+          },
+          "description": "Part ids, and connections as from>to, the scenario covers."
+        },
+        "run": {
+          "type": "string",
+          "description": "The line that runs the scenario's suite, from dir. Which of its tests run is the tool's own business (-only-testing, --grep), never the manifest's."
+        },
+        "dir": {
+          "type": "string",
+          "description": "Where run runs, from the repository root. Left out: the root."
+        },
+        "tool": {
+          "enum": [
+            "xcuitest",
+            "playwright",
+            "cypress",
+            "espresso",
+            "maestro",
+            "other"
+          ]
+        },
+        "workflow": {
+          "type": "string",
+          "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$",
+          "description": "The GitHub Actions workflow that runs the scenario."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "desktop",
+              "emulator"
+            ]
+          },
+          "description": "desktop: runs on the macOS host's desktop as a desktop job. emulator: needs an Android emulator."
+        },
+        "test_files": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "The suite's own files, relative to the root, which only the suite reads: no toolchain entry counts them among the files under its dir and no test runner's related command takes them as sources, so a change to them alone reruns no check or test runner the run already passed."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "run"
+          ]
+        },
+        {
+          "required": [
+            "workflow"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "run"
+            ]
+          },
+          "then": {
+            "required": [
+              "tool"
+            ]
+          }
+        }
+      ]
+    },
+    "connection": {
+      "type": "object",
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "The part that calls."
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "The part it calls."
+        },
+        "protocol": {
+          "enum": [
+            "http",
+            "websocket",
+            "grpc",
+            "sql",
+            "queue",
+            "git",
+            "ssh",
+            "ui-driver",
+            "file"
+          ],
+          "description": "The dominant contract between them (server-sent events are http). Required in a manifest written as v7."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "shared": {
+      "type": "object",
+      "required": [
+        "paths",
+        "reaches"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Directories, files or globs from the root."
+        },
+        "reaches": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "A part's id (parts[].id): dash-case, unique across parts and scenarios."
+          },
+          "description": "The parts a change to these paths reaches; [] for machine checks only."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "part": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "One part of the repository's architecture map.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "A part's id (parts[].id): dash-case, unique across parts and scenarios."
+        },
+        "kind": {
+          "enum": [
+            "client",
+            "service",
+            "worker",
+            "library",
+            "catalog",
+            "database",
+            "queue",
+            "cache",
+            "runtime",
+            "external"
+          ],
+          "description": "client: what a person uses (an app, a site, a command-line tool). service: a server. worker: a background or job process. library: code other parts build with. catalog: a component catalog (a Storybook, a gallery app), never under test and never a QA subject. database, queue, cache: where data lives or flows. runtime: an environment parts run in (an image). external: a system outside the repository."
+        },
+        "platforms": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "web",
+              "ios",
+              "android",
+              "macos",
+              "windows",
+              "linux"
+            ]
+          },
+          "description": "Where it runs. Left out: platform-independent."
+        },
+        "framework": {
+          "type": "string",
+          "description": "The main framework it is written with, for orientation."
+        },
+        "paths": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/globs"
+            }
+          ],
+          "description": "Directories, files or globs from the root that the part owns. The longest matching path wins; two parts with the same path are refused."
+        },
+        "uses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "A part's id (parts[].id): dash-case, unique across parts and scenarios."
+          },
+          "description": "Parts it builds with (a code dependency)."
+        },
+        "runs_in": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "A part's id (parts[].id): dash-case, unique across parts and scenarios."
+          },
+          "description": "Parts it runs inside (a runtime, or a hosting part)."
+        },
+        "ships_with": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "The part it is delivered inside."
+        },
+        "delivery": {
+          "enum": [
+            "release",
+            "deploy",
+            "store",
+            "publish",
+            "none"
+          ],
+          "description": "How a top deliverable reaches its users. A client, service, worker or catalog has exactly one of ships_with and delivery."
+        },
+        "catalogs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "A part's id (parts[].id): dash-case, unique across parts and scenarios."
+          },
+          "description": "catalog only: the libraries or clients it shows. Each shares a platform with the catalog."
+        },
+        "stand_in": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "external only: the part runs and QA start in its place."
+        },
+        "service": {
+          "type": "object",
+          "required": [
+            "image"
+          ],
+          "additionalProperties": false,
+          "description": "database, cache and queue only, when not built from the repository: the stock image and its port.",
+          "properties": {
+            "image": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer"
+            }
+          }
+        },
+        "build": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "run"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "platform": {
+                "enum": [
+                  "web",
+                  "ios",
+                  "android",
+                  "macos",
+                  "windows",
+                  "linux"
+                ]
+              },
+              "run": {
+                "type": "string"
+              },
+              "artifact": {
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/$defs/source"
+              }
+            }
+          },
+          "description": "How it is built, per platform: the line, and what it leaves."
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "app": {
+          "$ref": "#/$defs/app"
+        },
+        "ui": {
+          "$ref": "#/$defs/ui"
+        },
+        "catalog": {
+          "$ref": "#/$defs/catalog"
         }
       }
     }

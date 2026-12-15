@@ -4,7 +4,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Scenario, Toolchain}
   alias SymphonyElixir.Runner.ReportBuffer
   alias SymphonyElixir.TicketEvents
 
@@ -326,11 +326,10 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert message =~ "The manifest's runners: none (`toolchain.tests` is empty)."
 
     # A file of an end-to-end suite is the suite's to run, never a runner's.
-    e2e = %Product.E2e{tool: "xcuitest", run: "xcodebuild test", test_files: ["app/UITests/**"]}
-    suite = %Product{name: "App", kind: :frontend, path: "app", e2e: e2e}
+    suite = %Scenario{id: "app-home", covers: ["app"], tool: "xcuitest", run: "xcodebuild test", dir: "app", test_files: ["app/UITests/**"]}
     File.mkdir_p!(Path.join(ctx.workspace, "app/UITests"))
     File.write!(Path.join(ctx.workspace, "app/UITests/HomeTests.swift"), "final class HomeTests {}\n")
-    assert {"invalid_files", message} = refused.(%{"files" => ["app/UITests/HomeTests.swift"]}, session(ctx, manifest: %{@manifest | products: [suite]}))
+    assert {"invalid_files", message} = refused.(%{"files" => ["app/UITests/HomeTests.swift"]}, session(ctx, manifest: %{@manifest | scenarios: [suite]}))
     assert message =~ ~s("app/UITests/HomeTests.swift" is a file of an end-to-end suite)
     assert message =~ "run_e2e_tests"
 

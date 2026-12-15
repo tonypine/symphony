@@ -32,52 +32,52 @@ defmodule SymphonyElixir.Runner.QaSteps do
   @doc """
   Walks the stepped pass of the walk's `context` (a QA run's, with its UI sessions) and tells the
   walk how it ended (`{Walk, :stepped_qa, report}`). A pass that ended with a verdict hands off;
-  one that could not end, or a spec whose pass cannot be read, fails the run.
+  one that could not end, a spec whose pass cannot be read, or a manifest that leaves the pass's
+  product open (`pass_product/1`), fails the run.
   """
   @spec walk(map()) :: Walk.result()
   def walk(context) do
-    case SteppedQa.read_pass(get_in(context.spec, ["qa", "stepped"])) do
-      {:ok, pass} ->
-        pass = put_in(pass.job[:pages], pages(context.manifest))
-        tmp_dir = Path.join(System.tmp_dir!(), "symphony-qa-steps-#{context.run_id}")
-        :ok = File.mkdir_p(tmp_dir)
-        {:ok, driver} = QaStepDriver.start_link(driver_options(context, pass.job))
-        steps_options = steps_options(context, pass, driver, tmp_dir)
+    with {:ok, pass} <- SteppedQa.read_pass(get_in(context.spec, ["qa", "stepped"])),
+         {:ok, product} <- pass_product(context.manifest) do
+      pass = put_in(pass.job[:pages], pages(context.manifest, product))
+      tmp_dir = Path.join(System.tmp_dir!(), "symphony-qa-steps-#{context.run_id}")
+      :ok = File.mkdir_p(tmp_dir)
+      {:ok, driver} = QaStepDriver.start_link(driver_options(context, pass.job, product))
+      steps_options = steps_options(context, pass, driver, tmp_dir)
 
-        result = Steps.run(__MODULE__.HostAgent, pass.job, context.workspace, Mcp.harness_settings(context.spec), pass.steps, steps_options)
-        send(context.walker, {Walk, :stepped_qa, SteppedQa.result(result)})
-        ended(result)
-
-      {:error, reason} ->
-        {:failed, @step_id, reason}
+      result = Steps.run(__MODULE__.HostAgent, pass.job, context.workspace, Mcp.harness_settings(context.spec), pass.steps, steps_options)
+      send(context.walker, {Walk, :stepped_qa, SteppedQa.result(result)})
+      ended(result)
+    else
+      {:error, reason} -> {:failed, @step_id, reason}
     end
   end
 
-  @doc """
-  The pages the app opens on: the `page` values the pass's product (`pass_product/1`) declares as a
-  launch setting, or the only UI product's when the pass names none.
-  """
-  @spec pages(RepoManifest.t()) :: [String.t()]
-  def pages(%RepoManifest{products: products} = manifest) do
-    name = pass_product(manifest)
-    Enum.find_value(products, [], &(&1.ui && name in [nil, &1.name] && LaunchSettings.values(&1, "page")))
+  @doc "The pages the app opens on: the `page` values `product` (a product's name) declares as a launch setting; none for no product."
+  @spec pages(RepoManifest.t(), String.t() | nil) :: [String.t()]
+  def pages(%RepoManifest{products: products}, product) do
+    Enum.find_value(products, [], &(&1.ui && &1.name == product && LaunchSettings.values(&1, "page")))
   end
 
   @doc """
-  The product a stepped pass on `manifest` drives: nil when it has at most one UI product (the
-  `ui_*` tools take the only one), else its main app: the UI product no other product's catalog
-  names, the first in manifest order when several do. A Gallery a catalog names is reached through
-  that catalog, never driven as the pass's product.
+  The product a stepped pass on `manifest` drives: the one product with a UI that is no catalog (a
+  catalog is never a pass's subject: it is reached through the app that shows its components), nil
+  when there is none. With more than one such product and nothing naming the pass's, the pass is
+  refused rather than given the first in manifest order.
   """
-  @spec pass_product(RepoManifest.t()) :: String.t() | nil
+  @spec pass_product(RepoManifest.t()) :: {:ok, String.t() | nil} | {:error, String.t()}
   def pass_product(%RepoManifest{products: products}) do
-    case Enum.filter(products, & &1.ui) do
-      [_, _ | _] = ui_products ->
-        cataloged = for %{catalog: %{product: name}} <- products, do: name
-        Enum.find_value(ui_products, &(&1.name not in cataloged && &1.name))
+    case Enum.filter(products, &(&1.ui && &1.kind != :catalog)) do
+      [] ->
+        {:ok, nil}
 
-      _one_or_none ->
-        nil
+      [product] ->
+        {:ok, product.name}
+
+      several ->
+        {:error,
+         "The repository's manifest has #{length(several)} apps a QA pass can drive (#{Enum.map_join(several, ", ", & &1.name)}), " <>
+           "and nothing names the one this pass drives, so Symphony will not pick one by its order."}
     end
   end
 
@@ -86,17 +86,17 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   @doc """
   The options of the pass's driver (`QaStepDriver.start_link/1`) in the walk's `context` for `job`:
-  its UI sessions, the product it drives (`pass_product/1` of the walk's manifest), the QA target
+  its UI sessions, the product it drives (`product`, `pass_product/1` of the walk's manifest), the QA target
   of the job's playbook, and the base's own pass of sessions for the Gallery's comparison
   (`open_base`), whose pictures are compared, not kept.
   """
-  @spec driver_options(map(), map()) :: keyword()
-  def driver_options(context, job) do
+  @spec driver_options(map(), map(), String.t() | nil) :: keyword()
+  def driver_options(context, job, product) do
     playbook = Enum.find(job.playbooks, %{}, &(Map.get(&1, :kind) not in [nil, "cli"]))
 
     [
       ui_sessions: context.ui_sessions,
-      product: pass_product(context.manifest),
+      product: product,
       target: PlaybookSettings.window_size(playbook),
       appearance: PlaybookSettings.appearance(playbook),
       workspace: context.workspace,

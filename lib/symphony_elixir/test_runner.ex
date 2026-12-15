@@ -13,7 +13,7 @@ defmodule SymphonyElixir.TestRunner do
     when its `when` matched: a whole suite runs only in `:wider`;
   - `:last_failures`: the same with the test files the last run failed (`:last_failures`);
   - `:related`: each runner's `related` command on the changed files that are no runner's test
-    files, no end-to-end suite's files (`:e2e_test_files`, the globs of `products[].e2e.test_files`),
+    files, no end-to-end suite's files (`:e2e_test_files`, the globs of `scenarios[].test_files`),
     not ignored and under its `dir`, and on its own test files that are helpers (below);
   - `:wider`: each of the toolchain's `wider` runs whose `when` matched a changed file.
 

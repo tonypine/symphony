@@ -87,7 +87,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   per round of the `code` step, and a failed one run again up to 3 times, and a proof by a test
   counts only on such a run or a test step's (`SymphonyElixir.CheckProof`). A call of the
   `run_e2e_tests` tool (`SymphonyElixir.AgentTools.RunEndToEndTests`) records it too, with the
-  `product` whose end-to-end suite ran, the `tests` it ran and the `failed_tests` among them, and no
+  `scenario` whose end-to-end suite ran, the `tests` it ran and the `failed_tests` among them, and no
   `files`; the tool counts its runs by test as `run_tests` counts them by file.
 
   `checks.ran` is one call of the `run_checks` tool (`SymphonyElixir.AgentTools.RunChecks`), which
@@ -153,7 +153,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   the answer's key order. Symphony never writes a machine `note` to carry a step's output: what a
   step answered and why it failed live on its `step.completed`. A `paused` step may say why too
   (`reason`). The End-to-end tests step's (`SymphonyElixir.PhaseSteps.EndToEndTests.details/1`),
-  failed or paused, names in `failures` each product whose suite failed, at most 10: its `product`
+  failed or paused, names in `failures` each scenario whose suite failed, at most 10: its `scenario`
   (up to 200), the suite's `tool` (up to 60), its `exit_status` and the last lines it `printed` (up
   to 1,200).
   Symphony's check of the QA seed and fixtures before QA (`SymphonyElixir.QaState`, step
@@ -977,7 +977,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
             {:list,
              {:map,
               [
-                product: {:string, 200},
+                scenario: {:string, 200},
                 tool: {:string, 60},
                 exit_status: :non_neg_integer,
                 printed: {:optional, {:string, 1_200}}
@@ -1004,7 +1004,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: :writer
     },
     # A `run_tests` call's result: its counts, and the test files it ran; or a `run_e2e_tests` call's:
-    # its counts, the product, the end-to-end tests it ran and the failed ones. The tools record it for
+    # its counts, the scenario, the end-to-end tests it ran and the failed ones. The tools record it for
     # the run; `ticket_record` never takes it, so every one is a run Symphony saw (`SymphonyElixir.CheckProof`).
     "tests.ran" => %{
       writers: [:agent],
@@ -1018,7 +1018,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         failed_files: {:list, {:string, 500}, 100},
         tests_not_run: @tests_not_run,
         coverage_gap: {:list, {:string, 500}, 20},
-        product: {:string, 200},
+        scenario: {:string, 200},
         tests: {:list, {:string, 500}, 100},
         failed_tests: {:list, {:string, 500}, 100}
       ],

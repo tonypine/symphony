@@ -428,7 +428,7 @@ defmodule SymphonyElixir.QaPolicyTest do
       refute Map.has_key?(macos_app, :live)
 
       assert macos_app.live_reason ==
-               "the repository's manifest gives the app no server to start (`app.needs`), though the plan's QA check c2 is set to the live server"
+               "the repository's manifest gives the app no server to start (no connection to a part with an app environment), though the plan's QA check c2 is set to the live server"
 
       assert reason =~ "; the app reads fixtures only: the repository's manifest gives the app no server to start"
 

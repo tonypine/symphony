@@ -45,12 +45,12 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     end
   end
 
-  defp product(name, services), do: %Product{name: name, kind: :backend, path: ".", platform: :web, app: %App{services: services}}
+  defp product(name, services), do: %Product{name: name, kind: :backend, platform: :web, app: %App{services: services}}
 
   test "the services the products' apps name, once each, each its image at the manifest's version and open to the app" do
     manifest = %RepoManifest{
       version: 6,
-      products: [product("Api", ["postgres", "redis", "sqlite"]), product("Web", ["redis", "mongodb", "acme/search"]), %Product{name: "Lib", kind: :library, path: "."}],
+      products: [product("Api", ["postgres", "redis", "sqlite"]), product("Web", ["redis", "mongodb", "acme/search"]), %Product{name: "Lib", kind: :library}],
       raw: %{
         "services" => [
           %{"name" => "postgres", "version" => "16"},

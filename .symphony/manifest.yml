@@ -1,4 +1,4 @@
-# Symphony's repo manifest, schema v6 (docs/design/repo-manifest/README.md). Coding runs run only the
+# Symphony's repo manifest, schema v7 (docs/design/repo-manifest/README.md). Coding runs run only the
 # commands named here; the step list is Symphony's. Started from the gold dry run
 # (docs/design/repo-manifest/dry-runs/gold/symphony/manifest.yml), then:
 # - Dialyzer is back in types as a slow check, as the coding runs ran it (Tony, 2026-11-24).
@@ -21,18 +21,24 @@
 #   runs as SymphonyGallery's ui: the QA app, launched on the gallery fixture folder, runs it in place.
 # - Symphony.app's QA root (ui.target.qa_root, for both products, the gallery being the same QA app):
 #   QAMode's SYMPHONY_BAR_QA_ROOT, its element report (QAElementReport) and APIFixtures' request logs.
-version: 6
+# - v7: the products became the architecture map (2026-12-14, spec 2026-12-14.03-architecture-map-trace):
+#   parts by id, the connections between them, the end-to-end scenarios (Symphony.app's XCUITest suite
+#   and the two host end-to-end workflows) and the shared paths. The gallery is a catalog of the UI
+#   library, with its own build; QA reaches it through the app, never drives it as a pass's subject.
+#   app.needs became the mac-app > server connection.
+version: 7
 status: mapped
 facts_hash: 390a0f77947812fe
 
-products:
-  - name: Symphony server
-    kind: backend
-    roles: [api, worker, scheduled]
-    path: .
-    build: make release
-    artifact: _build/prod/rel/symphony
-    port: 4000
+parts:
+  - id: server
+    kind: service
+    framework: phoenix
+    paths: [lib, config, priv, rel, test, mix.exs, mix.lock, .formatter.exs, .credo.exs, symphony.yml, WORKFLOW.md]
+    ships_with: mac-app
+    build:
+      - run: make release
+        artifact: _build/prod/rel/symphony
     source: "Makefile release; macos/README.md Status (http://127.0.0.1:4000)"
     app:
       host: macos
@@ -47,22 +53,74 @@ products:
         source: "scripts/qa-server-start.sh (SYMPHONY_VERIFICATION_PORT=8090 scripts/qa-server-start.sh)"
       foreground: true
       ready: "http://127.0.0.1:8090/api/v1/state"
-  - name: symphony CLI
-    kind: cli
-    path: .
-    build: mix escript.build
-    artifact: bin/symphony
+  - id: cli
+    kind: client
+    paths: [lib/symphony_elixir/cli.ex]
+    uses: [server]
+    ships_with: mac-app
+    build:
+      - run: mix escript.build
+        artifact: bin/symphony
     source: "mix.exs escript (name symphony, path bin/symphony)"
-  - name: Symphony.app
-    kind: frontend
-    platform: macos
-    path: macos
-    build: make -C macos app
-    artifact: macos/build/Symphony.app
+  - id: runner
+    kind: worker
+    platforms: [linux, macos]
+    paths: [lib/symphony_elixir/runner, lib/symphony_elixir/runner.ex, rel/runner, test/symphony_elixir/runner]
+    uses: [server]
+    runs_in: [vm-sandbox]
+    ships_with: server
+    build:
+      - platform: linux
+        run: scripts/build-runner.sh linux-amd64
+        artifact: _build/runner-dist
+      - platform: macos
+        run: scripts/build-runner.sh darwin-arm64
+        artifact: _build/runner-dist
+    source: "scripts/build-runner.sh"
+  - id: run-store
+    kind: database
+    paths: [lib/symphony_elixir/run_store, lib/symphony_elixir/run_store.ex, test/symphony_elixir/run_store]
+    runs_in: [server]
+    ships_with: server
+    source: "lib/symphony_elixir/run_store.ex"
+  - id: vm-sandbox
+    kind: runtime
+    platforms: [linux]
+    paths: [images/run]
+    delivery: publish
+    source: "images/run/Dockerfile"
+  - id: host-agent
+    kind: worker
+    platforms: [linux, macos, windows]
+    framework: go
+    paths: [host_agent]
+    ships_with: server
+    source: "host_agent/go.mod"
+  - id: ui-adapters
+    kind: library
+    paths: [adapters, priv/ui_driver]
+    delivery: publish
+    source: "adapters/registry.yml"
+  - id: ui-library
+    kind: library
+    platforms: [macos]
+    framework: swiftui
+    paths: [macos/Sources/SymphonyBarCore, macos/Sources/SymphonyBarUI, macos/Tests/SymphonyBarCoreTests, macos/Tests/SymphonyBarUITests]
+    source: "macos/Package.swift (SymphonyBarCore, SymphonyBarUI)"
+  - id: mac-app
+    kind: client
+    platforms: [macos]
+    framework: swiftui
+    paths: [macos, .xcode-version]
+    uses: [ui-library]
+    delivery: release
+    build:
+      - platform: macos
+        run: make -C macos app
+        artifact: macos/build/Symphony.app
     source: "macos/Makefile app"
     app:
       host: macos
-      needs: [Symphony server]
       start:
         run: bin/symphony openrouter-stub --port 4100
         source: "lib/symphony_elixir/cli.ex openrouter-stub (symphony openrouter-stub [--port <port>])"
@@ -81,77 +139,73 @@ products:
           artifact: macos/build/release-pair/feed
           source: "test/support/macos_release/release_pair.py (<out>/feed/)"
     ui:
-      adapter: macos-appium
-      target:
-        bundle_id: com.tonypine.symphony.bar
-        update:
-          feed_url_env: SYMPHONY_BAR_UPDATE_URL
-          relaunch_env: SYMPHONY_UPDATE_OPEN
-        qa_root:
-          env: SYMPHONY_BAR_QA_ROOT
-          element_report: "elements/{pid}.json"
-          request_logs: [api-requests.jsonl, api-reads.jsonl]
-      launch_settings:
-        environment:
-          description: "Which Symphony the app reads: its API fixtures, or the live QA server (the Symphony server product, seeded, at port 8090)"
-          values:
-            fixture: {}
-            live:
+      macos:
+        adapter: macos-appium
+        app_id: com.tonypine.symphony.bar
+        target:
+          update:
+            feed_url_env: SYMPHONY_BAR_UPDATE_URL
+            relaunch_env: SYMPHONY_UPDATE_OPEN
+          qa_root:
+            env: SYMPHONY_BAR_QA_ROOT
+            element_report: "elements/{pid}.json"
+            request_logs: [api-requests.jsonl, api-reads.jsonl]
+        launch_settings:
+          environment:
+            description: "Which Symphony the app reads: its API fixtures, or the live QA server (the Symphony server product, seeded, at port 8090)"
+            values:
+              fixture: {}
+              live:
+                env:
+                  SYMPHONY_BAR_CONTROL_URL: "http://127.0.0.1:8090"
+                  SYMPHONY_BAR_CONTROL_TOKEN: "qa-live-control"
+          api_fixtures:
+            description: "The API fixture set the app reads, a folder of macos/Tests/Fixtures/director-app (default _base)"
+            directory: macos/Tests/Fixtures/director-app
+            effect:
               env:
-                SYMPHONY_BAR_CONTROL_URL: "http://127.0.0.1:8090"
-                SYMPHONY_BAR_CONTROL_TOKEN: "qa-live-control"
-        api_fixtures:
-          description: "The API fixture set the app reads, a folder of macos/Tests/Fixtures/director-app (default _base)"
-          directory: macos/Tests/Fixtures/director-app
-          effect:
-            env:
-              SYMPHONY_BAR_QA_API_FIXTURES: "{value}"
-        appearance:
-          description: "The app's appearance from launch"
-          values:
-            light: {env: {SYMPHONY_BAR_QA_APPEARANCE: light}}
-            dark: {env: {SYMPHONY_BAR_QA_APPEARANCE: dark}}
-        page:
-          description: "The page of the window the app opens on (macos/Sources/SymphonyBarCore/QAMode.swift, SymphonyView)"
-          values:
-            inbox: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: inbox}}
-            overview: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: overview}}
-            journal: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: journal}}
-            initiatives: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: initiatives}}
-            tickets: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: tickets}}
-            quality: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: quality}}
-            usage: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: usage}}
-            shipped: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: shipped}}
-            audit: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: audit}}
-            setup: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: setup}}
-            repos: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: repos}}
-            runs: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: runs}}
-            providers: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: providers}}
-            diagnostics: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: diagnostics}}
-            settings: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: settings}}
-        ticket:
-          description: "The ticket whose page the window opens on, by its identifier"
-          pattern: "[A-Za-z][A-Za-z0-9]*-[0-9]+"
-          effect:
-            env:
-              SYMPHONY_BAR_QA_OPEN_TICKET: "{value}"
-    catalog:
-      kind: gallery
-      product: SymphonyGallery
-      launch_args: ["--open", "{component}", "--variation", "{state}"]
-      draw_args: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"]
-    e2e:
-      tool: xcuitest
-      run: xcodebuild test -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests
-      needs: [desktop]
-      test_files: ["macos/UITests/**"]
-      source: "macos/UITests/project.yml (scheme SymphonyE2ETests; HomeTests)"
-  - name: SymphonyGallery
-    kind: frontend
-    platform: macos
-    path: macos
-    build: make -C macos build-gallery
-    artifact: macos/build/SymphonyGallery
+                SYMPHONY_BAR_QA_API_FIXTURES: "{value}"
+          appearance:
+            description: "The app's appearance from launch"
+            values:
+              light: {env: {SYMPHONY_BAR_QA_APPEARANCE: light}}
+              dark: {env: {SYMPHONY_BAR_QA_APPEARANCE: dark}}
+          page:
+            description: "The page of the window the app opens on (macos/Sources/SymphonyBarCore/QAMode.swift, SymphonyView)"
+            values:
+              inbox: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: inbox}}
+              overview: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: overview}}
+              journal: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: journal}}
+              initiatives: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: initiatives}}
+              tickets: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: tickets}}
+              quality: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: quality}}
+              usage: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: usage}}
+              shipped: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: shipped}}
+              audit: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: audit}}
+              setup: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: setup}}
+              repos: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: repos}}
+              runs: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: runs}}
+              providers: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: providers}}
+              diagnostics: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: diagnostics}}
+              settings: {env: {SYMPHONY_BAR_QA_OPEN_VIEW: settings}}
+          ticket:
+            description: "The ticket whose page the window opens on, by its identifier"
+            pattern: "[A-Za-z][A-Za-z0-9]*-[0-9]+"
+            effect:
+              env:
+                SYMPHONY_BAR_QA_OPEN_TICKET: "{value}"
+  - id: gallery
+    kind: catalog
+    platforms: [macos]
+    framework: swiftui
+    paths: [macos/Gallery, macos/Tests/gallery-portable-test.sh, macos/Tests/Fixtures/gallery]
+    uses: [ui-library, mac-app]
+    catalogs: [ui-library]
+    delivery: none
+    build:
+      - platform: macos
+        run: make -C macos build-gallery
+        artifact: macos/build/SymphonyGallery
     source: "macos/Makefile build-gallery"
     app:
       host: macos
@@ -163,14 +217,76 @@ products:
           artifact: macos/build/Symphony.app
           source: "macos/Makefile qa-app (the gallery at Contents/Helpers/SymphonyGallery)"
     ui:
-      adapter: macos-appium
-      target:
-        bundle_id: com.tonypine.symphony.bar
-        build: qa app
-        qa_root:
-          env: SYMPHONY_BAR_QA_ROOT
-          element_report: "elements/{pid}.json"
-          request_logs: [api-requests.jsonl, api-reads.jsonl]
+      macos:
+        adapter: macos-appium
+        app_id: com.tonypine.symphony.bar
+        target:
+          build: qa app
+          qa_root:
+            env: SYMPHONY_BAR_QA_ROOT
+            element_report: "elements/{pid}.json"
+            request_logs: [api-requests.jsonl, api-reads.jsonl]
+    catalog:
+      kind: gallery
+      launch_args: ["--open", "{component}", "--variation", "{state}"]
+      draw_args: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"]
+  - id: github
+    kind: external
+    stand_in: github-stub
+  - id: github-stub
+    kind: service
+    paths: [test/support/stubs/github.py]
+    delivery: none
+    source: "test/support/stubs/github.py"
+  - id: linear
+    kind: external
+  - id: model-apis
+    kind: external
+
+connections:
+  - {from: mac-app, to: server, protocol: http}
+  - {from: cli, to: server, protocol: http}
+  - {from: host-agent, to: server, protocol: http}
+  - {from: host-agent, to: runner, protocol: file}
+  - {from: runner, to: server, protocol: http}
+  - {from: runner, to: model-apis, protocol: http}
+  - {from: runner, to: ui-adapters, protocol: ui-driver}
+  - {from: server, to: github, protocol: http}
+  - {from: github, to: server, protocol: http}
+  - {from: server, to: linear, protocol: http}
+  - {from: server, to: model-apis, protocol: http}
+
+scenarios:
+  - id: mac-home
+    covers: [mac-app]
+    tool: xcuitest
+    run: xcodebuild test -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests
+    dir: macos
+    needs: [desktop]
+    test_files: ["macos/UITests/**"]
+    source: "macos/UITests/project.yml (scheme SymphonyE2ETests; HomeTests)"
+  - id: linux-host-e2e
+    covers: [vm-sandbox, server>github, host-agent>server, host-agent>runner, runner>server]
+    workflow: .github/workflows/linux-host-e2e.yml
+    test_files: ["scripts/ci/linux-host-e2e.sh", "scripts/ci/host-e2e/**", "test/fixtures/remote_run_e2e/**"]
+    source: ".github/workflows/linux-host-e2e.yml e2e"
+  - id: mac-host-e2e
+    covers: [host-agent>server, host-agent>runner, runner>server]
+    workflow: .github/workflows/macos-host-e2e.yml
+    test_files: ["scripts/ci/macos-host-e2e*.sh", "scripts/ci/macos-host-leftovers*.sh"]
+    source: ".github/workflows/macos-host-e2e.yml mac-host"
+  - id: ui-adapters-conformance
+    covers: [runner>ui-adapters]
+    workflow: .github/workflows/ui-adapters-ci.yml
+    source: ".github/workflows/ui-adapters-ci.yml web-playwright"
+
+shared:
+  - paths: [docs, "**/*.md", .github, .agents, .claude, .codex, .githooks, .gitignore, .gitattributes, LICENSE, NOTICE, changelog.txt]
+    reaches: []
+  - paths: [.symphony]
+    reaches: []
+  - paths: [mise.toml, Makefile, scripts]
+    reaches: [server]
 
 toolchain:
   host: linux
@@ -431,118 +547,179 @@ ci:
   - name: changes
     trigger: always
     boxes: [none]
+    workflow: .github/workflows/backend-ci.yml
+    job: changes
     source: ".github/workflows/backend-ci.yml changes"
   - name: format
     trigger: always
     boxes: [format]
+    workflow: .github/workflows/backend-ci.yml
+    job: format
     source: ".github/workflows/backend-ci.yml format"
   - name: release launcher
     trigger: always
     boxes: [tests]
-    products: [Symphony server]
+    parts: [server]
+    workflow: .github/workflows/backend-ci.yml
+    job: release-launcher
     source: ".github/workflows/backend-ci.yml release-launcher"
   - name: host agent
     trigger: always
     boxes: [format, lint, tests]
+    workflow: .github/workflows/backend-ci.yml
+    job: host-agent
     source: ".github/workflows/backend-ci.yml host-agent"
   - name: audit
     trigger: always
     boxes: [lint]
+    workflow: .github/workflows/backend-ci.yml
+    job: audit
     source: ".github/workflows/backend-ci.yml audit"
   - name: lint
     trigger: always
     boxes: [lint]
+    workflow: .github/workflows/backend-ci.yml
+    job: lint
     source: ".github/workflows/backend-ci.yml lint"
   - name: build
     trigger: always
     boxes: [types, tests, unmapped]
-    products: [Symphony server]
+    parts: [server]
+    workflow: .github/workflows/backend-ci.yml
+    job: build
     source: ".github/workflows/backend-ci.yml build"
   - name: coverage
     trigger: always
     boxes: [tests]
     shards: 4
+    workflow: .github/workflows/backend-ci.yml
+    job: coverage
     source: ".github/workflows/backend-ci.yml coverage"
   - name: coverage report
     trigger: always
     boxes: [tests]
+    workflow: .github/workflows/backend-ci.yml
+    job: coverage-report
     source: ".github/workflows/backend-ci.yml coverage-report"
   - name: dialyzer
     trigger: always
     boxes: [types]
+    workflow: .github/workflows/backend-ci.yml
+    job: dialyzer
     source: ".github/workflows/backend-ci.yml dialyzer"
   - name: backend-ci
     trigger: always
     boxes: [none]
+    workflow: .github/workflows/backend-ci.yml
+    job: backend-ci
     source: ".github/workflows/backend-ci.yml backend-ci"
   - name: changes (macos-ci)
     trigger: always
     boxes: [none]
+    workflow: .github/workflows/macos-ci.yml
+    job: changes
     source: ".github/workflows/macos-ci.yml changes"
   - name: checks / macos checks (scripts)
     trigger: "paths: scripts/ci/*, scripts/qa/*, test/support/*, macos/Resources/update-helper.sh, macos/Tests/update-helper-test.sh, .xcode-version"
     boxes: [tests]
+    workflow: .github/workflows/macos-checks.yml
+    job: scripts
     source: ".github/workflows/macos-checks.yml scripts"
   - name: checks / macos checks (app)
     trigger: "paths: macos/Sources/*, macos/Gallery/*, macos/Package.swift, macos/Makefile, macos/Info.plist, macos/Resources/*, scripts/ci/*, scripts/qa/*, test/support/*, rel/*, mix.exs, mix.lock, scripts/release/*, scripts/install-macos.sh, .xcode-version"
     boxes: [types, lint, tests, app, unmapped]
-    products: [Symphony.app]
+    parts: [mac-app]
+    workflow: .github/workflows/macos-checks.yml
+    job: app
     source: ".github/workflows/macos-checks.yml app"
   - name: checks / macos checks (tests)
     trigger: "paths: macos/Sources/*, macos/Tests/*, macos/Gallery/*, macos/Package.swift, macos/Makefile, test/fixtures/api/*, docs/design/catalog/*, .xcode-version"
     boxes: [types, tests]
-    products: [Symphony.app, SymphonyGallery]
+    parts: [mac-app, gallery]
+    workflow: .github/workflows/macos-checks.yml
+    job: tests
     source: ".github/workflows/macos-checks.yml tests"
   - name: macos-ci
     trigger: always
     boxes: [none]
+    workflow: .github/workflows/macos-ci.yml
+    job: macos-ci
     source: ".github/workflows/macos-ci.yml macos-ci"
   - name: changes (ui-adapters-ci)
     trigger: always
     boxes: [none]
+    workflow: .github/workflows/ui-adapters-ci.yml
+    job: changes
     source: ".github/workflows/ui-adapters-ci.yml changes"
   - name: "ui adapters (web: playwright)"
     trigger: "paths: adapters/web-playwright/**, priv/ui_driver/**, test/ui_adapters/conformance/**, test/ui_adapters/fixtures/web/**, test/support/ui_adapter_conformance.exs, lib/mix/tasks/ui_adapters.conformance.ex, lib/symphony_elixir/ui_driver/**, .github/workflows/ui-adapters-ci.yml"
     boxes: [tests]
+    workflow: .github/workflows/ui-adapters-ci.yml
+    job: web-playwright
     source: ".github/workflows/ui-adapters-ci.yml web-playwright"
   - name: ui-adapters-ci
     trigger: always
     boxes: [none]
+    workflow: .github/workflows/ui-adapters-ci.yml
+    job: ui-adapters-ci
     source: ".github/workflows/ui-adapters-ci.yml ui-adapters-ci"
   - name: macos-dialog-check
     trigger: "paths: lib/symphony_elixir/agent_sandbox_config.ex, lib/symphony_elixir/claude_code/app_launch_hook.ex, priv/claude_hooks/**, test/support/appkit_probe/**, test/symphony_elixir/agent_sandbox_appkit_test.exs, test/test_helper.exs, .github/workflows/macos-dialog-check.yml"
     boxes: [unmapped]
+    workflow: .github/workflows/macos-dialog-check.yml
+    job: macos-dialog-check
     source: ".github/workflows/macos-dialog-check.yml macos-dialog-check"
   - name: pr-description-check
     trigger: always
     boxes: [none]
+    workflow: .github/workflows/pr-description-check.yml
+    job: pr-description-check
     source: ".github/workflows/pr-description-check.yml pr-description-check"
   - name: protected-paths-check
     trigger: "always (only on auto/ head branches)"
     boxes: [none]
+    workflow: .github/workflows/protected-paths-check.yml
+    job: protected-paths-check
     source: ".github/workflows/protected-paths-check.yml protected-paths-check"
   - name: sandbox-ci tests
     trigger: "paths: lib/symphony_elixir/verification/**, lib/symphony_elixir/agent_sandbox_config.ex, lib/symphony_elixir/http_server.ex, scripts/qa-dashboard-server.sh, scripts/qa-dashboard-build.sh, lib/symphony_elixir_web/router.ex, lib/symphony_elixir_web/presenter.ex, lib/symphony_elixir_web/controllers/observability_api_controller.ex, lib/symphony_elixir/github/webhook_setup.ex, lib/symphony_elixir/github/webhook_setup/**, test/support/dev_server.py, test/symphony_elixir/verification/dev_server_sandbox_test.exs, test/symphony_elixir/verification_test.exs, test/test_helper.exs, .github/workflows/sandbox-ci.yml"
     boxes: [unmapped]
+    workflow: .github/workflows/sandbox-ci.yml
+    job: sandbox-ci
     source: ".github/workflows/sandbox-ci.yml sandbox-ci"
   - name: srt profile
     trigger: "paths: lib/symphony_elixir/verification/dev_server_sandbox.ex, test/symphony_elixir/verification/dev_server_sandbox_test.exs, test/test_helper.exs, .github/workflows/sandbox-profile-check.yml"
     boxes: [unmapped]
+    workflow: .github/workflows/sandbox-profile-check.yml
+    job: srt-profile
     source: ".github/workflows/sandbox-profile-check.yml srt-profile"
   - name: "sweep (${{ matrix.partition }}/4, run ${{ matrix.run }})"
     trigger: "manual (workflow_dispatch)"
     boxes: [tests]
     shards: 4
+    workflow: .github/workflows/flaky-test-sweep.yml
+    job: sweep
     source: ".github/workflows/flaky-test-sweep.yml sweep"
   - name: release gate
     trigger: "push: main and v* tags"
     boxes: [types, lint, tests, app, unmapped]
+    workflow: .github/workflows/release.yml
+    job: gate
     source: ".github/workflows/release.yml gate"
   - name: release
     trigger: "push: main and v* tags"
     boxes: [none]
-    products: [Symphony.app]
+    parts: [mac-app]
+    workflow: .github/workflows/release.yml
+    job: release
     source: ".github/workflows/release.yml release"
+  - name: run-image
+    trigger: "push: every branch (builds once per tree)"
+    boxes: [none]
+    parts: [vm-sandbox]
+    workflow: .github/workflows/run-image.yml
+    job: run-image
+    source: ".github/workflows/run-image.yml run-image"
 
 unmapped:
   - what: previous release's symphony.yml load check (scripts/ci/previous-release-config-check.sh bin/symphony)

@@ -644,7 +644,7 @@ defmodule SymphonyElixir.SelfHealTest do
                  Process.get(:fixer_create)
 
         assert description =~ "QA had no running copy of this project's own server"
-        assert description =~ "declare the server as a product in `.symphony/manifest.yml` and add it to the app product's `app.needs`"
+        assert description =~ "declare the server as a part in `.symphony/manifest.yml` and connect the app to it (`connections`, from the app to the server)"
         assert %{component: "dev_server", scope: @repo_key, fix_ticket: @fix_ticket} = Process.get(:recorded_self_heal)
       end
 

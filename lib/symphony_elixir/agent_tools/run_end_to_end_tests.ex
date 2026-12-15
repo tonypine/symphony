@@ -2,15 +2,15 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   @reruns_after_failure 3
 
   @moduledoc """
-  The `run_e2e_tests` agent tool: runs one or a few tests of a product's end-to-end (E2E) suite
+  The `run_e2e_tests` agent tool: runs one or a few tests of a scenario's end-to-end (E2E) suite
   during the turn, as the End-to-end tests step runs the whole suite
   (`SymphonyElixir.PhaseSteps.EndToEndTests`), and returns what failed, never the raw output.
 
-  Only an XCUITest suite that needs the desktop (`products[].e2e` with `tool: xcuitest` and
-  `needs: [desktop]` in the repository's manifest) runs this way: the manifest gives no generic way
+  Only an XCUITest suite that needs the desktop (`scenarios[]` with a `run` line, `tool: xcuitest`
+  and `needs: [desktop]` in the repository's manifest) runs this way: the manifest gives no generic way
   to pick some tests of any other tool's suite, so the tool refuses them (`not_xcuitest`). Each test
   is `<Class>` or `<Class>/<test>` (the step's failing-test form `<Class>.<test>()` is taken too) and
-  becomes `-only-testing:<target>/<Class>/<test>` after the product's `e2e.run` line, the target
+  becomes `-only-testing:<target>/<Class>/<test>` after the scenario's `run` line, the target
   being the line's `-scheme`. The manifest's `prepare` commands run in the workspace first
   (`SymphonyElixir.PhaseSteps.EndToEndTests.run_prepare/4`), then the line runs as a desktop job of
   the macOS host (`SymphonyElixir.Runner.DesktopJobs`, the session's `:desktop_jobs` option), which
@@ -23,7 +23,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   whose last run in the round failed may run #{@reruns_after_failure} more times. A test's runs are
   every run of it in any form: itself, its class, or for a class any test of it, so naming it another
   way never gets around the limit; a class passed only when it ran whole and passed. A call that reached
-  results records them on the ticket as `tests.ran`, with its `product`, the `tests` it ran and the
+  results records them on the ticket as `tests.ran`, with its `scenario`, the `tests` it ran and the
   `failed_tests` among them; one that reached none (a build error, a prepare that failed, no test of
   that name) answers the last lines it printed and records nothing.
   """
@@ -31,7 +31,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   alias SymphonyElixir.AgentTools.CodeStep
   alias SymphonyElixir.PhaseSteps.EndToEndTests
   alias SymphonyElixir.{RepoManifest, Workspace}
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Scenario
   alias SymphonyElixir.TestRunner.XcodeOutput
 
   @max_tests 10
@@ -52,17 +52,17 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     %{
       "name" => "run_e2e_tests",
       "description" =>
-        "Run one or a few tests of a product's end-to-end (E2E) suite now, in this turn, as the End-to-end tests step runs the whole suite: " <>
-          "the manifest's prepare commands, then the product's XCUITest line with `-only-testing` for each test, as a desktop job of the macOS host, building incrementally. " <>
+        "Run one or a few tests of a scenario's end-to-end (E2E) suite now, in this turn, as the End-to-end tests step runs the whole suite: " <>
+          "the manifest's prepare commands, then the scenario's XCUITest line with `-only-testing` for each test, as a desktop job of the macOS host, building incrementally. " <>
           "Only XCUITest suites that need the desktop, and only in a run on a macOS host. " <>
           "A test runs once per round of the code step, unless its last run in the round failed: then you may run it again, up to #{@reruns_after_failure} more times, to check your fix. " <>
           "Returns the counts and the failing tests with their messages, never the full output, and records the result on the ticket as `tests.ran`.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
-        "required" => ["product", "tests"],
+        "required" => ["scenario", "tests"],
         "properties" => %{
-          "product" => %{"type" => "string", "description" => "The product whose end-to-end suite runs, by its name in the manifest (`products[].name`)."},
+          "scenario" => %{"type" => "string", "description" => "The scenario whose end-to-end suite runs, by its id in the manifest (`scenarios[].id`)."},
           "tests" => %{
             "type" => "array",
             "minItems" => 1,
@@ -76,21 +76,21 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   end
 
   @doc """
-  Runs `args`' `tests` of the `product`'s end-to-end suite for the session `context` (see the
-  moduledoc). `opts`: `:desktop_jobs` (`fn context, products, deadline -> t:SymphonyElixir.PhaseSteps.EndToEndTests.ran/0 end`,
+  Runs `args`' `tests` of the `scenario`'s end-to-end suite for the session `context` (see the
+  moduledoc). `opts`: `:desktop_jobs` (`fn context, scenarios, deadline -> t:SymphonyElixir.PhaseSteps.EndToEndTests.ran/0 end`,
   the host's desktop jobs; none refuses) and `:test_command_runner`, which runs the prepare
   commands (`t:SymphonyElixir.TestRunner.command_runner/0`).
   """
   @spec run(map(), map(), keyword()) :: {:ok, map()} | {:error, error()}
   def run(context, args, opts) do
     with {:ok, tests} <- tests_argument(Map.get(args, "tests")),
-         {:ok, product} <- product(Map.get(context, :manifest), Map.get(args, "product")),
-         {:ok, target} <- target(product),
+         {:ok, scenario} <- scenario(Map.get(context, :manifest), Map.get(args, "scenario")),
+         {:ok, target} <- target(scenario),
          {:ok, jobs} <- desktop_jobs(opts),
          {:ok, workspace} <- local_workspace(context),
          {:ok, ticket} <- ticket(context),
-         {:ok, round} <- round_plan(context, ticket, product, tests) do
-      call = %{product: product, target: target, jobs: jobs, workspace: workspace, ticket: ticket}
+         {:ok, round} <- round_plan(context, ticket, scenario, tests) do
+      call = %{scenario: scenario, target: target, jobs: jobs, workspace: workspace, ticket: ticket}
       run_round(round, call, context, opts)
     end
   end
@@ -105,7 +105,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
 
     answer =
       with {:ok, _prepared} <- EndToEndTests.run_prepare(context.manifest, shell(opts, call.workspace), deadline, ""),
-           {:ok, [{_product, status, printed}], _output} <- call.jobs.(%{workspace: call.workspace}, [only(call.product, call.target, round.run)], deadline) do
+           {:ok, [{_scenario, status, printed}], _output} <- call.jobs.(%{workspace: call.workspace}, [only(call.scenario, call.target, round.run)], deadline) do
         judge(status, printed, round.run, System.monotonic_time(:millisecond) - started, call, context)
       else
         {:prepare_failed, reason, output} -> {:ok, no_result("The manifest's prepare failed before the tests ran: #{reason}. Fix it and call run_e2e_tests again.", output)}
@@ -116,23 +116,23 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     with {:ok, answer} <- answer, do: {:ok, with_round(answer, round)}
   end
 
-  # The suite's line with one `-only-testing` for each test, run from the product's path.
-  defp only(%Product{e2e: e2e} = product, target, tests), do: %{product | e2e: %{e2e | run: only_testing_line(product, target, tests)}}
+  # The suite's line with one `-only-testing` for each test, run from the scenario's dir.
+  defp only(%Scenario{} = scenario, target, tests), do: %{scenario | run: only_testing_line(scenario, target, tests)}
 
   @doc """
-  The XCUITest `product`'s `e2e.run` line with one `-only-testing:<target>/<test>` for each of
-  `tests` (`<Class>` or `<Class>/<test>`): the line this tool runs, from the product's path. The
+  The XCUITest `scenario`'s `run` line with one `-only-testing:<target>/<test>` for each of
+  `tests` (`<Class>` or `<Class>/<test>`): the line this tool runs, from the scenario's `dir`. The
   fix ticket of a workflow on `main` quotes it to run a failed test again
   (`SymphonyElixir.GitHub.FailedJobs`).
   """
-  @spec only_testing_line(Product.t(), String.t(), [String.t()]) :: String.t()
-  def only_testing_line(%Product{e2e: e2e}, target, tests) do
-    e2e.run <> " " <> Enum.map_join(tests, " ", &"-only-testing:#{target}/#{&1}")
+  @spec only_testing_line(Scenario.t(), String.t(), [String.t()]) :: String.t()
+  def only_testing_line(%Scenario{run: run}, target, tests) do
+    run <> " " <> Enum.map_join(tests, " ", &"-only-testing:#{target}/#{&1}")
   end
 
-  @doc "The test target of an XCUITest `product`'s suite: its line's `-scheme`, or nil when it names none."
-  @spec test_target(Product.t()) :: String.t() | nil
-  def test_target(%Product{e2e: e2e}), do: scheme(OptionParser.split(e2e.run))
+  @doc "The test target of an XCUITest `scenario`'s suite: its line's `-scheme`, or nil when it names none."
+  @spec test_target(Scenario.t()) :: String.t() | nil
+  def test_target(%Scenario{run: run}), do: scheme(OptionParser.split(run))
 
   defp shell(opts, workspace) do
     case Keyword.get(opts, :test_command_runner) do
@@ -144,7 +144,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   defp judge(status, printed, tests, duration_ms, call, context) do
     case XcodeOutput.results(printed) do
       %{passed: [], failed: []} when status == 0 ->
-        {:ok, no_result("It ran no test: no test of the #{call.product.name} suite has the names given. Name them `<Class>/<test>` as the test files declare them.", printed)}
+        {:ok, no_result("It ran no test: no test of the #{call.scenario.id} suite has the names given. Name them `<Class>/<test>` as the test files declare them.", printed)}
 
       %{passed: [], failed: []} ->
         {:ok, no_result("No test reached a result (exit status #{status}): fix what the lines say and call run_e2e_tests again.", printed)}
@@ -157,7 +157,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
           failed: length(results.failed),
           skipped: length(results.skipped),
           duration_ms: duration_ms,
-          product: call.product.name,
+          scenario: call.scenario.id,
           tests: tests,
           failed_tests: failed_tests
         }
@@ -230,41 +230,41 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
 
   defp tests_argument(_tests), do: refusal("invalid_tests", "`tests` must list 1 to #{@max_tests} XCUITest tests, each `<Class>/<test>` or `<Class>`.")
 
-  defp product(%RepoManifest{products: products}, name) when is_binary(name) do
-    with_suites = Enum.filter(products, & &1.e2e)
+  defp scenario(%RepoManifest{scenarios: scenarios}, id) when is_binary(id) do
+    with_suites = Enum.filter(scenarios, & &1.run)
 
-    case Enum.find(with_suites, &(&1.name == name)) do
+    case Enum.find(with_suites, &(&1.id == id)) do
       nil ->
-        refusal("unknown_product", "No product of the repository's manifest named #{inspect(name)} has an end-to-end suite. The ones that do: #{names(with_suites)}.")
+        refusal("unknown_scenario", "No scenario of the repository's manifest with a run line has the id #{inspect(id)}. The ones that do: #{ids(with_suites)}.")
 
-      %Product{e2e: %{tool: "xcuitest", needs: needs}} = product ->
-        if :desktop in needs, do: {:ok, product}, else: not_xcuitest(product)
+      %Scenario{tool: "xcuitest", needs: needs} = scenario ->
+        if :desktop in needs, do: {:ok, scenario}, else: not_xcuitest(scenario)
 
-      product ->
-        not_xcuitest(product)
+      scenario ->
+        not_xcuitest(scenario)
     end
   end
 
-  defp product(%RepoManifest{}, _name), do: refusal("unknown_product", "`product` must name a product of the repository's manifest that has an end-to-end suite.")
+  defp scenario(%RepoManifest{}, _id), do: refusal("unknown_scenario", "`scenario` must name a scenario of the repository's manifest that has a run line.")
 
-  defp product(_manifest, _name),
+  defp scenario(_manifest, _id),
     do: refusal("no_manifest", "This run started with no repository manifest (.symphony/manifest.yml), which declares the end-to-end suites. Call manifest_check to check it.")
 
-  defp names([]), do: "none"
-  defp names(products), do: Enum.map_join(products, ", ", & &1.name)
+  defp ids([]), do: "none"
+  defp ids(scenarios), do: Enum.map_join(scenarios, ", ", & &1.id)
 
-  defp not_xcuitest(product),
+  defp not_xcuitest(scenario),
     do:
       refusal(
         "not_xcuitest",
-        "run_e2e_tests runs only XCUITest suites that need the desktop: the manifest gives no way to pick some tests of any other suite, and the #{product.name} suite is #{product.e2e.tool}. " <>
+        "run_e2e_tests runs only XCUITest suites that need the desktop: the manifest gives no way to pick some tests of any other suite, and the #{scenario.id} suite is #{scenario.tool}. " <>
           "The End-to-end tests step runs it whole after the turn."
       )
 
   # The test target the tests are in: the suite's scheme.
-  defp target(%Product{e2e: e2e} = product) do
-    case test_target(product) do
-      nil -> refusal("no_test_target", "The #{product.name} suite's line (#{e2e.run}) names no `-scheme`, the test target run_e2e_tests puts before each test.")
+  defp target(%Scenario{} = scenario) do
+    case test_target(scenario) do
+      nil -> refusal("no_test_target", "The #{scenario.id} suite's line (#{scenario.run}) names no `-scheme`, the test target run_e2e_tests puts before each test.")
       scheme -> {:ok, scheme}
     end
   end
@@ -303,8 +303,8 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
 
   # The tests this call runs, and those it does not: passed already this round, or out of reruns.
   # Refused only when every test is out of reruns.
-  defp round_plan(context, ticket, product, tests) do
-    runs = context |> CodeStep.round_events(ticket, "tests.ran") |> Enum.filter(&(Map.get(&1.payload, :product) == product.name))
+  defp round_plan(context, ticket, scenario, tests) do
+    runs = context |> CodeStep.round_events(ticket, "tests.ran") |> Enum.filter(&(Map.get(&1.payload, :scenario) == scenario.id))
     verdicts = Enum.group_by(tests, &rerun_verdict(&1, runs))
     round = %{run: Map.get(verdicts, :ok, []), passed: Map.get(verdicts, :passed, []), spent: Map.get(verdicts, :spent, [])}
 

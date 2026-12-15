@@ -573,7 +573,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~
                "Never stand in for the system under test: the project's own server, API or CLI, and the database it stores in"
 
-      assert prompt =~ "Servers the app talks to are products of the repository's manifest (`app.needs`); `ui_start_app` starts them in order."
+      assert prompt =~ "Servers the app talks to are parts of the repository's manifest it connects to (`connections`); `ui_start_app` starts them in order."
       assert prompt =~ "mark each step that needs it `blocked` with the error in `details`: that is never a reason to write a stub of it"
       refute prompt =~ "needs_dev_server"
     end

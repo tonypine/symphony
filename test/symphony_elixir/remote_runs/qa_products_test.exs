@@ -20,17 +20,19 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
           source: Makefile
           app: {foreground: true}
           catalog: {kind: gallery, product: SymphonyGallery}
+        - {name: SymphonyGallery, kind: frontend, platform: macos, path: macos/Gallery, source: Makefile}
       """)
 
     section = QaProducts.prompt_section(manifest)
 
     assert section =~ "## The products this pass drives"
-    assert section =~ "- **Symphony.app**, driven by `macos-appium`:"
+    refute section =~ "**symphony-gallery**", "a catalog is never a pass's subject"
+    assert section =~ "- **symphony-app**, driven by `macos-appium`:"
     assert section =~ "  - Gap: `ui_device` unsupported: a Mac has no rotation or font scale"
     assert section =~ "  - Gap: `ui_logs` unsupported: a desktop app's logs are not collected yet"
     assert section =~ "  - Gap: `ui_requests` limited: only the requests the app itself logs"
     assert section =~ "  - Gap: `ui_look.app_report` limited: only for an app that writes its own element report"
-    assert section =~ "  - Catalog: a gallery, drawn by SymphonyGallery. List its components and states with `ui_catalog_list`"
+    assert section =~ "  - Catalog: a gallery, drawn by symphony-gallery. List its components and states with `ui_catalog_list`"
 
     assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) ==
              ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_logs ui_look.app_report ui_open.back ui_requests ui_select ui_tabs ui_upload ui_upload.downloads)
@@ -82,10 +84,10 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
 
     section = QaProducts.prompt_section(manifest)
 
-    assert section =~ "- **Api**: no UI adapter drives it"
-    assert section =~ "- **Web**, driven by `web-playwright`:"
+    assert section =~ "- **api**: no UI adapter drives it"
+    assert section =~ "- **web**, driven by `web-playwright`:"
     assert section =~ "  - Catalog: a storybook. List"
-    refute section =~ "Cli"
+    refute section =~ "**cli**"
     assert QaProducts.prompt_section(manifest!("  - {name: Cli, kind: cli, path: cli, source: mix.exs}\n")) == ""
     assert QaProducts.gaps("nowhere-adapter") == []
 
@@ -95,7 +97,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
   end
 
   test "a product's own adapter wins over its platform's default; a platform with no default has none" do
-    product = %RepoManifest.Product{name: "App", kind: :frontend, path: "."}
+    product = %RepoManifest.Product{name: "App", kind: :frontend}
     assert QaProducts.adapter_name(%{product | ui: %RepoManifest.Product.Ui{adapter: "web-playwright"}, platform: :macos}) == "web-playwright"
     assert QaProducts.adapter_name(%{product | platform: :ios}) == nil
     assert QaProducts.adapter_name(product) == nil

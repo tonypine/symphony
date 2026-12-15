@@ -6,7 +6,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   gap into a reported result.
 
   A pass has one primary target: the product `ui_start_app` starts (its app environment,
-  `SymphonyElixir.Runner.AppEnvironment`, then the adapter's `start`). `ui_open {component, state}`
+  `SymphonyElixir.Runner.AppEnvironment`, then the adapter's `start`), never a catalog: with no
+  product named it is the manifest's one app with a UI that is no catalog, and the call is refused
+  when there are several. `ui_open {component, state}`
   opens the product's catalog: on the catalog's own product (`catalog.product`) a second session
   is opened and started and becomes current; `ui_open {route}` makes the primary current again.
   `ui_catalog_list` and `ui_catalog_draw` ask the catalog's product too, and leave the current
@@ -581,18 +583,29 @@ defmodule SymphonyElixir.Runner.UiTools do
         {:error, "primary_target_set", "This pass drives #{state.primary}: one primary target per pass."}
 
       named ->
-        find_product(state, named)
+        with {:ok, product} <- find_product(state, named), do: subject(product)
 
       state.primary ->
         find_product(state, state.primary)
 
       true ->
-        case Enum.filter(state.manifest.products, & &1.ui) do
-          [product] -> {:ok, product}
-          products -> {:error, "invalid_params", "Name the product to start: one of #{Enum.map_join(products, ", ", & &1.name)}."}
-        end
+        unnamed_product(state)
     end
   end
+
+  # With no product named, the one app with a UI that is no catalog; with several, the agent names one.
+  defp unnamed_product(state) do
+    case Enum.filter(state.manifest.products, &(&1.ui && &1.kind != :catalog)) do
+      [product] -> {:ok, product}
+      products -> {:error, "invalid_params", "Name the product to start: one of #{Enum.map_join(products, ", ", & &1.name)}."}
+    end
+  end
+
+  # A catalog is never a pass's subject: its components open through the app that shows them.
+  defp subject(%{kind: :catalog, name: name}),
+    do: {:error, "invalid_params", "#{name} is a catalog, never a QA pass's subject: start the app, then open its components with ui_open {component, state}."}
+
+  defp subject(product), do: {:ok, product}
 
   defp find_product(state, name) do
     case Enum.find(state.manifest.products, &(&1.name == name)) do
@@ -670,7 +683,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     else
       {:environment, _started} -> {:ok, state}
       {:refused, kind, detail} -> state |> add_fault(product.name, kind, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
-      {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
+      {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "the app environments the apps connect to come back round: #{Enum.join(names, " → ")}"}, state}
       {:error, {:missing_secrets, name, secrets}} -> missing_secrets(state, product.name, "#{name}: #{AppEnvironment.missing_secrets_text(secrets)}", secrets)
       {:error, {:build_failed, name, build}} -> change_build_failed(state, product.name, "#{name}: prepare", build)
       {:error, reason} -> {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, %{"kind" => "app", "detail" => reason})}

@@ -214,7 +214,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   person's decision unlocked (`opts[:unlocked_paths]`) and adds no line matching a secret pattern
   (`SecretScanner`), both since the remote's base branch and the branch's remote copy; a
   `.symphony/manifest.yml` the branch changes since the base branch is one Symphony's loader takes
-  (`RepoManifest.parse/1`), else `{:manifest_invalid, problems}` with the loader's problems; and the
+  (`RepoManifest.parse/2`, its map checked against the branch's files), and one it leaves as it was
+  still owns every file of the branch and lists its workflows (`RepoManifest.check_tree/2`), else
+  `{:manifest_invalid, problems}` with the loader's problems; and the
   repo's push check passes (`PushCheck`): from its result file in `workspace`, or, given
   `opts[:proved_heads]`, at one of those heads (`PushCheck.verify_proved/4`). Git runs through `Workspace.safe_git/2` (or the
   `:git_runner` option). The push of `github_push_branch` and of a remote run's accepted push
@@ -597,19 +599,38 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   end
 
   # A branch that changes the repository's manifest since the base branch pushes one Symphony's
-  # loader takes (`RepoManifest.parse/1`, the read a run's dispatch makes of it): a refused one on
-  # the base branch would hold every run of the repository. A branch that leaves the manifest as
-  # the base has it, or removes it, is not this guard's.
+  # loader takes (`RepoManifest.parse/2`, the read a run's dispatch makes of it, with the map
+  # checked against the branch's files): a refused one on the base branch would hold every run of
+  # the repository. A branch that leaves the manifest as the base has it still pushes files the map
+  # owns and workflows it lists (`RepoManifest.check_tree/2`), so a new file no part owns is refused
+  # at the push that adds it. A branch that removes the manifest, or whose unchanged manifest
+  # Symphony does not take, is not this guard's.
   defp verify_manifest(workspace, branch, %{base_sha: base_sha}, opts) do
     ref = "refs/heads/#{branch}"
 
     with {:ok, changed} <- run_git(["diff", "--name-only", "#{base_sha}...#{ref}", "--", @manifest_path], workspace, opts),
-         true <- String.trim(changed) != "",
          {:ok, yaml} <- run_git(["show", "#{ref}:#{@manifest_path}"], workspace, opts),
-         {:error, {:invalid, problems}} <- RepoManifest.parse(yaml) do
+         {:ok, listed} <- run_git(["ls-tree", "-r", "--name-only", ref], workspace, opts) do
+      files = String.split(listed, "\n", trim: true)
+      manifest_problems(String.trim(changed) != "", yaml, files)
+    else
+      _removed_or_unreadable -> :ok
+    end
+  end
+
+  defp manifest_problems(true = _changed, yaml, files) do
+    case RepoManifest.parse(yaml, tree: files) do
+      {:ok, _manifest} -> :ok
+      {:error, {:invalid, problems}} -> {:error, {:manifest_invalid, problems}}
+    end
+  end
+
+  defp manifest_problems(false = _changed, yaml, files) do
+    with {:ok, manifest} <- RepoManifest.parse(yaml),
+         {:error, {:invalid, problems}} <- RepoManifest.check_tree(manifest, files) do
       {:error, {:manifest_invalid, problems}}
     else
-      _unchanged_removed_or_taken -> :ok
+      _taken_or_not_this_guards -> :ok
     end
   end
 

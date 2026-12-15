@@ -1,11 +1,11 @@
 defmodule SymphonyElixir.RemoteRuns.QaProducts do
   @moduledoc """
   The products a QA run on a host drives, as its prompt names them: each product of the repository's
-  manifest with an app environment (`products[].app`), the UI adapter that drives it (the one its
+  manifest with an app environment (its part's `app`), the UI adapter that drives it (the one its
   manifest names, `ui.adapter`, else its platform's default, `SymphonyElixir.UiDriver.Registry`), the
   tools that adapter declares `limited` or `unsupported` in its `capabilities.json`
   (`SymphonyElixir.UiDriver.Capabilities.gaps/1`) less those the product's own QA root lifts, and
-  its catalog (`products[].catalog`), where `ui_catalog_list` lists the components and
+  its catalog (a catalog part's `catalog`, or its own), where `ui_catalog_list` lists the components and
   `ui_open {component, state}` opens one.
 
   An adapter declares `ui_look.app_report` and `ui_requests` `limited` when they read what the app
@@ -58,12 +58,13 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   @doc """
   The prompt's section on the products of `manifest` a QA run drives: one entry per product with an
-  app environment, naming its adapter, the adapter's gaps and its catalog. Empty when the manifest has
-  no such product.
+  app environment that is no catalog (a catalog is reached through the app that shows its
+  components, never driven itself), naming its adapter, the adapter's gaps and its catalog. Empty
+  when the manifest has no such product.
   """
   @spec prompt_section(RepoManifest.t()) :: String.t()
   def prompt_section(%RepoManifest{products: products}) do
-    case Enum.filter(products, &match?(%Product{app: %Product.App{}}, &1)) do
+    case Enum.filter(products, &match?(%Product{app: %Product.App{}, kind: kind} when kind != :catalog, &1)) do
       [] ->
         ""
 

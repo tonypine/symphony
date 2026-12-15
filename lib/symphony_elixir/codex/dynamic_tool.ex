@@ -605,7 +605,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_ci_log" => ["run_id", "job_id", "pr_number", "failed_only"],
     "run_tests" => ["files"],
     "list_tests" => ["files"],
-    "run_e2e_tests" => ["product", "tests"],
+    "run_e2e_tests" => ["scenario", "tests"],
     "run_checks" => [],
     "manifest_check" => ["show"],
     "review_verdict" => Verdict.tool_arguments(),

@@ -661,7 +661,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp fix_description(issue, @dev_server, signature, %{needs_dev_server: true} = outcome) do
     """
     #{evidence(issue, signature, outcome)}
-    QA had no running copy of this project's own server: the steps above need it, and the QA agent may not stand in for the system under test. That is this repo's own run setup, so the fix belongs here: declare the server as a product in `.symphony/manifest.yml` and add it to the app product's `app.needs`, with its start command, health check and seed. The runner then starts it beside the app for each pass, and every ticket blocked on this one resumes on its own when this ticket goes terminal — no person has to move anything.
+    QA had no running copy of this project's own server: the steps above need it, and the QA agent may not stand in for the system under test. That is this repo's own run setup, so the fix belongs here: declare the server as a part in `.symphony/manifest.yml` and connect the app to it (`connections`, from the app to the server), with the server's start command, health check and seed. The runner then starts it beside the app for each pass, and every ticket blocked on this one resumes on its own when this ticket goes terminal — no person has to move anything.
     """
   end
 

@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.DesktopJobsTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Scenario
   alias SymphonyElixir.Runner.DesktopJobs
 
   # The host agent's desktop socket: each request goes to the test's `answer`, which gives the
@@ -34,14 +34,14 @@ defmodule SymphonyElixir.Runner.DesktopJobsTest do
     socket
   end
 
-  defp suite(name, run, path \\ "macos"), do: %Product{name: name, kind: :frontend, platform: :macos, path: path, e2e: %Product.E2e{tool: "xcuitest", run: run, needs: [:desktop]}}
+  defp suite(id, run, dir \\ "macos"), do: %Scenario{id: id, covers: [id], tool: "xcuitest", run: run, dir: dir, needs: [:desktop]}
   defp deadline(ms), do: System.monotonic_time(:millisecond) + ms
 
   test "the socket is beside the runner's control socket" do
     assert DesktopJobs.socket_path("/var/run/symphony/SY-1/control.sock") == "/var/run/symphony/SY-1/desktop.sock"
   end
 
-  test "runs each suite as a desktop job from its product's path, with its words and what is left of the step's time, and passes when all pass", context do
+  test "runs each suite as a desktop job from its scenario's dir, with its words and what is left of the step's time, and passes when all pass", context do
     test = self()
 
     socket =

@@ -15,8 +15,8 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     %{root: root, socket: Path.join(root, "agent.sock"), evidence: Path.join(root, "evidence")}
   end
 
-  defp desktop_app, do: %Product{name: "Symphony.app", kind: :frontend, path: ".", platform: :macos, ui: %Ui{adapter: "macos-appium", target: %{bundle_id: "dev.symphony.app"}}}
-  defp web_app(ui \\ %Ui{target: %{base_url: "http://app.test"}}), do: %Product{name: "Web", kind: :frontend, path: ".", platform: :web, ui: ui}
+  defp desktop_app, do: %Product{name: "Symphony.app", kind: :frontend, platform: :macos, ui: %Ui{adapter: "macos-appium", target: %{bundle_id: "dev.symphony.app"}}}
+  defp web_app(ui \\ %Ui{target: %{base_url: "http://app.test"}}), do: %Product{name: "Web", kind: :frontend, platform: :web, ui: ui}
 
   defp options(context, extra \\ []) do
     Keyword.merge(
@@ -103,12 +103,12 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
   test "a stepped pass's driver on 2 UI products builds and launches the main app through the host agent", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
     app = %{desktop_app() | catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"}}
-    gallery = %{desktop_app() | name: "SymphonyGallery", ui: %Ui{adapter: "macos-appium", target: %{bundle_id: "dev.symphony.gallery"}}}
+    gallery = %{desktop_app() | name: "SymphonyGallery", kind: :catalog, ui: %Ui{adapter: "macos-appium", target: %{bundle_id: "dev.symphony.gallery"}}}
     manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :macos}], products: [gallery, app]}
 
     {:ok, sessions} = UiSessions.start_link(options(context, manifest: manifest, workspace: context.root, pass_id: "run-9"))
     walk = %{ui_sessions: sessions, manifest: manifest, workspace: context.root, base_branch: "main", spec: %{}, run_id: "run-9", agent_socket: context.socket}
-    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, %{playbooks: [%{kind: "macos_app"}]}))
+    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, %{playbooks: [%{kind: "macos_app"}]}, app.name))
 
     assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}
     assert_received {:session_request, %{body: %{"target" => %{"bundle_id" => "dev.symphony.app"}, "pass_id" => "run-9"}}}

@@ -149,7 +149,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       refute "tests.ran" in Types.agent_types("implementation")
 
       assert Types.shape("tests.ran") ==
-               "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100), tests_not_run?: [{file: string(500), line?: integer, name?: string(500)}] (at most 100), coverage_gap?: [string(500)] (at most 20), product?: string(200), tests?: [string(500)] (at most 100), failed_tests?: [string(500)] (at most 100)}"
+               "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100), tests_not_run?: [{file: string(500), line?: integer, name?: string(500)}] (at most 100), coverage_gap?: [string(500)] (at most 20), scenario?: string(200), tests?: [string(500)] (at most 100), failed_tests?: [string(500)] (at most 100)}"
     end
 
     test "a Conductor lookup of the code is a Conductor turn's alone, and never one ticket_record takes" do
@@ -792,11 +792,11 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
     test "the End-to-end tests step's failing suites ride on its step.completed, bounded (TP-1569)" do
       completed = fn attrs -> Types.validate("step.completed", Map.merge(%{step_id: "e2e_tests", title: "End-to-end tests", mode: "machine"}, attrs), :machine, nil) end
-      failure = %{product: "Symphony.app", tool: "xcuitest", exit_status: 3, printed: "it broke"}
+      failure = %{scenario: "mac-home", tool: "xcuitest", exit_status: 3, printed: "it broke"}
       paused = %{outcome: "paused", question_id: "q", reason: "Failed: the Symphony.app suite (xcuitest) exited 3: it broke"}
 
       assert {:ok, %{failures: [^failure]}} = completed.(Map.put(paused, :failures, [failure]))
-      assert {:ok, %{failures: [%{exit_status: 1}]}} = completed.(Map.put(paused, :failures, [%{product: "Web", tool: "playwright", exit_status: 1}]))
+      assert {:ok, %{failures: [%{exit_status: 1}]}} = completed.(Map.put(paused, :failures, [%{scenario: "web-e2e", tool: "playwright", exit_status: 1}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, [%{failure | printed: String.duplicate("a", 1_201)}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, [%{script: "s", title: "t", exit_status: 1}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, List.duplicate(failure, 11)))

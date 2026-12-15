@@ -241,22 +241,34 @@ the previous release's `symphony.yml` and `WORKFLOW.md` on the new build, with t
 A repository's `.symphony/manifest.yml` is what Symphony runs it by, on a host: the commands of
 Symphony's step list and what QA drives. It is the repository's, reviewed as a pull request, never
 `symphony.yml`'s. Symphony reads it from the base branch at each dispatch and validates it against
-`priv/manifest.schema.json` (version 6); a version 5 file is checked against
-`priv/manifest.v5.schema.json` and upgraded in memory. A repository with no manifest holds its
+`priv/manifest.schema.json` (version 7, the architecture map); a version 6 or 5 file is checked
+against `priv/manifest.v6.schema.json` or `priv/manifest.v5.schema.json` and upgraded in memory. A
+version 7 file must also keep the map's rules (every reference resolves, every id is unique, kinds
+and platforms fit) and, at a push and in `manifest_check`, own every file the repository tracks. A repository with no manifest holds its
 coding runs and QA passes ("No manifest"), and so does one whose manifest on the base branch fails
 that validation ("Invalid manifest", with the problems), until a push to the base branch changes it:
 the dispatch is never tried again on the same commit. A branch never brings such a manifest to
 GitHub: a push that changes `.symphony/manifest.yml` since the base branch (`github_push_branch`, or
-a run's push on a host) is refused with the same problems while the file fails the validation.
+a run's push on a host) is refused with the same problems while the file fails the validation; a
+push that leaves the manifest alone is refused only when its tree breaks the map (a new file no
+entry owns, a removed path a part still claims).
 
 - `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands, and the
   boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by
   globs and a `cost` (`fast` runs in the code loop); the `secrets` the run needs, by name; the extra
   hosts its runs reach (`network`).
-- `products`: what the repository ships, each with its `app` (how its app environment is prepared,
-  started and known to be up, with its `services` and the other products it `needs`), its `ui`
-  (the UI adapter QA drives it with, what it opens, and the `launch_settings` a pass may start it
-  in), its `catalog` and its one end-to-end suite (`e2e`).
+- `parts`: what the software is made of (clients, services, workers, libraries, catalogs,
+  databases, queues, caches, runtimes, externals), each with its dash-case `id`, `kind`,
+  `platforms`, the `paths` it owns, what it `uses`, `runs_in` and `ships_with` or its `delivery`,
+  its `build`, its `app` (how its app environment is prepared, started and known to be up, with its
+  `services`), its `ui` by platform (the UI adapter QA drives it with, its `app_id`, and the
+  `launch_settings` a pass may start it in) and its `catalog`. A catalog part (`catalogs`) is never
+  QA's subject.
+- `connections`: which part talks to which (`from`, `to`, `protocol`); a client's app starts the
+  apps it connects to first.
+- `scenarios`: the end-to-end workflows, what each `covers` (parts or `from>to` connections), and
+  its `run` line or the CI `workflow` it runs in.
+- `shared`: paths no part owns and the parts a change to them reaches.
 - `services`: what production needs (postgres, redis...), which a Linux run starts beside its
   sandbox.
 
@@ -3633,7 +3645,7 @@ toolchain `install` and `prepare` commands, in the run's runtimes), `code` (dele
 (the manifest's `format` and `lint` entries whose `cost` is `fast`, on the changed files), `types`
 (the `types` box with the slow `format` and `lint` entries), `build` (the `generated` box), the
 tests in four tiers (`tests_last_failures`, `tests_changed`, `tests_related`, `tests_wider`),
-`e2e_tests` (only for a repository whose manifest's products declare a suite), `plan_checks` and
+`e2e_tests` (only for a repository whose manifest has a scenario with a run line), `plan_checks` and
 `handoff` (delegated). Every machine step returns to `code` on failure. A Rework run reads the open
 findings first (`findings`) and enters at `code`, as a Review Feedback run does; a CI Fix run enters
 at its own agent step (`fix`), runs again what failed on GitHub after the wider tests
@@ -3655,7 +3667,7 @@ of it: a tool reads its configuration where it runs, `.credo.exs`, `.formatter.e
 manifest does not state (a test runner, a wider run, a check whose command is not given its `files`
 through `{files}` or `{sources}`, such as `mix format --check-formatted` or `mix compile`, whose
 `files` only trigger it, a generated step with no `when`), every file under its `dir` but an
-end-to-end suite's own files (`products[].e2e.test_files`). Files the toolchain ignores
+end-to-end suite's own files (`scenarios[].test_files`). Files the toolchain ignores
 (`toolchain.ignore`) are no step's inputs. The
 `e2e_tests` step reads the paths of the products whose suites it runs. A step whose inputs no file
 states always runs: `tests_last_failures` (its work is the last failures), and Symphony's own
@@ -3717,13 +3729,15 @@ with no finding, the step ends with no result instead of failing back to the cod
 only a `fix` runs it here too, and each file it rewrote is a finding.
 
 The `e2e_tests` step runs
-the end-to-end suite of each product the change touches. Which suites exist is declared in one
-place, the repository manifest (`.symphony/manifest.yml`): each product may declare one suite,
-`products[].e2e`, with its `tool` (`xcuitest`, `playwright`, `cypress`, `espresso`, `maestro` or
-`other`), the `run` line that runs it from the product's `path`, and what it `needs` (`desktop`,
-`emulator`). The step runs the whole suite of every product a changed file is under (every product
-with one when the manifest itself changed); which of the suite's tests run is the tool's business,
-never the step's. It is skipped, saying why, when the change touches no product with a suite. A
+the end-to-end scenarios the change reaches. Which exist is declared in one place, the repository
+manifest (`.symphony/manifest.yml`): each scenario with a `run` line, `scenarios[]`, with its
+`tool` (`xcuitest`, `playwright`, `cypress`, `espresso`, `maestro` or `other`), the `dir` it runs
+from, and what it `needs` (`desktop`, `emulator`). A changed file reaches the part that owns it
+(the longest matching path of the map) and every part that uses that one; the step runs every
+scenario that covers a reached part or a connection with a reached end, or whose `test_files`
+changed (every one when the manifest itself changed); which of the suite's tests run is the
+tool's business, never the step's. It is skipped, saying why, when the change reaches no scenario
+with a run line. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
 UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests` from `macos/`)
 runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
@@ -3746,7 +3760,7 @@ before Hand off and nothing is pushed; the answer runs it again, or sends the pe
 `code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
 it): no separate Unblock is needed, whatever option the person
 picks. A v5 manifest's end-to-end tests (`macos/Tests/window-tests.json`) are read once, when the
-manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
+manifest is upgraded in memory: the tests that are on become one scenario covering the first macOS
 frontend product. To check a fix to a failing XCUITest test without waiting for the whole step list,
 the agent runs that test alone during its turn with the `run_e2e_tests` tool (below); the step's
 failing output says so.
@@ -4257,9 +4271,9 @@ from.
 ### The `run_e2e_tests` tool
 
 A coding run (not the reviewer, not QA) runs one or a few end-to-end (E2E) tests during its turn with
-`run_e2e_tests`, which takes `product` (a product of the manifest with an end-to-end suite) and
+`run_e2e_tests`, which takes `scenario` (the id of a manifest scenario with a run line) and
 `tests` (1 to 10, each `<Class>/<test>` or a whole `<Class>`; the `<Class>.<test>()` a failing suite
-names is taken too). Only an XCUITest suite that needs the desktop (`products[].e2e` with
+names is taken too). Only an XCUITest suite that needs the desktop (a scenario with
 `tool: xcuitest` and `needs: [desktop]`) runs this way: the manifest has no generic way to pick some
 tests of another tool's suite, so any other suite is refused (`not_xcuitest`) and runs whole in the
 End-to-end tests step. Each test becomes `-only-testing:<scheme>/<Class>/<test>` after the suite's
@@ -4270,7 +4284,7 @@ minutes. A run with no host desktop (on the Mac, or on a Linux host) is refused 
 
 It returns the counts (`passed`, `failed`, `skipped`), the duration, the failing tests with their
 messages (at most 20, plus `more_failures`) and `failed_tests`, the given tests whose run failed,
-never the full output, and records the result on the ticket as `tests.ran`, with the `product`, the
+never the full output, and records the result on the ticket as `tests.ran`, with the `scenario`, the
 `tests` it ran and the `failed_tests`. A call that reached no result (a prepare or build that failed,
 no test of those names, a timeout) answers its last 40 lines and records nothing. Its limits are
 `run_tests`', by test: a test whose last run passed runs once per round of the `code` step
@@ -4296,8 +4310,12 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   manifest gives commands, each with its `entries` as the manifest writes them (on any host,
   whatever changed) or why it is `empty`; `run_checks`, the fast `format`, `lint` and `types`
   entries that tool picks from, with their globs; `run_tests`, the test runners with their
-  `test_files`; the `products` (kind, platform, path, the app environment's commands, services,
-  needs and builds, the UI adapter, the end-to-end suite); and the `services`.
+  `test_files`; the map's `parts` (id, kind, platforms, paths), `connections` and `scenarios`; the
+  `products` Symphony's QA reads from the parts (kind, platform, the app environment's commands,
+  services, needs and builds, the UI adapter); and the `services`. In a git workspace the file is
+  also checked against the files a push would carry (tracked and untracked, ignored ones left out).
+- `upgraded_from`: the older version Symphony upgraded the file from in memory, else null; the map's
+  rules apply once it is written as version 7.
 - `in_use`: whether this run's steps and tools already use this manifest. They use the manifest the
   run started with, so a manifest the run changed takes effect for the runs that start after it is
   on the base branch.

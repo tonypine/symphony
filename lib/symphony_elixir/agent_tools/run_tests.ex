@@ -25,7 +25,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   A file that holds no test (a helper) runs the manifest's `related` tests in place of its own.
 
-  A file of an end-to-end suite (`products[].e2e.test_files`) is no runner's: it is refused, naming
+  A file of an end-to-end suite (`scenarios[].test_files`) is no runner's: it is refused, naming
   `run_e2e_tests`, which runs its tests, and is never a source of the related tests either.
 
   A file no runner takes, or none on this host, is refused with what the tool looked for, the
@@ -242,11 +242,11 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
-  # A file of an end-to-end suite is run by the suite, never by a test runner (`products[].e2e.test_files`).
+  # A file of an end-to-end suite is run by the suite, never by a test runner (`scenarios[].test_files`).
   defp suite_file_refusal(file) do
     refusal(
       "invalid_files",
-      "#{inspect(file)} is a file of an end-to-end suite of the repository's manifest (`products[].e2e.test_files`), which no test runner runs. " <>
+      "#{inspect(file)} is a file of an end-to-end suite of the repository's manifest (`scenarios[].test_files`), which no test runner runs. " <>
         "Run its tests with run_e2e_tests; the End-to-end tests step runs the whole suite after the step ends."
     )
   end
