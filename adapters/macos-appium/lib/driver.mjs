@@ -342,7 +342,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   async function findPid() {
-    const found = await host.appPid(target.bundle_id);
+    const found = await host.appPid(target.bundle_id, { stage });
     if (!found) throw new AdapterError("app_crashed", `${target.bundle_id} did not start`);
     pid = found;
     processName = await host.processName(found);
@@ -386,13 +386,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // launch until it times out.
   async function endInstances(bundleId) {
     const deadline = Date.now() + INSTANCES_END_MS;
-    let running = await host.appPids(bundleId);
+    let running = await host.appPids(bundleId, { stage });
     while (running.length > 0) {
       stage(`end ${bundleId}: ending pid ${running.join(", ")}`);
       running.forEach((each) => host.kill(each));
       if (Date.now() >= deadline) return;
       await pause(SETTLE_MS / 3);
-      running = await host.appPids(bundleId);
+      running = await host.appPids(bundleId, { stage });
     }
   }
 
@@ -640,7 +640,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await checkExecutable();
       await checkAccessibility();
       newView();
-      const launched = (await host.appInstances(target.bundle_id)).find((instance) => instance.pid === pid);
+      const launched = (await host.appInstances(target.bundle_id, { stage })).find((instance) => instance.pid === pid);
       stage(`start ${target.bundle_id}: running as pid ${pid} from ${launched?.path ?? "an unknown path"}`);
       return { state: "running" };
     },
