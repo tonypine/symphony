@@ -43,7 +43,8 @@ if [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ]; then
   step systemsetup -setusingnetworktime on
   # The network's word, not the Mac's: a time server that does not answer is said and fails nothing.
   kept=$failed
-  step sntp -t 5 -sS time.apple.com
+  # Perl's alarm, since sntp's own limit leaves out the name's lookup and macOS has no timeout(1).
+  step perl -e 'alarm 10; exec @ARGV' sntp -t 5 -sS time.apple.com
   failed=$kept
 fi
 exit $failed

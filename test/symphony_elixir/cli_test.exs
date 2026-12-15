@@ -402,8 +402,11 @@ defmodule SymphonyElixir.CLITest do
 
     test "screenshot runs the agent's own command and keeps the picture in the file, a new one by default", %{deps: deps, folder: folder} do
       assert {:halt, 0} = CLI.evaluate(["host", "screenshot", "lab", Path.join(folder, "desk.png")], deps)
-      assert_received {:started, "lab", "sudo -n /opt/symphony/symphony-agent screenshot", "tony"}
+      assert_received {:started, "lab", "test -e /opt/symphony/screenshots-approved || " <> _run, "tony"}
       assert File.read!(Path.join(folder, "ssh.sh")) =~ "'#{folder}/desk.png'"
+
+      assert CLI.evaluate(["host", "screenshot", "lab", folder], deps) == {:error, "#{folder} is a folder: name the picture's file"}
+      refute_received {:started, _host, _command, _person}
 
       assert {:halt, 0} = CLI.evaluate(["host", "screenshot", "lab"], deps)
       assert File.read!(Path.join(folder, "ssh.sh")) =~ ~r|'#{Regex.escape(File.cwd!())}/symphony-screenshot-\d{4}-\d\d-\d\d-\d{6}\.png'|

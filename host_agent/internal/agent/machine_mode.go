@@ -713,34 +713,43 @@ func (a *Agent) recordOutcome(step string, err error) {
 	a.awaitHostReport()
 }
 
-// RecreateTries and RecreateRetry are how often, and how far apart, a recreate tries to have what the
-// new VM needs before it fails.
-const RecreateTries = 4
+// RecreateReadyWithin is how long a recreate tries to have what the new VM needs before it fails, and
+// RecreateRetry how far apart it tries.
+var (
+	RecreateReadyWithin = 2 * time.Minute
+	RecreateRetry       = 30 * time.Second
+)
 
-var RecreateRetry = 30 * time.Second
-
-// readyToRecreate has what the new VM needs (its network, its image, its enrolment) before the old one
+// readyToRecreate has what the new VM needs (its image, its network, its enrolment) before the old one
 // is removed, so a failure leaves the machine its VM. It tries again within the same command: a
 // recreate tried again later could remove a VM that has come back and taken runs since.
 func (a *Agent) readyToRecreate(ctx context.Context) (enrolment channel.HostVMEnrolment, err error) {
-	for try := 1; ; try++ {
-		if enrolment, err = a.recreateNeeds(ctx); err == nil || try == RecreateTries {
-			return enrolment, err
+	// The image takes the time its download takes.
+	if err := a.VM.FetchImage(ctx); err != nil {
+		return enrolment, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, RecreateReadyWithin)
+	defer cancel()
+	for {
+		enrolment, tried := a.networkAndEnrolment(ctx)
+		if tried == nil {
+			return enrolment, nil
 		}
-		a.Log.Printf("vm.recreate: not ready (try %d of %d): %v", try, RecreateTries, err)
+		// A try the time limit cut short says less than the one before it.
+		if err == nil || ctx.Err() == nil {
+			err = tried
+		}
+		a.Log.Printf("vm.recreate: not ready: %v", tried)
 		select {
 		case <-ctx.Done():
-			return enrolment, errors.Join(err, ctx.Err())
+			return enrolment, fmt.Errorf("the host VM is kept, what a new one needs is not there: %w", err)
 		case <-time.After(RecreateRetry):
 		}
 	}
 }
 
-func (a *Agent) recreateNeeds(ctx context.Context) (enrolment channel.HostVMEnrolment, err error) {
+func (a *Agent) networkAndEnrolment(ctx context.Context) (enrolment channel.HostVMEnrolment, err error) {
 	if err := a.VM.EnsureNetwork(ctx); err != nil {
-		return enrolment, err
-	}
-	if err := a.VM.FetchImage(ctx); err != nil {
 		return enrolment, err
 	}
 	if enrolment, err = a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform()); err != nil {

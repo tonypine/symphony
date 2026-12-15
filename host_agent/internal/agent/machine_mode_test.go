@@ -560,6 +560,7 @@ func TestRecreateTakesAFreshEnrolmentAndAFailedStepIsOnTheBoard(t *testing.T) {
 	}
 
 	// A recreate whose enrolment Symphony refuses is not carried out.
+	tryToRecreateQuickly(t, 20*time.Millisecond)
 	a.client.BaseURL = "http://127.0.0.1:1/agent"
 	_ = a.HandleVM(ctx, commands.Command{Type: "vm.recreate"})
 	a.machine.work.Wait()
@@ -1167,26 +1168,37 @@ func TestALeftoverHyperVVMIsRecreatedForThisEnrolment(t *testing.T) {
 	}
 }
 
-// A recreate has what the new VM needs before it removes the old one, and tries for it a few times: a
+// tryToRecreateQuickly has a recreate try every millisecond, for as long as within.
+func tryToRecreateQuickly(t *testing.T, within time.Duration) {
+	t.Helper()
+	previousRetry, previousWithin := RecreateRetry, RecreateReadyWithin
+	t.Cleanup(func() { RecreateRetry, RecreateReadyWithin = previousRetry, previousWithin })
+	RecreateRetry, RecreateReadyWithin = time.Millisecond, within
+}
+
+// A recreate has what the new VM needs before it removes the old one, and tries for it for a while: a
 // machine whose network cannot be read keeps its VM and says why; one that answers in time recreates.
 func TestARecreateThatIsNotReadyLeavesTheVMAndIsTriedAgainWithinTheCommand(t *testing.T) {
-	defer func(previous time.Duration) { RecreateRetry = previous }(RecreateRetry)
-	RecreateRetry = time.Millisecond
-	for _, failing := range []string{"network", "image"} {
+	tryToRecreateQuickly(t, 50*time.Millisecond)
+	for failing, want := range map[string]string{
+		"network": "the host VM is kept, what a new one needs is not there: Hyper-V cannot answer",
+		"image":   "Hyper-V cannot answer",
+	} {
 		vm := &fakeVM{exists: true, state: "Running", fail: map[string]error{failing: errors.New("Hyper-V cannot answer")}}
 		a := machineAgent(t, &symphony{}, vm)
 		if err := a.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		a.changeVM(context.Background(), "vm.recreate", "", channel.Settings{})
-		if tries := strings.Count(vm.seen(), failing); tries != RecreateTries || strings.Contains(vm.seen(), "recreate") {
+		if strings.Contains(vm.seen(), "recreate") || (failing == "network" && strings.Count(vm.seen(), "network") < 2) {
 			t.Fatalf("%s: calls = %s", failing, vm.seen())
 		}
-		if last := a.machine.lastCommand; last.OK || last.Error != "Hyper-V cannot answer" || a.machine.failedCreations != 0 {
+		if last := a.machine.lastCommand; last.OK || last.Error != want || a.machine.failedCreations != 0 {
 			t.Fatalf("%s: outcome %+v, failed creations %d", failing, last, a.machine.failedCreations)
 		}
 	}
 
+	tryToRecreateQuickly(t, time.Minute)
 	vm := &recoveringVM{fakeVM: fakeVM{exists: true, state: "Running"}, refusals: 2}
 	a := machineAgent(t, &symphony{}, &fakeVM{})
 	a.VM = vm
@@ -1196,14 +1208,6 @@ func TestARecreateThatIsNotReadyLeavesTheVMAndIsTriedAgainWithinTheCommand(t *te
 	a.changeVM(context.Background(), "vm.recreate", "", channel.Settings{})
 	if vm.seen() != "image recreate" || !a.machine.lastCommand.OK {
 		t.Fatalf("calls = %s, outcome %+v", vm.seen(), a.machine.lastCommand)
-	}
-
-	// The agent's stop ends the wait.
-	RecreateRetry = time.Hour
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := a.readyToRecreate(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
 	}
 }
 

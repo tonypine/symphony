@@ -105,6 +105,11 @@ func main() {
 	logPath := flag.String("log", choose(windows, windowsLogPath(), ""), "a machine's log file (empty: standard error)")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	// A command this build does not know never starts a second agent beside the one that runs.
+	if flag.NArg() > 0 {
+		os.Stderr.WriteString("unknown command: " + flag.Arg(0) + "\n")
+		os.Exit(2)
+	}
 
 	if *printVersion {
 		os.Stdout.WriteString(version + "\n")

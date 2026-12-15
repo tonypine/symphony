@@ -279,7 +279,7 @@ the Mac app through one write path (`change_host_vm_settings/3`, a `person.actio
 service that owns one Hyper-V host VM, built from the pinned Ubuntu cloud image with the cloud-init of
 `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`, guest `.10`)
 and NAT, started with Windows. A second switch of the same name is removed, the one with the gateway address kept. A recreate
-has the network, the image and the enrolment ready before it removes the old VM, trying for two minutes; if it can't, the old
+has the network, the image and the enrolment ready before it removes the old VM, trying for two minutes beyond the image's download; if it can't, the old
 VM stays and the recreate says why. The VM's agent enrols the VM's own host row (`machine_id` set), which takes
 runs; the machine takes none. The machine reports the VM's state; Symphony decides recovery from those reports:
 a host VM silent past 180 s while its machine reports is restarted (`vm.restart`), still silent 300 s later
@@ -315,7 +315,9 @@ no such user: recreate it. Linux and Windows host VMs have none.
 `symphony host screenshot <host> [file.png]` keeps a picture of a Mac's host VM's desktop: the agent's own command
 (`symphony-agent screenshot`) over the same session, recorded the same way. It raises no prompt: macOS asks once more, beyond the
 Screen Recording grant, before a capture without its window picker, and the provisioning writes its record of having asked
-(`ScreenCaptureApprovals.plist`, `macuser/desktopprovisioning.go`) before the desktop user's first login.
+(`ScreenCaptureApprovals.plist`, `macuser/desktopprovisioning.go`) before the desktop user's first login. A VM made before
+this is refused (recreate it). The provisioning also gives the desktop user a plain dark grey wallpaper, so a picture of the screen
+holds the app and nothing else: 0.3 MB, against 19 MB with macOS's own.
 
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept
 across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the sandbox or finds it and

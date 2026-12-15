@@ -373,7 +373,11 @@ defmodule SymphonyElixir.CLI do
     evaluate_host(["screenshot", host, "symphony-screenshot-#{taken_at}.png"], deps)
   end
 
-  defp evaluate_host(["screenshot", host, file], deps), do: open_host_ssh(host, HostSsh.screenshot_command(), deps, Path.expand(file))
+  defp evaluate_host(["screenshot", host, file], deps) do
+    if File.dir?(file),
+      do: {:error, "#{file} is a folder: name the picture's file"},
+      else: open_host_ssh(host, HostSsh.screenshot_command(), deps, Path.expand(file))
+  end
 
   defp evaluate_host(["ssh-ended", session_id, exit_status], deps) do
     case Integer.parse(exit_status) do

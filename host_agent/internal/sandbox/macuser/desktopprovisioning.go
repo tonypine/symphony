@@ -6,10 +6,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -43,6 +48,7 @@ import (
 //     to the app's own designated requirement;
 //   - the desktop user's approval of screenshots over SSH (`symphony host screenshot`), so none raises a
 //     prompt over the desktop;
+//   - a plain dark grey wallpaper, so a picture of the screen holds the app and nothing else;
 //   - the desktop user's pf anchor, which lets its TCP and UDP out only on the loopback (the egress
 //     proxy's), loaded now and by a LaunchDaemon at every boot;
 //   - last, GrantsFile with the grants given, which the agent offers as capabilities (grants).
@@ -63,6 +69,7 @@ func (d *Driver) ProvisionDesktop(ctx context.Context, progress io.Writer) error
 		{"WebDriverAgentMac signature", d.ensureWebDriverAgentSigned},
 		{"TCC grants", d.ensureTCCGrants},
 		{"screenshots over SSH", d.ensureScreenshotsOverSSH},
+		{"wallpaper", d.ensureWallpaper},
 		{"desktop network (pf)", d.ensureDesktopNetwork},
 		// Last: the grants it records are offered only once everything else is in place.
 		{"grants file", d.writeGrantsFile},
@@ -98,6 +105,8 @@ type DesktopProvisioningPaths struct {
 	// them at boot.
 	PfRulesFile    string
 	PfLaunchDaemon string
+	// SymphonyFolder holds the agent, the wallpaper's image and what `symphony host` looks for.
+	SymphonyFolder string
 	// DisplaySettingsFile is where macOS saves the size of each display it has shown.
 	DisplaySettingsFile string
 }
@@ -108,6 +117,7 @@ func DefaultDesktopProvisioningPaths() DesktopProvisioningPaths {
 		WebDriverAgentRoot:  "/opt/symphony/wda-mac",
 		SystemKeychain:      "/Library/Keychains/System.keychain",
 		TCCDatabase:         "/Library/Application Support/com.apple.TCC/TCC.db",
+		SymphonyFolder:      "/opt/symphony",
 		PfRulesFile:         "/etc/pf.anchors/symphony.desktop",
 		PfLaunchDaemon:      "/Library/LaunchDaemons/com.symphony.desktop-pf.plist",
 		DisplaySettingsFile: "/Library/Preferences/com.apple.windowserver.displays.plist",
@@ -627,52 +637,158 @@ const screenCaptureApprovals = `<?xml version="1.0" encoding="UTF-8"?>
 </dict></dict></plist>
 `
 
+// screenshotsMarker, in Symphony's folder, says this VM was provisioned with that approval: `symphony host
+// screenshot` asks for it before it runs the agent's command (SymphonyElixir.HostSsh).
+const screenshotsMarker = "screenshots-approved"
+
 // ensureScreenshotsOverSSH lets `symphony host screenshot` capture the desktop with no prompt, which
-// would stay over it and refuse every desktop job: the image grants SSH the screen (checked here), and
-// macOS asks once more, by itself, at a capture without its window picker, unless it has before. It is
-// set before the desktop user's first login, as macOS reads it once a session. The desktop of a user
-// the agent did not make is left.
+// would stay over it and refuse every desktop job. SSH has the Screen Recording grant, and macOS's record
+// of having asked the one thing more it asks, at a capture without its window picker. That is set before
+// the desktop user's first login, as macOS reads it once a session.
 func (d *Driver) ensureScreenshotsOverSSH(ctx context.Context, progress io.Writer) error {
 	const what = "screenshots over SSH without a prompt"
-	if d.existingDesktopUser {
-		printSkipped(progress, what, "the desktop user's own setting")
+	user, ours, err := d.agentMadeDesktopUser(ctx)
+	if err != nil {
+		return err
+	}
+	if !ours {
+		printSkipped(progress, what, "the desktop user is not Symphony's")
 		return nil
 	}
+	if err := d.ensureScreenCaptureGrantForSSH(ctx); err != nil {
+		return err
+	}
+	made, err := d.ensureDesktopUserFile(ctx, user, screenCaptureApprovalsFile, screenCaptureApprovals)
+	if err != nil {
+		return err
+	}
+	marker := filepath.Join(d.ProvisioningPaths.SymphonyFolder, screenshotsMarker)
+	if err := replaceFile(marker, nil, 0o644); err != nil {
+		return err
+	}
+	if made {
+		printInstalled(progress, what)
+	} else {
+		printSkipped(progress, what, "set")
+	}
+	return nil
+}
+
+// ensureScreenCaptureGrantForSSH grants SSH the screen, as the image does today. The client is a path
+// (client_type 1) on the sealed system volume, so the grant pins no requirement.
+func (d *Driver) ensureScreenCaptureGrantForSSH(ctx context.Context) error {
 	query := fmt.Sprintf("SELECT 1 FROM access WHERE service = 'kTCCServiceScreenCapture' AND client = '%s' AND auth_value = 2", sshScreenCaptureClient)
 	granted, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Sqlite3, args: []string{d.ProvisioningPaths.TCCDatabase, query}})
+	if err != nil || strings.TrimSpace(string(granted)) == "1" {
+		return err
+	}
+	grant := fmt.Sprintf("INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) "+
+		"VALUES ('kTCCServiceScreenCapture', '%s', 1, 2, 4, 1, 0, CAST(strftime('%%s', 'now') AS INTEGER))", sshScreenCaptureClient)
+	_, err = runStepCommand(ctx, stepCommand{tool: d.Tools.Sqlite3, args: []string{d.ProvisioningPaths.TCCDatabase, grant}})
+	return err
+}
+
+// wallpaperImage, in Symphony's folder, is the desktop's plain dark grey, and wallpaperColor its colour:
+// a picture of the screen then holds the app and nothing else (0.3 MB, against the 19 MB of macOS's own).
+const wallpaperImage = "desktop.png"
+
+var wallpaperColor = color.NRGBA{R: 0x2c, G: 0x2c, B: 0x2e, A: 0xff}
+
+// wallpaperStore is where macOS keeps, in a user's home, the wallpaper of every display and space.
+const wallpaperStore = "Library/Application Support/com.apple.wallpaper/Store/Index.plist"
+
+// getWallpaperStore is the store that shows the image at path on every display and space.
+func getWallpaperStore(path string) string {
+	choice := func(provider, configuration string) string {
+		return "<dict><key>Content</key><dict><key>Choices</key><array><dict><key>Configuration</key><data>" +
+			base64.StdEncoding.EncodeToString([]byte(configuration)) + "</data><key>Files</key><array/><key>Provider</key><string>" + provider +
+			"</string></dict></array><key>EncodedOptionValues</key><string>$null</string><key>Shuffle</key><string>$null</string></dict>" +
+			"<key>LastSet</key><date>2026-01-01T00:00:00Z</date><key>LastUse</key><date>2026-01-01T00:00:00Z</date></dict>"
+	}
+	image := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>type</key><string>imageFile</string>` +
+		"<key>url</key><dict><key>relative</key><string>file://" + path + "</string></dict></dict></plist>"
+	everywhere := "<dict><key>Desktop</key>" + choice("com.apple.wallpaper.choice.image", image) +
+		"<key>Idle</key>" + choice("default", "") + "<key>Type</key><string>individual</string></dict>"
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>AllSpacesAndDisplays</key>` + everywhere + "<key>SystemDefault</key>" + everywhere +
+		"<key>Displays</key><dict/><key>Spaces</key><dict/></dict></plist>\n"
+}
+
+// ensureWallpaper gives the desktop user a plain dark grey desktop from its first login.
+func (d *Driver) ensureWallpaper(ctx context.Context, progress io.Writer) error {
+	const what = "plain dark grey wallpaper"
+	user, ours, err := d.agentMadeDesktopUser(ctx)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(granted)) != "1" {
-		return fmt.Errorf("the image does not grant %s the screen (kTCCServiceScreenCapture)", sshScreenCaptureClient)
-	}
-	user, found, err := d.lookup(ctx, d.desktopUserName())
-	if err != nil {
-		return err
-	}
-	if !found {
-		return fmt.Errorf("there is no desktop user %s", d.desktopUserName())
-	}
-	file := filepath.Join(d.HomeRoot, user.name, screenCaptureApprovalsFile)
-	if kept, err := os.ReadFile(file); err == nil && string(kept) == screenCaptureApprovals {
-		printSkipped(progress, what, "set")
+	if !ours {
+		printSkipped(progress, what, "the desktop user is not Symphony's")
 		return nil
 	}
-	if err := replaceFile(file, []byte(screenCaptureApprovals), 0o600); err != nil {
+	picture := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	draw.Draw(picture, picture.Bounds(), image.NewUniform(wallpaperColor), image.Point{}, draw.Src)
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, picture); err != nil {
 		return err
 	}
-	// The folders are the user's own, as macOS makes them.
-	container := filepath.Dir(file)
-	if err := os.Chmod(container, 0o700); err != nil {
+	path := filepath.Join(d.ProvisioningPaths.SymphonyFolder, wallpaperImage)
+	if err := replaceFile(path, encoded.Bytes(), 0o644); err != nil {
 		return err
 	}
-	for _, path := range []string{filepath.Dir(container), container, file} {
+	made, err := d.ensureDesktopUserFile(ctx, user, wallpaperStore, getWallpaperStore(path))
+	if err != nil {
+		return err
+	}
+	if made {
+		printInstalled(progress, what)
+	} else {
+		printSkipped(progress, what, "set")
+	}
+	return nil
+}
+
+// agentMadeDesktopUser is the desktop user, ours false when the agent did not make it: a person's, whose
+// own settings are left.
+func (d *Driver) agentMadeDesktopUser(ctx context.Context) (user account, ours bool, err error) {
+	if d.existingDesktopUser {
+		return account{}, false, nil
+	}
+	user, found, err := d.lookup(ctx, d.desktopUserName())
+	if err == nil && !found {
+		err = fmt.Errorf("there is no desktop user %s", d.desktopUserName())
+	}
+	if err != nil {
+		return account{}, false, err
+	}
+	ours, err = d.madeByAgentUser(ctx, user.name)
+	return user, ours, err
+}
+
+// ensureDesktopUserFile gives the desktop user the file at relative, in its Library, with its folders, and
+// says whether it was made now. Root writes in the user's home here, following its links: only for the
+// provisioning, which runs before anything has run as that user.
+func (d *Driver) ensureDesktopUserFile(ctx context.Context, user account, relative, content string) (made bool, err error) {
+	home := filepath.Join(d.HomeRoot, user.name)
+	file := filepath.Join(home, relative)
+	if kept, err := os.ReadFile(file); err == nil && string(kept) == content {
+		return false, nil
+	}
+	if err := replaceFile(file, []byte(content), 0o600); err != nil {
+		return false, err
+	}
+	// What it made is the user's: the file and its folders, below Library.
+	for path := file; path != filepath.Join(home, "Library"); path = filepath.Dir(path) {
+		if path != file {
+			if err := os.Chmod(path, 0o700); err != nil {
+				return false, err
+			}
+		}
 		if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Chown, args: []string{"-h", user.owner(), path}}); err != nil {
-			return err
+			return false, err
 		}
 	}
-	printInstalled(progress, what)
-	return nil
+	return true, nil
 }
 
 // provisionedGrants are the grants ProvisionDesktop gives: each step before the grants file gave

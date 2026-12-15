@@ -82,8 +82,8 @@ func (d *Driver) runDesktopScript(command *exec.Cmd, script, part string) error 
 		}
 		return nil
 	}
-	if said == "" {
-		said = "ended at: " + last
+	if command.ProcessState == nil || command.ProcessState.ExitCode() < 0 {
+		said = strings.TrimSpace(said + "\nstopped at: " + last)
 	}
 	err = fmt.Errorf("the desktop, %s: %w: %s", part, err, said)
 	d.Log.Print(err)

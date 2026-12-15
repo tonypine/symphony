@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -122,11 +123,16 @@ func (d *Driver) Screenshot(ctx context.Context, out io.Writer) error {
 	if _, err := d.run(ctx, d.Tools.Launchctl, argv...); err != nil {
 		return fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
 	}
-	data, err := os.ReadFile(picture)
+	// The folder is the user's, and this is root: only a plain file of its own is read.
+	file, err := os.OpenFile(picture, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
 	}
-	_, err = out.Write(data)
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("capturing the desktop of %s: %s is not a file (%v)", console.name, picture, err)
+	}
+	_, err = io.Copy(out, file)
 	return err
 }
 

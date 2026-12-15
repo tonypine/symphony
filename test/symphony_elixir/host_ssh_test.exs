@@ -65,8 +65,8 @@ defmodule SymphonyElixir.HostSshTest do
     connection = connection(folder)
     assert HostSsh.hand_off(folder, connection, HostSsh.screenshot_command(), file) == :ok
     script = folder |> Path.join("ssh.sh") |> File.read!()
-    assert script =~ "'sudo -n /opt/symphony/symphony-agent screenshot' > "
-    File.write!(Path.join(folder, "fake.sh"), Regex.replace(~r{^if .* > }m, script, "if #{instead} > "))
+    assert script =~ "exec sudo -n /opt/symphony/symphony-agent screenshot' > "
+    File.write!(Path.join(folder, "fake.sh"), Regex.replace(~r{^'/usr/bin/ssh' .* > }m, script, "#{instead} > "))
     System.cmd("/bin/sh", [Path.join(folder, "fake.sh")])
   end
 
@@ -78,6 +78,12 @@ defmodule SymphonyElixir.HostSshTest do
     assert run_screenshot(root, file, "sh -c 'printf half; exit 7'") == {"", 7}
     assert File.read!(file) == "picture"
     refute File.exists?(file <> ".partial")
+  end
+
+  test "a VM made before screenshots is told apart before its agent is run" do
+    command = String.replace(HostSsh.screenshot_command(), "/opt/symphony/screenshots-approved", "/no/such/file")
+    {output, 1} = System.cmd("/bin/sh", ["-c", command], stderr_to_stdout: true)
+    assert output == "This VM was made before Symphony took screenshots: recreate it.\n"
   end
 
   test "a key that is not on this machine and a folder that can't be written are sentences", %{tmp_dir: root} do

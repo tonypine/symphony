@@ -82,7 +82,7 @@ sysctl)
   # A VM unless <root>/s/not-vm is there.
   [ -f "$state/not-vm" ] && echo 0 || echo 1
   exit 0 ;;
-pmset|mdutil|systemsetup|sntp) [ -f "$state/$tool-fails" ] && exit 1; exit 0 ;;
+pmset|mdutil|systemsetup|sntp) [ -f "$state/$tool-fails" ] && { echo "$tool cannot"; exit 4; }; exit 0 ;;
 ioreg)
   # The desktop's sessions: <root>/s/ioreg, else the desktop user's, unlocked.
   cat "$state/ioreg" 2> /dev/null || echo '"IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserNameKey"="symphony-desktop","kCGSSessionUserIDKey"=502})'
