@@ -924,7 +924,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
                    "Bash(git push:*)",
                    "Bash(git remote add:*)",
                    "Bash(git remote set-url:*)"
-                 ] ++ AgentSandboxConfig.claude_edit_deny_rules() ++ AgentSandboxConfig.claude_read_deny_rules()
+                 ] ++
+                   AgentSandboxConfig.claude_edit_deny_rules() ++
+                   AgentSandboxConfig.claude_read_deny_rules() ++ AgentSandboxConfig.claude_state_secret_deny_rules()
 
         if session.mcp_session.transport == :unix do
           assert File.exists?(session.mcp_session.socket_path)

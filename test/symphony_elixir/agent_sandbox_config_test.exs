@@ -2,8 +2,11 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
   use ExUnit.Case, async: false
 
   alias SymphonyElixir.{AgentSandboxConfig, PathSafety}
+  alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Config.{Schema, SystemSchema}
   alias SymphonyElixir.Config.Schema.Workspace.Sandbox
+  alias SymphonyElixir.Infrastructure.OperatorKey
+  alias SymphonyElixir.Verification.DevServerSandbox
 
   # Mirror of AgentSandboxConfig.expand_home_paths/1 for asserting against
   # the dual-form (tilde + Path.expand) deny lists emitted by sandbox settings.
@@ -125,7 +128,7 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
     refute "~/.config/gh" in AgentSandboxConfig.deny_write_paths()
 
     assert AgentSandboxConfig.claude_filesystem_settings() == %{
-             "denyRead" => expand_home_paths(AgentSandboxConfig.deny_read_paths()),
+             "denyRead" => expand_home_paths(AgentSandboxConfig.deny_read_paths()) ++ AgentSandboxConfig.state_secret_paths(),
              "denyWrite" => expand_home_paths(AgentSandboxConfig.deny_write_paths())
            }
   end
@@ -459,6 +462,78 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
     assert "Edit(./WORKFLOW.md)" in rules
     assert "Edit(./.claude/hooks)" in rules
     assert "Edit(~/.claude/settings.json)" in rules
+  end
+
+  describe "Symphony's own secrets" do
+    # A state root reached through a link, as /tmp is on a Mac: both of its names are denied.
+    setup do
+      root = Path.join(System.tmp_dir!(), "symphony-secrets-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(root, "real"))
+      link = Path.join(root, "link")
+      File.ln_s!(Path.join(root, "real"), link)
+      before = System.get_env("SYMPHONY_STATE_ROOT")
+      override = Application.get_env(:symphony_elixir, :state_root_override)
+      Application.delete_env(:symphony_elixir, :state_root_override)
+      System.put_env("SYMPHONY_STATE_ROOT", link)
+
+      on_exit(fn ->
+        if override, do: Application.put_env(:symphony_elixir, :state_root_override, override)
+        if before, do: System.put_env("SYMPHONY_STATE_ROOT", before), else: System.delete_env("SYMPHONY_STATE_ROOT")
+        File.rm_rf!(root)
+      end)
+
+      {:ok, real} = PathSafety.canonicalize(link)
+      %{link: link, secrets: for(name <- ["operator-ssh", "control_token"], folder <- [link, real], do: Path.join(folder, name))}
+    end
+
+    test "are the SSH key's folder and the control token, under the state root in use, and nothing else of it", %{link: link, secrets: secrets} do
+      assert AgentSandboxConfig.state_secret_paths() == secrets
+      assert Path.dirname(OperatorKey.private_key_file()) in secrets
+      refute link in AgentSandboxConfig.claude_filesystem_settings()["denyRead"]
+    end
+
+    test "Claude reads them by neither its shell nor its file tools, whatever the operator allows", %{link: link, secrets: secrets} do
+      for allowed <- [[], secrets, [link]] do
+        settings = AppServer.build_claude_settings(%Schema.Execution.NetworkAccess{mode: "block"}, allowed, [])
+
+        for path <- secrets do
+          assert path in settings["sandbox"]["filesystem"]["denyRead"]
+          # `//` is an absolute path in a rule; `/` would be relative to the settings file.
+          assert "Read(/#{path})" in settings["permissions"]["deny"]
+          assert "Edit(/#{path})" in settings["permissions"]["deny"]
+        end
+      end
+    end
+
+    test "Codex's profile and SRT deny them, whatever the operator allows", %{link: link, secrets: secrets} do
+      for allowed <- [[], secrets, [link], [Path.join(hd(secrets), "id_ed25519")]] do
+        filesystem = AgentSandboxConfig.codex_config_overrides("allowlist", [], allowed) |> Enum.find(&(&1 =~ ".filesystem="))
+        {:ok, srt} = AgentSandboxConfig.srt_settings("allowlist", [], [], allowed)
+        assert srt["filesystem"]["allowRead"] == []
+        refute filesystem =~ "id_ed25519"
+
+        for path <- secrets do
+          assert filesystem =~ ~s("#{path}"="none")
+          refute filesystem =~ ~s("#{path}"="read")
+          assert path in srt["filesystem"]["denyRead"]
+        end
+      end
+    end
+
+    # The sandbox of a run's tests, which is all of an OpenCode turn's too, its file tools included.
+    test "the dev server's sandbox denies them on macOS and covers them on Linux", %{link: link, secrets: secrets} do
+      File.mkdir_p!(Path.join(link, "operator-ssh"))
+      File.write!(Path.join(link, "control_token"), "x")
+      workspace = Path.join(Path.dirname(link), "workspace")
+      File.mkdir_p!(workspace)
+      profile = DevServerSandbox.profile(workspace, [workspace], [], socket_dir: workspace)
+      for path <- secrets, do: assert(profile =~ ~s{(subpath "#{path}")})
+
+      {args, _placeholders} = DevServerSandbox.bwrap_args(workspace, [workspace], [])
+      [_linked_key, key, _linked_token, token] = secrets
+      assert ["--tmpfs", key] in Enum.chunk_every(args, 2, 1)
+      assert ["--ro-bind", "/dev/null", token] in Enum.chunk_every(args, 3, 1)
+    end
   end
 
   test "Claude Read deny rules keep the file tools out of cloud-synced folders unless allowed" do

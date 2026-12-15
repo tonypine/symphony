@@ -5263,6 +5263,11 @@ Current Elixir sandbox behavior:
   `~/Library/CloudStorage` (Google Drive, Dropbox, OneDrive) and `~/Library/Mobile Documents`
   (iCloud Drive), which Claude's file tools are denied with `Read(<path>)` rules as well, so an
   agent never makes macOS ask the operator to let Symphony access them.
+- The folder of the host VMs' SSH key (`operator-ssh`) and the control token's file (`control_token`)
+  are read-denied under the state root in use, by its configured and its real path, in the Claude, SRT
+  and Codex settings and in the sandbox of dev servers, tests and OpenCode turns. Claude's file tools are
+  denied them with `Read(<path>)` and `Edit(<path>)` rules as well. Operator `allow_read_paths`
+  entries cannot re-allow them.
 - Shared write denies protect workflow and runtime guardrail files such as `WORKFLOW.md`,
   `symphony.yml`, `symphony.local.yml`, `.claude/settings.json`, `.git`, `mise.toml`,
   `.tool-versions`, `.github` (CI workflows, actions, `CODEOWNERS`, dependabot),
