@@ -13,28 +13,34 @@ import (
 	"time"
 )
 
-// screenScript gives the login session a screen that holds the Symphony app's window, when its own
-// is smaller: a Mac VM's guest starts at 1024x768 whatever screen its VM has (tart), and macOS shrinks a
-// window to the screen it opens on, so an end-to-end test finds less in it than the app shows.
+// screenScript checks that a test can use the desktop: nothing covers it, and its screen is the
+// 2560x1440 the VM was made with (tart, ensureDisplaySize). On a smaller one an app's window is cut off
+// or shrunk, so a test and a picture have less in them than the app shows.
 //
 //go:embed screen.swift
 var screenScript string
 
-// coveredExit is the screen script's exit when something covers the desktop (screen.swift).
-const coveredExit = 3
+// coveredExit is the screen script's exit when something covers the desktop, and tooSmallExit when its
+// screen is too small (screen.swift).
+const (
+	coveredExit  = 3
+	tooSmallExit = 4
+)
 
 // errDesktopCovered refuses a job on a desktop the lock screen, Setup Assistant or a system dialog
 // covers: a test finds nothing of the app under it.
 var errDesktopCovered = errors.New("the desktop is covered")
 
-// screenTimeout bounds the script, which swift compiles each time. It is not of the job's time, and
-// is under what the runner waits past that.
-const screenTimeout = 20 * time.Second
+// errScreenTooSmall refuses a job on a screen smaller than the VM's.
+var errScreenTooSmall = errors.New("the desktop's screen is too small")
+
+// screenTimeout bounds the script, which swift compiles each time: over 20 seconds on a busy machine.
+// It is not of the job's time, and is under what the runner waits past that.
+const screenTimeout = time.Minute
 
 // openDesktop readies the desktop for a job or a session of ticket's, which holds the desktop lock:
-// it refuses a desktop behind the lock screen, or covered by a first-login window or system dialog,
-// which no test gets past, then sets the desktop's screen (growScreen) and opens the ticket's home
-// (openHome). A screen that could not be set stops nothing: a test that needs more of it says so.
+// it refuses a desktop behind the lock screen, covered by a first-login window or system dialog, which
+// no test gets past, or on a screen too small (checkDesktop), then opens the ticket's home (openHome).
 func (d *Driver) openDesktop(ticket, home string) func() (func(), error) {
 	open := d.openHome(ticket, home)
 	return func() (func(), error) {
@@ -47,19 +53,17 @@ func (d *Driver) openDesktop(ticket, home string) func() (func(), error) {
 				return nil, fmt.Errorf("%s is at the desktop behind the lock screen, which no test gets past", console.name)
 			}
 		}
-		if err := d.growScreen(ctx); errors.Is(err, errDesktopCovered) {
+		if err := d.checkDesktop(ctx); err != nil {
 			return nil, err
-		} else if err != nil {
-			d.Log.Printf("the desktop's screen could not be set: %v", err)
 		}
 		return open()
 	}
 }
 
-// growScreen runs the screen script in the desktop user's session, as that user: what covers the
-// desktop, then its size. A desktop user the agent was told to use as it is (UseExistingDesktopUser)
-// keeps its screen, a person's or a CI VM's: only what covers it is checked.
-func (d *Driver) growScreen(ctx context.Context) error {
+// checkDesktop runs the screen script in the desktop user's session, as that user: what covers the
+// desktop, then its size. The screen of a desktop user the agent was told to use as it is
+// (UseExistingDesktopUser), a person's or a CI VM's, has the size it has: only what covers it is checked.
+func (d *Driver) checkDesktop(ctx context.Context) error {
 	console, found, err := d.consoleUser(ctx)
 	if err != nil || !found || console.name != d.desktopUserName() {
 		return err
@@ -78,13 +82,14 @@ func (d *Driver) growScreen(ctx context.Context) error {
 	command.WaitDelay = time.Second
 	if err := command.Run(); err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == coveredExit {
-			return fmt.Errorf("%w: %s", errDesktopCovered, strings.TrimSpace(output.String()))
+		said := strings.TrimSpace(output.String())
+		switch {
+		case errors.As(err, &exit) && exit.ExitCode() == coveredExit:
+			return fmt.Errorf("%w: %s", errDesktopCovered, said)
+		case errors.As(err, &exit) && exit.ExitCode() == tooSmallExit:
+			return fmt.Errorf("%w: %s", errScreenTooSmall, said)
 		}
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(output.String()))
-	}
-	if said := strings.TrimSpace(output.String()); said != "" {
-		d.Log.Printf("the desktop's screen: %s", said)
+		return fmt.Errorf("checking the desktop: %w: %s", err, said)
 	}
 	return nil
 }

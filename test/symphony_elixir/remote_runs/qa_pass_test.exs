@@ -234,12 +234,12 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert RepoManifest.placement(QaMap.manifest(), :qa, qa_passes: cli_opts[:qa].passes) == [{:linux, %{}}]
       end_pass(cli_run, cli_opts, @passed)
 
-      # Then the app's, on a Mac (no app environment of its own, so no desktop), with the gallery as
+      # Then the app's, on a Mac with a desktop, where its build starts, with the gallery as
       # its instrument; it fails.
       assert_receive {:host_dispatched, mac_run, _ticket, :qa, mac_opts}, 10_000
       assert mac_run != cli_run
       assert %{playbooks: ["macos_app"], passes: [%{part: "mac", platform: :macos, catalogs: ["gallery"]}]} = mac_opts[:qa]
-      assert RepoManifest.placement(QaMap.manifest(), :qa, qa_passes: mac_opts[:qa].passes) == [{:macos, %{}}]
+      assert RepoManifest.placement(QaMap.manifest(), :qa, qa_passes: mac_opts[:qa].passes) == [{:macos, %{"desktop" => true}}]
       failed = %{"verdict" => "fail", "summary" => "The row is gone.", "steps" => [%{"name" => "Save", "status" => "fail", "details" => "no row"}], "findings" => ["Saving shows no row."]}
       end_pass(mac_run, mac_opts, failed)
 

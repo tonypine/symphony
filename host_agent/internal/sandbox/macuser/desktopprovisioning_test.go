@@ -126,11 +126,12 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 		MiseShared: filepath.Join(root, "mise"),
 		GrantsFile: filepath.Join(root, "db", "grants.json"),
 		ProvisioningPaths: DesktopProvisioningPaths{
-			WebDriverAgentRoot: filepath.Join(root, "wda-mac"),
-			SystemKeychain:     filepath.Join(root, "System.keychain"),
-			TCCDatabase:        filepath.Join(root, "TCC.db"),
-			PfRulesFile:        filepath.Join(root, "pf.anchors", "symphony.desktop"),
-			PfLaunchDaemon:     filepath.Join(root, "LaunchDaemons", "com.symphony.desktop-pf.plist"),
+			WebDriverAgentRoot:  filepath.Join(root, "wda-mac"),
+			SystemKeychain:      filepath.Join(root, "System.keychain"),
+			TCCDatabase:         filepath.Join(root, "TCC.db"),
+			PfRulesFile:         filepath.Join(root, "pf.anchors", "symphony.desktop"),
+			PfLaunchDaemon:      filepath.Join(root, "LaunchDaemons", "com.symphony.desktop-pf.plist"),
+			DisplaySettingsFile: filepath.Join(root, "displays.plist"),
 		},
 	}
 	return &provisioningFixture{driver: driver, root: root, state: state}
@@ -247,6 +248,33 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 	}
 	if count(argv, "sqlite3 "+f.driver.ProvisioningPaths.TCCDatabase+" INSERT") != 0 || !strings.Contains(progress, "skipped: WebDriverAgentMac 5.3.0 (built at "+build+")") {
 		t.Fatalf("again:\n%s\n%s", strings.Join(argv, "\n"), progress)
+	}
+}
+
+// The size the image saved for the display goes, once; a machine the agent did not make keeps its own.
+func TestTheDisplayTakesTheVMsOwnSize(t *testing.T) {
+	f := newProvisioningFixture(t)
+	saved := f.driver.ProvisioningPaths.DisplaySettingsFile
+	f.driver.UseExistingDesktopUser("person")
+	_ = os.WriteFile(saved, []byte("1024x768"), 0o644)
+	if progress, err := f.provision(t); err != nil || !strings.Contains(progress, "skipped: display at the VM's own size (the machine's own setting)\n") {
+		t.Fatalf("%v\n%s", err, progress)
+	}
+	if _, err := os.Stat(saved); err != nil {
+		t.Fatalf("a person's display setting: %v", err)
+	}
+
+	f = newProvisioningFixture(t)
+	saved = f.driver.ProvisioningPaths.DisplaySettingsFile
+	_ = os.WriteFile(saved, []byte("1024x768"), 0o644)
+	if progress, err := f.provision(t); err != nil || !strings.Contains(progress, "installed: display at the VM's own size\n") {
+		t.Fatalf("%v\n%s", err, progress)
+	}
+	if _, err := os.Stat(saved); !os.IsNotExist(err) {
+		t.Fatalf("the image's saved size is still there: %v", err)
+	}
+	if progress, err := f.provision(t); err != nil || !strings.Contains(progress, "skipped: display at the VM's own size (no size saved)\n") {
+		t.Fatalf("again: %v\n%s", err, progress)
 	}
 }
 

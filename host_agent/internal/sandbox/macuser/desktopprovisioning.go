@@ -25,6 +25,9 @@ import (
 // the desktop user. It is scripts/qa-vm/provision.sh's `--appium-mac2` part and its desktop network,
 // in the agent, so a recreated host VM has them with no one running a script:
 //
+//   - the display at the size the VM was made with (tart's, 2560x1440): the image carries a saved
+//     1024x768 (DisplaySettingsFile), which macOS keeps in place of the VM's. Without it the next
+//     restart, the provisioning's own, takes the VM's;
 //   - developer mode (DevToolsSecurity), already on in the image, checked;
 //   - Node 22 in mise's shared installs (MiseShared), world-readable, where the agent finds the
 //     adapter's Node (nodeBin);
@@ -50,6 +53,7 @@ func (d *Driver) ProvisionDesktop(ctx context.Context, progress io.Writer) error
 		name string
 		run  func(context.Context, io.Writer) error
 	}{
+		{"display size", d.ensureDisplaySize},
 		{"developer mode", d.ensureDeveloperMode},
 		{"Node " + provisionedNodeMajor, d.ensureSharedNode},
 		{"Automation Mode", d.ensureAutomationMode},
@@ -91,16 +95,19 @@ type DesktopProvisioningPaths struct {
 	// them at boot.
 	PfRulesFile    string
 	PfLaunchDaemon string
+	// DisplaySettingsFile is where macOS saves the size of each display it has shown.
+	DisplaySettingsFile string
 }
 
 // DefaultDesktopProvisioningPaths are macOS's places, the ones adapters/macos-appium reads.
 func DefaultDesktopProvisioningPaths() DesktopProvisioningPaths {
 	return DesktopProvisioningPaths{
-		WebDriverAgentRoot: "/opt/symphony/wda-mac",
-		SystemKeychain:     "/Library/Keychains/System.keychain",
-		TCCDatabase:        "/Library/Application Support/com.apple.TCC/TCC.db",
-		PfRulesFile:        "/etc/pf.anchors/symphony.desktop",
-		PfLaunchDaemon:     "/Library/LaunchDaemons/com.symphony.desktop-pf.plist",
+		WebDriverAgentRoot:  "/opt/symphony/wda-mac",
+		SystemKeychain:      "/Library/Keychains/System.keychain",
+		TCCDatabase:         "/Library/Application Support/com.apple.TCC/TCC.db",
+		PfRulesFile:         "/etc/pf.anchors/symphony.desktop",
+		PfLaunchDaemon:      "/Library/LaunchDaemons/com.symphony.desktop-pf.plist",
+		DisplaySettingsFile: "/Library/Preferences/com.apple.windowserver.displays.plist",
 	}
 }
 
@@ -202,6 +209,27 @@ func printInstalled(progress io.Writer, what string) { fmt.Fprintf(progress, "in
 
 func printSkipped(progress io.Writer, what, why string) {
 	fmt.Fprintf(progress, "skipped: %s (%s)\n", what, why)
+}
+
+// ensureDisplaySize removes the display size the image saved: macOS then shows the display at the
+// VM's own from the next restart. A desktop user the agent did not make is at a machine whose display
+// is its owner's: it is left.
+func (d *Driver) ensureDisplaySize(_ context.Context, progress io.Writer) error {
+	const what = "display at the VM's own size"
+	if d.existingDesktopUser {
+		printSkipped(progress, what, "the machine's own setting")
+		return nil
+	}
+	err := os.Remove(d.ProvisioningPaths.DisplaySettingsFile)
+	if os.IsNotExist(err) {
+		printSkipped(progress, what, "no size saved")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	printInstalled(progress, what)
+	return nil
 }
 
 func (d *Driver) ensureDeveloperMode(ctx context.Context, progress io.Writer) error {

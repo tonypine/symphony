@@ -42,7 +42,8 @@ defmodule SymphonyElixir.TestSupport.QaMap do
       paths: [macos]
       delivery: release
       source: macos/Package.swift
-      ui: {macos: {app_id: dev.app}}
+      app: {builds: [{name: qa app, run: make -C macos qa-app, artifact: macos/build/App.app, source: macos/Makefile}]}
+      ui: {macos: {app_id: dev.app, target: {build: qa app}}}
     - {id: gallery, kind: catalog, platforms: [macos], paths: [macos/Gallery], uses: [mac], catalogs: [mac], delivery: none, source: macos/Makefile, catalog: {kind: gallery, launch_args: [--open]}}
     - {id: android, kind: client, platforms: [android], paths: [app, lib/src, build.gradle], delivery: store, source: build.gradle}
     - {id: web, kind: client, platforms: [web], paths: [lib/symphony_elixir_web, lib/my_app_web.ex, assets, priv/static, src], delivery: deploy, source: package.json}
