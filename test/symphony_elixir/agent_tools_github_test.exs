@@ -578,6 +578,28 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
+  test "push_branch refuses a branch that leaves the map alone but breaks it: a path a part claims is gone" do
+    fixture = sync_fixture!("github-agent-push-manifest-tree")
+    manifest = ".symphony/manifest.yml"
+    map = "version: 7\nstatus: empty\nparts:\n  - {id: app, kind: library, paths: [lib]}\nshared:\n  - {paths: [.], reaches: []}\n"
+
+    try do
+      commit_files!(fixture.upstream, %{manifest => map}, "a map on main")
+      git!(fixture.upstream, ["push", "origin", "main"])
+      git!(fixture.workspace, ["pull", "--quiet", "origin", "main"])
+
+      commit_files!(fixture.workspace, %{"docs/new.md" => "new\n"}, "a file the map's shared root owns")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      git!(fixture.workspace, ["rm", "--quiet", "lib/app.ex"])
+      git!(fixture.workspace, ["commit", "--quiet", "-m", "lib gone"])
+      assert {:error, {:manifest_invalid, [problem]}} = GitHub.push_branch(fixture.context)
+      assert problem == "#/parts/0/paths: app claims lib, which matches no file of the repository"
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
   test "sync_base and push_branch refuse a branch that changes a protected path itself, unless a person pushed it" do
     fixture = sync_fixture!("github-agent-sync-base-protected")
 

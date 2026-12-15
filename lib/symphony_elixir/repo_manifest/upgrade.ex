@@ -268,26 +268,16 @@ defmodule SymphonyElixir.RepoManifest.Upgrade do
     end
   end
 
-  defp convert_ci(checks, ids) when is_list(checks) do
+  defp convert_ci(checks, ids) do
     Enum.map(checks, fn
       %{"products" => names} = check when is_list(names) -> check |> Map.delete("products") |> Map.put("parts", named_ids(names, ids))
       check -> check
     end)
   end
 
-  defp convert_ci(checks, _ids), do: checks
-
-  defp convert_services(services, ids) when is_list(services) do
-    Enum.map(services, fn
-      %{"required_by" => needs} = service when is_list(needs) ->
-        Map.put(service, "required_by", Enum.map(needs, &convert_need(&1, ids)))
-
-      service ->
-        service
-    end)
+  defp convert_services(services, ids) do
+    Enum.map(services, fn service -> Map.update!(service, "required_by", fn needs -> Enum.map(needs, &convert_need(&1, ids)) end) end)
   end
-
-  defp convert_services(services, _ids), do: services
 
   defp convert_need(%{"products" => names} = need, ids) when is_list(names), do: need |> Map.delete("products") |> Map.put("parts", named_ids(names, ids))
   defp convert_need(need, _ids), do: need

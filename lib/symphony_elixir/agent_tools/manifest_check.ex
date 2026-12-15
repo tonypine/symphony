@@ -98,8 +98,6 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       {output, 0} -> output |> String.split("\n", trim: true) |> Enum.filter(&File.exists?(Path.join(workspace, &1)))
       {_output, _status} -> nil
     end
-  rescue
-    ErlangError -> nil
   end
 
   defp local_workspace(context) do

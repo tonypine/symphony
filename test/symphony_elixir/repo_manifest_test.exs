@@ -312,6 +312,33 @@ defmodule SymphonyElixir.RepoManifestTest do
     end
   end
 
+  describe "products from the map's parts" do
+    test "a client's catalog is the catalog part showing it or a library it uses, on a platform they share, or any platform" do
+      yaml = """
+      version: 7
+      status: empty
+      parts:
+        - {id: ui-kit, kind: library, platforms: [web], paths: [packages/ui]}
+        - {id: web, kind: client, platforms: [web], paths: [apps/web], uses: [ui-kit], delivery: deploy}
+        - {id: mac, kind: client, platforms: [macos], paths: [apps/mac], uses: [ui-kit], delivery: release}
+        - {id: stories, kind: catalog, paths: [catalog], catalogs: [ui-kit], delivery: none, catalog: {kind: storybook, url_template: "http://s/{component}"}}
+        - {id: db, kind: database, paths: [db], ships_with: web}
+      """
+
+      {:ok, manifest} = RepoManifest.parse(yaml)
+      by_name = Map.new(manifest.products, &{&1.name, &1})
+
+      assert %Product{kind: :frontend, platform: :web, catalog: %Product.Catalog{kind: :storybook, product: "stories"}} = by_name["web"]
+      assert %Product{catalog: %Product.Catalog{product: "stories"}} = by_name["mac"]
+      assert %Product{kind: :catalog, catalog: nil} = by_name["stories"]
+      refute Map.has_key?(by_name, "db")
+
+      web_only = String.replace(yaml, "{id: stories, kind: catalog, paths", "{id: stories, kind: catalog, platforms: [web], paths")
+      {:ok, manifest} = RepoManifest.parse(web_only)
+      assert %Product{catalog: nil} = Enum.find(manifest.products, &(&1.name == "mac"))
+    end
+  end
+
   describe "reached_scenarios/2" do
     @reach """
     version: 7

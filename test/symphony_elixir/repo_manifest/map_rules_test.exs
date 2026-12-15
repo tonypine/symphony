@@ -197,6 +197,13 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       assert "#/scenarios/1/workflow: api-smoke runs in .github/workflows/smoke.yml, which the repository does not have" in problems
     end
 
+    test "a part and a scenario as long as each other, over several files, named by what each is" do
+      {:ok, manifest} = load(Map.update!(@map, "scenarios", fn [web | rest] -> [%{web | "test_files" => ["e2e/**", "apps/web/"]} | rest] end))
+      assert [problem] = tree_problems(manifest, ["apps/web/b.tsx" | @tree])
+      assert problem =~ "web and scenario web-e2e claim apps/web/"
+      assert problem =~ "(and 2 more files)"
+    end
+
     test "with an unmapped entry named in a tie by what it is" do
       {:ok, manifest} = load(Map.update!(@map, "shared", &(&1 ++ [%{"paths" => ["scripts"], "reaches" => []}])))
       assert [problem] = tree_problems(manifest, @tree)
@@ -209,6 +216,21 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
     assert {:ok, manifest} = load(upgraded)
     assert :ok = RepoManifest.check_tree(manifest, ["anything/at/all"])
     assert MapRules.claims(@map) |> Enum.any?(&match?({{:unmapped, 0}, "scripts"}, &1))
+  end
+
+  test "a map with no parts loads; a test id attribute off the web is refused, naming the platform" do
+    assert {:ok, %RepoManifest{parts: [], products: []}} = load(%{"version" => 7, "status" => "empty"})
+
+    refused = put_part(@map, "storybook", &Map.put(&1, "ui", %{"web" => %{"app_id" => "http://s", "target" => %{"test_id_attribute" => "data-qa"}}}))
+    assert {:ok, _manifest} = load(refused)
+
+    macos =
+      parts(
+        @map,
+        &(&1 ++ [%{"id" => "mac", "kind" => "client", "platforms" => ["macos"], "paths" => ["mac"], "delivery" => "release", "ui" => %{"macos" => %{"target" => %{"test_id_attribute" => "x"}}}}])
+      )
+
+    assert refused(macos) =~ "#/parts/7/ui/macos/target/test_id_attribute: only a web product names its test id attribute"
   end
 
   test "parse/2 checks the tree it is given, and only then" do

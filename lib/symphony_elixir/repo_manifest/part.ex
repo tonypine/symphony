@@ -59,10 +59,6 @@ defmodule SymphonyElixir.RepoManifest.Part do
   @platforms Map.new(~w(web ios android macos windows linux)a, &{Atom.to_string(&1), &1})
   @deliveries Map.new(~w(release deploy store publish none)a, &{Atom.to_string(&1), &1})
 
-  @doc "The platform a manifest names (`web`, `macos`, …), as an atom; nil for none Symphony knows."
-  @spec platform(String.t() | nil) :: platform() | nil
-  def platform(name), do: Map.get(@platforms, name)
-
   @doc "The part a validated `parts[]` entry declares."
   @spec from_document(map()) :: t()
   def from_document(%{"id" => id, "kind" => kind} = document) do

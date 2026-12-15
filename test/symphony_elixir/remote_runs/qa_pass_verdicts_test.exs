@@ -307,7 +307,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       assert :ok = host_run(ended(dev_server_block()))
 
       assert_received {:fixer_create, %{scope: @repo_key, component: "dev_server", description: description}}
-      assert description =~ "add it to the app product's `app.needs`"
+      assert description =~ "connect the app to it (`connections`, from the app to the server)"
     end
 
     test "a second ticket hitting the same break reuses the one fix ticket" do

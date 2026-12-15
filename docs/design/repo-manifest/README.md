@@ -28,7 +28,7 @@ v6 listed `products`. v7 lists what the software is made of, whether it ships or
   `cache`, `runtime`, `external`), `platforms` (`web`, `ios`, `android`, `macos`, `windows`,
   `linux`; left out: platform-independent), `framework`, `paths` (what it owns), `uses` (parts
   whose code it uses), `runs_in`, `ships_with` (the part it is delivered inside) or `delivery`
-  (`release`, `deploy`, `publish`, `none`), `build` (per platform), and the v6 blocks `app`, `ui`
+  (`release`, `deploy`, `store`, `publish`, `none`), `build` (per platform), and the v6 blocks `app`, `ui`
   and `catalog`. A `catalog` part lists the parts it shows (`catalogs`); it shares a platform with
   each, is never under test and never a QA pass's subject. A database, cache or queue may run a
   stock `service` image; an `external` part may name its `stand_in`.
