@@ -71,13 +71,39 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   @spec check_tree(map(), [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()})) ::
           :ok | {:error, [String.t()]}
   def check_tree(document, files, read_file \\ fn _file -> {:error, :not_read} end) do
-    claims = claims(document)
+    case document |> tree_findings(files, read_file) |> render() do
+      [] -> :ok
+      problems -> {:error, problems}
+    end
+  end
 
-    problems =
-      ownership_problems(claims, files, document) ++
-        workflow_problems(document, files) ++ job_problems(document, files, read_file) ++ stale_claims(document, files)
+  @typedoc """
+  One problem `check_tree/3` finds, keyed by what it is about, so two trees' findings compare: a
+  file no entry owns (`{:unowned, file}`), a file claims tie over (`{:tie, owners, file}`), or any
+  other problem (`{:problem, message}`).
+  """
+  @type finding :: {:unowned, String.t()} | {:tie, [String.t()], String.t()} | {:problem, String.t()}
 
-    if problems == [], do: :ok, else: {:error, problems}
+  @doc "The problems `check_tree/3` finds, one per file for ownership, unrendered."
+  @spec tree_findings(map(), [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()})) :: [finding()]
+  def tree_findings(document, files, read_file) do
+    workflows = workflow_problems(document, files) ++ job_problems(document, files, read_file)
+    others = workflows ++ stale_claims(document, files)
+    ownership_findings(claims(document), files, document) ++ Enum.map(others, &{:problem, &1})
+  end
+
+  @doc "The problems `findings` say, as `check_tree/3` words them: a file list per kind of ownership problem."
+  @spec render([finding()]) :: [String.t()]
+  def render(findings) do
+    unowned = for {:unowned, file} <- findings, do: file
+    ties = for {:tie, names, file} <- findings, do: {names, file}
+
+    unowned_problem(unowned) ++
+      (ties
+       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+       |> Enum.sort()
+       |> Enum.map(fn {names, tied} -> "#/parts: #{Enum.join(names, " and ")} claim #{hd(tied)}#{more(tied)} as long as each other; make one claim longer" end)) ++
+      for({:problem, message} <- findings, do: message)
   end
 
   @doc "The paths each owner of the map's `document` claims (`SymphonyElixir.RepoManifest.Ownership`)."
@@ -292,18 +318,13 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
     |> Enum.map(fn {path, [{first, _} | [{id, index} | _rest]]} -> "#/parts/#{index}/paths: #{id} and #{first} both claim #{path}; a path has one owner" end)
   end
 
-  defp ownership_problems(claims, files, document) do
+  defp ownership_findings(claims, files, document) do
     owned = Enum.map(files, &{&1, Ownership.find_owners(claims, &1)})
-    unowned = for {file, []} <- owned, do: file
+
     # A test file several scenarios share (the step that picks which run, say) reaches each of
     # them (`SymphonyElixir.RepoManifest.Reach`): only a tie with a part or entry is one owner too many.
-    ties = for {file, [_, _ | _] = owners} <- owned, not Enum.all?(owners, &match?({:scenario, _id}, &1)), do: {Enum.map(owners, &owner_name(&1, document)), file}
-
-    unowned_problem(unowned) ++
-      (ties
-       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-       |> Enum.sort()
-       |> Enum.map(fn {names, tied} -> "#/parts: #{Enum.join(names, " and ")} claim #{hd(tied)}#{more(tied)} as long as each other; make one claim longer" end))
+    for({file, []} <- owned, do: {:unowned, file}) ++
+      for {file, [_, _ | _] = owners} <- owned, not Enum.all?(owners, &match?({:scenario, _id}, &1)), do: {:tie, Enum.map(owners, &owner_name(&1, document)), file}
   end
 
   defp unowned_problem([]), do: []

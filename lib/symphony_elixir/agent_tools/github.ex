@@ -18,6 +18,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.MapRules
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketPullRequest
   alias SymphonyElixir.Workspace
@@ -599,23 +600,26 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   end
 
   # A branch that changes the repository's manifest since the base branch pushes one Symphony's
-  # loader takes (`RepoManifest.parse/2`, the read a run's dispatch makes of it, with the map
-  # checked against the branch's files): a refused one on the base branch would hold every run of
-  # the repository. A branch that leaves the manifest as the base has it still pushes files the map
-  # owns and workflows it lists (`RepoManifest.check_tree/2`), so a new file no part owns is refused
-  # at the push that adds it. Only what the branch adds is refused: a problem the base already has
-  # (a file main added that no part owns) is not the branch's to fix. A branch that removes the
-  # manifest, or whose unchanged manifest Symphony does not take, is not this guard's.
+  # loader takes (`RepoManifest.parse/2`, the read a run's dispatch makes of it): a refused one on
+  # the base branch would hold every run of the repository. Its map, changed or not, is checked
+  # against the branch's files (`RepoManifest.tree_findings/3`: files the map owns, workflows it
+  # lists), so a new file no part owns is refused at the push that adds it. Only what the branch
+  # adds is refused: a finding the tree it forked from (the merge-base with the base branch) already
+  # had, compared file by file, is not the branch's to fix. A branch that removes the manifest, or
+  # whose unchanged manifest Symphony does not take, is not this guard's.
   defp verify_manifest(workspace, branch, %{base_sha: base_sha}, opts) do
     ref = "refs/heads/#{branch}"
 
     with {:ok, changed} <- run_git(["diff", "--name-only", "#{base_sha}...#{ref}", "--", @manifest_path], workspace, opts),
-         {:ok, problems} <- manifest_problems(String.trim(changed) != "", tree_read(workspace, ref, opts)) do
-      case problems -- base_problems(tree_read(workspace, base_sha, opts)) do
+         {:ok, findings} <- branch_findings(String.trim(changed) != "", tree_read(workspace, ref, opts)) do
+      forked = fork_findings(workspace, base_sha, ref, opts)
+
+      case Enum.reject(findings, &(&1 in forked)) do
         [] -> :ok
-        added -> {:error, {:manifest_invalid, added}}
+        added -> {:error, {:manifest_invalid, MapRules.render(added)}}
       end
     else
+      {:error, {:manifest_invalid, _problems}} = refused -> refused
       _removed_or_unreadable -> :ok
     end
   end
@@ -628,24 +632,26 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  defp manifest_problems(true = _changed, {:ok, yaml, files, read_file}), do: {:ok, problems(yaml, files, read_file)}
-
-  defp manifest_problems(false = _changed, {:ok, yaml, files, read_file}) do
-    case RepoManifest.parse(yaml) do
-      {:ok, _manifest} -> {:ok, problems(yaml, files, read_file)}
-      {:error, _not_this_guards} -> :not_this_guards
+  # A changed manifest the loader refuses is refused whole; an unchanged one is not this guard's.
+  defp branch_findings(changed?, {:ok, yaml, files, read_file}) do
+    case {RepoManifest.parse(yaml), changed?} do
+      {{:ok, manifest}, _changed} -> {:ok, RepoManifest.tree_findings(manifest, files, read_file)}
+      {{:error, {:invalid, problems}}, true} -> {:error, {:manifest_invalid, problems}}
+      {{:error, _refused}, false} -> :not_this_guards
     end
   end
 
-  defp manifest_problems(_changed, _unreadable), do: :removed
+  defp branch_findings(_changed, _removed), do: :removed
 
-  defp base_problems({:ok, yaml, files, read_file}), do: problems(yaml, files, read_file)
-  defp base_problems(_no_manifest_at_base), do: []
-
-  defp problems(yaml, files, read_file) do
-    case RepoManifest.parse(yaml, tree: files, read_file: read_file) do
-      {:ok, _manifest} -> []
-      {:error, {:invalid, problems}} -> problems
+  # The findings of the tree the branch forked from: none when it cannot be read or holds no map
+  # Symphony takes.
+  defp fork_findings(workspace, base_sha, ref, opts) do
+    with {:ok, output} <- run_git(["merge-base", base_sha, ref], workspace, opts),
+         {:ok, yaml, files, read_file} <- tree_read(workspace, String.trim(output), opts),
+         {:ok, manifest} <- RepoManifest.parse(yaml) do
+      RepoManifest.tree_findings(manifest, files, read_file)
+    else
+      _none -> []
     end
   end
 

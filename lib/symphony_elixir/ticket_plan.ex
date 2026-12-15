@@ -200,12 +200,11 @@ defmodule SymphonyElixir.TicketPlan do
   # Against the repository's map: the plan names parts, all the map's, and each QA check names a
   # client the parts reach and one of its platforms (required of a check new to the plan). A map
   # that places no change (`RepoManifest.places_changes?/1`) asks for none: QA runs every playbook
-  # on such a change, routing no check by client. One Symphony cannot read refuses the plan: it is
-  # never taken as no map.
+  # on such a change, routing no check by client. Nor does one Symphony cannot read: a plan is never
+  # held on it (the ticket fixing the manifest included); the repository's runs are, at the
+  # dispatch gate, which shows it as "Invalid manifest".
   defp unmapped(_plan, _earlier, nil), do: []
-
-  defp unmapped(_plan, _earlier, :unreadable),
-    do: ["the repository's map on its base branch cannot be read, so the plan's parts cannot be checked: the manifest must be fixed on the base branch first"]
+  defp unmapped(_plan, _earlier, :unreadable), do: []
 
   defp unmapped(plan, earlier, %RepoManifest{} = map) do
     if RepoManifest.places_changes?(map), do: placed_parts(plan, earlier, map), else: []

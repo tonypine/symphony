@@ -747,7 +747,7 @@ it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `test
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
 statement a version changed counts only the proofs and waivers recorded after that version), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
-`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`, at most 30; asked for only against a map that places changes, and the plan refused when the map on the base branch cannot be read) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
+`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`, at most 30; asked for only against a map that places changes and Symphony can read: a refused manifest holds the repository's runs at the dispatch gate, never its plans) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
 something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
@@ -2414,7 +2414,8 @@ whose ids repeat or whose kinds and platforms do not fit, naming the place and t
 and `manifest_check` in a git workspace, also check the map against the tree: every tracked file
 has one owner (the longest matching path; scenarios may share a test file, and a change to it
 reaches each), every workflow is mapped, and no claimed path matches nothing; a push is refused
-only for the problems its branch adds, never for one the base branch already has. Its guards run in Symphony first, on
+only for the problems its branch adds, compared file by file with the tree it forked from (its
+merge-base with the base branch). Its guards run in Symphony first, on
 Symphony's clone of the repository at the PR
 head, fetched from the PR's branch, or from the PR's own head (`refs/pull/<number>/head`) when its
 branch is not known (`QaVerification.run_on_host/2`): the PR and CI checks, a carried pass, the
@@ -2619,8 +2620,8 @@ The QA agent:
   subject: a change reaching only a catalog gets machine checks only. The `cli` playbook also runs
   for a `## User walkthrough` section in the issue. A change reaching no client is skipped. With no
   map, or a map that owns none of a changed file, every enabled playbook runs, the reason saying
-  why, and walks every QA check of the plan: no check is routed by client or listed as not covered,
-  since nothing placed the change. The reach (parts, passes and catalogs) is recorded on the ticket (`reach.traced`). A change
+  why, and walks every QA check of the plan, in each pass when labels pick several: no check is
+  routed by client or listed as not covered, since nothing placed the change. The reach (parts, passes and catalogs) is recorded on the ticket (`reach.traced`). A change
   reaching several clients or platforms gets one QA run per pass, one after another, each placed by
   its platform with its own playbook and catalogs, and the playbooks no pass names in one run more;
   each pass's verdict is recorded (`qa_pass.judged`). The ticket's verdict combines them: a pass

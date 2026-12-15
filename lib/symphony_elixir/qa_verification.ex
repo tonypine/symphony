@@ -426,7 +426,8 @@ defmodule SymphonyElixir.QaVerification do
 
     case passes do
       [_first, _second | _rest] ->
-        run_each_pass(issue, {clone, head, proofs, not_covered}, opts, settings, pass_groups(playbooks, passes))
+        groups = pass_groups(playbooks, passes)
+        run_each_pass(issue, {clone, head, proofs, {placed?, not_covered}}, opts, settings, groups)
 
       one_or_none ->
         job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> routed_if(placed?, List.first(one_or_none))
@@ -459,12 +460,14 @@ defmodule SymphonyElixir.QaVerification do
   # run in one pass more. The passes run one after another; a pass that does not end (held, or its
   # run failed) ends the QA run there, and the next QA run runs every pass again: verdicts bind to
   # the head, so no pass's verdict is carried from one run to the next.
-  defp run_each_pass(issue, {clone, head, proofs, not_covered}, opts, settings, groups) do
+  # A change the map did not place (a label picked its passes) routes no check: each pass walks every
+  # one, so none is left to no pass.
+  defp run_each_pass(issue, {clone, head, proofs, {placed?, not_covered}}, opts, settings, groups) do
     checks = QaPreCheck.report_checks(proofs)
 
     ended =
       Enum.reduce_while(groups, {:ok, []}, fn {subject, playbooks}, {:ok, ended} ->
-        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> Map.update!(:run_id, &"#{&1}-#{run_id_suffix(subject)}") |> routed(subject)
+        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> Map.update!(:run_id, &"#{&1}-#{run_id_suffix(subject)}") |> routed_if(placed?, subject)
         pass = issue |> host_pass(job, playbooks, checks, opts) |> Map.merge(%{combined: true, not_covered: not_covered})
 
         case QaPass.dispatch(issue, job, pass, opts) do

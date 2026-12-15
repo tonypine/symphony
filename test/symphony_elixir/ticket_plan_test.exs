@@ -322,10 +322,10 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]))
     end
 
-    test "a map Symphony cannot read refuses the plan, and one that places no change asks for no parts", %{map: map} do
-      assert refusal(TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["server"]), map: :unreadable)) == [
-               "the repository's map on its base branch cannot be read, so the plan's parts cannot be checked: the manifest must be fixed on the base branch first"
-             ]
+    test "neither a map Symphony cannot read nor one that places no change holds the plan on its parts", %{map: map} do
+      # The dispatch gate holds the repository's runs on a refused manifest; the plan, the fixing
+      # ticket's included, goes through.
+      assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan, map: :unreadable)
 
       upgraded = %{map | raw: Map.put(map.raw || %{}, "upgraded_from", 6)}
       refute SymphonyElixir.RepoManifest.places_changes?(upgraded)

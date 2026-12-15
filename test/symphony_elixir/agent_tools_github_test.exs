@@ -629,6 +629,37 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
+  test "push_branch compares the map's problems file by file with the tree the branch forked from, never with main's tip" do
+    fixture = sync_fixture!("github-agent-push-manifest-fork")
+    manifest = ".symphony/manifest.yml"
+    map = "version: 7\nstatus: empty\nparts:\n  - {id: app, kind: library, paths: [lib]}\n"
+
+    try do
+      # The fork point holds two files no part owns.
+      commit_files!(fixture.upstream, %{manifest => map, "x.txt" => "x\n", "z.txt" => "z\n"}, "a map that owns neither")
+      git!(fixture.upstream, ["push", "origin", "main"])
+      git!(fixture.workspace, ["pull", "--quiet", "origin", "main"])
+
+      # Main goes on to add another; the branch never had it.
+      commit_files!(fixture.upstream, %{"w.txt" => "w\n"}, "another on main")
+      git!(fixture.upstream, ["push", "origin", "main"])
+
+      # Removing one of the fork's unowned files adds nothing, though the message for the rest differs.
+      git!(fixture.workspace, ["rm", "--quiet", "z.txt"])
+      git!(fixture.workspace, ["commit", "--quiet", "-m", "z gone"])
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      # A file the branch adds is refused, named alone.
+      commit_files!(fixture.workspace, %{"y.txt" => "y\n"}, "a new unowned file")
+      assert {:error, {:manifest_invalid, [problem]}} = GitHub.push_branch(fixture.context)
+      assert problem =~ "owns y.txt;"
+      refute problem =~ "x.txt"
+      refute problem =~ "w.txt"
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
   test "sync_base and push_branch refuse a branch that changes a protected path itself, unless a person pushed it" do
     fixture = sync_fixture!("github-agent-sync-base-protected")
 

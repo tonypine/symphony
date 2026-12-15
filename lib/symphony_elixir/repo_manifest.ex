@@ -123,23 +123,36 @@ defmodule SymphonyElixir.RepoManifest do
   @doc """
   The manifest of `repo_key` as its base branch holds it, in Symphony's clone of the repository
   (`SymphonyElixir.RemoteRuns.RepoClone`, read only: no clone is made): the map a plan's parts are
-  checked against and its slice is cut from. Nil when the repository has no clone or no manifest;
-  `:unreadable` when it has one Symphony cannot read (refused, or its base branch not in the
-  clone), so a check against the map is refused rather than skipped.
+  checked against and its slice is cut from. A base branch the clone does not hold yet is fetched
+  (`RepoClone.fetch_base/2`) and read again. Nil when the repository has no clone or no manifest;
+  `:unreadable` when the manifest there is one Symphony refuses, or the base cannot be read even
+  after the fetch. A refused manifest holds every run of the repository at the dispatch gate
+  ("Invalid manifest", `SymphonyElixir.Dispatch.HostHold`), where a person sees it; a plan is not
+  held on it (`SymphonyElixir.TicketPlan`).
   """
   @spec read_at_base(String.t() | nil) :: t | nil | :unreadable
   def read_at_base(repo_key) when is_binary(repo_key) do
-    with {:ok, clone} <- RepoClone.path(repo_key),
-         {:ok, %__MODULE__{} = manifest} <- read(clone, "origin/" <> Config.base_branch(repo_key)) do
-      manifest
-    else
-      {:error, :no_manifest} -> nil
-      {:error, {reason, _detail}} when reason in [:invalid, :git] -> :unreadable
-      _no_clone -> nil
+    case RepoClone.path(repo_key) do
+      {:ok, clone} -> read_base(clone, Config.base_branch(repo_key), :fetch)
+      {:error, _no_clone} -> nil
     end
   end
 
   def read_at_base(_repo_key), do: nil
+
+  defp fetched_base(clone, base) do
+    :ok = RepoClone.fetch_base(clone, base)
+    read_base(clone, base, :fetched)
+  end
+
+  defp read_base(clone, base, fetch?) do
+    case {read(clone, "origin/" <> base), fetch?} do
+      {{:ok, %__MODULE__{} = manifest}, _fetch} -> manifest
+      {{:error, :no_manifest}, _fetch} -> nil
+      {{:error, {:git, _not_fetched}}, :fetch} -> fetched_base(clone, base)
+      {{:error, _refused_or_unreadable}, _fetch} -> :unreadable
+    end
+  end
 
   @doc """
   Whether `manifest`'s map places a change: says which parts a changed file belongs to. A manifest
@@ -211,6 +224,15 @@ defmodule SymphonyElixir.RepoManifest do
   @spec check_tree(t, [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()}) | nil) ::
           :ok | {:error, {:invalid, [String.t()]}}
   def check_tree(%__MODULE__{} = manifest, files, read_file \\ nil) when is_list(files), do: tree(manifest, files, read_file)
+
+  @doc """
+  The problems of a loaded `manifest`'s map against `files`, one per file for ownership
+  (`SymphonyElixir.RepoManifest.MapRules.tree_findings/3`), so a tree's can be compared with
+  another's; none for a manifest upgraded from an older version.
+  """
+  @spec tree_findings(t, [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()})) :: [MapRules.finding()]
+  def tree_findings(%__MODULE__{raw: %{"upgraded_from" => _version}}, _files, _read_file), do: []
+  def tree_findings(%__MODULE__{raw: raw}, files, read_file), do: MapRules.tree_findings(raw, files, read_file)
 
   defp tree(_manifest, nil, _read_file), do: :ok
   defp tree(%__MODULE__{raw: %{"upgraded_from" => _version}}, _files, _read_file), do: :ok

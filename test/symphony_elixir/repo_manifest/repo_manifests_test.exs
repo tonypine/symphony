@@ -197,7 +197,8 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
             {["test/support/stubs/cloudflare.py"], ["linux-host-e2e"]},
             {["scripts/ci/host-e2e-gate.sh"], host_jobs},
             {[".github/actions/reached-scenarios/action.yml"], host_jobs ++ ["ui-adapters-conformance"]},
-            {["lib/symphony_elixir/phase_steps/end_to_end_tests.ex"], ["mac-host-e2e"]},
+            # The End-to-end tests step is the runner's own code: a change to it reaches the runner.
+            {["lib/symphony_elixir/phase_steps/end_to_end_tests.ex"], host_jobs ++ ["ui-adapters-conformance"]},
             {["docs/ci.md"], []}
           ] do
         assert reached.(files) == scenarios, inspect(files)
@@ -216,8 +217,11 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert called_by["lib/symphony_elixir/phase_steps.ex"] == ["runner"]
       assert host_jobs -- reached.("lib/symphony_elixir/phase_steps.ex") == []
       assert host_jobs -- reached.("lib/symphony_elixir/qa_agent/steps.ex") == []
-      refute Map.has_key?(called_by, "lib/symphony_elixir/step_list.ex")
-      assert reached.("lib/symphony_elixir/step_list.ex") == []
+      # The step list, which the runner's End-to-end tests step calls, reaches them; its inputs, called
+      # only through it, do not.
+      assert called_by["lib/symphony_elixir/step_list.ex"] == ["runner"]
+      refute Map.has_key?(called_by, "lib/symphony_elixir/step_list/inputs.ex")
+      assert reached.("lib/symphony_elixir/step_list/inputs.ex") == []
       assert reached.("lib/symphony_elixir/ticket_plan.ex") == []
     end
 
