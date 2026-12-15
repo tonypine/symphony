@@ -545,7 +545,7 @@ struct SettingsView: View {
     private var ledgerBlock: some View {
         SettingsGroup(
             "Ledger (saved in symphony.yml)",
-            footer: "ledger.artifact_max_bytes (default 25 MB), ledger.prompt_brief_enabled (default on) and "
+            footer: "ledger.artifact_max_bytes (default 50 MB), ledger.prompt_brief_enabled (default on) and "
                 + "ledger.prompt_brief_max_tokens (default 50,000 tokens). Save checks symphony.yml with symphony "
                 + "check first; Symphony reads them on its next stored file and agent prompt, no restart needed."
         ) {

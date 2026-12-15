@@ -106,6 +106,7 @@ export function cropPng(bytes, frame) {
   const top = Math.max(0, Math.floor(frame.y));
   const right = Math.min(image.width, Math.ceil(frame.x + frame.width));
   const bottom = Math.min(image.height, Math.ceil(frame.y + frame.height));
+  if (right - left === image.width && bottom - top === image.height) return { bytes, x: 0, y: 0, width: image.width, height: image.height };
   if (right <= left || bottom <= top) throw new AdapterError("not_found", `the region ${JSON.stringify(frame)} is off the screen (${image.width} by ${image.height} pixels)`);
   const rows = image.rows.slice(top, bottom).map((row) => row.subarray(left * image.pixelBytes, right * image.pixelBytes));
   return { bytes: encodePng({ ...image, width: right - left, height: bottom - top, rows }), x: left, y: top, width: right - left, height: bottom - top };

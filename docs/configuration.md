@@ -3419,13 +3419,13 @@ file found missing from the store is answered as unavailable (the artifacts API'
 
 ```yaml
 ledger:
-  artifact_max_bytes: 26214400
+  artifact_max_bytes: 52428800
   prompt_brief_enabled: true
   prompt_brief_max_tokens: 50000
 ```
 
-- `artifact_max_bytes` (default `26214400`, 25 MB): the largest file Symphony stores as an
-  artifact; a larger one is refused.
+- `artifact_max_bytes` (default `52428800`, 50 MB): the largest file Symphony stores as an
+  artifact; a larger one is refused. A picture of a whole 5120×2880 QA screen is 14 to 19 MB.
 
 - `prompt_brief_enabled` (default `true`): every agent prompt that carries the ticket's state also
   carries a summary of the ticket's whole history, read from its ledger, after the ticket state:

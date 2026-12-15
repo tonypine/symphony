@@ -98,7 +98,7 @@ final class SettingsUIManifestTests: XCTestCase {
             try LedgerSettings.updating(
                 $0,
                 from: LedgerSettings(),
-                to: LedgerSettings(maxBytes: 52_428_800, briefEnabled: false, briefMaxTokens: 80_000)
+                to: LedgerSettings(maxBytes: 67_108_864, briefEnabled: false, briefMaxTokens: 80_000)
             )
         }, from: yaml)
         yaml = try record("setting the status report's model, cadence and triggers", {

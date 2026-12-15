@@ -23,7 +23,7 @@ final class LedgerSettingsTests: XCTestCase {
     }
 
     func testMissingAndNullKeysReadAsSymphonysDefaults() throws {
-        let defaults = LedgerSettings(maxBytes: 26_214_400, briefEnabled: true, briefMaxTokens: 50_000)
+        let defaults = LedgerSettings(maxBytes: 52_428_800, briefEnabled: true, briefMaxTokens: 50_000)
         XCTAssertEqual(LedgerSettings(), defaults)
         XCTAssertEqual(try LedgerSettings.values(in: ""), defaults)
         XCTAssertEqual(try LedgerSettings.values(in: "ledger:\n"), defaults)
@@ -38,7 +38,7 @@ final class LedgerSettingsTests: XCTestCase {
     }
 
     func testReadsUnderscoredNumbers() throws {
-        XCTAssertEqual(try LedgerSettings.values(in: "ledger:\n  artifact_max_bytes: 52_428_800\n"), LedgerSettings(maxBytes: 52_428_800))
+        XCTAssertEqual(try LedgerSettings.values(in: "ledger:\n  artifact_max_bytes: 67_108_864\n"), LedgerSettings(maxBytes: 67_108_864))
     }
 
     func testRefusesValuesItCannotRead() {
@@ -72,10 +72,10 @@ final class LedgerSettingsTests: XCTestCase {
 
     func testRewritesOnlyTheChangedLineKeepingItsComment() throws {
         var cap = configSettings
-        cap.maxBytes = 52_428_800
+        cap.maxBytes = 67_108_864
         XCTAssertEqual(
             changedLines(config, try LedgerSettings.updating(config, from: configSettings, to: cap)),
-            ["  artifact_max_bytes: 52428800  # screenshots stay small"]
+            ["  artifact_max_bytes: 67108864  # screenshots stay small"]
         )
         XCTAssertEqual(try LedgerSettings.updating(config, from: configSettings, to: configSettings), config)
 
@@ -108,9 +108,9 @@ final class LedgerSettingsTests: XCTestCase {
             try LedgerSettings.updating(
                 "issues:\n  provider: linear\n",
                 from: LedgerSettings(),
-                to: LedgerSettings(maxBytes: 52_428_800)
+                to: LedgerSettings(maxBytes: 67_108_864)
             ),
-            "issues:\n  provider: linear\nledger:\n  artifact_max_bytes: 52428800\n"
+            "issues:\n  provider: linear\nledger:\n  artifact_max_bytes: 67108864\n"
         )
     }
 
@@ -134,20 +134,20 @@ final class LedgerSettingsTests: XCTestCase {
     func testOnlyAMovedStepperChangesItsSetting() {
         let loaded = LedgerSettings(maxBytes: 1_600_000)
         XCTAssertEqual(loaded.setting(maxMegabytes: 2), loaded)
-        XCTAssertEqual(loaded.setting(maxMegabytes: 50), LedgerSettings(maxBytes: 52_428_800))
+        XCTAssertEqual(loaded.setting(maxMegabytes: 64), LedgerSettings(maxBytes: 67_108_864))
 
         let summaryOff = LedgerSettings(briefEnabled: false, briefMaxTokens: 9)
-        XCTAssertEqual(summaryOff.setting(maxMegabytes: 50), LedgerSettings(maxBytes: 52_428_800, briefEnabled: false, briefMaxTokens: 9))
+        XCTAssertEqual(summaryOff.setting(maxMegabytes: 64), LedgerSettings(maxBytes: 67_108_864, briefEnabled: false, briefMaxTokens: 9))
     }
 
     // MARK: The file
 
-    /// The operator changes the size cap to 50 MB: symphony.yml holds the new value.
+    /// The operator changes the size cap to 64 MB: symphony.yml holds the new value.
     func testFileWriteRunsTheCheckOnTheNewTextFirst() async throws {
         let url = try writeConfig()
         let file = SymphonyConfigFile(path: url.path)
         let loaded = try file.readLedgerSettings()
-        let new = loaded.setting(maxMegabytes: 50)
+        let new = loaded.setting(maxMegabytes: 64)
         var checked: String?
 
         let result = try await file.writeLedgerSettings(new, from: loaded) { path in
@@ -158,8 +158,8 @@ final class LedgerSettingsTests: XCTestCase {
         XCTAssertEqual(result, .passed)
         let written = try String(contentsOf: url, encoding: .utf8)
         XCTAssertEqual(checked, written)
-        XCTAssertEqual(changedLines(config, written), ["  artifact_max_bytes: 52428800  # screenshots stay small"])
-        XCTAssertEqual(try file.readLedgerSettings(), LedgerSettings(maxBytes: 52_428_800, briefMaxTokens: 40_000))
+        XCTAssertEqual(changedLines(config, written), ["  artifact_max_bytes: 67108864  # screenshots stay small"])
+        XCTAssertEqual(try file.readLedgerSettings(), LedgerSettings(maxBytes: 67_108_864, briefMaxTokens: 40_000))
     }
 
     func testFileWriteLeavesTheFileWhenTheCheckFails() async throws {

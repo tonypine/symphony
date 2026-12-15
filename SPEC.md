@@ -1196,7 +1196,7 @@ An ingest names a source file and the ticket, run, label and kind. The source mu
 file, not a symlink, whose resolved path is under one of the folders an agent writes (by default
 the repo's workspace root and the agent temp folders); anything else is refused before a byte is
 read, because an agent chooses the source and Symphony runs outside the agent sandbox. A file over
-the size cap (`ledger.artifact_max_bytes`, 25 MiB by default, read on each ingest) is refused. The mime comes from the bytes: PNG and JPEG by their magic bytes;
+the size cap (`ledger.artifact_max_bytes`, 50 MiB by default, read on each ingest) is refused. The mime comes from the bytes: PNG and JPEG by their magic bytes;
 a UTF-8 `.jsonl` file whose first line is a JSON object is `application/x-ndjson`; UTF-8 `.md` is
 `text/markdown`; UTF-8 `.txt` and `.log` are `text/plain`; anything else is
 `application/octet-stream`. A `screenshot` that is not PNG or JPEG, or a `transcript` that is not

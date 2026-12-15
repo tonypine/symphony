@@ -29,7 +29,7 @@ test("a whole 5120 by 2880 screen is cut within a few seconds", () => {
   const row = Buffer.from(Array.from({ length: 5120 * 4 }, (_byte, index) => (index * 7) & 0xff));
   const screen = encodePng({ width: 5120, height: 2880, colour: 6, rows: Array.from({ length: 2880 }, () => row) });
   const startedAt = Date.now();
-  assert.equal(cropPng(screen, { x: 0, y: 0, width: 5120, height: 2880 }).width, 5120);
+  assert.equal(cropPng(screen, { x: 0, y: 0, width: 5120, height: 2880 }).bytes, screen, "the whole picture is the one taken, not written again");
   assert.ok(Date.now() - startedAt < 10_000, `${Date.now() - startedAt} ms`);
 });
 
