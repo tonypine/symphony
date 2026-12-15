@@ -12,7 +12,9 @@ defmodule SymphonyElixir.TicketItems do
   or command). An item is `:open` until a run of its kind answers it, then `:answered`, once.
 
   A Code Review or QA verdict is refused while one of the run kind's items is open
-  (`SymphonyElixir.ReviewAgent.Verdict`, `SymphonyElixir.QaAgent.Verdict`).
+  (`SymphonyElixir.ReviewAgent.Verdict`, `SymphonyElixir.QaAgent.Verdict`), and so is an
+  implementation or rework run's hand-off: its `code` or `handoff` step ending `passed`
+  (`SymphonyElixir.AgentTools.TicketLedger`).
 
   Every read takes the ticket's issue id or the events a caller already holds.
   """

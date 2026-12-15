@@ -6124,7 +6124,8 @@ Scoped GitHub tool extension contract:
   MUST be recorded as an item, never only as text in that run's prompt; the run's prompt MUST say
   only to fetch its items. `ticket_record` MUST refuse an `item.answered` naming no item of the
   ticket, another run kind's item, or one answered already. A Code Review or QA verdict MUST be
-  refused while one of its run kind's items is open, naming the open ids. `ticket_repo` MUST read the repository
+  refused while one of its run kind's items is open, naming the open ids, and so MUST an
+  implementation or rework run's hand-off (its `code` or `handoff` step ending `passed`). `ticket_repo` MUST read the repository
   through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
   GitHub repository, base branch and workflow source, or an error when the record names no
   configured repository. `ticket_plan` MUST only read: every ask, the

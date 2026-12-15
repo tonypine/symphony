@@ -886,6 +886,24 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {false, %{"error" => %{"reason" => "already_answered"}}} = call("ticket_record", answer.("i1"), review)
     end
 
+    test "a coding run's code or handoff step does not pass while one of its items is open", ctx do
+      {:ok, _events} = SymphonyElixir.TicketItems.record(@repo_key, @issue_id, [%{run_kind: "rework", text: "Keep the old column."}], "after_qa_fail")
+      rework = session(ctx, workspace: nil)
+      ended = fn step_id, outcome -> %{"type" => "step.completed", "payload" => %{"step_id" => step_id, "mode" => "delegated", "title" => step_id, "outcome" => outcome}} end
+
+      for step_id <- ["code", "handoff"] do
+        assert {false, %{"error" => %{"reason" => "items_open", "open" => ["i3"], "message" => message}}} = call("ticket_record", ended.(step_id, "passed"), rework)
+        assert message =~ "i3 are still open"
+      end
+
+      assert {true, _skipped} = call("ticket_record", ended.("code", "skipped") |> put_in(["payload", "reason"], "Nothing to change."), rework)
+      assert {true, _review} = call("ticket_record", ended.("code", "passed"), session(ctx, run_kind: "implementation", workspace: nil))
+
+      answer = %{"type" => "item.answered", "payload" => %{"item_id" => "i3", "answer" => "It stays.", "evidence" => "lib/a.ex:3"}}
+      assert {true, _answered} = call("ticket_record", answer, rework)
+      assert {true, _passed} = call("ticket_record", ended.("handoff", "passed"), rework)
+    end
+
     test "a session with no ticket reads no items", ctx do
       assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call("ticket_items", %{}, session(ctx, issue: nil))
     end

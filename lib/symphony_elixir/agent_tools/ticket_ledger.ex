@@ -10,7 +10,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   `ticket_items` reads the items the run's kind must answer (`SymphonyElixir.TicketItems`), which
   it answers with `ticket_record`'s `item.answered`; an answer to no item of the ticket
   (`unknown_item`), to another run kind's (`not_allowed`) or to one answered already
-  (`already_answered`) is refused.
+  (`already_answered`) is refused. A `step.completed` of the step `code` or `handoff` `passed` is
+  refused while one of the run kind's items is open (`items_open`, naming them).
   `ticket_repo` reads the repository the ticket's record belongs to: its key, GitHub repository,
   base branch and workflow (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`).
 
@@ -321,6 +322,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
          :ok <- item(type, payload, stored, run_kind),
          :ok <- paused_on(type, payload, ticket, context),
          :ok <- tests_hold_handoff(type, payload, ticket, context),
+         :ok <- items_hold_handoff(type, payload, stored, run_kind),
          :ok <- proof_test(type, payload, context),
          {:ok, parent} <- parent(type, Map.get(args, "parent"), stored),
          {:ok, sources} <- sources(type, Map.get(args, "artifacts"), context),
@@ -513,6 +515,27 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   defp tests_hold_handoff(_type, _payload, _ticket, _context), do: :ok
+
+  # A coding run hands off (its `code` or `handoff` step `passed`) only once it answered every item
+  # of its run kind (`SymphonyElixir.TicketItems`), as a review's or QA's verdict waits on theirs.
+  # Read from Symphony's record at the call, so a run on a host is held the same way.
+  defp items_hold_handoff("step.completed" = type, %{step_id: step_id, outcome: "passed"}, stored, run_kind) when step_id in ["code", "handoff"] do
+    case TicketItems.open_ids(stored, run_kind) do
+      [] ->
+        :ok
+
+      open ->
+        refusal(
+          "items_open",
+          "This run's items #{Enum.join(open, ", ")} are still open. Read them with ticket_items, answer each with ticket_record `item.answered`, then end the step again.",
+          type,
+          nil,
+          %{"open" => open}
+        )
+    end
+  end
+
+  defp items_hold_handoff(_type, _payload, _stored, _run_kind), do: :ok
 
   defp unknown_question(type, id, question) do
     why = if question, do: "is not a question this run asked that is still open or answered", else: "is not a question of this ticket"
