@@ -162,11 +162,16 @@ parts:
           run: make -C macos release-pair
           artifact: macos/build/release-pair/feed
           source: "test/support/macos_release/release_pair.py (<out>/feed/)"
+        - name: qa app
+          run: make -C macos qa-app
+          artifact: macos/build/Symphony.app
+          source: "macos/Makefile qa-app"
     ui:
       macos:
         adapter: macos-appium
         app_id: com.tonypine.symphony.bar
         target:
+          build: qa app
           update:
             feed_url_env: SYMPHONY_BAR_UPDATE_URL
             relaunch_env: SYMPHONY_UPDATE_OPEN

@@ -4,7 +4,9 @@ driver protocol over the same connection once the agent answers 101, then each p
 through GET /run/ui-session/evidence on the same socket.
 
     python3 -I scripts/ci/host-e2e/ui_session.py --socket <desktop.sock> --tree <adapter tree> \\
-        --bundle-id com.apple.TextEdit --pass <pass id> --picture <out.png>
+        --bundle-id <id> --app-path <App.app> --pass <pass id> --picture <out.png>
+
+The app is started by its path, as a QA pass starts the build its run made in the sandbox's home.
 
 It says hello, starts the app, looks, reads the look's picture back (a PNG) into --picture, stops
 the app and closes the session. Any refusal, protocol error or picture that is not a PNG fails it
@@ -117,13 +119,13 @@ def fetch_evidence(socket_path, evidence_pass, name, timeout):
     return body
 
 
-def run_session(socket_path, tree, bundle_id, pass_id, picture_path, timeout=300, log=print):
-    """Says hello, starts bundle_id, looks, reads the look's picture back into picture_path and stops
+def run_session(socket_path, tree, target, pass_id, picture_path, timeout=300, log=print):
+    """Says hello, starts target (`bundle_id`, `app_path`), looks, reads the look's picture back into picture_path and stops
     the app. Answers the look's size."""
     request = {
         "adapter": "macos-appium",
         "tree": tree,
-        "target": {"bundle_id": bundle_id},
+        "target": {"bundle_id": target["bundle_id"]},
         "evidence_dir": "/tmp/symphony-ui-evidence",
         "pass_id": pass_id,
     }
@@ -135,7 +137,7 @@ def run_session(socket_path, tree, bundle_id, pass_id, picture_path, timeout=300
         log(f"hello: {hello.get('adapter')} {hello.get('version')}, protocol {hello.get('protocol')}")
         if hello.get("adapter") != "macos-appium":
             raise SessionFailed(f"hello: answered by {hello.get('adapter')!r}")
-        started = session.call("start", {"target": {"bundle_id": bundle_id}})
+        started = session.call("start", {"target": target})
         log(f"start: {json.dumps(started)}")
         look = session.call("look", {"depth": 2})
         log(f"look: {look.get('picture')} {look.get('width')}x{look.get('height')}")
@@ -156,12 +158,14 @@ def main(argv=None):
     parser.add_argument("--socket", required=True)
     parser.add_argument("--tree", required=True)
     parser.add_argument("--bundle-id", required=True)
+    parser.add_argument("--app-path", required=True)
     parser.add_argument("--pass", dest="pass_id", required=True)
     parser.add_argument("--picture", required=True)
     parser.add_argument("--timeout", type=float, default=300)
     arguments = parser.parse_args(argv)
     try:
-        run_session(arguments.socket, arguments.tree, arguments.bundle_id, arguments.pass_id, arguments.picture, arguments.timeout)
+        target = {"bundle_id": arguments.bundle_id, "app_path": arguments.app_path}
+        run_session(arguments.socket, arguments.tree, target, arguments.pass_id, arguments.picture, arguments.timeout)
     except (SessionFailed, OSError, ValueError, KeyError, AttributeError, TypeError) as error:
         print(f"ui session: {error}", file=sys.stderr)
         return 1
