@@ -16,12 +16,13 @@ defmodule SymphonyElixir.UiDriver.Session do
   here: a `stale` handle is the caller's to look up again. A result that doesn't match the
   protocol is an `adapter_fault`, so no field the protocol doesn't name reaches a tool.
 
-  A line longer than `max_line_bytes` ends the session: calls in flight answer
-  `adapter_fault` naming the limit, and the process stops with `{:shutdown, :adapter_fault}`.
+  A line longer than `max_line_bytes` ends the session: its stream is closed, and calls in flight
+  and every later call answer `adapter_fault` naming the limit.
 
   The session ends with its stream: when the adapter exits or the socket closes, calls in flight
-  and every later call answer `adapter_gone`, and the process stops with
-  `{:shutdown, :adapter_gone}`. It also ends when its owner (the process that opened it) does.
+  and every later call answer `adapter_gone` with how it ended, the same code and detail each
+  time. An ended session's process stays, holding only that answer, until `close/1` or its owner
+  (the process that opened it) ends, which also ends a session that has not ended.
   A relayed adapter's host agent writes how the adapter ended as the stream's last line (the
   `$/ended` notification): the `adapter_gone` detail then says its exit status and the last of its
   stderr (at most 1,200 characters, its end), as in "the adapter exited with status 1: Error:
@@ -169,8 +170,8 @@ defmodule SymphonyElixir.UiDriver.Session do
   def handle_call({:hello, hello}, _from, state), do: {:reply, :ok, %{state | hello: hello}}
   def handle_call(:hello, _from, state), do: {:reply, state.hello, state}
 
-  # The stream ended before hello was asked: hello is answered with why, then the session stops.
-  def handle_call({:call, _method, _params, _timeout_ms}, _from, %{gone: {error, reason}} = state), do: {:stop, {:shutdown, reason}, {:error, error}, state}
+  # An ended session answers every call with how it ended.
+  def handle_call({:call, _method, _params, _timeout_ms}, _from, %{gone: error} = state) when error != nil, do: {:reply, {:error, error}, state}
 
   def handle_call({:call, method, params, timeout_ms}, from, state) do
     case Protocol.validate_params(method, params) do
@@ -212,10 +213,13 @@ defmodule SymphonyElixir.UiDriver.Session do
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl GenServer
-  def terminate(_reason, %{stream: stream, transport: transport}) do
-    if transport == :tcp, do: :gen_tcp.close(stream), else: close_port(stream)
+  def terminate(_reason, state) do
+    close_stream(state)
     :ok
   end
+
+  defp close_stream(%{transport: :tcp, stream: socket}), do: :gen_tcp.close(socket)
+  defp close_stream(%{stream: port}), do: close_port(port)
 
   defp close_port(port) do
     Port.close(port)
@@ -231,7 +235,7 @@ defmodule SymphonyElixir.UiDriver.Session do
 
     if Enum.any?([unfinished | lines], &(byte_size(&1) > state.max_line_bytes)) do
       detail = "the adapter sent a line longer than #{state.max_line_bytes} bytes"
-      end_session(%{state | buffer: ""}, %{code: :adapter_fault, detail: detail}, :adapter_fault)
+      end_session(%{state | buffer: ""}, %{code: :adapter_fault, detail: detail})
     else
       lines |> Enum.reject(&(&1 == "")) |> Enum.reduce(%{state | buffer: unfinished}, &answer/2) |> end_when_launcher_ended()
     end
@@ -272,21 +276,20 @@ defmodule SymphonyElixir.UiDriver.Session do
     end
   end
 
-  defp end_session(state, detail) when is_binary(detail), do: end_session(state, gone(detail), :adapter_gone)
+  # The first end is the session's: its stream is closed, the calls in flight and every later one
+  # (hello among them, for an adapter that died at its start) are answered with it, and the
+  # stream's later end messages (a port's exit, then its EXIT) change nothing.
+  defp end_session(state, detail) when is_binary(detail), do: end_session(state, gone(detail))
+  defp end_session(%{gone: error} = state, _error) when error != nil, do: {:noreply, state}
 
-  # A stream that ends while the session opens, before its hello is asked (an adapter that died at
-  # its start), keeps the session until that call, which it answers with why; the stream's later
-  # end messages (a port's exit, then its EXIT) change nothing.
-  defp end_session(%{gone: {_, _}} = state, _error, _reason), do: {:noreply, state}
-  defp end_session(%{hello: nil, pending: pending, gone: nil} = state, error, reason) when map_size(pending) == 0, do: {:noreply, %{state | gone: {error, reason}}}
-
-  defp end_session(state, error, reason) do
+  defp end_session(state, error) do
     Enum.each(state.pending, fn {_id, %{from: from, timer: timer}} ->
       Process.cancel_timer(timer)
       GenServer.reply(from, {:error, error})
     end)
 
-    {:stop, {:shutdown, reason}, %{state | pending: %{}}}
+    close_stream(state)
+    {:noreply, %{state | pending: %{}, gone: error}}
   end
 
   defp gone(detail), do: %{code: :adapter_gone, detail: detail}

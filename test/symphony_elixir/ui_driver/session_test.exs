@@ -147,40 +147,42 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
     test "a line longer than the limit ends the session as an adapter fault naming it" do
       fake = FakeAdapter.scripted([hello(), {"status", {:raw, String.duplicate("x", 3_000)}}])
       {:ok, session} = Session.open(fake.connect, max_line_bytes: 2_048)
-      monitor = Process.monitor(session)
-      assert {:error, %{code: :adapter_fault, detail: "the adapter sent a line longer than 2048 bytes"}} = Session.call(session, "status", %{}, 1_000)
-      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_fault}}
+      fault = %{code: :adapter_fault, detail: "the adapter sent a line longer than 2048 bytes"}
+      assert {:error, ^fault} = Session.call(session, "status", %{}, 1_000)
+      assert {:error, ^fault} = Session.call(session, "status", %{}, 1_000)
     end
 
     test "an unfinished line past the limit ends the session too" do
       fake = FakeAdapter.scripted([hello()])
       {:ok, session} = Session.open(fake.connect, max_line_bytes: 2_048)
-      monitor = Process.monitor(session)
       stream = :sys.get_state(session).stream
       send(session, {:tcp, stream, String.duplicate("x", 1_500)})
       send(session, {:tcp, stream, String.duplicate("x", 1_500)})
-      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_fault}}
+      assert {:error, %{code: :adapter_fault, detail: "the adapter sent a line longer than 2048 bytes"}} = Session.call(session, "status", %{}, 1_000)
     end
   end
 
   describe "the stream's end" do
-    test "answers the call in flight and every later call with adapter_gone" do
+    test "answers the call in flight and every later call with how it ended, until it is closed" do
       {_fake, session} = open!([{"status", :close}])
+      gone = %{code: :adapter_gone, detail: "the adapter closed its stream"}
+      assert {:error, ^gone} = Session.call(session, "status", %{}, 1_000)
+      assert {:error, ^gone} = Session.call(session, "status", %{}, 1_000)
+      assert {:error, ^gone} = Session.call(session, "screenshot", %{}, 1_000)
       monitor = Process.monitor(session)
-      assert {:error, %{code: :adapter_gone, detail: "the adapter closed its stream"}} = Session.call(session, "status", %{}, 1_000)
-      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_gone}}
-      assert {:error, %{code: :adapter_gone}} = Session.call(session, "status", %{}, 1_000)
+      Session.close(session)
+      assert_receive {:DOWN, ^monitor, :process, ^session, :normal}
+      assert {:error, %{code: :adapter_gone, detail: "the adapter's session has ended"}} = Session.call(session, "status", %{}, 1_000)
     end
 
     test "says how a relayed adapter ended, as its host agent's last line says, in the call in flight" do
       ended = ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 1","stderr":"Error: EACCES: permission denied"}})
       {_fake, session} = open!([{"status", {:raw, "\n" <> ended}}, {"status", :close}])
-      monitor = Process.monitor(session)
       # The line answers no call: the first times out.
       assert {:error, %{code: :timeout}} = Session.call(session, "status", %{}, 100)
       detail = "the adapter exited with status 1: Error: EACCES: permission denied"
       assert {:error, %{code: :adapter_gone, detail: ^detail}} = Session.call(session, "status", %{}, 1_000)
-      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_gone}}
+      assert {:error, %{code: :adapter_gone, detail: ^detail}} = Session.call(session, "status", %{}, 1_000)
     end
 
     test "an adapter that died before hello fails it with how it ended, its stderr's end at most 1,200 characters" do
@@ -201,12 +203,12 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
     test "a stream that ends before hello is asked answers hello with its first end, whatever ends come after" do
       fake = FakeAdapter.scripted([])
       {:ok, session} = GenServer.start(Session, {fake.connect, self(), 1_024})
-      monitor = Process.monitor(session)
       stream = :sys.get_state(session).stream
       send(session, {:tcp_closed, stream})
       send(session, {:EXIT, stream, :normal})
       assert {:error, %{code: :adapter_gone, detail: "the adapter closed its stream"}} = Session.call(session, "hello", %{"protocol" => 3}, 1_000)
-      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_gone}}
+      assert {:error, %{code: :adapter_gone, detail: "the adapter closed its stream"}} = Session.call(session, "status", %{}, 1_000)
+      Session.close(session)
     end
 
     test "ends the session when its owner ends" do
@@ -329,7 +331,11 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       {adapter, 0} = System.cmd("/usr/bin/pgrep", ["-P", "#{launcher}"])
       on_exit(fn -> System.cmd("/bin/kill", ["-9", String.trim(adapter)], stderr_to_stdout: true) end)
       System.cmd("/bin/kill", ["-9", "#{launcher}"])
-      assert {:error, %{code: :adapter_gone, detail: "the adapter's launcher ended with status 137"}} = Session.call(session, "status", %{}, 5_000)
+      gone = %{code: :adapter_gone, detail: "the adapter's launcher ended with status 137"}
+      # Whether this call is in flight at the end or comes after it, it is answered with the end.
+      assert {:error, ^gone} = Session.call(session, "status", %{}, 5_000)
+      wait_until(fn -> :sys.get_state(session).gone != nil end)
+      assert {:error, ^gone} = Session.call(session, "status", %{}, 5_000)
     end
 
     test "an adapter the launcher cannot run or find is named so", %{folder: folder} do
