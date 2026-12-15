@@ -288,15 +288,16 @@ func (v *VM) address(ctx context.Context) string {
 }
 
 // Create clones the image into the VM for owner, gives it settings (its disk only grows from the
-// image's), keeps owner beside it, starts it through its launchd job, waits for the guest's agent
-// and runs userData (Symphony's provisioning script) in it as root. It then restarts the VM, its
-// disk synced first: the script made the desktop user macOS logs in at boot, and installed the host
+// image's), starts it through its launchd job, waits for the guest's agent and runs userData
+// (Symphony's provisioning script) in it as root. Once the script's writes are synced it keeps owner
+// beside the VM, and restarts the VM: the script made the desktop user macOS logs in at boot, and installed the host
 // agent's daemon, which starts at boot (the script does not start it, so a restart never cuts the
 // agent's enrolment short). The script's output, a success's too, goes to Log.
 //
-// A creation that fails after the clone and before the script's writes are synced removes the VM and
-// its owner file (removeFailedVM): a VM kept with its owner but no agent would be taken for this
-// machine's own at the next prepare, and never made again. The error says why it failed, the
+// A creation that fails after the clone and before the owner is kept removes the VM, its launchd
+// job and any owner file (removeFailedVM): a VM kept with its owner but no agent would be taken for
+// this machine's own at the next prepare, and never made again. A creation cut short (the agent
+// ended, the Mac lost power) leaves a VM with no owner file, which the next prepare replaces. The error says why it failed, the
 // script's output with it. A restart that fails after that keeps the VM: its agent starts at its
 // next boot.
 func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) (err error) {
@@ -315,9 +316,6 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 	if err := v.set(ctx, settings); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
-	if err := os.WriteFile(v.ownerPath(), []byte(owner.Notes()+"\n"), 0o600); err != nil {
-		return fmt.Errorf("creating the host VM: %w", err)
-	}
 	if err := v.EnsureAutoStart(ctx); err != nil {
 		return err
 	}
@@ -333,6 +331,11 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 	if _, err := v.Run.Run(ctx, "", v.Tart, "exec", v.Name, "/bin/sync"); err != nil {
 		return fmt.Errorf("provisioning the host VM: %w", err)
 	}
+	// Only a provisioned VM is owner's: one the agent stopped making (it ended, the Mac lost power)
+	// has no owner file, so the next prepare replaces it.
+	if err := os.WriteFile(v.ownerPath(), []byte(owner.Notes()+"\n"), 0o600); err != nil {
+		return fmt.Errorf("creating the host VM: %w", err)
+	}
 	provisioned = true
 	if err := v.Restart(ctx); err != nil {
 		return err
@@ -340,19 +343,24 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 	return v.awaitGuest(ctx)
 }
 
-// removeFailedVM removes the VM a creation that failed with failure left, and its owner file, so
-// the next prepare makes it again. failure is kept; one that could not be removed says so too.
+// removeFailedVM removes the VM a creation that failed with failure left, its launchd job (which
+// launchd would start again at the next login) and any owner file, so the next prepare makes it again. failure is kept; one that could not be removed says so too.
 func (v *VM) removeFailedVM(ctx context.Context, failure error) error {
 	v.stopVM(ctx)
 	_, deleteErr := v.Run.Run(ctx, "", v.Tart, "delete", v.Name)
-	ownerErr := os.Remove(v.ownerPath())
-	if errors.Is(ownerErr, os.ErrNotExist) {
-		ownerErr = nil
-	}
-	if deleteErr == nil && ownerErr == nil {
+	removeErr := errors.Join(removeIfThere(v.ownerPath()), removeIfThere(v.jobPath()))
+	if deleteErr == nil && removeErr == nil {
 		return fmt.Errorf("%w (the VM was removed, to be made again)", failure)
 	}
-	return fmt.Errorf("%w (and removing the VM it left failed: %w)", failure, errors.Join(deleteErr, ownerErr))
+	return fmt.Errorf("%w (and removing the VM it left failed: %w)", failure, errors.Join(deleteErr, removeErr))
+}
+
+// removeIfThere removes path; one already gone is no error.
+func removeIfThere(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (v *VM) logf(format string, args ...any) {

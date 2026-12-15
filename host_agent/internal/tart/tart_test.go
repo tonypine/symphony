@@ -337,7 +337,45 @@ func TestAFailedProvisioningRemovesTheVMSoTheNextPrepareMakesItAgain(t *testing.
 		if _, err := os.Stat(vm.ownerPath()); !os.IsNotExist(err) {
 			t.Fatalf("%s: the owner file is left: %v", step, err)
 		}
+		if _, err := os.Stat(vm.jobPath()); !os.IsNotExist(err) {
+			t.Fatalf("%s: the VM's launchd job is left: %v", step, err)
+		}
 	}
+}
+
+// The owner file is written only once the script's writes are synced: a creation cut short while
+// the script runs (the agent ended, the Mac lost power) leaves a VM with no owner, which the next
+// prepare replaces.
+func TestTheOwnerIsKeptOnlyOnceTheProvisioningIsSynced(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"launchctl print": -1}}
+	vm := testVM(t, run)
+	vm.LockDown(context.Background())
+	ownerAt := map[string]bool{}
+	vm.Run = ownerWatch{run, vm, ownerAt}
+	if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+		t.Fatal(err)
+	}
+	if ownerAt["tart exec -i"] || ownerAt["tart exec symphony-host /bin/sync"] || !ownerAt["tart stop"] || vm.readOwner() != owner {
+		t.Fatalf("owner file there at %v", ownerAt)
+	}
+}
+
+// ownerWatch notes, for each command, whether the VM's owner file was there when it ran.
+type ownerWatch struct {
+	*fakeRunner
+	vm      *VM
+	ownerAt map[string]bool
+}
+
+func (w ownerWatch) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	line := strings.Join(append([]string{filepath.Base(program)}, args...), " ")
+	for _, watched := range []string{"tart exec -i", "tart exec symphony-host /bin/sync", "tart stop"} {
+		if strings.HasPrefix(line, watched) {
+			_, err := os.Stat(w.vm.ownerPath())
+			w.ownerAt[watched] = err == nil
+		}
+	}
+	return w.fakeRunner.Run(ctx, stdin, program, args...)
 }
 
 // A VM that cannot be removed after a failed provisioning says so beside why it failed.

@@ -280,14 +280,19 @@ anchor), and installs it as a launchd daemon. A step that fails ends the script 
 the command, its exit status and the tail of its stderr and stdout as the last lines of its output, which
 the machine's `tart exec` error keeps (its last 8000 bytes) and reports as the step's error
 (`host_vm.last_command` for a recreate, the report's `error` for a first creation). A creation that fails
-before the script's writes are synced (its settings, its start, the script) removes the VM and its owner
-file, so the machine prepares it again by itself after its retry wait, as it does a VM that is missing; one
-whose restart fails after that keeps the VM, whose agent starts at its next boot. A script that worked has
+before the script's writes are synced (its settings, its start, the script) removes the VM and its launchd
+job, so the machine prepares it again by itself, as it does a VM that is missing; one whose restart fails
+after that keeps the VM, whose agent starts at its next boot. The owner file is written only once the
+script's writes are synced: a creation cut short (the agent ended, the Mac lost power) leaves a VM with no
+owner, which the next prepare replaces; until then the agent reports the VM it is creating as its own.
+Creations that fail in a row are tried again after 5 minutes, then twice as long after each failure, at
+most 6 hours (`PrepareRetry`, `MaxCreationRetry`), the error saying which try in the row it was; one that
+works starts the count again. A script that worked has
 its output (what it installed and skipped) in the machine's log. No timeout bounds the
 script but the agent's own (`provision-desktop` stops itself after 45 minutes); WebDriverAgentMac's build
 takes several minutes; the machine then restarts the VM, so the desktop user logs in and the daemon starts at
 that boot. The agent keeps the desktop user and its auto-login at every start too. The VM's owner is kept in a
-file beside it in place of Hyper-V's notes. The disk setting never goes below the image's disk nor the disk
+file beside it in place of Hyper-V's notes, once it is provisioned. The disk setting never goes below the image's disk nor the disk
 the VM reports (the report's `host_vm` `image_disk_gb` and `disk_gb`, `HostVmSettings.limits/1`): tart only
 grows a disk, so a Reconfigure never asks it to shrink one. The same row, settings, status, Restart and Recreate show in
 Settings › Infrastructure, and the same recovery decisions apply.
