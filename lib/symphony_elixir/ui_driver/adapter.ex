@@ -86,7 +86,38 @@ defmodule SymphonyElixir.UiDriver.Adapter do
   Starts the adapter's executable with `UI_EVIDENCE_DIR` set, its stdio the session's stream. The
   adapter's stderr is not part of the stream. Of Symphony's environment the adapter gets only
   `PATH`, `HOME`, `TMPDIR`, `LANG` and the `LC_*` variables: no token or secret enters it.
+
+  The adapter runs under a shell (`@launcher`) that, when the adapter ends, writes how it ended as
+  the stream's last line, the `$/ended` notification a host agent's relay writes, then reads the
+  session's writes until the session closes. A write to an ended adapter is then never refused
+  (a refused write ends a port before its exit status arrives, and the status is lost), and the
+  session learns the adapter's exit status every time. Its stderr is not read here: the
+  notification's is empty.
   """
+  # The adapter is "$1", whatever its path holds. A shell's status above 128 is a signal's or the
+  # adapter's own, which the shell cannot tell apart; 126 and 127 are the shell's own, for an
+  # adapter it could not run or find, and are named as such. The notification starts with a newline, as
+  # the relay's does: an adapter that died mid-line must not swallow it (the session skips the
+  # empty line otherwise). A session closed before the adapter ended has nothing to read the
+  # notification: the write fails, quietly.
+  @launcher ~S"""
+  "$1"
+  status=$?
+  case "$status" in
+    126) ended="could not be run (not executable)" ;;
+    127) ended="was not found" ;;
+    *)
+      if [ "$status" -gt 128 ]; then
+        ended="was killed by signal $((status - 128)), or exited with status $status"
+      else
+        ended="exited with status $status"
+      fi
+      ;;
+  esac
+  printf '\n{"jsonrpc":"2.0","method":"$/ended","params":{"status":"%s","stderr":""}}\n' "$ended" 2>/dev/null
+  exec /bin/cat >/dev/null
+  """
+
   @spec connect(Path.t(), Path.t()) :: Session.connect()
   def connect(folder, evidence_directory) do
     fn ->
@@ -94,7 +125,8 @@ defmodule SymphonyElixir.UiDriver.Adapter do
 
       if File.regular?(executable) do
         environment = [{~c"UI_EVIDENCE_DIR", String.to_charlist(evidence_directory)} | unset_environment()]
-        {:ok, Port.open({:spawn_executable, executable}, [:binary, :exit_status, :use_stdio, cd: folder, env: environment])}
+        arguments = ["-c", @launcher, "ui-adapter", executable]
+        {:ok, Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, :use_stdio, cd: folder, env: environment, args: arguments])}
       else
         {:error, {:no_executable, executable}}
       end

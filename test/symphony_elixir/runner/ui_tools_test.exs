@@ -77,6 +77,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {fake, state}
   end
 
+  defp wait_until(condition) do
+    if condition.() do
+      :ok
+    else
+      Process.sleep(10)
+      wait_until(condition)
+    end
+  end
+
   defp methods(fake), do: fake |> FakeAdapter.calls() |> Enum.map(&elem(&1, 0))
 
   test "the tools are the design's table, each an MCP tool with an object schema" do
@@ -833,6 +842,21 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found", "detail" => "ui_teleport is not a QA tool"}}, false, _state} = call!(state, "ui_teleport")
   end
 
+  test "ui_start_app after the adapter ended closes the ended session and opens a new one", context do
+    {fake, state} = started(context)
+    assert_received {:opened, "Web"}
+    old = state.sessions["Web"].session
+    FakeAdapter.close(fake)
+    wait_until(fn -> Session.ended?(old) end)
+    assert Process.alive?(old), "an ended session stays, answering how it ended, until closed"
+
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+    assert_received {:opened, "Web"}
+    refute Process.alive?(old)
+    assert state.sessions["Web"].session != old
+    refute Session.ended?(state.sessions["Web"].session)
+  end
+
   test "the app environment starts before the session, once; its failures, a cycle in app.needs and its crashes are reported", context do
     server = web("Server", app: %App{start: step("echo server up; echo token=$TOKEN; sleep 30"), foreground: true, ready: "true", secrets: ["TOKEN"]}, ui: nil)
     app = web("App", app: %App{needs: ["Server"], env: %{"A" => "1"}})
@@ -974,7 +998,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     test "goes when the session cannot open (the adapter closed its stream at hello), and when the target's build fails", context do
       server = web("Server", app: %App{start: step("echo $$ > server.pid; sleep 300"), foreground: true, ready: "test -f server.pid"}, ui: nil)
       app = web("App", app: %App{needs: ["Server"]})
-      gone = {:error, {"adapter_fault", "the adapter's session could not open: {:hello_failed, %{code: :adapter_gone}}"}}
+      gone = {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter exited with status 1: Error: EACCES"}}
       state = new_state(context, [server, app], %{"App" => gone}, app_options: [records_dir: context.records])
 
       {%{"error" => %{"code" => "adapter_fault"}}, false, state} = call!(state, "ui_start_app", %{"product" => "App"})

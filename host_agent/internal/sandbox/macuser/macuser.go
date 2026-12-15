@@ -84,6 +84,18 @@ type Tools struct {
 	Ioreg string
 	// Mise is the host's mise, which runtime fills run (runtimes.go).
 	Mise string
+	// DevToolsSecurity, Automationmodetool, Tar, Openssl, Security, Codesign, Csreq, Sqlite3,
+	// XcodeSelect and Pfctl provision the desktop (desktopprovisioning.go).
+	DevToolsSecurity   string
+	Automationmodetool string
+	Tar                string
+	Openssl            string
+	Security           string
+	Codesign           string
+	Csreq              string
+	Sqlite3            string
+	XcodeSelect        string
+	Pfctl              string
 }
 
 // SystemTools are macOS's own.
@@ -108,6 +120,17 @@ func SystemTools() Tools {
 		Dseditgroup:   "/usr/sbin/dseditgroup",
 		Ioreg:         "/usr/sbin/ioreg",
 		Mise:          "/opt/homebrew/bin/mise",
+
+		DevToolsSecurity:   "/usr/sbin/DevToolsSecurity",
+		Automationmodetool: "/usr/bin/automationmodetool",
+		Tar:                "/usr/bin/tar",
+		Openssl:            "/usr/bin/openssl",
+		Security:           "/usr/bin/security",
+		Codesign:           "/usr/bin/codesign",
+		Csreq:              "/usr/bin/csreq",
+		Sqlite3:            "/usr/bin/sqlite3",
+		XcodeSelect:        "/usr/bin/xcode-select",
+		Pfctl:              "/sbin/pfctl",
 	}
 }
 
@@ -147,16 +170,19 @@ type Driver struct {
 	AdapterRoot     string
 	AdapterRegistry string
 	// EvidenceRoot holds what the desktop sessions' adapters write, a folder per ticket and pass
-	// (uisessions.go).
+	// (uisessions.go); every folder above it must be searchable by everyone.
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
+	// ProvisioningPaths are the places the host's provisioning of the desktop writes (ProvisionDesktop).
+	ProvisioningPaths DesktopProvisioningPaths
 	// AndroidSDK is the host's Android SDK, whose emulator an Android adapter starts (emulator.go);
 	// Android reads whether the host offers it.
 	AndroidSDK string
 	Android    capacity.AndroidEmulatorProbe
 	// DesktopProcesses lists the desktop user's processes, so a QA pass ends the ones left outside
-	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes).
+	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes):
+	// only for a desktop user the agent made, never an existing one (desktopuser.go).
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
 	// LoginWindowPreferences is loginwindow's preferences domain, whose autoLoginUser is the user
 	// macOS logs in at boot, and KcpasswordFile the password file that auto-login reads
@@ -195,6 +221,11 @@ type Driver struct {
 
 	// portsMu keeps two sandboxes from taking the same proxy port at once (listen).
 	portsMu sync.Mutex
+
+	// lastGrantsFileError is the last error reading GrantsFile was logged with (grants), so the same
+	// error is logged once, not at every report.
+	grantsMu            sync.Mutex
+	lastGrantsFileError string
 }
 
 // PortRange is First to Last, both in.
@@ -226,11 +257,14 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		// mise's own system folders: the sandboxes' mise reads them with no variable set.
 		MiseSystemConfig: "/etc/mise",
 		RuntimeRoot:      "/opt/symphony/runtimes",
-		// The adapter cache and the evidence are root's, outside every sandbox's reach.
+		// The adapter cache and the evidence are root's, outside every sandbox's reach. The evidence
+		// is not under /var/db/symphony-agent, root's alone (0700): the adapters that write it run as
+		// the desktop or a sandbox user, who must pass through every folder above their own.
 		AdapterRoot:            "/opt/symphony/adapters",
 		AdapterRegistry:        adapterRegistry,
-		EvidenceRoot:           "/var/db/symphony-agent/ui-evidence",
-		GrantsFile:             "/var/db/symphony-agent/grants.json",
+		EvidenceRoot:           "/var/db/symphony-ui-evidence",
+		GrantsFile:             "/var/db/symphony-desktop-grants.json",
+		ProvisioningPaths:      DefaultDesktopProvisioningPaths(),
 		AndroidSDK:             DefaultAndroidSDK,
 		Android:                androidEmulatorProbe(DefaultAndroidSDK),
 		DesktopProcesses:       desktop.UserProcesses(DesktopUser),

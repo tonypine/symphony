@@ -3,7 +3,9 @@
 // the adapter's artifact into its cache, starts the adapter in the sandbox, and relays the adapter's
 // stdin and stdout over the same connection, which the request hijacks. The bytes are the UI driver
 // protocol (priv/ui_driver/protocol.schema.json); the agent never reads them. Closing the
-// connection ends the adapter, and an adapter that ends closes the connection.
+// connection ends the adapter, and an adapter that ends closes the connection, after one line of
+// the agent's own: the EndedMethod notification, how the adapter's process ended and the last of
+// its stderr (ended.go).
 //
 // An adapter the agent runs outside the sandbox (a desktop app's, run by symphony-desktop) writes its
 // evidence on the host, where the sandbox cannot read it: the server is given an EvidenceRoot, each
@@ -102,6 +104,9 @@ type Process interface {
 	Stop() error
 	// Wait waits for the adapter to end on its own.
 	Wait() error
+	// Stderr is the last of what the adapter wrote on its standard error (a Tail), complete once
+	// Wait has answered.
+	Stderr() string
 }
 
 // Launcher starts an adapter from its folder in the cache for a session, with the session's
@@ -194,13 +199,35 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		_ = process.Stop()
 		return
 	}
-	s.logf("ui session: adapter %s at %s started", asked.Adapter, asked.Tree)
+	s.logf("ui session: adapter %s at %s started for pass %s", asked.Adapter, asked.Tree, session.PassID)
 	s.sessions.Add(1)
+	started := time.Now()
 	go func() {
 		defer s.sessions.Done()
-		relay(connection, buffered, process, s.switchHeaders(session))
-		s.logf("ui session: adapter %s at %s ended", asked.Adapter, asked.Tree)
+		end := relay(connection, buffered, process, s.switchHeaders(session))
+		s.logEnd(asked, session.PassID, time.Since(started), end)
 	}()
+}
+
+// logEnd logs how a session ended: who ended it, how the adapter's process ended, the last of its
+// stderr, and each direction's copy error.
+func (s *Server) logEnd(asked Request, pass string, lasted time.Duration, end relayEnd) {
+	by := "the runner closed the session"
+	if end.byAdapter {
+		by = "the adapter ended the session"
+	}
+	stderr := end.ended.Stderr
+	if stderr == "" {
+		stderr = "(none)"
+	}
+	s.logf("ui session: adapter %s at %s for pass %s ended after %s: %s; it %s; stderr: %s",
+		asked.Adapter, asked.Tree, pass, lasted.Round(time.Millisecond), by, end.ended.Status, stderr)
+	if end.inputError != nil {
+		s.logf("ui session: adapter %s for pass %s: relaying the runner's requests to the adapter failed: %v", asked.Adapter, pass, end.inputError)
+	}
+	if end.outputError != nil {
+		s.logf("ui session: adapter %s for pass %s: relaying the adapter's answers to the runner failed: %v", asked.Adapter, pass, end.outputError)
+	}
 }
 
 // switchHeaders are the 101 answer's own headers: the pass whose evidence is on the host, when it is.
@@ -218,29 +245,77 @@ func unnamedPass() string {
 	return "pass-" + hex.EncodeToString(bytes)
 }
 
+// relayEnd is how a relayed session ended: how the adapter's process ended and the last of its
+// stderr (ended), whether the adapter ended the session by closing its output (byAdapter) rather
+// than the runner by closing the connection, and the copy error of each direction, if any: the
+// runner's requests to the adapter (inputError) and the adapter's answers to the runner
+// (outputError). The ends the relay itself causes (closing the connection, stopping the adapter)
+// are no error.
+type relayEnd struct {
+	ended       Ended
+	byAdapter   bool
+	inputError  error
+	outputError error
+}
+
 // relay copies the connection to the adapter's stdin and its stdout to the connection until either
-// side ends; then the adapter is stopped and the connection closed, whichever ended first.
-func relay(connection net.Conn, buffered *bufio.ReadWriter, process Process, headers string) {
+// side ends; then the adapter is stopped and the connection closed, whichever ended first. An
+// adapter that ended the session has the EndedMethod notification written after its last line, so
+// the runner learns how it ended.
+func relay(connection net.Conn, buffered *bufio.ReadWriter, process Process, headers string) relayEnd {
+	// A failed write is the Flush's error too.
 	_, _ = buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + Upgrade + "\r\nConnection: Upgrade\r\n" + headers + "\r\n")
 	if err := buffered.Flush(); err != nil {
-		_ = process.Stop()
 		_ = connection.Close()
-		return
+		_ = process.Stop()
+		return relayEnd{ended: endOf(process), outputError: fmt.Errorf("writing the session's 101 answer: %w", err)}
 	}
-	ended := make(chan struct{}, 2)
+	input := make(chan error, 1)
+	output := make(chan error, 1)
 	go func() {
 		// Bytes the client sent before the switch are in the buffered reader.
-		_, _ = io.Copy(process.Stdin(), buffered.Reader)
-		ended <- struct{}{}
+		_, err := io.Copy(process.Stdin(), buffered.Reader)
+		input <- err
 	}()
 	go func() {
-		_, _ = io.Copy(connection, process.Stdout())
-		ended <- struct{}{}
+		_, err := io.Copy(connection, process.Stdout())
+		output <- err
 	}()
-	<-ended
-	_ = connection.Close()
-	_ = process.Stop()
-	<-ended
+	var end relayEnd
+	select {
+	case end.outputError = <-output:
+		end.byAdapter = end.outputError == nil
+		_ = process.Stop()
+		end.ended = endOf(process)
+		if end.byAdapter {
+			if _, err := connection.Write(endedLine(end.ended)); err != nil {
+				end.outputError = fmt.Errorf("writing how the adapter ended: %w", err)
+			}
+		}
+		_ = connection.Close()
+		end.inputError = <-input
+	case end.inputError = <-input:
+		_ = connection.Close()
+		_ = process.Stop()
+		end.outputError = <-output
+		end.ended = endOf(process)
+	}
+	end.inputError, end.outputError = unlessClosedByTheRelay(end.inputError), unlessClosedByTheRelay(end.outputError)
+	return end
+}
+
+// endOf is how process ended, once it has: its exit status and the last of its stderr.
+func endOf(process Process) Ended {
+	return Ended{Status: ExitStatus(process.Wait()), Stderr: process.Stderr()}
+}
+
+// unlessClosedByTheRelay is err, unless it is a read or write on what the relay closed itself (the
+// connection, the adapter's stdio once it was stopped).
+func unlessClosedByTheRelay(err error) error {
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 // Listen serves the agent socket at path, open to the sandbox's user, until Close.

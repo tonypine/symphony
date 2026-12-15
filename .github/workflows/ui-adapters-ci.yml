@@ -86,7 +86,7 @@ jobs:
           else
             echo "web-playwright=false" | tee -a "$GITHUB_OUTPUT"
           fi
-          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^scripts/ci/register-only-build|^test/ui_adapters/fixtures/macos/" changed.txt; then
+          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^scripts/ci/register-only-build|^scripts/build-adapter\.sh$|^test/ui_adapters/fixtures/macos/" changed.txt; then
             echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "macos-appium=false" | tee -a "$GITHUB_OUTPUT"
@@ -203,22 +203,35 @@ jobs:
             exit 1
           fi
           for grant in accessibility screen-capture; do
-            state=$(node -p "JSON.stringify(require('/var/db/symphony-agent/grants.json')['$grant'] ?? false)" 2>&1 || true)
+            state=$(node -p "JSON.stringify(require('/var/db/symphony-desktop-grants.json')['$grant'] ?? false)" 2>&1 || true)
             if [ "$state" != true ]; then
-              echo "::error::grant $grant is $state in /var/db/symphony-agent/grants.json: $provision, or give it by hand and run provision.sh --record-grant $grant"
+              echo "::error::grant $grant is $state in /var/db/symphony-desktop-grants.json: $provision, or give it by hand and run provision.sh --record-grant $grant"
               exit 1
             fi
           done
 
+      # Its own modules' tests run from the checkout, with its locked dependencies.
       - name: Install the adapter
         working-directory: adapters/macos-appium
-        run: |
-          npm ci --no-audit --no-fund
-          npm run prepare-artifact
+        run: npm ci --no-audit --no-fund
 
       - name: Test the adapter's own modules
         working-directory: adapters/macos-appium
         run: npm test
+
+      # The suite drives the adapter as a host runs it: its artifact, packed as the release packs it
+      # (scripts/build-adapter.sh: npm ci and prepare-artifact in a folder of its own), unpacked at
+      # another path and made read-only, so a write into its folder, or a path its build recorded,
+      # fails here and not on a host.
+      - name: Pack the adapter as a host runs it
+        run: |
+          tarball=$(scripts/build-adapter.sh macos-appium darwin-arm64 "$RUNNER_TEMP/adapter-dist")
+          adapters="$RUNNER_TEMP/adapters"
+          [ -d "$adapters" ] && chmod -R u+w "$adapters" && rm -rf "$adapters"
+          mkdir -p "$adapters/macos-appium"
+          tar -xzf "$tarball" -C "$adapters/macos-appium"
+          chmod -R a-w "$adapters"
+          echo "ADAPTERS_DIRECTORY=$adapters" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: time mix deps.get
@@ -260,7 +273,24 @@ jobs:
         # be the only one Launch Services knows.
         run: |
           sh scripts/ci/register-only-build.sh "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
-          mix ui_adapters.conformance macos-appium
+          mix ui_adapters.conformance macos-appium --adapters-directory "$ADAPTERS_DIRECTORY"
+
+      # Every adapter session the suite opened stopped what it started: xcodebuild, WebDriverAgentMac's
+      # runner, the Appium server and its home, as each session's adapter-logs/servers.json names
+      # them (bin/leftovers.mjs). Only those count: the other runner's jobs share the desktop user.
+      # The last session may still be stopping as the suite ends, so it is given 60 s.
+      - name: Nothing left by the conformance run
+        run: node "$ADAPTERS_DIRECTORY/macos-appium/bin/leftovers.mjs" --expect-records --wait 60 "$RUNNER_TEMP"/ui-conformance-macos-appium-*/
+
+      # What a failed or cancelled run left (an adapter killed before its stop) is removed, so the
+      # VM's next job starts clean. Before the evidence upload, which keeps the records.
+      - name: Remove what the conformance run left
+        if: ${{ always() }}
+        run: |
+          [ -d "$ADAPTERS_DIRECTORY/macos-appium" ] || exit 0
+          set -- "$RUNNER_TEMP"/ui-conformance-macos-appium-*/
+          [ -d "$1" ] || exit 0
+          node "$ADAPTERS_DIRECTORY/macos-appium/bin/leftovers.mjs" --remove "$@"
 
       # The suite's pictures and the adapter's logs (adapter-logs/: its stages, xcodebuild's output
       # and WebDriverAgentMac's result bundle, the Appium server's log).
@@ -272,6 +302,11 @@ jobs:
           path: ${{ runner.temp }}/ui-conformance-macos-appium-*/
           if-no-files-found: ignore
           retention-days: 7
+
+      # The read-only adapter folder writable again, so the runner can clean its temp folder.
+      - name: Make the packed adapter removable
+        if: ${{ always() }}
+        run: '[ ! -d "$RUNNER_TEMP/adapters" ] || chmod -R u+w "$RUNNER_TEMP/adapters"'
 
   # The Android adapter drives the fixture app on an emulator, on a hosted runner with KVM (a udev
   # rule opens /dev/kvm to the runner's user), as a Linux host's sandbox does. The SDK's emulator,

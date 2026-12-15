@@ -719,7 +719,12 @@ defmodule SymphonyElixir.Infrastructure do
   joins the tailnet when it carries a key (the key file is removed once used), downloads the agent
   from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent`, has it
   make the desktop user desktop jobs run as and macOS's auto-login of it (`symphony-agent
-  desktop-user`), and installs it as the `#{@macos_agent_label}` launchd daemon, kept alive, which
+  desktop-user`), has it give the VM, once, what the macOS UI adapter's sessions and the desktop jobs
+  need beyond that user (`symphony-agent provision-desktop`: Node 22 in mise's shared installs,
+  Automation Mode without authentication, WebDriverAgentMac built and signed with the VM's own
+  certificate, its Accessibility and Screen Recording grants and the grants file the agent offers as
+  capabilities, the desktop user's pf anchor; a failed step fails the script with the step, the command,
+  its exit status and its output), and installs it as the `#{@macos_agent_label}` launchd daemon, kept alive, which
   starts it again after an update (`SymphonyElixir.Infrastructure.AgentUpdate`). The script does not
   start the daemon: the machine restarts the VM once the script ends, so the desktop user logs in at
   that boot and the daemon starts with it, and no restart cuts the agent's enrolment short. Homebrew runs as the user who owns it, never
@@ -775,6 +780,8 @@ defmodule SymphonyElixir.Infrastructure do
           "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent",
           "# The desktop user desktop jobs run as, logged in by macOS from the next boot.",
           "/opt/symphony/symphony-agent desktop-user",
+          "# Once: what UI sessions and desktop jobs need beyond that user.",
+          "/opt/symphony/symphony-agent provision-desktop",
           "# Started at boot: the machine restarts the VM once this script ends.",
           "cat > /Library/LaunchDaemons/#{@macos_agent_label}.plist <<'PLIST'",
           String.trim_trailing(@macos_agent_job),

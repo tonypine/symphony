@@ -4,13 +4,14 @@ defmodule SymphonyElixir.QaVmProvisionTest do
   @script Path.expand("../../scripts/qa-vm/provision.sh", __DIR__)
 
   # Desktop end-to-end suites and QA passes run as symphony-desktop outside the sandbox's profile, so its
-  # network is held by pf: out only on the loopback, where the host agent's egress proxy listens.
+  # network is held by pf: out only on the loopback, where the host agent's egress proxy listens. The
+  # loopback pass keeps no state, so a server symphony-desktop runs there answers.
   test "symphony-desktop's pf rules let it out only on the loopback" do
     assert {rules, 0} = System.cmd("sh", [@script, "--desktop-pf-rules"])
 
     assert rules ==
              """
-             pass out quick on lo0 proto { tcp udp } from any to any user symphony-desktop
+             pass out quick on lo0 all no state
              block return out quick proto { tcp udp } from any to any user symphony-desktop
              """
 

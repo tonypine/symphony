@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -126,6 +127,56 @@ func TestTheLockIsFreeAfterTheAdapterExitsNonZero(t *testing.T) {
 	}
 	other.Close()
 	session.Close()
+}
+
+func TestAnAdapterThatDiesAtItsStartGivesItsStderrAndExitStatus(t *testing.T) {
+	sessions := newSessions(t, "symphony-desktop")
+	var stderr strings.Builder
+	dying := Session{Adapter: []string{"/bin/sh", "-c", "echo 'Error: EACCES: permission denied' >&2; exit 1"}, Pass: "pass-1", Stderr: &stderr}
+	session, err := sessions.Start(context.Background(), dying)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if _, err := io.ReadAll(session); err != nil {
+		t.Fatal(err)
+	}
+	var exit *exec.ExitError
+	if err := session.(interface{ Wait() error }).Wait(); !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("wait: %v", err)
+	}
+	if stderr.String() != "Error: EACCES: permission denied\n" {
+		t.Fatalf("stderr %q", stderr.String())
+	}
+}
+
+func TestAProcessTheAdapterLeftHoldingItsStderrDoesNotHoldItsEnd(t *testing.T) {
+	previous := stderrDrainGrace
+	stderrDrainGrace = 100 * time.Millisecond
+	t.Cleanup(func() { stderrDrainGrace = previous })
+	sessions := newSessions(t, "symphony-desktop")
+	var stderr strings.Builder
+	// The sleeper leaves the adapter's group, so the group's kill does not end it.
+	leaving := Session{Adapter: []string{"/usr/bin/perl", "-e", "print STDERR qq(before\n); if (fork() == 0) { POSIX::setsid(); sleep 3; exit } exit 2", "-MPOSIX"}, Pass: "pass-1", Stderr: &stderr}
+	session, err := sessions.Start(context.Background(), leaving)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ended := make(chan error, 1)
+	go func() { ended <- session.(interface{ Wait() error }).Wait() }()
+	select {
+	case err := <-ended:
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+			t.Fatalf("wait: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the adapter's end waited on its stderr")
+	}
+	if stderr.String() != "before\n" {
+		t.Fatalf("stderr %q", stderr.String())
+	}
 }
 
 func TestTheLockIsFreeAfterTheConnectionDropsAndAnAdapterThatIgnoresItsInputIsKilled(t *testing.T) {

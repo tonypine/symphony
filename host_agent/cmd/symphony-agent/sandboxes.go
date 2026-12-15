@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"log"
 	"os"
 	"runtime"
@@ -41,6 +43,46 @@ func ensureDesktopUser(args []string) error {
 		driver.UseExistingDesktopUser(name)
 	}
 	return logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
+}
+
+// provisionDesktop is `symphony-agent provision-desktop [-config-dir dir] [-desktop-user name]`,
+// run once as root by the host VM's provisioning right after desktop-user: what the macOS UI
+// adapter's sessions and the desktop jobs need beyond the desktop user (macuser.ProvisionDesktop).
+// It prints each step it did or skipped on stdout; the first step that fails ends it, and its
+// error (the step, the command, its exit status and what the command said) goes to stderr.
+func provisionDesktop(args []string, progress, failures io.Writer) error {
+	if runtime.GOOS != "darwin" {
+		err := errors.New("provision-desktop runs on macOS only")
+		fmt.Fprintf(failures, "error: %v\n", err)
+		return err
+	}
+	flags := flag.NewFlagSet("provision-desktop", flag.ContinueOnError)
+	flags.SetOutput(failures)
+	configDir := flags.String("config-dir", "/etc/symphony-agent", "the agent's config folder, which may name the desktop user (desktop-user)")
+	named := flags.String("desktop-user", "", "a user already logged in at the desktop, used as it is")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	driver := macuser.New(nil, nil, "", log.New(failures, "", 0))
+	if name := desktopUserOption(*named, *configDir); name != "" {
+		driver.UseExistingDesktopUser(name)
+	}
+	return runDesktopProvisioning(driver.ProvisionDesktop, progress, failures)
+}
+
+// desktopProvisioningTimeout bounds the whole provisioning: WebDriverAgentMac's build takes several
+// minutes, and Node's download is the network's.
+const desktopProvisioningTimeout = 45 * time.Minute
+
+// runDesktopProvisioning runs provision and writes its error, when it fails, to failures.
+func runDesktopProvisioning(provision func(context.Context, io.Writer) error, progress, failures io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), desktopProvisioningTimeout)
+	defer cancel()
+	err := provision(ctx, progress)
+	if err != nil {
+		fmt.Fprintf(failures, "error: %v\n", err)
+	}
+	return err
 }
 
 // logDesktopUser ensures the desktop user name and says what it found and did.

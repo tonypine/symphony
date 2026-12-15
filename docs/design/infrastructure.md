@@ -386,7 +386,11 @@ symphony-agent", set as it makes the user; one made before that is known by its 
 desktop"): a person's user of that name is left as it is. The agent's `-desktop-user <name>` option
 (or `/etc/symphony-agent/desktop-user`) names instead a user already at the desktop, a CI VM's runner
 user say, used as it is: never made, its password, keychains and the auto-login never changed; the
-agent only checks it is there, in `_developer`, and at the desktop. At every start, and before each sandbox, the agent also
+agent only checks it is there, in `_developer`, and at the desktop. A QA pass ends the desktop user's
+leftover processes (those outside system folders) when it takes the desktop and gives it back only for a
+user the agent made: an existing user's other processes (a person's apps, the CI VM's GitHub runners)
+are never ended, and a pass ends only what it started, its adapter's process group, whose servers and
+app the adapter stops. At every start, and before each sandbox, the agent also
 readies the desktop of a user it made, with two scripts every Mac VM runs alike (CI and QA VMs through
 `scripts/qa/vm-hygiene.sh`): `desktop-root.sh` as root removes loginwindow's `autoLoginUserScreenLocked`
 (which logs the user in behind the lock screen) and the user's Notification Center, and on a VM turns

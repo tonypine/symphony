@@ -26,7 +26,8 @@
 #     auto-login takes effect at the next boot: restart the VM once after the first run.
 #   * symphony-desktop's network: a pf anchor (com.apple/symphony.desktop, which the system's
 #     pf.conf already evaluates through its com.apple/* anchor) lets its TCP and UDP out only on the
-#     loopback, where the host agent's egress proxy listens, and refuses everything else, so a
+#     loopback, where the host agent's egress proxy listens and the servers it runs answer (the
+#     loopback pass keeps no state), and refuses everything else, so a
 #     desktop job's test code, which runs outside the sandbox's profile, has the network policy of
 #     a sandboxed run. A LaunchDaemon loads it and turns pf on at every boot. `--desktop-pf-rules`
 #     prints the rules.
@@ -41,13 +42,20 @@
 #     the Accessibility and Screen Recording grants in the system TCC database for its runner
 #     (WebDriverAgentRunner-Runner.app) and for Xcode Helper where Xcode has one (27 has none), each pinned to the binary's own
 #     designated requirement (without Screen Recording its screenshots show only the desktop); and
-#     /var/db/symphony-agent/grants.json, the grants the host agent offers as capabilities
+#     /var/db/symphony-desktop-grants.json, the grants the host agent offers as capabilities
 #     (`accessibility-grant`, `screen-capture-grant`, `automation-mode-grant`), so placement sends
 #     macOS UI sessions only to a host that has them. Each grant is recorded as true, false, or
 #     {"unknown": <why>} when the TCC database can't be read here (SIP): a grant then given by hand
 #     in System Settings is recorded with `--record-grant <grant>`, and a later run that can't read
 #     the database keeps it true. `--appium-mac2` runs this part
 #     alone, on a Mac that only runs the adapter (the CI VM ci-macos).
+#
+# A Mac's host VM that Symphony creates or recreates needs none of this run by hand: its enrolment
+# script has the host agent make the desktop user (`symphony-agent desktop-user`) and then provision,
+# once, the desktop user's network and the macOS UI adapter's host above (`symphony-agent
+# provision-desktop`, host_agent/internal/sandbox/macuser/desktopprovisioning.go), failing the
+# provisioning on the first step that fails. This script stays for the CI VM (`--appium-mac2`), a QA
+# VM's toolchain, and grants given by hand (`--record-grant`).
 #
 # Each tool is linked into /usr/local/bin, and ~/.zshenv puts /usr/local/bin first on the PATH,
 # so a non-login SSH shell (the one the QA build and the QA host check run in) finds it. Running it
@@ -79,10 +87,13 @@ valid_go_version() {
 }
 
 # The pf rules of symphony-desktop's anchor: its TCP and UDP leave only on the loopback (the
-# host agent's egress proxy is there), everything else it sends is refused at once.
+# host agent's egress proxy is there), everything else it sends is refused at once. The loopback
+# pass takes every packet out on lo0, with no state: a tcp pass keeps state by default (flags S/SA),
+# which passes only connections symphony-desktop opens, so the SYN-ACK of a server it runs on the
+# loopback (WebDriverAgentMac) fell to the block and no one could connect to it.
 desktop_pf_rules() {
   cat <<'RULES'
-pass out quick on lo0 proto { tcp udp } from any to any user symphony-desktop
+pass out quick on lo0 all no state
 block return out quick proto { tcp udp } from any to any user symphony-desktop
 RULES
 }
@@ -156,7 +167,8 @@ desktop_user() {
     sudo -n dseditgroup -o edit -a "$user" -t user _developer
     note_installed "$user in _developer"
   fi
-  if DevToolsSecurity -status 2>/dev/null | grep -q enabled; then
+  # "currently disabled" holds "enabled" too.
+  if DevToolsSecurity -status 2>/dev/null | grep -q 'currently enabled'; then
     note_skipped "developer mode" "on"
   else
     sudo -n DevToolsSecurity -enable >/dev/null
@@ -336,7 +348,7 @@ tcc_grant() {
 # Records <grant> in grants.json as <state> (true, false, or unknown with <reason>), keeping the
 # file's other grants.
 write_grant() {
-  grants_file=/var/db/symphony-agent/grants.json
+  grants_file=/var/db/symphony-desktop-grants.json
   current=$(sudo -n cat "$grants_file" 2>/dev/null || true)
   next=$(printf '%s' "$current" | merged_grants "$node_bin/node" "$1" "$2" "${3:-}")
   if [ "$next" = "$current" ]; then
@@ -662,7 +674,7 @@ ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" "$mode" "${grant:-non
 
 if [ "$mode" != full ]; then
   # shellcheck disable=SC2086
-  ssh $ssh_opts "$host" 'ls -d /opt/symphony/wda-mac/*/Build/Products/Debug/WebDriverAgentRunner-Runner.app; cat /var/db/symphony-agent/grants.json; echo'
+  ssh $ssh_opts "$host" 'ls -d /opt/symphony/wda-mac/*/Build/Products/Debug/WebDriverAgentRunner-Runner.app; cat /var/db/symphony-desktop-grants.json; echo'
   exit 0
 fi
 

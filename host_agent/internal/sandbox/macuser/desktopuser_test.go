@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
 )
 
 // bareHost is the fixture as a host VM comes from its image: the image's admin and no desktop user.
@@ -435,5 +437,60 @@ func TestADesktopWhoseLockCannotBeReadRefusesAJob(t *testing.T) {
 	}
 	if _, offered := f.driver.Capabilities()[CapabilityDesktop]; offered {
 		t.Fatal("offered")
+	}
+}
+
+// A QA pass ends the desktop user's leftover processes only when the agent made that user. An
+// existing user's (a CI VM's runner, a person's apps) and a same-named account a person made are
+// never swept.
+func TestOnlyADesktopUserTheAgentMadeHasItsLeftoverProcessesEnded(t *testing.T) {
+	listed := []desktop.Process{{PID: 4242, Path: "/Users/symphony-desktop/app"}}
+	listing := func(context.Context) ([]desktop.Process, error) { return listed, nil }
+
+	made := newFixture(t)
+	made.driver.DesktopProcesses = listing
+	if _, err := made.driver.EnsureDesktopUser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sweep := made.driver.sessions().Processes
+	if sweep == nil {
+		t.Fatal("the agent's own desktop user is not swept")
+	}
+	if got, err := sweep(context.Background()); err != nil || len(got) != 1 || got[0].PID != 4242 {
+		t.Fatalf("listed %+v %v", got, err)
+	}
+
+	persons := newFixture(t)
+	persons.driver.DesktopProcesses = listing
+	_ = os.Remove(filepath.Join(persons.state, "users", DesktopUser+".RealName"))
+	if got, err := persons.driver.sessions().Processes(context.Background()); err != nil || len(got) != 0 {
+		t.Fatalf("a person's account of the same name was swept: %+v %v", got, err)
+	}
+
+	existing := newFixture(t)
+	existing.driver.DesktopProcesses = listing
+	existing.driver.UseExistingDesktopUser("admin")
+	if existing.driver.sessions().Processes != nil {
+		t.Fatal("an existing desktop user is swept")
+	}
+}
+
+// A user with no Comment is simply not the agent's; a dscl that fails otherwise is logged, and the
+// user taken for not the agent's.
+func TestADesktopUserWhoseAttributesDoNotReadIsNotTheAgentsAndSaysWhy(t *testing.T) {
+	f := newFixture(t)
+	var logged strings.Builder
+	f.driver.Log = log.New(&logged, "", 0)
+	if ours, err := f.driver.madeByAgentUser(context.Background(), "admin"); ours || err != nil || logged.Len() != 0 {
+		t.Fatalf("no Comment: ours %v, %v, logged %q", ours, err, logged.String())
+	}
+	f.driver.Tools.Dscl = filepath.Join(t.TempDir(), "dscl-not-there")
+	if ours, err := f.driver.madeByAgentUser(context.Background(), DesktopUser); ours || err != nil {
+		t.Fatalf("ours %v, %v", ours, err)
+	}
+	for _, attribute := range []string{"Comment", "RealName"} {
+		if !strings.Contains(logged.String(), "desktop user symphony-desktop: reading its "+attribute+": dscl-not-there") {
+			t.Fatalf("logged %q", logged.String())
+		}
 	}
 }
