@@ -278,7 +278,7 @@ test("an element UiAutomator2 no longer finds is stale, as it reports it, and so
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
-  const look = await driver.look({});
+  const look = await driver.look({ target: "screen" });
   const status = look.tree.children[0].children[0].children[2];
   assert.equal(status.test_id, "status");
   world.source = world.source.replace(/<android\.widget\.Button [^>]*\/>/, "").replace(":id/status", ":id/state");
@@ -289,12 +289,13 @@ test("an element UiAutomator2 no longer finds is stale, as it reports it, and so
 test("look writes the screenshot under the evidence directory, with the tree, whole or within an element", async () => {
   const { driver, evidenceDirectory } = await fixture();
   await driver.start({ target });
-  const look = await driver.look({});
+  const look = await driver.look({ target: "screen" });
   assert.deepEqual([look.width, look.height], [1080, 2400]);
+  assert.deepEqual(look.frame, { x: 0, y: 0, width: 1080, height: 2400 });
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, look.picture))), { width: 1080, height: 2400 });
   assert.equal(look.tree.role, "window");
   const [items] = (await driver.find({ test_id: "items" })).elements;
-  const within = await driver.look({ within: items.handle, depth: 1 });
+  const within = await driver.look({ target: "screen", within: items.handle, depth: 1 });
   assert.deepEqual([within.tree.role, within.tree.children], ["list", undefined]);
   assert.throws(() => pngSize(Buffer.from("nope")), (error) => error.code === "adapter_fault");
 });
@@ -305,7 +306,7 @@ test("look within a found element finds its node by its place among the elements
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   world.rectsDiffer = true;
   world.finds = [];
-  const within = await driver.look({ within: last.handle });
+  const within = await driver.look({ target: "screen", within: last.handle });
   assert.equal(within.tree.name, "Item 30 & more");
   assert.deepEqual(world.finds, [['//*[@package="com.tonypine.symphony.qafixture" and @class="android.widget.TextView" and @text="Item 30 & more"]', null]]);
 });
@@ -598,7 +599,7 @@ test("status and stop go by the app's process, and answer while a call hangs", a
   assert.deepEqual(await driver.status({}), { state: "running" });
 
   world.hang = true;
-  await assert.rejects(driver.look({}), (error) => error.code === "timeout");
+  await assert.rejects(driver.look({ target: "screen" }), (error) => error.code === "timeout");
   assert.equal((await driver.status({})).state, "not_responding");
 
   world.running = false;
@@ -608,7 +609,7 @@ test("status and stop go by the app's process, and answer while a call hangs", a
   world.hang = false;
   assert.deepEqual(await driver.stop({}), { state: "stopped" });
   assert.equal(world.ended.length, 1);
-  await assert.rejects(driver.look({}), (error) => error.code === "app_crashed");
+  await assert.rejects(driver.look({ target: "screen" }), (error) => error.code === "app_crashed");
 });
 
 test("an app that does not start, or a session Appium refuses, is reported as such", async () => {

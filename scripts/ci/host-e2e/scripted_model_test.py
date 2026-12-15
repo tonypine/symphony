@@ -258,9 +258,9 @@ class FakeAgent:
 
     def relay(self, connection, buffered):
         results = {
-            "hello": {"protocol": 3, "adapter": "macos-appium", "version": "1.0.0", "capabilities": {}},
+            "hello": {"protocol": 4, "adapter": "macos-appium", "version": "1.0.0", "capabilities": {}},
             "start": {"state": "running"},
-            "look": {"picture": "look-1.png", "width": 1024, "height": 768, "tree": {}},
+            "look": {"picture": "look-1.png", "width": 1024, "height": 768, "frame": {"x": 0, "y": 0, "width": 1024, "height": 768}, "tree": {}},
             "stop": {"state": "stopped"},
         }
         while True:

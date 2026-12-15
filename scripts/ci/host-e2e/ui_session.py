@@ -19,7 +19,7 @@ import socket
 import sys
 import urllib.parse
 
-PROTOCOL = 3
+PROTOCOL = 4
 RELAY_PATH = "/run/ui-session"
 EVIDENCE_PATH = "/run/ui-session/evidence"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -139,7 +139,7 @@ def run_session(socket_path, tree, target, pass_id, picture_path, timeout=300, l
             raise SessionFailed(f"hello: answered by {hello.get('adapter')!r}")
         started = session.call("start", {"target": target})
         log(f"start: {json.dumps(started)}")
-        look = session.call("look", {"depth": 2})
+        look = session.call("look", {"target": "window", "depth": 2})
         log(f"look: {look.get('picture')} {look.get('width')}x{look.get('height')}")
         picture = fetch_evidence(socket_path, pass_id, look["picture"], timeout)
         if not picture.startswith(PNG_SIGNATURE):

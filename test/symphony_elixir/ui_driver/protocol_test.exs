@@ -33,13 +33,13 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  # Version 3 speaks pixels and uploads to Downloads; 2 spoke points and had put_file; 1 had no find limit.
-  test "speaks version 3 and accepts it alone" do
-    assert Protocol.version() == 3
-    assert Protocol.oldest_version() == 3
-    assert Protocol.accepts?(3)
-    refute Protocol.accepts?(2)
-    refute Protocol.accepts?(4)
+  # Version 4 takes a target on every look; 3 speaks pixels and uploads to Downloads; 2 spoke points and had put_file; 1 had no find limit.
+  test "speaks version 4 and accepts it alone" do
+    assert Protocol.version() == 4
+    assert Protocol.oldest_version() == 4
+    assert Protocol.accepts?(4)
+    refute Protocol.accepts?(3)
+    refute Protocol.accepts?(5)
     refute Protocol.accepts?("2")
   end
 
@@ -58,11 +58,11 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     assert Protocol.group("drag") == "pointer"
     assert hd(Protocol.groups()) == "core"
     assert "capture" in Protocol.groups()
-    assert Protocol.variants()["ui_look.crop"] == %{method: "look", param: "crop", group: "capture"}
-    assert Protocol.variants()["ui_scroll.edge"] == %{method: "scroll", param: "to", group: "scroll"}
-    assert Protocol.variants()["ui_install.feed"] == %{method: "install", param: "feed", group: "lifecycle"}
-    assert Protocol.variants()["ui_open.back"] == %{method: "open", param: "back", group: "navigation"}
-    assert Protocol.variants()["ui_appearance.reduced_motion"] == %{method: "appearance", param: "reduced_motion", group: "window"}
+    assert Protocol.variants()["ui_look.crop"] == %{method: "look", param: "target", value: "crop", group: "capture"}
+    assert Protocol.variants()["ui_scroll.edge"] == %{method: "scroll", param: "to", value: nil, group: "scroll"}
+    assert Protocol.variants()["ui_install.feed"] == %{method: "install", param: "feed", value: nil, group: "lifecycle"}
+    assert Protocol.variants()["ui_open.back"] == %{method: "open", param: "back", value: nil, group: "navigation"}
+    assert Protocol.variants()["ui_appearance.reduced_motion"] == %{method: "appearance", param: "reduced_motion", value: nil, group: "window"}
     assert Protocol.group("upload") == "files"
     refute Enum.any?(Protocol.methods(), &(Protocol.tool(&1) in Capabilities.runner_tools()))
   end
@@ -126,14 +126,14 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       assert :ok = Protocol.validate_params("click", %{"target" => %{"handle" => "h1"}})
       assert :ok = Protocol.validate_params("hello", %{"protocol" => 1})
       assert :ok = Protocol.validate_result("find", %{"elements" => [@element]})
-      assert :ok = Protocol.validate_result("look", %{"picture" => "looks/1.png", "width" => 10, "height" => 10, "tree" => @element})
+      assert :ok = Protocol.validate_result("look", %{"picture" => "looks/1.png", "width" => 10, "height" => 10, "frame" => @element["frame"], "tree" => @element})
     end
 
     test "refuses a vendor field, a platform role, an empty find and a picture outside the evidence folder" do
       assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [Map.put(@element, "appium_id", "x")]})
       assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [Map.put(@element, "role", "AXButton")]})
       assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => []})
-      look = %{"width" => 10, "height" => 10, "tree" => @element}
+      look = %{"width" => 10, "height" => 10, "frame" => @element["frame"], "tree" => @element}
       assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "/tmp/1.png"))
       assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "../1.png"))
     end
@@ -143,6 +143,20 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       limited = List.duplicate(@element, Protocol.find_limit())
       assert :ok = Protocol.validate_result("find", %{"elements" => limited, "more" => true})
       assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [@element | limited]})
+    end
+
+    test "a look names its target, and gives a region with the target crop alone" do
+      region = %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}
+      assert :ok = Protocol.validate_params("look", %{"target" => "window"})
+      assert :ok = Protocol.validate_params("look", %{"target" => "screen", "depth" => 4})
+      assert :ok = Protocol.validate_params("look", %{"target" => "crop", "crop" => region})
+
+      for refused <- [%{}, %{"crop" => region}, %{"target" => "crop"}, %{"target" => "window", "crop" => region}, %{"target" => "page"}] do
+        assert {:error, [_ | _]} = Protocol.validate_params("look", refused), "#{inspect(refused)} was taken"
+      end
+
+      assert Protocol.asked_variants("look", %{"target" => "window", "app_report" => true}) == ["ui_look.app_report", "ui_look.window"]
+      assert Protocol.asked_variants("appearance", %{"mode" => "dark", "reduced_motion" => false}) == []
     end
 
     test "refuses a find with no locator and a method the protocol lacks" do

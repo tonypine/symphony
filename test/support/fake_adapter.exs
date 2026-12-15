@@ -275,9 +275,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp tool(method, _params), do: SymphonyElixir.UiDriver.Protocol.tool(method)
 
   defp variants(method, params) do
-    for {name, %{method: ^method, param: param}} <- SymphonyElixir.UiDriver.Protocol.variants(),
-        params[param] not in [nil, false],
-        do: name
+    SymphonyElixir.UiDriver.Protocol.asked_variants(method, params)
   end
 
   defp answer("start", %{"target" => target}, state) do
@@ -308,8 +306,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("look", params, state) do
     with {:ok, tree} <- subtree(params, state) do
       {picture, state} = write_file(state, "look", "png")
-      {width, height} = picture_size(params)
-      {{:result, %{"picture" => picture, "width" => width, "height" => height, "tree" => tree}}, state}
+      frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
+      {{:result, %{"picture" => picture, "width" => max(round(frame["width"]), 1), "height" => max(round(frame["height"]), 1), "frame" => frame, "tree" => tree}}, state}
     end
     |> reply(state)
   end
@@ -560,9 +558,6 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     File.write!(Path.join(state.evidence_directory, name), "fixture")
     {name, %{state | files: state.files + 1}}
   end
-
-  defp picture_size(%{"crop" => %{"width" => width, "height" => height}}), do: {max(round(width), 1), max(round(height), 1)}
-  defp picture_size(_params), do: {1280, 800}
 
   defp subtree(%{"within" => handle}, state) do
     with {:ok, key} <- handle_key(handle, state), do: {:ok, Enum.find(flatten(elements(state)), &(&1["handle"] == handle(state, key)))}

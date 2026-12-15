@@ -160,6 +160,47 @@ export function isVisible(node) {
   return true;
 }
 
+// What the app draws over or beside its window, each on its own: it may reach past the window's
+// frame, and the page source places it under the window, the menu bar or the app itself.
+const FLOATING = new Set(["Sheet", "Popover", "Menu", "Dialog", "Alert"]);
+
+const isShown = (frame) => frame.width > 0 && frame.height > 0;
+const overlaps = (first, second) =>
+  first.x <= second.x + second.width && second.x <= first.x + first.width && first.y <= second.y + second.height && second.y <= first.y + first.height;
+
+function unionOf(first, second) {
+  const x = Math.min(first.x, second.x);
+  const y = Math.min(first.y, second.y);
+  return { x, y, width: Math.max(first.x + first.width, second.x + second.width) - x, height: Math.max(first.y + first.height, second.y + second.height) - y };
+}
+
+// The window a picture of the app shows: the one that holds node, else the front one (the source
+// lists windows front to back), else, for an app with no window, the first thing it has open. Its
+// frame grows to hold each sheet, popover, menu or dialog that touches it, or touches one already
+// held (a submenu), so none is cut off at the window's edge. What the app shows apart from it, its
+// other windows included, is notShown: the picture leaves it out and the answer says so. Null when
+// the app shows none of these. A closed menu has no size in the source.
+export function windowView(root, node = root) {
+  const shown = flatten(root).filter((each) => isShown(frameOf(each)));
+  const windows = shown.filter((each) => each.type === "Window");
+  const floating = shown.filter((each) => FLOATING.has(each.type));
+  let holder = node;
+  while (holder && holder.type !== "Window") holder = holder.parent;
+  const main = windows.includes(holder) ? holder : (windows[0] ?? floating[0]);
+  if (!main) return null;
+
+  let frame = frameOf(main);
+  let apart = floating.filter((each) => each !== main);
+  for (let grown = true; grown; ) {
+    const touching = apart.filter((each) => overlaps(frame, frameOf(each)));
+    frame = touching.reduce((held, each) => unionOf(held, frameOf(each)), frame);
+    apart = apart.filter((each) => !touching.includes(each));
+    grown = touching.length > 0;
+  }
+  const others = windows.filter((each) => each !== main);
+  return { frame, notShown: [...apart, ...others].map((each) => ({ role: roleOf(each), name: describe(each).name, frame: frameOf(each) })) };
+}
+
 // The nearest scroll area holding the node, or null.
 export function scrollAreaOf(node) {
   for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {

@@ -5,8 +5,11 @@ defmodule SymphonyElixir.Runner.McpTest do
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.{McpServer, RepoManifest}
-  alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient, UiTools}
-
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Product.Ui
+  alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient, UiSessions, UiTools}
+  alias SymphonyElixir.UiDriver.Session
+  alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
   @spec_map %{"run_id" => "run-1", "ticket" => %{"issue_id" => "issue-1"}, "manifest" => %{"version" => 5}}
 
   setup do
@@ -149,6 +152,46 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
 
     assert Enum.map(Mcp.session_options(@spec_map, "code")[:runner_tools].specs, & &1["name"]) == ["runtime_add", "services", "start_service"]
+  end
+
+  test "a picture asked for with no target, and a wait for nothing, reach the agent as a readable message", context do
+    forwarding = start_client(context, tool_result("ok"))
+    start_supervised!({McpServer, name: context.server})
+    evidence = Path.join(context.workspace, "evidence")
+    fake = FixtureApp.start(evidence_directory: evidence)
+
+    open_session = fn _product ->
+      {:ok, session} = Session.open(fake.connect)
+      {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
+    end
+
+    web = %Product{name: "Web", kind: :frontend, platform: :web, ui: %Ui{target: %{base_url: "http://fixture.test"}}}
+    {:ok, pass} = UiSessions.start_link(manifest: %RepoManifest{version: 6, products: [web]}, workspace: context.workspace, evidence_directory: evidence, open_session: open_session)
+
+    options = Mcp.session_options(@spec_map, "qa", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: pass])
+    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    socket = connect!(session)
+
+    answer = fn id, tool, arguments ->
+      %{"content" => [%{"text" => text}], "isError" => error?} = request!(socket, id, "tools/call", %{"name" => tool, "arguments" => arguments})["result"]
+      {error?, text}
+    end
+
+    try do
+      assert {false, _started} = answer.(1, "ui_start_app", %{})
+      assert {true, text} = answer.(2, "ui_look", %{})
+      assert Jason.decode!(text)["error"]["detail"] =~ "`target` is missing: every picture says what it shows."
+      assert {true, text} = answer.(3, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => true})
+      assert Jason.decode!(text)["error"]["detail"] =~ "`look` is true, which is not what a picture can show."
+      assert {true, text} = answer.(4, "ui_wait_for", %{"seconds" => "10", "page" => "overview"})
+      assert Jason.decode!(text)["error"]["detail"] =~ "ui_wait_for takes no `page`, `seconds`. ui_wait_for takes at least one of"
+      assert {false, text} = answer.(5, "ui_look", %{"target" => "window"})
+      assert %{"picture" => _picture, "frame" => %{"width" => 1280}} = Jason.decode!(text)
+    after
+      :socket.close(socket)
+      McpServer.stop_session(session, server: context.server)
+      GenServer.stop(pass)
+    end
   end
 
   test "a QA run's verdict waits on its items, read from Symphony's record at the call, as on the Mac", context do

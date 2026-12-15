@@ -47,7 +47,7 @@ import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
-import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, parseSource, roleOf, scrollAreaOf } from "./source_model.mjs";
+import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, parseSource, roleOf, scrollAreaOf, windowView } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -312,15 +312,35 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return screenScale;
   }
 
-  async function screenshot(crop) {
-    let bytes = Buffer.from(await bounded(running().takeScreenshot()), "base64");
-    if (crop) {
-      const scale = await pixelsPerPoint(pngSize(bytes).width);
-      bytes = cropPng(bytes, { x: crop.x * scale, y: crop.y * scale, width: crop.width * scale, height: crop.height * scale }).bytes;
-    }
+  // A picture of one region of the screen (frame, in points), of all of it when there is none, and
+  // the frame it shows: the region clamped to the screen, on whole pixels.
+  async function screenshot(frame) {
+    const whole = Buffer.from(await bounded(running().takeScreenshot()), "base64");
+    const screen = pngSize(whole);
+    const scale = await pixelsPerPoint(screen.width);
+    const cut = frame
+      ? cropPng(whole, { x: frame.x * scale, y: frame.y * scale, width: frame.width * scale, height: frame.height * scale })
+      : { bytes: whole, x: 0, y: 0, ...screen };
     const name = await evidenceFile("look", "png");
-    await writeFile(join(evidenceDirectory, name), bytes);
-    return { picture: name, ...pngSize(bytes) };
+    await writeFile(join(evidenceDirectory, name), cut.bytes);
+    return {
+      picture: name,
+      width: cut.width,
+      height: cut.height,
+      frame: { x: cut.x / scale, y: cut.y / scale, width: cut.width / scale, height: cut.height / scale },
+      pixels_per_unit: scale,
+    };
+  }
+
+  // What a look's target shows: the whole screen, the region crop gives, or the app's window with
+  // what it has open (windowView).
+  async function pictureOf({ target: pictured, crop, node, root }) {
+    if (pictured === "screen") return screenshot(null);
+    if (pictured === "crop") return screenshot(crop);
+    const view = windowView(root, node);
+    if (!view) throw new AdapterError("not_found", `${target.bundle_id} shows no window: look at the screen (target screen), or bring its window up first`);
+    const picture = await screenshot(view.frame);
+    return view.notShown.length === 0 ? picture : { ...picture, not_shown: view.notShown };
   }
 
   function launchArguments() {
@@ -462,7 +482,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const frame = frameOf(node);
       return CLIPPING_TYPES.has(node.type) && isVisible(node) && x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height;
     });
-    if (under.length === 0) throw new AdapterError("not_found", `no scroll area is under (${x}, ${y})`);
+    if (under.length === 0) throw new AdapterError("not_found", "no scroll area is under the point given");
     return under[under.length - 1];
   }
 
@@ -580,7 +600,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     const listed = await execute("macos: listWindows");
     const windows = (Array.isArray(listed) ? listed : []).map((window) => window.rect).filter(Boolean);
     const off = points.find(({ x, y }) => !windows.some((frame) => x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height));
-    if (off) throw new AdapterError("not_found", `(${off.x}, ${off.y}) is outside the app's windows: a drag there would reach another app`);
+    if (off) throw new AdapterError("not_found", "the drag's point is outside the app's windows: a drag there would reach another app");
   }
 
   // The elements of the types given that have a size, as one page source shows them: an open
@@ -687,7 +707,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return {};
     },
 
-    async look({ within, depth, crop, app_report: appReport }) {
+    async look({ target: pictured, within, depth, crop, app_report: appReport }) {
       const root = await source();
       const node = within ? nodeOf(within, root) : root;
       const tree = toWire(node, depth ?? Infinity);
@@ -695,7 +715,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         report = (await readReport()).elements ?? [];
         tree.children = [...(tree.children ?? []), ...reportElements({ elements: report }, generation)];
       }
-      return { ...(await screenshot(crop)), tree };
+      return { ...(await pictureOf({ target: pictured, crop, node, root })), tree };
     },
 
     async find({ role, name, test_id: testId, text, within }) {

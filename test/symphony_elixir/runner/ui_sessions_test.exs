@@ -210,7 +210,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), 1)}}])
     start_agent(context.socket, relay_to(fake))
 
-    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 3: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
+    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 4: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
   end
 
   test "an adapter whose hello brings invalid capabilities is an adapter fault naming why", context do
@@ -270,7 +270,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert "ui_look" in Enum.map(UiSessions.tools(pass), & &1["name"])
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
     refute_received {:evidence, _evidence}
-    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", nil)
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
     assert_received {:evidence, [%{kind: :picture}, %{kind: :tree}]}
 
     send(pass, :unrelated)
@@ -279,9 +279,9 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
 
     # Without keep_evidence the evidence is dropped.
     {:ok, pass} = UiSessions.start_link(manifest: manifest, workspace: context.root, evidence_directory: context.evidence, open_session: open_session)
-    assert %{"success" => false} = UiSessions.call_tool(pass, "ui_look", %{})
+    assert %{"success" => false} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
-    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
     GenServer.stop(pass)
   end
 
@@ -310,7 +310,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{"success" => false} = UiSessions.call_tool(pass, "qa_verdict", nil)
 
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
-    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
 
     verdict = %{"verdict" => "pass", "summary" => "It works.", "steps" => [%{"name" => "Open", "status" => "pass"}]}
     assert %{"success" => true, "output" => recorded} = UiSessions.call_tool(pass, "qa_verdict", verdict)
@@ -321,7 +321,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     # A stepped pass takes the verdict, read, once; a call it makes unkept keeps no evidence.
     assert %{verdict: :pass, summary: "It works.", steps: [%{name: "Open", status: "pass"}]} = UiSessions.take_verdict(pass)
     assert UiSessions.take_verdict(pass) == nil
-    assert %{"success" => true} = UiSessions.call_tool_unkept(pass, "ui_look", %{})
+    assert %{"success" => true} = UiSessions.call_tool_unkept(pass, "ui_look", %{"target" => "window"})
     assert %{evidence: ["runner-picture", "runner-tree"]} = UiSessions.pass_result(pass)
     assert UiSessions.evidence_directory(pass) == context.evidence
     GenServer.stop(pass)

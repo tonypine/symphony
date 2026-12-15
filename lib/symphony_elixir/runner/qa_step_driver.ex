@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     * `qa_build`: `ui_start_app` in the product's default launch settings, which builds the change
       once per tree, then `ui_stop_app`; a start that fails is the build's failure, its answer the
       output, and is stopped too (`ui_stop_app`), so nothing it started outlives the step.
-    * `qa_launch_app`: `ui_stop_app` when an app of the pass runs, then `ui_start_app` with the
+    * `qa_launch_app`: `ui_stop_app`, whoever started what runs, then `ui_start_app` with the
       arguments the product declares as launch settings (`environment`, `api_fixtures`,
       `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is
       left out. Its `pid` is the driver's count of the starts, so a session is told which start it
@@ -16,13 +16,19 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     * `qa_check_app`: `ui_app_status`, healthy when the app's state is `running`, its `detail`
       and crash reports as the problems.
     * `qa_quit_app`: `ui_stop_app`.
-    * `qa_gallery`: `ui_catalog_list`, as the plan's facts read the Gallery: one entry per
-      component with its states as `variations`.
+    * `qa_gallery`: `ui_catalog_list` on an app of its own, as the plan's facts read the Gallery:
+      one entry per component with its states as `variations`.
+
+  A pass's agents start and stop the app themselves with the `ui_*` tools, so what they leave is
+  never known here: no session at all, or an app in any settings. Whatever reads the catalog
+  therefore stops what runs, starts the product in its default launch settings and stops it once
+  it is done; no app runs after it.
 
   `gallery_changes/1` compares the catalog of the change with its base's, as the Mac driver does:
   the base is the merge-base of the base branch on `origin` with `HEAD`, checked out beside the
   workspace; a second pass of `ui_*` sessions (`open_base`) starts the base's product there, so its
-  own build is made as the change's is. Every catalog entry and state is drawn on both at the QA
+  own build is made as the change's is. The change's app is stopped before: the two passes are two
+  holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
   target's width and appearance, without keeping a picture as evidence; the pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into `qa-evidence/` for the design check.
@@ -96,8 +102,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     {width, _height} = state.target
 
     with {:ok, base} <- merge_base(state),
-         {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)),
-         {:ok, head} <- draw_all(state.ui_sessions, entries, width, state.appearance),
+         {:ok, head} <- head_pictures(driver, state, width),
          {:ok, base_drawn} <- base_pictures(state, base, width) do
       compared = compare(head, base_drawn)
       files = save(state.workspace, head, compared.changed ++ compared.new)
@@ -170,16 +175,17 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp tool("qa_gallery", _arguments, state) do
-    case catalog(state.ui_sessions, product_arguments(state)) do
-      {:ok, entries} -> {{:ok, %{"entries" => Enum.map(entries, &%{"id" => &1.component, "variations" => &1.states, "kind" => "component"})}}, state}
-      {:error, _error} = error -> {error, state}
-    end
+    answer =
+      with {:ok, entries} <- with_fresh_app(state, fn -> catalog(state.ui_sessions, product_arguments(state)) end) do
+        {:ok, %{"entries" => Enum.map(entries, &%{"id" => &1.component, "variations" => &1.states, "kind" => "component"})}}
+      end
+
+    {answer, %{state | running: nil}}
   end
 
   defp tool(name, _arguments, state), do: {{:error, {:qa_tool, "qa_tool_unavailable", "#{name} is not a tool of a pass on a host"}}, state}
 
-  defp stop_running(%{running: nil} = state), do: state
-
+  # Asked whether or not this driver started an app: an agent may have left one of its own.
   defp stop_running(state) do
     _stopped = ui(state, "ui_stop_app", %{})
     %{state | running: nil}
@@ -212,6 +218,25 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp fault_text(fault), do: Jason.encode!(fault)
 
   # -- the catalog ----------------------------------------------------------------
+
+  # Runs `read` with the product's app just started in its default settings, and stops it after.
+  defp with_fresh_app(state, read) do
+    _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
+
+    try do
+      with {:ok, _started} <- answer(UiSessions.call_tool_unkept(state.ui_sessions, "ui_start_app", product_arguments(state))), do: read.()
+    after
+      _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
+    end
+  end
+
+  defp head_pictures(driver, state, width) do
+    Agent.update(driver, &%{&1 | running: nil})
+
+    with_fresh_app(state, fn ->
+      with {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)), do: draw_all(state.ui_sessions, entries, width, state.appearance)
+    end)
+  end
 
   defp catalog(sessions, arguments) do
     with {:ok, %{"entries" => entries}} <- answer(UiSessions.call_tool_unkept(sessions, "ui_catalog_list", arguments)) do

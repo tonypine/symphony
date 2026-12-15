@@ -328,7 +328,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     const bytes = Buffer.from(await bounded((await running()).takeScreenshot()), "base64");
     const name = await evidenceFile("look", "png");
     await writeFile(join(evidenceDirectory, name), bytes);
-    return { picture: name, ...pngSize(bytes) };
+    const screen = pngSize(bytes);
+    return { picture: name, ...screen, frame: { x: 0, y: 0, ...screen } };
   }
 
   async function endSession() {
@@ -546,6 +547,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return {};
     },
 
+    // screen and window are one picture here: the app fills the emulator's screen (capabilities.json
+    // says the window's limit, and that no region is cut).
     async look({ within, depth }) {
       const root = await source();
       const node = within ? await nodeOf(within, root) : root;

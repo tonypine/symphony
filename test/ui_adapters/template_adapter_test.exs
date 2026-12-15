@@ -49,7 +49,7 @@ defmodule SymphonyElixir.UiAdapters.TemplateAdapterTest do
 
     for {method, params} <- [
           {"drag", %{"from" => %{"point" => %{"x" => 0, "y" => 0}}, "to" => %{"point" => %{"x" => 1, "y" => 1}}}},
-          {"look", %{"crop" => %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}}},
+          {"look", %{"target" => "crop", "crop" => %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}}},
           {"open", %{"component" => "Button", "state" => "default"}},
           {"requests", %{}}
         ] do

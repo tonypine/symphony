@@ -10,10 +10,11 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
   # A pass's sessions as `UiSessions` answers: each tool's results from `answers` (a list is one
   # per call, the last one repeating), every call sent to the test as `{:ui, label, kept?, name, arguments}`.
+  # As there, the catalog's tools answer no_session while no app is started.
   defmodule FakeSessions do
     use GenServer
 
-    def start(label, answers, directory), do: GenServer.start(__MODULE__, %{label: label, answers: answers, directory: directory, test: self()})
+    def start(label, answers, directory), do: GenServer.start(__MODULE__, %{label: label, answers: answers, directory: directory, test: self(), started?: false})
 
     @impl true
     def init(state), do: {:ok, state}
@@ -22,6 +23,11 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     def handle_call(:evidence_directory, _from, state), do: {:reply, state.directory, state}
     def handle_call({:call_tool, name, arguments}, _from, state), do: answer(state, true, name, arguments)
     def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
+
+    defp answer(%{started?: false} = state, kept?, "ui_catalog_" <> _rest = name, arguments) do
+      send(state.test, {:ui, state.label, kept?, name, arguments})
+      {:reply, encode({:error, "no_session", "No app is started in this pass: call ui_start_app first."}), state}
+    end
 
     defp answer(state, kept?, name, arguments) do
       send(state.test, {:ui, state.label, kept?, name, arguments})
@@ -33,7 +39,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
           one -> {one, state.answers}
         end
 
-      {:reply, encode(result), %{state | answers: answers}}
+      started? = if name in ~w(ui_start_app ui_stop_app), do: name == "ui_start_app" and match?({:ok, _started}, result), else: state.started?
+      {:reply, encode(result), %{state | answers: answers, started?: started?}}
     end
 
     defp encode({:ok, result}), do: %{"output" => Jason.encode!(result), "success" => true}
@@ -134,7 +141,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       arguments = %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "appearance" => "light", "page" => "inbox", "ticket" => ""}
       assert QaStepDriver.call_tool(driver, "qa_launch_app", arguments) == {:ok, %{"pid" => 1, "root" => 1, "environment" => "fixture"}}
-      assert [{:head, true, "ui_start_app", %{"settings" => %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "page" => "inbox"}}}] = calls()
+      assert [{:head, true, "ui_stop_app", %{}}, {:head, true, "ui_start_app", %{"settings" => %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "page" => "inbox"}}}] = calls()
       assert QaStepDriver.launched_pids(driver) == [1]
       assert QaStepDriver.running_pids(driver) == [1]
 
@@ -180,7 +187,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     end
 
     test "a quit stops the app, whatever it answers", ctx do
-      driver = driver(ctx, %{"ui_stop_app" => [{:ok, %{"stopped" => ["Symphony.app"]}}, {:error, "tool_failed", "boom"}]})
+      driver = driver(ctx, %{"ui_stop_app" => [{:ok, %{}}, {:ok, %{"stopped" => ["Symphony.app"]}}, {:error, "tool_failed", "boom"}]})
       {:ok, _launched} = QaStepDriver.call_tool(driver, "qa_launch_app", %{})
 
       assert QaStepDriver.call_tool(driver, "qa_quit_app", %{"pid" => 1}) == {:ok, %{"quit" => true, "output" => ~s({"stopped":["Symphony.app"]})}}
@@ -191,7 +198,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
     test "the gallery lists the catalog's components with their states", ctx do
       entries = [%{"component" => "Button", "states" => ["default", "hover"]}, %{"component" => "Card"}, %{"name" => "not a component"}]
-      driver = driver(ctx, %{"ui_catalog_list" => [{:ok, %{"entries" => entries}}, {:error, "no_session", "start first"}]})
+      driver = driver(ctx, %{"ui_catalog_list" => [{:ok, %{"entries" => entries}}, {:error, "adapter_fault", "crashed"}]})
 
       assert QaStepDriver.call_tool(driver, "qa_gallery", %{}) ==
                {:ok,
@@ -202,8 +209,11 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
                   ]
                 }}
 
-      assert [{:head, false, "ui_catalog_list", %{}}] = calls()
-      assert QaStepDriver.call_tool(driver, "qa_gallery", nil) == {:error, {:qa_tool, "no_session", "start first"}}
+      # The catalog is read from an app of its own, whatever ran or did not, and none is left.
+      assert ["ui_stop_app", "ui_start_app", "ui_catalog_list", "ui_stop_app"] = for({:head, false, name, _arguments} <- calls(), do: name)
+      assert QaStepDriver.call_tool(driver, "qa_gallery", nil) == {:error, {:qa_tool, "adapter_fault", "crashed"}}
+      assert List.last(calls()) == {:head, false, "ui_stop_app", %{}}
+      assert QaStepDriver.launched_pids(driver) == []
     end
 
     test "on a manifest with 2 UI products, the build, the launch and the gallery name the pass's product", ctx do
@@ -215,10 +225,10 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert map_size(build) == 1
 
       assert {:ok, %{"pid" => 1}} = QaStepDriver.call_tool(driver, "qa_launch_app", %{"page" => "home"})
-      assert [{:head, true, "ui_start_app", %{"product" => "Symphony.app", "settings" => %{"page" => "home"}}}] = calls()
+      assert [{:head, true, "ui_stop_app", %{}}, {:head, true, "ui_start_app", %{"product" => "Symphony.app", "settings" => %{"page" => "home"}}}] = calls()
 
       assert {:ok, %{"entries" => [%{"id" => "Button"}]}} = QaStepDriver.call_tool(driver, "qa_gallery", %{})
-      assert [{:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}}] = calls()
+      assert {:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in calls()
     end
 
     test "any other tool is not a host's, and an answer the driver cannot read is a failed call", ctx do
@@ -303,6 +313,38 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert {:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
       assert {:base, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
       assert {:base, false, "ui_stop_app", %{}} in recorded
+      # The change's app is gone before the base's starts: they hold one desktop in turn.
+      assert ["ui_stop_app", "ui_start_app", "ui_stop_app"] = for({:head, false, name, _arguments} <- recorded, name in ~w(ui_start_app ui_stop_app), do: name)
+      assert recorded |> Enum.drop_while(&(elem(&1, 0) == :head)) |> Enum.all?(&(elem(&1, 0) == :base))
+    end
+
+    test "compares whatever the walks left: an app they stopped themselves, or one still running in their settings", ctx do
+      checks_out = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+      end
+
+      list = {:ok, %{"entries" => [%{"component" => "Button"}]}}
+      answers = %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{"pictures" => []}}}
+      open_base = fn _checkout -> FakeSessions.start(:base, answers, ctx.root) end
+
+      # As run 10: the walk's agent ended by stopping the app the driver had launched for it.
+      {:ok, sessions} = FakeSessions.start(:head, answers, ctx.root)
+      stopped = driver(ctx, %{}, ui_sessions: sessions, command: checks_out, open_base: open_base)
+      {:ok, _launched} = QaStepDriver.call_tool(stopped, "qa_launch_app", %{})
+      UiSessions.call_tool(sessions, "ui_stop_app", %{})
+      assert {:ok, %{"same" => []}} = QaStepDriver.gallery_changes(stopped)
+
+      running = driver(ctx, answers, command: checks_out, open_base: open_base)
+      {:ok, _launched} = QaStepDriver.call_tool(running, "qa_launch_app", %{"page" => "inbox"})
+      assert {:ok, %{"same" => []}} = QaStepDriver.gallery_changes(running)
+      assert QaStepDriver.launched_pids(running) == [], "the comparison leaves no app running"
+    end
+
+    test "an app that does not start fails the comparison with its own words", ctx do
+      command = fn "git", ["merge-base" | _], _dir -> {"abc\n", 0} end
+      driver = driver(ctx, %{"ui_start_app" => {:error, "build_failed", "exit 65"}}, command: command)
+      assert QaStepDriver.gallery_changes(driver) == {:error, {:qa_tool, "build_failed", "exit 65"}}
     end
 
     test "a base that cannot be found, checked out, started or drawn fails the comparison naming why", ctx do

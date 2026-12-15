@@ -256,7 +256,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       assert %{"state" => "running"} = start!(session, context, context.fixture["target"])
       call!(session, "open", %{"location" => context.fixture["views"]["home"]})
 
-      look = call!(session, "look", %{})
+      look = call!(session, "look", %{"target" => "window"})
       assert File.regular?(Path.join(context.evidence_directory, look["picture"])), "look's picture is not under UI_EVIDENCE_DIR"
       element!(look["tree"])
 
@@ -290,7 +290,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       last = find!(session, %{"name" => "Item 30"})
       call!(session, "scroll", %{"reveal" => last.handle})
       settle!(fn -> :visible in read!(session, last).states end, "Item 30 was not shown after scrolling to it")
-      assert element!(call!(session, "look", %{"within" => items.handle})["tree"]).role == :list
+      assert element!(call!(session, "look", %{"target" => "window", "within" => items.handle})["tree"]).role == :list
       assert find!(session, %{"name" => "Item 30", "within" => items.handle}).name == "Item 30"
 
       assert {:error, %{code: :not_found}} = Session.call(session, "find", %{"name" => "Save", "within" => items.handle}, @call_timeout_ms),
@@ -380,7 +380,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
-    ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag
+    ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.window ui_look.screen ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag
        ui_upload ui_upload.downloads ui_dialog ui_select ui_tabs ui_open.back ui_appearance.reduced_motion)
   end
 
@@ -488,10 +488,37 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp tool_works(session, context, "ui_look.crop") do
-    whole = call!(session, "look", %{})
+    whole = call!(session, "look", %{"target" => "window"})
     cropped = ok!("ui_look.crop", exercise(session, context, "ui_look.crop"))
     assert_file(context, cropped["picture"])
-    assert cropped["width"] < whole["width"] and cropped["height"] < whole["height"], "the crop is as large as the screen: #{inspect(cropped)}"
+    assert cropped["width"] < whole["width"] and cropped["height"] < whole["height"], "the crop is as large as the window: #{inspect(cropped)}"
+    assert cropped["frame"] == %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}, "the crop shows another region than asked: #{inspect(cropped["frame"])}"
+  end
+
+  # The window's picture holds the app's elements and, opened over it, a menu: the menu is in the
+  # picture whole, or the answer names it as not shown. A browser lists only a menu the page draws.
+  defp tool_works(session, context, "ui_look.window") do
+    look = ok!("ui_look.window", exercise(session, context, "ui_look.window"))
+    assert_picture_of_frame(context, look)
+    save = find!(session, %{"test_id" => "save"})
+    {x, y, width, height} = save.frame
+    assert holds?(look["frame"], %{"x" => x, "y" => y, "width" => width, "height" => height}), "the window's picture leaves out Save: #{inspect(look["frame"])}"
+
+    if Capabilities.status(context.capabilities, "ui_context_menu") == :supported do
+      items = call!(session, "context_menu", %{"target" => %{"handle" => save.handle}})["items"]
+      opened = call!(session, "look", %{"target" => "window", "depth" => 1})
+      told = [opened["frame"] | Enum.map(Map.get(opened, "not_shown", []), & &1["frame"])]
+      for item <- items, do: assert(Enum.any?(told, &holds?(&1, item["frame"])), "the open menu's #{item["name"]} is neither in the window's picture nor named as not shown")
+      close_menu(session)
+    end
+  end
+
+  defp tool_works(session, context, "ui_look.screen") do
+    screen = ok!("ui_look.screen", exercise(session, context, "ui_look.screen"))
+    assert_picture_of_frame(context, screen)
+    assert %{"x" => 0, "y" => 0} = screen["frame"]
+    window = call!(session, "look", %{"target" => "window", "depth" => 1})
+    assert window["width"] <= screen["width"] and window["height"] <= screen["height"], "the window's picture is larger than the screen's"
   end
 
   # An adapter that takes files only to the device's Downloads (limited) refuses a target.
@@ -612,30 +639,41 @@ defmodule SymphonyElixir.UiAdapterConformance do
   # A find and a look of the same view tell the same of an element's visibility.
   defp assert_find_and_look_agree(session, list, name) do
     found = :visible in find!(session, %{"name" => name}).states
-    tree = call!(session, "look", %{"within" => list.handle})["tree"]
+    tree = call!(session, "look", %{"target" => "window", "within" => list.handle})["tree"]
     looked = tree |> tree_nodes() |> Enum.find(&(&1["name"] == name || &1["text"] == name))
     assert looked, "a look of the list showed no #{name}"
     assert found == "visible" in looked["states"], "find and look disagree on whether #{name} is visible"
   end
 
+  defp assert_picture_of_frame(context, look) do
+    assert_file(context, look["picture"])
+    %{"width" => width, "height" => height} = look["frame"]
+    assert abs(look["width"] - width) <= 1 and abs(look["height"] - height) <= 1, "the picture is #{look["width"]}x#{look["height"]}, not its frame's #{width}x#{height} pixels"
+  end
+
+  defp holds?(outer, inner) do
+    outer["x"] <= inner["x"] + 1 and outer["y"] <= inner["y"] + 1 and
+      outer["x"] + outer["width"] + 1 >= inner["x"] + inner["width"] and outer["y"] + outer["height"] + 1 >= inner["y"] + inner["height"]
+  end
+
   defp tree_nodes(node), do: [node | Enum.flat_map(Map.get(node, "children", []), &tree_nodes/1)]
 
   @doc """
-  Pixels only: an element's frame is where it shows in the adapter's own screenshot. It lies
-  within the look's picture; cut out of it (look's crop, where supported), it gives a picture of
+  Pixels only: an element's frame is where it shows on the screen. It lies within the frame the
+  window's picture shows; cut out of the screen (look's crop, where supported), it gives a picture of
   the frame's own size; and a click at its centre, a point in the same pixels, reaches it.
   """
   def pixels(context) do
     with_app(context, fn session ->
       save = find!(session, %{"test_id" => "save"})
       {x, y, width, height} = save.frame
-      look = call!(session, "look", %{"depth" => 1})
+      look = call!(session, "look", %{"target" => "window", "depth" => 1})
 
-      assert x >= 0 and y >= 0 and x + width <= look["width"] and y + height <= look["height"],
-             "Save's frame #{inspect(save.frame)} is not within the #{look["width"]}x#{look["height"]} picture"
+      assert holds?(look["frame"], %{"x" => x, "y" => y, "width" => width, "height" => height}),
+             "Save's frame #{inspect(save.frame)} is not within the #{inspect(look["frame"])} the picture shows"
 
       if supported?(context, "ui_look.crop") do
-        cut = call!(session, "look", %{"depth" => 1, "crop" => %{"x" => x, "y" => y, "width" => width, "height" => height}})
+        cut = call!(session, "look", %{"target" => "crop", "depth" => 1, "crop" => %{"x" => x, "y" => y, "width" => width, "height" => height}})
 
         assert abs(cut["width"] - width) <= 2 and abs(cut["height"] - height) <= 2,
                "Save's frame cut out of the picture is #{cut["width"]}x#{cut["height"]}, not its #{width}x#{height}"
@@ -667,7 +705,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => "hang"}).handle}})
       Process.sleep(@hang_start_ms)
       started = System.monotonic_time(:millisecond)
-      assert {:error, %{code: :timeout}} = Session.call(session, "look", %{}, @bounded_timeout_ms)
+      assert {:error, %{code: :timeout}} = Session.call(session, "look", %{"target" => "window"}, @bounded_timeout_ms)
       assert System.monotonic_time(:millisecond) - started < @bounded_timeout_ms + 1_000, "the timeout was not bounded"
       assert Process.alive?(session), "the session ended at a timeout"
     end)
@@ -699,7 +737,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp request(_session, context, "ui_catalog_draw") do
     entry = Map.get(context.fixture, "catalog_entry", %{"component" => "Button", "state" => "default"})
-    {"catalog_draw", Map.merge(entry, %{"width" => 400, "appearance" => "dark"})}
+    {"catalog_draw", Map.merge(entry, %{"width" => 800, "appearance" => "dark"})}
   end
 
   defp request(_session, context, "ui_install.feed") do
@@ -717,8 +755,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp request(_session, _context, "ui_appearance"), do: {"appearance", %{"mode" => "dark"}}
   defp request(_session, _context, "ui_device"), do: {"device", %{"rotation" => "portrait"}}
   defp request(_session, context, "ui_install"), do: {"install", %{"build" => Map.get(context.fixture, "build", "main")}}
-  defp request(_session, _context, "ui_look.crop"), do: {"look", %{"crop" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}}}
-  defp request(_session, _context, "ui_look.app_report"), do: {"look", %{"app_report" => true}}
+  defp request(_session, _context, "ui_look.window"), do: {"look", %{"target" => "window", "depth" => 1}}
+  defp request(_session, _context, "ui_look.screen"), do: {"look", %{"target" => "screen", "depth" => 1}}
+  defp request(_session, _context, "ui_look.crop"), do: {"look", %{"target" => "crop", "crop" => %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}}}
+  defp request(_session, _context, "ui_look.app_report"), do: {"look", %{"target" => "window", "app_report" => true}}
   defp request(_session, _context, "ui_sample"), do: {"sample", %{"seconds" => 1}}
 
   defp request(_session, _context, "ui_upload.downloads"),
@@ -767,7 +807,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp check("ui_relaunch", _status, result, _context), do: assert(result["state"] == "running")
   defp check("ui_install", _status, result, context), do: assert(result["installed"] == context.fixture["build"])
   defp check("ui_look.app_report", _status, result, _context), do: element!(result["tree"])
-  defp check("ui_look.crop", _status, result, context), do: assert_file(context, result["picture"])
+  defp check("ui_look." <> _target, _status, result, context), do: assert_picture_of_frame(context, result)
   defp check("ui_sample", _status, result, context), do: assert_file(context, result["report"])
 
   defp check("ui_upload.downloads", _status, result, _context) do
@@ -910,10 +950,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
     status_now = Session.call(session, "read", %{"handle" => status.handle}, @call_timeout_ms)
 
     screen =
-      case Session.call(session, "look", %{}, @call_timeout_ms) do
+      case Session.call(session, "look", %{"target" => "window"}, @call_timeout_ms) do
         {:ok, look} ->
           under = look["tree"] |> element!() |> elements_at(center(save.frame)) |> Enum.map_join(", ", &"#{&1.role} #{&1.test_id || &1.name} #{inspect(&1.frame)}")
-          "the screen #{look["width"]}x#{look["height"]}, its picture #{Path.join(context.evidence_directory, look["picture"])}, at Save's center: #{under}"
+          "the window's picture #{look["width"]}x#{look["height"]}, #{Path.join(context.evidence_directory, look["picture"])}, at Save's center: #{under}"
 
         error ->
           "look failed: #{inspect(error)}"

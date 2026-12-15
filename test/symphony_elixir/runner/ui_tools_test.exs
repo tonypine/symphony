@@ -96,7 +96,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     look = Enum.find(UiTools.tools("/evidence"), &(&1["name"] == "ui_look"))
     # The agent is told where the pictures are.
     assert look["description"] =~ "read /evidence/<path>"
-    assert Map.keys(look["inputSchema"]["properties"]) |> Enum.sort() == ~w(app_report crop full within)
+    assert Map.keys(look["inputSchema"]["properties"]) |> Enum.sort() == ~w(app_report crop full target within)
   end
 
   test "an unsupported tool answers its gap without calling the adapter, and the gap list grows once", context do
@@ -131,7 +131,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     capabilities = FakeAdapter.capabilities(%{"ui_look.crop" => %{"status" => "unsupported", "reason" => "no crop"}})
     {fake, state} = started(context, web("Web"), capabilities: capabilities, honour_gaps: false)
-    {%{"gap" => "ui_look.crop", "reason" => "no crop"}, true, _state} = call!(state, "ui_look", %{"crop" => %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}})
+    {%{"gap" => "ui_look.crop", "reason" => "no crop"}, true, _state} = call!(state, "ui_look", %{"target" => "crop", "crop" => %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}})
     refute "look" in methods(fake)
   end
 
@@ -244,7 +244,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute Map.has_key?(gallery_target, "launch_arguments")
     assert state.current == "SymphonyGallery"
 
-    {_look, true, state} = call!(state, "ui_look")
+    {_look, true, state} = call!(state, "ui_look", %{"target" => "window"})
     assert "look" in methods(gallery_fake)
     refute "look" in methods(app_fake)
 
@@ -459,9 +459,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "invalid_params", "detail" => directory}}, false, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence"})
     assert directory =~ "not a regular file"
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "missing.log"})
-    File.write!(Path.join(context.workspace, "big.log"), :binary.copy("x", 10_000_001))
+    # A picture of a whole 5120 by 2880 screen: the largest one of a real pass was 16,144,091 bytes.
+    File.write!(Path.join(context.workspace, "screen.png"), :binary.copy("x", 16_144_091))
+    {%{"kept" => "screen.png", "kind" => "picture"}, true, state} = call!(state, "ui_keep_file", %{"path" => "screen.png"})
+    {_kept, state} = UiTools.take_evidence(state)
+    File.write!(Path.join(context.workspace, "big.log"), :binary.copy("x", 26_214_401))
     {%{"error" => %{"detail" => big}}, false, state} = call!(state, "ui_keep_file", %{"path" => "big.log"})
-    assert big =~ "is 10000001 bytes, more than the 10000000 a file may be"
+    assert big =~ "is 26214401 bytes, more than the 26214400 a file may be"
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_keep_file", %{})
   end
 
@@ -650,8 +654,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {"ui_select", %{"target" => %{"handle" => size["handle"]}, "values" => ["Large"]}},
       {"ui_app_status", %{}},
       {"ui_find", %{"test_id" => "save"}},
-      {"ui_look", %{}},
-      {"ui_look", %{"full" => true, "crop" => %{"x" => 0, "y" => 0, "width" => 50, "height" => 40}}},
+      {"ui_look", %{"target" => "window"}},
+      {"ui_look", %{"target" => "crop", "full" => true, "crop" => %{"x" => 0, "y" => 0, "width" => 50, "height" => 40}}},
       {"ui_click", %{"target" => target}},
       {"ui_type", %{"target" => target, "text" => "hi"}},
       {"ui_key", %{"key" => "Enter", "modifiers" => ["shift"]}},
@@ -690,11 +694,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
   test "ui_look is scoped to the view or a handle, its tree shallow unless full; its picture and tree are evidence", context do
     {fake, state} = started(context)
-    {_look, true, state} = call!(state, "ui_look")
-    {_look, true, state} = call!(state, "ui_look", %{"within" => "1:items", "full" => true})
-    {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_look", %{"within" => "0:items"})
+    {_look, true, state} = call!(state, "ui_look", %{"target" => "window"})
+    {_look, true, state} = call!(state, "ui_look", %{"target" => "window", "within" => "1:items", "full" => true})
+    {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_look", %{"target" => "window", "within" => "0:items"})
 
-    assert [{"look", %{"depth" => 4}}, {"look", %{"within" => "1:items"}}, {"look", %{"within" => "0:items", "depth" => 4}}] =
+    assert [{"look", %{"target" => "window", "depth" => 4}}, {"look", %{"target" => "window", "within" => "1:items"}}, {"look", %{"target" => "window", "within" => "0:items", "depth" => 4}}] =
              fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "look"))
 
     {evidence, _state} = UiTools.take_evidence(state)
@@ -722,23 +726,77 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {"drag", %{"from" => %{"handle" => "1:save"}, "to" => %{"point" => %{"x" => 5, "y" => 5}}}} = fake |> FakeAdapter.calls() |> List.last()
   end
 
-  test "an action answers the view it left when asked (look: true), kept as evidence; a find never takes look", context do
+  test "an action answers the view it left when asked (look: what its picture shows), kept as evidence; a find never takes look", context do
     {fake, state} = started(context)
-    {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => true})
+    {%{"view" => %{"picture" => picture, "tree" => %{"role" => "window"}}}, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => "window"})
     assert ["click", "look"] == fake |> methods() |> Enum.take(-2)
-    assert {"look", %{"depth" => 4}} = fake |> FakeAdapter.calls() |> List.last()
+    assert {"look", %{"target" => "window", "depth" => 4}} = fake |> FakeAdapter.calls() |> List.last()
     {evidence, state} = UiTools.take_evidence(state)
     assert Enum.any?(evidence, &(&1.label == picture))
 
     {result, true, state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}})
     refute Map.has_key?(result, "view")
-    {%{"view" => %{"error" => %{"code" => "timeout"}}}, true, _state} = call!(state, "ui_click", %{"target" => %{"test_id" => "hang"}, "look" => true})
+    {%{"view" => %{"error" => %{"code" => "timeout"}}}, true, _state} = call!(state, "ui_click", %{"target" => %{"test_id" => "hang"}, "look" => "window"})
 
     assert Enum.all?(
              UiTools.tools("/evidence"),
              &(Map.has_key?(&1["inputSchema"]["properties"], "look") ==
                  &1["name"] in ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs))
            )
+  end
+
+  test "a picture with no target, or a wrong one, is refused in words before the app is touched, on ui_look and on every action", context do
+    {fake, state} = started(context)
+    before = methods(fake)
+    region = %{"x" => 1, "y" => 2, "width" => 30, "height" => 40}
+
+    for {arguments, problem} <- [
+          {%{}, "`target` is missing"},
+          {%{"crop" => region}, "`target` is missing"},
+          {%{"target" => "page"}, ~s(`target` is "page", which is not what a picture can show)},
+          {%{"target" => "crop"}, "`crop` is missing: it is the region to show"},
+          {%{"target" => "crop", "crop" => %{"x" => 1}}, ~s(`crop` is {"x":1}, not a region)},
+          {%{"target" => "crop", "crop" => %{region | "width" => 0}}, "a width and a height above 0"},
+          {%{"target" => "window", "crop" => region}, "`target` is `window`, which takes none"}
+        ] do
+      {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_look", arguments)
+      assert detail =~ problem
+      for choice <- ["`window`: the app as a user sees it", "`crop`: one detail", "`screen`: everything on the screen"], do: assert(detail =~ choice)
+      assert detail =~ ~s(For example ui_look {"target":"window"})
+    end
+
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_scroll", %{"target" => %{"test_id" => "items"}, "y" => 40, "look" => true})
+    assert detail =~ "`look` is true, which is not what a picture can show. No picture was taken and nothing was done."
+    assert detail =~ ~s(ui_scroll {"look":"window","target":{"test_id":"items"},"y":40})
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_key", %{"key" => "Tab", "crop" => region})
+    assert detail =~ "`look` is missing"
+    assert methods(fake) == before, "nothing reached the adapter"
+
+    {result, true, state} = call!(state, "ui_key", %{"key" => "Tab", "look" => false})
+    refute Map.has_key?(result, "view")
+    {%{"view" => %{"width" => 30, "height" => 40}}, true, _state} = call!(state, "ui_key", %{"key" => "Tab", "look" => "crop", "crop" => region})
+    assert [{"key", %{"key" => "Tab"}}, {"look", %{"target" => "crop", "crop" => ^region, "depth" => 4}}] = fake |> FakeAdapter.calls() |> Enum.take(-2)
+  end
+
+  test "ui_wait_for and ui_find called with nothing to look for name the calls that work", context do
+    {fake, state} = started(context)
+    before = methods(fake)
+
+    for {arguments, problem} <- [
+          {%{"seconds" => "10", "page" => "overview"}, "ui_wait_for takes no `page`, `seconds`."},
+          {%{"timeout_ms" => 100}, "ui_wait_for was not told which element."},
+          {%{"test_id" => "", "within" => "1:items"}, "ui_wait_for was not told which element."},
+          {%{"test_id" => "save", "state" => "loaded"}, ~s(`state` is "loaded", not one of enabled)}
+        ] do
+      {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_wait_for", arguments)
+      assert detail =~ problem
+      assert detail =~ "at least one of `role`, `name`, `test_id` and `text`" and detail =~ "never for a time to pass"
+      assert detail =~ ~s(For example ui_wait_for {"test_id":"save","state":"enabled"})
+    end
+
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_find", %{"within" => "1:items"})
+    assert detail =~ "ui_find was not told which element." and detail =~ ~s(ui_find {"test_id":"save"})
+    assert methods(fake) == before
   end
 
   test "a picture the adapter wrote on the host is brought into the evidence directory before it is kept", context do
@@ -759,7 +817,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     state = UiTools.new(manifest: manifest([web("Web")]), workspace: context.workspace, evidence_directory: context.evidence, open_session: open_session)
     {_started, true, state} = call!(state, "ui_start_app")
-    {%{"picture" => picture}, true, state} = call!(state, "ui_look")
+    {%{"picture" => picture}, true, state} = call!(state, "ui_look", %{"target" => "window"})
 
     assert_received {:fetched, ^picture}
     {[%{kind: :picture, path: path} | _tree], _state} = UiTools.take_evidence(state)

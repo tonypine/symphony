@@ -9,7 +9,7 @@
 import { createInterface } from "node:readline";
 import { AdapterError, errorObject } from "./errors.mjs";
 
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 
 // The notification Symphony cancels a request with (protocol.schema.json, cancel): params {id}.
 export const CANCEL = "$/cancel";
@@ -48,7 +48,9 @@ export function inPixels(driver, pixelsPerUnit) {
 }
 
 const FRAME_KEYS = new Set(["frame", "scroll_area", "crop"]);
-const PARAM_DISTANCES = { scroll: ["x", "y"], resize: ["width", "height"] };
+const PARAM_DISTANCES = { scroll: ["x", "y"], resize: ["width", "height"], catalog_draw: ["width"] };
+// The distances the platform takes as whole units.
+const WHOLE_DISTANCES = new Set(["resize", "catalog_draw"]);
 const RESULT_SIZES = { resize: ["width", "height"] };
 
 function carriesCoordinates(method, params) {
@@ -82,7 +84,7 @@ function scaledTree(value, scale) {
 
 function scaledParams(method, params, scale) {
   const scaled = scaledTree(params, scale);
-  for (const key of PARAM_DISTANCES[method] ?? []) if (key in params) scaled[key] = method === "resize" ? Math.round(params[key] * scale) : params[key] * scale;
+  for (const key of PARAM_DISTANCES[method] ?? []) if (key in params) scaled[key] = WHOLE_DISTANCES.has(method) ? Math.round(params[key] * scale) : params[key] * scale;
   return scaled;
 }
 
@@ -126,9 +128,12 @@ export const TOOLS = {
   tabs: "ui_tabs",
 };
 
-// Each variant tool, with the method and the param that ask for it (protocol.schema.json, variants).
+// Each variant tool, with the method and the param that ask for it, and the value it has when only
+// that value does (protocol.schema.json, variants).
 export const VARIANTS = {
-  "ui_look.crop": { method: "look", param: "crop" },
+  "ui_look.window": { method: "look", param: "target", value: "window" },
+  "ui_look.screen": { method: "look", param: "target", value: "screen" },
+  "ui_look.crop": { method: "look", param: "target", value: "crop" },
   "ui_look.app_report": { method: "look", param: "app_report" },
   "ui_open.catalog": { method: "open", param: "component" },
   "ui_open.back": { method: "open", param: "back" },
@@ -140,13 +145,14 @@ export const VARIANTS = {
   "ui_relaunch.follow_update": { method: "relaunch", param: "follow_update" },
 };
 
-// Whether a param's value asks for its variant: given, and neither null nor false. Symphony reads a
+// Whether a param's value asks for its variant: the variant's own value, else any given that is
+// neither null nor false. Symphony reads a
 // call's params by the same rule (ui_tools.ex, variants_of), so both gate a request alike.
-const asks = (value) => value !== undefined && value !== null && value !== false;
+const asks = (value, wanted) => (wanted === undefined ? value !== undefined && value !== null && value !== false : value === wanted);
 
 // The tools a request asks for: its method's, and each variant its params ask for.
 export function toolsOf(method, params = {}) {
-  const variants = Object.entries(VARIANTS).filter(([, variant]) => variant.method === method && asks(params[variant.param]));
+  const variants = Object.entries(VARIANTS).filter(([, variant]) => variant.method === method && asks(params[variant.param], variant.value));
   return [TOOLS[method], ...variants.map(([tool]) => tool)];
 }
 

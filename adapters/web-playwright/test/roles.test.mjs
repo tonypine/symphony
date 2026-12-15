@@ -79,7 +79,7 @@ async function startedOn(t, page) {
 test("find by role, and by role and name, agrees with look on every element of a page", async (t) => {
   const driver = await startedOn(t, PAGE);
 
-  const looked = flatten((await driver.look({})).tree).filter((element) => element.test_id !== null);
+  const looked = flatten((await driver.look({ target: "window" })).tree).filter((element) => element.test_id !== null);
   assert.ok(looked.length >= 45, `look gave ${looked.length} elements a role`);
   const missed = [];
   for (const element of looked) {
@@ -116,7 +116,7 @@ test("a name leaves out aria-hidden children in look and in find, and a hidden e
 <div style="display: none"><button data-cy="hidden-button">Hidden</button></div>
 </body></html>`,
   );
-  const nameOf = new Map(flatten((await driver.look({})).tree).map((element) => [element.test_id, element.name]));
+  const nameOf = new Map(flatten((await driver.look({ target: "window" })).tree).map((element) => [element.test_id, element.name]));
   assert.equal(nameOf.get("icon-button"), "Delete", "an aria-hidden icon is not in the name");
   assert.equal(nameOf.get("starred"), "Save", "an aria-hidden mark is not in the name");
   for (const [testId, name] of [["icon-button", "Delete"], ["starred", "Save"], ["hidden-button", "Hidden"]]) {
@@ -138,7 +138,7 @@ test("a separator, a progress bar, a meter and a figure are other, an output tex
 </body></html>`,
   );
 
-  const looked = flatten((await driver.look({})).tree).filter((element) => element.test_id !== null);
+  const looked = flatten((await driver.look({ target: "window" })).tree).filter((element) => element.test_id !== null);
   const roleOf = new Map(looked.map((element) => [element.test_id, element.role]));
   assert.deepEqual(Object.fromEntries(roleOf), { separator: "other", progress: "other", meter: "other", figure: "other", output: "text" });
 

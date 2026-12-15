@@ -37,8 +37,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   their bytes and MIME type, as the adapter may run on another host.
 
   A tool's target may be a locator, as `ui_find` takes it: Symphony finds it and acts on the one
-  match, else the one visible match (more is `invalid_params`, none `not_found`). An action given
-  `look: true` answers the view it left too (`view`, a shallow `ui_look`, kept as evidence).
+  match, else the one visible match (more is `invalid_params`, none `not_found`). Every picture says
+  what it shows, with no default (`SymphonyElixir.Runner.UiPictureTarget`): `ui_look` takes a
+  `target`, and an action given `look`, the same choice, answers the view it left too (`view`, a
+  shallow `ui_look`, kept as evidence). Arguments no schema would explain (a picture with no target,
+  a `ui_find` or `ui_wait_for` that names no element) are refused in words, with a call that works.
   A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
@@ -60,7 +63,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product}
-  alias SymphonyElixir.Runner.AppEnvironment
+  alias SymphonyElixir.Runner.{AppEnvironment, UiPictureTarget}
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -72,14 +75,20 @@ defmodule SymphonyElixir.Runner.UiTools do
   @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
                      ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed ui_dialog ui_select ui_tabs)
-  @variants_by_method Protocol.variants() |> Enum.group_by(fn {_name, variant} -> variant.method end, fn {name, variant} -> {variant.param, name} end)
   @locator_fields ~w(role name test_id text within)
+  @element_states ~w(enabled selected focused expanded checked visible)
+  @wait_fields ~w(state absent timeout_ms)
   # The params a passed-through tool takes a target in, and the tools that act on the app, which
-  # answer the view they leave when asked (look: true).
+  # answer the view they leave when asked (look: what its picture shows).
   @target_params ~w(target from to)
   @acting_tools ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs)
   @shallow_depth 4
-  @kept_file_max_bytes 10_000_000
+  # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
+  @max_side_pixels 16_384
+  # The largest file Symphony keeps by default (`ledger.artifact_max_bytes`): a picture of a whole
+  # 5120 by 2880 screen is 14 to 16 MB. What the ledger's own limit refuses is set aside with its
+  # reason (`SymphonyElixir.PhaseSteps.RemoteSink`).
+  @kept_file_max_bytes 26_214_400
   @picture_extensions ~w(.png .jpg .jpeg .gif)
   @call_timeout_ms 30_000
   # An install copies and registers an app (and may start a feed); a followed relaunch waits for
@@ -302,18 +311,26 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   ## The tools
 
-  defp run(tool, arguments, state) when tool in @passed_through do
-    method = Map.fetch!(@methods_by_tool, tool)
-    {look?, arguments} = Map.pop(arguments, "look")
-
-    look? = look? == true and tool in @acting_tools
-    on_current(state, tool, variants_of(method, arguments), &act(&2, &1, method, arguments, look?))
+  defp run(tool, arguments, state) when tool in @acting_tools do
+    case UiPictureTarget.read(tool, "look", arguments) do
+      {:ok, picture} -> pass_through(tool, Map.drop(arguments, ~w(look crop)), picture, state)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
   end
+
+  defp run("ui_find", arguments, state) do
+    case locator_problem("ui_find", arguments, []) do
+      nil -> pass_through("ui_find", arguments, nil, state)
+      detail -> {{:error, "invalid_params", detail}, state}
+    end
+  end
+
+  defp run(tool, arguments, state) when tool in @passed_through, do: pass_through(tool, arguments, nil, state)
 
   defp run("ui_relaunch", arguments, state) do
     timeout_ms = if arguments["follow_update"], do: (arguments["wait_seconds"] || @follow_wait_default_s) * 1_000 + @follow_slack_ms
 
-    on_current(state, "ui_relaunch", variants_of("relaunch", arguments), fn entry, state ->
+    on_current(state, "ui_relaunch", Protocol.asked_variants("relaunch", arguments), fn entry, state ->
       state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry)
     end)
   end
@@ -364,12 +381,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "ui_open takes a route, a component and a state, or back"}, state}
 
   defp run("ui_look", arguments, state) do
-    on_current(state, "ui_look", variants_of("look", arguments), fn entry, state ->
-      case request(state, entry, "look", look_params(arguments)) do
-        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, entry, look)}
-        other -> other
-      end
-    end)
+    case UiPictureTarget.read("ui_look", "target", arguments) do
+      {:ok, picture} -> look(Map.merge(arguments, picture), state)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
   end
 
   defp run("ui_keep_file", %{"path" => path}, state) when is_binary(path), do: keep_agent_file(state, path)
@@ -399,16 +414,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_install", arguments, state) do
-    on_current(state, "ui_install", variants_of("install", arguments), fn entry, state -> install(state, entry, arguments) end)
+    on_current(state, "ui_install", Protocol.asked_variants("install", arguments), fn entry, state -> install(state, entry, arguments) end)
   end
 
   defp run("ui_wait_for", arguments, state) do
-    timeout_ms = arguments |> Map.get("timeout_ms", @wait_default_ms) |> bounded_wait()
-    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms}
-
-    on_current(state, "ui_wait_for", [], fn entry, state ->
-      wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
-    end)
+    case locator_problem("ui_wait_for", arguments, @wait_fields) do
+      nil -> wait_for_element(arguments, state)
+      detail -> {{:error, "invalid_params", detail}, state}
+    end
   end
 
   defp run("ui_measure", %{"handles" => [_ | _] = handles}, state) do
@@ -426,7 +439,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     case Enum.reduce_while(paths, {:ok, []}, &add_upload_file(state, &1, &2)) do
       {:ok, files} ->
         params = Map.put(destination, "files", Enum.reverse(files))
-        on_current(state, "ui_upload", variants_of("upload", params), &act(&2, &1, "upload", params, false))
+        on_current(state, "ui_upload", Protocol.asked_variants("upload", params), &act(&2, &1, "upload", params, nil))
 
       {:error, code, detail} ->
         {{:error, code, detail}, state}
@@ -436,10 +449,62 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_upload", _arguments, state),
     do: {{:error, "invalid_params", "ui_upload takes from: 1 to #{@max_upload_files} files in the workspace, and a target to give them to, else they go to the device's Downloads"}, state}
 
-  defp act(state, entry, method, arguments, look?) do
+  defp pass_through(tool, arguments, picture, state) do
+    method = Map.fetch!(@methods_by_tool, tool)
+    on_current(state, tool, Protocol.asked_variants(method, arguments), &act(&2, &1, method, arguments, picture))
+  end
+
+  defp look(arguments, state) do
+    on_current(state, "ui_look", Protocol.asked_variants("look", arguments), fn entry, state ->
+      case request(state, entry, "look", look_params(arguments)) do
+        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, entry, look)}
+        other -> other
+      end
+    end)
+  end
+
+  # Why a call names no element to look for, with the calls that do; nil when it names one.
+  defp locator_problem(tool, arguments, other_fields) do
+    unknown = Map.keys(arguments) -- (@locator_fields ++ other_fields)
+    named = Enum.filter(~w(role name test_id text), &(is_binary(arguments[&1]) and arguments[&1] != ""))
+
+    problem =
+      cond do
+        unknown != [] -> "#{tool} takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
+        named == [] -> "#{tool} was not told which element."
+        arguments["state"] not in [nil | @element_states] -> "`state` is #{Jason.encode!(arguments["state"])}, not one of #{Enum.join(@element_states, ", ")}."
+        true -> nil
+      end
+
+    if problem, do: "#{problem} #{locator_usage(tool)}"
+  end
+
+  defp locator_usage(tool) do
+    "#{tool} takes at least one of `role`, `name`, `test_id` and `text` (an element matches all of those given)" <>
+      ", and `within`, a handle, to search inside one element" <> usage_of(tool)
+  end
+
+  defp usage_of("ui_find"), do: ~s|. For example ui_find {"test_id":"save"}, or ui_find {"role":"button","name":"Save"}.|
+
+  defp usage_of("ui_wait_for") do
+    "; with it, `state` (#{Enum.join(@element_states, ", ")}; visible by default) or `absent`: true for an element to be gone, and `timeout_ms`, at most #{@wait_max_ms}. " <>
+      "It waits for an element, never for a time to pass. " <>
+      ~s|For example ui_wait_for {"test_id":"save","state":"enabled"}, or ui_wait_for {"text":"Loading","absent":true,"timeout_ms":20000}.|
+  end
+
+  defp wait_for_element(arguments, state) do
+    timeout_ms = arguments |> Map.get("timeout_ms", @wait_default_ms) |> bounded_wait()
+    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms}
+
+    on_current(state, "ui_wait_for", [], fn entry, state ->
+      wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
+    end)
+  end
+
+  defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
          {{:ok, _result}, _state} = answer <- state |> request(entry, method, params) |> keep_report(entry) do
-      if look?, do: with_view(answer, entry), else: answer
+      if picture, do: with_view(answer, entry, picture), else: answer
     else
       {:answer, body, state} -> {body, state}
       failed -> failed
@@ -486,10 +551,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # An action's answer with the view it left (look: true): a look as ui_look takes it, kept as
-  # evidence; a look that fails is said, the action's answer kept.
-  defp with_view({{:ok, result}, state}, entry) do
-    case request(state, entry, "look", look_params(%{})) do
+  # An action's answer with the view it left: a look at what `picture` names, as ui_look takes it,
+  # kept as evidence; a look that fails is said, the action's answer kept.
+  defp with_view({{:ok, result}, state}, entry, picture) do
+    case request(state, entry, "look", look_params(picture)) do
       {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, keep_look(state, entry, look)}
       {failed, state} -> {{:ok, Map.put(result, "view", failed |> tool_result() |> Map.fetch!("output") |> Jason.decode!())}, state}
     end
@@ -502,12 +567,6 @@ defmodule SymphonyElixir.Runner.UiTools do
       nil -> no_session(state)
       entry -> on_session(state, entry, tool, variants, action)
     end
-  end
-
-  # The variants a call asks for: those whose param it gives, with a value other than false (the
-  # adapters' `toolsOf` reads a request's params by the same rule).
-  defp variants_of(method, arguments) do
-    for {param, variant} <- Map.get(@variants_by_method, method, []), arguments[param] not in [nil, false], do: variant
   end
 
   defp no_session(state), do: {{:error, "no_session", "No app is started in this pass: call ui_start_app first."}, state}
@@ -542,7 +601,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The tool a gap the adapter answers is of: the first variant the request asks for that the adapter
   # does not declare supported, else the method's own tool.
   defp adapter_gap(entry, method, params, reason) do
-    tool = Enum.find(variants_of(method, params), Protocol.tool(method), &(Capabilities.status(entry.capabilities, &1) != :supported))
+    tool = Enum.find(Protocol.asked_variants(method, params), Protocol.tool(method), &(Capabilities.status(entry.capabilities, &1) != :supported))
     %{"gap" => tool, "adapter" => entry.adapter, "reason" => reason}
   end
 
@@ -1004,7 +1063,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp look_params(arguments) do
     within = if is_binary(arguments["within"]), do: %{"within" => arguments["within"]}, else: %{}
     depth = if arguments["full"] == true, do: %{}, else: %{"depth" => @shallow_depth}
-    arguments |> Map.take(~w(crop app_report)) |> Map.merge(within) |> Map.merge(depth)
+    arguments |> Map.take(~w(target crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
   defp keep_look(state, entry, %{"picture" => picture, "tree" => tree}) do
@@ -1316,11 +1375,15 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @handle %{"type" => "string", "description" => "An element handle from ui_find, ui_look or ui_read."}
   @point %{"type" => "object", "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}}, "required" => ["x", "y"]}
-  @look_after %{"type" => "boolean", "description" => "Answer the view the action left too (view: a ui_look's picture and shallow tree)."}
+  @look_after %{
+    "type" => "string",
+    "enum" => UiPictureTarget.targets(),
+    "description" => "Answer the view the action left too (view: a ui_look's picture and shallow tree), and what its picture shows. " <> UiPictureTarget.guide()
+  }
   @target %{
     "type" => "object",
     "description" =>
-      "{handle}, {point: {x, y}} in pixels of ui_look's picture, or a locator as ui_find takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
+      "{handle}, {point: {x, y}} in pixels of the screen, as elements' frames are (a pixel of ui_look's picture is at its frame's x and y plus the pixel's own), or a locator as ui_find takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
     "properties" => %{
       "handle" => @handle,
       "point" => @point,
@@ -1333,12 +1396,12 @@ defmodule SymphonyElixir.Runner.UiTools do
   }
   @frame %{
     "type" => "object",
-    "description" => "A region in pixels of ui_look's picture.",
+    "description" => "The region to show when the picture's target is crop, in pixels of the screen, as elements' frames are. Only with crop.",
     "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
     "required" => ["x", "y", "width", "height"]
   }
   @role %{"type" => "string", "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)}
-  @element_state %{"type" => "string", "enum" => ~w(enabled selected focused expanded checked visible)}
+  @element_state %{"type" => "string", "enum" => @element_states}
   @locator %{
     "role" => @role,
     "name" => %{"type" => "string", "description" => "The accessible name."},
@@ -1385,13 +1448,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_look",
-        "A picture and the element tree of the current view, or of one element's subtree (within: a handle). The tree is cut to a few levels unless full is true.",
+        "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree is cut to a few levels unless full is true. " <>
+          "Answers the picture's size, the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out) and pixels_per_unit, " <>
+          "the pixels of one unit designs are written in (a Mac point, a CSS pixel): a length a design gives, times it, is the length in pixels.",
         %{
-          "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as ui_find's within."},
+          "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
+          "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as ui_find's within. With the target window, the window that holds it."},
           "crop" => @frame,
           "full" => %{"type" => "boolean", "description" => "The whole tree: slow on large windows."},
           "app_report" => %{"type" => "boolean", "description" => "Merge the app's own element report."}
-        }
+        },
+        ["target"]
       )
 
   defp tool_spec("ui_find"),
@@ -1424,7 +1491,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_scroll",
-        "Scroll at a target by x and y pixels, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+        "Scroll at a target by x and y, in pixels, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
           "or until the element `reveal` names is shown.",
         %{
@@ -1466,8 +1533,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_resize",
-        "The window's or viewport's size.",
-        %{"width" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000}, "height" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000}},
+        "Set the window's or viewport's size, in pixels of the screen, as frames are; answers the size it took, which the app's own limits and the screen may hold back.",
+        %{"width" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side_pixels}, "height" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side_pixels}},
         ["width", "height"]
       )
 
@@ -1486,12 +1553,12 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_catalog_draw",
-        "Draw one catalog entry with no window, at a width (points) and appearance, into pictures: paths relative to the evidence directory.",
+        "Draw one catalog entry with no window, at a width (in pixels) and appearance, into pictures: paths relative to the evidence directory.",
         %{
           "component" => %{"type" => "string"},
           "state" => %{"type" => "string"},
           "catalog" => @catalog_argument,
-          "width" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000},
+          "width" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side_pixels},
           "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
         },
         ["component", "state"]
@@ -1509,7 +1576,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_keep_file",
-        "Keep a file you wrote in the workspace or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most 10 MB. Answers the path to name in a step's evidence.",
+        "Keep a file you wrote in the workspace or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most #{div(@kept_file_max_bytes, 1_048_576)} MB. Pictures the ui_ tools take are kept already. Answers the path to name in a step's evidence.",
         %{"path" => %{"type" => "string"}},
         ["path"]
       )
@@ -1607,7 +1674,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do: spec("ui_sample", "A CPU and hang sample of the app's process, written as a report.", %{"seconds" => %{"type" => "integer", "minimum" => 1, "maximum" => 60}}, ["seconds"])
 
   defp spec(name, description, properties, required \\ []) do
-    properties = if name in @acting_tools, do: Map.put(properties, "look", @look_after), else: properties
+    properties = if name in @acting_tools, do: Map.merge(properties, %{"look" => @look_after, "crop" => @frame}), else: properties
     schema = %{"type" => "object", "properties" => properties, "additionalProperties" => false}
     %{"name" => name, "description" => description, "inputSchema" => if(required == [], do: schema, else: Map.put(schema, "required", required))}
   end

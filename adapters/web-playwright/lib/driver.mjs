@@ -62,6 +62,16 @@ async function registerElementEngine(playwright) {
   await playwright.selectors.register(ELEMENT_ENGINE_NAME, elementEngine);
 }
 
+// The part of region inside the viewport, in CSS pixels.
+function cutTo(viewport, region) {
+  const x = Math.max(0, region.x);
+  const y = Math.max(0, region.y);
+  const width = Math.min(viewport.width, region.x + region.width) - x;
+  const height = Math.min(viewport.height, region.y + region.height) - y;
+  if (width <= 0 || height <= 0) throw new AdapterError("not_found", `the region ${JSON.stringify(region)} is outside the page's viewport (${viewport.width} by ${viewport.height})`);
+  return { x, y, width, height };
+}
+
 export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS }) {
   let browser = null;
   // Moves on at every stop, so a start that a stop overtook closes what it launched.
@@ -468,13 +478,17 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return { tabs: listed };
     },
 
-    async look({ within, depth, crop }) {
+    // window is the page as its visitor sees it, the viewport; there is no screen around it
+    // (capabilities.json). crop is cut to the viewport, so the frame is what the picture shows.
+    async look({ target: pictured, within, depth, crop }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
-      const options = crop ? { clip: crop } : {};
-      const name = await picture("look", options);
-      const size = crop ? { width: Math.max(1, Math.round(crop.width)), height: Math.max(1, Math.round(crop.height)) } : page.viewportSize();
-      return { picture: name, width: size.width, height: size.height, tree: toWire(tree) };
+      const viewport = page.viewportSize();
+      const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
+      const scale = await answered(page.evaluate(() => window.devicePixelRatio));
+      const name = await picture("look", pictured === "crop" ? { clip: frame } : {});
+      const inPictures = (length) => Math.max(1, Math.round(length * scale));
+      return { picture: name, width: inPictures(frame.width), height: inPictures(frame.height), frame, pixels_per_unit: scale, tree: toWire(tree) };
     },
 
     async find({ role, name, test_id: testId, text, within }) {
