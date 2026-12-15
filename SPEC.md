@@ -703,7 +703,17 @@ path and its gaps, `major` or `minor`, with each major gap of the trace before m
 closed or open), a draft with an open major gap is drafted again, and one with none is written as
 `plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
 next draft reads). An ask, a message or an answer in a person's own words that comes after the newest
-draft's turn began is drafted again before anything is published. After 5 traces, or two in a row that
+draft's turn began is drafted again before anything is published. When the repository has an
+architecture map, Grooming's facts hold it (`map`) and the draft names the `parts` it touches,
+which Symphony refuses when the map does not hold one, and each new `qa_step` check names the client
+it drives (`part`, a client the parts reach) and its `platform`; the trace's facts hold the `slice`
+the parts cut (`RepoManifest.Slice`: the parts and what reaches them, every connection touching them
+in both directions, the scenarios crossing them and each part's delivery), which it walks one
+segment per connection and part, and, when an earlier draft was traced on the same slice, that
+trace's segments with their evidence (`earlier_round`, flagged where it found a gap, never the gap's
+words) and what the redraft changed, so it re-checks only those. An unproved gap closes only by a
+proof in the ticket or a limit the plan states (`limits`), never by naming another ticket. Code
+Review's prompt holds the slice its diff cuts. After 5 traces, or two in a row that
 left 2 or more open major gaps and no fewer than the trace before, Symphony asks the person one question
 (go on with the plan as it stands, trace it again, or their own words). No step that stops before the
 plan is written leaves a run behind, in the run history or on the ticket. A step that writes neither a
@@ -734,7 +744,7 @@ it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `test
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
 statement a version changed counts only the proofs and waivers recorded after that version), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
-`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), its `size` and, for a split, its `sub_tickets`; the
+`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
 something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
