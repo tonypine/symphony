@@ -1,0 +1,83 @@
+defmodule SymphonyElixir.HostSsh do
+  @moduledoc """
+  What `symphony host ssh` runs: the system's `ssh`, with Symphony's key and no other
+  (`IdentitiesOnly`), the host key the VM reported and no other (`StrictHostKeyChecking`, a known
+  hosts file of its own), and none of the person's own ssh configuration.
+
+  `ssh` needs the person's terminal as it is: Ctrl-C, the window's size, the standard streams. The
+  BEAM can't hand those over, so it does not run `ssh`. The release's launcher
+  (`rel/overlays/bin/symphony-app`) does, from the folder it makes for the session and names in
+  `SYMPHONY_HOST_SSH_HANDOFF`: this module writes there the known hosts file, the `ssh` command
+  (`ssh.sh`) and, last, the session's id (`session`), whose presence tells the launcher to run it. The
+  launcher then has the session's end recorded (`symphony host ssh-ended`) and exits with `ssh`'s
+  status.
+  """
+
+  @handoff_env "SYMPHONY_HOST_SSH_HANDOFF"
+  @ssh "/usr/bin/ssh"
+  @connect_seconds 15
+
+  @doc "The launcher's folder for the session, or nil outside the packaged build."
+  @spec handoff_folder() :: Path.t() | nil
+  def handoff_folder do
+    case System.get_env(@handoff_env) do
+      folder when folder in [nil, ""] -> nil
+      folder -> folder
+    end
+  end
+
+  @doc """
+  Writes in `folder` what the launcher runs: `ssh` to `connection`
+  (`t:SymphonyElixir.Infrastructure.OperatorSession.connection/0`), running `command` there, or a
+  shell when it is nil. `{:error, sentence}` when the key is not on this machine or a file can't be
+  written.
+  """
+  @spec hand_off(Path.t(), map(), String.t() | nil) :: :ok | {:error, String.t()}
+  def hand_off(folder, connection, command) do
+    known_hosts = Path.join(folder, "known_hosts")
+
+    files = [
+      {known_hosts, "#{connection.address} #{connection.host_key}\n"},
+      {Path.join(folder, "ssh.sh"), "exec " <> Enum.map_join([@ssh | arguments(connection, known_hosts, command)], " ", &shell_quote/1) <> "\n"},
+      {Path.join(folder, "session"), connection.session_id <> "\n"}
+    ]
+
+    if File.regular?(connection.key_file),
+      do: Enum.reduce_while(files, :ok, &write/2),
+      else: {:error, "Symphony's SSH key is not at #{connection.key_file} on this machine: run this on the machine Symphony runs on, as its user"}
+  end
+
+  defp write({path, content}, :ok) do
+    case File.write(path, content) do
+      :ok -> {:cont, :ok}
+      {:error, reason} -> {:halt, {:error, "Could not write #{path}: #{:file.format_error(reason)}"}}
+    end
+  end
+
+  @doc "`ssh`'s arguments for `connection`, with `known_hosts` the file that pins its host key."
+  @spec arguments(map(), Path.t(), String.t() | nil) :: [String.t()]
+  def arguments(connection, known_hosts, command) do
+    # `-i` would do, but for a path with a percent: it checks the path as given and opens it expanded.
+    options = [
+      "IdentityFile=" <> config_path(connection.key_file),
+      "IdentitiesOnly=yes",
+      "IdentityAgent=none",
+      "PreferredAuthentications=publickey",
+      "StrictHostKeyChecking=yes",
+      "HostKeyAlgorithms=ssh-ed25519",
+      "UserKnownHostsFile=" <> config_path(known_hosts),
+      "GlobalKnownHostsFile=/dev/null",
+      "ConnectTimeout=#{@connect_seconds}",
+      "ServerAliveInterval=30"
+    ]
+
+    # After `--`, ssh reads no option: a command may start with a dash.
+    ["-F", "/dev/null"] ++
+      Enum.flat_map(options, &["-o", &1]) ++ ["--", "#{connection.user}@#{connection.address}"] ++ List.wrap(command)
+  end
+
+  # ssh splits these options at spaces and expands their percents.
+  defp config_path(path), do: ~s("#{String.replace(path, "%", "%%")}")
+
+  defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+end

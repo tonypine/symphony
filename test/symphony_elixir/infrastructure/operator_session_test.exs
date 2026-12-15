@@ -1,0 +1,186 @@
+defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
+  # A person's SSH session on a Mac's host VM: who may be reached, with what, and its two records.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.Infrastructure.{Host, OperatorKey, OperatorSession, Store}
+
+  @host_key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMU+Gr58Apto+3nx5U71UD4jaUFqcQNfogu4cjPB8oPJ"
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    machine = machine!("tony-mac")
+    %{host: host_vm, user_data: script} = host_vm!(machine)
+    report_machine!(machine)
+    {:ok, public_key} = OperatorKey.ensure_public_key()
+    %{machine: machine, host_vm: host_vm, script: script, public_key: public_key}
+  end
+
+  defp machine!(name) do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: machine}} = Infrastructure.enrol_host(token, %{name: name, agent_version: "0.3.0", kind: "machine"})
+    machine
+  end
+
+  defp host_vm!(machine, platform \\ "macos") do
+    {:ok, enrolled} = Infrastructure.enrol_host_vm(machine.id, platform: platform)
+    enrolled
+  end
+
+  defp report!(host, fields) do
+    {:ok, _host} = Infrastructure.report_host(host.id, Map.merge(%{"status" => "live", "services" => %{}, "machine" => %{}, "agent_version" => "0.3.0"}, fields))
+  end
+
+  defp report_machine!(machine, host_vm \\ %{}), do: report!(machine, %{"host_vm" => Map.merge(%{"state" => "Running", "address" => "192.168.64.5"}, host_vm)})
+
+  defp report_vm!(host_vm, access), do: report!(host_vm, %{"agent_arch" => "darwin-arm64", "operator_access" => access})
+
+  defp access(public_key, changes \\ %{}), do: Map.merge(%{"provisioned" => true, "authorized_key" => public_key, "host_key" => @host_key}, changes)
+
+  defp refusal(wanted, command \\ nil) do
+    assert {:error, reason} = Infrastructure.start_operator_session(wanted, command, "tony")
+    assert {:operator_session_refused, sentence} = reason
+    assert Infrastructure.refusal_message(reason) == sentence
+    assert sessions() == []
+    sentence
+  end
+
+  defp sessions, do: Enum.filter(Infrastructure.events(), &String.starts_with?(&1.type, "infrastructure.operator_session_"))
+
+  test "a session is answered with the VM's address and its pinned host key, and is on the ledger from start to end", context do
+    %{host_vm: %{id: host_id}, public_key: public_key} = context
+    report_vm!(context.host_vm, access(public_key))
+
+    assert {:ok, connection} = Infrastructure.start_operator_session("symphony-host", "sudo -n id -u", "tony")
+
+    assert %{
+             session_id: "ssh_" <> _rest = session_id,
+             host_id: ^host_id,
+             name: "symphony-host (tony-mac)",
+             address: "192.168.64.5",
+             user: "symphony-operator",
+             host_key: @host_key
+           } = connection
+
+    assert connection.key_file == OperatorKey.private_key_file()
+
+    assert [%{type: "infrastructure.operator_session_started", payload: %{host_id: ^host_id, session_id: ^session_id, person: "tony", command: "sudo -n id -u"}}] = sessions()
+
+    assert Infrastructure.finish_operator_session(session_id, 3) == :ok
+    assert [_started, %{type: "infrastructure.operator_session_ended", payload: %{host_id: ^host_id, session_id: ^session_id, exit_status: 3}}] = sessions()
+
+    assert {:error, {:operator_session_refused, "That session's end is already recorded."}} = Infrastructure.finish_operator_session(session_id, 0)
+    assert {:error, {:not_found, "ssh_none"}} = Infrastructure.finish_operator_session("ssh_none", 0)
+
+    # By its id and by its full name, with no command.
+    for wanted <- [host_id, "symphony-host (tony-mac)"] do
+      assert {:ok, %{host_id: ^host_id}} = Infrastructure.start_operator_session(wanted, nil, "tony")
+    end
+
+    assert [latest, _by_id, first] = Infrastructure.list_operator_sessions()
+    assert %{command: "interactive", ended_at: nil, exit_status: nil} = latest
+    assert %{session_id: ^session_id, exit_status: 3, ended_at: at} = first
+    assert %DateTime{} = at
+  end
+
+  # The person diagnoses a VM that went silent: its last report is what is known of it.
+  test "a VM under restart or silent is still reached", context do
+    report_vm!(context.host_vm, access(context.public_key))
+    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :restart, "director")
+    assert {:ok, _connection} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+  end
+
+  test "a host that isn't there, is named twice or is not a Mac's host VM is refused by name", context do
+    id = context.host_vm.id
+    assert refusal("lab") == ~s|Symphony knows no host "lab". Its host VMs are symphony-host (tony-mac) [#{id}].|
+    assert refusal("tony-mac") == "tony-mac is a machine: a session opens on its host VM, symphony-host (tony-mac) [#{id}]."
+
+    other = machine!("tony-pc")
+    assert refusal("tony-pc") == "tony-pc is a machine with no host VM: a session opens on a host VM."
+    %{host: linux} = host_vm!(other, nil)
+    report!(linux, %{"agent_arch" => "amd64"})
+
+    assert refusal("symphony-host") ==
+             ~s|More than one host is named "symphony-host": use the id of one of symphony-host (tony-mac) [#{id}], symphony-host (tony-pc) [#{linux.id}].|
+
+    assert refusal("symphony-host (tony-pc)") == "symphony-host (tony-pc) is not a Mac's host VM: Symphony opens sessions on those only."
+
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: lab}} = Infrastructure.enrol_host(token, %{name: "lab"})
+    assert refusal(lab.id) == "lab runs on no machine Symphony knows, so Symphony has no address for it."
+
+    :ok = RunStore.clear()
+    assert refusal("lab") == ~s(Symphony knows no host "lab". It has no host VM yet.)
+  end
+
+  test "a VM that is off, has no address or is being recreated is refused with why", context do
+    report_vm!(context.host_vm, access(context.public_key))
+    report_machine!(context.machine, %{"state" => "Off"})
+    assert refusal("symphony-host") == ~s|symphony-host (tony-mac) is not running: its machine says the VM is "Off".|
+
+    for address <- ["", "-oProxyCommand=x"] do
+      report_machine!(context.machine, %{"address" => address})
+      assert refusal("symphony-host") == "symphony-host (tony-mac) has no address yet: its machine has reported none for the VM."
+    end
+
+    report_machine!(context.machine)
+    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director")
+    assert refusal("symphony-host") == "symphony-host (tony-mac) is being recreated: try again once it reports."
+  end
+
+  test "a VM whose SSH access Symphony can't use is refused with why", context do
+    name = "symphony-host (tony-mac)"
+    not_yet = "#{name} has not reported its SSH host key yet: try again once its agent reports."
+    assert refusal("symphony-host") == not_yet
+
+    # An agent that updated itself on a VM provisioned before the access, and one from before it.
+    for access <- [nil, %{"provisioned" => false}] do
+      report_vm!(context.host_vm, access)
+      assert refusal("symphony-host") == "#{name} was made before Symphony gave its host VMs SSH access: recreate it."
+    end
+
+    report_vm!(context.host_vm, access(context.public_key, %{"error" => "the SSH host key: permission denied"}))
+    assert refusal("symphony-host") == "#{name} could not read its own SSH access: the SSH host key: permission denied"
+
+    report_vm!(context.host_vm, access(context.public_key, %{"host_key" => "ssh-rsa AAAA\nevil"}))
+    assert refusal("symphony-host") == "#{name} reported no SSH host key Symphony can pin: recreate it."
+
+    for key <- [nil, "ssh-ed25519 AAAAother symphony-operator"] do
+      report_vm!(context.host_vm, access(key))
+      assert refusal("symphony-host") == "#{name} lets in another key than this Symphony's: recreate it."
+    end
+
+    # Its machine asks for a new VM's script: the old VM's host key is not the new one's.
+    report_vm!(context.host_vm, access(context.public_key))
+    host_vm!(context.machine)
+    assert refusal("symphony-host") == not_yet
+    report_vm!(context.host_vm, access(context.public_key))
+    assert {:ok, _connection} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+  end
+
+  test "what the ledger could not hold opens no session", context do
+    report_vm!(context.host_vm, access(context.public_key))
+    assert refusal("symphony-host", "  ") == "The command is empty."
+    assert refusal("symphony-host", String.duplicate("x", 10_001)) == "The command is longer than the 10000 characters the ledger records."
+    assert refusal("symphony-host", <<"ls ", 0xFF>>) == "The command is not UTF-8 text, so it can't be recorded."
+    assert {:error, {:operator_session_refused, "The person is empty."}} = Infrastructure.start_operator_session("symphony-host", nil, "")
+  end
+
+  test "the script carries the public key only, and nothing of the private one is in a record", context do
+    private_key = File.read!(OperatorKey.private_key_file())
+    secret_lines = private_key |> String.split("\n", trim: true) |> Enum.reject(&String.starts_with?(&1, "-----"))
+    assert context.script =~ "\n/opt/symphony/symphony-agent provision-operator -authorized-key '#{context.public_key}'\n"
+
+    report_vm!(context.host_vm, access(context.public_key))
+    {:ok, connection} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+    kept = inspect([context.script, connection, Infrastructure.events(), Store.read(fn -> Store.all(Host) end)], limit: :infinity, printable_limit: :infinity)
+    for line <- ["PRIVATE KEY" | secret_lines], do: refute(kept =~ line)
+  end
+
+  test "a report's access keeps what it knows, and a host with no report has none to forget" do
+    assert OperatorSession.read_report("no") == nil
+    assert OperatorSession.read_report(%{"provisioned" => "yes", "host_key" => "", "error" => 3, "other" => "x"}) == %{"provisioned" => false}
+    assert OperatorSession.forget_access(nil) == nil
+  end
+end

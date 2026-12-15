@@ -49,7 +49,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   require Logger
 
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVmSettings, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVmSettings, OperatorSession, Store}
   alias SymphonyElixir.RemoteRuns.{Placement, Report}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -85,13 +85,13 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   """
   @spec enrol(String.t(), keyword()) :: {:ok, %{host: Entity.record(), user_data: String.t()}} | {:error, term()}
   def enrol(machine_id, opts) when is_binary(machine_id) do
-    with {:ok, host, _events} <- Store.write(fn -> find_or_add_child(machine_id, DateTime.utc_now()) end),
+    with {:ok, host, _events} <- Store.write(fn -> find_or_add_child(machine_id, Keyword.get(opts, :platform), DateTime.utc_now()) end),
          {:ok, %{user_data: user_data}} <- Infrastructure.mint_enrolment_token(host.id, opts) do
       {:ok, %{host: host, user_data: user_data}}
     end
   end
 
-  defp find_or_add_child(machine_id, now) do
+  defp find_or_add_child(machine_id, platform, now) do
     case Store.get(Host, machine_id) do
       nil ->
         {:error, {:unknown_host, machine_id}}
@@ -99,13 +99,21 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       %{kind: "machine"} = machine ->
         case child(machine_id) do
           nil -> add_child(machine, now)
-          host -> {:ok, host, []}
+          host -> {:ok, forget_operator_access(host, platform, now), []}
         end
 
       _host ->
         {:error, :not_a_machine}
     end
   end
+
+  # The SSH access a Mac's old VM reported is not the one this script makes.
+  defp forget_operator_access(host, "macos", now) do
+    {:ok, host} = Store.update(Host, host.id, %{last_report: OperatorSession.forget_access(Map.get(host, :last_report))}, now)
+    host
+  end
+
+  defp forget_operator_access(host, _platform, _now), do: host
 
   defp add_child(machine, now) do
     fields = %{name: @host_vm_name, kind: "host", machine_id: machine.id, provider_account_id: machine.provider_account_id, created_by: "symphony", ingress_mode: "tunnel"}

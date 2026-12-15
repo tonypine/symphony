@@ -46,6 +46,8 @@ defmodule SymphonyElixir.Infrastructure do
     HostReport,
     HostsListener,
     HostVm,
+    OperatorKey,
+    OperatorSession,
     Pairing,
     Provider,
     ProviderAccount,
@@ -210,13 +212,16 @@ defmodule SymphonyElixir.Infrastructure do
         }
 
   @typedoc """
-  What cloud-init carries besides the token: the agent channel's address and, when a network account
-  exists, the single-use key the machine joins the tailnet with.
+  What cloud-init, or a macOS guest's script, carries besides the token: the agent channel's address,
+  when a network account exists, the single-use key the machine joins the tailnet with and, for a
+  macOS guest, the public half of the key a person's SSH sessions open with
+  (`SymphonyElixir.Infrastructure.OperatorKey`).
   """
   @type enrolment :: %{
           :agent_url => String.t(),
           :tailnet_auth_key => String.t() | nil,
-          optional(:ca_pem) => String.t() | nil
+          optional(:ca_pem) => String.t() | nil,
+          optional(:operator_public_key) => String.t() | nil
         }
 
   @typedoc "An environment with its current revision (nil before its first save) and its host."
@@ -376,6 +381,23 @@ defmodule SymphonyElixir.Infrastructure do
   defp host_name_with_machine(%{name: name}) when is_binary(name), do: name
   defp host_name_with_machine(_host), do: nil
 
+  @doc """
+  Records that `person` opens an SSH session on the macOS host VM named `host` to run `command` (nil:
+  an interactive one), and answers how to reach it (`SymphonyElixir.Infrastructure.OperatorSession`);
+  `{:operator_session_refused, sentence}` when it can't be.
+  """
+  @spec start_operator_session(String.t(), String.t() | nil, String.t()) ::
+          {:ok, OperatorSession.connection()} | error()
+  def start_operator_session(host, command, person), do: OperatorSession.start(host, command, person, now())
+
+  @doc "Records that a session ended, with its command's exit status."
+  @spec finish_operator_session(String.t(), non_neg_integer()) :: :ok | error()
+  def finish_operator_session(session_id, exit_status), do: OperatorSession.finish(session_id, exit_status, now())
+
+  @doc "Every SSH session a person opened on a host VM, the latest first."
+  @spec list_operator_sessions() :: [OperatorSession.session()]
+  def list_operator_sessions, do: OperatorSession.list()
+
   @doc "Creates a host at a provider through its driver: not yet."
   @spec create_host(String.t(), map()) :: error()
   def create_host(_account_id, _attrs), do: {:error, :not_yet}
@@ -504,11 +526,13 @@ defmodule SymphonyElixir.Infrastructure do
 
     with :ok <- Store.read(fn -> token_owner(owner_id) end),
          {:ok, agent_url} <- agent_url(Keyword.get(opts, :agent_url)),
+         {:ok, operator_public_key} <- operator_public_key(Keyword.get(opts, :platform)),
          {:ok, tailnet_auth_key} <- tailnet_auth_key(),
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       token = secret_id <> "." <> value
       ca_pem = HostsListener.ca_pem_for(agent_url)
       enrolment = %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key, ca_pem: ca_pem}
+      enrolment = Map.put(enrolment, :operator_public_key, operator_public_key)
 
       user_data =
         if Keyword.get(opts, :platform) == "macos",
@@ -519,6 +543,10 @@ defmodule SymphonyElixir.Infrastructure do
       {:ok, Map.merge(minted, %{agent_url: agent_url, ca_pem: ca_pem})}
     end
   end
+
+  # Made the first time a macOS host VM is provisioned; a Linux one has no such access.
+  defp operator_public_key("macos"), do: OperatorKey.ensure_public_key()
+  defp operator_public_key(_platform), do: {:ok, nil}
 
   @doc """
   Mints a pairing code under `owner_id` (Owned's account), for a machine that joins from the
@@ -718,6 +746,8 @@ defmodule SymphonyElixir.Infrastructure do
   at `/opt/homebrew/bin/mise` when the guest has none (the runners and the runtime cache run it),
   joins the tailnet when it carries a key (the key file is removed once used), downloads the agent
   from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent`, has it
+  give a person's SSH sessions their way in (`symphony-agent provision-operator`, with the public half of
+  `SymphonyElixir.Infrastructure.OperatorKey`'s key, never the private one), has it
   make the desktop user desktop jobs run as and macOS's auto-login of it (`symphony-agent
   desktop-user`), has it give the VM, once, what the macOS UI adapter's sessions and the desktop jobs
   need beyond that user (`symphony-agent provision-desktop`: Node 22 in mise's shared installs,
@@ -731,7 +761,8 @@ defmodule SymphonyElixir.Infrastructure do
   as root. The token and the tailnet key are the only secrets it carries, both single use.
   """
   @spec macos_enrolment_script(String.t(), enrolment()) :: String.t()
-  def macos_enrolment_script(token, %{agent_url: agent_url} = enrolment) when is_binary(token) and is_binary(agent_url) do
+  def macos_enrolment_script(token, %{agent_url: agent_url, operator_public_key: operator_public_key} = enrolment)
+      when is_binary(token) and is_binary(agent_url) and is_binary(operator_public_key) do
     tailnet_auth_key = Map.get(enrolment, :tailnet_auth_key)
     ca_pem = Map.get(enrolment, :ca_pem)
 
@@ -778,6 +809,8 @@ defmodule SymphonyElixir.Infrastructure do
           "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5#{curl_ca(ca_pem)} -o /opt/symphony/symphony-agent.new \"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\"",
           "chmod 0755 /opt/symphony/symphony-agent.new",
           "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent",
+          "# A person's SSH sessions (symphony host ssh): a user only Symphony's key opens.",
+          "/opt/symphony/symphony-agent provision-operator -authorized-key #{shell_quote(operator_public_key)}",
           "# The desktop user desktop jobs run as, logged in by macOS from the next boot.",
           "/opt/symphony/symphony-agent desktop-user",
           "# Once: what UI sessions and desktop jobs need beyond that user.",
@@ -808,6 +841,8 @@ defmodule SymphonyElixir.Infrastructure do
   @spec refusal_message(term()) :: String.t()
   def refusal_message({:credential_refused, reason}) when is_binary(reason), do: reason
   def refusal_message({:address_refused, reason}) when is_binary(reason), do: reason
+  def refusal_message({:operator_session_refused, sentence}) when is_binary(sentence), do: sentence
+  def refusal_message({:operator_key_failed, why}) when is_binary(why), do: "Symphony has no usable SSH key for its host VMs: #{why}"
   def refusal_message(:switch_running), do: "Symphony is still switching its address: wait for it to finish."
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
@@ -1641,6 +1676,7 @@ defmodule SymphonyElixir.Infrastructure do
          agent_arch: if(attr(report, :agent_arch) in AgentBinary.arches(), do: attr(report, :agent_arch)),
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
          host_vm: HostVm.read_report(attr(report, :host_vm)),
+         operator_access: OperatorSession.read_report(attr(report, :operator_access)),
          host_vm_command: HostVm.read_command(attr(report, :host_vm)),
          runs: runs(attr(report, :runs))
        }}
@@ -1661,6 +1697,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> Map.put("status", report.status)
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
+          |> put_present("operator_access", report.operator_access)
           |> put_present("runs", report.runs)
           |> put_present("agent_started_at", report.agent_started_at)
 

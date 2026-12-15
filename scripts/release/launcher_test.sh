@@ -85,6 +85,63 @@ else
 fi
 rm "$release/releases/1.2.3/sys.config"
 
+# `host ssh`: the release (a fake that records its calls and hands over a command) starts the session,
+# the launcher runs the command with its own streams and has its end recorded, and the status is the
+# command's.
+session="$work/session"
+make_release "$session"
+mkdir -p "$session/bin"
+cp "$launcher" "$session/bin/symphony-app"
+cat > "$session/erts-99.1/bin/erl" <<'ERL'
+#!/bin/sh
+while [ "$1" != -extra ]; do shift; done
+shift
+echo "$*" >> "$CALLS"
+echo "noise of the release"
+[ "$2" = ssh-ended ] && exit "${END_STATUS:-0}"
+[ -z "$(cat)" ] || echo "the release read the command's input" >> "$CALLS"
+[ -z "${REFUSED:-}" ] || { echo "no such host" >&2; exit 1; }
+[ -d "$SYMPHONY_HOST_SSH_HANDOFF" ] && echo "$SYMPHONY_HOST_SSH_HANDOFF" > "$CALLS.folder"
+cat "$HANDED_OVER" > "$SYMPHONY_HOST_SSH_HANDOFF/ssh.sh"
+echo ssh_1 > "$SYMPHONY_HOST_SSH_HANDOFF/session"
+ERL
+export CALLS="$work/calls" HANDED_OVER="$work/handed-over.sh"
+
+# Compares what a `host ssh` gave (standard output, status, the release's calls) with what it should.
+check_session() {
+  local name="$1" expected="$2" actual
+  actual="$(cat "$work/out")|$status|$(tr '\n' ';' < "$CALLS")"
+  if [ "$actual" = "$expected" ] && { [ ! -f "$CALLS.folder" ] || [ ! -e "$(cat "$CALLS.folder")" ]; }; then
+    echo "ok - $name"
+  else
+    echo "not ok - $name (got $actual)"
+    failures=$((failures + 1))
+  fi
+  rm -f "$CALLS" "$CALLS.folder"
+}
+
+echo 'cat; echo " and an error" >&2; exit 7' > "$HANDED_OVER"
+status=0
+printf 'the input' | "$session/bin/symphony-app" host ssh vm -- cat > "$work/out" 2> "$work/err" || status=$?
+check_session "host ssh keeps the streams and the status" "the input|7|host ssh vm -- cat;host ssh-ended ssh_1 7;"
+grep -q "and an error" "$work/err" || { echo "not ok - host ssh keeps standard error"; failures=$((failures + 1)); }
+
+status=0
+END_STATUS=1 "$session/bin/symphony-app" host ssh vm -- cat < /dev/null > "$work/out" 2> /dev/null || status=$?
+check_session "an end that is not recorded leaves the status" "|7|host ssh vm -- cat;host ssh-ended ssh_1 7;"
+
+status=0
+REFUSED=1 "$session/bin/symphony-app" host ssh vm < /dev/null > "$work/out" 2> "$work/err" || status=$?
+check_session "a refused host ssh runs nothing" "|1|host ssh vm;"
+grep -qx "no such host" "$work/err" || { echo "not ok - a refusal is on standard error"; failures=$((failures + 1)); }
+
+# Ctrl-C reaches the whole foreground group: the command ends, and its end is still recorded.
+# shellcheck disable=SC2016 # expanded by the handed-over script
+echo 'kill -INT "$PPID"; kill -INT $$; sleep 5' > "$HANDED_OVER"
+status=0
+"$session/bin/symphony-app" host ssh vm < /dev/null > "$work/out" 2> /dev/null || status=$?
+check_session "Ctrl-C ends the command, and its end is recorded" "|130|host ssh vm;host ssh-ended ssh_1 130;"
+
 # No release next to the launcher.
 mkdir -p "$work/empty/bin"
 cp "$launcher" "$work/empty/bin/symphony-app"
