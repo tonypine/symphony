@@ -26,7 +26,7 @@ defmodule Mix.Tasks.Manifest.ReachedScenarios do
   fails, never skips.
   """
 
-  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.{GitConfigCommands, RepoManifest}
 
   @impl Mix.Task
   def run(args) do
@@ -56,7 +56,7 @@ defmodule Mix.Tasks.Manifest.ReachedScenarios do
 
   # Both sides of a rename: the path a change leaves reaches what it owned, as the one it takes does.
   defp changed_files(base, head, repo) do
-    case System.cmd("git", ["diff", "--name-only", "--no-renames", base, head], cd: repo, stderr_to_stdout: true) do
+    case System.cmd("git", GitConfigCommands.subcommand_args(["diff", "--name-only", "--no-renames", base, head]), cd: repo, stderr_to_stdout: true) do
       {output, 0} -> String.split(output, "\n", trim: true)
       {output, status} -> Mix.raise("git diff #{base} #{head} failed with #{status}: #{String.trim(output)}")
     end

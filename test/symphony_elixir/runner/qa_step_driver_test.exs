@@ -103,7 +103,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       serve = "echo $$ > server.pid; exec python3 -m http.server #{port} --bind 127.0.0.1 > /dev/null 2>&1"
       app = %App{start: %{"run" => serve, "source" => "test"}, foreground: true, ready: "http://127.0.0.1:#{port}/"}
       ui = %Ui{target: %{base_url: "http://127.0.0.1:#{port}"}}
-      product = %Product{name: "Symphony server", kind: :frontend, path: ".", platform: :web, app: app, ui: ui}
+      product = %Product{name: "Symphony server", kind: :frontend, platform: :web, app: app, ui: ui}
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}], products: [product]}
       # What `UiSessions.open_session/2` answers when the adapter closed its stream at hello.
       gone = fn _product -> {:error, {"adapter_fault", "the adapter's session could not open: {:hello_failed, %{code: :adapter_gone, detail: \"the adapter closed its stream\"}}"}} end
