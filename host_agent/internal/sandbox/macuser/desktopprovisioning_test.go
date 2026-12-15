@@ -75,10 +75,9 @@ pfctl)
   "-a com.apple/symphony.desktop -s rules") cat "$state/pf-rules" 2> /dev/null ;;
   "-s info") cat "$state/pf-info" 2> /dev/null || echo "Status: Disabled for 0 days" ;;
   -a*-f*)
-    printf '%s\n' "pass out quick on lo0 proto tcp from any to any user = 502 flags S/SA keep state" \
-      "pass out quick on lo0 proto udp from any to any user = 502 keep state" \
-      "block return out quick proto tcp from any to any user = 502" \
-      "block return out quick proto udp from any to any user = 502" > "$state/pf-rules" ;;
+    printf '%s\n' "pass out quick on lo0 all no state" \
+      "block return out quick proto tcp all user = 502" \
+      "block return out quick proto udp all user = 502" > "$state/pf-rules" ;;
   -E) echo "Status: Enabled for 0 days 00:00:01" > "$state/pf-info" ;;
   esac ;;
 esac
@@ -201,7 +200,7 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 		t.Fatalf("the agent offers %v", got)
 	}
 	rules, _ := os.ReadFile(f.driver.ProvisioningPaths.PfRulesFile)
-	if string(rules) != "pass out quick on lo0 proto { tcp udp } from any to any user symphony-desktop\n"+
+	if string(rules) != "pass out quick on lo0 all no state\n"+
 		"block return out quick proto { tcp udp } from any to any user symphony-desktop\n" {
 		t.Fatalf("pf rules %q", rules)
 	}
@@ -428,10 +427,17 @@ func TestTheDesktopNetworkIsLoadedAgainOnlyWhenAPartOfItDrifted(t *testing.T) {
 		{"daemon removed", func(f *provisioningFixture) { _ = os.Remove(f.driver.ProvisioningPaths.PfLaunchDaemon) }},
 		{"anchor flushed", func(f *provisioningFixture) { f.set("pf-rules", "") }},
 		{"anchor of another user", func(f *provisioningFixture) {
-			f.set("pf-rules", "pass out quick on lo0 proto tcp from any to any user = 503 flags S/SA keep state\nblock return out quick proto tcp from any to any user = 503\n")
+			f.set("pf-rules", "pass out quick on lo0 all no state\nblock return out quick proto tcp all user = 503\nblock return out quick proto udp all user = 503\n")
 		}},
 		{"anchor without its block", func(f *provisioningFixture) {
-			f.set("pf-rules", "pass out quick on lo0 proto tcp from any to any user = 502 flags S/SA keep state\n")
+			f.set("pf-rules", "pass out quick on lo0 all no state\n")
+		}},
+		// The rules before this fix: a tcp pass keeping state, which broke every loopback server the
+		// desktop user ran.
+		{"anchor of the stateful rules", func(f *provisioningFixture) {
+			f.set("pf-rules", "pass out quick on lo0 proto tcp all user = 502 flags S/SA keep state\n"+
+				"pass out quick on lo0 proto udp all user = 502 keep state\n"+
+				"block return out quick proto tcp all user = 502\nblock return out quick proto udp all user = 502\n")
 		}},
 		{"pf off", func(f *provisioningFixture) { f.set("pf-info", "Status: Disabled for 0 days") }},
 		{"desktop user unknown", func(f *provisioningFixture) { f.set("no-user", "") }},

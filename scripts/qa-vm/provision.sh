@@ -26,7 +26,8 @@
 #     auto-login takes effect at the next boot: restart the VM once after the first run.
 #   * symphony-desktop's network: a pf anchor (com.apple/symphony.desktop, which the system's
 #     pf.conf already evaluates through its com.apple/* anchor) lets its TCP and UDP out only on the
-#     loopback, where the host agent's egress proxy listens, and refuses everything else, so a
+#     loopback, where the host agent's egress proxy listens and the servers it runs answer (the
+#     loopback pass keeps no state), and refuses everything else, so a
 #     desktop job's test code, which runs outside the sandbox's profile, has the network policy of
 #     a sandboxed run. A LaunchDaemon loads it and turns pf on at every boot. `--desktop-pf-rules`
 #     prints the rules.
@@ -86,10 +87,13 @@ valid_go_version() {
 }
 
 # The pf rules of symphony-desktop's anchor: its TCP and UDP leave only on the loopback (the
-# host agent's egress proxy is there), everything else it sends is refused at once.
+# host agent's egress proxy is there), everything else it sends is refused at once. The loopback
+# pass takes every packet out on lo0, with no state: a tcp pass keeps state by default (flags S/SA),
+# which passes only connections symphony-desktop opens, so the SYN-ACK of a server it runs on the
+# loopback (WebDriverAgentMac) fell to the block and no one could connect to it.
 desktop_pf_rules() {
   cat <<'RULES'
-pass out quick on lo0 proto { tcp udp } from any to any user symphony-desktop
+pass out quick on lo0 all no state
 block return out quick proto { tcp udp } from any to any user symphony-desktop
 RULES
 }

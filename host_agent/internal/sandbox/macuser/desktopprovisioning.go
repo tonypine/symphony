@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -645,8 +646,15 @@ func replaceFile(path string, data []byte, mode os.FileMode) error {
 
 // getDesktopPfRules are the desktop user's anchor's rules: its TCP and UDP leave only on the
 // loopback, where the agent's egress proxy listens; everything else it sends is refused at once.
+//
+// The loopback pass is every packet out on lo0, whoever sends it, with no state. A pass for tcp
+// keeps state by default (flags S/SA keep state), which passes only connections the desktop user
+// opens: the SYN-ACK a server it runs on the loopback (WebDriverAgentMac) answers with is a packet
+// out of the desktop user too, but no SYN of its own, so it fell to the block and no one, not even
+// the admin, could connect to that server. pf matches lo0 by interface, so nothing passed there
+// leaves the Mac.
 func getDesktopPfRules(user string) string {
-	return "pass out quick on lo0 proto { tcp udp } from any to any user " + user + "\n" +
+	return "pass out quick on lo0 all no state\n" +
 		"block return out quick proto { tcp udp } from any to any user " + user + "\n"
 }
 
@@ -731,20 +739,18 @@ func (d *Driver) isDesktopNetworkInPlace(ctx context.Context, user string) (bool
 	return strings.Contains(string(info), "Status: Enabled"), nil
 }
 
-// areDesktopPfRulesLoaded says whether loaded, the anchor's rules as pfctl shows them, are the
-// desktop user's (uid): a loopback pass and a block, each naming that user only.
+// areDesktopPfRulesLoaded says whether loaded, the anchor's rules as pfctl shows them, are exactly
+// getDesktopPfRules for the desktop user (uid): pfctl prints one block per protocol, with the uid.
 func areDesktopPfRulesLoaded(loaded, uid string) bool {
-	var passes, blocks bool
+	var lines []string
 	for _, line := range strings.Split(loaded, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
 		}
-		if !strings.Contains(line, "user = "+uid+" ") && !strings.HasSuffix(line, "user = "+uid) {
-			return false
-		}
-		passes = passes || strings.HasPrefix(line, "pass out quick on lo0 ")
-		blocks = blocks || strings.HasPrefix(line, "block return out quick ")
 	}
-	return passes && blocks
+	return slices.Equal(lines, []string{
+		"pass out quick on lo0 all no state",
+		"block return out quick proto tcp all user = " + uid,
+		"block return out quick proto udp all user = " + uid,
+	})
 }
