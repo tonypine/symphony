@@ -287,7 +287,9 @@ script's writes are synced: a creation cut short (the agent ended, the Mac lost 
 owner, which the next prepare replaces; until then the agent reports the VM it is creating as its own.
 Creations that fail in a row are tried again after 5 minutes, then twice as long after each failure, at
 most 6 hours (`PrepareRetry`, `MaxCreationRetry`), the error saying which try in the row it was; one that
-works starts the count again. A script that worked has
+works starts the count again, and new settings (in a report's answer or a `vm.reconfigure`) while the VM
+is not made start one at once, the count forgotten. A creation runs beside the machine's reports, which go
+on all the while, so the machine never reads as offline while it makes its VM. A script that worked has
 its output (what it installed and skipped) in the machine's log. No timeout bounds the
 script but the agent's own (`provision-desktop` stops itself after 45 minutes); WebDriverAgentMac's build
 takes several minutes; the machine then restarts the VM, so the desktop user logs in and the daemon starts at

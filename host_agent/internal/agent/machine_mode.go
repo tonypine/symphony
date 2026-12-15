@@ -124,9 +124,10 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	}()
 	defer stream.Wait()
 	defer a.machine.work.Wait()
+	// The start prepares the VM, beside the passes: a creation takes many minutes, and the machine
+	// reports all the while.
 	a.machine.changing.Lock()
-	a.PrepareVM(ctx)
-	a.machine.changing.Unlock()
+	a.prepareBeside(ctx)
 	for {
 		a.MachinePass(ctx)
 		select {
@@ -210,22 +211,37 @@ func (a *Agent) ChangeVMSettings(ctx context.Context, settings channel.Settings)
 }
 
 // keepSettings keeps what Symphony said of the host VM's settings, for the setup page, the status
-// page and the VM's creation. The first chosen settings of a VM not made yet have it made at once.
+// page and the VM's creation. Chosen settings that change while the VM is not made (the first ones,
+// or new ones after creations failed) have it made at once.
 func (a *Agent) keepSettings(settings *channel.VMSettings) {
 	if settings == nil {
 		return
 	}
 	a.machine.mu.Lock()
-	first := (a.machine.settings == nil || a.machine.settings.Current == nil) && settings.Current != nil
+	retry := a.retryCreationOnNewSettings(settings.Current)
 	a.machine.settings = settings
-	prepared := a.machine.prepared
 	a.machine.mu.Unlock()
 	if a.Board != nil {
 		a.Board.SawSettings(settings)
 	}
-	if first && !prepared {
+	if retry {
 		a.wakeUp()
 	}
+}
+
+// retryCreationOnNewSettings answers whether next, the settings Symphony says the VM has, are new
+// while the VM is not prepared: then the creation is due at once, its backoff forgotten, since the
+// settings may be what failed it (a disk too large for the machine). The caller holds machine.mu
+// and wakes the agent when it answers true.
+func (a *Agent) retryCreationOnNewSettings(next *channel.Settings) bool {
+	if next == nil || a.machine.prepared {
+		return false
+	}
+	if kept := a.machine.settings; kept != nil && kept.Current != nil && *kept.Current == *next {
+		return false
+	}
+	a.machine.nextPrepare, a.machine.failedCreations = time.Time{}, 0
+	return true
 }
 
 // currentSettings are the settings the host VM has (or is made with).
@@ -407,6 +423,26 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	return nil
 }
 
+// prepareBeside prepares the VM (PrepareVM) beside the passes, which go on reporting, and wakes
+// them once it is done, so the next report says how it went. The caller holds machine.changing,
+// which it hands over: it is released when the preparation ends. The agent's stop waits for it.
+func (a *Agent) prepareBeside(ctx context.Context) {
+	a.machine.work.Add(1)
+	go func() {
+		defer a.machine.work.Done()
+		a.PrepareVM(ctx)
+		a.machine.changing.Unlock()
+		a.wakeUp()
+	}()
+}
+
+// isCreating is whether this agent is creating the VM now.
+func (a *Agent) isCreating() bool {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.machine.creating
+}
+
 // markCreating marks the VM as being created by this agent, until the function it answers is called.
 func (a *Agent) markCreating() (done func()) {
 	a.machine.mu.Lock()
@@ -447,18 +483,18 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	a.machine.mu.Lock()
 	due := !a.machine.prepared && !time.Now().Before(a.machine.nextPrepare)
 	a.machine.mu.Unlock()
-	// A change in progress (a recreate) is not waited for: the pass reports meanwhile.
+	// A change in progress (a recreate, a creation) is not waited for: the pass reports meanwhile.
 	if due && a.machine.changing.TryLock() {
-		a.PrepareVM(ctx)
-		a.machine.changing.Unlock()
+		a.prepareBeside(ctx)
 	}
 
 	hostVM := manifest.HostVM{State: "Missing"}
+	// A creation may end while the VM is inspected: one that ran before or after it still owns the
+	// VM that Inspect saw without an owner.
+	creating := a.isCreating()
 	state, err := a.VM.Inspect(ctx)
+	creating = a.isCreating() || creating
 	ownerID := a.machineID()
-	a.machine.mu.Lock()
-	creating := a.machine.creating
-	a.machine.mu.Unlock()
 	switch {
 	case err != nil:
 		a.Log.Printf("host VM: %v", err)
@@ -686,6 +722,7 @@ func (a *Agent) reconfigure(ctx context.Context, settings channel.Settings) erro
 		}
 	}
 	a.machine.mu.Lock()
+	retry := a.retryCreationOnNewSettings(&settings)
 	kept := channel.VMSettings{}
 	if a.machine.settings != nil {
 		kept = *a.machine.settings
@@ -695,6 +732,9 @@ func (a *Agent) reconfigure(ctx context.Context, settings channel.Settings) erro
 	a.machine.mu.Unlock()
 	if a.Board != nil {
 		a.Board.SawSettings(&kept)
+	}
+	if retry {
+		a.wakeUp()
 	}
 	return nil
 }

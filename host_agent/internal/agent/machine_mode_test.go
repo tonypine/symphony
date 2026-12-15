@@ -183,7 +183,8 @@ func TestAMachineEnrolsAsOneCreatesItsVMReportsItAndRestartsItWhenSymphonySays(t
 	if fake.kind != "machine" || fake.vmEnrolments != 1 || vm.userData != "#cloud-config\n" || vm.settings != hyperv.Settings(chosen) {
 		t.Fatalf("kind %q, enrolments %d, user data %q, settings %+v", fake.kind, fake.vmEnrolments, vm.userData, vm.settings)
 	}
-	if !strings.HasPrefix(vm.seen(), "lockdown network inspect image create") {
+	// The start's preparation runs beside the passes, whose inspections may come between its calls.
+	if !strings.Contains(strings.ReplaceAll(vm.seen(), " inspect inspect", " inspect"), "lockdown network inspect image") || strings.Count(vm.seen(), "create") != 1 {
 		t.Fatalf("calls = %s", vm.seen())
 	}
 	fake.mu.Lock()
@@ -289,33 +290,123 @@ func TestACreationThatKeepsFailingBacksOffUntilOneWorks(t *testing.T) {
 	}
 }
 
-// While the agent creates the VM, the VM has no owner yet (a Mac's owner file is written once its
-// provisioning is synced) and is reported as this machine's all the same, with its figures. Once the
+// A creation runs beside the report loop: the machine reports all the while, so Symphony never
+// takes it for offline, and the VM it is creating, which has no owner yet (a Mac's owner file is
+// written once its provisioning is synced), is reported as this machine's, with its figures. Once the
 // creation ends, a VM with no owner is another's again.
-func TestAVMBeingCreatedIsReportedAsThisMachinesBeforeItHasItsOwner(t *testing.T) {
+func TestTheMachineReportsTheVMItIsCreatingAllTheWhile(t *testing.T) {
 	fake := &symphony{}
 	vm := &fakeVM{}
 	a := machineAgent(t, fake, vm)
-	if err := a.Start(context.Background()); err != nil {
+	a.Kind = ""
+	provisioning := make(chan struct{})
+	vm.provisioning = func() { <-provisioning }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	lastReport := func() manifest.Report {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if len(fake.reports) == 0 {
+			return manifest.Report{}
+		}
+		return fake.reports[len(fake.reports)-1]
+	}
+	eventually(t, "reports while the VM is created", func() bool {
+		fake.mu.Lock()
+		count := len(fake.reports)
+		fake.mu.Unlock()
+		report := lastReport()
+		return count >= 3 && report.HostVM != nil && report.HostVM.State == "Running" && report.HostVM.CPUCores == chosen.CPUCores
+	})
+	close(provisioning)
+	eventually(t, "the VM made and reported", func() bool {
+		vm.mu.Lock()
+		owned := vm.owner == madeForThisMachine
+		vm.mu.Unlock()
+		return owned && !a.isCreating() && lastReport().HostVM.State == "Running"
+	})
+	cancel()
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	var during manifest.HostVM
-	vm.provisioning = func() {
-		a.MachinePass(context.Background())
-		during = *fake.reports[len(fake.reports)-1].HostVM
+	if strings.Count(vm.seen(), "create") != 1 {
+		t.Fatalf("calls = %s", vm.seen())
 	}
-	a.machine.changing.Lock()
-	a.PrepareVM(context.Background())
-	a.machine.changing.Unlock()
-	if during.State != "Running" || during.CPUCores != chosen.CPUCores {
-		t.Fatalf("reported while created: %+v", during)
-	}
+
 	vm.mu.Lock()
 	vm.owner = hyperv.Owner{}
 	vm.mu.Unlock()
 	a.MachinePass(context.Background())
-	if state := fake.reports[len(fake.reports)-1].HostVM.State; state != status.ForeignVM {
+	if state := lastReport().HostVM.State; state != status.ForeignVM {
 		t.Fatalf("a VM with no owner after its creation: %s", state)
+	}
+}
+
+// New settings while the VM is not made (its creations failed: the disk was too large) have it made
+// at once, its backoff forgotten, whether they come in a report's answer or a vm.reconfigure.
+func TestNewSettingsForAVMNotMadeHaveItMadeAtOnce(t *testing.T) {
+	defer func(previous time.Duration) { PrepareRetry = previous }(PrepareRetry)
+	PrepareRetry = time.Hour
+	fake := &symphony{}
+	vm := &fakeVM{fail: map[string]error{"create": errors.New("no room for the disk")}}
+	a := machineAgent(t, fake, vm)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	failTwice := func() {
+		a.PrepareVM(context.Background())
+		a.PrepareVM(context.Background())
+		a.machine.mu.Lock()
+		defer a.machine.mu.Unlock()
+		if a.machine.failedCreations != 2 || time.Until(a.machine.nextPrepare) < time.Hour {
+			t.Fatalf("failed %d, next in %s", a.machine.failedCreations, time.Until(a.machine.nextPrepare))
+		}
+	}
+	isDueNow := func() bool {
+		a.machine.mu.Lock()
+		defer a.machine.mu.Unlock()
+		return a.machine.failedCreations == 0 && a.machine.nextPrepare.IsZero()
+	}
+	drainWake := func() bool {
+		select {
+		case <-a.wakeSignal():
+			return true
+		default:
+			return false
+		}
+	}
+
+	failTwice()
+	drainWake()
+	current := chosen
+	a.keepSettings(&channel.VMSettings{Current: &current})
+	if isDueNow() || drainWake() {
+		t.Fatal("the same settings again made the VM due")
+	}
+	smaller := channel.Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 40}
+	a.keepSettings(&channel.VMSettings{Current: &smaller})
+	if !isDueNow() || !drainWake() {
+		t.Fatal("new settings in an answer did not make the VM due")
+	}
+
+	failTwice()
+	drainWake()
+	if err := a.reconfigure(context.Background(), channel.Settings{CPUCores: 2, MemoryGB: 4, DiskGB: 40}); err != nil {
+		t.Fatal(err)
+	}
+	if !isDueNow() || !drainWake() {
+		t.Fatal("a vm.reconfigure with new settings did not make the VM due")
+	}
+
+	// The VM made, new settings wake nothing: the reconfigure applies them.
+	vm.fail = nil
+	a.PrepareVM(context.Background())
+	drainWake()
+	a.keepSettings(&channel.VMSettings{Current: &current})
+	if drainWake() {
+		t.Fatal("new settings of a made VM woke the agent")
 	}
 }
 
@@ -327,8 +418,10 @@ func TestAPassPreparesAVMWhoseRetryIsDue(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.MachinePass(context.Background())
-	if !strings.HasPrefix(vm.seen(), "lockdown network inspect") || !strings.Contains(fake.reports[0].Error, "New-NetNat") {
-		t.Fatalf("calls = %s, report %+v", vm.seen(), fake.reports[0])
+	a.machine.work.Wait()
+	a.MachinePass(context.Background())
+	if !strings.Contains(vm.seen(), "lockdown network") || !strings.Contains(fake.reports[1].Error, "New-NetNat") {
+		t.Fatalf("calls = %s, report %+v", vm.seen(), fake.reports[1])
 	}
 	events := a.Board.Snapshot().Events
 	if !strings.Contains(events[len(events)-1].Text, "Could not prepare the host VM: New-NetNat failed") {
@@ -460,17 +553,18 @@ func TestACommandsOutcomeGoesWithTheNextReportAndAFailedRecreateIsPreparedAgain(
 	vm.mu.Unlock()
 
 	a.MachinePass(ctx)
+	a.machine.work.Wait()
 	first := fake.reports[len(fake.reports)-1]
 	if command := first.HostVM.LastCommand; command == nil || command.Type != "vm.recreate" || command.OK || command.Error != "the cloud image: offline" {
 		t.Fatalf("host VM = %+v", first.HostVM)
 	}
-	if strings.Count(vm.seen(), "create") != 2 || first.HostVM.State != "Running" {
-		t.Fatalf("calls = %s, host VM %+v", vm.seen(), first.HostVM)
+	if strings.Count(vm.seen(), "create") != 2 {
+		t.Fatalf("calls = %s", vm.seen())
 	}
 
 	a.MachinePass(ctx)
-	if fake.reports[len(fake.reports)-1].HostVM.LastCommand != nil {
-		t.Fatal("an outcome is reported once")
+	if next := fake.reports[len(fake.reports)-1].HostVM; next.LastCommand != nil || next.State != "Running" {
+		t.Fatalf("an outcome is reported once, and the VM made: %+v", next)
 	}
 
 	_ = a.HandleVM(ctx, commands.Command{Type: "vm.restart"})
@@ -719,8 +813,11 @@ func TestAMachineWithoutATokenPairsWithACodeAndMakesItsVMOnceItsSettingsAreChose
 	if light, line := status.Summary(a.Board.Snapshot()); light != status.Amber || line != "Choose the host VM's settings" {
 		t.Fatalf("tray = %s %q", light, line)
 	}
-	if strings.Contains(a.Board.Snapshot().SymphonyError, "settings") || fake.reports[len(fake.reports)-1].Error != "" {
-		t.Fatalf("settings not chosen yet is no error: %+v", fake.reports[len(fake.reports)-1])
+	fake.mu.Lock()
+	last := fake.reports[len(fake.reports)-1]
+	fake.mu.Unlock()
+	if strings.Contains(a.Board.Snapshot().SymphonyError, "settings") || last.Error != "" {
+		t.Fatalf("settings not chosen yet is no error: %+v", last)
 	}
 
 	if err := a.ChangeVMSettings(ctx, channel.Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 10}); !errors.As(err, &refused) || refused.Message != "Disk must be from 100 to 480 GB." {
