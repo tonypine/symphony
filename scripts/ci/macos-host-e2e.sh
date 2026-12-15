@@ -26,7 +26,9 @@
 #   5b. while the step waits for its answer (the sandbox lives), open a relayed macOS UI session on
 #      the sandbox's desktop socket, as a QA pass's runner does (scripts/ci/host-e2e/ui_session.py):
 #      the agent runs the cached adapter as the desktop user, which says hello, starts TextEdit and
-#      looks; the look's picture is read back through the agent's evidence endpoint;
+#      looks; the look's picture is read back through the agent's evidence endpoint; once it ends,
+#      nothing the pass started is left (app, adapter, servers, WebDriverAgentMac's runner, Appium
+#      home) and the desktop user's own processes, the GitHub runner among them, live on;
 #   6. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
 #      rendered Seatbelt profile and the proxy port while the run lives; prepare's runtimes from the
 #      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
@@ -351,6 +353,15 @@ PLIST
   evidence_owner="$(sudo sh -c "stat -f %Su /var/db/symphony-ui-evidence/*/$ui_pass")"
   [ "$evidence_owner" = "$desktop_user" ] || fail "the pass's evidence folder is $evidence_owner's, not the desktop user's ($desktop_user)"
   log "stage passed: a relayed macOS UI session as the desktop user"
+  # The pass ends only what it started, and all of it: the app, the adapter, its Appium server,
+  # xcodebuild and WebDriverAgentMac's runner, and the session's Appium home. The desktop user's
+  # other processes (on ci-macos the runner user's own, the GitHub runner among them) live on.
+  # The bracketed first letters keep the check's own command line from matching.
+  pass_processes="ps -U $desktop_user -o pid=,command= | grep -E '[/]opt/symphony/(wda-mac|adapters/macos-appium-)|[T]extEdit.app|[s]ymphony-appium-|[x]codebuild test-without-building'"
+  pass_folders="sudo find /private/var/folders /private/tmp -maxdepth 6 -name 'symphony-appium-*' -user $desktop_user 2>/dev/null | grep -q ."
+  stage "the UI session's pass left no process and no Appium home" "! { $pass_processes; } && ! { $pass_folders; }" 60
+  [ "$(id -un)" != "$desktop_user" ] || pgrep -U "$desktop_user" -f Runner.Listener >/dev/null \
+    || fail "the desktop user's GitHub runner (Runner.Listener) did not outlive the UI session's pass"
   question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
   decide() {
     control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null || fail "the Director's answer was refused"

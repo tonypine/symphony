@@ -240,10 +240,14 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
   const children = [wda];
   // What the session made besides its servers (its Appium home), removed when they stop.
   const removals = [];
-  const stop = () => {
+  // The test runner app XCTest launched for WebDriverAgentMac is no child of xcodebuild's (launchd
+  // starts it), so it is ended by its path, under wdaRoot: nothing of the session outlives it, and
+  // nothing else of the desktop user is touched.
+  const stop = async () => {
     children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+    await endAppsUnder(wdaRoot).catch((error) => stage(`servers: could not end WebDriverAgentMac's runner: ${error?.message ?? error}`));
     for (const remove of removals.splice(0)) {
-      remove().catch((error) => stage(`servers: could not remove the session's Appium home: ${error?.message ?? error}`));
+      await remove().catch((error) => stage(`servers: could not remove the session's Appium home: ${error?.message ?? error}`));
     }
   };
   try {
@@ -265,7 +269,7 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
     return { appiumPort, wdaUrl: `http://127.0.0.1:${wdaPort}`, stop };
   } catch (error) {
     stage(`servers: failed: ${error?.detail ?? error?.message ?? error}`);
-    stop();
+    await stop();
     throw error;
   }
 }
@@ -274,13 +278,28 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
 // (`lsappinfo list`; `lsappinfo info <bundle id>` answers for another app on some releases): one
 // copy per registered build can run at once, and the driver ends them all.
 export async function appInstances(bundleId, runTool = run) {
+  return (await runningApps(runTool)).filter((app) => app.bundleId === bundleId).map(({ pid, path }) => ({ pid, path }));
+}
+
+// Every app Launch Services lists running: {pid, path, bundleId}.
+async function runningApps(runTool) {
   const answer = await runTool("/usr/bin/lsappinfo", ["list"]).catch(() => "");
   return answer
     .split(/^\s*\d+\) /m)
-    .filter((block) => block.includes(`bundleID="${bundleId}"`))
-    .map((block) => ({ pid: /\bpid = (\d+)/.exec(block)?.[1], path: /bundle path="([^"]*)"/.exec(block)?.[1] ?? null }))
-    .filter((instance) => instance.pid)
-    .map((instance) => ({ ...instance, pid: Number(instance.pid) }));
+    .map((block) => ({
+      pid: /\bpid = (\d+)/.exec(block)?.[1],
+      path: /bundle path="([^"]*)"/.exec(block)?.[1] ?? null,
+      bundleId: /bundleID="([^"]*)"/.exec(block)?.[1] ?? null,
+    }))
+    .filter((app) => app.pid)
+    .map((app) => ({ ...app, pid: Number(app.pid) }));
+}
+
+// Ends every running app whose bundle is under folder, and answers their pids.
+export async function endAppsUnder(folder, { runTool = run, end = kill } = {}) {
+  const ended = (await runningApps(runTool)).filter((app) => app.path?.startsWith(`${folder}/`)).map((app) => app.pid);
+  ended.forEach((pid) => end(pid));
+  return ended;
 }
 
 export async function appPids(bundleId, runTool = run) {
@@ -348,7 +367,7 @@ export function startedEarly(start) {
     async stop() {
       const started = await pending?.catch(() => null);
       pending = null;
-      started?.stop();
+      await started?.stop();
     },
   };
 }

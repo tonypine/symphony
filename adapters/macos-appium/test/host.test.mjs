@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appInstances, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
+import { appInstances, endAppsUnder, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -142,7 +142,7 @@ test("the stage log keeps one timestamped line per stage", async () => {
   assert.match(lines[1], /^\d{4}-\d\d-\d\dT[\d:.]+Z start com\.example: waiting for the servers$/);
 });
 
-test("every running copy of an app is listed by Launch Services' pid", async () => {
+test("every running copy of an app is listed by Launch Services' pid, and the apps under a folder alone are ended", async () => {
   const list = [
     'ASN:0x0-0x1-"LaunchServices":',
     ' 1) "QaFixture" ASN:0x0-0x1a01a:',
@@ -159,6 +159,12 @@ test("every running copy of an app is listed by Launch Services' pid", async () 
   assert.deepEqual(await appPids("com.tonypine.symphony.qa-fixture", answering(list)), [1464, 1467]);
   assert.deepEqual(await appPids("com.example.none", answering(list)), []);
   assert.deepEqual(await appPids("com.example.none", failing("")), []);
+  const ended = [];
+  const wda = "/opt/symphony/wda-mac/5.3.0";
+  const withRunner = `${list}\n 4) "WebDriverAgentRunner-Runner" ASN:0x0-0x1c01c:\n    bundleID="com.facebook.wda.runner.xctrunner"\n    bundle path="${wda}/Build/Products/Debug/WebDriverAgentRunner-Runner.app"\n    pid = 1501 type="UIElement"`;
+  assert.deepEqual(await endAppsUnder(wda, { runTool: answering(withRunner), end: (pid) => ended.push(pid) }), [1501]);
+  assert.deepEqual(ended, [1501], "only the app under the folder is ended, not the desktop user's others");
+  assert.deepEqual(await endAppsUnder(wda, { runTool: failing(""), end: (pid) => ended.push(pid) }), []);
   assert.deepEqual((await appInstances("com.tonypine.symphony.qa-fixture", answering(list))).map((instance) => instance.path), [
     "/Users/admin/runner/_work/_temp/qa-fixture/Debug/QaFixture.app",
     null,
