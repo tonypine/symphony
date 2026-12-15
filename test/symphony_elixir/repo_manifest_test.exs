@@ -328,7 +328,8 @@ defmodule SymphonyElixir.RepoManifestTest do
       {:ok, manifest} = RepoManifest.parse(yaml)
       by_name = Map.new(manifest.products, &{&1.name, &1})
 
-      assert %Product{kind: :frontend, platform: :web, catalog: %Product.Catalog{kind: :storybook, product: "stories"}} = by_name["web"]
+      stories = %Product.Catalog{kind: :storybook, product: "stories", url_template: "http://s/{component}"}
+      assert %Product{kind: :frontend, platform: :web, catalog: ^stories} = by_name["web"]
       assert %Product{catalog: %Product.Catalog{product: "stories"}} = by_name["mac"]
       assert %Product{kind: :catalog, catalog: nil} = by_name["stories"]
       refute Map.has_key?(by_name, "db")
