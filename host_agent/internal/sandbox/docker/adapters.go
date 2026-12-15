@@ -179,12 +179,13 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	executable := adaptersDir + "/" + relative + "/bin/adapter"
 	command := exec.Command("docker", "exec", "-i", "-u", sandboxUser, "-w", adaptersDir+"/"+relative, l.container,
 		"setsid", "sh", "-c", adapterScript, "adapter", pidFile, session.EvidenceDir, executable)
-	stdin, err := command.StdinPipe()
+	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := uisession.NewAdapterOutput(command)
+	stdin, err := command.StdinPipe()
 	if err != nil {
+		stdout.Started(err)
 		return nil, err
 	}
 	stderr := &uisession.Tail{}

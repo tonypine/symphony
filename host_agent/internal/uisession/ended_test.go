@@ -90,12 +90,13 @@ type childLauncher struct{ script string }
 
 func (l childLauncher) Launch(context.Context, string, Request) (Process, error) {
 	command := exec.Command("/bin/sh", "-c", l.script)
-	stdin, err := command.StdinPipe()
+	stdout, err := NewAdapterOutput(command)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := NewAdapterOutput(command)
+	stdin, err := command.StdinPipe()
 	if err != nil {
+		stdout.Started(err)
 		return nil, err
 	}
 	stderr := &Tail{}
@@ -160,6 +161,29 @@ func TestAnAdapterThatDiesAtItsStartSendsItsExitStatusAndStderrBeforeTheStreamCl
 		!strings.Contains(logged.String(), "the adapter ended the session; it exited with status 1; stderr: Error: EACCES: permission denied") {
 		t.Fatalf("log: %s", logged.String())
 	}
+}
+
+// An adapter that ended while a process it started still holds its stdout ends its session all the
+// same: its last line, then how it ended, once the read end's grace is over.
+func TestAnAdapterWhoseChildHoldsItsStdoutStillSendsHowItEnded(t *testing.T) {
+	defer func(previous time.Duration) { OutputDrainGrace = previous }(OutputDrainGrace)
+	OutputDrainGrace = 100 * time.Millisecond
+	launcher := childLauncher{script: `sleep 5 2>/dev/null & echo last; echo bye >&2`}
+	server := &Server{Fetcher: &fakeFetcher{}, Launcher: launcher, Log: log.New(io.Discard, "", 0)}
+	socket := listen(t, server)
+
+	connection, reader, _ := open(t, socket, `{"adapter":"macos-appium","tree":"`+tree+`","pass_id":"qa-1"}`)
+	defer connection.Close()
+	skipHeaders(t, reader)
+	rest, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "last\n\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"bye"}}` + "\n"
+	if string(rest) != want {
+		t.Fatalf("rest = %q\nwant %q", rest, want)
+	}
+	server.Wait()
 }
 
 func TestASessionTheRunnerClosesSendsNoEndedLineAndLogsHowTheAdapterEnded(t *testing.T) {

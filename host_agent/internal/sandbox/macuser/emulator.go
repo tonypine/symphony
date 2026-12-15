@@ -224,12 +224,13 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 	command.Dir = folder
 	command.Env = append(d.adapterEnvironment(home, session.EvidenceDir, d.androidSDKPath()...), "TMPDIR="+filepath.Join(home, ".tmp"))
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdin, err := command.StdinPipe()
+	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := uisession.NewAdapterOutput(command)
+	stdin, err := command.StdinPipe()
 	if err != nil {
+		stdout.Started(err)
 		return nil, err
 	}
 	stderr := &uisession.Tail{}
