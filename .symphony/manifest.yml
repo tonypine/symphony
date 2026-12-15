@@ -87,9 +87,7 @@ parts:
   - id: runner
     kind: worker
     platforms: [linux, macos]
-    # The End-to-end tests step's code, which the runner's walk runs (as the host's desktop job on a
-    # Mac) through the phase steps it calls: one call past its direct_calls reach, so owned here.
-    paths: [lib/symphony_elixir/runner, lib/symphony_elixir/runner.ex, lib/symphony_elixir/phase_steps/end_to_end_tests.ex, rel/runner, test/symphony_elixir/runner]
+    paths: [lib/symphony_elixir/runner, lib/symphony_elixir/runner.ex, rel/runner, test/symphony_elixir/runner]
     # The runner is built from the server's library: a change to a file its code calls directly
     # reaches it too (read from the compiled code with mix xref when the reach is traced).
     reach: direct_calls
@@ -315,6 +313,10 @@ shared:
     reaches: []
   - paths: [mise.toml, Makefile, scripts]
     reaches: [server]
+  # The End-to-end tests step's code: the server runs it (its tool, the Mac's walks) and so does the
+  # runner's walk, through the phase steps it calls, one call past its direct_calls reach.
+  - paths: [lib/symphony_elixir/phase_steps/end_to_end_tests.ex]
+    reaches: [server, runner]
 
 toolchain:
   host: linux
