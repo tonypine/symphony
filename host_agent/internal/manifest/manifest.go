@@ -64,12 +64,10 @@ type Report struct {
 	Error string `json:"error,omitempty"`
 }
 
-// OperatorAccess is the SSH access the host's provisioning gave a person: the user a session opens
-// as, the public key it lets in and the host's own public key, which Symphony pins. A host that was
-// not given the user is not Provisioned; Error says why its access could not be read.
+// OperatorAccess is the SSH access the host's provisioning gave a person: the public key it lets in
+// and the host's own public key, which Symphony pins. A host that was not given it is not Provisioned; Error says why its access could not be read.
 type OperatorAccess struct {
 	Provisioned   bool   `json:"provisioned"`
-	User          string `json:"user,omitempty"`
 	AuthorizedKey string `json:"authorized_key,omitempty"`
 	HostKey       string `json:"host_key,omitempty"`
 	Error         string `json:"error,omitempty"`

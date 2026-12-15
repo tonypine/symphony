@@ -516,7 +516,7 @@ func (d *Driver) OperatorAccess() manifest.OperatorAccess {
 	} else if err != nil {
 		return manifest.OperatorAccess{Error: err.Error()}
 	}
-	access := manifest.OperatorAccess{Provisioned: true, User: OperatorUser}
+	access := manifest.OperatorAccess{Provisioned: true}
 	authorizedKey, err := os.ReadFile(d.operatorAuthorizedKeysFile())
 	if err != nil {
 		access.Error = fmt.Sprintf("the operator's authorized key: %v", err)

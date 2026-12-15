@@ -189,7 +189,7 @@ func TestABareHostVMGetsTheOperatorAndASecondRunChangesNothing(t *testing.T) {
 			t.Fatalf("%s holds %v", folder, entries)
 		}
 	}
-	want := manifest.OperatorAccess{Provisioned: true, User: "symphony-operator", AuthorizedKey: testOperatorKey, HostKey: "ssh-ed25519 AAAAhost"}
+	want := manifest.OperatorAccess{Provisioned: true, AuthorizedKey: testOperatorKey, HostKey: "ssh-ed25519 AAAAhost"}
 	if got := f.driver.OperatorAccess(); got != want {
 		t.Fatalf("reported %+v", got)
 	}
