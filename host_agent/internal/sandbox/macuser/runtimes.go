@@ -209,7 +209,7 @@ func (d *Driver) runFillMise(ctx context.Context, fresh string, network bool, en
 	command.Dir = fresh
 	command.Env = []string{
 		"HOME=" + home, "USER=" + account.name, "LOGNAME=" + account.name, "PATH=" + searchPath,
-		"TMPDIR=" + temporary, "LANG=en_US.UTF-8",
+		"LANG=en_US.UTF-8",
 		"MISE_DATA_DIR=" + filepath.Join(fresh, "data"),
 		"MISE_CACHE_DIR=" + filepath.Join(fresh, "cache"),
 		"MISE_CONFIG_DIR=" + filepath.Join(fresh, "config"),
@@ -219,6 +219,7 @@ func (d *Driver) runFillMise(ctx context.Context, fresh string, network bool, en
 		"MISE_SHARED_INSTALL_DIRS=" + filepath.Join(fresh, "installs") + ":" + d.runtimeCache().Installs(),
 		"MISE_DISABLE_BACKENDS=" + runtimecache.CodeBackends,
 	}
+	command.Env = append(command.Env, temporaryEnv(temporary)...)
 	command.Env = append(append(command.Env, runtimecache.FillSettings...), env...)
 	command.Stdout, command.Stderr = stdout, stderr
 	return command.Run()

@@ -1068,8 +1068,9 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		env := func(account account) []string {
 			env := append([]string{
 				"HOME=" + jobHome, "USER=" + account.name, "LOGNAME=" + account.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
-				"CFFIXED_USER_HOME=" + jobHome, "TMPDIR=" + filepath.Join(state, desktopTemporary),
-			}, proxyEnv(port)...)
+				"CFFIXED_USER_HOME=" + jobHome,
+			}, temporaryEnv(filepath.Join(state, desktopTemporary))...)
+			env = append(env, proxyEnv(port)...)
 			return append(env, d.caBundleEnv()...)
 		}
 		build := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
@@ -1096,6 +1097,13 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 // cache, mise's on a Mac (runtimes.go: mise then resolves the run's runtime versions to the ones the
 // host installed, offline), and runs the runner with the rest of the arguments.
 const runnerScript = `cache="$HOME/Library/Caches/mise"; mkdir -p "$cache" && cp -R "$1/versions/." "$cache/" 2>/dev/null; shift; exec "$@"`
+
+// temporaryEnv is what makes folder a process's temporary folder: TMPDIR, and for zsh, which a Mac's
+// agent shell is, TMPPREFIX: zsh writes a here-document, a here-string and an =(...) beside that
+// prefix, /tmp/zsh unless it is set, whatever TMPDIR says, and no profile lets /tmp be written.
+func temporaryEnv(folder string) []string {
+	return []string{"TMPDIR=" + folder, "TMPPREFIX=" + filepath.Join(folder, "zsh")}
+}
 
 // StartRunner writes the spec into the home, the user's alone, and starts the runner of
 // start.RunnerTree on it as the user under the profile, in the background, with start.Env and the
@@ -1158,10 +1166,11 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		"--control", filepath.Join(d.control(ticket), controlSocket))
 	env := append([]string{
 		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + runnerBin + ":" + claudeBin + ":" + searchPath,
-		"TMPDIR=" + d.temporary(ticket), "LANG=en_US.UTF-8",
+		"LANG=en_US.UTF-8",
 		// The version is Symphony's pin: Claude Code's own updater stays off.
 		"DISABLE_AUTOUPDATER=1",
-	}, proxyEnv(d.proxyPort(ticket))...)
+	}, temporaryEnv(d.temporary(ticket))...)
+	env = append(env, proxyEnv(d.proxyPort(ticket))...)
 	env = append(env, d.caBundleEnv()...)
 	for _, name := range names {
 		env = append(env, name+"="+start.Env[name])

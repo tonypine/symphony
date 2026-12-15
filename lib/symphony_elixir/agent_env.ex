@@ -36,6 +36,10 @@ defmodule SymphonyElixir.AgentEnv do
   (`credentialed_proxy?/2`), so a credential never reaches an agent. A local agent that has none
   set sees no change.
 
+  `TMPPREFIX` goes with `TMPDIR`: zsh writes a here-document's temporary file beside that prefix
+  (`/tmp/zsh` when unset) and never reads `TMPDIR`, and a macOS host's sandbox can't write `/tmp`,
+  so the host agent sets both (`host_agent/internal/sandbox/macuser`, `temporaryEnv`).
+
   A remote run's runner names more variables that pass through (`pass_through/1`): the addresses
   of the services its run started (`SymphonyElixir.Runner.RunServices`), which it set in its own
   environment. Symphony on the Mac names none.
@@ -60,6 +64,7 @@ defmodule SymphonyElixir.AgentEnv do
     LC_MESSAGES
     TERM
     TMPDIR
+    TMPPREFIX
     SHELL
     TZ
     SSL_CERT_FILE
