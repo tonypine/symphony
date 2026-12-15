@@ -209,10 +209,13 @@ repositories:
 workspaces:
   root: $work/workspaces
   clones_root: $work/clones
-# The PR watcher reads the PR at the GitHub stand-in: QA starts only on its decision.
+# The PR watcher reads the PR at the GitHub stand-in: QA starts only on its decision, which waits
+# on a draft PR, so the PR opens ready for review.
 pull_requests:
   enabled: true
   poll_interval_ms: 2000
+github:
+  open_pull_requests_as_draft: false
 execution:
   harnesses:
     claude:
