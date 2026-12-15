@@ -305,7 +305,13 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   # A run's test result, from the counts it recorded: the failures first, as they are what a person acts on.
   defp summary("tests.ran", payload, _event) do
-    counts = [failed_count(count(payload, :failed)), "#{count(payload, :passed) || 0} passed", skipped_count(count(payload, :skipped))]
+    counts = [
+      failed_count(count(payload, :failed)),
+      "#{count(payload, :passed) || 0} passed",
+      skipped_count(count(payload, :skipped)),
+      coverage_gap(field(payload, :coverage_gap))
+    ]
+
     {"Tests ran: " <> Enum.join(present(counts), ", "), [duration(count(payload, :duration_ms))]}
   end
 
@@ -493,6 +499,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp summary("plan.drafted", payload, _event), do: {"Plan drafted", [text(payload, :summary)]}
   defp summary("plan.traced", payload, _event), do: {"Plan traced", [traced(payload)]}
+  defp summary("reach.traced", payload, _event), do: {reach_title(list(field(payload, :passes))), [reach_parts(list(field(payload, :parts)))]}
+  defp summary("qa_pass.judged", payload, _event), do: {"QA pass on #{reach_pass(payload)}: #{text(payload, :verdict)}", [text(payload, :summary)]}
   defp summary("plan.publish_refused", payload, _event), do: {"Plan not published", [text(payload, :reason)]}
 
   defp summary("check.proved", payload, _event) do
@@ -502,11 +510,28 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("check.reopened", payload, _event), do: {"Check not proved", [text(payload, :check_id), text(payload, :text)]}
   defp summary("check.waived", payload, _event), do: {"Check waived", [text(payload, :check_id), text(payload, :reason)]}
 
+  defp summary("item.recorded", payload, _event),
+    do: {"Item for #{String.replace(text(payload, :run_kind) || "a run", "_", " ")}", [text(payload, :item_id), text(payload, :text)]}
+
+  defp summary("item.answered", payload, _event), do: {"Item answered", [text(payload, :item_id), text(payload, :answer), text(payload, :evidence)]}
+
   defp summary("conductor.intervention", payload, _event) do
     {Map.get(@intervened, text(payload, :action), "Changed") <> " by the Conductor" <> suffix(" of ", text(payload, :by)), [text(payload, :reason)]}
   end
 
   defp summary(_type, _payload, _event), do: :unknown
+
+  defp reach_title([]), do: "The change reaches no client"
+  defp reach_title(passes), do: "The change reaches " <> Enum.map_join(passes, ", ", &reach_pass/1)
+
+  defp reach_pass(pass) do
+    shown = if list(field(pass, :catalogs)) == [], do: "", else: " (shown in #{Enum.join(field(pass, :catalogs), ", ")})"
+    on = if is_binary(field(pass, :platform)), do: " on #{field(pass, :platform)}", else: ""
+    "#{field(pass, :part)}#{on}#{shown}"
+  end
+
+  defp reach_parts([]), do: "no part of the map"
+  defp reach_parts(parts), do: "Parts: " <> Enum.join(parts, ", ")
 
   defp traced(payload) do
     case length(TraceRecord.open_majors(payload)) do
@@ -783,6 +808,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp skipped_count(skipped) when is_integer(skipped) and skipped > 0, do: "#{skipped} skipped"
   defp skipped_count(_skipped), do: nil
+
+  # A run whose coverage check of what changed failed with every test passed did not pass.
+  defp coverage_gap([_ | _]), do: "coverage below 100%"
+  defp coverage_gap(_none), do: nil
 
   defp formatted_count(formatted) when is_integer(formatted) and formatted > 0, do: plural(formatted, "file") <> " formatted"
   defp formatted_count(_formatted), do: nil

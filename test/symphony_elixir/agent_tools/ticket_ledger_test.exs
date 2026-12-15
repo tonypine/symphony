@@ -404,8 +404,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       refute_receive {:linear_request, _query, _variables}, 50
     end
 
-    test "a session with no ticket is refused by both tools", ctx do
-      for {tool, args} <- [{"ticket_events", %{}}, {"ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}}}] do
+    test "a session with no ticket, or a ticket with no repository, is refused by every tool that reads the ticket", ctx do
+      for {tool, args} <- [{"ticket_events", %{}}, {"ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}}}, {"ticket_repo", %{}}] do
         assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call(tool, args, session(ctx, issue: nil))
         # A ticket with no record has no repository, whatever key its ticket copy carries.
         assert {false, %{"error" => %{"reason" => "no_repo", "message" => message}}} =
@@ -645,6 +645,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
                "ticket_events" => ["types", "since", "run_id", "open_findings", "limit"],
                "ticket_record" => ["type", "payload", "artifacts", "parent"],
                "ticket_plan" => [],
+               "ticket_items" => [],
                "ticket_repo" => []
              }
 
@@ -850,6 +851,64 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {true, %{"note" => note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx))
       assert note =~ "looks for the test by its name in this run's checkout when the plan's checks step runs"
       assert {true, %{"note" => ^note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx, workspace: nil))
+    end
+  end
+
+  describe "the items a run must answer" do
+    setup do
+      {:ok, _events} =
+        SymphonyElixir.TicketItems.record(@repo_key, @issue_id, [%{run_kind: "code_review", text: "Read the mapping."}, %{run_kind: "qa", text: "Walk it."}], "after_coding")
+
+      :ok
+    end
+
+    test "ticket_items gives the session's run kind its items, and an answer closes one", ctx do
+      review = session(ctx, run_kind: nil, tool_scope: :read_only)
+
+      assert {true, %{"open" => ["i1"], "items" => [%{"id" => "i1", "text" => "Read the mapping.", "state" => "open", "junction" => "after_coding", "answered" => nil}]}} =
+               call("ticket_items", %{}, review)
+
+      answer = %{"type" => "item.answered", "payload" => %{"item_id" => "i1", "answer" => "It names every module.", "evidence" => "mix.exs:88"}}
+      assert {true, %{"event" => %{"type" => "item.answered"}}} = call("ticket_record", answer, review)
+
+      assert {true, %{"open" => [], "items" => [%{"state" => "answered", "answered" => %{"evidence" => "mix.exs:88"}}]}} = call("ticket_items", %{}, review)
+      assert {true, %{"open" => [], "items" => []}} = call("ticket_items", %{}, session(ctx))
+    end
+
+    test "an answer to no item, to another run kind's or to one answered already is refused", ctx do
+      review = session(ctx, run_kind: "code_review")
+      answer = fn id -> %{"type" => "item.answered", "payload" => %{"item_id" => id, "answer" => "Done.", "evidence" => "a test"}} end
+
+      assert {false, %{"error" => %{"reason" => "unknown_item"}}} = call("ticket_record", answer.("i9"), review)
+      assert {false, %{"error" => %{"reason" => "not_allowed", "message" => message}}} = call("ticket_record", answer.("i2"), review)
+      assert message =~ "for a qa run"
+      assert {true, _event} = call("ticket_record", answer.("i1"), review)
+      assert {false, %{"error" => %{"reason" => "already_answered"}}} = call("ticket_record", answer.("i1"), review)
+    end
+
+    test "a coding run's code or handoff step does not pass while one of its items is open", ctx do
+      {:ok, _events} = SymphonyElixir.TicketItems.record(@repo_key, @issue_id, [%{run_kind: "rework", text: "Keep the old column."}], "after_qa_fail")
+      rework = session(ctx, workspace: nil)
+      ended = fn step_id, outcome -> %{"type" => "step.completed", "payload" => %{"step_id" => step_id, "mode" => "delegated", "title" => step_id, "outcome" => outcome}} end
+
+      for step_id <- ["code", "handoff"] do
+        assert {false, %{"error" => %{"reason" => "items_open", "open" => ["i3"], "message" => message}}} = call("ticket_record", ended.(step_id, "passed"), rework)
+        assert message =~ "i3 are still open"
+      end
+
+      # A step ended skipped is one the walk goes on from as passed: it is held the same way.
+      skipped = ended.("code", "skipped") |> put_in(["payload", "reason"], "Nothing to change.")
+      assert {false, %{"error" => %{"reason" => "items_open", "open" => ["i3"]}}} = call("ticket_record", skipped, rework)
+      assert {true, _failed} = call("ticket_record", ended.("code", "failed") |> put_in(["payload", "returns_to"], "code"), rework)
+      assert {true, _review} = call("ticket_record", ended.("code", "passed"), session(ctx, run_kind: "implementation", workspace: nil))
+
+      answer = %{"type" => "item.answered", "payload" => %{"item_id" => "i3", "answer" => "It stays.", "evidence" => "lib/a.ex:3"}}
+      assert {true, _answered} = call("ticket_record", answer, rework)
+      assert {true, _passed} = call("ticket_record", ended.("handoff", "passed"), rework)
+    end
+
+    test "a session with no ticket reads no items", ctx do
+      assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call("ticket_items", %{}, session(ctx, issue: nil))
     end
   end
 end

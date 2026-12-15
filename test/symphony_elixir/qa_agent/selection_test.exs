@@ -5,6 +5,7 @@ defmodule SymphonyElixir.QaAgent.SelectionTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RunStore
+  alias SymphonyElixir.TestSupport.QaMap
 
   @server_change ["lib/symphony_elixir/questions.ex"]
   @walkthrough """
@@ -95,10 +96,10 @@ defmodule SymphonyElixir.QaAgent.SelectionTest do
   end
 
   test "a change outside its paths selects the macos_app playbook when the plan sets a QA check on the live server", %{issue: issue} do
-    macos_app = %{"build" => "make", "app" => "A.app", "paths" => ["macos/**"]}
+    macos_app = %{"build" => "make", "app" => "A.app"}
     auto_review = %{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => macos_app}}
     # The repository's manifest gives the app a server to start first (`app.needs`).
-    opts = [live_server?: true]
+    opts = [live_server?: true, manifest: QaMap.manifest()]
 
     # The walkthrough names the Director, but no plan sets the server: nothing selects the app.
     assert {:skip, _reason} = Selection.decide(issue, @server_change, auto_review, opts)
@@ -108,7 +109,7 @@ defmodule SymphonyElixir.QaAgent.SelectionTest do
     assert {:skip, _reason} = Selection.decide(%{issue | labels: ["qa:fixture"]}, @server_change, auto_review, opts)
 
     # An app the manifest gives no server has no live server, and nothing selects it.
-    assert {:skip, _reason} = Selection.decide(issue, @server_change, auto_review, [])
+    assert {:skip, _reason} = Selection.decide(issue, @server_change, auto_review, Keyword.delete(opts, :live_server?))
   end
 
   test "no setting of the macos_app playbook matches words or paths to start the server: the old keys are refused" do

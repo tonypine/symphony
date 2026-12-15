@@ -117,7 +117,9 @@ test files that name a changed module, once, then prints each changed module's
 coverage with its uncovered lines and fails when a test fails or a module is below 100%. Changes count from the
 merge-base with `origin/main` (`--base <ref>` for another branch), uncommitted and untracked files
 included. Modules in `mix.exs`'s `test_coverage` `ignore_modules` are skipped, as in CI. When the
-tests that cover a module don't name it, pass them: `mix cover.changed <test files>`.
+tests that cover a module don't name it, map its `lib/` file to them in `mix.exs`'s `cover_changed`
+`covering_tests` (below), so they run whenever it changes; `mix cover.changed <test files>` runs
+them once by hand. A module below 100% says both.
 
 A test file names a module when the module's full name stands in its source as a whole token
 (`SymphonyElixir.Foo`, `SymphonyElixir.Foo.run()`, `alias SymphonyElixir.Foo`), or as a member of
@@ -292,15 +294,42 @@ runner, weekly and on pull requests that change the probe, the test, the hook or
 ## Required checks
 
 `main` requires the `backend-ci`, `macos-ci` and `pr-description-check` checks; `ui-adapters-ci`
-(the UI adapters' conformance, [adapters/README.md](../adapters/README.md)) is ready to be required
-the same way. A required check
+(the UI adapters' conformance, [adapters/README.md](../adapters/README.md)), `linux-host-e2e` and
+`macos-host-e2e` (the host end-to-end jobs) are ready to be required the same way.
+
+Symphony's landing and GitHub's auto-merge wait on the required checks only: a head lands once
+every required check passed, while checks the branch doesn't require still run (SY-60's pull
+request merged while `mac-host`, the only job that runs a real run on a real Mac host, was still
+running). So every end-to-end scenario's workflow (`scenarios[].workflow` in
+`.symphony/manifest.yml`) is a required check, under its gate job's name. It runs on every pull
+request and push to `main`, and which changes its end-to-end job runs for comes from the
+architecture map, not from globs in the workflow: its `changes` job runs the
+[`reached-scenarios` action](../.github/actions/reached-scenarios/action.yml), which prints what
+`mix manifest.reached_scenarios --base HEAD^1` reads (a JSON list of the scenarios the change
+reaches: one covering a part the change reaches through code, or a connection with such a part at
+an end, or whose own `test_files` or `workflow` file changed, and every one when the manifest
+changed), and the end-to-end job runs only when its scenario's id is in the list. A push to `main`
+is read the same way, on the pushed commit: branch protection is strict, so the pull request
+already ran the job on the tree `main` now holds. Run by hand (`workflow_dispatch`), it always
+runs. A map that cannot be read fails the gate; it never skips. The host end-to-end jobs cover the map's `remote-runs` part
+(a run on a host: `lib/symphony_elixir/remote_runs/`, the Run API and git endpoint), its
+`infrastructure` part (hosts, enrolment, the agent channel, Symphony's address), the runner and the
+host agent, so a change to the rest of the server runs neither, unless the runner's code calls the
+changed file directly: the runner's `reach: direct_calls` has the task read that from the compiled
+code (`mix xref graph`) and fail when it cannot.
+
+A required check
 must report on every pull request: a check that never runs blocks the PR, and GitHub auto-merge
 waits on it forever. Don't put a `paths` filter on the trigger of a workflow that holds a
 required check. Run it on every pull request, decide in a first job whether anything relevant
 changed, skip the expensive jobs when nothing did, and end with a gate job under the required
 name that passes when they passed or were skipped. Give the gate job `if: ${{ !cancelled() }}`,
 not `always()`: a run cancelled by a newer push then leaves the gate cancelled instead of failed,
-so the PR watcher doesn't rerun it or send the ticket to CI Fix. The [`macos-ci` workflow](../.github/workflows/macos-ci.yml)
+so the PR watcher doesn't rerun it or send the ticket to CI Fix. The host end-to-end gates decide
+with `scripts/ci/host-e2e-gate.sh`: a job that reads cancelled while its run is not either never got
+a runner (a newer run took its place in the Mac's queue: the Mac gate cancels its run, which then
+reads cancelled) or ran and timed out or was stopped, which fails the gate, so a slow Mac job never
+loops on reruns. The [`macos-ci` workflow](../.github/workflows/macos-ci.yml)
 does this, and only builds the app when `macos/`, `scripts/install-macos.sh` or the workflow
 itself changed.
 

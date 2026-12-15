@@ -10,6 +10,7 @@ defmodule SymphonyElixir.ConfigSplitTest do
   alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.Repo.Supervisor, as: RepoSupervisor
+  alias SymphonyElixir.TestSupport.QaMap
 
   setup do
     original_symphony_path = SymphonyElixir.Workflow.symphony_file_path()
@@ -379,14 +380,16 @@ defmodule SymphonyElixir.ConfigSplitTest do
     mac_playbooks = Map.new(Selection.playbooks(mac_settings.auto_review), &{&1.kind, &1})
     other_playbooks = Map.new(Selection.playbooks(other_settings.auto_review), &{&1.kind, &1})
 
-    assert %{paths: ["app/**"], build: "make app", app: "build/App.app"} = mac_playbooks["macos_app"]
+    # A built-in's paths are the repository's map's, never a setting's.
+    assert %{paths: [], build: "make app", app: "build/App.app"} = mac_playbooks["macos_app"]
     assert %{paths: ["api/**"], prompt: "### Playbook: api"} = mac_playbooks["api"]
     assert other_playbooks["macos_app"].paths != ["app/**"]
     refute Map.has_key?(other_playbooks, "api")
 
     issue = %Issue{id: "issue-1", identifier: "TP-1", title: "Change", labels: []}
-    assert {:run, [%{kind: "macos_app"}]} = Selection.decide(issue, ["app/Main.kt"], mac_settings.auto_review)
-    assert {:skip, _reason} = Selection.decide(issue, ["app/Main.kt"], other_settings.auto_review)
+    map = [manifest: QaMap.manifest()]
+    assert {:run, [%{kind: "api"}]} = Selection.decide(issue, ["api/main.js"], mac_settings.auto_review, map)
+    assert {:skip, _reason} = Selection.decide(issue, ["api/main.js"], other_settings.auto_review, map)
   end
 
   test "an Android repo's android_app playbook runs on app source changes", %{root: root} do
@@ -436,12 +439,14 @@ defmodule SymphonyElixir.ConfigSplitTest do
 
     android_settings = Config.settings_for_repo!("android")
 
-    assert {:run, [%{kind: "android_app", build: "./gradlew :app:assembleDebug"}]} =
-             Selection.decide(issue, kotlin, android_settings.auto_review)
+    map = [manifest: QaMap.manifest()]
 
-    assert {:skip, reason} = Selection.decide(issue, ["app/src/test/java/com/example/app/MainActivityTest.kt"], android_settings.auto_review)
-    assert reason =~ "only changes docs, tests"
-    assert {:skip, _reason} = Selection.decide(issue, kotlin, Config.settings_for_repo!("other").auto_review)
+    assert {:run, [%{kind: "android_app", build: "./gradlew :app:assembleDebug"}]} =
+             Selection.decide(issue, kotlin, android_settings.auto_review, map)
+
+    assert {:skip, reason} = Selection.decide(issue, ["app/src/test/java/com/example/app/MainActivityTest.kt"], android_settings.auto_review, map)
+    assert reason =~ "reaches no part of the map"
+    assert {:skip, _reason} = Selection.decide(issue, kotlin, Config.settings_for_repo!("other").auto_review, map)
   end
 
   test "repo workflow auto_review accepts only playbooks maps", %{root: root} do

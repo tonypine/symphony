@@ -58,6 +58,8 @@ defmodule SymphonyElixir.QaAgent.Report do
 
   A pass on a host also passes `:gaps`, what its UI adapters could not do (`%{tool, adapter,
   reason}`), rendered as a `### Gaps` section apart from the findings: a gap is never a failure.
+  A QA pass also passes `:not_covered`, the plan's QA checks whose client and platform no pass of
+  the change drives (`%{check_id, part, platform}`), rendered as a `### Not covered` section.
 
   The epic review (`SymphonyElixir.EpicReview`) also passes `:checks`, its deterministic
   pre-checks as `%{name: atom, status: :ok | :attention, detail: String.t()}`, and so does the QA
@@ -78,6 +80,7 @@ defmodule SymphonyElixir.QaAgent.Report do
       steps_block(steps(outcome)),
       findings_block(findings(outcome)),
       gaps_block(Map.get(outcome, :gaps, [])),
+      not_covered_block(Map.get(outcome, :not_covered, [])),
       filed_block(Map.get(outcome, :filed, [])),
       "_Symphony rewrites this comment on every QA pass._"
     ]
@@ -326,6 +329,14 @@ defmodule SymphonyElixir.QaAgent.Report do
   defp gaps_block(gaps) do
     lines = Enum.map(gaps, &"- `#{&1.tool}` on #{&1.adapter}: #{&1.reason}")
     Enum.join(["### Gaps (not failures)", "" | lines], "\n") <> "\n"
+  end
+
+  # The plan's QA checks no pass of the change drives the client of: walked by none, still open.
+  defp not_covered_block([]), do: nil
+
+  defp not_covered_block(checks) do
+    lines = Enum.map(checks, &"- #{&1.check_id}: #{&1.part}#{if &1.platform, do: " on #{&1.platform}"}")
+    Enum.join(["### Not covered", "", "No pass of this change drives the client these checks name, so none walked them; they stay open." | lines], "\n") <> "\n"
   end
 
   defp filed_block([]), do: nil

@@ -1809,6 +1809,34 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
   end
 
+  test "the Code Review prompt carries the slice of the architecture map its diff touches, from the reviewed head" do
+    test_root = unique_tmp("symphony-elixir-review-agent-map-slice")
+    write_workflow_file!(Workflow.workflow_file_path(), review_agent: %{enabled: true, kind: "codex", command: "codex app-server"})
+
+    on_exit(fn ->
+      clear_sequence_responses!()
+      File.rm_rf(test_root)
+    end)
+
+    repo = git_repo!(test_root)
+    File.mkdir_p!(Path.join([repo, ".symphony"]))
+    File.cp!(".symphony/manifest.yml", Path.join([repo, ".symphony", "manifest.yml"]))
+    git!(repo, ["add", "."])
+    git!(repo, ["commit", "-m", "chore: the map"])
+    git!(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+    File.mkdir_p!(Path.join([repo, "lib", "symphony_elixir", "runner"]))
+    File.write!(Path.join([repo, "lib", "symphony_elixir", "runner", "retry.ex"]), "defmodule Retry do\nend\n")
+    git!(repo, ["add", "."])
+    git!(repo, ["commit", "-m", "feat: retry"])
+
+    put_sequence_responses!([~s({"verdict":"approve","trace":#{ReviewTrace.json()}})])
+    opts = [review_agent_module: SequenceReviewer]
+    assert {:ok, %{verdict: :approve}} = ReviewAgent.evaluate(issue(), repo, Config.settings!(), opts)
+    assert_received {:review_agent_sequence_call, 1, prompt, _opts}
+    assert prompt =~ "The slice of the repository's architecture map this change touches"
+    assert prompt =~ ~s("id": "host-agent>runner")
+  end
+
   test "the Code Review prompt carries the path the ticket's plan was traced along, from its record" do
     test_root = unique_tmp("symphony-elixir-review-agent-plan-trace")
     issue = %{issue() | id: "issue-review-plan-trace-#{System.unique_integer([:positive])}"}

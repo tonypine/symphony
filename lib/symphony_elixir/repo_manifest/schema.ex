@@ -1,10 +1,11 @@
 defmodule SymphonyElixir.RepoManifest.Schema do
   @moduledoc """
   The repo manifest's JSON schemas, resolved once each into `:persistent_term`, and validation of a
-  parsed manifest against one: the current format's (`priv/manifest.schema.json`, v6) and the
-  previous one's (`priv/manifest.v5.schema.json`), which a v5 manifest is checked against before
-  `SymphonyElixir.RepoManifest.Upgrade` makes it a v6 one. Both files are read when this module is
-  compiled (`@external_resource`): an escript holds no `priv/` folder to read them from at run time.
+  parsed manifest against one: the current format's (`priv/manifest.schema.json`, v7) and the
+  previous ones' (`priv/manifest.v6.schema.json`, `priv/manifest.v5.schema.json`), which an older
+  manifest is checked against before `SymphonyElixir.RepoManifest.Upgrade` makes it a v7 one. The
+  files are read when this module is compiled (`@external_resource`): an escript holds no `priv/`
+  folder to read them from at run time.
 
   The file declares draft 2020-12 (the design tools validate it with that draft), which
   `ex_json_schema` does not resolve. The keywords the schema uses (`$defs` through
@@ -19,14 +20,14 @@ defmodule SymphonyElixir.RepoManifest.Schema do
 
   @draft_seven "http://json-schema.org/draft-07/schema#"
   @priv Path.expand("../../../priv", __DIR__)
-  @documents (for {version, file} <- %{6 => "manifest.schema.json", 5 => "manifest.v5.schema.json"}, into: %{} do
+  @documents (for {version, file} <- %{7 => "manifest.schema.json", 6 => "manifest.v6.schema.json", 5 => "manifest.v5.schema.json"}, into: %{} do
                 path = Path.join(@priv, file)
                 @external_resource path
                 {version, path |> File.read!() |> Jason.decode!() |> Map.put("$schema", @draft_seven)}
               end)
 
-  @typedoc "A manifest format Symphony has a schema for: the current one (6) or the one it upgrades (5)."
-  @type version :: 5 | 6
+  @typedoc "A manifest format Symphony has a schema for: the current one (7) or one it upgrades (5, 6)."
+  @type version :: 5 | 6 | 7
 
   @doc "The JSON schema of format `version`, as a decoded document."
   @spec document(version) :: map()

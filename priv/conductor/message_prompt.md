@@ -143,7 +143,8 @@ Write your answer as one JSON object and nothing else:
        "state": "<the app state it needs>", "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                    "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},
-       "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}]}
+       "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
+       "part": "<the client of the repository's map it drives>", "platform": "<one of that client's platforms>"}
     ],
     "size": {"tokens": <whole number>, "runs": <whole number>}
   },
@@ -154,7 +155,8 @@ Write your answer as one JSON object and nothing else:
 
 A QA check you keep by its `id` keeps the `setting` and `walked_on` the facts show on it when you
 leave them out; a new QA check gives both, in the shapes above (a repo-relative path is never
-absolute and holds no `~`, `./` or `..`), or Symphony refuses the plan. Its `page` is where the walk starts, as
+absolute and holds no `~`, `./` or `..`), and, when the plan names `parts` of the repository's map,
+the client it drives (`part`) and the `platform`, or Symphony refuses the plan. Its `page` is where the walk starts, as
 data: a check about a ticket's page names that ticket (`{"ticket": "SHOP-410"}`), and Symphony
 opens the app on it, so the walk needs no navigation to get there.
 

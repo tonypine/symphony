@@ -12,7 +12,8 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.answer_delivered question.answer_corrected question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written plan.drafted plan.traced plan.publish_refused check.proved check.waived check.reopened
+    ask.recorded plan.written plan.drafted plan.traced reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.reopened
+    item.recorded item.answered
     design.stored
     run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
@@ -149,7 +150,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       refute "tests.ran" in Types.agent_types("implementation")
 
       assert Types.shape("tests.ran") ==
-               "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100), tests_not_run?: [{file: string(500), line?: integer, name?: string(500)}] (at most 100), product?: string(200), tests?: [string(500)] (at most 100), failed_tests?: [string(500)] (at most 100)}"
+               "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100), tests_not_run?: [{file: string(500), line?: integer, name?: string(500)}] (at most 100), coverage_gap?: [string(500)] (at most 20), scenario?: string(200), tests?: [string(500)] (at most 100), failed_tests?: [string(500)] (at most 100)}"
     end
 
     test "a Conductor lookup of the code is a Conductor turn's alone, and never one ticket_record takes" do
@@ -464,7 +465,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
   describe "agent_types/1" do
     test "a QA run and a Conductor turn also record findings, the runs that write the code a brief; every other run kind the same agent types; nothing else is an agent's" do
-      every = ~w(check.proved checklist.answered evidence finding.resolved note step.completed step.started)
+      every = ~w(check.proved checklist.answered evidence finding.resolved item.answered note step.completed step.started)
       briefing = ~w(implementation rework review_feedback)
 
       assert Types.agent_types("qa") == Enum.sort(["finding.recorded" | every])
@@ -575,6 +576,15 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       checks: [@check],
       size: %{tokens: 200_000, runs: 2}
     }
+
+    test "a change's reach names its parts and its QA passes, each a client, its platform or none, and its catalogs" do
+      passes = [%{part: "mac-app", platform: "macos", catalogs: ["gallery"]}, %{part: "cli", catalogs: []}]
+      reach = %{head: "abc", parts: ["server", "mac-app", "cli"], passes: passes, decision: "run", catalogs: [], reason: "the change reaches cli"}
+      assert {:ok, ^reach} = Types.validate("reach.traced", reach, :machine, nil)
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("reach.traced", %{reach | passes: [%{part: "cli"}]}, :machine, nil)
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("reach.traced", %{reach | decision: "maybe"}, :machine, nil)
+      assert {:error, {:not_allowed, _why}} = Types.validate("reach.traced", reach, :agent, "conductor")
+    end
 
     test "a draft is a plan with when its turn began, a trace is of one draft, and both are the machine's" do
       began = "2026-12-10T10:00:00Z"
@@ -792,11 +802,11 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
     test "the End-to-end tests step's failing suites ride on its step.completed, bounded (TP-1569)" do
       completed = fn attrs -> Types.validate("step.completed", Map.merge(%{step_id: "e2e_tests", title: "End-to-end tests", mode: "machine"}, attrs), :machine, nil) end
-      failure = %{product: "Symphony.app", tool: "xcuitest", exit_status: 3, printed: "it broke"}
+      failure = %{scenario: "mac-home", tool: "xcuitest", exit_status: 3, printed: "it broke"}
       paused = %{outcome: "paused", question_id: "q", reason: "Failed: the Symphony.app suite (xcuitest) exited 3: it broke"}
 
       assert {:ok, %{failures: [^failure]}} = completed.(Map.put(paused, :failures, [failure]))
-      assert {:ok, %{failures: [%{exit_status: 1}]}} = completed.(Map.put(paused, :failures, [%{product: "Web", tool: "playwright", exit_status: 1}]))
+      assert {:ok, %{failures: [%{exit_status: 1}]}} = completed.(Map.put(paused, :failures, [%{scenario: "web-e2e", tool: "playwright", exit_status: 1}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, [%{failure | printed: String.duplicate("a", 1_201)}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, [%{script: "s", title: "t", exit_status: 1}]))
       assert {:error, {:invalid_payload, [:failures]}} = completed.(Map.put(paused, :failures, List.duplicate(failure, 11)))

@@ -23,15 +23,15 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
   The command that runs a failed test again is `mix test <file:line>` for ExUnit and
   `go test -run '^<Test>$' <package>` for Go. For an XCUITest test it is the line `run_e2e_tests`
   runs (`SymphonyElixir.AgentTools.RunEndToEndTests.only_testing_line/3`): the `e2e.run` line of
-  the manifest's product whose XCUITest suite's `-scheme` is the test's target, with
-  `-only-testing:<Target>/<Class>/<test>`, from the product's path. When no product's suite has
+  the manifest's scenario whose XCUITest suite's `-scheme` is the test's target, with
+  `-only-testing:<Target>/<Class>/<test>`, from the scenario's `dir`. When no scenario's suite has
   that target, the evidence says so instead of a command.
   """
 
   alias SymphonyElixir.AgentTools.RunEndToEndTests
   alias SymphonyElixir.GitHub.{FailedLog, PullRequest, StepLog}
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Scenario
   alias SymphonyElixir.TestRunner.{ExUnit, GoTest, XcodeOutput}
 
   @log_lines 60
@@ -252,35 +252,35 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
     {for(%{test: test} <- tests, [package, name] <- [Regex.run(@go_test, test, capture: :all_but_first)], uniq: true, do: "go test -run '^#{name}$' #{package}"), []}
   end
 
-  # The XCUITest product whose suite's target is the test's runs it alone, from its path, as
+  # The XCUITest scenario whose suite's target is the test's runs it alone, from its dir, as
   # `run_e2e_tests` runs it.
   defp reproduce(:xcode, tests, opts) do
-    products = xcuitest_products(Keyword.get(opts, :manifest))
+    scenarios = xcuitest_scenarios(Keyword.get(opts, :manifest))
 
     tests
-    |> Enum.map(fn test -> xcode_command(test, Enum.find(products, &(RunEndToEndTests.test_target(&1) == test.target))) end)
+    |> Enum.map(fn test -> xcode_command(test, Enum.find(scenarios, &(RunEndToEndTests.test_target(&1) == test.target))) end)
     |> Enum.uniq()
     |> Enum.split_with(&match?({:command, _line}, &1))
     |> then(fn {commands, notes} -> {Enum.map(commands, &elem(&1, 1)), Enum.map(notes, &elem(&1, 1))} end)
   end
 
-  defp xcode_command(%{test: test, target: target}, %Product{path: path} = product) do
+  defp xcode_command(%{test: test, target: target}, %Scenario{dir: dir} = scenario) do
     selector = test |> String.trim_trailing("()") |> String.replace(".", "/")
-    line = RunEndToEndTests.only_testing_line(product, target, [selector])
-    {:command, if(path in [".", ""], do: line, else: "cd #{path} && #{line}")}
+    line = RunEndToEndTests.only_testing_line(scenario, target, [selector])
+    {:command, if(dir in [".", ""], do: line, else: "cd #{dir} && #{line}")}
   end
 
-  defp xcode_command(%{test: test, target: nil}, nil), do: {:note, "#{test}: its output names no test target, so no product's suite is known to run it."}
+  defp xcode_command(%{test: test, target: nil}, nil), do: {:note, "#{test}: its output names no test target, so no scenario's suite is known to run it."}
 
   defp xcode_command(%{test: test, target: target}, nil),
-    do: {:note, "#{test}: no product of the repository's manifest has an XCUITest suite whose `-scheme` is `#{target}`, so there is no command to run it alone."}
+    do: {:note, "#{test}: no scenario of the repository's manifest has an XCUITest suite whose `-scheme` is `#{target}`, so there is no command to run it alone."}
 
-  defp xcuitest_products(read) when is_function(read, 0), do: xcuitest_products(read.())
+  defp xcuitest_scenarios(read) when is_function(read, 0), do: xcuitest_scenarios(read.())
 
-  defp xcuitest_products(%RepoManifest{products: products}),
-    do: Enum.filter(products, &match?(%Product{e2e: %{tool: "xcuitest"}}, &1))
+  defp xcuitest_scenarios(%RepoManifest{scenarios: scenarios}),
+    do: Enum.filter(scenarios, &match?(%Scenario{tool: "xcuitest", run: run} when is_binary(run), &1))
 
-  defp xcuitest_products(_none), do: []
+  defp xcuitest_scenarios(_none), do: []
 
   @doc """
   The name a failed test goes by in a title: ExUnit's without its leading `test ` (`TP-1560: … (Module)`),

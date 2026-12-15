@@ -578,6 +578,88 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
+  test "push_branch refuses a branch that leaves the map alone but breaks it: a path a part claims is gone" do
+    fixture = sync_fixture!("github-agent-push-manifest-tree")
+    manifest = ".symphony/manifest.yml"
+    map = "version: 7\nstatus: empty\nparts:\n  - {id: app, kind: library, paths: [lib]}\nshared:\n  - {paths: [.], reaches: []}\n"
+
+    try do
+      commit_files!(fixture.upstream, %{manifest => map}, "a map on main")
+      git!(fixture.upstream, ["push", "origin", "main"])
+      git!(fixture.workspace, ["pull", "--quiet", "origin", "main"])
+
+      commit_files!(fixture.workspace, %{"docs/new.md" => "new\n"}, "a file the map's shared root owns")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      git!(fixture.workspace, ["rm", "--quiet", "lib/app.ex"])
+      git!(fixture.workspace, ["commit", "--quiet", "-m", "lib gone"])
+      assert {:error, {:manifest_invalid, [problem]}} = GitHub.push_branch(fixture.context)
+      assert problem == "#/parts/0/paths: app claims lib, which matches no file of the repository"
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
+  test "push_branch refuses only the map's problems the branch adds, never one the base branch already has" do
+    fixture = sync_fixture!("github-agent-push-manifest-base-problem")
+    manifest = ".symphony/manifest.yml"
+    map = "version: 7\nstatus: empty\nparts:\n  - {id: app, kind: library, paths: [lib]}\n  - {id: tools, kind: library, paths: [tools]}\nshared:\n  - {paths: [.], reaches: []}\n"
+    base_problem = "#/parts/1/paths: tools claims tools, which matches no file of the repository"
+
+    try do
+      # Main's map already claims a path no file matches.
+      commit_files!(fixture.upstream, %{manifest => map}, "a map on main with a stale claim")
+      git!(fixture.upstream, ["push", "origin", "main"])
+      git!(fixture.workspace, ["pull", "--quiet", "origin", "main"])
+
+      commit_files!(fixture.workspace, %{"docs/new.md" => "new\n"}, "other work")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      # A change to the manifest is held to the same: main's problem is not the branch's.
+      commit_files!(fixture.workspace, %{manifest => map <> "# a note\n"}, "touch the manifest")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      git!(fixture.workspace, ["rm", "--quiet", "lib/app.ex"])
+      git!(fixture.workspace, ["commit", "--quiet", "-m", "lib gone"])
+      assert {:error, {:manifest_invalid, problems}} = GitHub.push_branch(fixture.context)
+      assert problems == ["#/parts/0/paths: app claims lib, which matches no file of the repository"]
+      refute base_problem in problems
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
+  test "push_branch compares the map's problems file by file with the tree the branch forked from, never with main's tip" do
+    fixture = sync_fixture!("github-agent-push-manifest-fork")
+    manifest = ".symphony/manifest.yml"
+    map = "version: 7\nstatus: empty\nparts:\n  - {id: app, kind: library, paths: [lib]}\n"
+
+    try do
+      # The fork point holds two files no part owns.
+      commit_files!(fixture.upstream, %{manifest => map, "x.txt" => "x\n", "z.txt" => "z\n"}, "a map that owns neither")
+      git!(fixture.upstream, ["push", "origin", "main"])
+      git!(fixture.workspace, ["pull", "--quiet", "origin", "main"])
+
+      # Main goes on to add another; the branch never had it.
+      commit_files!(fixture.upstream, %{"w.txt" => "w\n"}, "another on main")
+      git!(fixture.upstream, ["push", "origin", "main"])
+
+      # Removing one of the fork's unowned files adds nothing, though the message for the rest differs.
+      git!(fixture.workspace, ["rm", "--quiet", "z.txt"])
+      git!(fixture.workspace, ["commit", "--quiet", "-m", "z gone"])
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      # A file the branch adds is refused, named alone.
+      commit_files!(fixture.workspace, %{"y.txt" => "y\n"}, "a new unowned file")
+      assert {:error, {:manifest_invalid, [problem]}} = GitHub.push_branch(fixture.context)
+      assert problem =~ "owns y.txt;"
+      refute problem =~ "x.txt"
+      refute problem =~ "w.txt"
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
   test "sync_base and push_branch refuse a branch that changes a protected path itself, unless a person pushed it" do
     fixture = sync_fixture!("github-agent-sync-base-protected")
 
@@ -831,6 +913,10 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
       assert {:error, {:push_check_failed, %{"output" => "mix credo --strict failed."}}} =
                GitHub.push_branch(context, settings: settings)
+
+      # A remote run's push is held to the heads Symphony saw its checks pass at, never to the file.
+      assert {:error, {:push_check_required, :unproved, %{"head" => ^head}}} =
+               GitHub.push_branch_to_origin(context, workspace, "auto/ACME-424", settings: settings, proved_heads: ["another-head"])
 
       assert {_output, status} = System.cmd("git", ["rev-parse", "--verify", "--quiet", "refs/heads/auto/ACME-424"], cd: origin)
       assert status != 0
@@ -2214,6 +2300,25 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
                )
 
       assert Handoff.emitted?(repo_key, issue_id, head)
+
+      # A remote run's session names its pushed head and its repository's base: the pull request
+      # opens against that base, and the handoff binds to that head, not the workspace's.
+      RunStore.delete_ticket_state(issue_id)
+      :ok = put_ticket_record(issue_id)
+      remote = Map.put(context, :command_security, Map.merge(command_security, %{head: "remote-head", base_branch: "develop"}))
+      test = self()
+      gh_runner = fn args, _opts -> send(test, {:gh_args, args}) && {"https://github.com/acme/symphony/pull/10\n", 0} end
+
+      assert {:ok, %{"number" => 10}} =
+               GitHub.create_pull_request(remote, "Title", "Body", false,
+                 settings: settings,
+                 git_runner: git_runner,
+                 gh_runner: gh_runner
+               )
+
+      assert_received {:gh_args, args}
+      assert ["--base", "develop"] == Enum.drop_while(args, &(&1 != "--base")) |> Enum.take(2)
+      assert Handoff.emitted?(repo_key, issue_id, "remote-head")
 
       # A ticket with no record names no repository: the push stores no handoff and says so,
       # never a silent success, and nothing lands under the default repository.

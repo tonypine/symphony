@@ -2,6 +2,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming}
+  alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketState}
 
   @description """
@@ -442,6 +443,124 @@ defmodule SymphonyElixir.Conductor.FactsTest do
     end
   end
 
+  describe "the repository's architecture map" do
+    setup do
+      {:ok, map} = SymphonyElixir.RepoManifest.parse(File.read!(".symphony/manifest.yml"))
+      %{map: map}
+    end
+
+    defp draft!(ctx, fields) do
+      payload =
+        Map.merge(
+          %{
+            version: 1,
+            reason: "Grooming",
+            by: "grooming",
+            shape: "single",
+            layers: [],
+            summary: "The runner retries.",
+            text: "Approach: retry in the runner.",
+            checks: [%{id: "c1", kind: "outcome", statement: "It retries.", type: "test", proof: "test"}],
+            size: %{tokens: 1, runs: 1},
+            began_at: "2026-12-14T09:00:00Z"
+          },
+          fields
+        )
+
+      record!(ctx, "plan.drafted", payload)
+    end
+
+    defp traced!(ctx, draft) do
+      segment = fn id -> %{id: id, name: "Part #{id}", where: "lib", exists: "yes", evidence: "Read #{id}.", owner: "c1", tested_by: nil} end
+      gap = %{id: "g1", segment: "p2", missing: "Nobody retries the push.", would_cause: "x", suggested_fix: "y", severity: "major", needs_director: false}
+      record!(ctx, "plan.traced", %{draft_id: draft.id, segments: [segment.("p1"), segment.("p2")], gaps: [gap], earlier: []})
+    end
+
+    test "Grooming reads the map, and the slice of its last draft's parts", ctx do
+      facts = Facts.build(ctx.record, "grooming", token_cap: nil, map: ctx.map)
+      assert %{id: "runner", kind: "worker", platforms: ["linux", "macos"], ships_with: "server", runs_in: ["vm-sandbox"]} = Enum.find(facts.map.parts, &(&1.id == "runner"))
+      assert %{id: "runner>remote-runs", from: "runner", to: "remote-runs", protocol: "http"} in facts.map.connections
+      assert %{id: "mac-home", covers: ["mac-app"], run: "xcodebuild" <> _rest} = Enum.find(facts.map.scenarios, &(&1.id == "mac-home"))
+      refute Map.has_key?(facts, :slice)
+
+      draft!(ctx, %{parts: ["runner"]})
+      facts = Facts.build(ctx.record, "grooming", token_cap: nil, map: ctx.map)
+      assert facts.slice == Slice.build_from_parts(ctx.map, ["runner"])
+      assert {:ok, _json} = Jason.encode(facts)
+
+      # A repository with no map gives neither, nor one Symphony cannot read (the plan's write
+      # refuses then) or one upgraded from an older version, which places no change.
+      refute Map.has_key?(Facts.build(ctx.record, "grooming", token_cap: nil, map: nil), :map)
+      refute Map.has_key?(Facts.build(ctx.record, "grooming", token_cap: nil, map: :unreadable), :map)
+      upgraded = %{ctx.map | raw: Map.put(ctx.map.raw, "upgraded_from", 6)}
+      refute Map.has_key?(Facts.build(ctx.record, "grooming", token_cap: nil, map: upgraded), :map)
+    end
+
+    test "every turn after Grooming on a groomed ticket reads the map's parts, to write the plan's by", ctx do
+      refute Map.has_key?(Facts.build(ctx.record, "before_merge", token_cap: nil, map: ctx.map), :map)
+
+      plan = %{version: 1, reason: "Grooming", by: "grooming", shape: "single", layers: [], summary: "It retries.", text: "Retry.", parts: ["runner"]}
+      record!(ctx, "plan.written", Map.merge(plan, %{checks: [%{id: "c1", kind: "outcome", statement: "It retries.", type: "test", proof: "test"}], size: %{tokens: 1, runs: 1}}))
+
+      for junction <- ["message", "final_check", "before_merge"] do
+        facts = Facts.build(ctx.record, junction, token_cap: nil, map: ctx.map, records: [])
+        assert %{id: "mac-app", kind: "client", platforms: ["macos"], uses: _uses} = Enum.find(facts.map.parts, &(&1.id == "mac-app")), junction
+        refute Map.has_key?(facts.map, :connections)
+      end
+
+      refute Map.has_key?(Facts.build(ctx.record, "message", token_cap: nil, map: nil, records: []), :map)
+      upgraded = %{ctx.map | raw: Map.put(ctx.map.raw, "upgraded_from", 6)}
+      refute Map.has_key?(Facts.build(ctx.record, "message", token_cap: nil, map: upgraded, records: []), :map)
+    end
+
+    test "the trace reads the slice of the draft's parts, and the earlier round's segments when the slice stayed the same", ctx do
+      # A draft that names no parts cuts no slice.
+      unmapped = draft!(ctx, %{})
+      refute Map.has_key?(Facts.plan_trace(ctx.record, unmapped, Facts.events(ctx.issue_id), map: ctx.map), :slice)
+
+      first = draft!(ctx, %{parts: ["runner"]})
+      facts = Facts.plan_trace(ctx.record, first, Facts.events(ctx.issue_id), map: ctx.map)
+      assert %{plan: %{parts: ["runner"]}, slice: %{connections: [%{id: "host-agent>infrastructure"}, %{id: "host-agent>runner"} | _rest]}} = facts
+      refute Map.has_key?(facts, :earlier_round)
+
+      traced!(ctx, first)
+      # The Director asked for another trace of the same draft: a fresh read.
+      refute Map.has_key?(Facts.plan_trace(ctx.record, first, Facts.events(ctx.issue_id), map: ctx.map), :earlier_round)
+
+      checks = [
+        %{id: "c1", kind: "outcome", statement: "It retries twice.", type: "test", proof: "test"},
+        %{id: "c2", kind: "evidence", statement: "Logged.", type: "test", proof: "test"}
+      ]
+
+      second = draft!(ctx, %{parts: ["runner"], text: "Approach: retry the push in the runner.", checks: checks})
+      facts = Facts.plan_trace(ctx.record, second, Facts.events(ctx.issue_id), map: ctx.map)
+
+      assert %{segments: [p1, p2], changed: %{fields: ["text"], checks: ["c1", "c2"], removed_checks: []}} = facts.earlier_round
+      assert %{"id" => "p1", "evidence" => "Read p1.", "flagged" => false} = p1
+      assert %{"id" => "p2", "flagged" => true} = p2
+      # The gap's words are the earlier gaps' reading, never the trace's.
+      refute Jason.encode!(facts) =~ "Nobody retries the push."
+
+      # A redraft that cut another slice is read whole again.
+      traced!(ctx, second)
+      third = draft!(ctx, %{parts: ["runner", "mac-app"]})
+      refute Map.has_key?(Facts.plan_trace(ctx.record, third, Facts.events(ctx.issue_id), map: ctx.map), :earlier_round)
+
+      # With no map there is no slice, and no earlier round is given.
+      assert %{plan: _plan} = no_map = Facts.plan_trace(ctx.record, third, Facts.events(ctx.issue_id), map: nil)
+      refute Map.has_key?(no_map, :slice) or Map.has_key?(no_map, :earlier_round)
+    end
+
+    test "a groomed ticket's plan carries its parts and limits, and its QA checks their client", ctx do
+      qa = %{id: "c2", kind: "evidence", statement: "Reads.", type: "qa_step", proof: "qa", action: "Open", expect: "Reads", part: "mac-app", platform: "macos"}
+      limits = [%{statement: "The update.", because: "release"}]
+      {:ok, _plan} = TicketPlan.write(ctx.repo, ctx.issue_id, %{plan() | shape: "single", sub_tickets: [], checks: [hd(plan().checks), qa]} |> Map.merge(%{parts: ["mac-app"], limits: limits}))
+      facts = Facts.build(ctx.record, "after_coding", token_cap: nil)
+      assert %{parts: ["mac-app"], limits: [%{statement: "The update."}]} = facts.plan
+      assert %{part: "mac-app", platform: "macos"} = Enum.find(facts.checks, &(&1.id == "c2"))
+    end
+  end
+
   describe "at a turn on a ticket with sub-tickets" do
     test "the document is the tree: the plan, each sub-ticket's standing, what merged and the rounds", ctx do
       family = family!(ctx)
@@ -629,6 +748,17 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       {:ok, _reopened} = SymphonyElixir.TicketChecks.reopen(ctx.repo, ctx.issue_id, "c1", fault)
       assert [%{id: "c1", state: "open", reopened: ^fault} = reopened | _rest] = Facts.build(ctx.record, "after_coding", token_cap: nil).checks
       refute Map.has_key?(reopened, :proved_by)
+    end
+
+    test "the items recorded for later runs, with where each stands, so a turn never records one again", ctx do
+      refute Map.has_key?(Facts.build(ctx.record, "after_coding", token_cap: nil), :items)
+      {:ok, _events} = SymphonyElixir.TicketItems.record(ctx.repo, ctx.issue_id, [%{run_kind: "code_review", text: "Read the mapping."}, %{run_kind: "qa", text: "Walk it."}], "after_coding")
+      {:ok, _answer} = TicketEvents.record(ctx.repo, ctx.issue_id, "item.answered", %{item_id: "i1", answer: "It holds.", evidence: "mix.exs:8"}, actor: {:agent, "run-1", "code_review"})
+
+      assert [%{id: "i1", run_kind: "code_review", state: :answered, answer: "It holds."}, %{id: "i2", state: :open} = open] =
+               Facts.build(ctx.record, "after_rework", token_cap: nil).items
+
+      refute Map.has_key?(open, :answer)
     end
 
     test "a ticket with no plan holds none of it", ctx do

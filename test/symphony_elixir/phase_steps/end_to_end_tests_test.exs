@@ -1,5 +1,5 @@
 defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
-  # The End-to-end tests step: which products' suites a change selects from the manifest, and a run
+  # The End-to-end tests step: which scenarios' suites a change selects from the manifest, and a run
   # of the step through the step runner, a desktop suite only as the host's desktop jobs (a fake
   # here), any other suite in the workspace through the step's shell.
   use SymphonyElixir.TestSupport
@@ -10,37 +10,29 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   @repo_key "default"
   @issue_id "issue-e2e-tests"
 
-  # Two products with a suite each: a web app whose suite runs in the workspace, and a macOS app
-  # whose suite needs the desktop; and a backend with none.
+  # Two clients with a scenario each: a web app whose suite runs in the workspace, and a macOS app
+  # whose suite needs the desktop; and a service with none.
   @manifest """
-  version: 6
+  version: 7
   status: mapped
   facts_hash: 0123456789abcdef
   toolchain:
     host: linux
     prepare:
       - {run: sh prepare.sh, source: test}
-  products:
-    - name: Web
-      kind: frontend
-      platform: web
-      path: web
-      source: package.json
-      e2e: {tool: playwright, run: sh e2e.sh}
-    - name: App
-      kind: frontend
-      platform: macos
-      path: macos
+  parts:
+    - {id: web, kind: client, platforms: [web], paths: [web], delivery: deploy, source: package.json}
+    - {id: app, kind: client, platforms: [macos], paths: [macos], delivery: release, source: Package.swift}
+    - {id: server, kind: service, paths: [server], delivery: deploy, source: mix.exs}
+  scenarios:
+    - {id: web-e2e, covers: [web], dir: web, tool: playwright, run: sh e2e.sh, source: package.json}
+    - id: app-e2e
+      covers: [app]
+      dir: macos
+      tool: xcuitest
+      run: xcodebuild test -project UITests/W.xcodeproj -scheme W -only-testing:W/HomeTests
+      needs: [desktop]
       source: Package.swift
-      e2e:
-        tool: xcuitest
-        run: xcodebuild test -project UITests/W.xcodeproj -scheme W -only-testing:W/HomeTests
-        needs: [desktop]
-    - name: Server
-      kind: backend
-      path: server
-      roles: [api]
-      source: mix.exs
   """
 
   setup do
@@ -68,10 +60,10 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   defp jobs(ends \\ %{}) do
     test = self()
 
-    fn context, products, deadline when is_integer(deadline) ->
-      send(test, {:desktop_jobs, context[:workspace], Enum.map(products, & &1.name)})
-      results = for product <- products, do: Tuple.insert_at(Map.get(ends, product.name, {0, "fine\n" <> executed(1)}), 0, product)
-      output = Enum.map_join(results, "", fn {product, status, printed} -> "\n== #{product.name}\n#{printed}(exit #{status})\n" end)
+    fn context, scenarios, deadline when is_integer(deadline) ->
+      send(test, {:desktop_jobs, context[:workspace], ids(scenarios)})
+      results = for scenario <- scenarios, do: Tuple.insert_at(Map.get(ends, scenario.id, {0, "fine\n" <> executed(1)}), 0, scenario)
+      output = Enum.map_join(results, "", fn {scenario, status, printed} -> "\n== #{scenario.id}\n#{printed}(exit #{status})\n" end)
       {:ok, results, "End-to-end suites as desktop jobs of this host\n" <> output}
     end
   end
@@ -94,8 +86,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
 
   defp ended(count, result), do: Enum.map_join(1..count//1, "", &"Test Case '-[SymphonyE2ETests.HomeTests #{result}#{&1}]' #{result} (0.1 seconds).\n")
 
-  # A change to the App, whose desktop suite fails printing `printed`.
-  defp failing_app(ctx, printed), do: context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {65, printed}}))
+  # A change to the app-e2e, whose desktop suite fails printing `printed`.
+  defp failing_app(ctx, printed), do: context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"app-e2e" => {65, printed}}))
 
   defp question(id), do: Questions.find({:ticket, @repo_key, @issue_id}, id)
 
@@ -131,17 +123,17 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   defp artifact_id(%{id: id}), do: id
   defp artifact_id(id) when is_binary(id), do: id
 
-  defp names(products), do: Enum.map(products, & &1.name)
+  defp ids(scenarios), do: Enum.map(scenarios, & &1.id)
 
   describe "which suites a change selects" do
     test "a change under a product's path selects its suite; a change to the manifest selects every suite" do
       context = %{manifest: manifest(), changes: %{changed: []}}
-      select = fn changed -> names(EndToEndTests.selected(put_in(context.changes.changed, changed))) end
+      select = fn changed -> ids(EndToEndTests.selected(put_in(context.changes.changed, changed))) end
 
-      assert select.(["web/app/page.tsx"]) == ["Web"]
-      assert select.(["macos/Sources/Home.swift", "web/e2e.sh"]) == ["Web", "App"]
-      assert select.([".symphony/manifest.yml"]) == ["Web", "App"]
-      assert select.(["webby/x.ts", "macos"]) == ["App"]
+      assert select.(["web/app/page.tsx"]) == ["web-e2e"]
+      assert select.(["macos/Sources/Home.swift", "web/e2e.sh"]) == ["web-e2e", "app-e2e"]
+      assert select.([".symphony/manifest.yml"]) == ["web-e2e", "app-e2e"]
+      assert select.(["webby/x.ts", "macos"]) == ["app-e2e"]
       assert EndToEndTests.skip_reason(put_in(context.changes.changed, ["web/x.ts"])) == nil
     end
 
@@ -149,7 +141,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       context = %{manifest: manifest(), changes: %{changed: ["server/lib/a.ex", "README.md"]}}
 
       assert EndToEndTests.selected(context) == []
-      assert EndToEndTests.skip_reason(context) == "the change touches no product with an end-to-end suite"
+      assert EndToEndTests.skip_reason(context) == "the change reaches no end-to-end scenario with a run line"
       assert EndToEndTests.selected(%{changes: %{changed: ["web/x.ts"]}}) == []
 
       assert EndToEndTests.skip_reason(%{changes: %{changed: ["web/x.ts"]}}) ==
@@ -160,18 +152,18 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       yaml = "version: 6\nstatus: empty\nproducts:\n  - {name: Site, kind: frontend, platform: web, path: ., source: package.json, e2e: {tool: cypress, run: npx cypress run}}\n"
       {:ok, root} = RepoManifest.parse(yaml)
       context = %{manifest: root, changes: %{changed: ["anything/at/all.md"]}}
-      assert names(EndToEndTests.selected(context)) == ["Site"]
+      assert ids(EndToEndTests.selected(context)) == ["site-e2e"]
 
       test = self()
       shell = fn line, _timeout -> send(test, {:shell, line}) && {:ok, {"", 0}} end
       assert {:ok, {output, 0}} = EndToEndTests.run(context, 1_000, shell)
       assert_received {:shell, "npx cypress run"}
-      assert output == "\n== Site (cypress): $ npx cypress run\n"
+      assert output == "\n== site-e2e (cypress): $ npx cypress run\n"
     end
 
     test "the step runner skips the step when the change touches no suite's product", ctx do
       assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["server/lib/a.ex"], desktop_jobs: jobs()))
-      assert [%{outcome: "skipped", reason: "the change touches no product with an end-to-end suite"}] = completed()
+      assert [%{outcome: "skipped", reason: "the change reaches no end-to-end scenario with a run line"}] = completed()
       refute_received {:desktop_jobs, _workspace, _products}
     end
   end
@@ -182,34 +174,34 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
 
       refute_received {:desktop_jobs, _workspace, _products}
       assert [%{outcome: "passed"} = passed] = completed()
-      assert output(passed) =~ "== Web (playwright): $ cd web && sh e2e.sh\nweb suite fine\n"
+      assert output(passed) =~ "== web-e2e (playwright): $ cd web && sh e2e.sh\nweb suite fine\n"
     end
 
     test "runs a desktop suite as the host's desktop jobs from the workspace, after the shell suites", ctx do
       assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, [".symphony/manifest.yml"], desktop_jobs: jobs()))
 
       workspace = ctx.repo
-      assert_received {:desktop_jobs, ^workspace, ["App"]}
+      assert_received {:desktop_jobs, ^workspace, ["app-e2e"]}
       assert [%{outcome: "passed"} = passed] = completed()
-      assert output(passed) =~ ~r/== Web \(playwright\).*web suite fine\n.*End-to-end suites as desktop jobs of this host\n\n== App\nfine\n.*\(exit 0\)\n/s
+      assert output(passed) =~ ~r/== web-e2e \(playwright\).*web suite fine\n.*End-to-end suites as desktop jobs of this host\n\n== app-e2e\nfine\n.*\(exit 0\)\n/s
     end
 
     test "a failing suite fails the step back to the code with what it printed, and nothing goes on to the hand off", ctx do
       web_suite!(ctx.repo, "echo built; echo it broke; exit 3\n")
-      context = context(ctx, [".symphony/manifest.yml"], desktop_jobs: jobs(%{"App" => {2, ""}}))
+      context = context(ctx, [".symphony/manifest.yml"], desktop_jobs: jobs(%{"app-e2e" => {2, ""}}))
 
       assert {:turn, %{id: "code"}, %{output: output}} = walk(context)
 
       # The code step's prompt carries what each failing suite printed.
       assert output =~
                "What each failing suite printed:\n" <>
-                 "- the Web suite (playwright), exit status 3:\n    built\n    it broke\n" <>
-                 "- the App suite (xcuitest), exit status 2:\n    (it printed nothing)\n"
+                 "- the web-e2e suite (playwright), exit status 3:\n    built\n    it broke\n" <>
+                 "- the app-e2e suite (xcuitest), exit status 2:\n    (it printed nothing)\n"
 
       assert [%{outcome: "failed", returns_to: "code", reason: reason, failures: [web, app]}] = completed()
-      assert reason == "Failed: the Web suite (playwright) exited 3: it broke; the App suite (xcuitest) exited 2"
-      assert web == %{product: "Web", tool: "playwright", exit_status: 3, printed: "built\nit broke"}
-      assert app == %{product: "App", tool: "xcuitest", exit_status: 2}
+      assert reason == "Failed: the web-e2e suite (playwright) exited 3: it broke; the app-e2e suite (xcuitest) exited 2"
+      assert web == %{scenario: "web-e2e", tool: "playwright", exit_status: 3, printed: "built\nit broke"}
+      assert app == %{scenario: "app-e2e", tool: "xcuitest", exit_status: 2}
       refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
     end
 
@@ -233,29 +225,29 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     test "a failing suite that is not a desktop XCUITest one points at no tool to run its tests alone", ctx do
       web_suite!(ctx.repo, "echo it broke; exit 3\n")
       assert {:turn, %{id: "code"}, %{output: output}} = walk(context(ctx, ["web/a.ts"], []))
-      assert output =~ "- the Web suite (playwright), exit status 3:"
+      assert output =~ "- the web-e2e suite (playwright), exit status 3:"
       refute output =~ "run_e2e_tests"
     end
 
     test "a suite the host refuses could not run, naming why", ctx do
-      refused = fn _context, _products, _deadline -> {:could_not_run, "the host does not run the App end-to-end suite as a desktop job: not allowed", "partial\n"} end
+      refused = fn _context, _products, _deadline -> {:could_not_run, "the host does not run the app-e2e end-to-end suite as a desktop job: not allowed", "partial\n"} end
 
       assert {:paused, %{id: "e2e_tests"}, question_id} = walk(context(ctx, ["macos/a.swift"], desktop_jobs: refused))
       assert [paused] = completed()
-      assert output(paused) =~ "partial\n\n(could not run: the host does not run the App end-to-end suite as a desktop job: not allowed)"
+      assert output(paused) =~ "partial\n\n(could not run: the host does not run the app-e2e end-to-end suite as a desktop job: not allowed)"
       assert %{why: why} = Questions.find({:ticket, @repo_key, @issue_id}, question_id)
-      assert why =~ "the host does not run the App end-to-end suite as a desktop job: not allowed"
+      assert why =~ "the host does not run the app-e2e end-to-end suite as a desktop job: not allowed"
     end
 
     test "a suite that runs past the step's time gives no result, and the step runs again", ctx do
-      slow = fn _context, _products, _deadline -> {:timeout, "\n== App\n(the App end-to-end suite gave no result before the step's timeout)\n"} end
+      slow = fn _context, _products, _deadline -> {:timeout, "\n== app-e2e\n(the app-e2e end-to-end suite gave no result before the step's timeout)\n"} end
 
       assert {:paused, %{id: "e2e_tests"}, _question} = walk(context(ctx, ["macos/a.swift"], desktop_jobs: slow))
       assert [%{outcome: "failed", returns_to: "e2e_tests"} = first, %{outcome: "paused", question_id: question_id}] = completed()
       question = question(question_id)
       assert question.title == "TP-77: the end-to-end tests gave no result 2 times"
       assert [%{label: "Run it again", recommended?: true}, %{label: "Send it back to the code"}] = question.options
-      assert output(first) =~ "(the App end-to-end suite gave no result before the step's timeout)"
+      assert output(first) =~ "(the app-e2e end-to-end suite gave no result before the step's timeout)"
     end
   end
 
@@ -265,19 +257,19 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
 
       assert String.ends_with?(output, """
              What each failing suite printed:
-             - the App suite (xcuitest), exit status 65:
+             - the app-e2e suite (xcuitest), exit status 65:
                  HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)
                  HomeTests.testNew(): testNew broke (HomeTests.swift:44)
 
-             Run a failing end-to-end test alone with the `run_e2e_tests` tool (`product` "App", `tests` ["HomeTests.testDrag()"]) to check your fix before you end the turn.
+             Run a failing end-to-end test alone with the `run_e2e_tests` tool (`scenario` "app-e2e", `tests` ["HomeTests.testDrag()"]) to check your fix before you end the turn.
 
              (exit status 1)
              """)
 
       refute output =~ "Failed tests, read from the output above"
       assert PhaseSteps.prompt_section(code, carry) =~ "HomeTests.testNew(): testNew broke"
-      assert [%{outcome: "failed", reason: reason, failures: [%{product: "App", exit_status: 65}]}] = completed()
-      assert reason == "Failed: the App suite (xcuitest) exited 65: HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)"
+      assert [%{outcome: "failed", reason: reason, failures: [%{scenario: "app-e2e", exit_status: 65}]}] = completed()
+      assert reason == "Failed: the app-e2e suite (xcuitest) exited 65: HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)"
     end
 
     test "that fails without naming a test goes back to the code too, with its last lines", ctx do
@@ -291,7 +283,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       changes = %{changed: ["web/a.ts", "macos/a.swift"], existing: [], tests: []}
       context = %{failing_app(ctx, xcode(~w(testDrag), 4)) | changes: changes}
       assert {:turn, %{id: "code"}, _carry} = walk(context)
-      assert [%{failures: [%{product: "Web"}, %{product: "App"}]}] = completed()
+      assert [%{failures: [%{scenario: "web-e2e"}, %{scenario: "app-e2e"}]}] = completed()
     end
 
     test "many failing tests are cut, and a test with no message or suite is named alone", ctx do
@@ -307,15 +299,15 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   describe "a suite that proves nothing, or cannot be prepared" do
     test "an XCUITest suite that exits 0 with no test run, or only skipped ones, fails saying so", ctx do
       for printed <- [executed(0), executed(3, 3), "Executed 0 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"] do
-        context = context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {0, printed}}))
+        context = context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"app-e2e" => {0, printed}}))
         assert {:ok, {_output, 1}, %{reason: reason}} = EndToEndTests.run(context, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
-        assert reason == "Failed: the App suite (xcuitest) exited 0: it ran no test, so it proves nothing"
+        assert reason == "Failed: the app-e2e suite (xcuitest) exited 0: it ran no test, so it proves nothing"
       end
     end
 
     test "one that prints no count, or whose last bundle's tests all skip, passes", ctx do
       for printed <- ["** TEST EXECUTE SUCCEEDED **\n", executed(5) <> executed(2, 2)] do
-        context = context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"App" => {0, printed}}))
+        context = context(ctx, ["macos/a.swift"], desktop_jobs: jobs(%{"app-e2e" => {0, printed}}))
         assert {:ok, {_output, 0}} = EndToEndTests.run(context, 60_000, fn _line, _timeout -> {:ok, {"", 0}} end)
       end
     end
@@ -323,7 +315,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     test "the manifest's prepare commands run in the workspace before a desktop suite, never for another", ctx do
       assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["macos/a.swift"], desktop_jobs: jobs()))
       assert [passed] = completed()
-      assert output(passed) =~ ~r/== Prepare: \$ sh prepare.sh\nprepared\n.*== App/s
+      assert output(passed) =~ ~r/== Prepare: \$ sh prepare.sh\nprepared\n.*== app-e2e/s
 
       context = context(ctx, ["web/a.ts"], desktop_jobs: jobs())
       assert {:ok, {output, 0}} = EndToEndTests.run(context, 1_000, fn _line, _timeout -> {:ok, {"", 0}} end)
@@ -356,10 +348,10 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       context = context(ctx, ["web/a.ts"], [])
 
       assert {:timeout, output} = EndToEndTests.run(context, 1_000, fn _line, _timeout -> {:timeout, "half\n"} end)
-      assert output =~ "half\n(Web's suite gave no result before the step's timeout)\n"
+      assert output =~ "half\n(web-e2e's suite gave no result before the step's timeout)\n"
 
       assert {:ask, output, %{title: "TP-77: the end-to-end tests could not run"}} = EndToEndTests.run(context, 1_000, fn _line, _timeout -> {:error, :enoent} end)
-      assert output =~ "(could not run: the Web end-to-end suite could not start: :enoent)"
+      assert output =~ "(could not run: the web-e2e end-to-end suite could not start: :enoent)"
     end
 
     test "a desktop suite that runs past the deadline gives no result; a run with no ticket name asks of this ticket", ctx do
@@ -374,8 +366,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       printed = Enum.map_join(1..20, "\n", &"line #{&1}")
       context = %{manifest: manifest(), changes: %{changed: ["web/a.ts"]}}
       assert {:ok, {_output, 1}, %{reason: reason, failures: [failure]}} = EndToEndTests.run(context, 1_000, fn _line, _timeout -> {:ok, {printed, 1}} end)
-      assert reason == "Failed: the Web suite (playwright) exited 1: line 20"
-      assert failure == %{product: "Web", tool: "playwright", exit_status: 1, printed: Enum.map_join(9..20, "\n", &"line #{&1}")}
+      assert reason == "Failed: the web-e2e suite (playwright) exited 1: line 20"
+      assert failure == %{scenario: "web-e2e", tool: "playwright", exit_status: 1, printed: Enum.map_join(9..20, "\n", &"line #{&1}")}
     end
   end
 end

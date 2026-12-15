@@ -144,23 +144,30 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert {:error, {:invalid_payload, [:checks]}} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: "none"})
     end
 
-    test "a plan holds at most 30 checks and 12 sub-tickets" do
+    test "a plan holds at most 30 checks, 12 sub-tickets and 30 parts" do
       check = %{kind: "evidence", statement: "It works.", proof: "test"}
       subs = for n <- 1..13, do: %{key: "s#{n}", title: "Part #{n}", ask: "Build it."}
-      large = %{@plan | checks: List.duplicate(check, 31), shape: "split"} |> Map.put(:sub_tickets, subs)
+      parts = for n <- 1..31, do: "part-#{n}"
+      large = %{@plan | checks: List.duplicate(check, 31), shape: "split"} |> Map.merge(%{sub_tickets: subs, parts: parts})
 
       assert TicketPlan.write(@repo_key, @issue_id, large) ==
-               {:error, {:invalid_plan, ["a plan holds at most 30 checks, and this one holds 31", "a plan holds at most 12 sub-tickets, and this one holds 13"]}}
+               {:error,
+                {:invalid_plan,
+                 [
+                   "a plan holds at most 30 checks, and this one holds 31",
+                   "a plan holds at most 12 sub-tickets, and this one holds 13",
+                   "a plan holds at most 30 parts, and this one holds 31"
+                 ]}}
 
       # The event's own schema holds the same limits, whoever writes it.
       payload = Map.put(large, :version, 1)
       assert {:error, {:invalid_payload, fields}} = TicketEvents.Types.validate("plan.written", payload, :machine, nil)
-      assert Enum.sort(fields) == [:checks, :sub_tickets]
+      assert Enum.sort(fields) == [:checks, :parts, :sub_tickets]
 
-      at_the_limit = %{large | checks: List.duplicate(check, 30)} |> Map.put(:sub_tickets, Enum.take(subs, 12))
-      assert {:ok, %{payload: %{checks: checks, sub_tickets: written}}} = TicketPlan.write(@repo_key, @issue_id, at_the_limit)
-      assert {length(checks), length(written)} == {30, 12}
-      assert {TicketPlan.max_checks(), TicketPlan.max_sub_tickets()} == {30, 12}
+      at_the_limit = %{large | checks: List.duplicate(check, 30), parts: Enum.take(parts, 30)} |> Map.put(:sub_tickets, Enum.take(subs, 12))
+      assert {:ok, %{payload: %{checks: checks, sub_tickets: written, parts: named}}} = TicketPlan.write(@repo_key, @issue_id, at_the_limit)
+      assert {length(checks), length(written), length(named)} == {30, 12, 30}
+      assert {TicketPlan.max_checks(), TicketPlan.max_sub_tickets(), TicketPlan.max_parts()} == {30, 12, 30}
     end
 
     test "outcomes bind: a version that drops or rewords one is refused until the person asks for something new" do
@@ -272,6 +279,94 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert %{version: 1, checks: [_c1, qa]} = TicketPlan.current(@issue_id)
       refute Map.has_key?(qa, :setting) or Map.has_key?(qa, :walked_on)
       assert [_c1, %{id: "c2", needs: "2 states", state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
+    end
+
+    test "a history whose split holds no checks, as Initiatives reads a ticket's, gives that split as it is, with no checks made up" do
+      split = %SymphonyElixir.TicketEvents.Event{id: "e1", type: "plan.written", at: at(0), payload: %{version: 1, shape: "split"}}
+      written = %SymphonyElixir.TicketEvents.Event{id: "e2", type: "plan.written", at: at(1), payload: Map.put(@plan, :version, 2)}
+
+      assert TicketPlan.current([split]) == %{version: 1, shape: "split", event_id: "e1", at: at(0)}
+
+      assert [%{shape: "split"} = first, %{version: 2, checks: [%{id: "c1", type: "test"}]}] =
+               TicketPlan.versions([split, written])
+
+      refute Map.has_key?(first, :checks)
+    end
+  end
+
+  describe "the plan against the repository's architecture map" do
+    setup do
+      {:ok, map} = SymphonyElixir.RepoManifest.parse(File.read!(".symphony/manifest.yml"))
+      %{map: map}
+    end
+
+    defp qa_check(fields), do: Map.merge(%{kind: "evidence", statement: "The page reads.", proof: "qa", type: "qa_step", action: "Open it", expect: "It reads"}, fields)
+
+    defp refusal(result) do
+      assert {:error, {:invalid_plan, reasons}} = result
+      reasons
+    end
+
+    test "a draft and a plan name the parts they touch, each one on the map", %{map: map} do
+      assert refusal(TicketPlan.draft(@repo_key, @issue_id, Map.put(@plan, :began_at, "x"), map: map)) == [
+               "the plan names no `parts`: name the parts of the repository's map it touches"
+             ]
+
+      unknown = @plan |> Map.merge(%{began_at: "x", parts: ["server", "the-api"]})
+      assert refusal(TicketPlan.draft(@repo_key, @issue_id, unknown, map: map)) == ["part the-api is not on the repository's map"]
+      assert {:ok, %{payload: %{parts: ["server"]}}} = TicketPlan.draft(@repo_key, @issue_id, %{unknown | parts: ["server"]}, map: map)
+
+      # A plan is checked the same way, and without a map nothing is.
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, @plan, map: map)) == ["the plan names no `parts`: name the parts of the repository's map it touches"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]), map: map)) == ["part nope is not on the repository's map"]
+      assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]))
+    end
+
+    test "neither a map Symphony cannot read nor one that places no change holds the plan on its parts", %{map: map} do
+      # The dispatch gate holds the repository's runs on a refused manifest; the plan, the fixing
+      # ticket's included, goes through.
+      assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan, map: :unreadable)
+
+      upgraded = %{map | raw: Map.put(map.raw || %{}, "upgraded_from", 6)}
+      refute SymphonyElixir.RepoManifest.places_changes?(upgraded)
+      assert SymphonyElixir.RepoManifest.places_changes?(map)
+      assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan, map: upgraded)
+    end
+
+    test "a QA check new to the plan names a client its parts reach, and one of that client's platforms", %{map: map} do
+      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check, qa_check(&1)]})
+
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{}), map: map)) == ["QA check c2 names no `part`: the client of the map it drives"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "web"}), map: map)) == ["QA check c2 drives web, which is not on the repository's map"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "gallery", platform: "macos"}), map: map)) == ["QA check c2 drives gallery, a catalog: QA drives a client"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "mac-app"}), map: map)) == ["QA check c2 must name the `platform` it drives mac-app on: one of macos"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "cli", platform: "linux"}), map: map)) == ["QA check c2 names platform linux, and cli runs on none"]
+
+      runner = Map.put(plan.(%{part: "mac-app", platform: "macos"}), :parts, ["runner"])
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, runner, map: map)) == ["QA check c2 drives mac-app, which the plan's parts do not reach"]
+
+      assert {:ok, %{payload: %{checks: [_outcome, %{part: "mac-app", platform: "macos"}]}}} = TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "mac-app", platform: "macos"}), map: map)
+      assert {:ok, _cli} = TicketPlan.write(@repo_key, @issue_id, plan.(%{id: "c2", part: "cli"}), map: map)
+    end
+
+    test "a version keeps the parts and limits of the one before when it leaves them out, and a kept QA check may go without a client", %{map: map} do
+      limits = [%{statement: "The update on a person's Mac.", because: "server ships with mac-app, delivered by release"}]
+      unmapped_qa = qa_check(%{})
+      {:ok, _first} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, unmapped_qa]})
+
+      assert {:ok, %{payload: second}} = TicketPlan.write(@repo_key, @issue_id, Map.merge(@plan, %{checks: [@check, Map.put(unmapped_qa, :id, "c2")], parts: ["server"], limits: limits}), map: map)
+      assert %{parts: ["server"], limits: ^limits} = second
+
+      assert {:ok, %{payload: third}} = TicketPlan.write(@repo_key, @issue_id, @plan, map: map)
+      assert %{parts: ["server"], limits: ^limits} = third
+      assert %{parts: ["server"], limits: ^limits} = TicketPlan.current(@issue_id)
+
+      # A plan written before plans named parts is read as written; written again, it names them.
+      :ok = RunStore.clear()
+      assert {:ok, _old} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, unmapped_qa]})
+      assert %{checks: [_outcome, %{id: "c2"}]} = TicketPlan.current(@issue_id)
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, @plan, map: map)) == ["the plan names no `parts`: name the parts of the repository's map it touches"]
+      assert {:ok, %{payload: %{parts: ["server"]}}} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["server"]), map: map)
     end
   end
 

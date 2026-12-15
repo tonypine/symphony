@@ -91,6 +91,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"note", %{text: "History before 2026-10-20 was backfilled"}, [], %{title: "Note added", detail: "History before 2026-10-20 was backfilled"}},
     {"note.read", %{note_id: "evt-1", run_id: "run-4"}, [], %{title: "Note read by a run", detail: nil}},
     {"run.dispatched", %{run_id: "run-4", host_id: "hst_1", kind: "implementation"}, [], %{title: "Run sent to a host", detail: "implementation"}},
+    {"reach.traced", %{head: "abc", parts: ["server", "mac-app"], passes: [%{part: "mac-app", platform: "macos", catalogs: ["gallery"]}], decision: "run"}, [],
+     %{title: "The change reaches mac-app on macos (shown in gallery)", detail: "Parts: server, mac-app"}},
+    {"qa_pass.judged", %{head: "abc", run_id: "qa-1-mac", part: "mac-app", platform: "macos", verdict: "fail", summary: "The row is gone."}, [],
+     %{title: "QA pass on mac-app on macos: fail", detail: "The row is gone."}},
     {"run.removed", %{run_id: "run-4", host_id: "hst_1"}, [], %{title: "Sandbox removed from its host", detail: nil}},
     {"run.prepared", %{run_id: "run-4", image: "ghcr.io/symphony/sandbox:abc"}, [], %{title: "Run prepared", detail: "ghcr.io/symphony/sandbox:abc"}},
     {"run.setup_step", %{run_id: "run-4", step: "Pull the run image", state: "failed", started_at: "t1", error: "no space"}, [], %{title: "Pull the run image", detail: "failed · no space"}},
@@ -186,6 +190,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"check.proved", %{check_id: "c1", by: "test", test: "plan_test.exs › shows the plan"}, [], %{title: "Check proved by a test", detail: "c1 · plan_test.exs › shows the plan"}},
     {"check.waived", %{check_id: "c2", reason: "Nothing can test it."}, [], %{title: "Check waived", detail: "c2 · Nothing can test it."}},
     {"check.reopened", %{check_id: "c1", reason: "skipped", text: "Its test was skipped."}, [], %{title: "Check not proved", detail: "c1 · Its test was skipped."}},
+    {"item.recorded", %{item_id: "i1", run_kind: "code_review", text: "Read the mapping."}, [], %{title: "Item for code review", detail: "i1 · Read the mapping."}},
+    {"item.answered", %{item_id: "i1", answer: "It names every module.", evidence: "mix.exs:88"}, [], %{title: "Item answered", detail: "i1 · It names every module. · mix.exs:88"}},
     {"conductor.intervention", %{action: "stopped", reason: "The plan changed.", by: "TP-1"}, [], %{title: "Run stopped by the Conductor of TP-1", detail: "The plan changed."}}
   ]
 
@@ -195,6 +201,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
   test "a push Symphony refused reads as its reason" do
     assert %{title: "Push refused: ci.yml is protected", detail: "sy-1"} =
              render("git.push_failed", %{run_id: "run-4", branch: "sy-1", head: "abc", error: "denied", reason: "Push refused: ci.yml is protected"})
+  end
+
+  test "SY-60: a test run whose coverage check failed says so, its tests all passed" do
+    assert %{title: "Tests ran: 3 passed, coverage below 100%"} = render("tests.ran", %{passed: 3, failed: 0, coverage_gap: ["cover.changed: App 50.00%"]})
   end
 
   test "a setup step with no name still reads as one" do
@@ -792,6 +802,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_state_changed", %{machine_id: "hst_1", state: "running"}},
       {"note.read", %{note_id: "evt_1", run_id: "run_4"}},
       {"run.dispatched", %{run_id: "run_4", host_id: "hst_1", kind: "implementation"}},
+      {"reach.traced", %{head: "abc", parts: [], passes: [], decision: "skip"}},
+      {"qa_pass.judged", %{head: "abc", run_id: "qa-1-cli", part: "cli", verdict: "pass"}},
       {"run.removed", %{run_id: "run_4", host_id: "hst_1"}},
       {"run.prepared", %{run_id: "run_4", image: "ghcr.io/symphony/sandbox:abc"}},
       {"run.setup_step", %{run_id: "run_4", step: "Pull the run image", state: "running", started_at: "2026-12-09T10:00:00Z"}},
@@ -814,6 +826,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"check.proved", %{check_id: "c1", by: "attached", evidence: "evt_1"}},
       {"check.waived", %{check_id: "c1", reason: "Nothing can test it."}},
       {"check.reopened", %{check_id: "c1", reason: "skipped", text: "Its test was skipped."}},
+      {"item.recorded", %{item_id: "i1", run_kind: "qa", text: "Walk the empty list."}},
+      {"item.answered", %{item_id: "i1", answer: "It shows the empty state.", evidence: "step 2"}},
       {"conductor.intervention", %{action: "replanned", reason: "The ask changed.", by: "TP-1", target: "TP-2"}},
       {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "TP-1"}}
     ]

@@ -162,8 +162,12 @@ defmodule SymphonyElixir.TestRunnerTest do
     covered = Map.put(@exunit, "coverage", true)
     runner = fn _command, _dir, _env, _timeout_ms -> {:ok, {"Coverage below 100%\n2 tests, 0 failures\n", 1}} end
 
-    assert {:ok, %{counts: %{passed: 2}, errors: [error]}} = TestRunner.run(toolchain(tests: [covered]), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+    assert {:ok, %{counts: %{passed: 2}, errors: [error]} = outcome} = TestRunner.run(toolchain(tests: [covered]), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
     assert error.reason == "every test passed, and the runner's coverage check of what changed failed (exit status 1)"
+    # Marked as the coverage gap it is, with the lines it printed (SY-60).
+    assert error.coverage_gap
+    assert TestRunner.coverage_gap_lines(outcome, 1) == ["2 tests, 0 failures"]
+    assert TestRunner.coverage_gap_lines(%{errors: [Map.delete(error, :coverage_gap)]}, 5) == []
   end
 
   test "a failure read from a command that still passed is marked unsteady: the runner ran it again, alone, and it passed", ctx do

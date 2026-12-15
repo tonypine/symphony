@@ -66,26 +66,26 @@ defmodule SymphonyElixir.StepListTest do
     assert StepList.checks(step!(steps, "code")) == []
   end
 
-  test "End-to-end tests are a step only for a manifest with a product that declares a suite" do
+  test "End-to-end tests are a step only for a manifest with a scenario that has a run line" do
     assert "e2e_tests" in ids(StepList.steps(:implementation, symphony()))
-    assert [%{name: "Symphony.app", e2e: %{tool: "xcuitest", needs: [:desktop]}}] = StepList.e2e_products(symphony())
+    assert [%{id: "mac-home", tool: "xcuitest", needs: [:desktop]}] = StepList.e2e_scenarios(symphony())
 
-    without_suites = %{formbricks() | products: Enum.map(formbricks().products, &%{&1 | e2e: nil})}
-    assert StepList.e2e_products(without_suites) == []
+    only_in_ci = %{formbricks() | scenarios: Enum.map(formbricks().scenarios, &%{&1 | run: nil, workflow: ".github/workflows/e2e.yml"})}
+    assert StepList.e2e_scenarios(only_in_ci) == []
 
     for kind <- StepList.kinds() do
       assert "e2e_tests" in ids(StepList.steps(kind, formbricks())), "#{kind}"
-      refute "e2e_tests" in ids(StepList.steps(kind, without_suites)), "#{kind}"
+      refute "e2e_tests" in ids(StepList.steps(kind, only_in_ci)), "#{kind}"
     end
   end
 
-  test "a change runs the suite of each product it touches, and every suite when the manifest changed" do
-    names = fn manifest, files -> manifest |> StepList.e2e_products(files) |> Enum.map(& &1.name) end
+  test "a change runs the scenarios it reaches, and every one when the manifest changed" do
+    ids = fn manifest, files -> manifest |> StepList.e2e_scenarios(files) |> Enum.map(& &1.id) end
 
-    assert names.(symphony(), ["macos/Sources/SymphonyBar/AppDelegate.swift"]) == ["Symphony.app"]
-    assert names.(symphony(), ["lib/symphony_elixir/orchestrator.ex", "README.md"]) == []
-    assert names.(symphony(), [".symphony/manifest.yml"]) == ["Symphony.app"]
-    assert names.(formbricks(), ["apps/web/app/page.tsx"]) == ["@formbricks/web"]
+    assert ids.(symphony(), ["macos/Sources/SymphonyBar/AppDelegate.swift"]) == ["mac-home"]
+    assert ids.(symphony(), ["lib/symphony_elixir/orchestrator.ex", "README.md"]) == []
+    assert ids.(symphony(), [".symphony/manifest.yml"]) == ["mac-home"]
+    assert ids.(formbricks(), ["apps/web/app/page.tsx"]) == ["formbricks-web-e2e"]
   end
 
   test "a box the manifest leaves empty keeps its step, which is empty, never passed" do

@@ -17,6 +17,12 @@
   test's name, such as to record a proof, call `list_tests` with its file; never work it out yourself.
 - `run_tests` returns the counts and the failures only, and records them on
   the ticket as `tests.ran`: never record that event yourself.
+- The code step does not end `passed` while your last `run_tests` of a file in
+  the step failed or left a coverage gap: fix it and run the file again first.
+  When a module is below 100% only because the tests that run its lines don't
+  name it, map its `lib/` file to those test files in `mix.exs`'s
+  `cover_changed` `covering_tests` (in a repository that has it), then run the
+  file again.
 - When an end-to-end (E2E) test fails, check your fix with `run_e2e_tests` before
   you end the turn: give it the product and the test (`<Class>/<test>`, or the
   `<Class>.<test>()` the failure names). It runs that test alone on the host's

@@ -5,14 +5,13 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Scenario, Toolchain}
   alias SymphonyElixir.Runner.ReportBuffer
 
-  @suite %Product.E2e{tool: "xcuitest", run: "xcodebuild test -project UITests/W.xcodeproj -scheme W", needs: [:desktop]}
-  @app %Product{name: "App", kind: :frontend, platform: :macos, path: "macos", e2e: @suite}
-  @web %Product{name: "Web", kind: :frontend, platform: :web, path: "web", e2e: %Product.E2e{tool: "playwright", run: "npx playwright test"}}
+  @app %Scenario{id: "app-home", covers: ["app"], tool: "xcuitest", run: "xcodebuild test -project UITests/W.xcodeproj -scheme W", dir: "macos", needs: [:desktop]}
+  @web %Scenario{id: "web-e2e", covers: ["web"], tool: "playwright", run: "npx playwright test", dir: "web"}
   @toolchain %Toolchain{host: :macos, prepare: [%{"run" => "make project"}]}
-  @manifest %RepoManifest{version: 6, toolchains: [@toolchain], products: [@app, @web]}
+  @manifest %RepoManifest{version: 7, toolchains: [@toolchain], scenarios: [@app, @web]}
 
   @passed "Test Case '-[W.HomeTests testDrag]' passed (0.1 seconds).\n\t Executed 1 test, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
   @failed "/w/HomeTests.swift:44: error: -[W.HomeTests testDrag] : XCTAssertTrue failed\n" <>
@@ -43,14 +42,14 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     test = self()
     {:ok, left} = Agent.start_link(fn -> answers end)
 
-    fn context, products, _deadline ->
-      send(test, {:job, context.workspace, products})
-      left |> Agent.get_and_update(fn [answer | rest] -> {answer, rest} end) |> ran(products)
+    fn context, scenarios, _deadline ->
+      send(test, {:job, context.workspace, scenarios})
+      left |> Agent.get_and_update(fn [answer | rest] -> {answer, rest} end) |> ran(scenarios)
     end
   end
 
-  defp ran({status, printed}, products) when is_integer(status), do: {:ok, Enum.map(products, &{&1, status, printed}), printed}
-  defp ran(other, _products), do: other
+  defp ran({status, printed}, scenarios) when is_integer(status), do: {:ok, Enum.map(scenarios, &{&1, status, printed}), printed}
+  defp ran(other, _scenarios), do: other
 
   defp session(ctx, extra) do
     [
@@ -66,7 +65,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     |> Keyword.merge(extra)
   end
 
-  defp with_products(ctx, desktop, products), do: session(ctx, desktop_jobs: desktop, manifest: %{@manifest | products: products})
+  defp with_scenarios(ctx, desktop, scenarios), do: session(ctx, desktop_jobs: desktop, manifest: %{@manifest | scenarios: scenarios})
 
   defp call(args, opts) do
     response = DynamicTool.execute("run_e2e_tests", args, opts)
@@ -78,10 +77,10 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     {reason, message}
   end
 
-  defp args(tests), do: %{"product" => "App", "tests" => tests}
+  defp args(tests), do: %{"scenario" => "app-home", "tests" => tests}
 
-  test "a coding run has the tool; the reviewer and QA do not, and it takes a product and its tests" do
-    assert %{"name" => "run_e2e_tests", "inputSchema" => %{"required" => ["product", "tests"]}} = RunEndToEndTests.tool_spec()
+  test "a coding run has the tool; the reviewer and QA do not, and it takes a scenario and its tests" do
+    assert %{"name" => "run_e2e_tests", "inputSchema" => %{"required" => ["scenario", "tests"]}} = RunEndToEndTests.tool_spec()
     assert "run_e2e_tests" in Enum.map(DynamicTool.tool_specs(), & &1["name"])
     refute "run_e2e_tests" in Enum.map(DynamicTool.tool_specs(:read_only), & &1["name"])
     refute "run_e2e_tests" in Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
@@ -95,7 +94,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
 
     workspace = ctx.workspace
     assert_received {:prepared, "make project", ^workspace}
-    assert_received {:job, ^workspace, [%Product{name: "App", path: "macos", e2e: %{run: run}}]}
+    assert_received {:job, ^workspace, [%Scenario{id: "app-home", dir: "macos", run: run}]}
     assert run == "xcodebuild test -project UITests/W.xcodeproj -scheme W -only-testing:W/HomeTests/testDrag -only-testing:W/HomeTests"
 
     assert %{
@@ -109,7 +108,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
            } = answer
 
     assert [%{"type" => "tests.ran", "payload" => payload}] = ReportBuffer.journal(ctx.buffer)
-    assert %{"passed" => 1, "failed" => 1, "product" => "App", "tests" => ["HomeTests/testDrag", "HomeTests"], "failed_tests" => ["HomeTests/testDrag", "HomeTests"]} = payload
+    assert %{"passed" => 1, "failed" => 1, "scenario" => "app-home", "tests" => ["HomeTests/testDrag", "HomeTests"], "failed_tests" => ["HomeTests/testDrag", "HomeTests"]} = payload
     refute Map.has_key?(payload, "files")
   end
 
@@ -178,13 +177,13 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     assert {true, %{"ran" => false, "message" => message}} = call(args(["HomeTests/testNope"]), opts)
     assert message =~ "no result within 30 minutes"
 
-    for _call <- 1..3, do: assert_received({:job, _workspace, _products})
+    for _call <- 1..3, do: assert_received({:job, _workspace, _scenarios})
 
     failing_prepare = fn _command, _directory, _env, _timeout_ms -> {:ok, {"xcodegen: not found\n", 127}} end
     opts = session(ctx, desktop_jobs: jobs([]), test_command_runner: failing_prepare)
     assert {true, %{"ran" => false, "message" => message}} = call(args(["HomeTests/testNope"]), opts)
     assert message =~ "prepare failed" and message =~ "exited 127"
-    refute_received {:job, _workspace, _products}
+    refute_received {:job, _workspace, _scenarios}
 
     assert ReportBuffer.journal(ctx.buffer) == []
   end
@@ -217,23 +216,23 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     assert {"invalid_tests", _message} = refused(args(["W/HomeTests/testDrag"]), opts)
     assert {"invalid_tests", _message} = refused(args([7]), opts)
 
-    assert {"unknown_product", message} = refused(%{"product" => "Nope", "tests" => ["A"]}, opts)
-    assert message =~ "App, Web"
-    assert {"unknown_product", _message} = refused(%{"tests" => ["A"]}, opts)
-    assert {"unknown_product", message} = refused(args(["A"]), with_products(ctx, desktop, []))
+    assert {"unknown_scenario", message} = refused(%{"scenario" => "nope", "tests" => ["A"]}, opts)
+    assert message =~ "app-home, web-e2e"
+    assert {"unknown_scenario", _message} = refused(%{"tests" => ["A"]}, opts)
+    assert {"unknown_scenario", message} = refused(args(["A"]), with_scenarios(ctx, desktop, []))
     assert message =~ "The ones that do: none."
     assert {"no_manifest", _message} = refused(args(["A"]), session(ctx, desktop_jobs: desktop, manifest: nil))
 
-    assert {"not_xcuitest", message} = refused(%{"product" => "Web", "tests" => ["A"]}, opts)
+    assert {"not_xcuitest", message} = refused(%{"scenario" => "web-e2e", "tests" => ["A"]}, opts)
     assert message =~ "playwright"
-    no_desktop = %{@app | e2e: %{@suite | needs: []}}
-    assert {"not_xcuitest", _message} = refused(args(["A"]), with_products(ctx, desktop, [no_desktop]))
+    no_desktop = %{@app | needs: []}
+    assert {"not_xcuitest", _message} = refused(args(["A"]), with_scenarios(ctx, desktop, [no_desktop]))
 
-    no_scheme = %{@app | e2e: %{@suite | run: "xcodebuild test -project W.xcodeproj"}}
-    assert {"no_test_target", _message} = refused(args(["A"]), with_products(ctx, desktop, [no_scheme]))
-    joined = %{@app | e2e: %{@suite | run: "xcodebuild test -scheme=J"}}
-    assert {true, _answer} = call(args(["A"]), with_products(ctx, jobs([{0, @passed}]), [joined]))
-    assert_received {:job, _workspace, [%Product{e2e: %{run: "xcodebuild test -scheme=J -only-testing:J/A"}}]}
+    no_scheme = %{@app | run: "xcodebuild test -project W.xcodeproj"}
+    assert {"no_test_target", _message} = refused(args(["A"]), with_scenarios(ctx, desktop, [no_scheme]))
+    joined = %{@app | run: "xcodebuild test -scheme=J"}
+    assert {true, _answer} = call(args(["A"]), with_scenarios(ctx, jobs([{0, @passed}]), [joined]))
+    assert_received {:job, _workspace, [%Scenario{run: "xcodebuild test -scheme=J -only-testing:J/A"}]}
 
     assert {"no_host_desktop", message} = refused(args(["A"]), session(ctx, []))
     assert message =~ "macOS host"

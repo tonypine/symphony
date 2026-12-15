@@ -5,7 +5,9 @@ name: ui-adapters-ci
 # turns on the job of each adapter those paths feed: the adapter's folder, the UI driver protocol
 # (priv/ui_driver/) and the conformance suite (test/ui_adapters/conformance/, its fixture app and
 # test/support/ui_adapter_conformance.exs and ui_adapter_window_checks.exs). A pull request that changes none of them runs no adapter
-# job, and the gate passes on its own. The release gate (release.yml) calls it on a push to main with
+# job, and the gate passes on its own. The web adapter's job is also the map's
+# `ui-adapters-conformance` scenario: it runs too when `mix manifest.reached_scenarios` says the
+# change reaches it (.github/actions/reached-scenarios). The release gate (release.yml) calls it on a push to main with
 # `all` off, so the pushed commit's paths choose the adapters as a pull request's do, and with `all`
 # on a tag or by hand.
 #
@@ -39,7 +41,7 @@ jobs:
   changes:
     name: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     outputs:
       web-playwright: ${{ steps.adapters.outputs.web-playwright }}
       macos-appium: ${{ steps.adapters.outputs.macos-appium }}
@@ -52,10 +54,19 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      # The map's `ui-adapters-conformance` scenario (the web adapter's suite, covering
+      # runner > ui-adapters): a change that reaches it turns the web adapter's job on, besides the
+      # paths below.
+      - name: Read the scenarios the change reaches
+        id: reach
+        if: ${{ inputs.all != true }}
+        uses: ./.github/actions/reached-scenarios
+
       - name: Choose the adapters
         id: adapters
         env:
           ALL: ${{ inputs.all }}
+          SCENARIO_REACHED: ${{ inputs.all != true && contains(fromJSON(steps.reach.outputs.scenarios), 'ui-adapters-conformance') }}
         run: |
           if [ "$ALL" = "true" ]; then
             echo "web-playwright=true" | tee -a "$GITHUB_OUTPUT"
@@ -70,7 +81,7 @@ jobs:
           git diff --name-only HEAD^1 HEAD > changed.txt
           cat changed.txt
           shared='^(priv/ui_driver/|test/ui_adapters/conformance/|test/ui_adapters/fixtures/web/|test/support/ui_adapter_(conformance|window_checks)\.exs$|lib/mix/tasks/ui_adapters\.conformance\.ex$|lib/symphony_elixir/ui_driver/|\.github/workflows/ui-adapters-ci\.yml$)'
-          if grep -Eq "$shared|^adapters/web-playwright/" changed.txt; then
+          if [ "$SCENARIO_REACHED" = "true" ] || grep -Eq "$shared|^adapters/web-playwright/" changed.txt; then
             echo "web-playwright=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "web-playwright=false" | tee -a "$GITHUB_OUTPUT"

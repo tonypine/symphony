@@ -15,6 +15,12 @@ What you have:
   the `base` ref its code stands at. Read another repository's file with
   `git -C <clone> show <base>:<path>`, and list its files with `git -C <clone> ls-tree -r --name-only
   <base>`. One marked `stale` may be behind; one marked `unreadable` you cannot read.
+- `map` in the facts, when the repository has one: its architecture map, the parts it is made of
+  (each one's id, kind, platforms, paths, what it uses and runs in, and how it ships), the
+  connections between them and the end-to-end scenarios that cover them. `slice`, once your last
+  draft named its parts: the parts they reach, every connection touching them in both directions,
+  the scenarios crossing them and how each part is delivered (what can be proved before the merge,
+  and what only after its delivery).
 - `live` in the facts: what runs now: the hosts (their kind, whether they report, their free slots),
   the environments and their status, and Symphony's public address.
 - `earlier_tries` in the facts: each earlier Grooming try on this ticket that wrote no plan, with
@@ -59,6 +65,8 @@ How to groom, in order:
    story through the real parts together. Prefer extending an existing end-to-end scenario to
    adding a new one. Write down only the gaps, under `Tests:` (step 8); a gap becomes a check only
    when the run must not end without its test.
+   With a `map`, start from it: name the parts the change touches (`parts`), and follow their
+   connections; read the code at each one for the detail.
    Follow the path past your own change, to the first moment the person gets what they asked for:
    the machine it runs on, the account, key or address it needs, the pipeline that ships it, the
    other repository it calls. Every part of the path that does not exist yet has an owner in this
@@ -110,6 +118,11 @@ How to groom, in order:
    either: Symphony merges only when CI passes and sends the ticket back when it fails. A ticket whose
    whole ask is that a CI step passes again needs no check for it. An outcome that only exists once an earlier
    change has merged is a split in sequence (step 3), never a check on this ticket.
+   What can only be proved once the work is delivered (`slice.delivery` says what that is for each
+   part: the released app on its users' machines, the deployed service) is never a check and never
+   another ticket's to prove: state it in `limits`, each with the `statement` of what is not proved
+   and `because`, naming the delivery (`ships_with`, `delivery`) that makes it so. Nothing waits on a
+   limit; it stays on the ticket, known.
 6. Write `qa_step` checks only for what a person must judge at an interface: how something
    looks or reads, or a flow from end to end that no test can drive. Each one says the app `state`
    it needs (the data, the screen, the setting), the `action` a person takes, and what they
@@ -141,6 +154,9 @@ How to groom, in order:
    A repo-relative path is written from the repository's root: never absolute, never starting
    with `~` or `./`, and never with `..` in it. Symphony refuses a QA check whose `setting` or
    `walked_on` is missing or in another shape, and names the field.
+   With a `map`, a QA check also names `part`, the client of the map it drives (a part of kind
+   `client` that your `parts` reach), and `platform`, one of its `platforms` (none for a client on
+   no platform).
    A feature that needs state the seed or the fixtures do not hold yet adds that state to the seed
    (`priv/qa_seed/`) and to the fixtures in the same pull request, and its QA checks mark those
    paths `added`. Say so under `State needed:`.
@@ -204,6 +220,7 @@ Write your answer as one JSON object and nothing else:
   "plan": null or {
     "shape": "single" or "split",
     "layers": ["<a layer name from the facts>", ...] or [],
+    "parts": ["<the id of a part of the map the change touches>", ...],
     "summary": "<for a person: what will be built, at most 600 characters>",
     "text": "<the plan for the agents, labelled sections, at most 12000 characters>",
     "checks": [
@@ -215,8 +232,10 @@ Write your answer as one JSON object and nothing else:
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                    "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},
-       "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}]}
+       "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
+       "part": "<the client of the map it drives>", "platform": "<one of that client's platforms>"}
     ],
+    "limits": [{"statement": "<what cannot be proved before the delivery>", "because": "<the delivery that makes it so>"}],
     "size": {"tokens": <whole number>, "runs": <whole number>},
     "sub_tickets": [{"title": "<at most 120 characters>", "ask": "<the complete request>", "after": ["s1"], "repo": "<optional repo key>",
                      "identifier": "<only to adopt a sub-ticket the ticket already has>"}]
@@ -230,6 +249,8 @@ Write your answer as one JSON object and nothing else:
                 {"label": "<short>", "effect": "<what picking it does>", "recommended": false, "action": "cancel"}]}
 }
 
+`parts` is given when the facts hold a `map`: Symphony refuses an id the map does not hold. `limits`
+is left out, or `[]`, when everything can be proved before the merge.
 `answers` is given only when the facts hold `open_gaps`. `sub_tickets` is given only with `"shape": "split"`. Symphony names them `s1`, `s2`, ... in the
 order you list them, and the checks `c1`, `c2`, ...; `after` refers to those names. A plan holds at
 most 30 checks and 12 sub-tickets: Symphony refuses a longer one.

@@ -2692,6 +2692,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
                ]
 
         assert File.read!(Path.join(workspace, "stdin.trace")) == "normal run"
+        # A run never loads the operator's personal auto-memory (`~/.claude/projects/<repo>/memory/`).
+        assert File.read!(Path.join(workspace, "auto_memory.trace")) == "1"
       after
         File.rm_rf(test_root)
       end
@@ -2758,6 +2760,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         settings = ["--setting-sources", "", "--settings", session.settings_path, "--mcp-config", session.mcp_config_path, "--strict-mcp-config"]
         assert settings ++ ["--tools", "", "--disable-slash-commands"] == Enum.slice(argv, 0, 10)
         refute "--plugin-dir" in argv
+        # A Conductor's or a reviewer's session loads no personal auto-memory either.
+        assert workspace |> Path.join("auto_memory.trace") |> File.read!() == "1"
 
         {:ok, with_tools} = AppServer.start_session(workspace)
         assert {:ok, _result} = AppServer.run_turn(with_tools, "Work.", %{identifier: "ACME-NO-TOOLS"}, [])
@@ -3932,6 +3936,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         assert traced_command =~ "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=#{EventStream.background_wait_ms() + 60_000}"
         # A run never forks itself: a fork copies the whole context and reads it again on each call.
         assert traced_command =~ "CLAUDE_CODE_FORK_SUBAGENT=0"
+        # Nor does a worker's run load the operator's personal auto-memory.
+        assert traced_command =~ "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"
         refute traced_command =~ "remote task"
         refute traced_argv =~ "remote task"
         assert File.read!(stdin_trace_file) == "remote task"
@@ -4738,6 +4744,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
     """
     #!/bin/sh
     : > "$PWD/argv.trace"
+    printf '%s' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}" > "$PWD/auto_memory.trace"
     for arg in "$@"; do
       printf '%s\\n' "$arg" >> "$PWD/argv.trace"
     done

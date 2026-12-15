@@ -122,7 +122,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
       world.ran.push([file, ...args]);
       return world.toolAnswers?.[file]?.(args, options) ?? "";
     },
-    executablePath: async () => "/Applications/QaFixture.app/Contents/MacOS/QaFixture",
+    executablePath: async () => world.executable ?? "/Applications/QaFixture.app/Contents/MacOS/QaFixture",
     screenWidthPoints: async () => world.screenPoints ?? 1440,
     grants: async () => recordedGrants,
     checkScreenCapture,
@@ -198,6 +198,17 @@ test("start and stop end every running copy of the app, not only the one launche
   await driver.stop();
   assert.deepEqual(world.killed.slice(2).sort(), [1600, 4242]);
   assert.deepEqual(world.instances, []);
+});
+
+test("a target naming its executable runs only as that program, never as the app whose bundle it is launched through", async () => {
+  const gallery = { ...target, executable: "Contents/Helpers/SymphonyGallery" };
+  const { driver, world } = await fixture();
+
+  await assert.rejects(driver.start({ target: gallery }), (error) => error.code === "app_crashed" && /not Contents\/Helpers\/SymphonyGallery/.test(error.message));
+  assert.deepEqual(world.killed, [4242], "the app that started in its place is ended");
+
+  world.executable = "/Applications/QaFixture.app/Contents/Helpers/SymphonyGallery";
+  assert.deepEqual(await driver.start({ target: gallery }), { state: "running" });
 });
 
 test("a target without a bundle id is invalid", async () => {

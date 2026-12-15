@@ -238,6 +238,28 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert Message.write_plan(turn, issue(record), answer, "run-qa-2") == {:error, "its plan was refused: QA check c3 has no setting; QA check c3 has no walked_on"}
     end
 
+    test "a plan written again on a repository with a map names its parts, as Grooming's does; a version that leaves them out keeps them", ctx do
+      clone = Path.join(System.tmp_dir!(), "msg-map-#{ctx.n}")
+      File.mkdir_p!(Path.join(clone, ".symphony"))
+      File.cp!(".symphony/manifest.yml", Path.join([clone, ".symphony", "manifest.yml"]))
+      on_exit(fn -> File.rm_rf!(clone) end)
+
+      for args <- [~w(init -q -b main), ~w(add .), ~w(-c user.name=t -c user.email=t@e commit -q -m map), ~w(update-ref refs/remotes/origin/main HEAD)] do
+        {_out, 0} = System.cmd("git", ["-C", clone | args])
+      end
+
+      write_workflow_file!(Workflow.workflow_file_path(), workspace_repo: clone, workspace_fetch_before_dispatch: false)
+      turn = %{issue_id: ctx.issue_id, repo_key: "default", junction: "message", message: %{event: say!(ctx.issue_id)}}
+      written = fn plan, run_id -> Message.write_plan(turn, issue(ctx.record), elem(Answer.parse(Jason.encode!(%{"update" => "Done.", "plan" => plan}), plan: true), 1), run_id) end
+
+      # The stored plan, written before plans named parts, is read as it was; written again, it names them.
+      assert written.(answered_plan(), "run-map-1") == {:error, "its plan was refused: the plan names no `parts`: name the parts of the repository's map it touches"}
+      assert written.(answered_plan(%{"parts" => ["the-api"]}), "run-map-2") == {:error, "its plan was refused: part the-api is not on the repository's map"}
+      assert written.(answered_plan(%{"parts" => ["server"]}), "run-map-3") == :ok
+      assert written.(answered_plan(%{"summary" => "Kept."}), "run-map-4") == :ok
+      assert %{parts: ["server"], summary: "Kept."} = TicketPlan.current(ctx.issue_id)
+    end
+
     test "a plan with no reason of its own is recorded with Symphony's", ctx do
       message = say!(ctx.issue_id, "Keep the search text too.")
       answer = reply(%{"ask" => true, "plan" => Map.delete(answered_plan(), "reason")})

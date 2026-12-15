@@ -994,12 +994,22 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   @fork_env "CLAUDE_CODE_FORK_SUBAGENT"
   @fork_off "0"
 
+  # A run never reads the operator's personal auto-memory (`~/.claude/projects/<repo>/memory/`):
+  # the CLI keys it by the git repository, so every workspace cloned from a repository the operator
+  # works in would load the operator's own notes. User, project and local settings, with the
+  # CLAUDE.md files they bring, are already off (`--setting-sources ""`); Symphony gives the
+  # project's own instructions in the prompt (`SymphonyElixir.ProjectGuides`).
+  @auto_memory_env "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+  @auto_memory_off "1"
+
   defp background_wait_ceiling_ms, do: Integer.to_string(EventStream.background_wait_ms() + 60_000)
 
-  # What every `claude` run gets, on this host and on a worker: the background wait's ceiling and
-  # forks off.
-  defp cli_env, do: %{@background_wait_ceiling_env => background_wait_ceiling_ms(), @fork_env => @fork_off}
-  defp cli_env_assignments, do: "#{@background_wait_ceiling_env}=#{background_wait_ceiling_ms()} #{@fork_env}=#{@fork_off}"
+  # What every `claude` run gets, on this host and on a worker: the background wait's ceiling,
+  # forks off and auto-memory off.
+  defp cli_env, do: %{@background_wait_ceiling_env => background_wait_ceiling_ms(), @fork_env => @fork_off, @auto_memory_env => @auto_memory_off}
+
+  defp cli_env_assignments,
+    do: "#{@background_wait_ceiling_env}=#{background_wait_ceiling_ms()} #{@fork_env}=#{@fork_off} #{@auto_memory_env}=#{@auto_memory_off}"
 
   # The session's credential variables with a value in this host's environment, read now.
   defp credentials_env(session) do

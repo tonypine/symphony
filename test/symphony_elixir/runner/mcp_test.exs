@@ -151,6 +151,69 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Enum.map(Mcp.session_options(@spec_map, "code")[:runner_tools].specs, & &1["name"]) == ["runtime_add", "services", "start_service"]
   end
 
+  test "a QA run's verdict waits on its items, read from Symphony's record at the call, as on the Mac", context do
+    test = self()
+    open = :counters.new(1, [])
+    :counters.put(open, 1, 1)
+
+    # Symphony's record: one item open, then none once the agent answered it.
+    forwarding =
+      start_client(context, fn _method, "/run-api/run-1/tools/ticket_items", _body ->
+        ids = if :counters.get(open, 1) == 1, do: ["i2"], else: []
+        {200, %{"content" => [%{"type" => "text", "text" => Jason.encode!(%{"items" => [], "open" => ids})}], "isError" => false}}
+      end)
+
+    ui_sessions =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, :tools} -> GenServer.reply(from, UiTools.tools("/evidence"))
+        end
+
+        receive do
+          {:"$gen_call", from, {:call_tool, "qa_verdict", arguments}} ->
+            send(test, {:verdict_kept, arguments})
+            GenServer.reply(from, %{"output" => ~s({"recorded":true}), "success" => true})
+        end
+      end)
+
+    %{call: call} = Mcp.session_options(@spec_map, "qa", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: ui_sessions])[:runner_tools]
+    verdict = %{"verdict" => "pass", "summary" => "It works."}
+
+    assert %{"success" => false, "output" => output} = call.("qa_verdict", verdict)
+    assert %{"error" => %{"code" => "invalid_verdict", "detail" => detail}} = Jason.decode!(output)
+    assert detail =~ "items i2 are still open"
+    refute_received {:verdict_kept, _arguments}
+
+    :counters.put(open, 1, 0)
+    assert %{"success" => true} = call.("qa_verdict", verdict)
+    assert_received {:verdict_kept, ^verdict}
+  end
+
+  test "a QA run's verdict is held while Symphony cannot say whether its items are answered", context do
+    ui_sessions = fn ->
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, :tools} -> GenServer.reply(from, UiTools.tools("/evidence"))
+        end
+
+        receive do
+          :done -> :ok
+        end
+      end)
+    end
+
+    forwarding = start_client(context, tool_result("the Run API is down", true))
+    %{call: call} = Mcp.session_options(@spec_map, "qa", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: ui_sessions.()])[:runner_tools]
+
+    assert %{"success" => false, "output" => output} = call.("qa_verdict", %{"verdict" => "pass"})
+    assert Jason.decode!(output)["error"]["detail"] =~ "could not say whether this run's items are answered (the Run API is down)"
+
+    forwarding = start_client(%{context | client: :"#{context.client}_2"}, tool_result("not json"))
+    %{call: call} = Mcp.session_options(@spec_map, "qa", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: ui_sessions.()])[:runner_tools]
+    assert %{"success" => false, "output" => output} = call.("qa_verdict", %{"verdict" => "pass"})
+    assert Jason.decode!(output)["error"]["detail"] =~ "could not say whether this run's items are answered. Call qa_verdict again."
+  end
+
   test "run_tests and run_checks run their commands with the manifest's runtimes and the agent's environment, as the machine steps do", context do
     start_supervised!({McpServer, name: context.server})
     test = self()
@@ -284,6 +347,28 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert %{"success" => true} = Mcp.forward_tool("ticket_record", %{"type" => "step.completed"}, forwarding)
     assert [remembered] = ReportBuffer.remembered(context.buffer)
     assert Map.delete(remembered, "received_at") == event
+  end
+
+  test "SY-60: the code step's end is refused before it is forwarded while the run's own last run_tests left a coverage gap", context do
+    forwarding = start_client(context, tool_result(Jason.encode!(%{"event" => %{"id" => "event-1", "type" => "step.completed"}})))
+    code_passed = %{"type" => "step.completed", "payload" => %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}}
+    gap = %{passed: 2, failed: 0, files: ["test/a_test.exs"], failed_files: [], coverage_gap: ["cover.changed: App 50.00%, uncovered: lib/app.ex:2"]}
+    ReportBuffer.append("tests.ran", gap, nil, server: context.buffer)
+
+    assert %{"success" => false, "output" => output} = Mcp.forward_tool("ticket_record", code_passed, forwarding)
+    assert %{"error" => %{"reason" => "tests_not_passed", "message" => message}} = Jason.decode!(output)
+    assert message =~ "cover.changed: App 50.00%"
+    # Ended skipped, which the walk goes on from as passed, it is held the same way.
+    skipped = code_passed |> put_in(["payload", "outcome"], "skipped") |> put_in(["payload", "reason"], "Nothing to change.")
+    assert %{"success" => false, "output" => skipped_output} = Mcp.forward_tool("ticket_record", skipped, forwarding)
+    assert %{"error" => %{"reason" => "tests_not_passed"}} = Jason.decode!(skipped_output)
+    refute_received {:request, "POST", "/run-api/run-1/tools/ticket_record", _body}
+
+    # Another step's end goes through; so does the code step's once the file ran clean.
+    assert %{"success" => true} = Mcp.forward_tool("ticket_record", put_in(code_passed, ["payload", "step_id"], "handoff"), forwarding)
+    ReportBuffer.append("tests.ran", %{gap | coverage_gap: []}, nil, server: context.buffer)
+    assert %{"success" => true} = Mcp.forward_tool("ticket_record", code_passed, forwarding)
+    assert_received {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"payload" => %{"step_id" => "code"}}}
   end
 
   describe "the files the ledger tool attaches, with the docker sandbox's own folders" do

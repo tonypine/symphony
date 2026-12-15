@@ -17,6 +17,7 @@ defmodule SymphonyElixir.PromptBuilder do
     QaModeContract,
     QaPolicy,
     RunStore,
+    TicketItems,
     TicketJourney,
     TicketSignals,
     TicketState,
@@ -49,6 +50,7 @@ defmodule SymphonyElixir.PromptBuilder do
   # (failures land at the end of CI logs) so the compact prompt stays compact.
   @compact_ci_log_excerpt_bytes 4_000
   @ticket_state_limit 4_000
+  @items_line "Start by calling `ticket_items`: it gives the points recorded on the ticket for this run. Answer each with `ticket_record` `item.answered`, with its evidence, before you hand off."
   # The newest signals the ticket state section lists (`TicketState.recent_signals/2`), as many as
   # the record kept in its own ledger.
   @ticket_state_signals 50
@@ -161,6 +163,7 @@ defmodule SymphonyElixir.PromptBuilder do
     |> append_ticket_ledger(opts)
     |> append_decisions(Keyword.get(opts, :decisions))
     |> append_conductor_instructions(issue)
+    |> append_items(issue, opts)
     |> append_path_unlocks(Keyword.get(opts, :path_unlocks, []))
     |> append_feedback_protocol(Keyword.get(opts, :settings))
     |> append_linear_input_warnings(linear_input_warnings)
@@ -307,6 +310,7 @@ defmodule SymphonyElixir.PromptBuilder do
     |> append_ticket_ledger(opts)
     |> append_decisions(Keyword.get(opts, :decisions))
     |> append_conductor_instructions(issue)
+    |> append_items(issue, opts)
     |> append_path_unlocks(Keyword.get(opts, :path_unlocks, []))
     |> append_feedback_protocol(Keyword.get(opts, :settings))
     |> append_linear_input_warnings(linear_input_warnings)
@@ -889,6 +893,15 @@ defmodule SymphonyElixir.PromptBuilder do
   # The newest instructions the Conductor wrote on the ticket (`SymphonyElixir.Conductor`), advice from
   # an earlier model turn; nothing while the Conductor is off or wrote none.
   defp append_conductor_instructions(prompt, issue), do: prompt <> Conductor.prompt_section(Map.get(issue, :id))
+
+  # The points the Conductor recorded for this kind of run (`SymphonyElixir.TicketItems`) are data the
+  # run fetches with `ticket_items`, never text in its prompt: one line says to, while one is open.
+  defp append_items(prompt, issue, opts) do
+    case TicketItems.open_ids(Map.get(issue, :id), prompt_run(opts).kind) do
+      [] -> prompt
+      _open -> prompt <> "\n\n" <> @items_line
+    end
+  end
 
   # The per-ticket machine record is injected as continuation context (D9), never read through a
   # tool. A ticket with no record yet adds nothing to the prompt, so today's runs are unchanged.

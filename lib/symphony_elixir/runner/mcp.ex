@@ -18,6 +18,10 @@ defmodule SymphonyElixir.Runner.Mcp do
       (`SymphonyElixir.Runner.Walk`). The agent gets the `question_id` to pause its step on. An
       option's `unlocks` and `waives` go with it, so the Director's pick grants those protected paths to the
       ticket as it does on the Mac.
+    * the ledger tool's end of the `code` step `passed` is refused here, before it is forwarded,
+      while the run's own last `run_tests` of a file failed or left a coverage gap, read from the
+      run's reports (`SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`): Symphony may not
+      have them yet.
     * an event the ledger tool (`ticket_record`) recorded is kept in the report buffer
       (`SymphonyElixir.Runner.ReportBuffer.remember/2`), so the walk reads the agent's end of a step
       as it reads the ledger on the Mac.
@@ -29,14 +33,17 @@ defmodule SymphonyElixir.Runner.Mcp do
       `invalid_artifact` refusal, naming the two folders, and nothing is sent.
   """
 
+  alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace}
+  alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.Runner.{Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
 
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
   @ledger_tool "ticket_record"
+  @verdict_tool "qa_verdict"
   # The largest artifact Symphony keeps by default (`ledger.artifact_max_bytes`); Symphony checks its own limit again.
   @artifact_max_bytes 26_214_400
 
@@ -112,7 +119,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       # The protected paths a person's decision lets the ticket change: neither its settings nor its tools deny them.
       unlocked_paths: options |> Keyword.get(:path_unlocks, []) |> PathUnlock.paths(),
       extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
-    ] ++ workspace_command_runners(spec, options) ++ runner_tools(options, spec, forwarding.report_buffer)
+    ] ++ workspace_command_runners(spec, options) ++ runner_tools(options, spec, forwarding)
   end
 
   # A QA pass's agent has the QA tools it has on the Mac (`SymphonyElixir.Codex.DynamicTool.tool_specs/1`):
@@ -133,7 +140,8 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   # Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`), `services` and
   # `start_service` (`SymphonyElixir.Runner.RunServices`); a QA run the `ui_*` tools too.
-  defp runner_tools(options, spec, report_buffer) do
+  defp runner_tools(options, spec, forwarding) do
+    report_buffer = forwarding.report_buffer
     ui_sessions = Keyword.get(options, :ui_sessions)
     runtime_tool = Runtimes.tool_name()
     service_tools = RunServices.tool_names()
@@ -144,6 +152,9 @@ defmodule SymphonyElixir.Runner.Mcp do
       ^runtime_tool, arguments ->
         Runtimes.call(Keyword.get(options, :agent_socket), Keyword.get(options, :workspace), arguments, report_buffer: report_buffer)
 
+      @verdict_tool, arguments ->
+        with :ok <- qa_items_answered(forwarding), do: UiSessions.call_tool(ui_sessions, @verdict_tool, arguments)
+
       name, arguments ->
         if name in service_tools,
           do: RunServices.call(name, Keyword.get(options, :agent_socket), spec["run_id"], arguments, service_options),
@@ -152,6 +163,23 @@ defmodule SymphonyElixir.Runner.Mcp do
 
     [runner_tools: %{specs: [Runtimes.tool_spec() | RunServices.tool_specs()] ++ ui_specs, call: call}]
   end
+
+  # A QA run's verdict waits on its items (`SymphonyElixir.TicketItems`), as on the Mac: read from
+  # Symphony's record through the Run API (`ticket_items`) at the call. One that cannot be read
+  # holds the verdict too, and the agent calls again.
+  defp qa_items_answered(forwarding) do
+    case forward("ticket_items", %{}, forwarding) do
+      %{"success" => true, "output" => output} -> open_items(Jason.decode(output))
+      %{"output" => output} -> verdict_refusal("Symphony could not say whether this run's items are answered (#{output}). Call qa_verdict again.")
+    end
+  end
+
+  defp open_items({:ok, %{"open" => []}}), do: :ok
+  defp open_items({:ok, %{"open" => [_ | _] = open}}), do: verdict_refusal(QaVerdict.describe_error({:open_items, open}))
+  defp open_items(_unread), do: verdict_refusal("Symphony could not say whether this run's items are answered. Call qa_verdict again.")
+
+  defp verdict_refusal(detail),
+    do: %{"output" => Jason.encode!(%{"error" => %{"code" => "invalid_verdict", "detail" => "The verdict was not recorded: " <> detail}}), "success" => false}
 
   # The harness launches with `--model` and `--effort` for what the spec names; none for what it leaves out.
   defp run_profile(%{} = agent), do: %{model: agent["model"], effort: agent["effort"]} |> Map.reject(fn {_key, value} -> is_nil(value) end)
@@ -217,7 +245,25 @@ defmodule SymphonyElixir.Runner.Mcp do
     end
   end
 
-  def forward_tool(@ledger_tool, %{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
+  def forward_tool(@ledger_tool, arguments, forwarding) do
+    case code_step_handoff(arguments, forwarding) do
+      :ok -> forward_ledger(arguments, forwarding)
+      {:refused, message} -> %{"output" => Jason.encode!(%{"error" => %{"reason" => "tests_not_passed", "message" => message}}), "success" => false}
+    end
+  end
+
+  def forward_tool(name, arguments, forwarding), do: forward(name, arguments, forwarding)
+
+  # The `code` step ends `passed` (or `skipped`, which the walk takes as passed) only once the run's
+  # own last run_tests of each file passed, read from the run's reports here, where they are
+  # recorded first (`RunTests.handoff_refusal/2`).
+  defp code_step_handoff(%{"type" => "step.completed", "payload" => %{"step_id" => "code", "outcome" => outcome}}, forwarding)
+       when outcome in ["passed", "skipped"],
+       do: RunTests.handoff_refusal(%{report_buffer: forwarding.report_buffer}, nil)
+
+  defp code_step_handoff(_arguments, _forwarding), do: :ok
+
+  defp forward_ledger(%{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
     with {:ok, files} <- artifact_files(paths, forwarding),
          :ok <- one_request(files, paths) do
       forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
@@ -226,7 +272,7 @@ defmodule SymphonyElixir.Runner.Mcp do
     end
   end
 
-  def forward_tool(name, arguments, forwarding), do: forward(name, arguments, forwarding)
+  defp forward_ledger(arguments, forwarding), do: forward(@ledger_tool, arguments, forwarding)
 
   defp forward(name, arguments, forwarding) do
     case RunApiClient.call_tool(name, arguments, forwarding.run_api) do

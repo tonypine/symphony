@@ -8,6 +8,11 @@ plan may have been written again since. Read `plan` as it stands and mark each g
 - `partly`: some of it is said and some of it is not. Say what is left.
 - `open`: the plan does not say it, or only says that it was taken care of.
 
+A gap that something is unproved closes only by a proof in this ticket (a test, or an extended
+scenario that runs the branch's build) or by a limit the plan states in its `limits`, saying what is
+not provable before the delivery and why. A plan that names another ticket or an owner to prove it
+leaves the gap `open`.
+
 The suggested fix is one way; a plan that closes the gap another way has closed it. `trace` is a
 fresh reading of this same plan. When it lists the same gap itself, that one counts from now on:
 mark yours `closed`, with "it is gap" and that one's id as the proof.

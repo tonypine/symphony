@@ -17,12 +17,12 @@ defmodule SymphonyElixir.StepList.Inputs do
       the manifest names no such file; and, unless the manifest states its scope (the `files` of a
       check whose command is given them, `{files}` or `{sources}`; a generated step's `when`),
       every file under its `dir` (the repository's root by default; all of it when the `dir` can't
-      be read) that is no end-to-end suite's file (`products[].e2e.test_files`): a test runner reads
+      be read) that is no end-to-end scenario's file (`scenarios[].test_files`): a test runner reads
       the code its tests exercise, and a check run on the whole project (`mix format
       --check-formatted`, `mix compile`) what its tool's configuration names, which no glob names.
     * Files the toolchain ignores (`toolchain.ignore`) are no step's inputs.
-    * The End-to-end tests step reads the paths of the products whose suite it runs
-      (`SymphonyElixir.StepList.e2e_products/2`).
+    * The End-to-end tests step reads the paths that reach the scenarios it runs
+      (`SymphonyElixir.StepList.e2e_scenarios/2`).
     * A step whose inputs no file states reads everything (`stated?/1`): the tests that failed last
       (its work is the last failures, which are not a file), Symphony's own steps that read the
       ticket's state (`findings`, `plan_checks`, `failed_check`), an agent step, and a step of
@@ -60,7 +60,7 @@ defmodule SymphonyElixir.StepList.Inputs do
     cond do
       not stated?(step) -> true
       Enum.any?(files, &shared?/1) -> true
-      step.id == "e2e_tests" -> StepList.e2e_products(manifest, files) != []
+      step.id == "e2e_tests" -> StepList.e2e_scenarios(manifest, files) != []
       true -> box_reads_any?(step, manifest, files)
     end
   end

@@ -2,14 +2,15 @@ defmodule SymphonyElixir.StepList.InputsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.{RepoManifest, StepList}
-  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Part, Scenario, Toolchain}
   alias SymphonyElixir.StepList.Inputs
 
-  @suite %Product.E2e{tool: "xcuitest", run: "xcodebuild test", test_files: ["app/UITests/**"]}
-  @app %Product{name: "App", kind: :frontend, platform: :macos, path: "app", e2e: @suite}
+  @suite %Scenario{id: "app-home", covers: ["app"], tool: "xcuitest", run: "xcodebuild test", dir: "app", test_files: ["app/UITests/**"]}
+  @app %Part{id: "app", kind: :client, platforms: [:macos], paths: ["app"]}
   @manifest %RepoManifest{
-    version: 6,
-    products: [@app],
+    version: 7,
+    parts: [@app],
+    scenarios: [@suite],
     toolchains: [
       %Toolchain{
         host: :linux,
@@ -59,7 +60,7 @@ defmodule SymphonyElixir.StepList.InputsTest do
     refute reads?("fast_checks", ["app/UITests/HomeTests.swift"], whole)
   end
 
-  test "a file the toolchain ignores is no step's input, a lockfile or the products' path included" do
+  test "a file the toolchain ignores is no step's input, a lockfile or a part's path included" do
     for id <- ["fast_checks", "types", "tests_related", "e2e_tests"], do: refute(reads?(id, ["_build/dev/mix.lock", "_build/app/a.swift"]), id)
   end
 
@@ -98,14 +99,14 @@ defmodule SymphonyElixir.StepList.InputsTest do
     refute reads?("build", ["docs/Makefile"])
   end
 
-  test "the end-to-end tests read the paths of their products" do
+  test "the end-to-end tests read the paths that reach their scenarios" do
     assert reads?("e2e_tests", ["app/UITests/HomeTests.swift"])
     assert reads?("e2e_tests", ["app/Sources/View.swift"])
     refute reads?("e2e_tests", ["lib/a.ex"])
   end
 
   test "a manifest with no toolchain gives a box step nothing to read" do
-    manifest = %RepoManifest{version: 6, products: [@app], toolchains: []}
+    manifest = %RepoManifest{version: 7, parts: [@app], scenarios: [@suite], toolchains: []}
     refute Inputs.reads_any?(%StepList.Step{id: "types", title: "Types", mode: "machine", box: :types}, manifest, ["lib/a.ex"])
   end
 

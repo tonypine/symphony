@@ -76,6 +76,51 @@ defmodule SymphonyElixir.QaVerificationSupport do
     def decide(_issue, _settings, _opts), do: {:run, [Process.get(:qa_live_playbook)], "the change delivers or updates a user journey"}
   end
 
+  # The real selection over the reach of a command line change on the test map (`QaMap`), whose
+  # server's clients are connected to it.
+  defmodule ReachPolicy do
+    alias SymphonyElixir.QaPolicy
+    alias SymphonyElixir.TestSupport.QaMap
+
+    def decide(issue, settings, _opts), do: QaPolicy.decision(issue, settings, ["lib/symphony_elixir/cli.ex"], manifest: QaMap.connected())
+  end
+
+  # The real selection over a change reaching two clients of the test map (`QaMap`): its command
+  # line, and its macOS app with the gallery showing it, the `macos_app` playbook set up.
+  defmodule TwoClientPolicy do
+    alias SymphonyElixir.QaPolicy
+    alias SymphonyElixir.TestSupport.QaMap
+
+    def decide(issue, settings, _opts) do
+      app = %{"build" => "make app", "app" => "build/App.app"}
+      # A playbook of the repository's own, which no pass names: it runs in a pass of its own.
+      api = %{"paths" => ["lib/symphony_elixir/cli.ex"], "prompt" => "### Playbook: api"}
+      settings = update_in(settings.auto_review.playbooks, &Map.merge(&1 || %{}, %{"macos_app" => app, "api" => api}))
+      QaPolicy.decision(issue, settings, ["lib/symphony_elixir/cli.ex", "macos/App.swift"], manifest: QaMap.manifest())
+    end
+  end
+
+  # The real selection over a change the two-client map does not place (a file no part owns).
+  defmodule UnplacedPolicy do
+    alias SymphonyElixir.QaPolicy
+    alias SymphonyElixir.TestSupport.QaMap
+
+    def decide(issue, settings, _opts), do: QaPolicy.decision(issue, settings, ["Makefile"], manifest: QaMap.manifest())
+  end
+
+  # The real selection over a change reaching both clients of the two-client map and a file no part
+  # owns, its two playbooks picked by labels: two passes for a change the map did not place.
+  defmodule LabelledUnplacedPolicy do
+    alias SymphonyElixir.QaPolicy
+    alias SymphonyElixir.TestSupport.QaMap
+
+    def decide(issue, settings, _opts) do
+      settings = update_in(settings.auto_review.playbooks, &Map.merge(&1 || %{}, %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}))
+      issue = %{issue | labels: ["qa:cli", "qa:macos_app"]}
+      QaPolicy.decision(issue, settings, ["Makefile", "lib/symphony_elixir/cli.ex", "macos/App.swift"], manifest: QaMap.manifest())
+    end
+  end
+
   # The real selection (`QaPolicy.decision/3`) over the changed paths the test puts.
   defmodule ChangedPathsPolicy do
     def decide(issue, settings, _opts), do: SymphonyElixir.QaPolicy.decision(issue, settings, Process.get(:qa_changed_paths))

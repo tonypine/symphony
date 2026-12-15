@@ -130,6 +130,9 @@ defmodule SymphonyElixir.QaAgent do
   @verdict_rules PromptTerms.build!(
                    "lib/symphony_elixir/qa_agent.ex: the verdict rules",
                    """
+                   Start by calling `ticket_items`: it gives the points recorded for this QA pass, if any. Answer
+                   each with `ticket_record` `item.answered` before the verdict, which is refused while one is open.
+
                    Record what you proved on the ticket's history before the verdict, with the `ticket_record`
                    tool: one `evidence` event for each walkthrough step you walked, whose `caption` names the step
                    (its number and a few words), what you saw, and the environment you proved it in (the committed
@@ -246,8 +249,8 @@ defmodule SymphonyElixir.QaAgent do
 
     Never stand in for the system under test: the project's own server, API or CLI, and the
     database it stores in, are what the change runs on, and a stub you write of them judges the
-    stub, not the PR. Servers the app talks to are products of the repository's manifest
-    (`app.needs`); `ui_start_app` starts them in order. Otherwise use only the fixtures the playbook
+    stub, not the PR. Servers the app talks to are parts of the repository's manifest it connects
+    to (`connections`); `ui_start_app` starts them in order. Otherwise use only the fixtures the playbook
     names. When one cannot build or start (a missing toolchain, a database that refuses to start),
     mark each step that needs it `blocked` with the error in `details`: that is never a reason to
     write a stub of it.

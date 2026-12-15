@@ -348,6 +348,18 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     launchedAt = Date.now();
   }
 
+  // A target launched through another app's bundle (a gallery the QA build carries as a helper)
+  // names the program it runs: a process running any other one is not this target, never taken
+  // for it.
+  async function checkExecutable() {
+    if (!target.executable) return;
+    const running = await host.executablePath(pid);
+    if (!running?.endsWith(`/${target.executable}`)) {
+      endApp();
+      throw new AdapterError("app_crashed", `${target.bundle_id} started ${running ?? "a program that is gone"}, not ${target.executable}: this target is not that app`);
+    }
+  }
+
   // Without Accessibility, WebDriverAgentMac drives the app but reads none of its windows' traits.
   async function checkAccessibility() {
     const windows = await execute("macos: listWindows");
@@ -624,6 +636,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       }
       browser = session;
       await findPid();
+      await checkExecutable();
       await checkAccessibility();
       newView();
       const launched = (await host.appInstances(target.bundle_id)).find((instance) => instance.pid === pid);

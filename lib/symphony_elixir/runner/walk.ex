@@ -116,6 +116,7 @@ defmodule SymphonyElixir.Runner.Walk do
              :ok <- harness_named(spec),
              :ok <- prepared(prepare.(spec, options)) do
           send(walker, {__MODULE__, :start_head, head(context)})
+          manifest = driven_manifest(manifest, context.kind, spec)
           context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions()
           context |> walk_run(steps) |> tell_qa_pass(context) |> close_ui_sessions(context)
         end
@@ -123,6 +124,10 @@ defmodule SymphonyElixir.Runner.Walk do
 
     supervise(task, @prepare_step, context)
   end
+
+  # A QA pass drives each client on the platform of its pass.
+  defp driven_manifest(manifest, "qa", spec), do: QaSteps.drive_on_pass_platforms(manifest, QaSteps.passes(spec))
+  defp driven_manifest(manifest, _kind, _spec), do: manifest
 
   @doc "Stops the walk running in `walker` (the process that called `run/2`) at the step under way."
   @spec stop(pid()) :: :ok
@@ -333,6 +338,7 @@ defmodule SymphonyElixir.Runner.Walk do
         context.ui_sessions_options ++
           [
             manifest: context.manifest,
+            subjects: QaSteps.subjects(QaSteps.passes(context.spec)),
             workspace: context.workspace,
             evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}"),
             adapters: List.wrap(context.spec["adapters"]),
@@ -351,11 +357,12 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp start_ui_sessions(context), do: context
 
-  # A QA run's products' services and the ones attached to the ticket's runs are started before
+  # The services of the products a QA run's passes drive and of what they connect to (all of the
+  # manifest's when the spec names no pass), and the ones attached to the ticket's runs, are started before
   # the walk; a code run with none attached starts with none. Either way the run's list of
   # services is its own, never an earlier run's.
   defp start_services(context) do
-    declared = if context.kind == "qa", do: AppServices.needed(context.manifest), else: []
+    declared = if context.kind == "qa", do: AppServices.needed(context.manifest, QaSteps.subjects(QaSteps.passes(context.spec))), else: []
     attached = Enum.reject(RunServices.attached(context.spec), fn service -> Enum.any?(declared, &(&1.name == service.name)) end)
     started = Enum.map(declared, &%{service: &1, by: "manifest"}) ++ Enum.map(attached, &%{service: &1, by: "conductor"})
     fault = start_app_services(context, Enum.map(started, & &1.service))

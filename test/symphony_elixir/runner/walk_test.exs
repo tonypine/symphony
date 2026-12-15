@@ -1,9 +1,8 @@
 defmodule SymphonyElixir.Runner.WalkTest do
-  use ExUnit.Case, async: false
-
-  import ExUnit.CaptureLog
+  use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AgentProcesses, McpServer, PhaseSteps, RepoManifest, StepList}
+  alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.Linear.Issue
@@ -154,6 +153,43 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert prompt =~ "- [r#{seq}g1] The runner never gets the key. Suggested fix: Grant the key at dispatch."
     assert_received {:turn, "handoff", _resume_id, handoff_prompt}
     refute handoff_prompt =~ "Code Review asked for these changes."
+  end
+
+  test "a rework's code step ends only once the item the Conductor recorded for it is answered, on Symphony's record", context do
+    issue_id = "issue-walk-items-#{System.unique_integer([:positive])}"
+    :ok = SymphonyElixir.RunStore.put_ticket_state(%{repo_key: "default", issue_id: issue_id, issue_identifier: "TP-1", phase: "Rework"})
+    Application.put_env(:symphony_elixir, :walk_test_ledger, %{issue_id: issue_id, run_kind: "rework"})
+
+    on_exit(fn ->
+      Application.delete_env(:symphony_elixir, :walk_test_ledger)
+      SymphonyElixir.RunStore.delete_ticket_state(issue_id)
+    end)
+
+    {:ok, _items} = SymphonyElixir.TicketItems.record("default", issue_id, [%{run_kind: "rework", text: "Keep the old column."}], "after_qa_fail")
+    spec = Map.merge(context.spec, %{"kind" => "rework", "steps" => encoded_steps(:rework, context.spec["manifest"])})
+    answer = %{"item_id" => "i1", "answer" => "The old column stays.", "evidence" => "README.md:1"}
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        commit!(session.workspace, "change")
+        code_passed = %{"type" => "step.completed", "payload" => %{step_id: "code", mode: "delegated", title: "code", outcome: "passed"}}
+        refused = session.options[:forward_tool].("ticket_record", code_passed)
+        send(session.options[:test], {:code_end_refused, refused})
+        send(session.options[:test], {:items, session.options[:forward_tool].("ticket_items", %{})})
+        %{"success" => true} = session.options[:forward_tool].("ticket_record", %{"type" => "item.answered", "payload" => answer})
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:code_end_refused, %{"success" => false, "output" => refusal}}
+    assert %{"error" => %{"reason" => "items_open", "open" => ["i1"]}} = Jason.decode!(refusal)
+    assert_received {:items, %{"success" => true, "output" => items}}
+    assert %{"open" => ["i1"], "items" => [%{"text" => "Keep the old column."}]} = Jason.decode!(items)
+    assert [%{id: "i1", state: :answered}] = SymphonyElixir.TicketItems.list(issue_id)
   end
 
   test "an agent's question blocks the walk until its answer comes on the socket; the walk then goes on to handoff", context do
@@ -672,7 +708,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         end
 
         # The fix is checked in the turn: the failing test alone, through the runner's MCP server.
-        if fixing?, do: send(test, {:run_e2e_tests, call_tool!(session, mcp_server, "run_e2e_tests", %{"product" => "App", "tests" => ["HomeTests.testDrag()"]})})
+        if fixing?, do: send(test, {:run_e2e_tests, call_tool!(session, mcp_server, "run_e2e_tests", %{"scenario" => "app-e2e", "tests" => ["HomeTests.testDrag()"]})})
         commit!(session.workspace, "change")
         record_step(session, "code", %{outcome: "passed"})
 
@@ -696,7 +732,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:desktop_job, ^ticket_cwd}
     assert_received {:desktop_job, ^ticket_cwd}
     refute_received {:desktop_job, _elsewhere}
-    assert Enum.any?(ReportBuffer.journal(context.names.buffer), &match?(%{"type" => "tests.ran", "payload" => %{"product" => "App", "failed_tests" => []}}, &1))
+    assert Enum.any?(ReportBuffer.journal(context.names.buffer), &match?(%{"type" => "tests.ran", "payload" => %{"scenario" => "app-e2e", "failed_tests" => []}}, &1))
     assert_received {:turn, "handoff", _session, _prompt}
 
     # The fix changed only macos/a.swift: the notes' check stands on its first pass, the app's runs again.
@@ -1188,7 +1224,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"type" => "run.finished", "payload" => %{"qa" => %{"faults" => [fault]}}} =
              context.names.buffer |> ReportBuffer.journal() |> Enum.find(&(&1["type"] == "run.finished"))
 
-    assert %{"kind" => "services", "product" => "Web", "detail" => "Web (nosuch) need app.services the host did not start: " <> _why} = fault
+    assert %{"kind" => "services", "product" => "web", "detail" => "web (nosuch) need app.services the host did not start: " <> _why} = fault
   end
 
   test "a pass whose change builds silently and fails reports a build fault Symphony accepts at the run's end", context do
@@ -1781,25 +1817,45 @@ defmodule SymphonyElixir.Runner.WalkTest do
         {"GET", "/run-api/run-1/path_unlocks"} ->
           grants_read()
 
-        {"POST", "/run-api/run-1/tools/ticket_record"} ->
-          event = %{
-            "id" => "agent-#{System.unique_integer([:positive])}",
-            "seq" => nil,
-            "at" => DateTime.to_iso8601(DateTime.utc_now()),
-            "type" => body["type"],
-            "actor" => %{"kind" => "agent", "run_id" => "run-1", "run_kind" => "implementation"},
-            "run_id" => "run-1",
-            "head_sha" => nil,
-            "parent" => nil,
-            "summary" => nil,
-            "payload" => body["payload"],
-            "artifacts" => []
-          }
-
-          %{"content" => [%{"type" => "text", "text" => Jason.encode!(%{"event" => event})}], "isError" => false}
+        # A test that gives the run a ticket of Symphony's has its ledger tools answered by Symphony's
+        # own, on that ticket's record, as the Run API forwards them.
+        {"POST", "/run-api/run-1/tools/" <> tool} when tool in ["ticket_items", "ticket_record"] ->
+          forwarded_ticket_tool(tool, body)
       end
 
     Req.Test.json(conn, reply)
+  end
+
+  defp forwarded_ticket_tool(tool, body) do
+    case Application.get_env(:symphony_elixir, :walk_test_ledger) do
+      %{issue_id: issue_id, run_kind: run_kind} ->
+        response = DynamicTool.execute(tool, body, issue_id: issue_id, run_id: "run-1", run_kind: run_kind)
+        %{"content" => [%{"type" => "text", "text" => response["output"]}], "isError" => not response["success"]}
+
+      nil when tool == "ticket_items" ->
+        %{"content" => [%{"type" => "text", "text" => Jason.encode!(%{"items" => [], "open" => []})}], "isError" => false}
+
+      nil ->
+        canned_ticket_record(body)
+    end
+  end
+
+  defp canned_ticket_record(body) do
+    event = %{
+      "id" => "agent-#{System.unique_integer([:positive])}",
+      "seq" => nil,
+      "at" => DateTime.to_iso8601(DateTime.utc_now()),
+      "type" => body["type"],
+      "actor" => %{"kind" => "agent", "run_id" => "run-1", "run_kind" => "implementation"},
+      "run_id" => "run-1",
+      "head_sha" => nil,
+      "parent" => nil,
+      "summary" => nil,
+      "payload" => body["payload"],
+      "artifacts" => []
+    }
+
+    %{"content" => [%{"type" => "text", "text" => Jason.encode!(%{"event" => event})}], "isError" => false}
   end
 
   defp encoded_steps(kind \\ :implementation, manifest) do

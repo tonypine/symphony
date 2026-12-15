@@ -14,7 +14,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     %{workspace: workspace, logs: Path.join(root, "evidence"), options: [workspace: workspace, log_directory: Path.join(root, "evidence"), ready_timeout_ms: 2_000]}
   end
 
-  defp product(name, app, platform \\ :web), do: %Product{name: name, kind: :frontend, path: ".", platform: platform, app: app}
+  defp product(name, app, platform \\ :web), do: %Product{name: name, kind: :frontend, platform: platform, app: app}
   defp step(run, extra \\ %{}), do: Map.merge(%{"run" => run, "source" => "test"}, extra)
 
   test "starts each product in order: prepare, start in the background, ready; the app gets app.env and its secrets only", context do
@@ -553,7 +553,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     System.put_env("SYMPHONY_RUN_TOKEN", "fake-run-token")
     System.put_env("ANTHROPIC_API_KEY", "fake-model-key")
 
-    app = %Product{name: "App", kind: :frontend, path: ".", platform: :web, app: %App{prepare: [%{"run" => "env > app.env", "source" => "test"}]}}
+    app = %Product{name: "App", kind: :frontend, platform: :web, app: %App{prepare: [%{"run" => "env > app.env", "source" => "test"}]}}
     options = [workspace: root, log_directory: Path.join(root, "evidence"), ready_timeout_ms: 2_000]
 
     assert {:ok, environment} = AppEnvironment.start([app], options)

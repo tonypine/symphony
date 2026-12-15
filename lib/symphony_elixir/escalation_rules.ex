@@ -32,7 +32,7 @@ defmodule SymphonyElixir.EscalationRules do
   matches in any case ("the human review state"). A name right after a request ("Needs Human
   Review", "requires a Human Review") stays, since that asks for one.
 
-  Docs and tests are the globs QA selection skips (`QaAgent.Selection.docs_or_test?/1`).
+  Docs and tests are files that match `@docs_and_test_globs`: a size or path rule never counts them.
   A version's major is its first number, or its first two when the first is `0`, so `0.4` to
   `0.5` counts as a major bump. Only a leading version is read, after any `^`, `~`, `>`, `=`,
   `<` or `v`: a value that doesn't start with one (`latest`, a git ref, a URL, a path) counts as
@@ -46,6 +46,28 @@ defmodule SymphonyElixir.EscalationRules do
   alias SymphonyElixir.TransitionGuard
 
   @manifests ["mix.lock", "package.json"]
+
+  @docs_and_test_globs ~w(
+    **/*.md
+    **/*.mdx
+    **/*.rst
+    **/*.txt
+    docs/**
+    **/LICENSE*
+    test/**
+    **/test/**
+    tests/**
+    **/tests/**
+    spec/**
+    **/__tests__/**
+    **/src/test/**
+    **/src/androidTest/**
+    **/*_test.exs
+    **/*_test.go
+    **/*.test.*
+    **/*.spec.*
+    macos/Tests/**
+  )
   @person_rules [:label, :ticket_pattern]
   @risk_rules [:path, :diff_pattern, :dependency, :size, :busy_file]
 
@@ -195,9 +217,11 @@ defmodule SymphonyElixir.EscalationRules do
     end)
   end
 
+  defp docs_or_test?(path), do: Enum.any?(@docs_and_test_globs, &Selection.glob_match?(path, &1))
+
   defp path_detail(files, globs) do
     files
-    |> Enum.reject(&Selection.docs_or_test?(&1.path))
+    |> Enum.reject(&docs_or_test?(&1.path))
     |> Enum.flat_map(fn %{path: path} ->
       case Enum.find(globs, &Selection.glob_match?(path, &1)) do
         nil -> []
@@ -285,7 +309,7 @@ defmodule SymphonyElixir.EscalationRules do
   defp size_detail(files, limit, counts) do
     lines =
       files
-      |> Enum.reject(&Selection.docs_or_test?(&1.path))
+      |> Enum.reject(&docs_or_test?(&1.path))
       |> Enum.map(&changed_lines/1)
       |> Enum.reduce(%{added: 0, changed: 0, removed: 0}, &Map.merge(&1, &2, fn _key, left, right -> left + right end))
 
