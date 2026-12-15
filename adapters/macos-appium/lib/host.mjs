@@ -7,8 +7,9 @@
 // naming it, never a hang.
 import { execFile, spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { AdapterError } from "./errors.mjs";
 
@@ -192,6 +193,22 @@ export function appiumArguments({ folder, appiumPort }) {
   ];
 }
 
+// A writable Appium home for one session, in the temporary folder of the user the adapter runs as:
+// its package.json and a link to each of the adapter folder's packages. Appium needs its home
+// writable (it keeps its extension manifest there, with each driver's absolute path), and the
+// adapter folder is the host's cache, root's and read-only, at a path the artifact's build never
+// knew; so Appium writes the manifest here, naming the drivers by these links.
+export async function prepareAppiumHome(folder, parent = tmpdir()) {
+  const home = join(await mkdtemp(join(parent, "symphony-appium-")), "home");
+  const packages = join(home, "node_modules");
+  await mkdir(packages, { recursive: true });
+  await copyFile(join(folder, "package.json"), join(home, "package.json"));
+  for (const entry of await readdir(join(folder, "node_modules"))) {
+    if (entry !== ".cache") await symlink(join(folder, "node_modules", entry), join(packages, entry));
+  }
+  return home;
+}
+
 export async function startServers({ folder, logs, stage = () => {}, wdaRoot = WDA_ROOT, timeoutMs = STARTUP_TIMEOUT_MS }) {
   stage("servers: checking Automation Mode");
   await checkAutomationMode();
@@ -208,15 +225,24 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
     join(logs, "xcodebuild.log"),
   );
   const children = [wda];
-  const stop = () => children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+  // What the session made besides its servers (its Appium home), removed when they stop.
+  const removals = [];
+  const stop = () => {
+    children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+    for (const remove of removals.splice(0)) {
+      remove().catch((error) => stage(`servers: could not remove the session's Appium home: ${error?.message ?? error}`));
+    }
+  };
   try {
     await waitFor(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
     stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
     const appiumPort = await freePort();
+    const appiumHome = await prepareAppiumHome(folder);
+    removals.push(() => rm(dirname(appiumHome), { recursive: true, force: true }));
     const appium = child(
       process.execPath,
       appiumArguments({ folder, appiumPort }),
-      { ...process.env, APPIUM_HOME: folder },
+      { ...process.env, APPIUM_HOME: appiumHome },
       join(logs, "appium.log"),
     );
     children.push(appium);

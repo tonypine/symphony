@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appInstances, appiumArguments, appPid, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
+import { appInstances, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -163,4 +163,23 @@ test("Appium starts on loopback with its log filtered of what is typed and the k
   );
   const find = '--> POST /session/s/element {"using":"accessibility id","value":"save"}';
   assert.equal(filtered(find), find, "a find's query stays readable");
+});
+
+test("a session's Appium home is writable and links the adapter's packages, never its build-time manifest", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readlinkSync, readdirSync, accessSync, constants } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const folder = mkdtempSync(join(tmpdir(), "adapter-"));
+  mkdirSync(join(folder, "node_modules", ".cache", "appium"), { recursive: true });
+  mkdirSync(join(folder, "node_modules", "appium-mac2-driver"));
+  mkdirSync(join(folder, "node_modules", "@appium"));
+  writeFileSync(join(folder, "node_modules", ".cache", "appium", "extensions.yaml"), "installPath: /build/time/path\n");
+  writeFileSync(join(folder, "package.json"), '{"name":"macos-appium"}');
+  const parent = mkdtempSync(join(tmpdir(), "sessions-"));
+
+  const home = await prepareAppiumHome(folder, parent);
+
+  accessSync(home, constants.W_OK);
+  assert.equal(readFileSync(join(home, "package.json"), "utf8"), '{"name":"macos-appium"}');
+  assert.deepEqual(readdirSync(join(home, "node_modules")).sort(), ["@appium", "appium-mac2-driver"]);
+  assert.equal(readlinkSync(join(home, "node_modules", "appium-mac2-driver")), join(folder, "node_modules", "appium-mac2-driver"));
 });
