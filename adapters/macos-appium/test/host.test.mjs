@@ -68,14 +68,31 @@ test("the servers start at once, once, again only after a start that failed, and
   assert.equal(stops, 1);
 });
 
-test("the grants the host recorded are read, and a missing or unreadable file is none", async () => {
+test("the grants the host recorded are read, and a missing file is none", async () => {
   const folder = await mkdtemp(join(tmpdir(), "grants-"));
   const file = join(folder, "grants.json");
   assert.deepEqual(await grants(file), {});
   await writeFile(file, '{"screen-capture":true,"accessibility":{"unknown":"authorization denied"}}');
   assert.deepEqual(await grants(file), { "screen-capture": true, accessibility: { unknown: "authorization denied" } });
-  await writeFile(file, "not json");
-  assert.deepEqual(await grants(file), {});
+});
+
+test("a grants file that is there but does not read or parse is an environment_fault naming the file and why", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "grants-"));
+  const broken = join(folder, "grants.json");
+  await writeFile(broken, "not json");
+  const unreadable = join(folder, "folder.json");
+  await mkdir(unreadable);
+  for (const [file, why] of [
+    [broken, /is not JSON: .*Unexpected token/],
+    [unreadable, /could not be read: EISDIR/],
+  ]) {
+    await assert.rejects(grants(file), (error) => {
+      assert.equal(error.code, "environment_fault");
+      assert.ok(error.detail.includes(file), error.detail);
+      assert.match(error.detail, why);
+      return true;
+    });
+  }
 });
 
 test("Screen Recording not granted, or not known, is an environment_fault naming the grant", () => {
@@ -176,10 +193,24 @@ test("a session's Appium home is writable and links the adapter's packages, neve
   writeFileSync(join(folder, "package.json"), '{"name":"macos-appium"}');
   const parent = mkdtempSync(join(tmpdir(), "sessions-"));
 
-  const home = await prepareAppiumHome(folder, parent);
+  const made = [];
+  const home = await prepareAppiumHome(folder, { parent, onMade: (path) => made.push(path) });
 
   accessSync(home, constants.W_OK);
   assert.equal(readFileSync(join(home, "package.json"), "utf8"), '{"name":"macos-appium"}');
   assert.deepEqual(readdirSync(join(home, "node_modules")).sort(), ["@appium", "appium-mac2-driver"]);
   assert.equal(readlinkSync(join(home, "node_modules", "appium-mac2-driver")), join(folder, "node_modules", "appium-mac2-driver"));
+  assert.deepEqual(made, [dirname(home)], "the session's folder is handed over for removal");
+});
+
+test("a session's Appium home that fails partway was already handed over for removal", async () => {
+  const { mkdtempSync, existsSync } = await import("node:fs");
+  const folder = mkdtempSync(join(tmpdir(), "adapter-"));
+  const parent = mkdtempSync(join(tmpdir(), "sessions-"));
+  const made = [];
+
+  await assert.rejects(prepareAppiumHome(folder, { parent, onMade: (path) => made.push(path) }), /ENOENT/);
+
+  assert.equal(made.length, 1);
+  assert.ok(existsSync(made[0]) && dirname(made[0]) === parent);
 });

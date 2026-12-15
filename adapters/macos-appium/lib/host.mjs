@@ -68,11 +68,20 @@ export async function checkAutomationMode(runTool = run) {
   );
 }
 
+// The grants the host recorded; none when it recorded none (no file). A file that is there but does
+// not read or parse is an environment_fault naming the file and why, never taken for "no grant".
 export async function grants(file = GRANTS_FILE) {
+  let text;
   try {
-    return JSON.parse(await readFile(file, "utf8"));
-  } catch {
-    return {};
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return {};
+    throw new AdapterError("environment_fault", `the host's grants file ${file} could not be read: ${error?.message ?? error}; ${PROVISIONING_HINT}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new AdapterError("environment_fault", `the host's grants file ${file} is not JSON: ${error?.message ?? error}; ${PROVISIONING_HINT}`);
   }
 }
 
@@ -198,8 +207,12 @@ export function appiumArguments({ folder, appiumPort }) {
 // writable (it keeps its extension manifest there, with each driver's absolute path), and the
 // adapter folder is the host's cache, root's and read-only, at a path the artifact's build never
 // knew; so Appium writes the manifest here, naming the drivers by these links.
-export async function prepareAppiumHome(folder, parent = tmpdir()) {
-  const home = join(await mkdtemp(join(parent, "symphony-appium-")), "home");
+// onMade is called with the session's folder as soon as it exists, before anything else can fail, so
+// the caller removes it whatever happens next.
+export async function prepareAppiumHome(folder, { parent = tmpdir(), onMade = () => {} } = {}) {
+  const made = await mkdtemp(join(parent, "symphony-appium-"));
+  onMade(made);
+  const home = join(made, "home");
   const packages = join(home, "node_modules");
   await mkdir(packages, { recursive: true });
   await copyFile(join(folder, "package.json"), join(home, "package.json"));
@@ -237,8 +250,9 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
     await waitFor(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
     stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
     const appiumPort = await freePort();
-    const appiumHome = await prepareAppiumHome(folder);
-    removals.push(() => rm(dirname(appiumHome), { recursive: true, force: true }));
+    const appiumHome = await prepareAppiumHome(folder, {
+      onMade: (made) => removals.push(() => rm(made, { recursive: true, force: true })),
+    });
     const appium = child(
       process.execPath,
       appiumArguments({ folder, appiumPort }),
