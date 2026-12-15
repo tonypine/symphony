@@ -631,6 +631,17 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       refute Map.has_key?(reopened, :proved_by)
     end
 
+    test "the items recorded for later runs, with where each stands, so a turn never records one again", ctx do
+      refute Map.has_key?(Facts.build(ctx.record, "after_coding", token_cap: nil), :items)
+      {:ok, _events} = SymphonyElixir.TicketItems.record(ctx.repo, ctx.issue_id, [%{run_kind: "code_review", text: "Read the mapping."}, %{run_kind: "qa", text: "Walk it."}], "after_coding")
+      {:ok, _answer} = TicketEvents.record(ctx.repo, ctx.issue_id, "item.answered", %{item_id: "i1", answer: "It holds.", evidence: "mix.exs:8"}, actor: {:agent, "run-1", "code_review"})
+
+      assert [%{id: "i1", run_kind: "code_review", state: :answered, answer: "It holds."}, %{id: "i2", state: :open} = open] =
+               Facts.build(ctx.record, "after_rework", token_cap: nil).items
+
+      refute Map.has_key?(open, :answer)
+    end
+
     test "a ticket with no plan holds none of it", ctx do
       ungroomed = %{ctx.record | issue_id: ctx.issue_id <> "-plain"}
       :ok = RunStore.put_ticket_state(ungroomed)

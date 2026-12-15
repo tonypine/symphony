@@ -832,6 +832,35 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
   end
 
+  describe "items for later runs" do
+    defp itemizing(items, opts \\ [items: true]), do: Answer.parse(Jason.encode!(%{"instructions" => nil, "items" => items}), opts)
+
+    test "are read where a turn may record them, and a malformed one is dropped" do
+      assert {:ok, %{items: [%{run_kind: "code_review", text: "Read the mapping."}], instructions: nil}} =
+               itemizing([%{"run_kind" => "code_review", "text" => " Read the mapping. "}])
+
+      assert {:ok, %{items: []}} = itemizing([%{"run_kind" => "code_review", "text" => "Read it."}], [])
+      assert {:ok, %{items: []}} = itemizing(nil)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{items: [%{run_kind: "qa"}]}} =
+                   itemizing([%{"run_kind" => "landing", "text" => "No."}, %{"run_kind" => "qa", "text" => "Walk it."}, %{"run_kind" => "qa", "text" => " "}, "qa"])
+        end)
+
+      assert log =~ "`items[1]` was dropped"
+      assert log =~ "`items[3]` was dropped"
+      assert log =~ "`items[4]` was dropped"
+    end
+
+    test "a text over its limit, or more of them than an answer holds, refuses the answer" do
+      assert {:error, why} = itemizing([%{"run_kind" => "qa", "text" => String.duplicate("a", 1_001)}])
+      assert why =~ "`items[1].text` holds 1001 characters"
+      assert {:error, many} = itemizing(List.duplicate(%{"run_kind" => "qa", "text" => "A."}, 11))
+      assert many =~ "at most 10"
+    end
+  end
+
   describe "proofs from QA's record (TP-1679)" do
     defp proving(prove, opts \\ [prove: true]), do: Answer.parse(Jason.encode!(%{"instructions" => "Go on.", "prove" => prove}), opts)
 

@@ -509,6 +509,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("check.reopened", payload, _event), do: {"Check not proved", [text(payload, :check_id), text(payload, :text)]}
   defp summary("check.waived", payload, _event), do: {"Check waived", [text(payload, :check_id), text(payload, :reason)]}
 
+  defp summary("item.recorded", payload, _event),
+    do: {"Item for #{String.replace(text(payload, :run_kind) || "a run", "_", " ")}", [text(payload, :item_id), text(payload, :text)]}
+
+  defp summary("item.answered", payload, _event), do: {"Item answered", [text(payload, :item_id), text(payload, :answer), text(payload, :evidence)]}
+
   defp summary("conductor.intervention", payload, _event) do
     {Map.get(@intervened, text(payload, :action), "Changed") <> " by the Conductor" <> suffix(" of ", text(payload, :by)), [text(payload, :reason)]}
   end

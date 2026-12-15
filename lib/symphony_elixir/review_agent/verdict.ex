@@ -156,6 +156,9 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   as proved (`{:unproved_checks, ids}`), so a review cannot approve past a check it did not prove.
   `approve` is refused too without a `trace` of the path the change lives on
   (`SymphonyElixir.TraceRecord`), or with one that leaves a major gap open (`trace_fault/1`).
+  `opts[:open_items]` are the ids of the review's items still open
+  (`SymphonyElixir.TicketItems.open_ids/2`): any verdict is refused while one is
+  (`{:open_items, ids}`), so a review answers every point the Conductor recorded for it first.
   """
   @spec from_map(term()) :: {:ok, map()} | {:error, term()}
   def from_map(decoded), do: from_map(decoded, [])
@@ -164,7 +167,8 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   def from_map(decoded, opts) when is_map(decoded) do
     plan_checks = Keyword.get(opts, :plan_checks, [])
 
-    with :ok <- known_fields(decoded, tool_arguments(), :unknown_field),
+    with :ok <- answered_items(Keyword.get(opts, :open_items, [])),
+         :ok <- known_fields(decoded, tool_arguments(), :unknown_field),
          {:ok, verdict} <- coerce_verdict(Map.get(decoded, "verdict")),
          {:ok, comments} <- coerce_comments(Map.get(decoded, "comments")),
          {:ok, findings} <- coerce_findings(Map.get(decoded, "findings")),
@@ -226,6 +230,11 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
     do:
       "approve needs every check of the plan stated as proved in `checks`, and #{Enum.join(ids, ", ")} #{if length(ids) == 1, do: "is", else: "are"} not. " <>
         "Prove each from the diff, its tests and the pull request's title and description, or request changes naming the check the change does not meet."
+
+  def describe_error({:open_items, ids}),
+    do:
+      "the review's items #{Enum.join(ids, ", ")} #{if length(ids) == 1, do: "is", else: "are"} still open. " <>
+        "Read them with ticket_items, answer each with ticket_record `item.answered` (the answer and its evidence), then record the verdict again."
 
   def describe_error({:invalid_trace, why}), do: "`trace` could not be read: #{why}."
   def describe_error(:missing_trace), do: "approve needs the `trace` of the path the change lives on."
@@ -294,6 +303,9 @@ defmodule SymphonyElixir.ReviewAgent.Verdict do
   end
 
   defp coerce_check(_check), do: :error
+
+  defp answered_items([]), do: :ok
+  defp answered_items(ids), do: {:error, {:open_items, ids}}
 
   # A check the plan does not hold is refused, as the plan's own tools refuse one, so nothing is
   # stated proved that the plan does not ask for.

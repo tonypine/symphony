@@ -242,6 +242,17 @@ defmodule SymphonyElixir.ReviewAgent.VerdictTest do
       refute_received {:review_verdict, _result}
     end
 
+    test "refuses any verdict while one of the review's items is open, naming them, and records nothing" do
+      for verdict <- [%{"verdict" => "approve", "trace" => ReviewTrace.trace()}, %{"verdict" => "block", "reason" => "Unsafe."}] do
+        assert {:error, {:invalid_review_verdict, {:open_items, ["i1", "i3"]} = reason}} = Verdict.record(verdict, self(), open_items: ["i1", "i3"])
+        assert Verdict.describe_error(reason) =~ "items i1, i3 are still open"
+      end
+
+      assert Verdict.describe_error({:open_items, ["i1"]}) =~ "i1 is still open"
+      refute_received {:review_verdict, _result}
+      assert {:ok, %{verdict: :approve}} = Verdict.from_map(%{"verdict" => "approve", "trace" => ReviewTrace.trace()}, open_items: [])
+    end
+
     test "is unavailable without a reviewer process to record to" do
       assert {:error, :review_verdict_unavailable} = Verdict.record(%{"verdict" => "approve", "trace" => ReviewTrace.trace()}, nil)
     end

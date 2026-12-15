@@ -645,6 +645,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
                "ticket_events" => ["types", "since", "run_id", "open_findings", "limit"],
                "ticket_record" => ["type", "payload", "artifacts", "parent"],
                "ticket_plan" => [],
+               "ticket_items" => [],
                "ticket_repo" => []
              }
 
@@ -850,6 +851,43 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {true, %{"note" => note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx))
       assert note =~ "looks for the test by its name in this run's checkout when the plan's checks step runs"
       assert {true, %{"note" => ^note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx, workspace: nil))
+    end
+  end
+
+  describe "the items a run must answer" do
+    setup do
+      {:ok, _events} =
+        SymphonyElixir.TicketItems.record(@repo_key, @issue_id, [%{run_kind: "code_review", text: "Read the mapping."}, %{run_kind: "qa", text: "Walk it."}], "after_coding")
+
+      :ok
+    end
+
+    test "ticket_items gives the session's run kind its items, and an answer closes one", ctx do
+      review = session(ctx, run_kind: nil, tool_scope: :read_only)
+
+      assert {true, %{"open" => ["i1"], "items" => [%{"id" => "i1", "text" => "Read the mapping.", "state" => "open", "junction" => "after_coding", "answered" => nil}]}} =
+               call("ticket_items", %{}, review)
+
+      answer = %{"type" => "item.answered", "payload" => %{"item_id" => "i1", "answer" => "It names every module.", "evidence" => "mix.exs:88"}}
+      assert {true, %{"event" => %{"type" => "item.answered"}}} = call("ticket_record", answer, review)
+
+      assert {true, %{"open" => [], "items" => [%{"state" => "answered", "answered" => %{"evidence" => "mix.exs:88"}}]}} = call("ticket_items", %{}, review)
+      assert {true, %{"open" => [], "items" => []}} = call("ticket_items", %{}, session(ctx))
+    end
+
+    test "an answer to no item, to another run kind's or to one answered already is refused", ctx do
+      review = session(ctx, run_kind: "code_review")
+      answer = fn id -> %{"type" => "item.answered", "payload" => %{"item_id" => id, "answer" => "Done.", "evidence" => "a test"}} end
+
+      assert {false, %{"error" => %{"reason" => "unknown_item"}}} = call("ticket_record", answer.("i9"), review)
+      assert {false, %{"error" => %{"reason" => "not_allowed", "message" => message}}} = call("ticket_record", answer.("i2"), review)
+      assert message =~ "for a qa run"
+      assert {true, _event} = call("ticket_record", answer.("i1"), review)
+      assert {false, %{"error" => %{"reason" => "already_answered"}}} = call("ticket_record", answer.("i1"), review)
+    end
+
+    test "a session with no ticket reads no items", ctx do
+      assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call("ticket_items", %{}, session(ctx, issue: nil))
     end
   end
 end

@@ -25,7 +25,7 @@ when you do not use it:
   "update": "<for the person, markdown, at most 1200 characters> or null",
   "refs": ["<the event_id of each fact the update rests on>"],
   "blocks": [<optional, at most 3, see The blocks>],
-  <and each field of What you can do that you use: "move", "route", "hold", "waive", "prove", "plan", "tree", "steer", "stop", "ask_person">
+  <and each field of What you can do that you use: "move", "route", "hold", "waive", "prove", "items", "plan", "tree", "steer", "stop", "ask_person">
 }
 
 The instructions:
@@ -34,6 +34,8 @@ The instructions:
 - Write instructions for what the run would not see on its own: the course it is about to take is
   wrong, or your reading of the whole record shows a problem that no single run's view holds. Say
   what it is and what to do about it. Otherwise null.
+- A point Code Review or QA must check and answer is an item (`items`, see What you can do), never
+  instructions: only a coding run reads the instructions.
 - They are advice to the run, and they never narrow what QA must check: never tell QA to skip or
   trust a step. What changes the ticket is not said here but done with your powers (see What you
   can do): saying in the instructions that the ticket should move, or that its plan is wrong,

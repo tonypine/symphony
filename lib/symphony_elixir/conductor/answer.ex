@@ -119,6 +119,13 @@ defmodule SymphonyElixir.Conductor.Answer do
       last trace of its draft, each `{"gap": <the gap's id>, "answer": ...}` (the answer at most 3,000
       characters); an entry that misses its shape is dropped.
 
+    * `items` (`items: true`, every turn's): the points a later run of the ticket must answer
+      (`SymphonyElixir.TicketItems`), at most #{10}, each `{"run_kind": ..., "text": ...}`: the run
+      kind that answers it (`implementation`, `rework`, `code_review`, `qa`) and the point (at most
+      1,000 characters, never cut: a longer one refuses the answer). Symphony records each on the
+      ticket, and the run fetches it with a tool, so a point a review or QA must answer goes here,
+      never in `instructions`. An entry that misses its shape is dropped and logged.
+
     * `prove` (`prove: true`, every turn's): the open checks of the plan that a QA pass's
       own record already proves, each `{"check_id": ..., "evidence": ..., "details": ...}`: the id
       of the QA run's event it rests on (a step's `evidence` or `step.completed`) and, optionally,
@@ -164,6 +171,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.ReviewAgent
+  alias SymphonyElixir.TicketItems
   alias SymphonyElixir.TicketPlan
   alias SymphonyElixir.TicketServices
 
@@ -215,6 +223,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   @max_gap_answers 100
   @gap_answer_max 3_000
   @waivers_max 20
+  @items_max 10
+  @item_text_max 1_000
 
   @type t :: %{
           instructions: String.t() | nil,
@@ -235,6 +245,7 @@ defmodule SymphonyElixir.Conductor.Answer do
           settle: [%{question_id: String.t(), reason: String.t()}],
           services: [String.t()] | nil,
           answers: [%{gap: String.t(), answer: String.t()}],
+          items: [%{run_kind: String.t(), text: String.t()}],
           prove: [proof()],
           hold: %{reason: String.t()} | nil,
           move: %{stage: String.t(), reason: String.t()} | nil,
@@ -340,7 +351,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   at a junction whose `ticket` route only is read, `plan: true` for the Grooming turn's, whose
   `plan` is read, and `tree: true` for a turn's on a ticket with sub-tickets, whose `done` and
   `tree` are read; `message: true` for a turn's that answers a person's message, `plan: :optional`,
-  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `prove: true`, `settle: true` and `hold: true` as the module doc says.
+  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `prove: true`, `settle: true`, `items: true` and `hold: true` as the module doc says.
   """
   @spec parse(String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def parse(text, opts \\ []) when is_binary(text) do
@@ -359,11 +370,12 @@ defmodule SymphonyElixir.Conductor.Answer do
          asks? = message == true and Map.get(answer, "ask") == true and is_nil(ask_person),
          read_plan = {Keyword.get(opts, :sub_tickets, :required), Keyword.get(opts, :qa_setting, false)},
          {:ok, gap_answers} <- if(Keyword.get(opts, :gap_answers, false), do: gap_answers(Map.get(answer, "answers")), else: {:ok, []}),
+         {:ok, items} <- if(Keyword.get(opts, :items, false), do: items(Map.get(answer, "items")), else: {:ok, []}),
          {:ok, new_ticket} <- if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket")), else: {:ok, nil}),
          {:ok, plan} <- plan(Map.get(answer, "plan"), plan_read(plan_opt, asks?, answer), ask_person, read_plan) do
       read = %{instructions: instructions, update: update, refs: refs, ask_person: ask_person, steer: steer, stop: stop, blocks: blocks(Map.get(answer, "blocks"))}
       resume? = message == true and Map.get(answer, "resume") == true and is_nil(ask_person)
-      read = read |> Map.merge(%{route: route, move: move, plan: plan, ask: asks?, resume: resume?, answers: gap_answers, new_ticket: new_ticket}) |> Map.merge(extras(answer, opts))
+      read = read |> Map.merge(%{route: route, move: move, plan: plan, ask: asks?, resume: resume?, answers: gap_answers, items: items, new_ticket: new_ticket}) |> Map.merge(extras(answer, opts))
       {:ok, read}
     end
   end
@@ -402,6 +414,38 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp gap_answers(_none), do: {:ok, []}
+
+  # The points a later run must answer (`SymphonyElixir.TicketItems`), each for one run kind. One
+  # that names no run kind it may be for, or no text, is dropped; a text over its limit refuses the
+  # answer, as a later run works from it.
+  defp items(items) when is_list(items) and length(items) > @items_max,
+    do: {:error, "`items` lists #{length(items)} entries, and an answer holds at most #{@items_max}"}
+
+  defp items(items) when is_list(items) do
+    items
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, []}, fn {item, place}, {:ok, read} ->
+      case item(item, "items[#{place}]") do
+        {:ok, item} -> {:cont, {:ok, read ++ [item]}}
+        {:error, _why} = refused -> {:halt, refused}
+        nil -> {:cont, {:ok, read ++ kept(nil, "items[#{place}]")}}
+      end
+    end)
+  end
+
+  defp items(_none), do: {:ok, []}
+
+  defp item(%{"run_kind" => run_kind} = item, where) when is_binary(run_kind) do
+    with true <- run_kind in TicketItems.run_kinds(),
+         {:ok, %{text: text}} <- whole_texts(item, [text: @item_text_max], where) do
+      {:ok, %{run_kind: run_kind, text: text}}
+    else
+      {:error, _why} = refused -> refused
+      _malformed -> nil
+    end
+  end
+
+  defp item(_item, _where), do: nil
 
   # The services the ticket's runs start with: the names of a list, nil for anything else.
   defp services(services) when is_list(services), do: services |> names() |> Enum.take(TicketServices.max())

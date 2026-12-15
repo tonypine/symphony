@@ -7,6 +7,7 @@ out, or set to null or an empty list, the ones you do not use:
   "waive": [{"check_id": "<a check's id>", "reason": "<why nobody can prove it the way the plan says>"}],
   "prove": [{"check_id": "<an open check's id>", "evidence": "<the event_id of the QA event it rests on>", "details": "<what that event shows>"}],
   "settle": [{"question_id": "<an id from open_questions>", "reason": "<what answered it, naming the ticket or event>"}],
+  "items": [{"run_kind": "code_review" or "qa" or "implementation" or "rework", "text": "<a point that run must check and answer, at most 1000 characters>"}],
   "plan": {<this ticket's whole plan written again, with the "reason" it changes for>},
   "services": ["<a service this ticket's runs start with: redis, postgres, ...>"],
   "tree": [<operations on this ticket's sub-tickets, when it has any>],
@@ -107,6 +108,14 @@ check the plan proves by QA or against a design (`type`: `qa_step` or `design_ma
 pass walked it and passed or its Design check passed on what the check names, record it: the
 `evidence` is the id of that step's event. Symphony records the check as proved, resting on that
 event. Only an event of a QA run proves a check; a waiver is never a proof.
+
+The items (`items`). When a later run must check something and say what it found (Code Review
+must read a mapping the coding run changed, QA must walk a case the plan leaves implicit), record
+it as an item for that run's kind, one point per item. Symphony records each on the ticket; the run
+fetches its items with a tool and answers each with its evidence, and a Code Review or QA verdict
+is refused while one of its items is open. A point for a review or QA goes here, never in
+`instructions`, which only the next coding run reads. The facts' `items` lists the ones already
+recorded and where each stands: never record one again.
 
 Settling a question (`settle`). When the facts hold `open_questions` and something else has
 answered one of them since it was asked (a blocking ticket that ended Done fixed the fault QA

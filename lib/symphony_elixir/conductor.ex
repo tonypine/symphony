@@ -176,6 +176,7 @@ defmodule SymphonyElixir.Conductor do
     RunStore,
     TicketChecks,
     TicketEvents,
+    TicketItems,
     TicketPlan,
     TicketServices,
     TicketState,
@@ -1606,6 +1607,7 @@ defmodule SymphonyElixir.Conductor do
       waive: true,
       prove: true,
       settle: true,
+      items: true,
       hold: true
     ]
   end
@@ -1655,6 +1657,7 @@ defmodule SymphonyElixir.Conductor do
     {route, filed} = answer |> route_taken(plan, issue, run_id) |> ticket_route(plan, issue, run_id, opts)
     record_instructions(answer, plan, issue, route, run_id)
     prove(Map.get(answer, :prove, []), plan, issue, run_id)
+    record_items(Map.get(answer, :items, []), plan, issue, run_id)
     # The question goes first: the update's `question` block names the decision it opened.
     asked = ask_person(answer.ask_person, plan, issue, run_id)
     # A question what ended answered is settled before the move, so it no longer holds the ticket.
@@ -1749,6 +1752,21 @@ defmodule SymphonyElixir.Conductor do
     end
 
     :ok
+  end
+
+  # The points a later run must answer, recorded on the ticket (`TicketItems.record/5`): the run
+  # fetches them with a tool, and its verdict is refused while one is open.
+  defp record_items([], _plan, _issue, _run_id), do: :ok
+
+  defp record_items(items, plan, issue, run_id) do
+    case TicketItems.record(plan.repo_key, plan.issue_id, items, plan.junction, run_id: run_id) do
+      {:ok, events} ->
+        Logger.info("Conductor recorded items #{Enum.map_join(events, ",", & &1.payload.item_id)} #{context(issue, plan)} junction=#{plan.junction}")
+
+      {:error, reason} ->
+        Logger.warning("Conductor's items were not recorded #{context(issue, plan)}: #{inspect(reason)}")
+        not_carried(plan, run_id, "the items for later runs were not recorded: #{inspect(reason)}")
+    end
   end
 
   defp proof_refusal({:not_open, _check_id}), do: "it is not an open check the plan proves by QA or against a design"

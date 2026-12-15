@@ -195,7 +195,15 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
       refute_received {:qa_verdict, _result}
     end
 
+    test "refuses any verdict while one of the pass's items is open, and records nothing" do
+      assert {:error, {:invalid_qa_verdict, {:open_items, ["i2"]} = reason}} = Verdict.record(%{"verdict" => "pass"}, self(), open_items: ["i2"])
+      assert Verdict.describe_error(reason) =~ "items i2 are still open"
+      refute_received {:qa_verdict, _result}
+      assert {:ok, %{"recorded" => true}} = Verdict.record(%{"verdict" => "fail", "findings" => "Broken."}, self(), open_items: [])
+    end
+
     test "is unavailable without a process to record to" do
+      assert Verdict.record(%{"verdict" => "pass"}, nil, open_items: ["i1"]) == {:error, :qa_verdict_unavailable}
       assert Verdict.record(%{"verdict" => "pass"}, nil) == {:error, :qa_verdict_unavailable}
     end
   end

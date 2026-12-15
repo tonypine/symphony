@@ -130,6 +130,9 @@ defmodule SymphonyElixir.QaAgent do
   @verdict_rules PromptTerms.build!(
                    "lib/symphony_elixir/qa_agent.ex: the verdict rules",
                    """
+                   Start by calling `ticket_items`: it gives the points recorded for this QA pass, if any. Answer
+                   each with `ticket_record` `item.answered` before the verdict, which is refused while one is open.
+
                    Record what you proved on the ticket's history before the verdict, with the `ticket_record`
                    tool: one `evidence` event for each walkthrough step you walked, whose `caption` names the step
                    (its number and a few words), what you saw, and the environment you proved it in (the committed
