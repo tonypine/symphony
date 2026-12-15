@@ -26,7 +26,10 @@ defmodule SymphonyElixir.UiDriver.Session do
   `$/ended` notification): the `adapter_gone` detail then says its exit status and the last of its
   stderr (at most 1,200 characters, its end), as in "the adapter exited with status 1: Error:
   EACCES: ...". A stream that closes without it (an older agent) is "the adapter closed its
-  stream".
+  stream". An adapter started here (`Adapter.connect/2`) has its launcher write the same
+  notification, without its stderr, which is not read here; the session ends on it, as the
+  launcher keeps the stream open: "the adapter exited with status 1 (its stderr is not read
+  here)".
 
   `connect` answers the stream, and with it, when the stream was read past its start (a relay's
   `101` answer), the bytes read after it: they are the adapter's first.
@@ -228,9 +231,13 @@ defmodule SymphonyElixir.UiDriver.Session do
       detail = "the adapter sent a line longer than #{state.max_line_bytes} bytes"
       end_session(%{state | buffer: ""}, %{code: :adapter_fault, detail: detail}, :adapter_fault)
     else
-      {:noreply, lines |> Enum.reject(&(&1 == "")) |> Enum.reduce(%{state | buffer: unfinished}, &answer/2)}
+      lines |> Enum.reject(&(&1 == "")) |> Enum.reduce(%{state | buffer: unfinished}, &answer/2) |> end_when_launcher_ended()
     end
   end
+
+  # A port's adapter ended when its launcher says so: the launcher keeps the port open after it.
+  defp end_when_launcher_ended(%{transport: :port, ended: %{status: status}} = state), do: end_session(state, "the adapter #{status} (its stderr is not read here)")
+  defp end_when_launcher_ended(state), do: {:noreply, state}
 
   defp answer(line, state) do
     case Protocol.decode_frame(line) do
@@ -292,7 +299,7 @@ defmodule SymphonyElixir.UiDriver.Session do
 
   defp write(%{transport: :tcp, stream: socket}, line), do: :gen_tcp.send(socket, line)
 
-  # A port whose adapter has exited refuses the write; its end, already on its way, answers the call.
+  # A port that has closed refuses the write; its end, already on its way, answers the call.
   defp write(%{transport: :port, stream: port}, line) do
     Port.command(port, line)
   rescue

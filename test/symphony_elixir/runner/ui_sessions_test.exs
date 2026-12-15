@@ -244,7 +244,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     File.chmod!(Path.join(folder, "bin/adapter"), 0o755)
 
     local = options(context, agent_socket: nil, hello_timeout_ms: 2_000)
-    assert {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter exited with status 3"}} = UiSessions.open_session(web_app(), local)
+    assert {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter exited with status 3 (its stderr is not read here)"}} = UiSessions.open_session(web_app(), local)
   end
 
   test "the pass runs each tool call, hands its evidence over, and stops its apps when it ends", context do

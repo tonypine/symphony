@@ -246,23 +246,51 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       write_adapter(folder, "read line\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"state\":\"running\"}}'\nread line\nexit 3\n")
       assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
       assert {:ok, %{"state" => "running"}} = Session.call(session, "status", %{}, 5_000)
-      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3"}} = Session.call(session, "status", %{}, 5_000)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3 (its stderr is not read here)"}} = Session.call(session, "status", %{}, 5_000)
     end
 
-    # The adapter exits after the call is asked and before it is written: the write to the closed
-    # port fails, and the port's end, which comes after the call, answers it.
+    # The adapter exits after the call is asked and before it is written, its launcher's notice
+    # already sent: the write, which an ended adapter's pipe would refuse (losing its exit status),
+    # goes to the launcher, and the notice, which comes after the call, answers it.
     test "a call written after the adapter exited is answered with how it ended", %{folder: folder} do
       go = Path.join(folder, "go")
       write_adapter(folder, "while [ ! -e '#{go}' ]; do sleep 0.01; done\nexit 3\n")
       assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
-      %{stream: port} = :sys.get_state(session)
       :ok = :sys.suspend(session)
       call = Task.async(fn -> Session.call(session, "status", %{}, 5_000) end)
       wait_until(fn -> Process.info(session, :message_queue_len) == {:message_queue_len, 1} end)
       File.write!(go, "")
-      wait_until(fn -> Port.info(port) == nil end)
+      wait_until(fn -> Process.info(session, :message_queue_len) == {:message_queue_len, 2} end)
       :ok = :sys.resume(session)
-      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3"}} = Task.await(call)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3 (its stderr is not read here)"}} = Task.await(call)
+    end
+
+    test "a signal's end, or a status above 128, says both", %{folder: folder} do
+      write_adapter(folder, "read line\nkill -9 $$\n")
+      assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
+      detail = "the adapter was killed by signal 9, or exited with status 137 (its stderr is not read here)"
+      assert {:error, %{code: :adapter_gone, detail: ^detail}} = Session.call(session, "status", %{}, 5_000)
+    end
+
+    # The launcher's notice starts a line of its own: a line the adapter left unfinished does not
+    # swallow it.
+    test "an adapter that dies mid-line, in a folder whose path has spaces, still says how it ended", %{folder: folder} do
+      spaced = Path.join(folder, "with spaces 'quoted'")
+      File.mkdir_p!(Path.join(spaced, "bin"))
+      write_adapter(spaced, "read line\nprintf 'half a line'\nexit 4\n")
+      assert {:ok, session} = Session.open(Adapter.connect(spaced, spaced))
+      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 4 (its stderr is not read here)"}} = Session.call(session, "status", %{}, 5_000)
+    end
+
+    # The launcher reads what the session writes after the adapter ended, until the session closes:
+    # it never outlives the session.
+    test "closing the session ends the launcher", %{folder: folder} do
+      write_adapter(folder, "read line\nexit 0\n")
+      assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
+      %{stream: port} = :sys.get_state(session)
+      {:os_pid, launcher} = Port.info(port, :os_pid)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 0 (its stderr is not read here)"}} = Session.call(session, "status", %{}, 5_000)
+      wait_until(fn -> System.cmd("/bin/kill", ["-0", "#{launcher}"], stderr_to_stdout: true) |> elem(1) != 0 end)
     end
 
     defp wait_until(condition) do
@@ -272,6 +300,23 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
         Process.sleep(10)
         wait_until(condition)
       end
+    end
+
+    # A port opened without the launcher (or whose launcher died): its exit status ends the session,
+    # and a call written after the port closed is answered by that end, which comes after it.
+    test "a port without the launcher ends on its exit status, a later write answered by it", %{folder: folder} do
+      go = Path.join(folder, "go")
+      write_adapter(folder, "while [ ! -e '#{go}' ]; do sleep 0.01; done\nexit 3\n")
+      connect = fn -> {:ok, Port.open({:spawn_executable, Adapter.executable(folder)}, [:binary, :exit_status, :use_stdio])} end
+      assert {:ok, session} = Session.open(connect)
+      %{stream: port} = :sys.get_state(session)
+      :ok = :sys.suspend(session)
+      call = Task.async(fn -> Session.call(session, "status", %{}, 5_000) end)
+      wait_until(fn -> Process.info(session, :message_queue_len) == {:message_queue_len, 1} end)
+      File.write!(go, "")
+      wait_until(fn -> Port.info(port) == nil end)
+      :ok = :sys.resume(session)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3"}} = Task.await(call)
     end
 
     test "ends when a stream opened without an exit status closes", %{folder: folder} do
