@@ -48,6 +48,7 @@ defmodule SymphonyElixir.Runner do
   """
 
   alias SymphonyElixir.BuildInfo
+  alias SymphonyElixir.Runner.AppEnvironment
   alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, ReportBuffer, RunApiClient, ToolHomes, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
@@ -87,7 +88,9 @@ defmodule SymphonyElixir.Runner do
   take to reach Symphony before the run ends without them (until Symphony takes or refuses them by
   default; a stop meanwhile bounds the wait to `stop_wait_ms`, a cancel ends it), and
   `set_tool_homes`, which points the run's tools at folders of the sandbox user's home
-  (`ToolHomes.set/0` by default). `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
+  (`ToolHomes.set/0` by default). `close_apps` stops the apps of the QA pass a walk that was killed (a
+  cancel, a crash, a stop that did not end in time) may have left running, before the runner
+  reports or exits (`AppEnvironment.close_owned/1` by default): a walk that ends closes its own. `version` answers the runner tree (`runner_tree`, a function, `BuildInfo.runner_tree/0`
   by default).
   """
   @spec run([String.t()], keyword()) :: result()
@@ -141,7 +144,13 @@ defmodule SymphonyElixir.Runner do
   # The walk runs in a process of its own, so a stop or a cancel can end it while it works.
   defp walk_to_the_end(supervisor, {owner, reference}, run_id, walk, options) do
     walker = spawn_link(fn -> send(owner, {reference, {:walked, walk.()}}) end)
-    waits = %{stop_ms: Keyword.get(options, :stop_wait_ms, @stop_wait_ms), delivery_ms: Keyword.get(options, :delivery_wait_ms, @delivery_wait_ms)}
+
+    waits = %{
+      stop_ms: Keyword.get(options, :stop_wait_ms, @stop_wait_ms),
+      delivery_ms: Keyword.get(options, :delivery_wait_ms, @delivery_wait_ms),
+      close_apps: Keyword.get(options, :close_apps, &AppEnvironment.close_owned/0)
+    }
+
     await_end(supervisor, reference, walker, waits, run_id)
   end
 
@@ -157,15 +166,18 @@ defmodule SymphonyElixir.Runner do
 
         {^reference, outcome} ->
           kill(walker)
+          waits.close_apps.()
           outcome
 
         {:EXIT, ^walker, reason} ->
+          waits.close_apps.()
           report_crashed(run_id, reason)
           await_delivered(reference, waits.delivery_ms, waits)
           {:crashed, reason}
 
         {:EXIT, ^supervisor, reason} ->
           kill(walker)
+          waits.close_apps.()
           {:crashed, reason}
       end
 
@@ -184,6 +196,7 @@ defmodule SymphonyElixir.Runner do
     after
       waits.stop_ms ->
         kill(walker)
+        waits.close_apps.()
         report_stopped(run_id)
     end
 
