@@ -229,6 +229,8 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
   const wdaPort = await freePort();
   const startedAt = Date.now();
   const planned = await testRunOnPort({ testRun, host: "127.0.0.1", port: wdaPort, folder: logs });
+  // The runners already running (another session of the pass, on the same desktop) are theirs.
+  const otherRunners = await appPidsUnder(wdaRoot);
   const results = join(logs, `wda-${startedAt}.xcresult`);
   stage(`servers: starting WebDriverAgentMac on 127.0.0.1:${wdaPort} (${planned})`);
   const wda = child(
@@ -241,11 +243,12 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
   // What the session made besides its servers (its Appium home), removed when they stop.
   const removals = [];
   // The test runner app XCTest launched for WebDriverAgentMac is no child of xcodebuild's (launchd
-  // starts it), so it is ended by its path, under wdaRoot: nothing of the session outlives it, and
-  // nothing else of the desktop user is touched.
+  // starts it), so it is ended by its path, under wdaRoot, when it is not one that ran before this
+  // session's xcodebuild started: nothing of the session outlives it, and nothing else of the
+  // desktop user (another session's runner among them) is touched.
   const stop = async () => {
     children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
-    await endAppsUnder(wdaRoot).catch((error) => stage(`servers: could not end WebDriverAgentMac's runner: ${error?.message ?? error}`));
+    await endAppsUnder(wdaRoot, { sparing: otherRunners }).catch((error) => stage(`servers: could not end WebDriverAgentMac's runner: ${error?.message ?? error}`));
     for (const remove of removals.splice(0)) {
       await remove().catch((error) => stage(`servers: could not remove the session's Appium home: ${error?.message ?? error}`));
     }
@@ -295,9 +298,15 @@ async function runningApps(runTool) {
     .map((app) => ({ ...app, pid: Number(app.pid) }));
 }
 
-// Ends every running app whose bundle is under folder, and answers their pids.
-export async function endAppsUnder(folder, { runTool = run, end = kill } = {}) {
-  const ended = (await runningApps(runTool)).filter((app) => app.path?.startsWith(`${folder}/`)).map((app) => app.pid);
+// The pids of the running apps whose bundle is under folder.
+export async function appPidsUnder(folder, runTool = run) {
+  return (await runningApps(runTool)).filter((app) => app.path?.startsWith(`${folder}/`)).map((app) => app.pid);
+}
+
+// Ends every running app whose bundle is under folder, but the pids sparing lists, and answers the
+// pids it ended.
+export async function endAppsUnder(folder, { sparing = [], runTool = run, end = kill } = {}) {
+  const ended = (await appPidsUnder(folder, runTool)).filter((pid) => !sparing.includes(pid));
   ended.forEach((pid) => end(pid));
   return ended;
 }

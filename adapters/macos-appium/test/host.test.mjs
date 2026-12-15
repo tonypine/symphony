@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appInstances, endAppsUnder, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
+import { appInstances, appPidsUnder, endAppsUnder, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -165,6 +165,13 @@ test("every running copy of an app is listed by Launch Services' pid, and the ap
   assert.deepEqual(await endAppsUnder(wda, { runTool: answering(withRunner), end: (pid) => ended.push(pid) }), [1501]);
   assert.deepEqual(ended, [1501], "only the app under the folder is ended, not the desktop user's others");
   assert.deepEqual(await endAppsUnder(wda, { runTool: failing(""), end: (pid) => ended.push(pid) }), []);
+  // Another session's runner, running before this session started its own, is spared.
+  const twoRunners = `${withRunner}\n 5) "WebDriverAgentRunner-Runner" ASN:0x0-0x1d01d:\n    bundleID="com.facebook.wda.runner.xctrunner"\n    bundle path="${wda}/Build/Products/Debug/WebDriverAgentRunner-Runner.app"\n    pid = 1620 type="UIElement"`;
+  const older = await appPidsUnder(wda, answering(withRunner));
+  assert.deepEqual(older, [1501]);
+  ended.length = 0;
+  assert.deepEqual(await endAppsUnder(wda, { sparing: older, runTool: answering(twoRunners), end: (pid) => ended.push(pid) }), [1620]);
+  assert.deepEqual(ended, [1620], "the older runner, another session's, is not ended");
   assert.deepEqual((await appInstances("com.tonypine.symphony.qa-fixture", answering(list))).map((instance) => instance.path), [
     "/Users/admin/runner/_work/_temp/qa-fixture/Debug/QaFixture.app",
     null,
