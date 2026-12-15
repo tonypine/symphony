@@ -419,8 +419,9 @@ defmodule SymphonyElixir.RepoManifestTest do
           platforms: [macos, android, web]
           paths: [app]
           delivery: release
+          app: {builds: [{name: app, run: make app, artifact: build/App.app, source: Makefile}]}
           ui:
-            macos: {app_id: dev.app.mac}
+            macos: {app_id: dev.app.mac, target: {build: app}}
             android: {app_id: dev.app.android}
       """
 

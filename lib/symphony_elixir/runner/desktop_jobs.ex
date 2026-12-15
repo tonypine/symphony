@@ -29,7 +29,8 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   @socket "desktop.sock"
   # The most of one suite's output the step's output keeps, its end.
   @output_limit 256_000
-  @slack_ms 30_000
+  # What the host takes before the job's own time starts: readying the desktop, a minute at most.
+  @slack_ms 90_000
 
   @doc "The desktop socket the host agent serves beside the runner's control socket `control_path`."
   @spec socket_path(Path.t()) :: Path.t()

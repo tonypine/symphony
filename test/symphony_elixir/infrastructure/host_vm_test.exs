@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, OperatorKey, Store}
   alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement}
 
   setup do
@@ -83,7 +83,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
       assert {:ok, %{host: host, user_data: script}} = Infrastructure.enrol_host_vm(machine.id, platform: "macos")
       assert %{name: "symphony-host", kind: "host", created_by: "symphony"} = host
-      assert script == Infrastructure.macos_enrolment_script(token_in(script), %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil})
+      {:ok, public_key} = OperatorKey.public_key()
+      enrolment = %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil, operator_public_key: public_key}
+      assert script == Infrastructure.macos_enrolment_script(token_in(script), enrolment)
       assert String.starts_with?(script, "#!/bin/sh\n")
       assert script =~ "printf '%s' 'https://symphony.test/agent' > /etc/symphony-agent/url\n"
       assert script =~ "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise\n"
@@ -92,6 +94,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       # The desktop user and its auto-login are made before the machine's restart, where the daemon
       # starts: the script never starts it, so the restart cuts no enrolment short.
       assert script =~ "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent\n"
+      # A person's SSH sessions, before the long steps: a host that can't have them fails at once.
+      assert script =~ "\n/opt/symphony/symphony-agent provision-operator -authorized-key '#{public_key}'\n# The desktop user"
       # Then, once, what UI sessions and desktop jobs need beyond that user; a failed step fails the
       # script (set -eu).
       assert script =~ "\n/opt/symphony/symphony-agent desktop-user\n# Once: "
@@ -106,10 +110,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     end
 
     test "the macOS script quotes what it writes, and joins the tailnet with a key it then forgets" do
-      script = Infrastructure.macos_enrolment_script("sec_1.it's", %{agent_url: "https://mac.ts.net/agent", tailnet_auth_key: "tskey-auth-1"})
+      enrolment = %{agent_url: "https://mac.ts.net/agent", operator_public_key: "ssh-ed25519 AAAA it's"}
+      script = Infrastructure.macos_enrolment_script("sec_1.it's", Map.put(enrolment, :tailnet_auth_key, "tskey-auth-1"))
 
       assert script =~ ~s[(umask 077 && printf '%s' 'sec_1.it'\\''s' > /etc/symphony-agent/enrolment-token)]
       assert script =~ "printf '%s' 'tskey-auth-1' > /etc/symphony-agent/tailnet-auth-key"
+      assert script =~ ~S(provision-operator -authorized-key 'ssh-ed25519 AAAA it'\''s')
       assert script =~ "/opt/homebrew/bin/tailscale up --auth-key="
       assert script =~ "rm -f /etc/symphony-agent/tailnet-auth-key\n"
       refute script =~ "ca.pem"
@@ -117,7 +123,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
     test "the macOS script writes Symphony's own authority, and the agent's download trusts it" do
       ca_pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-      script = Infrastructure.macos_enrolment_script("sec_1.x", %{agent_url: "https://192.168.1.5:4443/agent", tailnet_auth_key: nil, ca_pem: ca_pem})
+      enrolment = %{agent_url: "https://192.168.1.5:4443/agent", ca_pem: ca_pem, operator_public_key: "ssh-ed25519 AAAA"}
+      script = Infrastructure.macos_enrolment_script("sec_1.x", enrolment)
 
       assert script =~ "cat > /etc/symphony-agent/ca.pem <<'PEM'\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\nPEM\n"
       assert script =~ "--retry-delay 5 --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent.new"

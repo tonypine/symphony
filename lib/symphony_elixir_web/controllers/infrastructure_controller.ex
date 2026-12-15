@@ -20,6 +20,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}
       POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {} -> {"host": host}: the Director recreates it
+      GET  /api/v1/control/infrastructure/hosts/ssh_sessions           -> {"sessions": [{session_id, host_id, person, command, started_at, end_recorded, ended_at, exit_status}]}, the latest first; end_recorded false is a session with no recorded end (open, or its launcher was killed); a command may say more than a read without a token should
+      POST /api/v1/control/infrastructure/hosts/ssh_sessions           {host, command?, person} -> {"session_id", "host_id", "name", "address", "user", "host_key", "key_file"}: a person's SSH session on a Mac's host VM, recorded as started; key_file is the private key's path, never the key
+      POST /api/v1/control/infrastructure/hosts/ssh_sessions/:id/end   {exit_status} -> {"ok"}: recorded as ended
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
       POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
       POST /api/v1/control/infrastructure/claude/login                 {} -> {"login_id", "url"}: Connect Claude; the person opens url and signs in
@@ -218,6 +221,36 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     end
     |> answer(conn)
   end
+
+  @spec operator_sessions(Conn.t(), map()) :: Conn.t()
+  def operator_sessions(conn, _params), do: json(conn, %{sessions: Infrastructure.list_operator_sessions()})
+
+  # A person's SSH session on a macOS host VM (`symphony host ssh`): the CLI runs ssh with the answer.
+  @spec start_operator_session(Conn.t(), map()) :: Conn.t()
+  def start_operator_session(conn, params) do
+    with {:ok, host} <- field(params, "host"),
+         {:ok, person} <- field(params, "person"),
+         {:ok, command} <- command(params) do
+      Infrastructure.start_operator_session(host, command, person)
+    end
+    |> answer(conn)
+  end
+
+  defp command(%{"command" => command}) when is_binary(command) or is_nil(command), do: {:ok, command}
+  defp command(%{"command" => _command}), do: {:error, {:invalid_field, "command"}}
+  defp command(_params), do: {:ok, nil}
+
+  @spec finish_operator_session(Conn.t(), map()) :: Conn.t()
+  def finish_operator_session(conn, %{"id" => id} = params) do
+    with {:ok, exit_status} <- exit_status(params),
+         :ok <- Infrastructure.finish_operator_session(id, exit_status) do
+      {:ok, %{ok: true}}
+    end
+    |> answer(conn)
+  end
+
+  defp exit_status(%{"exit_status" => exit_status}) when is_integer(exit_status) and exit_status >= 0, do: {:ok, exit_status}
+  defp exit_status(_params), do: {:error, {:invalid_field, "exit_status"}}
 
   @spec save_environment(Conn.t(), map()) :: Conn.t()
   def save_environment(conn, params) do

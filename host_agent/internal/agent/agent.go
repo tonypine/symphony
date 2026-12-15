@@ -418,6 +418,11 @@ type capabilityOffering interface {
 	Capabilities() map[string]string
 }
 
+// operatorReachable is a sandbox driver whose host a person reaches over SSH.
+type operatorReachable interface {
+	OperatorAccess() manifest.OperatorAccess
+}
+
 // report sends a pass's report and keeps it as what the heartbeat repeats.
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	a.heartbeat.mu.Lock()
@@ -441,6 +446,10 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		report.Runs = a.runs.Reported(ctx, time.Now())
 		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
 			report.Capacity.Capabilities = offering.Capabilities()
+		}
+		if reachable, ok := a.Sandboxes.(operatorReachable); ok {
+			access := reachable.OperatorAccess()
+			report.OperatorAccess = &access
 		}
 		a.reportImages(ctx, report.Capacity)
 	}

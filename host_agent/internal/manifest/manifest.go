@@ -53,12 +53,24 @@ type Report struct {
 	AgentStartedAt string `json:"agent_started_at,omitempty"`
 	// HostVM is a machine's host VM as Hyper-V shows it; only a machine's agent sends it.
 	HostVM *HostVM `json:"host_vm,omitempty"`
+	// OperatorAccess is how a person's SSH session reaches the host (symphony host ssh); only a macOS
+	// host sends it.
+	OperatorAccess *OperatorAccess `json:"operator_access,omitempty"`
 	// Runs are the runs the host started, one per sandbox (its latest), each saying whether its
 	// runner is gone. Symphony ends a run whose runner is gone, and a run of the host it does not
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
 	// says nothing of its runs.
 	Runs  []Run  `json:"runs"`
 	Error string `json:"error,omitempty"`
+}
+
+// OperatorAccess is the SSH access the host's provisioning gave a person: the public key it lets in
+// and the host's own public key, which Symphony pins. A host that was not given it is not Provisioned; Error says why its access could not be read.
+type OperatorAccess struct {
+	Provisioned   bool   `json:"provisioned"`
+	AuthorizedKey string `json:"authorized_key,omitempty"`
+	HostKey       string `json:"host_key,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 // Run is a run the host holds: its id, whether its run.start is still being carried out

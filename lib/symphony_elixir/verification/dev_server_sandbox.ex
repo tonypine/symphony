@@ -388,7 +388,7 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
     workspace = real_path(workspace)
 
     deny_read =
-      (AgentSandboxConfig.deny_read_paths() ++ AgentSandboxConfig.codex_runtime_deny_read_paths())
+      agent_deny_read_paths()
       |> Enum.flat_map(fn
         "~/" <> rest -> [Path.join(home, rest)]
         path -> [path, real_path(path)]
@@ -489,8 +489,13 @@ defmodule SymphonyElixir.Verification.DevServerSandbox do
     end
   end
 
+  defp agent_deny_read_paths do
+    AgentSandboxConfig.deny_read_paths() ++
+      AgentSandboxConfig.codex_runtime_deny_read_paths() ++ AgentSandboxConfig.state_secret_paths()
+  end
+
   defp deny_read_paths(home) do
-    (AgentSandboxConfig.deny_read_paths() ++ AgentSandboxConfig.codex_runtime_deny_read_paths())
+    agent_deny_read_paths()
     |> Enum.map(fn
       "~/" <> rest -> real_path(Path.join(home, rest))
       path -> real_path(path)

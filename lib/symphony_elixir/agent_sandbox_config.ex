@@ -29,6 +29,9 @@ defmodule SymphonyElixir.AgentSandboxConfig do
       operator to let Symphony access them
     * shell startup files (e.g. `~/.zshrc`, `~/.bash_profile`) and shell/REPL history files
 
+  The credentials in Symphony's own state (`SymphonyElixir.StateSecrets`, the one list of them) are
+  denied wherever the state root is (`state_secret_paths/0`). No operator setting opens them.
+
   Codex command sandboxing additionally denies reads of selected runtime
   files under `~/.codex` while leaving the parent Codex process able to
   authenticate before the tool sandbox applies.
@@ -67,6 +70,8 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   sandboxes match real paths, so a name stays denied as long as any of its other names is. A grant
   is resolved to the real folder (`real_path/1`) and lifts the folder under every name.
   """
+
+  alias SymphonyElixir.StateSecrets
 
   @codex_profile "workspace_write"
   @codex_tool_output_token_limit 4096
@@ -206,6 +211,61 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   @doc false
   @spec deny_read_paths() :: [String.t()]
   def deny_read_paths, do: @deny_read_paths
+
+  @doc """
+  What an agent may never read of Symphony's own state: `SymphonyElixir.StateSecrets.paths/0`, under
+  the state root in use (`SYMPHONY_STATE_ROOT` included) and the default ones. Each is named as configured and, where links lead elsewhere, by its real path too.
+  """
+  @spec state_secret_paths() :: [Path.t()]
+  def state_secret_paths do
+    for path <- StateSecrets.paths(),
+        form <- [path | canonical_absolute_path_variants(path)],
+        uniq: true,
+        do: form
+  end
+
+  # The operator's `allow_read_paths` without those that are, or sit in, one of Symphony's own secrets:
+  # no harness opens them.
+  defp reject_in_state_secret(allow_read_paths) do
+    secrets = state_secret_paths()
+
+    reject_read_paths(
+      allow_read_paths,
+      fn path -> Enum.any?(secrets, &within?(Path.expand(path), &1)) end,
+      "no setting opens Symphony's own credentials"
+    )
+  end
+
+  # And without those that hold one, for SRT.
+  defp reject_holding_state_secret(allow_read_paths) do
+    secrets = state_secret_paths()
+
+    reject_read_paths(
+      allow_read_paths,
+      fn path -> Enum.any?(secrets, &within?(&1, Path.expand(path))) end,
+      "it holds Symphony's own credentials, which SRT's allowRead would open; it stays closed if a folder above it is read-denied"
+    )
+  end
+
+  defp reject_read_paths(allow_read_paths, reject?, reason) do
+    Enum.reject(allow_read_paths, fn path ->
+      rejected? = reject?.(path)
+      if rejected?, do: warn_once("Sandbox allow_read_paths entry ignored path=#{inspect(path)} reason=#{inspect(reason)}")
+      rejected?
+    end)
+  end
+
+  # A sandbox is built for every session and test run; the setting is the same in each.
+  defp warn_once(message) do
+    key = {__MODULE__, :warned_once, message}
+
+    unless :persistent_term.get(key, false) do
+      :persistent_term.put(key, true)
+      Logger.warning(message)
+    end
+  end
+
+  defp within?(path, folder), do: path == folder or String.starts_with?(path, String.trim_trailing(folder, "/") <> "/")
 
   @doc false
   @spec codex_runtime_deny_read_paths() :: [String.t()]
@@ -482,7 +542,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
     allow_write_paths = allow_write_paths |> normalize_allow_read_paths() |> expand_home_paths()
 
     base = %{
-      "denyRead" => @deny_read_paths |> Enum.reject(&(&1 in allow_read_paths)) |> expand_home_paths(),
+      "denyRead" => (@deny_read_paths |> Enum.reject(&(&1 in allow_read_paths)) |> expand_home_paths()) ++ state_secret_paths(),
       "denyWrite" => expand_home_paths(deny_write_paths(unlocked_paths) ++ normalize_sandbox_paths(extra_deny_write_paths))
     }
 
@@ -522,6 +582,16 @@ defmodule SymphonyElixir.AgentSandboxConfig do
     allow_read_paths = normalize_allow_read_paths(allow_read_paths)
 
     for path <- @claude_read_deny_paths, path not in allow_read_paths, do: "Read(#{path})"
+  end
+
+  @doc """
+  Claude Code `permissions.deny` rules that refuse its file tools on Symphony's own secrets
+  (`state_secret_paths/0`): `Read` for `Read`, `Grep` and `Glob`, and `Edit` for the tools that
+  change a file, which answer with the lines around the change.
+  """
+  @spec claude_state_secret_deny_rules() :: [String.t()]
+  def claude_state_secret_deny_rules do
+    for tool <- ["Read", "Edit"], path <- state_secret_paths(), do: "#{tool}(#{claude_rule_path(path)})"
   end
 
   defp claude_rule_path("/" <> _absolute = path), do: "/" <> path
@@ -572,8 +642,11 @@ defmodule SymphonyElixir.AgentSandboxConfig do
      %{
        "network" => network,
        "filesystem" => %{
-         "denyRead" => @deny_read_paths |> Enum.reject(&(&1 in allow_read_paths)) |> expand_home_paths(),
-         "allowRead" => allow_read_paths,
+         "denyRead" => (@deny_read_paths |> Enum.reject(&(&1 in allow_read_paths)) |> expand_home_paths()) ++ state_secret_paths(),
+         # SRT lets `allowRead` win over `denyRead`, so an entry that holds a secret would open the
+         # secret and is left out. One that is itself a default deny is still off `denyRead` above, so
+         # the rest of it is readable; one under a folder that stays denied is not readable at all.
+         "allowRead" => allow_read_paths |> reject_in_state_secret() |> reject_holding_state_secret(),
          "allowWrite" => srt_allow_write_paths(Keyword.get(opts, :allow_write_paths, [])),
          "denyWrite" => srt_deny_write_paths(Keyword.get(opts, :deny_write_paths, []), Keyword.get(opts, :unlocked_paths, []))
        },
@@ -585,13 +658,14 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   defp codex_filesystem_policy(allow_read_paths, extra_deny_read_paths, opts) do
     allow_read_paths = normalize_allow_read_paths(allow_read_paths)
     extra_deny_read_paths = normalize_sandbox_paths(extra_deny_read_paths)
-    operator_allow_read_paths = Enum.reject(allow_read_paths, &codex_runtime_read_override_path?/1)
+    operator_allow_read_paths = allow_read_paths |> Enum.reject(&codex_runtime_read_override_path?/1) |> reject_in_state_secret()
 
     deny_read_paths =
       @deny_read_paths
       |> Enum.reject(fn path -> path in operator_allow_read_paths end)
       |> Kernel.++(@codex_runtime_deny_read_paths)
       |> Kernel.++(extra_deny_read_paths)
+      |> Kernel.++(state_secret_paths())
       |> expand_home_paths()
 
     deny_read_set = MapSet.new(deny_read_paths)
@@ -740,7 +814,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
         []
 
       {:error, reason} ->
-        Logger.warning("SRT allow-write path canonicalization failed; using original path only path=#{path} reason=#{inspect(reason)}")
+        Logger.warning("Sandbox path canonicalization failed; using original path only path=#{path} reason=#{inspect(reason)}")
 
         []
     end

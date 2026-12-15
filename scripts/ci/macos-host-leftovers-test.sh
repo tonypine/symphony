@@ -17,7 +17,10 @@ setup() {
   export LEFTOVERS_TMP_ROOT="$scratch/root/none"
   export LEFTOVERS_LIST_USERS="printf admin\n" LEFTOVERS_LIST_LISTENERS="true" LEFTOVERS_LIST_AGENTS="true"
   export LEFTOVERS_REMOVE_PATH="rm -rf" LEFTOVERS_DELETE_USER="echo deleted-user" LEFTOVERS_DELETE_GROUP="true"
-  export LEFTOVERS_STOP_AGENTS="true"
+  export LEFTOVERS_STOP_AGENTS="true" LEFTOVERS_REMOTE_LOGIN_RECORD="$scratch/root/remote-login"
+  export LEFTOVERS_RESTORE_REMOTE_LOGIN="echo restored: Remote Login off"
+  mkdir -p "$scratch/root/sudoers.d" "$scratch/root/sshd_config.d"
+  export LEFTOVERS_SUDOERS_ROOT="$scratch/root/sudoers.d" LEFTOVERS_SSHD_ROOT="$scratch/root/sshd_config.d"
 }
 
 expect() {
@@ -60,6 +63,27 @@ mkdir "$scratch/root/evidence/SY-1"
 expect "a ticket's UI evidence fails" 1 "evidence/SY-1"
 
 setup
+export LEFTOVERS_LIST_USERS="printf admin\nsymphony-operator\n"
+expect "the operator user fails" 1 "operator user symphony-operator"
+
+setup
+touch "$scratch/root/sudoers.d/symphony-operator"
+expect "the operator's sudoers file fails" 1 "operator file .*sudoers.d/symphony-operator"
+
+setup
+touch "$scratch/root/sshd_config.d/010-symphony-operator.conf"
+expect "the operator's sshd file fails" 1 "operator file .*010-symphony-operator.conf"
+
+setup
+echo off >"$scratch/root/remote-login"
+expect "a killed job's Remote Login is restored and reported" 1 "now restored: Remote Login off"
+
+setup
+echo off >"$scratch/root/remote-login"
+export LEFTOVERS_RESTORE_REMOTE_LOGIN="ls $scratch/none"
+expect "one that could not be restored says why" 1 "could not be restored: .*No such file"
+
+setup
 export LEFTOVERS_AS_ROOT="false"
 expect "a refused sudo is a failure, not a clean machine" 1 "cannot run as root"
 
@@ -74,7 +98,8 @@ expect "a running agent fails" 1 "a running host agent"
 setup
 mkdir -p "$scratch/root/Users/symphony-run-SY-1" "$scratch/root/sy/1a2b3c4d" "$scratch/root/evidence/SY-1/pass" \
   "$scratch/root/evidence/SY-2" "$scratch/root/evidence/SY-3" "$scratch/root/evidence/SY-4"
-touch "$scratch/root/run/SY-1.sb"
+mkdir "$scratch/root/Users/symphony-operator"
+touch "$scratch/root/run/SY-1.sb" "$scratch/root/sudoers.d/symphony-operator" "$scratch/root/sshd_config.d/010-symphony-operator.conf"
 expect "--remove names what it removes and fails" 1 "removed what a Mac host sandbox left" --remove
 if [ -e "$scratch/root/Users/symphony-run-SY-1" ] || [ -e "$scratch/root/sy/1a2b3c4d" ] || [ -e "$scratch/root/run/SY-1.sb" ] || [ -n "$(ls "$scratch/root/evidence")" ]; then
   echo "FAIL --remove left a sandbox folder"

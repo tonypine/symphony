@@ -616,6 +616,10 @@ type offeringSandboxes struct{ *sandboxes }
 
 func (offeringSandboxes) Capabilities() map[string]string { return map[string]string{"node": "24"} }
 
+func (offeringSandboxes) OperatorAccess() manifest.OperatorAccess {
+	return manifest.OperatorAccess{Provisioned: true, AuthorizedKey: "ssh-ed25519 AAAAkey", HostKey: "ssh-ed25519 AAAAhost"}
+}
+
 // A host reports what its sandboxes offer, which places the runs that require it.
 func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
@@ -629,6 +633,10 @@ func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 	last := fake.reports[len(fake.reports)-1]
 	if last.Capacity == nil || last.Capacity.Capabilities["node"] != "24" {
 		t.Fatalf("capacity %+v", last.Capacity)
+	}
+	// And how a person's SSH session reaches it.
+	if last.OperatorAccess == nil || !last.OperatorAccess.Provisioned || last.OperatorAccess.HostKey != "ssh-ed25519 AAAAhost" {
+		t.Fatalf("operator access %+v", last.OperatorAccess)
 	}
 }
 

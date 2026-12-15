@@ -4,7 +4,10 @@
 # control folder (/var/run/symphony), its state folder (/var/db/symphony-agent/sandboxes), its UI
 # sessions' evidence (/var/db/symphony-ui-evidence/<ticket>), a file in
 # /private/tmp of a user that no longer exists (Claude Code's /tmp/claude-<uid> among them), an
-# egress proxy listener on the agent's ports (47200-47455), or a running symphony-agent.
+# egress proxy listener on the agent's ports (47200-47455), a running symphony-agent, or what its
+# provision-operator made for a person's SSH sessions: the user symphony-operator, its home, its
+# sudoers file and its part of sshd's configuration, or the record of a Remote Login it did not put
+# back (macos-host-remote-login.sh), which is put back here at once, with --remove or without.
 # /var/db/symphony-desktop-grants.json is not one: it is the host's provisioning record of the grants
 # its desktop sessions hold (scripts/qa-vm/provision.sh), kept between jobs.
 #
@@ -28,6 +31,8 @@ control_root="${LEFTOVERS_CONTROL_ROOT:-/var/run/symphony}"
 state_root="${LEFTOVERS_STATE_ROOT:-/var/db/symphony-agent/sandboxes}"
 evidence_root="${LEFTOVERS_EVIDENCE_ROOT:-/var/db/symphony-ui-evidence}"
 tmp_root="${LEFTOVERS_TMP_ROOT:-/private/tmp}"
+sudoers_root="${LEFTOVERS_SUDOERS_ROOT:-/etc/sudoers.d}"
+sshd_root="${LEFTOVERS_SSHD_ROOT:-/etc/ssh/sshd_config.d}"
 list_users="${LEFTOVERS_LIST_USERS:-dscl . -list /Users}"
 list_listeners="${LEFTOVERS_LIST_LISTENERS:-lsof -nP -iTCP:47200-47455 -sTCP:LISTEN}"
 list_agents="${LEFTOVERS_LIST_AGENTS:-pgrep -fl /opt/symphony/symphony-agent}"
@@ -42,6 +47,8 @@ stop_agents="${LEFTOVERS_STOP_AGENTS:-sudo -n pkill -f /opt/symphony/symphony-ag
 # Lists the folders only root lists (the agent makes the state folder's parent 0700 and the
 # evidence root 0711); the override is for this script's own test.
 as_root="${LEFTOVERS_AS_ROOT-sudo -n}"
+remote_login_record="${LEFTOVERS_REMOTE_LOGIN_RECORD:-/var/db/symphony-ci/remote-login}"
+restore_remote_login="${LEFTOVERS_RESTORE_REMOTE_LOGIN:-$(dirname "$0")/macos-host-remote-login.sh restore}"
 
 found=0
 leftover() {
@@ -55,6 +62,14 @@ if [ -n "$agents" ]; then
   leftover "a running host agent: $agents"
   [ "$remove" -eq 1 ] && { $stop_agents >/dev/null 2>&1; sleep 2; }
 fi
+# Before its user goes: the SSH access group lists the operator by ID too, and only its user tells which.
+if [ -e "$remote_login_record" ]; then
+  if restored="$($restore_remote_login 2>&1)"; then
+    leftover "Remote Login as an earlier job left it; now $restored"
+  else
+    leftover "Remote Login as an earlier job left it, and it could not be restored: $restored"
+  fi
+fi
 for user in $($list_users 2>/dev/null | grep '^symphony-run-'); do
   leftover "sandbox user $user"
   if [ "$remove" -eq 1 ]; then
@@ -62,7 +77,11 @@ for user in $($list_users 2>/dev/null | grep '^symphony-run-'); do
     $delete_group "/Groups/$user" >/dev/null 2>&1
   fi
 done
-for home in "$home_root"/symphony-run-*; do
+if $list_users 2>/dev/null | grep -qx 'symphony-operator'; then
+  leftover "operator user symphony-operator"
+  [ "$remove" -eq 1 ] && $delete_user symphony-operator >/dev/null 2>&1
+fi
+for home in "$home_root"/symphony-run-* "$home_root/symphony-operator"; do
   [ -e "$home" ] || continue
   leftover "sandbox home $home"
   [ "$remove" -eq 1 ] && $remove_path "$home"
@@ -88,6 +107,12 @@ PATHS
 if ! $as_root true 2>/dev/null; then
   leftover "cannot run as root ($as_root): $state_root, $evidence_root and $tmp_root are unchecked"
 else
+  # The way to root first. The sudoers folder is one only root may list.
+  for path in "$sudoers_root/symphony-operator" "$sshd_root/010-symphony-operator.conf"; do
+    $as_root test -e "$path" || continue
+    leftover "operator file $path"
+    [ "$remove" -eq 1 ] && $remove_path "$path"
+  done
   for root in "$state_root" "$evidence_root"; do
     $as_root test -e "$root" || continue
     if paths="$($as_root find "$root" -mindepth 1 -maxdepth 1 2>&1)"; then

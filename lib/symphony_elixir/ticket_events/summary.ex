@@ -467,6 +467,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.host_vm_recovery", payload, _event), do: {host_vm_step_title(text(payload, :step), text(payload, :by)), [text(payload, :reason)]}
   defp summary("infrastructure.host_vm_step_failed", payload, _event), do: {host_vm_failure_title(text(payload, :step)), [text(payload, :error)]}
   defp summary("infrastructure.host_recovered", _payload, _event), do: {"Host reporting again", []}
+  defp summary("infrastructure.operator_session_started", payload, _event), do: {"SSH session by #{text(payload, :person)}", [text(payload, :command)]}
+  defp summary("infrastructure.operator_session_ended", payload, _event), do: {"SSH session ended", ["Exit status #{count(payload, :exit_status)}"]}
   defp summary("infrastructure.host_silent", payload, _event), do: {"Host silent", [suffix("Last reported at ", text(payload, :last_reported_at))]}
   defp summary("infrastructure.host_heard_again", payload, _event), do: {"Host heard again", [suffix("Silent since ", text(payload, :silent_at))]}
   defp summary("infrastructure.host_vm_state_changed", payload, _event), do: {"Host VM " <> (text(payload, :state) || "changed"), [suffix("Was ", text(payload, :previous_state))]}

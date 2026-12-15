@@ -29,11 +29,10 @@ func openTheDesktop(t *testing.T, f *fixture) string {
 	return logged.String()
 }
 
-func TestTheScreenIsSetInTheDesktopUsersSessionBeforeItsWork(t *testing.T) {
+func TestTheDesktopIsCheckedInItsUsersSessionBeforeItsWork(t *testing.T) {
 	f := newFixture(t)
-	f.write(t, "screen-says", "1024x768 is now 2560x1440\n")
 
-	logged := openTheDesktop(t, f)
+	openTheDesktop(t, f)
 
 	want := "launchctl asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- " + f.driver.Tools.Swift + " -"
 	if !strings.Contains(f.read(t, "argv"), want) {
@@ -42,18 +41,22 @@ func TestTheScreenIsSetInTheDesktopUsersSessionBeforeItsWork(t *testing.T) {
 	if f.read(t, "screen") != screenScript {
 		t.Fatal("swift was not given the screen script")
 	}
-	if !strings.Contains(logged, "1024x768 is now 2560x1440") {
-		t.Fatalf("the log says %q", logged)
-	}
 }
 
-func TestAScreenThatCannotBeSetStopsNoJob(t *testing.T) {
-	f := newFixture(t)
-	f.write(t, "screen-fails", "")
-	f.write(t, "screen-says", "1024x768, and the display offers no larger mode\n")
+// A screen too small, or a check that could not be made, refuses the job with what the check said.
+func TestADesktopThatFailsItsCheckRefusesTheJob(t *testing.T) {
+	for _, refusal := range []struct{ exit, says, want string }{
+		{"4", "1024x768, smaller than 2560x1440: recreate the host's VM", "the desktop's screen is too small: 1024x768"},
+		{"1", "error: no such module 'AppKit'", "checking the desktop: exit status 1: error: no such module"},
+	} {
+		f := newFixture(t)
+		f.write(t, "screen-fails", refusal.exit)
+		f.write(t, "screen-says", refusal.says+"\n")
 
-	if logged := openTheDesktop(t, f); !strings.Contains(logged, "could not be set") || !strings.Contains(logged, "no larger mode") {
-		t.Fatalf("the log says %q", logged)
+		_, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))()
+		if err == nil || !strings.Contains(err.Error(), refusal.want) {
+			t.Fatalf("exit %s: %v, not %q", refusal.exit, err, refusal.want)
+		}
 	}
 }
 
@@ -64,7 +67,7 @@ func TestAnExistingDesktopUserKeepsItsScreen(t *testing.T) {
 	openTheDesktop(t, f)
 
 	if !strings.Contains(f.read(t, "screen-env"), "SYMPHONY_DESKTOP_CHECK_ONLY=1") {
-		t.Fatal("the screen of a user the agent does not own was set, or what covers it not checked")
+		t.Fatal("the size of a screen the agent did not make was checked, or what covers it was not")
 	}
 }
 

@@ -372,6 +372,83 @@ defmodule SymphonyElixir.CLITest do
     end
   end
 
+  describe "host ssh" do
+    setup context do
+      folder = Path.join(System.tmp_dir!(), "host-ssh-cli-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(folder)
+      on_exit(fn -> File.rm_rf(folder) end)
+      key_file = Path.join(folder, "id_ed25519")
+      File.write!(key_file, "")
+      connection = %{session_id: "ssh_1", address: "192.168.64.5", user: "symphony-operator", host_key: "ssh-ed25519 AAAA", key_file: key_file}
+      parent = self()
+
+      deps =
+        base_deps(%{
+          file_regular?: fn _path -> flunk("host ssh must not read symphony.yml") end,
+          host_ssh_handoff_folder: fn -> folder end,
+          person: fn -> "tony" end,
+          start_operator_session: fn host, command, person ->
+            send(parent, {:started, host, command, person})
+            Map.get(context, :answer, {:ok, connection})
+          end,
+          finish_operator_session: fn session_id, status ->
+            send(parent, {:ended, session_id, status})
+            {:ok, %{ok: true}}
+          end
+        })
+
+      %{folder: folder, connection: connection, deps: deps}
+    end
+
+    test "records the start, then hands ssh to the launcher, and its end once ssh ended", %{folder: folder, deps: deps} do
+      assert {{:halt, 0}, ""} = evaluate_captured(deps, ["host", "ssh", "symphony-host", "--", "sudo", "-n", "id", "-u"])
+      assert_received {:started, "symphony-host", "sudo -n id -u", "tony"}
+      assert File.read!(Path.join(folder, "ssh.sh")) =~ "'sudo -n id -u'"
+      assert File.read!(Path.join(folder, "session")) == "ssh_1\n"
+      refute_received {:ended, _session_id, _status}
+
+      assert {{:halt, 0}, ""} = evaluate_captured(deps, ["host", "ssh", "symphony-host"])
+      assert_received {:started, "symphony-host", nil, "tony"}
+
+      assert {{:halt, 0}, ""} = evaluate_captured(deps, ["host", "ssh-ended", "ssh_1", "7"])
+      assert_received {:ended, "ssh_1", 7}
+    end
+
+    test "a refusal is Symphony's sentence, and nothing is handed to the launcher", %{folder: folder, deps: deps} do
+      for {answer, message} <- [
+            {{:error, {:invalid_request, %{"error" => %{"message" => "lab is being recreated: try again once it reports."}}}}, "lab is being recreated: try again once it reports."},
+            {{:error, {:connection_failed, :econnrefused}}, "Could not reach Symphony at http://127.0.0.1:4000; is it running?"},
+            {{:error, {:http_status, 500, "boom"}}, ~s(Could not open the session: {:http_status, 500, "boom"})},
+            {:unavailable, "Symphony is unavailable; try again once it has started"}
+          ] do
+        refusing = %{deps | start_operator_session: fn _host, _command, _person -> answer end}
+        assert CLI.evaluate(["host", "ssh", "lab"], refusing) == {:error, message}
+        refute File.exists?(Path.join(folder, "session"))
+      end
+    end
+
+    test "a session ssh never opened is ended on the ledger", %{connection: connection, deps: deps} do
+      File.rm!(connection.key_file)
+      assert {:error, "Symphony's SSH key is not at " <> _rest, 255} = CLI.evaluate(["host", "ssh", "symphony-host"], deps)
+      assert_received {:ended, "ssh_1", 255}
+
+      failing = %{deps | finish_operator_session: fn _session_id, _status -> :unavailable end}
+      assert {:error, message, 255} = CLI.evaluate(["host", "ssh", "symphony-host"], failing)
+      assert message =~ "\nThe end of this session was not recorded. Symphony is unavailable"
+    end
+
+    test "without the launcher nothing is recorded, and other words get the usage, with its warning", %{deps: deps} do
+      assert {:error, "symphony host ssh runs from the packaged symphony" <> _rest} = CLI.evaluate(["host", "ssh", "lab"], %{deps | host_ssh_handoff_folder: fn -> nil end})
+
+      for args <- [[], ["ssh"], ["ssh", "--help"], ["ssh", "lab", "id"], ["ssh", "lab", "--"], ["ssh-ended", "ssh_1", "x"]] do
+        assert {:error, "Usage: symphony host ssh <host name or id> [-- command...]\n" <> rest} = CLI.evaluate(["host" | args], deps)
+        assert rest =~ "the command's text are recorded: put no secret in the command."
+      end
+
+      refute_received {:started, _host, _command, _person}
+    end
+  end
+
   test "openrouter-stub serves the stub and prints how to point a QA run at it" do
     test = self()
     deps = base_deps(%{start_openrouter_stub: fn port -> send(test, {:stub_port, port}) && {:ok, 4100} end})
