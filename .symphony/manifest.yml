@@ -88,6 +88,9 @@ parts:
     kind: worker
     platforms: [linux, macos]
     paths: [lib/symphony_elixir/runner, lib/symphony_elixir/runner.ex, rel/runner, test/symphony_elixir/runner]
+    # The runner is built from the server's library: a change to a file its code calls directly
+    # reaches it too (read from the compiled code with mix xref when the reach is traced).
+    reach: direct_calls
     runs_in: [vm-sandbox]
     ships_with: server
     build:

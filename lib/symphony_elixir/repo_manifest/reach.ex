@@ -51,9 +51,15 @@ defmodule SymphonyElixir.RepoManifest.Reach do
           manifest_changed?: boolean()
         }
 
-  @doc "What changing `files` (paths from the repository's root) reaches on `manifest`'s map."
-  @spec trace(RepoManifest.t(), [String.t()]) :: t()
-  def trace(%RepoManifest{} = manifest, files) do
+  @doc """
+  What changing `files` (paths from the repository's root) reaches on `manifest`'s map.
+  `opts[:called_by]` maps a file to the parts whose `reach: direct_calls` code calls it directly
+  (`SymphonyElixir.RepoManifest.DirectCalls.called_by/2`): a changed file there reaches them too, as
+  their own files do. Without it, a part is reached by its own files alone.
+  """
+  @spec trace(RepoManifest.t(), [String.t()], keyword()) :: t()
+  def trace(%RepoManifest{} = manifest, files, opts \\ []) do
+    called_by = Keyword.get(opts, :called_by, %{})
     claims = claims(manifest)
     test_globs = test_globs(manifest)
     owned = Enum.map(files, &{&1, Ownership.find_owners(claims, &1)})
@@ -66,8 +72,10 @@ defmodule SymphonyElixir.RepoManifest.Reach do
           uniq: true,
           do: id
 
+    calling_parts = for file <- files, not test_file?(file, test_globs), id <- Map.get(called_by, file, []), uniq: true, do: id
+
     %__MODULE__{
-      trace_parts(manifest, owning_parts)
+      trace_parts(manifest, Enum.uniq(owning_parts ++ calling_parts))
       | scenarios: for({_file, owners} <- owned, {:scenario, id} <- owners, uniq: true, do: id),
         unowned_files: for({file, []} <- owned, not test_file?(file, test_globs), do: file),
         manifest_changed?: @manifest_path in files

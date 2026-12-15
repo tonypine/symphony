@@ -3,7 +3,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
 
   alias SymphonyElixir.RemoteRuns.QaProducts
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Command, LaunchSettings, Part, Product, Reach, Scenario, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Command, DirectCalls, LaunchSettings, Part, Product, Reach, Scenario, Toolchain}
   alias SymphonyElixir.Runner.{AppServices, QaSteps}
   alias SymphonyElixir.StepList
 
@@ -204,6 +204,23 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
           ] do
         assert reached.(files) == scenarios, inspect(files)
       end
+    end
+
+    # The runner is built from the server's library (`reach: direct_calls`): a change to a file its
+    # code calls directly, read from this tree's compiled code, reaches the host jobs; a file it
+    # reaches only through another, or never, does not.
+    test "a change to what the runner calls directly reaches the host jobs, read from the compiled code", %{manifest: manifest} do
+      assert {:ok, graph} = DirectCalls.read_graph(File.cwd!())
+      called_by = DirectCalls.called_by(manifest, graph)
+      reached = fn file -> manifest |> RepoManifest.reached_scenarios([file], called_by: called_by) |> Enum.map(& &1.id) end
+      host_jobs = ~w(linux-host-e2e mac-host-e2e)
+
+      assert called_by["lib/symphony_elixir/phase_steps.ex"] == ["runner"]
+      assert host_jobs -- reached.("lib/symphony_elixir/phase_steps.ex") == []
+      assert host_jobs -- reached.("lib/symphony_elixir/qa_agent/steps.ex") == []
+      refute Map.has_key?(called_by, "lib/symphony_elixir/step_list.ex")
+      assert reached.("lib/symphony_elixir/step_list.ex") == []
+      assert reached.("lib/symphony_elixir/ticket_plan.ex") == []
     end
 
     test "every command expands, with no unsupported placeholder", %{manifest: manifest} do

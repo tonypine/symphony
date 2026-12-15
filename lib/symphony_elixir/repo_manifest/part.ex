@@ -5,6 +5,8 @@ defmodule SymphonyElixir.RepoManifest.Part do
   `paths` what it owns (the longest matching path wins, `SymphonyElixir.RepoManifest.Ownership`),
   `uses` and `runs_in` what it builds with and runs inside, `ships_with` or `delivery` how it reaches
   its users. A catalog names what it shows (`catalogs`); an external part may name its `stand_in`;
+  a part whose `reach` is `direct_calls` is also reached by a change to a file its code calls
+  directly (`SymphonyElixir.RepoManifest.DirectCalls`);
   a database, cache or queue not built from the repository its stock `service`.
 
   The operational blocks (`app`, `ui` by platform, `catalog`) stay the validated documents:
@@ -23,6 +25,7 @@ defmodule SymphonyElixir.RepoManifest.Part do
             ships_with: nil,
             delivery: nil,
             catalogs: [],
+            reach: nil,
             stand_in: nil,
             service: nil,
             build: [],
@@ -47,6 +50,7 @@ defmodule SymphonyElixir.RepoManifest.Part do
           ships_with: String.t() | nil,
           delivery: :release | :deploy | :store | :publish | :none | nil,
           catalogs: [String.t()],
+          reach: :direct_calls | nil,
           stand_in: String.t() | nil,
           service: %{String.t() => term()} | nil,
           build: [%{String.t() => String.t()}],
@@ -73,6 +77,7 @@ defmodule SymphonyElixir.RepoManifest.Part do
       ships_with: document["ships_with"],
       delivery: Map.get(@deliveries, document["delivery"]),
       catalogs: document["catalogs"] || [],
+      reach: if(document["reach"] == "direct_calls", do: :direct_calls),
       stand_in: document["stand_in"],
       service: document["service"],
       build: document["build"] || [],

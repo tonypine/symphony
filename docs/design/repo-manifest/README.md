@@ -31,7 +31,9 @@ v6 listed `products`. v7 lists what the software is made of, whether it ships or
   (`release`, `deploy`, `store`, `publish`, `none`), `build` (per platform), and the v6 blocks `app`, `ui`
   and `catalog`. A `catalog` part lists the parts it shows (`catalogs`); it shares a platform with
   each, is never under test and never a QA pass's subject. A database, cache or queue may run a
-  stock `service` image; an `external` part may name its `stand_in`.
+  stock `service` image; an `external` part may name its `stand_in`. A part may say `reach:
+  direct_calls`: a change to a file its own code calls directly is then read as a change to the
+  part (below).
 - `connections[]`: `from`, `to` and `protocol` (`http`, `websocket`, `grpc`, `sql`, `queue`,
   `git`, `ssh`, `ui-driver`, `file`); `from>to` is its id. `app.needs` is gone: a client's app
   starts the apps it connects to first.
@@ -56,7 +58,13 @@ draws from fixtures, so a connection never reaches it). QA gets one pass per rea
 platform (a client on no platform: one with none); each pass takes as its instrument every
 catalog that shows the client or a reached part it uses on that platform. A catalog is never a
 pass's subject: a change reaching only a catalog gets machine checks only. The reach is recorded on
-the ticket (`reach.traced`). The End-to-end tests step runs each scenario with a `run` line that
+the ticket (`reach.traced`). A `reach: direct_calls` part (Symphony's runner, built from the
+server's library) is also reached by a change to a file its own code calls directly: one step of the
+compiled code's dependency graph (`mix xref graph`, compile, export and runtime edges from a file
+the part owns to one it does not), read when the reach is traced (`RepoManifest.DirectCalls`), never
+listed in the map or kept. `mix manifest.reached_scenarios` reads it in CI's checkout and fails when
+the graph cannot be read, so a scenario covering the part is never skipped on a guess; a file the
+part reaches only through another file does not count. The End-to-end tests step runs each scenario with a `run` line that
 covers a part of `code_parts` or a connection with one at an end, or whose `test_files` changed
 (every one when the manifest changed). A run is placed by its change (`RepoManifest.placement/3`):
 a coding run on the host its reached scenarios need (the emulator, a Mac's desktop), else a Mac

@@ -1344,6 +1344,12 @@
           },
           "description": "catalog only: the libraries or clients it shows. Each shares a platform with the catalog."
         },
+        "reach": {
+          "enum": [
+            "direct_calls"
+          ],
+          "description": "direct_calls: a change to a file this part's own code calls directly (a compile, export or runtime edge of the compiled code, read with `mix xref` when the reach is traced, never listed here) reaches this part too, as a change to its own files does. For a part whose code runs elsewhere with code it shares, such as a runner built from the server's library."
+        },
         "stand_in": {
           "type": "string",
           "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",

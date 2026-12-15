@@ -86,6 +86,49 @@ defmodule Mix.Tasks.Manifest.ReachedScenariosTest do
     end
   end
 
+  # A Mix project whose runner calls lib/shared.ex directly and lib/deep.ex only through it.
+  @calling_manifest """
+  version: 7
+  status: empty
+  parts:
+    - {id: runner, kind: worker, paths: [lib/runner], reach: direct_calls, delivery: deploy}
+    - {id: server, kind: service, paths: [lib, mix.exs], delivery: deploy}
+  scenarios:
+    - {id: host-e2e, covers: [runner], workflow: .github/workflows/host-e2e.yml, source: .github/workflows/host-e2e.yml}
+  shared:
+    - {paths: [.github], reaches: []}
+  """
+
+  describe "a part reached by what its code calls directly" do
+    setup %{repo: repo} do
+      git!(repo, ["rm", "-rq", "."])
+
+      commit_files!(repo, %{
+        ".symphony/manifest.yml" => @calling_manifest,
+        "mix.exs" => "defmodule Calling.MixProject do\n  use Mix.Project\n  def project, do: [app: :calling, version: \"0.1.0\"]\nend\n",
+        "lib/runner/run.ex" => "defmodule Calling.Run do\n  def go, do: Calling.Shared.go()\nend\n",
+        "lib/shared.ex" => "defmodule Calling.Shared do\n  def go, do: Calling.Deep.go()\nend\n",
+        "lib/deep.ex" => "defmodule Calling.Deep do\n  def go, do: :ok\nend\n",
+        ".github/workflows/host-e2e.yml" => "on: push\n"
+      })
+
+      :ok
+    end
+
+    test "a change to a file the runner calls directly reaches its scenario; one it calls through another does not", %{repo: repo} do
+      commit_files!(repo, %{"lib/shared.ex" => "defmodule Calling.Shared do\n  def go, do: Calling.Deep.go()\n  def other, do: :ok\nend\n"})
+      assert reached(repo) == ~s(scenarios=["host-e2e"]\n)
+
+      commit_files!(repo, %{"lib/deep.ex" => "defmodule Calling.Deep do\n  def go, do: :changed\nend\n"})
+      assert reached(repo) == "scenarios=[]\n"
+    end
+
+    test "code that does not compile fails the task, never reads the runner as unreached", %{repo: repo} do
+      commit_files!(repo, %{"lib/deep.ex" => "defmodule Calling.Deep do\n  def go, do:\nend\n"})
+      assert_raise Mix.Error, ~r/What the map's direct_calls parts call could not be read: mix xref graph exited with/, fn -> reached(repo) end
+    end
+  end
+
   defp reached(repo) do
     Mix.Task.reenable("manifest.reached_scenarios")
     capture_io(fn -> ReachedScenarios.run(["--base", "HEAD^1", "--head", "HEAD", "--repo", repo]) end)

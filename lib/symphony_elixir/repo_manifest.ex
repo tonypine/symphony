@@ -567,11 +567,12 @@ defmodule SymphonyElixir.RepoManifest do
   its `workflow` file changed, or when it covers a part the change reaches through code
   (`SymphonyElixir.RepoManifest.Reach`'s `code_parts`: the parts that own a changed file, not a
   test, and every part that uses one or runs in one) or a connection to or from one. A change to
-  the manifest itself reaches every scenario.
+  the manifest itself reaches every scenario. `opts[:called_by]` is `Reach.trace/3`'s: the parts
+  whose code calls a changed file directly are reached as by their own files.
   """
-  @spec reached_scenarios(t, [String.t()]) :: [Scenario.t()]
-  def reached_scenarios(%__MODULE__{scenarios: scenarios} = manifest, files) do
-    reach = Reach.trace(manifest, files)
+  @spec reached_scenarios(t, [String.t()], keyword()) :: [Scenario.t()]
+  def reached_scenarios(%__MODULE__{scenarios: scenarios} = manifest, files, opts \\ []) do
+    reach = Reach.trace(manifest, files, opts)
 
     if reach.manifest_changed? do
       scenarios
