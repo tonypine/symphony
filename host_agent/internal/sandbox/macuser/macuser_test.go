@@ -183,6 +183,16 @@ func newFixture(t *testing.T) *fixture {
 	if root, err = filepath.EvalSymlinks(root); err != nil {
 		t.Fatal(err)
 	}
+	// The evidence is where the adapters' users pass through every folder above it, as on a host
+	// (/var/db/symphony-ui-evidence): the test's temporary folder is its owner's alone.
+	evidenceParent, err := os.MkdirTemp("/tmp", "mue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(evidenceParent) })
+	if err := os.Chmod(evidenceParent, 0o711); err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(root, "s")
 	bin := filepath.Join(root, "bin")
 	for _, dir := range []string{state, bin, filepath.Join(root, "Users")} {
@@ -235,7 +245,7 @@ func newFixture(t *testing.T) *fixture {
 		// The registry is no one's: a test that fetches serves its own.
 		AdapterRoot:     filepath.Join(root, "adapters"),
 		AdapterRegistry: "http://127.0.0.1:1",
-		EvidenceRoot:    filepath.Join(root, "evidence"),
+		EvidenceRoot:    filepath.Join(evidenceParent, "evidence"),
 		GrantsFile:      filepath.Join(root, "grants.json"),
 		// loginwindow's preferences and the auto-login's password file are the test's.
 		LoginWindowPreferences: filepath.Join(root, "loginwindow"),

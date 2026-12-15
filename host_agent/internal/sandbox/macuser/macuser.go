@@ -147,7 +147,7 @@ type Driver struct {
 	AdapterRoot     string
 	AdapterRegistry string
 	// EvidenceRoot holds what the desktop sessions' adapters write, a folder per ticket and pass
-	// (uisessions.go).
+	// (uisessions.go); every folder above it must be searchable by everyone.
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
@@ -226,10 +226,12 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		// mise's own system folders: the sandboxes' mise reads them with no variable set.
 		MiseSystemConfig: "/etc/mise",
 		RuntimeRoot:      "/opt/symphony/runtimes",
-		// The adapter cache and the evidence are root's, outside every sandbox's reach.
+		// The adapter cache and the evidence are root's, outside every sandbox's reach. The evidence
+		// is not under /var/db/symphony-agent, root's alone (0700): the adapters that write it run as
+		// the desktop or a sandbox user, who must pass through every folder above their own.
 		AdapterRoot:            "/opt/symphony/adapters",
 		AdapterRegistry:        adapterRegistry,
-		EvidenceRoot:           "/var/db/symphony-agent/ui-evidence",
+		EvidenceRoot:           "/var/db/symphony-ui-evidence",
 		GrantsFile:             "/var/db/symphony-agent/grants.json",
 		AndroidSDK:             DefaultAndroidSDK,
 		Android:                androidEmulatorProbe(DefaultAndroidSDK),

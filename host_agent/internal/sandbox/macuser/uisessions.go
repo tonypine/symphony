@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
@@ -86,21 +87,24 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 	argv := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
 	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
 	home := filepath.Join(d.HomeRoot, d.desktopUserName())
+	stderr := &uisession.Tail{}
 	stdio, err := d.sessions().Start(ctx, desktop.Session{
 		Adapter: argv,
 		Dir:     folder,
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
 		Open:    d.openDesktop(l.ticket, resolve(d.home(l.ticket))),
+		Stderr:  stderr,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return desktopProcess{stdio}, nil
+	return desktopProcess{stdio: stdio, stderr: stderr}, nil
 }
 
-// evidenceFolder makes a pass's evidence folder, the desktop user's alone, in its ticket's folder,
-// root's, which no one else lists.
+// evidenceFolder makes a pass's evidence folder, user's alone, in its ticket's folder, root's,
+// which no one else lists. It fails, naming the folder, when user cannot pass through a folder
+// above it: the adapter would die on its first write.
 func (d *Driver) evidenceFolder(ctx context.Context, folder string, user account) error {
 	ticketFolder := filepath.Dir(folder)
 	if filepath.Dir(ticketFolder) != filepath.Clean(d.EvidenceRoot) {
@@ -111,6 +115,9 @@ func (d *Driver) evidenceFolder(ctx context.Context, folder string, user account
 			return err
 		}
 	}
+	if err := checkSearchable(ticketFolder, user); err != nil {
+		return err
+	}
 	if err := os.Mkdir(folder, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -118,18 +125,71 @@ func (d *Driver) evidenceFolder(ctx context.Context, folder string, user account
 	return err
 }
 
-// desktopProcess is an adapter's desktop session as the relay drives it.
-type desktopProcess struct{ stdio io.ReadWriteCloser }
+// checkSearchable fails, naming the first folder and its mode, when user cannot pass through
+// folder or a folder above it, symbolic links resolved: by its mode's bits for its owner, its
+// group (user's primary group only) or others. Root passes everywhere. An ACL granting search is
+// not read: a folder that needs one is refused.
+func checkSearchable(folder string, user account) error {
+	if user.uid == "0" {
+		return nil
+	}
+	resolved, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		return err
+	}
+	for dir := resolved; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return err
+		}
+		if !searchableBy(info, user) {
+			return fmt.Errorf("%s cannot reach its evidence folder: %s (mode %04o) is not searchable by it", user.name, dir, info.Mode().Perm())
+		}
+		if dir == filepath.Dir(dir) {
+			return nil
+		}
+	}
+}
+
+// searchableBy answers whether user may pass through the folder info describes, by its mode.
+func searchableBy(info os.FileInfo, user account) bool {
+	mode := info.Mode().Perm()
+	owner, group := fileOwner(info)
+	switch {
+	case owner == user.uid:
+		return mode&0o100 != 0
+	case group == user.gid:
+		return mode&0o010 != 0
+	default:
+		return mode&0o001 != 0
+	}
+}
+
+// fileOwner is the uid and gid of the file info describes.
+func fileOwner(info os.FileInfo) (uid, gid string) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", ""
+	}
+	return strconv.FormatUint(uint64(stat.Uid), 10), strconv.FormatUint(uint64(stat.Gid), 10)
+}
+
+// desktopProcess is an adapter's desktop session as the relay drives it, and its stderr's end.
+type desktopProcess struct {
+	stdio  io.ReadWriteCloser
+	stderr *uisession.Tail
+}
 
 func (p desktopProcess) Stdin() io.WriteCloser { return p.stdio }
 func (p desktopProcess) Stdout() io.Reader     { return p.stdio }
 func (p desktopProcess) Stop() error           { return p.stdio.Close() }
+func (p desktopProcess) Stderr() string        { return p.stderr.String() }
 
 func (p desktopProcess) Wait() error {
 	if waiter, ok := p.stdio.(interface{ Wait() error }); ok {
 		return waiter.Wait()
 	}
-	return nil
+	return errors.New("the desktop session cannot say how its adapter ended")
 }
 
 // sessions are the host's desktop sessions, under the desktop jobs' lock.

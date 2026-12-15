@@ -83,6 +83,7 @@ func (p *fakeProcess) end() {
 func (p *fakeProcess) Stdin() io.WriteCloser { return p.stdinWrite }
 func (p *fakeProcess) Stdout() io.Reader     { return p.stdoutRead }
 func (p *fakeProcess) Wait() error           { <-p.done; return nil }
+func (p *fakeProcess) Stderr() string        { return "" }
 
 func (p *fakeProcess) Stop() error {
 	p.mu.Lock()
@@ -245,7 +246,8 @@ func TestAnAdapterThatEndsClosesItsConnection(t *testing.T) {
 	fmt.Fprint(connection, "last words\n")
 
 	rest, err := io.ReadAll(reader)
-	if err != nil || string(rest) != "echo: last words\n" {
+	ended := "\n" + `{"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":""}}` + "\n"
+	if err != nil || string(rest) != "echo: last words\n"+ended {
 		t.Fatalf("rest = %q, %v", rest, err)
 	}
 	server.Wait()

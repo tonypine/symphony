@@ -232,10 +232,15 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 	if err != nil {
 		return nil, err
 	}
+	stderr := &uisession.Tail{}
+	command.Stderr = stderr
+	// The emulator the adapter starts, in a session of its own, may keep its stderr open past its
+	// end: Wait reads it that long at most.
+	command.WaitDelay = stderrDrainGrace
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
-	process := &userProcess{command: command, stdin: stdin, stdout: stdout, done: make(chan struct{}), started: make(chan struct{})}
+	process := &userProcess{command: command, stdin: stdin, stdout: stdout, stderr: stderr, done: make(chan struct{}), started: make(chan struct{})}
 	go func() {
 		err := command.Wait()
 		// onExit is set, if at all, before started closes.
@@ -255,11 +260,15 @@ func (d *Driver) androidSDKPath() []string {
 	return []string{filepath.Join(d.AndroidSDK, "platform-tools"), filepath.Join(d.AndroidSDK, "emulator")}
 }
 
+// stderrDrainGrace is how long an adapter's stderr is read past its end.
+const stderrDrainGrace = time.Second
+
 // userProcess is an adapter running as a sandbox user, in a process group of its own.
 type userProcess struct {
 	command *exec.Cmd
 	stdin   io.WriteCloser
 	stdout  io.Reader
+	stderr  *uisession.Tail
 	done    chan struct{}
 	waitErr error
 	// started closes once the launcher has set onExit, which runs as the process ends.
@@ -270,6 +279,7 @@ type userProcess struct {
 func (p *userProcess) Stdin() io.WriteCloser { return p.stdin }
 func (p *userProcess) Stdout() io.Reader     { return p.stdout }
 func (p *userProcess) Wait() error           { <-p.done; return p.waitErr }
+func (p *userProcess) Stderr() string        { return p.stderr.String() }
 
 // Stop closes the adapter's stdin, which ends a protocol session, and waits a moment; then kills
 // its process group. The emulator it started in a session of its own stays: it is the sandbox's.

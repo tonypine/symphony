@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -628,5 +629,75 @@ func TestAnArtifactTheRegistryDoesNotHaveIsAnError(t *testing.T) {
 	fetcher := &registryFetcher{registry: server.URL, root: t.TempDir(), client: server.Client()}
 	if _, err := fetcher.Fetch(context.Background(), "macos-appium", adapterTree); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestAPassesEvidenceFolderAnAdapterCannotReachIsRefusedNamingTheFolder(t *testing.T) {
+	f := newFixture(t)
+	desktopUser := account{name: DesktopUser, uid: "502", gid: "20"}
+	// The agent's own state folder (/var/db/symphony-agent) is root's alone: an evidence root inside
+	// it is out of the desktop user's reach, however open the evidence folders are.
+	private := filepath.Join(filepath.Dir(f.driver.EvidenceRoot), "agent-state")
+	if err := os.Mkdir(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.driver.EvidenceRoot = filepath.Join(private, "ui-evidence")
+	folder := filepath.Join(f.driver.EvidenceRoot, ticket, "qa-1")
+	err := f.driver.evidenceFolder(context.Background(), folder, desktopUser)
+	resolved, _ := filepath.EvalSymlinks(private)
+	want := DesktopUser + " cannot reach its evidence folder: " + resolved + " (mode 0700) is not searchable by it"
+	if err == nil || err.Error() != want {
+		t.Fatalf("%v\nwant %s", err, want)
+	}
+	if _, err := os.Stat(folder); !os.IsNotExist(err) {
+		t.Fatalf("the pass's folder was made: %v", err)
+	}
+
+	// Searchable by everyone, it is made.
+	if err := os.Chmod(private, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.evidenceFolder(context.Background(), folder, desktopUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(folder); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFolderIsSearchableByItsModesBitsForItsOwnerItsGroupOrOthers(t *testing.T) {
+	dir := t.TempDir()
+	me, myGroup := strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+	for _, test := range []struct {
+		mode       os.FileMode
+		user       account
+		searchable bool
+	}{
+		{0o700, account{uid: me, gid: "1"}, true},
+		{0o611, account{uid: me, gid: myGroup}, false},
+		{0o710, account{uid: "99999", gid: myGroup}, true},
+		{0o701, account{uid: "99999", gid: myGroup}, false},
+		{0o701, account{uid: "99999", gid: "99999"}, true},
+		{0o770, account{uid: "99999", gid: "99999"}, false},
+	} {
+		if err := os.Chmod(dir, test.mode); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := searchableBy(info, test.user); got != test.searchable {
+			t.Fatalf("mode %04o for %+v: searchable %v", test.mode, test.user, got)
+		}
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSearchable(dir, account{name: "root", uid: "0", gid: "0"}); err != nil {
+		t.Fatalf("root: %v", err)
+	}
+	if err := checkSearchable(filepath.Join(dir, "missing"), account{uid: me, gid: myGroup}); err == nil {
+		t.Fatal("a folder that is not there passed")
 	}
 }
