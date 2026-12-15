@@ -114,7 +114,9 @@ the product itself; v7 keeps `app`, `ui` and `catalog` on the part, and moves `e
   names the attribute its markup gives test ids with (left out: `data-testid`); macOS reads
   `accessibilityIdentifier` and Android `resource-id`, so the key is invalid there.
   `target.build` names one of the product's `app.builds`: Symphony builds it once per tree and the
-  session starts that artifact, not the app the system knows by its id. `target.update` says how QA
+  session starts that artifact, not the app the system knows by its id. A part `macos-appium` drives
+  must name one, and the build an `artifact`: a Mac that never opened the app finds nothing by its
+  bundle id. `target.update` says how QA
   drives the app's own updater: the variable the app reads its update feed's URL from
   (`feed_url_env`) and the one its update helper runs in place of `open` (`relaunch_env`).
   `target.qa_root` names the folder a QA-mode launch of the app writes its own reports in: the

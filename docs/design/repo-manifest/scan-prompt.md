@@ -153,7 +153,9 @@ send you findings: fix each, in the same session.
      `macos-appium`, Android: `android-appium`); `app_id`: the web app's base URL, the macOS or
      iOS bundle id, the Android package. Each part's `app_id` is its own on a platform; a catalog
      launched through another part's bundle names the program it runs there
-     (`target.executable`, a path inside the bundle). For a web part,
+     (`target.executable`, a path inside the bundle). A macOS part `macos-appium` drives names the
+     build its session starts: `target.build`, one of its `app.builds`, which has an `artifact`.
+     For a web part,
      `target.test_id_attribute` is the attribute its markup gives test ids with: a
      `testIdAttribute` set in a Playwright config wins; else the one of `data-testid`, `data-cy`,
      `data-test`, `data-qa` the app's own markup uses most (Cypress projects use `data-cy`).

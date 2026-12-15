@@ -28,8 +28,8 @@
 #      sudo; its exit status and its record on the ledger are checked;
 #   5b. while the step waits for its answer (the sandbox lives), open a relayed macOS UI session on
 #      the sandbox's desktop socket, as a QA pass's runner does (scripts/ci/host-e2e/ui_session.py):
-#      the agent runs the cached adapter as the desktop user, which says hello, starts TextEdit and
-#      looks; the look's picture is read back through the agent's evidence endpoint; once it ends,
+#      the agent runs the cached adapter as the desktop user, which says hello, starts by its
+#      path an app the sandbox's user built in its home, as a QA pass starts its run's build, and looks; the look's picture is read back through the agent's evidence endpoint; once it ends,
 #      nothing the pass started is left (app, adapter, servers, WebDriverAgentMac's runner, Appium
 #      home) and the desktop user's own processes, the GitHub runner among them, live on;
 #   6. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
@@ -397,6 +397,21 @@ PLIST
   [ -n "$desktop_socket" ] || fail "no desktop socket for the run's sandbox under /var/run/symphony"
   [ "$(stat -L -f %i "$agent_desktop_lock")" = "$(stat -f %i "$ci_locks/desktop.lock")" ] \
     || fail "the agent's desktop lock ($agent_desktop_lock) is not the CI steps' ($ci_locks/desktop.lock)"
+  # The app is the sandbox user's own build, in its home: the desktop user opens it there by its path
+  # only through the home's rights, and Launch Services has never seen its bundle id.
+  session_app="$sandbox_home/ui-session-app/Hello.app"
+  session_app_id=test.symphony.e2e.hello-session
+  sudo -u "$sandbox_user" -H sh -eu -s "$session_app" "$session_app_id" "$sandbox_home/workspace/App/Hello/main.swift" >&2 <<'BUILD' \
+    || fail "the sandbox user could not build the UI session's app"
+cd "$HOME"
+mkdir -p "$1/Contents/MacOS"
+plutil -create xml1 "$1/Contents/Info.plist"
+plutil -insert CFBundleIdentifier -string "$2" "$1/Contents/Info.plist"
+plutil -insert CFBundleExecutable -string Hello "$1/Contents/Info.plist"
+plutil -insert CFBundlePackageType -string APPL "$1/Contents/Info.plist"
+xcrun swiftc -module-cache-path "$HOME/ui-session-app/modules" -o "$1/Contents/MacOS/Hello" "$3"
+codesign --force --sign - "$1"
+BUILD
   ui_pass=e2e-ui-session
   log "stage: a relayed macOS UI session as the desktop user"
   # The agent takes the desktop lock for the session, and its lock file is the CI steps' own
@@ -404,8 +419,8 @@ PLIST
   # holds it from them while it runs. Wrapping this call in desktop-lock.sh would deadlock: the
   # wrapper would hold the lock the agent waits for. The timeout is room for that wait.
   sudo python3 -I "$repo/scripts/ci/host-e2e/ui_session.py" --socket "$desktop_socket" --tree "$adapter_tree" \
-    --bundle-id com.apple.TextEdit --pass "$ui_pass" --picture "$work/logs/ui-session-look.png" --timeout 1800 >&2 \
-    || fail "the relayed macOS UI session (hello, start TextEdit, look, its picture read back)"
+    --bundle-id "$session_app_id" --app-path "$session_app" --pass "$ui_pass" --picture "$work/logs/ui-session-look.png" --timeout 1800 >&2 \
+    || fail "the relayed macOS UI session (hello, start the sandbox's own build by its path, look, its picture read back)"
   sudo grep -q "ui session: adapter macos-appium at $adapter_tree started for pass $ui_pass" "$agent_log" \
     || fail "the agent's log names no UI session of macos-appium at $adapter_tree for $ui_pass"
   evidence_owner="$(sudo sh -c "stat -f %Su /var/db/symphony-ui-evidence/*/$ui_pass")"
@@ -422,7 +437,7 @@ PLIST
   sudo "$node_bin" "$adapter_folder/bin/leftovers.mjs" --expect-records --wait 60 "$pass_evidence" \
     || fail "the UI session's pass left what its adapter started or made (named above)"
   # The app and the adapter itself, by this pass's adapter folder.
-  pass_own="TextEdit.app/|$adapter_folder/bin/adapter"
+  pass_own="$session_app/|$adapter_folder/bin/adapter"
   deadline=$(($(date +%s) + 60))
   while left="$(pgrep -U "$desktop_user" -lf "$pass_own")" && [ "$(date +%s)" -lt "$deadline" ]; do sleep 2; done
   [ -z "$left" ] || fail "the UI session's pass left its app or adapter running: $left"
