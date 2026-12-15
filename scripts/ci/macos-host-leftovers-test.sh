@@ -60,6 +60,10 @@ mkdir "$scratch/root/evidence/SY-1"
 expect "a ticket's UI evidence fails" 1 "evidence/SY-1"
 
 setup
+export LEFTOVERS_AS_ROOT="false"
+expect "a refused sudo is a failure, not a clean machine" 1 "cannot run as root"
+
+setup
 export LEFTOVERS_LIST_LISTENERS="printf COMMAND\nsymphony 1 root TCP 127.0.0.1:47200\n"
 expect "a proxy listener fails" 1 "egress proxy listener"
 
@@ -68,10 +72,11 @@ export LEFTOVERS_LIST_AGENTS="echo 42 /opt/symphony/symphony-agent"
 expect "a running agent fails" 1 "a running host agent"
 
 setup
-mkdir -p "$scratch/root/Users/symphony-run-SY-1" "$scratch/root/sy/1a2b3c4d" "$scratch/root/evidence/SY-1/pass"
+mkdir -p "$scratch/root/Users/symphony-run-SY-1" "$scratch/root/sy/1a2b3c4d" "$scratch/root/evidence/SY-1/pass" \
+  "$scratch/root/evidence/SY-2" "$scratch/root/evidence/SY-3" "$scratch/root/evidence/SY-4"
 touch "$scratch/root/run/SY-1.sb"
 expect "--remove names what it removes and fails" 1 "removed what a Mac host sandbox left" --remove
-if [ -e "$scratch/root/Users/symphony-run-SY-1" ] || [ -e "$scratch/root/sy/1a2b3c4d" ] || [ -e "$scratch/root/run/SY-1.sb" ] || [ -e "$scratch/root/evidence/SY-1" ]; then
+if [ -e "$scratch/root/Users/symphony-run-SY-1" ] || [ -e "$scratch/root/sy/1a2b3c4d" ] || [ -e "$scratch/root/run/SY-1.sb" ] || [ -n "$(ls "$scratch/root/evidence")" ]; then
   echo "FAIL --remove left a sandbox folder"
   failures=$((failures + 1))
 else

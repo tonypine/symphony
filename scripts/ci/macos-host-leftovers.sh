@@ -72,21 +72,36 @@ for path in "$temp_root"/* "$control_root"/*; do
   leftover "sandbox path $path"
   [ "$remove" -eq 1 ] && $remove_path "$path"
 done
-for root in "$state_root" "$evidence_root"; do
-  $as_root find "$root" -mindepth 1 -maxdepth 1 2>/dev/null | while read -r path; do
-    echo "leftover: sandbox path $path" >&2
+# Names each of the paths (one per line) as a leftover, and removes it under --remove. The paths are
+# listed in full first, so a removal never cuts the listing short.
+report_paths() {
+  label="$1"
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    leftover "$label $path"
     [ "$remove" -eq 1 ] && $remove_path "$path"
-    echo found
-  done | grep -q found && found=1
-done
-if [ -d "$tmp_root" ]; then
-  # A file whose owner no longer exists was a sandbox user's: Claude Code's /tmp/claude-<uid>, or
-  # anything a run wrote outside its own temp folder.
-  sudo -n find "$tmp_root" -xdev -nouser -maxdepth 3 2>/dev/null | while read -r path; do
-    echo "leftover: a deleted user's file $path" >&2
-    [ "$remove" -eq 1 ] && $remove_path "$path"
-    echo found
-  done | grep -q found && found=1
+  done <<PATHS
+$2
+PATHS
+}
+
+if ! $as_root true 2>/dev/null; then
+  leftover "cannot run as root ($as_root): $state_root, $evidence_root and $tmp_root are unchecked"
+else
+  for root in "$state_root" "$evidence_root"; do
+    $as_root test -e "$root" || continue
+    if paths="$($as_root find "$root" -mindepth 1 -maxdepth 1 2>&1)"; then
+      report_paths "sandbox path" "$paths"
+    else
+      leftover "cannot list $root: $paths"
+    fi
+  done
+  if [ -d "$tmp_root" ]; then
+    # A file whose owner no longer exists was a sandbox user's: Claude Code's /tmp/claude-<uid>, or
+    # anything a run wrote outside its own temp folder. A file that goes while find walks is no
+    # failure: only what it lists counts.
+    report_paths "a deleted user's file" "$($as_root find "$tmp_root" -xdev -nouser -maxdepth 3 2>/dev/null)"
+  fi
 fi
 listeners="$($list_listeners 2>/dev/null | tail -n +2)"
 [ -n "$listeners" ] && leftover "egress proxy listener(s): $listeners"

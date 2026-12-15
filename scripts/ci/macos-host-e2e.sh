@@ -269,8 +269,9 @@ YAML
   log "agent channel at $agent_url, desktop user $desktop_user"
   sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
   sudo chmod 0755 /opt/symphony/symphony-agent
-  # One desktop lock on this Mac: the agent's desktop jobs wait for the CI steps that drive the screen (the app's
-  # end-to-end tests, the update test), and those for them.
+  # One desktop lock on this Mac: the agent's lock file (desktop jobs, UI sessions) is a link to the
+  # CI steps' (scripts/ci/desktop-lock.sh), so the agent waits for the CI steps that drive the screen
+  # (the app's end-to-end tests, the update test, the adapters' conformance), and those for it.
   ci_locks="${DESKTOP_LOCK_DIR:-$HOME/.ci-locks}"
   mkdir -p "$ci_locks" && touch "$ci_locks/desktop.lock"
   sudo ln -sfn "$ci_locks/desktop.lock" "$agent_desktop_lock"
@@ -334,9 +335,14 @@ PLIST
   [ "$(sudo stat -f %Lp /var/db/symphony-agent)" = 700 ] || fail "the agent did not make /var/db/symphony-agent 0700"
   desktop_socket="$(sudo find /var/run/symphony -name desktop.sock | head -1)"
   [ -n "$desktop_socket" ] || fail "no desktop socket for the run's sandbox under /var/run/symphony"
+  [ "$(stat -L -f %i "$agent_desktop_lock")" = "$(stat -f %i "$ci_locks/desktop.lock")" ] \
+    || fail "the agent's desktop lock ($agent_desktop_lock) is not the CI steps' ($ci_locks/desktop.lock)"
   ui_pass=e2e-ui-session
   log "stage: a relayed macOS UI session as the desktop user"
-  # Room for the session to wait for the desktop lock while a CI step holds the screen.
+  # The agent takes the desktop lock for the session, and its lock file is the CI steps' own
+  # (the link made at step 4): the session waits while another job's step holds the screen, and
+  # holds it from them while it runs. Wrapping this call in desktop-lock.sh would deadlock: the
+  # wrapper would hold the lock the agent waits for. The timeout is room for that wait.
   sudo python3 -I "$repo/scripts/ci/host-e2e/ui_session.py" --socket "$desktop_socket" --tree "$adapter_tree" \
     --bundle-id com.apple.TextEdit --pass "$ui_pass" --picture "$work/logs/ui-session-look.png" --timeout 1800 >&2 \
     || fail "the relayed macOS UI session (hello, start TextEdit, look, its picture read back)"

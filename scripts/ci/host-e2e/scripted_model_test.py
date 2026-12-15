@@ -207,10 +207,10 @@ class FakeAgent:
 
     PICTURE = ui_session.PNG_SIGNATURE + b"picture"
 
-    def __init__(self, refuse=False, ended_after=None):
+    def __init__(self, refuse=False, ended_after=None, null_result_for=None):
         self.dir = tempfile.mkdtemp(dir="/tmp")
         self.path = os.path.join(self.dir, "desktop.sock")
-        self.refuse, self.ended_after = refuse, ended_after
+        self.refuse, self.ended_after, self.null_result_for = refuse, ended_after, null_result_for
         self.requests, self.methods, self.evidence = [], [], []
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(self.path)
@@ -277,7 +277,8 @@ class FakeAgent:
                 connection.sendall((json.dumps(ended) + "\n").encode())
                 return
             note = {"jsonrpc": "2.0", "method": "$/progress", "params": {}}
-            answer = {"jsonrpc": "2.0", "id": frame["id"], "result": results[frame["method"]]}
+            result = None if frame["method"] == self.null_result_for else results[frame["method"]]
+            answer = {"jsonrpc": "2.0", "id": frame["id"], "result": result}
             connection.sendall((json.dumps(note) + "\n" + json.dumps(answer) + "\n").encode())
 
     def close(self):
@@ -317,6 +318,14 @@ class UiSessionTest(unittest.TestCase):
         with unittest.mock.patch("sys.stderr"):
             self.assertEqual(ui_session.main(["--socket", agent.path, "--tree", "a" * 40, "--bundle-id", "x", "--pass", "e2e-pass",
                                               "--picture", os.path.join(agent.dir, "p.png"), "--timeout", "5"]), 1)
+
+    def test_a_null_result_fails_the_session_by_name_not_with_a_traceback(self):
+        agent = FakeAgent(null_result_for="hello")
+        self.addCleanup(agent.close)
+        with unittest.mock.patch("sys.stderr") as stderr:
+            self.assertEqual(ui_session.main(["--socket", agent.path, "--tree", "a" * 40, "--bundle-id", "x", "--pass", "e2e-pass",
+                                              "--picture", os.path.join(agent.dir, "p.png"), "--timeout", "5"]), 1)
+        self.assertIn("ui session: ", "".join(call.args[0] for call in stderr.write.call_args_list))
 
 
 if __name__ == "__main__":

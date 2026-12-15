@@ -162,7 +162,7 @@ def main(argv=None):
     arguments = parser.parse_args(argv)
     try:
         run_session(arguments.socket, arguments.tree, arguments.bundle_id, arguments.pass_id, arguments.picture, arguments.timeout)
-    except (SessionFailed, OSError, ValueError, KeyError) as error:
+    except (SessionFailed, OSError, ValueError, KeyError, AttributeError, TypeError) as error:
         print(f"ui session: {error}", file=sys.stderr)
         return 1
     return 0
