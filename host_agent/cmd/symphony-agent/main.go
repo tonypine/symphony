@@ -99,8 +99,8 @@ func main() {
 
 	err := service.Run(func(ctx context.Context) error {
 		if *asMachine {
-			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board) agent.VM {
-				return machineVM(*vmDir, *tartPath, *vmImage, board)
+			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board, logger *log.Logger) agent.VM {
+				return machineVM(*vmDir, *tartPath, *vmImage, board, logger)
 			})
 		}
 		logger := log.New(os.Stderr, "", 0)
@@ -176,12 +176,13 @@ func caBundle(logger *log.Logger, symphonyTrust *trust.Trust, configDir string) 
 
 // machineVM is the host VM a machine owns: in tart on a Mac, in Hyper-V elsewhere (Windows). The
 // steps of making it, and the image's bytes as they download, are on the board: the installer's
-// window shows them.
-func machineVM(vmDir, tartPath, image string, board *status.Board) agent.VM {
+// window shows them. A Mac's provisioning output goes to logger.
+func machineVM(vmDir, tartPath, image string, board *status.Board, logger *log.Logger) agent.VM {
 	if runtime.GOOS == "darwin" {
 		vm := tart.New(vmDir, tartPath)
 		vm.Image = image
 		vm.Stage = board.AtVMStage
+		vm.Log = logger
 		return vm
 	}
 	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
@@ -192,7 +193,7 @@ func machineVM(vmDir, tartPath, image string, board *status.Board) agent.VM {
 
 // runMachine is a machine's agent: it owns the host VM makeVM makes, logs to logPath and to its
 // status board, and serves the status and setup pages on the loopback only.
-func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVM func(*status.Board) agent.VM) error {
+func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVM func(*status.Board, *log.Logger) agent.VM) error {
 	board := status.NewBoard(version)
 	var output io.Writer = os.Stderr
 	if logPath != "" {
@@ -214,7 +215,7 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		Hostname:   os.Hostname,
 		Machine:    machine.New(),
 		Kind:       "machine",
-		VM:         makeVM(board),
+		VM:         makeVM(board, logger),
 		Board:      board,
 		Log:        logger,
 		Executable: executable,

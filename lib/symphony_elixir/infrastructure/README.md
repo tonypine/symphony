@@ -279,7 +279,11 @@ Recording grants in the system TCC database, `/var/db/symphony-desktop-grants.js
 anchor), and installs it as a launchd daemon. A step that fails ends the script (`set -eu`) with the step,
 the command, its exit status and the tail of its stderr and stdout as the last lines of its output, which
 the machine's `tart exec` error keeps (its last 8000 bytes) and reports as the step's error
-(`host_vm.last_command` for a recreate, the report's `error` for a first creation). No timeout bounds the
+(`host_vm.last_command` for a recreate, the report's `error` for a first creation). A creation that fails
+before the script's writes are synced (its settings, its start, the script) removes the VM and its owner
+file, so the machine prepares it again by itself after its retry wait, as it does a VM that is missing; one
+whose restart fails after that keeps the VM, whose agent starts at its next boot. A script that worked has
+its output (what it installed and skipped) in the machine's log. No timeout bounds the
 script but the agent's own (`provision-desktop` stops itself after 45 minutes); WebDriverAgentMac's build
 takes several minutes; the machine then restarts the VM, so the desktop user logs in and the daemon starts at
 that boot. The agent keeps the desktop user and its auto-login at every start too. The VM's owner is kept in a

@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -110,6 +111,8 @@ type VM struct {
 	Sleep func(time.Duration)
 	// Stage, when set, hears the step of making the VM the driver is at.
 	Stage func(stage string, done, total int64)
+	// Log, when set, keeps the provisioning script's output of a creation that worked.
+	Log *log.Logger
 }
 
 // New is the host VM `symphony-host`, cloned from Image, run by tart at tartPath, its owner kept
@@ -289,14 +292,26 @@ func (v *VM) address(ctx context.Context) string {
 // and runs userData (Symphony's provisioning script) in it as root. It then restarts the VM, its
 // disk synced first: the script made the desktop user macOS logs in at boot, and installed the host
 // agent's daemon, which starts at boot (the script does not start it, so a restart never cuts the
-// agent's enrolment short).
-func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error {
+// agent's enrolment short). The script's output, a success's too, goes to Log.
+//
+// A creation that fails after the clone and before the script's writes are synced removes the VM and
+// its owner file (removeFailedVM): a VM kept with its owner but no agent would be taken for this
+// machine's own at the next prepare, and never made again. The error says why it failed, the
+// script's output with it. A restart that fails after that keeps the VM: its agent starts at its
+// next boot.
+func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) (err error) {
 	v.stage(hostvm.StageCreate, 0, 0)
 	// A job left loaded would start the VM before it has its settings.
 	v.stopVM(ctx)
 	if _, err := v.Run.Run(ctx, "", v.Tart, "clone", v.Image, v.Name); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
+	provisioned := false
+	defer func() {
+		if err != nil && !provisioned {
+			err = v.removeFailedVM(context.WithoutCancel(ctx), err)
+		}
+	}()
 	if err := v.set(ctx, settings); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
@@ -309,17 +324,41 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 	if err := v.awaitGuest(ctx); err != nil {
 		return err
 	}
-	if _, err := v.Run.Run(ctx, userData, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s"); err != nil {
+	output, err := v.Run.Run(ctx, userData, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
+	if err != nil {
 		return fmt.Errorf("provisioning the host VM: %w", err)
 	}
+	v.logf("provisioned the host VM:\n%s", strings.TrimRight(output, "\n"))
 	// Restart stops the VM hard: what the script wrote is on the disk first.
 	if _, err := v.Run.Run(ctx, "", v.Tart, "exec", v.Name, "/bin/sync"); err != nil {
 		return fmt.Errorf("provisioning the host VM: %w", err)
 	}
+	provisioned = true
 	if err := v.Restart(ctx); err != nil {
 		return err
 	}
 	return v.awaitGuest(ctx)
+}
+
+// removeFailedVM removes the VM a creation that failed with failure left, and its owner file, so
+// the next prepare makes it again. failure is kept; one that could not be removed says so too.
+func (v *VM) removeFailedVM(ctx context.Context, failure error) error {
+	v.stopVM(ctx)
+	_, deleteErr := v.Run.Run(ctx, "", v.Tart, "delete", v.Name)
+	ownerErr := os.Remove(v.ownerPath())
+	if errors.Is(ownerErr, os.ErrNotExist) {
+		ownerErr = nil
+	}
+	if deleteErr == nil && ownerErr == nil {
+		return fmt.Errorf("%w (the VM was removed, to be made again)", failure)
+	}
+	return fmt.Errorf("%w (and removing the VM it left failed: %w)", failure, errors.Join(deleteErr, ownerErr))
+}
+
+func (v *VM) logf(format string, args ...any) {
+	if v.Log != nil {
+		v.Log.Printf(format, args...)
+	}
 }
 
 // set gives the VM settings: its cores and memory, and its disk when that grows it (tart only grows
