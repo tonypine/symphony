@@ -222,6 +222,10 @@ export async function prepareAppiumHome(folder, { parent = tmpdir(), onMade = ()
   return home;
 }
 
+// The file in a session's logs that says what it started and made: {wdaRoot, wdaPort, xctestrun,
+// xcodebuild, appiumPort, appium, appiumHome}, pids and paths, null until started or made.
+export const SERVERS_RECORD = "servers.json";
+
 // runTool, waitForAnswer and spawnChild are the tools it runs, waits and starts with; tests give
 // their own.
 export async function startServers({
@@ -252,6 +256,11 @@ export async function startServers({
     join(logs, "xcodebuild.log"),
   );
   const children = [wda];
+  // What the session started and made, kept in the session's logs (SERVERS_RECORD) as it goes, so
+  // what an adapter killed before its stop left can be found and ended (leftovers.mjs).
+  const record = { wdaRoot, wdaPort, xctestrun: planned, xcodebuild: wda.pid ?? null, appiumPort: null, appium: null, appiumHome: null };
+  const keep = () => writeFile(join(logs, SERVERS_RECORD), JSON.stringify(record)).catch((error) => stage(`servers: could not keep what the session started: ${error?.message ?? error}`));
+  await keep();
   // What the session made besides its servers (its Appium home), removed when they stop.
   const removals = [];
   // The test runner app XCTest launched for WebDriverAgentMac is no child of xcodebuild's (launchd
@@ -269,8 +278,12 @@ export async function startServers({
     stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
     runner.own = await findOwnRunner({ port: wdaPort, wdaRoot, stage, runTool });
     const appiumPort = await freePort();
+    record.appiumPort = appiumPort;
     const appiumHome = await prepareAppiumHome(folder, {
-      onMade: (made) => removals.push(() => rm(made, { recursive: true, force: true })),
+      onMade: (made) => {
+        removals.push(() => rm(made, { recursive: true, force: true }));
+        record.appiumHome = made;
+      },
     });
     const appium = spawnChild(
       process.execPath,
@@ -279,6 +292,8 @@ export async function startServers({
       join(logs, "appium.log"),
     );
     children.push(appium);
+    record.appium = appium.pid ?? null;
+    await keep();
     await waitForAnswer(`http://127.0.0.1:${appiumPort}/status`, appium, "The Appium server", timeoutMs);
     stage(`servers: the Appium server answered on 127.0.0.1:${appiumPort} after ${Date.now() - startedAt} ms`);
     return { appiumPort, wdaUrl: `http://127.0.0.1:${wdaPort}`, stop };

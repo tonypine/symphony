@@ -353,13 +353,22 @@ PLIST
   evidence_owner="$(sudo sh -c "stat -f %Su /var/db/symphony-ui-evidence/*/$ui_pass")"
   [ "$evidence_owner" = "$desktop_user" ] || fail "the pass's evidence folder is $evidence_owner's, not the desktop user's ($desktop_user)"
   log "stage passed: a relayed macOS UI session as the desktop user"
-  # The pass ends only what it started, and all of it: the app, the adapter, its Appium server,
-  # xcodebuild and WebDriverAgentMac's runner, and the session's Appium home. The desktop user's
-  # other processes (on ci-macos the runner user's own, the GitHub runner among them) live on.
-  # The bracketed first letters keep the check's own command line from matching.
-  pass_processes="ps -U $desktop_user -o pid=,command= | grep -E '[/]opt/symphony/(wda-mac|adapters/macos-appium-)|[T]extEdit.app|[s]ymphony-appium-|[x]codebuild test-without-building'"
-  pass_folders="sudo find /private/var/folders /private/tmp -maxdepth 6 -name 'symphony-appium-*' -user $desktop_user 2>/dev/null | grep -q ."
-  stage "the UI session's pass left no process and no Appium home" "! { $pass_processes; } && ! { $pass_folders; }" 60
+  # The pass ends only what it started, and all of it: the app, the adapter, and what the adapter's
+  # session started and made (xcodebuild, WebDriverAgentMac's runner, the Appium server and its
+  # home), as the session's adapter-logs/servers.json names them (the adapter's bin/leftovers.mjs).
+  # Only this pass's count: the other runner's jobs share the desktop user and run their own. Each
+  # one found is named. The desktop user's other processes (the GitHub runner among them) live on.
+  log "stage: the UI session's pass left nothing"
+  node_bin="$(mise exec node@22 -- sh -c 'command -v node')"
+  pass_evidence="$(sudo sh -c "ls -d /var/db/symphony-ui-evidence/*/$ui_pass")"
+  sudo "$node_bin" "$adapter_folder/bin/leftovers.mjs" --wait 60 "$pass_evidence" \
+    || fail "the UI session's pass left what its adapter started or made (named above)"
+  # The app and the adapter itself, by this pass's adapter folder.
+  pass_own="TextEdit.app/|$adapter_folder/bin/adapter"
+  deadline=$(($(date +%s) + 60))
+  while left="$(pgrep -U "$desktop_user" -lf "$pass_own")" && [ "$(date +%s)" -lt "$deadline" ]; do sleep 2; done
+  [ -z "$left" ] || fail "the UI session's pass left its app or adapter running: $left"
+  log "stage passed: the UI session's pass left nothing"
   [ "$(id -un)" != "$desktop_user" ] || pgrep -U "$desktop_user" -f Runner.Listener >/dev/null \
     || fail "the desktop user's GitHub runner (Runner.Listener) did not outlive the UI session's pass"
   question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"

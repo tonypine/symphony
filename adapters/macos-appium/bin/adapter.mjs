@@ -32,12 +32,22 @@ const logs = mkdtempSync(join(evidenceDirectory, "adapter-logs", `${new Date().t
 const stage = host.stageLog(logs);
 
 // The driver works in screen points; the protocol speaks the screenshot's pixels.
-const pointDriver = createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logs, stage })), remote, evidenceDirectory, host, stage });
+const servers = host.startedEarly(() => host.startServers({ folder, logs, stage }));
+const pointDriver = createDriver({ servers, remote, evidenceDirectory, host, stage });
 const driver = inPixels(pointDriver, pointDriver.pixelsPerPoint);
 // A signal ends the adapter as input ending does: the driver closes first, which puts the desktop
-// user's appearance back.
+// user's appearance back. A close slower than SIGNAL_CLOSE_MS is not waited for: the servers stop
+// then, before whatever sent the signal (a cancelled CI job) kills the adapter and leaves them.
+const SIGNAL_CLOSE_MS = 3_000;
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
-  process.once(signal, () => Promise.resolve(driver.close()).catch(() => {}).finally(() => process.exit(0)));
+  process.once(signal, () => {
+    const closed = Promise.resolve(driver.close()).catch(() => {});
+    const late = new Promise((resolve) => setTimeout(resolve, SIGNAL_CLOSE_MS).unref());
+    Promise.race([closed, late])
+      .then(() => servers.stop())
+      .catch((error) => stage(`signal ${signal}: the servers did not stop: ${error?.message ?? error}`))
+      .finally(() => process.exit(0));
+  });
 }
 
 await serve({

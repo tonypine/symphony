@@ -270,7 +270,7 @@ async function fakeServers({ wdaAnswers = true, appiumAnswers = true, tools = ho
   const ended = [];
   const runTool = async (file, args) => (file.endsWith("lsappinfo") ? tools(file, args).then((apps) => apps.replaceAll(wda, wdaRoot)) : tools(file, args));
   const spawnChild = (file) => {
-    const each = { file, exitCode: null, kill: () => (each.exitCode = -9) };
+    const each = { file, pid: 9000 + children.length, exitCode: null, kill: () => (each.exitCode = -9) };
     children.push(each);
     return each;
   };
@@ -278,13 +278,20 @@ async function fakeServers({ wdaAnswers = true, appiumAnswers = true, tools = ho
     if (what === "WebDriverAgentMac" ? !wdaAnswers : !appiumAnswers) throw new Error(`${what} did not answer`);
   };
   const servers = await recordingKills(ended, () => startServers({ folder, logs, wdaRoot, stage: (line) => said.push(line), runTool, waitForAnswer, spawnChild }).catch((error) => ({ error })));
-  return { servers, said, children, ended };
+  return { servers, said, children, ended, logs, wdaRoot };
 }
 
 test("startServers records the runner listening on its port once WebDriverAgentMac answers, and its stop ends that one alone", async () => {
   const started = await fakeServers();
   assert.ok(started.servers.stop, started.servers.error);
   assert.ok(started.said.some((line) => /WebDriverAgentMac answered after/.test(line)));
+  // What it started and made is kept in its logs, for a stop that never comes (leftovers.mjs).
+  const record = JSON.parse(readFileSync(join(started.logs, "servers.json"), "utf8"));
+  assert.equal(record.wdaRoot, started.wdaRoot);
+  assert.equal(record.xcodebuild, 9000);
+  assert.equal(record.appium, 9001);
+  assert.ok(record.wdaPort > 0 && record.appiumPort > 0 && record.xctestrun.startsWith(started.logs));
+  assert.match(record.appiumHome, /symphony-appium-/);
   await recordingKills(started.ended, () => started.servers.stop());
   assert.deepEqual(started.ended, [1501], "the runner on the session's port, not 1620");
   assert.ok(started.children.every((each) => each.exitCode !== null), "xcodebuild and Appium are ended");

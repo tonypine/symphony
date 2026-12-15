@@ -275,6 +275,23 @@ jobs:
           sh scripts/ci/register-only-build.sh "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
           mix ui_adapters.conformance macos-appium --adapters-directory "$ADAPTERS_DIRECTORY"
 
+      # Every adapter session the suite opened stopped what it started: xcodebuild, WebDriverAgentMac's
+      # runner, the Appium server and its home, as each session's adapter-logs/servers.json names
+      # them (bin/leftovers.mjs). Only those count: the other runner's jobs share the desktop user.
+      # The last session may still be stopping as the suite ends, so it is given 60 s.
+      - name: Nothing left by the conformance run
+        run: node "$ADAPTERS_DIRECTORY/macos-appium/bin/leftovers.mjs" --wait 60 "$RUNNER_TEMP"/ui-conformance-macos-appium-*/
+
+      # What a failed or cancelled run left (an adapter killed before its stop) is removed, so the
+      # VM's next job starts clean. Before the evidence upload, which keeps the records.
+      - name: Remove what the conformance run left
+        if: ${{ always() }}
+        run: |
+          [ -d "$ADAPTERS_DIRECTORY/macos-appium" ] || exit 0
+          set -- "$RUNNER_TEMP"/ui-conformance-macos-appium-*/
+          [ -d "$1" ] || exit 0
+          node "$ADAPTERS_DIRECTORY/macos-appium/bin/leftovers.mjs" --remove "$@"
+
       # The suite's pictures and the adapter's logs (adapter-logs/: its stages, xcodebuild's output
       # and WebDriverAgentMac's result bundle, the Appium server's log).
       - name: Upload the suite's evidence
