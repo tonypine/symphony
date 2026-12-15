@@ -82,6 +82,10 @@ defmodule SymphonyElixir.Conductor.Facts do
   (`turn_tries/1`), and, on a ticket with sub-tickets, its `sub_tickets` as the tree's, since every
   turn on such a ticket may change them.
 
+  At every junction after Grooming, a groomed ticket's document holds `map` too when the repository
+  has one: its parts only (each one's id, kind, platforms and what it uses), what a turn that writes
+  the plan again names the plan's `parts` and a new QA check's client and platform by.
+
   Every check in the document (the ticket's and each sub-ticket's) carries, once proved, how it was
   proved (`proved_by`: `by`, the `test` or `details`, and the proof's `event_id`); a split ticket
   whose final check passed has its checks proved `by: sub_tickets` (`SymphonyElixir.Conductor.Tree`).
@@ -297,6 +301,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       earlier_tries: turn_tries(events),
       budget: budget(record, events, opts)
     }
+    |> put_plan_map(record, events, opts)
   end
 
   # The tickets under `record`, at any depth: its sub-tickets, each with its own sub-tickets. The
@@ -330,6 +335,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       earlier_tries: turn_tries(events),
       budget: budget(record, events, opts)
     }
+    |> put_plan_map(record, events, opts)
   end
 
   @doc """
@@ -438,6 +444,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     |> put_checks(events)
     |> put_open_checks(junction)
     |> put_qa_pass(junction, events)
+    |> put_plan_map(record, events, opts)
   end
 
   # Before the merge or the park, the newest QA pass that ended `pass`, with what each of its steps
@@ -566,6 +573,19 @@ defmodule SymphonyElixir.Conductor.Facts do
     case draft && payload(draft, :parts) do
       [_ | _] = parts -> Map.put(facts, :slice, Slice.build_from_parts(map, parts))
       _none -> facts
+    end
+  end
+
+  # A turn after Grooming may write the plan again: it reads the parts of the repository's map, to
+  # name the plan's `parts` and the client and platform of a new QA check by.
+  defp put_plan_map(facts, record, events, opts) do
+    case TicketPlan.groomed?(events) && map(record, opts) do
+      %RepoManifest{} = map ->
+        parts = for part <- map.parts, do: %{id: part.id, kind: Atom.to_string(part.kind), platforms: Enum.map(part.platforms, &Atom.to_string/1), uses: part.uses}
+        Map.put(facts, :map, %{parts: parts})
+
+      _none ->
+        facts
     end
   end
 

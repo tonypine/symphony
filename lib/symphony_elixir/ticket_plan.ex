@@ -112,9 +112,12 @@ defmodule SymphonyElixir.TicketPlan do
   plan names the client it drives (`part`, a part of kind `client` that the plan's parts reach,
   `SymphonyElixir.RepoManifest.Reach.trace_parts/2`) and the `platform` it is driven on, one of the
   client's (none for a client on no platform, a command line); a `part` or `platform` a kept check
-  gives is checked the same way. A plan written before plans named parts names none, and its QA
-  checks are not checked against the map. A version that leaves out `parts` or `limits` keeps the ones of the
-  version before it. Without a map neither is checked: a repository with no map plans as before.
+  gives is checked the same way. A plan that names no parts is refused, whoever writes it: a version
+  that leaves out `parts` or `limits` keeps the ones of the version before it, so only a plan
+  written before plans named parts must name them when it is written again. A stored plan is read
+  as it was written. Without a map neither is checked: a repository with no map plans as before,
+  and so do Symphony's own writes of the stored plan (its sub-tickets' identifiers, the QA state
+  check's correction), which change no part and no check.
 
   Outcomes bind: a version that removes an `outcome` check of the version before it, or changes
   its statement, is refused the same way, unless an `ask.recorded` was written after that version.
@@ -161,7 +164,7 @@ defmodule SymphonyElixir.TicketPlan do
   draft can be published as it stands. A check keeps the id an earlier draft gave it. No outcome of
   an earlier draft binds. `plan` also holds the draft's own fields (`began_at`, `answers`, `update`,
   `services`). A draft is no plan: only `write/4` makes one. With `opts[:map]` it is checked against
-  the map as `write/4` checks a plan, and it must name the `parts` it touches.
+  the map as `write/4` checks a plan.
   """
   @spec draft(String.t(), String.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, term()}
   def draft(repo_key, issue_id, plan, opts) when is_binary(issue_id) and is_map(plan) do
@@ -171,7 +174,7 @@ defmodule SymphonyElixir.TicketPlan do
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
-         :ok <- coherent(valid, unmapped(valid, earlier, map, :draft)),
+         :ok <- coherent(valid, unmapped(valid, earlier, map)),
          do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
   end
 
@@ -191,16 +194,13 @@ defmodule SymphonyElixir.TicketPlan do
     end
   end
 
-  # Against the repository's map: the plan's parts are the map's (a draft names some), and each QA
-  # check names a client the parts reach and one of its platforms (required of a check new to the plan).
-  defp unmapped(plan, earlier, map, written \\ :plan)
-  defp unmapped(_plan, _earlier, nil, _written), do: []
+  # Against the repository's map: the plan names parts, all the map's, and each QA check names a
+  # client the parts reach and one of its platforms (required of a check new to the plan).
+  defp unmapped(_plan, _earlier, nil), do: []
 
-  defp unmapped(plan, earlier, %RepoManifest{} = map, written) do
+  defp unmapped(plan, earlier, %RepoManifest{} = map) do
     case Map.get(plan, :parts) || [] do
-      [] when written == :draft -> ["the plan names no `parts`: name the parts of the repository's map it touches"]
-      # A plan from before plans named parts: nothing to check its QA checks against.
-      [] -> []
+      [] -> ["the plan names no `parts`: name the parts of the repository's map it touches"]
       parts -> mapped(plan, earlier, map, parts)
     end
   end

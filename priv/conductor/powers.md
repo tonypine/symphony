@@ -124,7 +124,10 @@ keep the `id` of every check that still stands so what was proved stays proved, 
 check no `id`. The `reason` says what you changed and why, for the person: Symphony records the
 plan as its next version with it. An outcome (a check of kind `outcome`) is what the person asked
 for: change or drop one only with the reason, and never to make a ticket pass; a plan with no
-`reason` that changes an outcome is refused. {{plan_rule}}
+`reason` that changes an outcome is refused. When the facts hold the repository's `map`, the plan
+names the `parts` of it the change touches (a plan you write without them keeps the ones of the
+version before), and a new QA check names the client it drives (`part`) and its `platform`, or
+Symphony refuses the plan. {{plan_rule}}
 
 The services (`services`). When the plan's checks need a service to be proved (a database, a
 cache, a queue), attach it: `services` is the whole list this ticket's runs start with, each a name

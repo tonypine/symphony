@@ -288,7 +288,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       reasons
     end
 
-    test "a draft names the parts it touches, each one on the map", %{map: map} do
+    test "a draft and a plan name the parts they touch, each one on the map", %{map: map} do
       assert refusal(TicketPlan.draft(@repo_key, @issue_id, Map.put(@plan, :began_at, "x"), map: map)) == [
                "the plan names no `parts`: name the parts of the repository's map it touches"
              ]
@@ -298,6 +298,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert {:ok, %{payload: %{parts: ["server"]}}} = TicketPlan.draft(@repo_key, @issue_id, %{unknown | parts: ["server"]}, map: map)
 
       # A plan is checked the same way, and without a map nothing is.
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, @plan, map: map)) == ["the plan names no `parts`: name the parts of the repository's map it touches"]
       assert refusal(TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]), map: map)) == ["part nope is not on the repository's map"]
       assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]))
     end
@@ -330,9 +331,12 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert %{parts: ["server"], limits: ^limits} = third
       assert %{parts: ["server"], limits: ^limits} = TicketPlan.current(@issue_id)
 
-      # A plan written before plans named parts names none: its QA checks are not checked.
+      # A plan written before plans named parts is read as written; written again, it names them.
       :ok = RunStore.clear()
-      assert {:ok, _old} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, unmapped_qa]}, map: map)
+      assert {:ok, _old} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, unmapped_qa]})
+      assert %{checks: [_outcome, %{id: "c2"}]} = TicketPlan.current(@issue_id)
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, @plan, map: map)) == ["the plan names no `parts`: name the parts of the repository's map it touches"]
+      assert {:ok, %{payload: %{parts: ["server"]}}} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["server"]), map: map)
     end
   end
 

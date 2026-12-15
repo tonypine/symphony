@@ -492,6 +492,21 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       refute Map.has_key?(Facts.build(ctx.record, "grooming", token_cap: nil, map: nil), :map)
     end
 
+    test "every turn after Grooming on a groomed ticket reads the map's parts, to write the plan's by", ctx do
+      refute Map.has_key?(Facts.build(ctx.record, "before_merge", token_cap: nil, map: ctx.map), :map)
+
+      plan = %{version: 1, reason: "Grooming", by: "grooming", shape: "single", layers: [], summary: "It retries.", text: "Retry.", parts: ["runner"]}
+      record!(ctx, "plan.written", Map.merge(plan, %{checks: [%{id: "c1", kind: "outcome", statement: "It retries.", type: "test", proof: "test"}], size: %{tokens: 1, runs: 1}}))
+
+      for junction <- ["message", "final_check", "before_merge"] do
+        facts = Facts.build(ctx.record, junction, token_cap: nil, map: ctx.map, records: [])
+        assert %{id: "mac-app", kind: "client", platforms: ["macos"], uses: _uses} = Enum.find(facts.map.parts, &(&1.id == "mac-app")), junction
+        refute Map.has_key?(facts.map, :connections)
+      end
+
+      refute Map.has_key?(Facts.build(ctx.record, "message", token_cap: nil, map: nil, records: []), :map)
+    end
+
     test "the trace reads the slice of the draft's parts, and the earlier round's segments when the slice stayed the same", ctx do
       # A draft that names no parts cuts no slice.
       unmapped = draft!(ctx, %{})
