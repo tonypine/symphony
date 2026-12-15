@@ -68,6 +68,15 @@ defmodule SymphonyElixir.Paths do
     Path.join(state_root(), "github_webhook_secret")
   end
 
+  @doc """
+  The file the macOS app keeps its secrets in (`MigratingSecretStore` in `SecretStore.swift`): beside
+  the packaged release's default state, where no `SYMPHONY_STATE_ROOT` moves it.
+  """
+  @spec app_secrets_file() :: Path.t()
+  def app_secrets_file do
+    Path.join([System.user_home!(), "Library", "Application Support", "symphony", @release_subdir, "secrets.json"])
+  end
+
   @spec control_url_file() :: Path.t()
   def control_url_file do
     Path.join(state_root(), "control_url")

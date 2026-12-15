@@ -1,11 +1,10 @@
 defmodule SymphonyElixir.AgentSandboxConfigTest do
   use ExUnit.Case, async: false
 
-  alias SymphonyElixir.{AgentSandboxConfig, PathSafety}
+  alias SymphonyElixir.{AgentSandboxConfig, Paths, PathSafety, StateSecrets}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Config.{Schema, SystemSchema}
   alias SymphonyElixir.Config.Schema.Workspace.Sandbox
-  alias SymphonyElixir.Infrastructure.OperatorKey
   alias SymphonyElixir.Verification.DevServerSandbox
 
   # Mirror of AgentSandboxConfig.expand_home_paths/1 for asserting against
@@ -483,12 +482,12 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
       end)
 
       {:ok, real} = PathSafety.canonicalize(link)
-      %{link: link, secrets: for(name <- ["operator-ssh", "control_token"], folder <- [link, real], do: Path.join(folder, name))}
+      names = ~w(control_token erlang_cookie secret_key_base github_webhook_secret operator-ssh hosts-tls infrastructure machine-agent/state)
+      %{link: link, secrets: for(name <- names, folder <- [link, real], do: Path.join(folder, name)) ++ [Paths.app_secrets_file()]}
     end
 
-    test "are the SSH key's folder and the control token, under the state root in use, and nothing else of it", %{link: link, secrets: secrets} do
+    test "are every credential under the state root in use, and nothing else of it", %{link: link, secrets: secrets} do
       assert AgentSandboxConfig.state_secret_paths() == secrets
-      assert Path.dirname(OperatorKey.private_key_file()) in secrets
       refute link in AgentSandboxConfig.claude_filesystem_settings()["denyRead"]
     end
 
@@ -522,17 +521,19 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
 
     # The sandbox of a run's tests, which is all of an OpenCode turn's too, its file tools included.
     test "the dev server's sandbox denies them on macOS and covers them on Linux", %{link: link, secrets: secrets} do
-      File.mkdir_p!(Path.join(link, "operator-ssh"))
-      File.write!(Path.join(link, "control_token"), "x")
+      {folders, files} = Enum.split_with(StateSecrets.paths(), &(Path.basename(&1) in ~w(operator-ssh hosts-tls infrastructure state)))
+      for folder <- folders, do: File.mkdir_p!(folder)
+      files = files -- [Paths.app_secrets_file()]
+      for file <- files, do: File.write!(file, "x")
       workspace = Path.join(Path.dirname(link), "workspace")
       File.mkdir_p!(workspace)
       profile = DevServerSandbox.profile(workspace, [workspace], [], socket_dir: workspace)
       for path <- secrets, do: assert(profile =~ ~s{(subpath "#{path}")})
 
       {args, _placeholders} = DevServerSandbox.bwrap_args(workspace, [workspace], [])
-      [_linked_key, key, _linked_token, token] = secrets
-      assert ["--tmpfs", key] in Enum.chunk_every(args, 2, 1)
-      assert ["--ro-bind", "/dev/null", token] in Enum.chunk_every(args, 3, 1)
+      real = fn path -> path |> PathSafety.canonicalize() |> elem(1) end
+      for folder <- folders, do: assert(["--tmpfs", real.(folder)] in Enum.chunk_every(args, 2, 1))
+      for file <- files, do: assert(["--ro-bind", "/dev/null", real.(file)] in Enum.chunk_every(args, 3, 1))
     end
   end
 

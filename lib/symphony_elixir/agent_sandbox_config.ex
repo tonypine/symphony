@@ -29,9 +29,8 @@ defmodule SymphonyElixir.AgentSandboxConfig do
       operator to let Symphony access them
     * shell startup files (e.g. `~/.zshrc`, `~/.bash_profile`) and shell/REPL history files
 
-  Two entries of Symphony's own state are denied wherever the state root is
-  (`state_secret_paths/0`): the SSH key of its host VMs and the control API's token. No operator
-  setting opens them. The rest of the state root is not on the list.
+  The credentials in Symphony's own state (`SymphonyElixir.StateSecrets`, the one list of them) are
+  denied wherever the state root is (`state_secret_paths/0`). No operator setting opens them.
 
   Codex command sandboxing additionally denies reads of selected runtime
   files under `~/.codex` while leaving the parent Codex process able to
@@ -72,8 +71,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   is resolved to the real folder (`real_path/1`) and lifts the folder under every name.
   """
 
-  alias SymphonyElixir.Infrastructure.OperatorKey
-  alias SymphonyElixir.Paths
+  alias SymphonyElixir.StateSecrets
 
   @codex_profile "workspace_write"
   @codex_tool_output_token_limit 4096
@@ -215,13 +213,12 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   def deny_read_paths, do: @deny_read_paths
 
   @doc """
-  What an agent may never read of Symphony's own state, under the state root in use
-  (`SYMPHONY_STATE_ROOT` included): the folder of the host VMs' SSH key and the control token's file.
-  Each is named as configured and, where links lead elsewhere, by its real path too.
+  What an agent may never read of Symphony's own state: `SymphonyElixir.StateSecrets.paths/0`, under
+  the state root in use (`SYMPHONY_STATE_ROOT` included). Each is named as configured and, where links lead elsewhere, by its real path too.
   """
   @spec state_secret_paths() :: [Path.t()]
   def state_secret_paths do
-    for path <- [OperatorKey.directory(), Paths.control_token_file()],
+    for path <- StateSecrets.paths(),
         form <- [path | canonical_absolute_path_variants(path)],
         uniq: true,
         do: form

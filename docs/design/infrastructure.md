@@ -304,7 +304,7 @@ host keys every VM of the image shares, has sshd take public keys only, from eve
 a known password), and turns Remote Login on; a failed step fails the provisioning. The VM's agent reports its SSH
 host key, which Symphony pins, so a recreated VM needs no trust on first use. While a VM is replaced the old one's agent
 still reports: its access counts for nothing until the agent the new script's token enrols reports its own.
-No agent run on the Mac may read that key or the control token (`AgentSandboxConfig.state_secret_paths/0`). Each session's start (who, the
+No agent run on the Mac may read that key, or any credential in the state root that leads to it (`SymphonyElixir.StateSecrets`). Each session's start (who, the
 command) is on the infrastructure ledger before ssh runs, and its exit status after; a launcher that is killed records no end, so a session without one may be open
 or over. A VM made before this has
 no such user: recreate it. Linux and Windows host VMs have none.
