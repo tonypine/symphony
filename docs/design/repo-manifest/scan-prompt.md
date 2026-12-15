@@ -1,9 +1,9 @@
 # Map this repository
 
 You are mapping a repository for Symphony, which runs coding agents on it. Your result is the
-repository's manifest: what the repository ships, what those products need to run in
-production, how to prepare a machine for it, and which commands format, lint, type-check and
-test a change. Symphony runs those commands for the coding agents, as written, many times a day.
+repository's manifest: the architecture map (what the repository is made of, how its parts
+connect, which end-to-end tests cover them and who owns every file), how to prepare a machine for
+it, and which commands format, lint, type-check and test a change. Symphony runs those commands for the coding agents, as written, many times a day.
 
 Symphony has already read what the repository declares and gives it to you as `facts.json`
 (the path your task names): every module its workspaces declare (packages, Gradle modules, Mix
@@ -57,24 +57,38 @@ send you findings: fix each, in the same session.
    - the README, CONTRIBUTING, AGENTS.md and CLAUDE.md sections on setup, checks and tests.
    If the repository has no code yet (only docs, or nothing), write `status: empty` with what
    you can cite, and stop. Otherwise copy the facts' `hash` into `facts_hash`.
-2. **Products.** What the repository ships, each built from one module (`path`, as the facts
-   give it; `.` for the root). Only these kinds:
-   - `frontend`, with its `platform` (`web`, `android`, `ios`, `macos`, `windows`, `linux`): an
-     interface a person uses. Every app the repository builds counts, a demo or catalog app
-     included.
-   - `backend`, with its `roles` (`api`, `worker`, `scheduled`): a server written here. Count
-     programs, not jobs: one program that answers requests, runs background work and runs
-     things on a timer is one backend with roles `[api, worker, scheduled]`; an API and a worker
-     started as separate programs are two backends.
-   - `cli`: a command-line tool people install or run.
-   - `library`: a package the repository publishes for others to install (npm, PyPI, Hex,
-     Maven), shown by a publish config or workflow. An internal package is not one.
-   Internal packages and modules, build logic, scripts, git hooks and CI helpers are not
-   products. Add `build`, `artifact`, `app_ids` and `port` when the repository states them.
-3. **Services.** Every program the products need but the repository doesn't write, from compose
+2. **The map: parts.** What the repository is made of, each an entry of `parts` with a dash-case
+   `id` (unique across parts and scenarios), its `kind` and the `paths` it owns. Only these kinds:
+   - `client`: an interface a person uses (an app, a site, a command-line tool), with the
+     `platforms` it runs on (`web`, `ios`, `android`, `macos`, `windows`, `linux`; none for a
+     command line). Every app the repository builds counts, a demo app included.
+   - `service`: a server written here; `worker`: a program that runs background work (count
+     programs, not jobs: one program that answers requests and runs jobs is one service).
+   - `library`: code other parts build with (`uses`), published or not.
+   - `catalog`: a Storybook or gallery that shows other parts' components one by one; `catalogs`
+     names the parts it shows. It is QA's instrument, never a subject.
+   - `database`, `queue`, `cache`: a store, its stock image under `service` when the repository
+     does not build it; `runtime`: what other parts run inside (an image, a VM); `external`: a
+     system the repository talks to and does not ship, with its `stand_in` part when the
+     repository has one.
+   Then, each from evidence: `uses` (built with), `runs_in`, `ships_with` (delivered inside
+   another part) or `delivery` (`release`, `deploy`, `store`, `publish`, `none`): a client,
+   service, worker or catalog has exactly one of the two, and every `ships_with` chain ends at a
+   `delivery`. `framework`, and `build` per platform (`platform`, `run`, `artifact`) when the
+   repository states them.
+   **Ownership.** Every file the repository tracks has exactly one owner: the part, `shared`
+   entry, scenario (its `test_files`) or `unmapped` entry whose matching path is the longest (a
+   plain path beats a glob as long). Claim a part's own directories; give what no part owns
+   (docs, CI config, repo tooling) a `shared` entry with the parts a change to it reaches
+   (`reaches: []` for docs: they reach nothing). Two claims as long as each other on one file is
+   an error: make one longer. Tests of a part sit in the part's paths; they reach nothing.
+   **Connections.** Each `from>to` once, with its `protocol` (`http`, `grpc`, `file`, …): who
+   calls whom at run time, from config, clients and env files. An API change reaches every client
+   connected to it, so a missing connection is a client QA never sees.
+3. **Services.** Every program the parts need but the repository doesn't write, from compose
    files, CI `services`, test fixtures and deploy files: its `name` (from the schema's list),
    `version` and `port` as pinned, and `required_by`: each stage that needs it (`tests` with the
-   products whose tests connect to it, `qa` for a product's app running, `live` when deploy files show
+   `parts` whose tests connect to it, `qa` for a part's app running, `live` when deploy files show
    it).
 4. **Toolchain: the workspace.** One toolchain for the whole repository.
    - `runtimes`, `install` (toolchain installs, the frozen lockfile install, generation the
@@ -114,52 +128,60 @@ send you findings: fix each, in the same session.
    - `dependents: true` when a change to a module must also run the tests of the modules that
      depend on it (screenshot tests of the apps using a design system); Symphony takes the
      dependents from the facts pack.
+   - Every test runner's `test_files` names the test files of the parts it tests: Symphony reads
+     them as tests, which reach no part.
    - `when` for what else calls for the runner: the script a shell test covers.
    - `before`: steps each run needs (migrate, seed), from CI or the test scripts. Services go
      under `services` with stage `tests`. `secrets`: values CI takes from its secrets.
    - `toolchain.wider` only when the repository says which changes call for a larger run.
    - Tests that need the whole app running (Playwright, Cypress, XCUITest, Espresso, Maestro,
-     Detox) are never a test runner: they are the product's end-to-end suite (step 7), and in
-     `ci` as `box: e2e`. Others that need the app running and are no product's suite (contract
+     Detox) are never a test runner: they are a scenario (step 7), and in
+     `ci` as `box: e2e`. Others that need the app running and are no scenario (contract
      tests against a running server) go to `unmapped` with "needs the app running", and in `ci`
      as `box: app`.
    - Resolve every `unclassified` entry: an `ignore` glob, a check or runner whose globs cover
      it, or `unmapped` with the reason.
-7. **Running and testing each product.** On the product it is about, each only when the
+7. **Running, driving and testing each part.** On the part it is about, each only when the
    repository gives a way:
-   - `app`: how the product comes up, from the repository's compose file, dev scripts or its
+   - `app`: how the part comes up, from the repository's compose file, dev scripts or its
      end-to-end CI job: `prepare` (env, migrations, seed), `start`, `foreground` when start
-     doesn't return, `ready`, `services` it needs started, `needs` (other products whose app
-     must run first), its `host` and `requires`. `env` holds stand-ins and fixtures only, never a
-     secret's value; `secrets` names them.
-   - `ui`: how QA's tools drive it. `adapter` only when not the platform's default (web:
-     `web-playwright`, macOS: `macos-appium`, Android: `android-appium`); `target`: `base_url` for
-     web, `bundle_id` for macOS, `app_package` for Android. For a web product,
+     doesn't return, `ready`, `services` it needs started, its `host` and `requires`. What must
+     run first is what it connects to (`connections`), never a list of its own. `env` holds
+     stand-ins and fixtures only, never a secret's value; `secrets` names them.
+   - `ui`, keyed by platform (one entry per platform the part runs on): how QA's tools drive it
+     there. `adapter` only when not the platform's default (web: `web-playwright`, macOS:
+     `macos-appium`, Android: `android-appium`); `app_id`: the web app's base URL, the macOS or
+     iOS bundle id, the Android package. Each part's `app_id` is its own on a platform; a catalog
+     launched through another part's bundle names the program it runs there
+     (`target.executable`, a path inside the bundle). For a web part,
      `target.test_id_attribute` is the attribute its markup gives test ids with: a
      `testIdAttribute` set in a Playwright config wins; else the one of `data-testid`, `data-cy`,
      `data-test`, `data-qa` the app's own markup uses most (Cypress projects use `data-cy`).
      Leave it out when that is `data-testid`, the default. Never on macOS or Android, which read
      `accessibilityIdentifier` and `resource-id`.
-   - `catalog`: where its components are seen one by one: a Storybook (`kind: storybook`), a
-     gallery app (`kind: gallery`, its `product`, `launch_args`) or a page (`kind: url`,
-     `url_template`).
-   - `e2e`: its one end-to-end suite, from its config and the CI job that runs it: `tool`
-     (`playwright`, `cypress`, `xcuitest`, `espresso`, `maestro`, else `other`), the `run` line
-     from the product's `path` that runs the whole suite, `needs` (`desktop` for a suite that
-     drives a desktop app's windows, `emulator` for Android), and `test_files`: the globs of the
-     suite's own files when they sit outside every test runner's sources (an Xcode UI test target
-     no package builds, a `e2e/` folder only the suite's tool reads). One map: a product with two
-     suites names the one its pull requests are gated on, and the other goes to `unmapped`.
+   - `catalog`, on a catalog part (or a client drawing its own): where components are seen one by
+     one: a Storybook (`kind: storybook`), a gallery app (`kind: gallery`, `launch_args`,
+     `draw_args`) or a page (`kind: url`, `url_template`).
+   - `scenarios`: each end-to-end suite, from its config and the CI job that runs it: its `id`,
+     what it `covers` (parts, or `from>to` connections), `tool` (`playwright`, `cypress`,
+     `xcuitest`, `espresso`, `maestro`, else `other`), the `run` line that runs the whole suite
+     (and its `dir`), `needs` (`desktop` for a suite that drives a desktop app's windows,
+     `emulator` for Android), its `workflow` when CI runs it, and `test_files`: the globs of the
+     suite's own files (an Xcode UI test target no package builds, an `e2e/` folder only the
+     suite's tool reads).
 8. **Actions.** Commands an agent runs on purpose, from the repository's scripts and docs:
    re-record screenshots, regenerate a client, create a migration. Each with one line on when
    to use it.
-9. **CI.** One entry per check a pull request shows: every box it covers (`boxes`), the products it is about when not all,
-    trigger, `shards` when it runs split in parts, and `pushes_commits` when the job commits
-    fixes itself.
+9. **CI.** One entry per check a pull request shows: every box it covers (`boxes`), the `parts`
+    it is about when not all, trigger, its `workflow` and `job`, `shards` when it runs split in
+    parts, and `pushes_commits` when the job commits fixes itself. Every workflow is a `ci`
+    entry's, a scenario's or `unmapped`; in a workflow pull requests run, list every job (a job
+    calling a reusable workflow is covered by that workflow's entries).
 10. **Validate.** Run `uv run --with pyyaml --with jsonschema python
     /Users/tonypine/repos/symphony/docs/design/repo-manifest/validate.py <your manifest>` and
     fix what it reports until it prints `valid`. Quote any YAML string holding `: ` or `#`.
-    Then run Symphony's check, the command your task names (it checks the manifest against the
+    Then run Symphony's check, the command your task names (it checks the map's rules and every
+    file's single owner against the files the repository tracks, the manifest against the
     facts, then runs each command once on one real file), and treat what it prints as findings:
     - fix the entry the finding names, from the evidence; reread the file it cites;
     - when the finding shows the command cannot work as written and no file gives a better
@@ -172,7 +194,7 @@ send you findings: fix each, in the same session.
 
 After the manifest, write `report.md` beside it, at most 40 lines:
 
-- the products you listed, one line each, and any module you considered and left out;
+- the parts you listed, one line each, and any module you considered and left out;
 - what you were unsure of, and anything in CI that looks mistaken;
 - each `unclassified` entry and what you did with it;
 - facts that look wrong (a parser misread), so Symphony's parsers can be fixed;
@@ -181,5 +203,7 @@ After the manifest, write `report.md` beside it, at most 40 lines:
 
 ## Schema
 
-The manifest, written in YAML, is version 6 and must validate against the JSON Schema in
-`priv/manifest.schema.json` at the repository root.
+The manifest, written in YAML, is version 7 and must validate against the JSON Schema in
+`priv/manifest.schema.json` at the repository root, and keep the map's rules
+(`SymphonyElixir.RepoManifest.MapRules`, docs/design/repo-manifest/README.md): references resolve,
+no cycle in `uses`, `runs_in` or `ships_with`, one owner per file.

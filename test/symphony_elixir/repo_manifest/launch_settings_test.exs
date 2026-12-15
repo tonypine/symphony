@@ -15,7 +15,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
 
   defp effect(fields \\ %{}), do: Map.merge(%{env: %{}, arguments: [], route: nil}, fields)
 
-  defp product(settings), do: %Product{name: "App", kind: :frontend, path: ".", platform: :macos, ui: %Ui{target: %{bundle_id: "dev.app"}, launch_settings: settings}}
+  defp product(settings), do: %Product{name: "App", kind: :frontend, platform: :macos, ui: %Ui{target: %{bundle_id: "dev.app"}, launch_settings: settings}}
 
   defp closed(description, values), do: %{description: description, values: values, pattern: nil, directory: nil, effect: nil}
 
@@ -67,6 +67,6 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
 
     assert LaunchSettings.values(app(), "page") == ["home", "tickets"]
     assert LaunchSettings.values(app(), "ticket") == []
-    assert LaunchSettings.describe(%Product{name: "Lib", kind: :library, path: "."}) == []
+    assert LaunchSettings.describe(%Product{name: "Lib", kind: :library}) == []
   end
 end

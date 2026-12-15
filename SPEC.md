@@ -703,7 +703,20 @@ path and its gaps, `major` or `minor`, with each major gap of the trace before m
 closed or open), a draft with an open major gap is drafted again, and one with none is written as
 `plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
 next draft reads). An ask, a message or an answer in a person's own words that comes after the newest
-draft's turn began is drafted again before anything is published. After 5 traces, or two in a row that
+draft's turn began is drafted again before anything is published. When the repository has an
+architecture map, Grooming's facts hold it (`map`) and the draft names the `parts` it touches,
+which Symphony refuses when the map does not hold one, and each new `qa_step` check names the client
+it drives (`part`, a client the parts reach) and its `platform`, so it names a QA pass the plan's
+parts reach. Every plan the Conductor writes is checked the same way, at Grooming and at every later
+turn, whose facts hold the map's parts: a version that leaves `parts` out keeps the ones before it,
+and a stored plan written before plans named parts is read as written; the trace's facts hold the `slice`
+the parts cut (`RepoManifest.Slice`: the parts and what reaches them, every connection touching them
+in both directions, the scenarios crossing them and each part's delivery), which it walks one
+segment per connection and part, and, when an earlier draft was traced on the same slice, that
+trace's segments with their evidence (`earlier_round`, flagged where it found a gap, never the gap's
+words) and what the redraft changed, so it re-checks only those. An unproved gap closes only by a
+proof in the ticket or a limit the plan states (`limits`), never by naming another ticket. Code
+Review's prompt holds the slice its diff cuts. After 5 traces, or two in a row that
 left 2 or more open major gaps and no fewer than the trace before, Symphony asks the person one question
 (go on with the plan as it stands, trace it again, or their own words). No step that stops before the
 plan is written leaves a run behind, in the run history or on the ticket. A step that writes neither a
@@ -734,7 +747,7 @@ it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `test
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
 statement a version changed counts only the proofs and waivers recorded after that version), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
-`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), its `size` and, for a split, its `sub_tickets`; the
+`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`, at most 30; asked for only against a map that places changes and Symphony can read: a refused manifest holds the repository's runs at the dispatch gate, never its plans) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
 something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
@@ -1620,7 +1633,7 @@ Fields:
   - A QA pass runs the project's server as a product of its manifest. A `macos_app` pass the
     ticket's plan marks live (a QA check QA walks whose setting is the live server, a `qa:live` or
     `qa:fixture` label overriding) counts as running it, for the unprovable rule, when the
-    manifest's macOS product needs another product (`app.needs`). Nothing else decides a live pass
+    manifest's macOS client connects to another part with an app environment (`connections`). Nothing else decides a live pass
     or a server start: no word in a ticket or walkthrough and no changed path.
   - A file that sets the retired `dev_server.runs` is migrated: the key is removed, and with
     `every_qa_pass` or `live_qa_pass` so is `verification.dev_server`, since that server never ran
@@ -2394,7 +2407,15 @@ Every QA pass goes to a host (`SymphonyElixir.RemoteRuns.QaPass`); a repository 
 Symphony's loader refuses holds it and its coding runs ("Invalid manifest", with the loader's
 problems) until a push to the base branch changes the manifest; a branch's push that changes the
 manifest into one the loader refuses is refused with the same problems, so no pull request
-carries one. Its guards run in Symphony first, on
+carries one. The loader reads the manifest as an architecture map (version 7): `parts` (dash-case
+ids, closed kinds and platforms, the paths each owns), `connections`, `scenarios` and `shared`
+paths; it upgrades an older version in memory, and refuses a map whose references do not resolve,
+whose ids repeat or whose kinds and platforms do not fit, naming the place and the part. A push,
+and `manifest_check` in a git workspace, also check the map against the tree: every tracked file
+has one owner (the longest matching path; scenarios may share a test file, and a change to it
+reaches each), every workflow is mapped, and no claimed path matches nothing; a push is refused
+only for the problems its branch adds, compared file by file with the tree it forked from (its
+merge-base with the base branch). Its guards run in Symphony first, on
 Symphony's clone of the repository at the PR
 head, fetched from the PR's branch, or from the PR's own head (`refs/pull/<number>/head`) when its
 branch is not known (`QaVerification.run_on_host/2`): the PR and CI checks, a carried pass, the
@@ -2404,7 +2425,12 @@ workspace is re-synced: a local "nothing to verify" GitHub's diff disagrees with
 clone's origin once, reads the head again and decides again, and one that still disagrees pauses
 the ticket. A head the clone cannot fetch is the run's error, retried as a failed run. A guard that ends the pass
 records its outcome and dispatches nothing. A pass
-that goes is placed by the manifest (`RepoManifest.placement/2`): no host of the first place's kind holds
+that goes is placed by the platforms of its passes, the clients the change reaches
+(`RepoManifest.placement/3`: an Android pass the emulator, a macOS app's pass a Mac's desktop, a
+command line or web pass Linux), a coding run by the parts its change and its plan's `parts`
+reach, the end-to-end scenarios that will run and, for a rework, the hosts of the QA passes that
+failed (a backend-only change goes to Linux; a branch with no change, plan parts or failed pass
+takes the repository's placement, `placement/2`): no host of the first place's kind holds
 it ("no enrolled host takes linux runs"), one that lacks a capability its products need holds it as "No host
 with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
 the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps of `phases.qa`
@@ -2504,10 +2530,11 @@ Fields:
   `1800000`)
   - The QA agent session. Its harness, provider, model, effort and command are the `qa` run
     kind's (`runs.qa`, Section 5.4.8c).
-- `skip_globs` (list of strings, default `[]`): extra paths that, like docs and tests, never need
-  QA.
-- `playbooks` (map, default `{}`): per-kind overrides. A built-in kind takes `paths` and
-  `enabled`; a new kind needs `paths` and `prompt`. The built-in `macos_app` kind also takes
+- `skip_globs` (list of strings, default `[]`): extra paths that count for nothing in QA's
+  reach, as docs and tests do.
+- `playbooks` (map, default `{}`): per-kind overrides. A built-in kind takes `enabled` (its
+  `paths` are ignored: the repository's map decides what it drives); a new kind needs `paths` and
+  `prompt`, and runs when a changed file matches them. The built-in `macos_app` kind also takes
   `build` and `app`, and is off unless both are set; the app a pass drives is the one its
   manifest product builds and starts, so neither command runs. It takes `appearance` (`light` or
   `dark`, default `dark`) and `window_width` and `window_height` (points, 320..8192, defaults
@@ -2581,17 +2608,30 @@ The QA agent:
   request's CI on a proof's account: the proved steps reach the QA agent as proved, named with their
   tests, and QA does not walk them.
 - QA selection is deterministic and runs before any agent: a `qa:skip` label skips; a
-  `qa:<kind>` label selects that playbook; a diff that only touches docs, tests or `skip_globs`
-  skips; otherwise playbooks are selected by their trigger paths, and the `cli` playbook also by a
-  `## User walkthrough` section in the issue. No selected playbook means skip. The built-in `cli`
-  playbook triggers on `bin/**`, `lib/symphony_elixir/cli.ex` and `lib/mix/tasks/**`; the built-in
-  `macos_app` playbook on `**/*.swift`, `**/Info.plist`, `**/*.xib`, `**/*.storyboard` and
-  `**/*.xcassets/**`; the built-in `android_app` playbook on `**/*.kt`, `**/*.java`,
-  `**/AndroidManifest.xml`, `**/src/main/res/**`, `**/*.gradle.kts` and `**/*.gradle`, with
-  `**/src/test/**` and `**/src/androidTest/**` counted as tests; the built-in `web` playbook on
-  `lib/*_web/**`, `lib/*_web.ex`, `priv/static/**`, `assets/**` and `.heex`, `.html`, `.css`,
-  `.scss`, `.jsx`, `.tsx`, `.vue` and `.svelte` files. Symphony's own QA machinery (the playbooks' instructions, the host drivers) triggers
-  none of them: the installed Symphony runs the pass, so it cannot show a change to itself.
+  `qa:<kind>` label selects that playbook; otherwise QA covers every client the change reaches on
+  the repository's map (`.symphony/manifest.yml`, `RepoManifest.Reach`), one pass per client and
+  platform, never a default and never a guess. Each changed file goes to its owning part (the
+  longest matching path); the change reaches every part that uses, runs in or catalogs a reached
+  one, and every part with a connection to one (an API change reaches its clients). A test file, a
+  `shared` entry reaching nothing (docs) and a `skip_globs` path reach no part. A built-in playbook
+  runs for the passes on its platform (`cli`: a client on no platform; `macos_app`: `macos`;
+  `android_app`: `android`; `web`: `web`); the catalogs that show a reached part of the pass's
+  client on its platform are the pass's instrument, every one, and a catalog is never a pass's
+  subject: a change reaching only a catalog gets machine checks only. The `cli` playbook also runs
+  for a `## User walkthrough` section in the issue. A change reaching no client is skipped. With no
+  map, or a map that owns none of a changed file, every enabled playbook runs, the reason saying
+  why, and walks every QA check of the plan, in each pass when labels pick several: no check is
+  routed by client or listed as not covered, since nothing placed the change. The reach (parts, passes and catalogs) is recorded on the ticket (`reach.traced`). A change
+  reaching several clients or platforms gets one QA run per pass, one after another, each placed by
+  its platform with its own playbook and catalogs, and the playbooks no pass names in one run more;
+  each pass's verdict is recorded (`qa_pass.judged`). The ticket's verdict combines them: a pass
+  whose change did not build sends it to `Rework`; else the worst verdict (fail, blocked,
+  inconclusive) is the ticket's, naming its pass, and all passed is a pass. A pass that does not
+  end (held, or its run failed) ends the QA run there; the next QA run runs every pass again, since
+  verdicts bind to the head. A plan's QA check that names its client and platform (`part`,
+  `platform`) is walked by that pass alone, one that names none by every pass; one whose client and
+  platform no pass of the change drives is walked by none, listed on the verdict as not covered,
+  and stays open, so the ticket does not merge until a pass proves it or the plan changes.
 - Every QA pass MUST run on a host, never on the Symphony host, where PR code would run with the
   operator's access. Its agent drives each product through the `ui_*` tools the runner serves,
   each through the product's UI adapter: `web-playwright` (a browser on the product's `app`),
@@ -3071,6 +3111,11 @@ not require recognizing or validating extension fields unless that extension is 
   - Every `claude` run starts with `CLAUDE_CODE_FORK_SUBAGENT=0`, on this host and on a worker: a
     run never forks itself (a fork copies the session's whole context and reads it again on each
     call).
+  - Every `claude` run of every kind (implementation, review, QA, Conductor, plan trace) starts
+    with none of the operator's personal Claude context: `--setting-sources ""` (no user, project
+    or local settings, nor the CLAUDE.md files they bring) and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+    (no auto-memory), on this host and on a worker. The project's instructions reach it in its
+    prompt (`prompts.include_project_guides`).
   - A `claude` run whose provider is `openrouter` also starts with
     `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, `ANTHROPIC_AUTH_TOKEN` set from the
     `OPENROUTER_API_KEY` environment variable of the Symphony process, an empty
@@ -3433,9 +3478,10 @@ shell: it fails, naming them, while a check of the ticket's plan that a test or 
 is open, and passes at once for a ticket with no plan; the second coding run in a row it (or the
 handoff itself) refuses, with no new plan version and no waiver in between, pauses the ticket on a
 question to the person (send it back, waive the checks and pass it on, cancel). `e2e_tests`
-(End-to-end tests) runs the whole end-to-end suite (`products[].e2e` in the repository's manifest)
-of every product the change touches, and of every product with one when the manifest itself
-changed, and is skipped otherwise; a suite that needs the desktop runs only as a desktop job of a
+(End-to-end tests) runs the whole suite of every end-to-end scenario with a `run` line
+(`scenarios[]` in the repository's manifest) that the change reaches: one covering a part that owns
+a changed file or uses one that does, or a connection with such a part at an end, or whose own test
+files changed; every one when the manifest itself changed, and none otherwise; a suite that needs the desktop runs only as a desktop job of a
 macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
 run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
 suite is the ticket's: the step never runs it again on the commit the ticket branched from, whose
@@ -3715,7 +3761,10 @@ The poller:
   (`GET repos/{owner}/{repo}/rules/branches/{branch}`) and branch protection
   (`GET repos/{owner}/{repo}/branches/{branch}`, unless its enforcement is `off`). Once every
   required check reported and passed, the head is ready to land while checks the branch doesn't
-  require are still queued or running. A failed check still holds it, required or not. When the
+  require are still queued or running, so a check that must hold the merge (a scenario's
+  end-to-end workflow, `scenarios[].workflow`) is required on the branch; the workflow runs on
+  every pull request and skips its end-to-end job, which a gate job reads as passed, when
+  `mix manifest.reached_scenarios` says the change reaches none of what the scenario covers. A failed check still holds it, required or not. When the
   branch requires no check, or the read fails (logged as `Could not read the required checks of
   <branch>; waiting on every check`), the landing waits on every check as above. The poller
   records the head it last saw ready to land for each `Merging` issue, and the orchestrator
@@ -3919,9 +3968,9 @@ every published build.
   failed test or prints an error line of its own; a gate that only sums up the others is not) its page, its failed step with a link to the step's log, the tests the step's own lines name
   as failed (read by the test runners' readers: ExUnit, `go test -json`, `xcodebuild`) with their
   `file:line`, assertion or message and code line, the totals, and the commands that run those tests
-  again (`mix test <file:line>`, `go test -run`, and for an XCUITest test the `e2e.run` line of the
-  manifest's product whose suite's `-scheme` is the test's target with `-only-testing`, as
-  `run_e2e_tests` runs it, or a line saying no product's suite has that target); for a step that names no failed test, its first
+  again (`mix test <file:line>`, `go test -run`, and for an XCUITest test the `run` line of the
+  manifest's scenario whose suite's `-scheme` is the test's target with `-only-testing`, as
+  `run_e2e_tests` runs it, or a line saying no scenario's suite has that target); for a step that names no failed test, its first
   error line and the end of its own lines. Then what done means. A run whose
   jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
   configured for file nothing.
@@ -4055,8 +4104,9 @@ Rules:
 - **Verdicts bind to a head.** Code Review and QA verdicts are recorded against the head SHA they
   judged. A mechanical `CI Fix` re-binds the verdict to the repaired head; `Rework` invalidates it,
   so the new head is reviewed again.
-- **QA skip.** Code Review's approve carries a recorded run-or-skip decision: a diff whose paths are
-  all docs, tests or `auto_review.skip_globs` skips QA; any other diff runs it. A diff with no
+- **QA skip.** Code Review's approve carries a recorded run-or-skip decision: a diff that reaches
+  no client on the repository's map (docs, tests, `auto_review.skip_globs`, a part no client
+  reaches) skips QA; any other diff runs it. A diff with no
   changed path is no change at all and MUST NOT skip QA: the Code Review approve and the QA run pause
   the ticket on a `Needs Decision` hold instead, with no verdict and no move.
 - **No run without the pull request.** A ticket in `Code Review`, `QA`, `CI Fix`, `Rework` or
@@ -5499,8 +5549,8 @@ A coding run follows Symphony's own step list (`SymphonyElixir.StepList`), the s
 repository; no repository and no `symphony.yml` changes it (`phases` takes no coding kind). The
 repository supplies only the commands, through its manifest's toolchain boxes. Implementation:
 `prepare`, `code` (delegated), `fast_checks`, `types`, `build`, `tests_last_failures`,
-`tests_changed`, `tests_related`, `tests_wider`, `e2e_tests` (only when a product declares a
-suite), `plan_checks`, `handoff` (delegated); every machine step returns to `code` on failure.
+`tests_changed`, `tests_related`, `tests_wider`, `e2e_tests` (only when a scenario has a run
+line), `plan_checks`, `handoff` (delegated); every machine step returns to `code` on failure.
 Rework reads the open findings first (`findings`) and enters at `code`, as Review Feedback does;
 CI Fix enters at `fix`, runs `failed_check` after the wider tests and hands off with no plan check.
 A step bound to a box runs when an entry of that box applies to the changed files; a box the
@@ -5517,9 +5567,9 @@ lockfile and any tool versions file for every step; for a box step, the files it
 name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (its configuration,
 which a tool reads where it runs) and, for an entry whose scope the manifest does not state (a
 check's `files` state it only when its command is given them, `{files}` or `{sources}`), every
-file under its `dir` but an end-to-end suite's own files (`products[].e2e.test_files`); no file
+file under its `dir` but an end-to-end suite's own files (`scenarios[].test_files`); no file
 the toolchain ignores; for
-`e2e_tests`, the paths of the products whose suites it runs. A step whose inputs no file states
+`e2e_tests`, the dirs of the scenarios whose suites it runs. A step whose inputs no file states
 (`tests_last_failures`, Symphony's own steps) always runs, as does a step whose last end since is a
 failure or a pause (a person's "Run it again"). An end-to-end suite's own files are no source of
 the related tests tier.
@@ -6062,7 +6112,7 @@ Scoped GitHub tool extension contract:
   names: the service picks the tests from the files' own contents, MUST run the whole target when it
   cannot read them all, and MUST NOT count a file the host does not build, or may not build, as run.
 - `run_e2e_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST
-  take a product of the repository's manifest and 1 to 10 XCUITest tests (`<Class>/<test>` or
+  take a scenario of the repository's manifest and 1 to 10 XCUITest tests (`<Class>/<test>` or
   `<Class>`, nothing that is not a Swift name), MUST run only an XCUITest suite that needs the
   desktop, as `-only-testing:<scheme>/<test>` after the suite's own line, after the manifest's
   `prepare` commands and as a desktop job of the macOS host, the way the End-to-end tests step runs
@@ -6088,7 +6138,8 @@ Scoped GitHub tool extension contract:
   MUST validate the repository manifest of the session's workspace, as the file is on disk, with
   the loader Symphony reads a manifest with, and return whether it is accepted, each error with its
   place in the document, and for an accepted manifest what Symphony derives from it (the toolchain,
-  the entries of each step of the coding step list, the products and their services). It MUST be
+  the entries of each step of the coding step list, the map's parts, connections and scenarios,
+  the products and their services), checking the map against the workspace's tree when git can list it. It MUST be
   able to return the manifest's format reference and schema with no workspace. A `run_checks` or
   `run_tests` answer that ran nothing because no manifest entry applies MUST say what it looked for
   and SHOULD name this tool.
@@ -6096,15 +6147,26 @@ Scoped GitHub tool extension contract:
   is: the runner accepts a regular file under the run's workspace or the sandbox's temp folder, and
   its bytes, never its path, travel to Symphony with the call. Symphony MUST keep them under the
   size and type checks of any artifact and MUST NOT read a path the sandbox names.
-- `ticket_events`, `ticket_record`, `ticket_plan` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
-  and take no ticket argument; every run kind gets all four. `ticket_repo` MUST read the repository
+- `ticket_events`, `ticket_record`, `ticket_plan`, `ticket_items` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
+  and take no ticket argument; every run kind gets them. `ticket_items` MUST only read the items
+  (`item.recorded`) the session's run kind must answer, each with its state (`open`, or `answered`
+  with the answer and its evidence). A point the Conductor wants a later run to check and answer
+  MUST be recorded as an item, never only as text in that run's prompt; the run's prompt MUST say
+  only to fetch its items. `ticket_record` MUST refuse an `item.answered` naming no item of the
+  ticket, another run kind's item, or one answered already. A Code Review or QA verdict MUST be
+  refused while one of its run kind's items is open, naming the open ids, on the Mac and on a
+  host (the runner reads the items from Symphony's record before it keeps a QA verdict, and
+  Symphony takes a verdict let through with an item open as blocked), and so MUST an
+  implementation or rework run's hand-off (its `code` or `handoff` step ending `passed` or
+  `skipped`). A ticket's items MUST be recorded one recording at a time, and a
+  retry of the same run's recording MUST record nothing new. `ticket_repo` MUST read the repository
   through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
   GitHub repository, base branch and workflow source, or an error when the record names no
   configured repository. `ticket_plan` MUST only read: every ask, the
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
-  `evidence`, `checklist.answered`, `check.proved` and `note` in any run; `brief.written` in an implementation, rework
+  `evidence`, `checklist.answered`, `check.proved`, `item.answered` and `note` in any run; `brief.written` in an implementation, rework
   or review-feedback run), MUST refuse a `check.proved` naming no check of the current plan, naming
   the ids the plan holds, MUST fill the event's actor, run, phase
   and head itself, MUST take artifacts only from regular files under the workspace or the run's

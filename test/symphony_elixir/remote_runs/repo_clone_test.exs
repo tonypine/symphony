@@ -89,6 +89,38 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
     assert {:error, {:no_origin, _output}} = RepoClone.origin_url("loose")
   end
 
+  test "the map a plan is checked against is read at the clone's base branch, fetched when the clone lacks it: none is nil, one Symphony refuses is unreadable",
+       %{root: root, own: own} do
+    write!(root, "  - key: own\n    route: {projects: [own]}\n    workspace: {repo: #{own}}\n")
+    upstream = Path.join(root, "upstream")
+    git!(root, ["init", "-q", "-b", "main", upstream])
+    git!(own, ["remote", "set-url", "origin", upstream])
+
+    commit = fn files ->
+      for {path, body} <- files, do: File.mkdir_p!(Path.dirname(Path.join(upstream, path))) && File.write!(Path.join(upstream, path), body)
+      git!(upstream, ["add", "."])
+      git!(upstream, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "change"])
+    end
+
+    # The clone holds no base branch yet: it is fetched, and the base has no manifest.
+    commit.(%{"README.md" => "x\n"})
+    assert SymphonyElixir.RepoManifest.read_at_base("own") == nil
+    assert git!(own, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]) != ""
+
+    commit.(%{".symphony/manifest.yml" => "version: 7\nstatus: mapped\nservices: {}\n"})
+    git!(own, ["fetch", "-q", "origin"])
+    assert SymphonyElixir.RepoManifest.read_at_base("own") == :unreadable
+
+    commit.(%{".symphony/manifest.yml" => "version: 7\nstatus: empty\n"})
+    git!(own, ["fetch", "-q", "origin"])
+    assert %SymphonyElixir.RepoManifest{version: 7} = SymphonyElixir.RepoManifest.read_at_base("own")
+
+    # A base the fetch cannot bring either is unreadable.
+    git!(own, ["remote", "set-url", "origin", Path.join(root, "gone")])
+    git!(own, ["update-ref", "-d", "refs/remotes/origin/main"])
+    assert SymphonyElixir.RepoManifest.read_at_base("own") == :unreadable
+  end
+
   test "workspaces.repo serves a repository that names none of its own", %{root: root, own: own} do
     write!(root, "  - key: own\n    route: {projects: [own]}\n", "  repo: #{own}\n")
 

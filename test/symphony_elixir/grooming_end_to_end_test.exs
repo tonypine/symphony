@@ -129,6 +129,9 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     File.write!(Path.join(root, name <> ".jsonl"), stream("sess-trace", Jason.encode!(%{"segments" => [segment], "gaps" => gaps})))
   end
 
+  # The plan's QA check, driving the macOS app on macOS.
+  defp qa_on_mac_app(checks), do: Enum.map(checks, &if(&1["type"] == "qa_step", do: Map.merge(&1, %{"part" => "mac-app", "platform" => "macos"}), else: &1))
+
   defp plan(attrs \\ %{}) do
     Map.merge(
       %{
@@ -159,6 +162,38 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
       },
       attrs
     )
+  end
+
+  # The repository's clone, its base holding Symphony's own architecture map, set as the ticket's
+  # repository: Grooming, the plan's check and its trace read the map from its base branch.
+  defp mapped_repository!(ctx) do
+    clone = Path.join(ctx.root, "clone")
+    File.mkdir_p!(Path.join(clone, ".symphony"))
+    File.cp!(".symphony/manifest.yml", Path.join([clone, ".symphony", "manifest.yml"]))
+
+    for args <- [
+          ~w(init -q -b main),
+          ~w(-c user.name=t -c user.email=t@e commit -q --allow-empty -m init),
+          ~w(add .),
+          ~w(-c user.name=t -c user.email=t@e commit -q -m map),
+          ~w(update-ref refs/remotes/origin/main HEAD)
+        ] do
+      {_out, 0} = System.cmd("git", ["-C", clone | args])
+    end
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_terminal_states: ["Done", "Canceled"],
+      workspace_root: Path.join(ctx.root, "workspaces"),
+      workspace_repo: clone,
+      workspace_fetch_before_dispatch: false,
+      agent_kind: "claude",
+      agent_command: Path.join(ctx.root, "fake-claude"),
+      max_turns: 1,
+      quality_gate: %{enabled: false},
+      prompt: "Issue {{ issue.identifier }}\n{{ issue.description }}"
+    )
+
+    append_symphony_yml!("conductor:\n  enabled: true\n")
   end
 
   # The plan as the ledger takes it.
@@ -217,13 +252,18 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
 
   test "a new ticket's plan is drafted and traced until no major gap is open, and the run that follows works from it", ctx do
     %{issue: issue, issue_id: issue_id} = ctx
+    mapped_repository!(ctx)
+    # The plan names the parts of the map it touches, the QA check the client it drives, and what
+    # only the release proves.
+    limit = %{"statement" => "The filter kept on a person's installed app", "because" => "server ships with mac-app, delivered by release"}
+    mapped = fn plan -> plan |> Map.merge(%{"parts" => ["server"], "limits" => [limit]}) |> Map.update!("checks", &qa_on_mac_app/1) end
     missing = "No part of the plan says where the filter is stored."
     gap = %{"id" => "x1", "segment" => "p1", "missing" => missing, "would_cause" => "The filter is lost.", "suggested_fix" => "Name the store.", "severity" => "major", "needs_director" => false}
     first = "Approach: keep the filter somewhere."
 
     File.write!(
       Path.join(ctx.root, "first-grooming.jsonl"),
-      stream("sess-grooming", Jason.encode!(%{"plan" => plan(%{"text" => first}), "update" => "A first draft."}))
+      stream("sess-grooming", Jason.encode!(%{"plan" => mapped.(plan(%{"text" => first})), "update" => "A first draft."}))
     )
 
     trace_answers!(ctx.root, "first-trace", [gap])
@@ -231,7 +271,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     File.write!(Path.join(ctx.root, "earlier.jsonl"), stream("sess-earlier", Jason.encode!(closed)))
     # The second draft keeps the ids the first one's checks were given.
     kept = for {check, id} <- Enum.zip(plan()["checks"], ["c1", "c2"]), do: Map.put(check, "id", id)
-    grooming_answers!(ctx.root, plan(%{"checks" => kept}))
+    grooming_answers!(ctx.root, mapped.(plan(%{"checks" => kept})))
     # Before Grooming, a run of this ticket would read its description.
     assert PromptBuilder.build_prompt(issue) =~ "<linear_issue_body>\nThe ticket list forgets my filter"
 
@@ -289,6 +329,11 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert spec[:prompt] =~ "Approach: store the filter with the view state."
     refute spec[:prompt] =~ "<linear_issue_body>"
     assert %{summary: "The ticket list remembers its filter.", text: "Approach: store the filter with the view state."} = spec[:plan]
+
+    # The plan holds its parts and its stated limit, shown with it to the run; nothing waits on it.
+    assert %{parts: ["server"], limits: [%{statement: "The filter kept on a person's installed app"}]} = TicketPlan.current(issue_id)
+    assert [_outcome, %{part: "mac-app", platform: "macos"}] = TicketPlan.current(issue_id).checks
+    assert spec[:prompt] =~ "## Limits\n\n- The filter kept on a person's installed app, because server ships with mac-app"
     assert [_draft, _redraft] = groomings = prompts(ctx.prompts, "this turn is Grooming")
     assert [_first, _second] = reviews = prompts(ctx.prompts, "You review a plan before anyone builds from it")
     assert [earlier] = prompts(ctx.prompts, "You check whether a plan closes gaps")
@@ -298,6 +343,16 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert [_redraft] = Enum.filter(groomings, &(&1 =~ missing))
     refute Enum.any?(reviews, &(&1 =~ missing))
     assert earlier =~ missing
+
+    # Grooming reads the map, and its redraft the slice its first draft's parts cut. Each trace walks
+    # that slice; the second is handed the first's segments, the flagged one marked, and what changed.
+    assert Enum.all?(groomings, &(&1 =~ ~s("map": {)))
+    assert [_draft_with_slice] = Enum.filter(groomings, &(&1 =~ ~s("slice": {)))
+    assert Enum.all?(reviews, &(&1 =~ ~s("id": "mac-app>server")))
+    [first_review, second_review] = Enum.sort_by(reviews, &(&1 =~ ~s("earlier_round")))
+    refute first_review =~ ~s("earlier_round")
+    assert second_review =~ ~s("flagged": true)
+    assert second_review =~ ~s("fields": [\n        "text"\n      ])
   end
 
   # The Conductor on a provider of its own, which takes no run; the runs' provider is free.

@@ -73,7 +73,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   as a Conductor turn's when a person picks its option to send the ticket to Rework,
   `SymphonyElixir.DecisionMove`, and as its own when the QA seed and fixtures on a head miss a QA
   check's walked-on state, `SymphonyElixir.QaState`); `finding.resolved`,
-  `step.started`, `step.completed`, `evidence`, `checklist.answered`, `check.proved` and `note` in any run. Every other type is the
+  `step.started`, `step.completed`, `evidence`, `checklist.answered`, `check.proved`, `item.answered` and `note` in any run. Every other type is the
   machine's or a person's (a question is asked through the question tool), and a legacy type is
   never an agent's.
 
@@ -81,11 +81,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
   records it for the run and never through `ticket_record` (`tool: false`), so each one is a test
   run Symphony saw: how many tests `passed` and how many `failed` (both required), how many were
   `skipped` (skipped or excluded), how long they took (`duration_ms`), the test `files` that ran and
-  the `failed_files` among them. The tool reads them to let a file whose last run passed run once
+  the `failed_files` among them, and, when the runner's coverage check of what changed failed with
+  every test passed, the last lines it printed (`coverage_gap`: the modules below 100% and their
+  uncovered lines). The tool reads them to let a file whose last run passed run once
   per round of the `code` step, and a failed one run again up to 3 times, and a proof by a test
   counts only on such a run or a test step's (`SymphonyElixir.CheckProof`). A call of the
   `run_e2e_tests` tool (`SymphonyElixir.AgentTools.RunEndToEndTests`) records it too, with the
-  `product` whose end-to-end suite ran, the `tests` it ran and the `failed_tests` among them, and no
+  `scenario` whose end-to-end suite ran, the `tests` it ran and the `failed_tests` among them, and no
   `files`; the tool counts its runs by test as `run_tests` counts them by file.
 
   `checks.ran` is one call of the `run_checks` tool (`SymphonyElixir.AgentTools.RunChecks`), which
@@ -151,7 +153,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   the answer's key order. Symphony never writes a machine `note` to carry a step's output: what a
   step answered and why it failed live on its `step.completed`. A `paused` step may say why too
   (`reason`). The End-to-end tests step's (`SymphonyElixir.PhaseSteps.EndToEndTests.details/1`),
-  failed or paused, names in `failures` each product whose suite failed, at most 10: its `product`
+  failed or paused, names in `failures` each scenario whose suite failed, at most 10: its `scenario`
   (up to 200), the suite's `tool` (up to 60), its `exit_status` and the last lines it `printed` (up
   to 1,200).
   Symphony's check of the QA seed and fixtures before QA (`SymphonyElixir.QaState`, step
@@ -323,6 +325,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
   most 1,000) and the ticket it names (`target`). A `note` may carry a `tag` an agent writes:
   `discovery` (something a run found that is not its own to solve) or `base_fault` (a fault of the
   base branch).
+
+  `item.recorded` is machine-only: a point the Conductor's turn at `junction` asks a later run of
+  the ticket to answer (`SymphonyElixir.TicketItems`): its `item_id` (`i1`, ...), the `run_kind`
+  that must answer it (`implementation`, `rework`, `code_review`, `qa`) and its `text` (at most
+  1,000). `item.answered` is an agent's, in a run of the item's run kind (`ticket_record` refuses
+  another's, and a second answer): the `item_id`, the `answer` (at most 2,000) and its `evidence`
+  (at most 1,000: a file and line, a test, a command).
   """
 
   alias SymphonyElixir.RunKind
@@ -370,6 +379,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # expected.
   @measure {:map, [name: {:string, 200}, value: :number, unit: {:string, 40}, expected: {:optional, :number}]}
   @measures {:list, @measure, 20}
+  # One QA pass a change reaches: its client, the platform it is driven on (none for a command line)
+  # and the catalogs that show a reached part there.
+  @reach_pass {:map, [part: :string, platform: {:optional, :string}, catalogs: {:list, :string}]}
   # A QA step's answer, wherever it is stored (`step_answer_spec/0`).
   @step_answer_fields [
     status: {:enum, @step_statuses},
@@ -560,8 +572,18 @@ defmodule SymphonyElixir.TicketEvents.Types do
      story: {:optional, {:string, 200}},
      # Optional, so a plan written before a QA check named them still reads.
      setting: {:optional, @check_setting},
-     walked_on: {:optional, {:list, @walked_on}}
+     walked_on: {:optional, {:list, @walked_on}},
+     # The client of the architecture map a QA check drives, and the platform it is driven on
+     # (`SymphonyElixir.TicketPlan.write/4` checks them against the map).
+     part: {:optional, {:string, 100}},
+     platform: {:optional, {:enum, ~w(web ios android macos windows linux)}}
    ]}
+  # The parts of the repository's architecture map a plan touches, and what it states cannot be
+  # proved before its delivery, with why: known and visible, never a pending check.
+  @plan_mapped [
+    parts: {:list, {:string, 100}, 30},
+    limits: {:list, {:map, [statement: {:string, 600}, because: {:string, 600}]}, 10}
+  ]
   @plan_sub_ticket {:map,
                     [
                       key: {:string, 20},
@@ -975,7 +997,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
             {:list,
              {:map,
               [
-                product: {:string, 200},
+                scenario: {:string, 200},
                 tool: {:string, 60},
                 exit_status: :non_neg_integer,
                 printed: {:optional, {:string, 1_200}}
@@ -1002,7 +1024,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: :writer
     },
     # A `run_tests` call's result: its counts, and the test files it ran; or a `run_e2e_tests` call's:
-    # its counts, the product, the end-to-end tests it ran and the failed ones. The tools record it for
+    # its counts, the scenario, the end-to-end tests it ran and the failed ones. The tools record it for
     # the run; `ticket_record` never takes it, so every one is a run Symphony saw (`SymphonyElixir.CheckProof`).
     "tests.ran" => %{
       writers: [:agent],
@@ -1015,7 +1037,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
         files: {:list, {:string, 500}, 100},
         failed_files: {:list, {:string, 500}, 100},
         tests_not_run: @tests_not_run,
-        product: {:string, 200},
+        coverage_gap: {:list, {:string, 500}, 20},
+        scenario: {:string, 200},
         tests: {:list, {:string, 500}, 100},
         failed_tests: {:list, {:string, 500}, 100}
       ],
@@ -1576,7 +1599,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: @plan,
-      optional: [sub_tickets: {:list, @plan_sub_ticket, 12}] ++ @signal,
+      optional: [sub_tickets: {:list, @plan_sub_ticket, 12}] ++ @plan_mapped ++ @signal,
       idempotency: :writer
     },
     # A draft of the ticket's first plan (`SymphonyElixir.TicketPlan.draft/4`): what `plan.written`
@@ -1592,8 +1615,29 @@ defmodule SymphonyElixir.TicketEvents.Types do
           answers: {:list, {:map, [gap: {:string, 20}, answer: {:string, 3_000}]}, 100},
           update: {:string, 1_200},
           services: {:list, {:string, 100}, 8}
-        ] ++ @signal,
+        ] ++ @plan_mapped ++ @signal,
       idempotency: :writer
+    },
+    # What a change reaches on the repository's architecture map (`SymphonyElixir.RepoManifest.Reach`),
+    # as QA's selection read it at `head`: the parts, the catalogs among them, the QA passes (a
+    # client and its platform, nil for none, with the catalogs that are its instrument) and the
+    # decision it led to.
+    "reach.traced" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [head: :string, parts: {:list, :string}, passes: {:list, @reach_pass}, decision: {:enum, ~w(run skip nothing_to_verify)}],
+      optional: [catalogs: {:list, :string}, reason: :string] ++ @signal,
+      idempotency: {:fields, [:head, :decision]}
+    },
+    # The verdict of one of the QA passes a change reaching several clients gets
+    # (`SymphonyElixir.QaVerification`): the run that drove the client `part` on `platform` (none
+    # for a command line), at `head`. The ticket's QA verdict combines them.
+    "qa_pass.judged" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [head: :string, run_id: :string, part: :string, verdict: {:enum, ~w(pass fail blocked inconclusive)}],
+      optional: [platform: :string, summary: {:string, 2_000}] ++ @signal,
+      idempotency: {:fields, [:run_id]}
     },
     # One trace of a draft (`SymphonyElixir.TraceRecord`), by a fresh reviewer.
     "plan.traced" => %{
@@ -1633,6 +1677,22 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [check_id: {:string, 20}, reason: {:string, 1_000}],
       optional: @signal,
+      idempotency: :writer
+    },
+    # A point a later run of the ticket must answer, recorded by the Conductor (`SymphonyElixir.TicketItems`).
+    "item.recorded" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [item_id: {:string, 20}, run_kind: {:enum, ~w(implementation rework code_review qa)}, text: {:string, 1_000}],
+      optional: [junction: {:enum, @conductor_junctions}] ++ @signal,
+      idempotency: :writer
+    },
+    # A run's answer to an item of its run kind, with what proves it (`SymphonyElixir.TicketItems`).
+    "item.answered" => %{
+      writers: [:agent],
+      run_kinds: :any,
+      required: [item_id: {:string, 20}, answer: {:string, 2_000}, evidence: {:string, 1_000}],
+      optional: [],
       idempotency: :writer
     },
     "conductor.intervention" => %{

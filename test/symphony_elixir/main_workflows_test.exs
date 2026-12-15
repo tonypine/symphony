@@ -823,7 +823,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert_received {:create, %{description: description}, _opts}
 
       assert description =~
-               "## Reproduce locally\n\n* HomeTests.testDrag(): no product of the repository's manifest has an XCUITest suite whose `-scheme` is `SymphonyE2ETests`"
+               "## Reproduce locally\n\n* HomeTests.testDrag(): no scenario of the repository's manifest has an XCUITest suite whose `-scheme` is `SymphonyE2ETests`"
 
       root = Path.join(System.tmp_dir!(), "main-workflows-#{System.unique_integer([:positive])}")
       on_exit(fn -> File.rm_rf(root) end)

@@ -96,7 +96,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
   test "a manifest Symphony accepts answers what Symphony derives from it", ctx do
     write!(ctx, @manifest)
 
-    assert {true, %{"accepted" => true, "path" => ".symphony/manifest.yml", "version" => 6, "derived" => derived, "in_use" => in_use}} =
+    assert {true, %{"accepted" => true, "path" => ".symphony/manifest.yml", "version" => 7, "upgraded_from" => 6, "derived" => derived, "in_use" => in_use}} =
              call(%{}, workspace: ctx.workspace)
 
     assert %{"by_this_run" => false, "note" => "This session started with no manifest." <> _rest} = in_use
@@ -118,11 +118,13 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert %{"entries" => [%{"box" => "format", "name" => "biome format", "files" => ["**/*.ts"]}], "runs" => _what} = derived["run_checks"]
     assert %{"entries" => [%{"name" => "vitest", "test_files" => ["**/*.test.ts"]}]} = derived["run_tests"]
 
-    assert [%{"name" => "web", "kind" => "frontend", "platform" => "web", "path" => "apps/web", "app" => app, "ui" => %{"adapter" => nil}, "e2e" => e2e}] = derived["products"]
+    assert [%{"name" => "web", "kind" => "frontend", "platform" => "web", "app" => app, "ui" => %{"adapter" => nil}}] = derived["products"]
+    assert [%{"id" => "web", "kind" => "client", "platforms" => ["web"], "paths" => ["apps/web"]}] = derived["parts"]
     assert %{"prepare" => [%{"run" => "pnpm db:migrate"}], "start" => %{"run" => "pnpm dev"}, "ready" => "http://127.0.0.1:3000/health", "services" => ["postgres"]} = app
     assert app["builds"] == [%{"name" => "preview", "run" => "pnpm build", "artifact" => "apps/web/.next"}]
     refute Map.has_key?(app, "needs")
-    assert e2e == %{"tool" => "playwright", "run" => "pnpm e2e", "needs" => []}
+    assert [%{"id" => "web-e2e", "covers" => ["web"], "tool" => "playwright", "run" => "pnpm e2e", "needs" => []}] = derived["scenarios"]
+    assert derived["connections"] == []
     assert [%{"name" => "postgres", "version" => "16"}] = derived["services"]
   end
 
@@ -136,12 +138,12 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert note =~ "use the manifest the run started with"
   end
 
-  test "a manifest with no toolchain derives its products alone, each step empty", ctx do
+  test "a manifest with no toolchain derives its map alone, each step empty", ctx do
     write!(ctx, "version: 6\nstatus: empty\n")
 
     assert {true, %{"accepted" => true, "derived" => derived}} = call(%{}, workspace: ctx.workspace)
-    assert %{"products" => [], "services" => [], "steps" => steps} = derived
-    assert Map.keys(derived) == ~w(products services steps)
+    assert %{"parts" => [], "connections" => [], "scenarios" => [], "products" => [], "services" => [], "steps" => steps} = derived
+    assert Map.keys(derived) == ~w(connections parts products scenarios services steps)
     assert Enum.all?(steps, &is_binary(&1["empty"]))
   end
 
@@ -168,6 +170,30 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
 
     write!(ctx, "version: 5\n")
     assert {true, %{"accepted" => false, "errors" => [_ | _]}} = call(%{}, workspace: ctx.workspace)
+  end
+
+  test "in a git workspace a map is checked against the files a push would carry, ignored ones left out", ctx do
+    {_, 0} = System.cmd("git", ["init", "-q", ctx.workspace])
+    File.mkdir_p!(Path.join(ctx.workspace, "apps/web"))
+    File.write!(Path.join(ctx.workspace, "apps/web/page.tsx"), "x")
+    File.write!(Path.join(ctx.workspace, ".gitignore"), "build/\n")
+    File.mkdir_p!(Path.join(ctx.workspace, "build"))
+    File.write!(Path.join(ctx.workspace, "build/out.js"), "x")
+
+    write!(ctx, """
+    version: 7
+    status: empty
+    parts:
+      - {id: web, kind: client, platforms: [web], paths: [apps/web], delivery: deploy}
+    shared:
+      - {paths: [.symphony, .gitignore], reaches: []}
+    """)
+
+    assert {true, %{"accepted" => true, "upgraded_from" => nil}} = call(%{}, workspace: ctx.workspace)
+
+    File.write!(Path.join(ctx.workspace, "stray.sh"), "x")
+    assert {true, %{"accepted" => false, "errors" => [%{"at" => "#/parts", "problem" => problem}]}} = call(%{}, workspace: ctx.workspace)
+    assert problem =~ "owns stray.sh"
   end
 
   test "a workspace with no manifest, or one that cannot be read, is not accepted", ctx do

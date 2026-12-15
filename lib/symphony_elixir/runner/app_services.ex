@@ -109,10 +109,27 @@ defmodule SymphonyElixir.Runner.AppServices do
 
   @doc """
   The services the products of `manifest` with an app environment name in `app.services`, once
-  each, in the order they are named.
+  each, in the order they are named. Given `subjects` (the products a QA pass drives), only those
+  of the subjects and of what they connect to, started before them (`RepoManifest.app_order/2`):
+  a pass starts the services of the parts it runs, no other.
   """
-  @spec needed(RepoManifest.t()) :: [service()]
-  def needed(%RepoManifest{products: products, raw: raw}) do
+  @spec needed(RepoManifest.t(), [String.t()]) :: [service()]
+  def needed(%RepoManifest{} = manifest, subjects \\ []), do: services_of(manifest, started_products(manifest, subjects))
+
+  defp started_products(%RepoManifest{products: products}, []), do: products
+
+  defp started_products(manifest, subjects) do
+    subjects
+    |> Enum.flat_map(fn subject ->
+      case RepoManifest.app_order(manifest, subject) do
+        {:ok, ordered} -> ordered
+        {:error, _cycle} -> []
+      end
+    end)
+    |> Enum.uniq_by(& &1.name)
+  end
+
+  defp services_of(%RepoManifest{raw: raw}, products) do
     entries = raw |> Map.get("services", []) |> List.wrap() |> Map.new(&{&1["name"], &1})
 
     products

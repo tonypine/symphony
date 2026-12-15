@@ -11,7 +11,7 @@ defmodule SymphonyElixir.StepList do
   the `types` box with the slow `format` and `lint` entries (`types`), the build
   (`build`: the `generated` box) and the tests in four tiers (`tests_last_failures`,
   `tests_changed`, `tests_related`, `tests_wider`, `SymphonyElixir.TestRunner`), the end-to-end
-  suites of a repository whose manifest's products declare one (`e2e_tests`, `e2e_products/1`), the
+  scenarios of a repository whose manifest has one with a `run` line (`e2e_tests`, `e2e_scenarios/1`), the
   plan's checks (`plan_checks`) and the handoff (`handoff`, delegated). Every machine step returns
   to `code` on failure, as the handoff does when GitHub refuses the branch Symphony pushes there. A Rework run reads the open findings first (`findings`) and enters at
   `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
@@ -26,10 +26,9 @@ defmodule SymphonyElixir.StepList do
 
   alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.{RepoManifest, RunKind, StaticChecks, TestRunner}
-  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Scenario, Toolchain}
   alias SymphonyElixir.StepList.Step
 
-  @manifest_path ".symphony/manifest.yml"
   @static_checks %{
     fast: [format: "fast", lint: "fast"],
     types: [types: nil, format: "slow", lint: "slow"],
@@ -62,32 +61,25 @@ defmodule SymphonyElixir.StepList do
   def steps(kind, %RepoManifest{} = manifest) when kind in [:rework, :review_feedback], do: [findings() | coding_steps(manifest, "code")]
   def steps(:ci_fix, %RepoManifest{} = manifest), do: ci_fix_steps(manifest)
 
-  @doc "The products of `manifest` that declare an end-to-end suite (`e2e`), whose suites the End-to-end tests step runs."
-  @spec e2e_products(RepoManifest.t()) :: [Product.t()]
-  def e2e_products(%RepoManifest{products: products}), do: Enum.filter(products, &match?(%Product{e2e: %Product.E2e{}}, &1))
+  @doc "The scenarios of `manifest` with a `run` line, whose suites the End-to-end tests step runs."
+  @spec e2e_scenarios(RepoManifest.t()) :: [Scenario.t()]
+  def e2e_scenarios(%RepoManifest{scenarios: scenarios}), do: Enum.filter(scenarios, & &1.run)
 
   @doc """
-  The globs of the end-to-end suites' own files (`products[].e2e.test_files`), which only their
-  suites read: no test runner takes them as sources (`SymphonyElixir.TestRunner`'s related tier)
-  and no toolchain entry counts them among the files under its `dir`
-  (`SymphonyElixir.StepList.Inputs`).
+  The globs of those scenarios' own files (`scenarios[].test_files`), which only their suites
+  read: no test runner takes them as sources (`SymphonyElixir.TestRunner`'s related tier) and no
+  toolchain entry counts them among the files under its `dir` (`SymphonyElixir.StepList.Inputs`).
   """
   @spec e2e_test_files(RepoManifest.t()) :: [String.t()]
-  def e2e_test_files(%RepoManifest{} = manifest), do: Enum.flat_map(e2e_products(manifest), & &1.e2e.test_files)
+  def e2e_test_files(%RepoManifest{} = manifest), do: Enum.flat_map(e2e_scenarios(manifest), & &1.test_files)
 
   @doc """
-  The products whose whole end-to-end suite a change to `files` (relative to the workspace) runs:
-  those with a suite whose path a file is under (a product at `.` holds every file), and every one
-  with a suite when the manifest itself changed.
+  The scenarios whose whole suite a change to `files` (relative to the workspace) runs: those with
+  a `run` line the change reaches (`SymphonyElixir.RepoManifest.reached_scenarios/2`), every one
+  when the manifest itself changed. One with only a `workflow` runs in CI alone.
   """
-  @spec e2e_products(RepoManifest.t(), [String.t()]) :: [Product.t()]
-  def e2e_products(%RepoManifest{} = manifest, files) do
-    products = e2e_products(manifest)
-    if @manifest_path in files, do: products, else: Enum.filter(products, fn product -> Enum.any?(files, &under?(&1, product.path)) end)
-  end
-
-  defp under?(_file, "."), do: true
-  defp under?(file, path), do: file == path or String.starts_with?(file, String.trim_trailing(path, "/") <> "/")
+  @spec e2e_scenarios(RepoManifest.t(), [String.t()]) :: [Scenario.t()]
+  def e2e_scenarios(%RepoManifest{} = manifest, files), do: manifest |> RepoManifest.reached_scenarios(files) |> Enum.filter(& &1.run)
 
   @doc """
   The static checks of the manifest a step runs (`SymphonyElixir.StaticChecks`): each box with the
@@ -243,7 +235,7 @@ defmodule SymphonyElixir.StepList do
 
   # A suite on the host's desktop waits for the desktop lock while a QA pass holds it, within the step's time.
   defp e2e_tests(manifest, agent_step) do
-    if e2e_products(manifest) == [],
+    if e2e_scenarios(manifest) == [],
       do: [],
       else: [%Step{id: "e2e_tests", title: "End-to-end tests", mode: "machine", timeout_ms: 7_200_000, on_fail: agent_step}]
   end

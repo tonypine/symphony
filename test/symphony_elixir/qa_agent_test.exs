@@ -4,7 +4,7 @@ defmodule SymphonyElixir.QaAgentTest do
   alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.{Report, Selection, StepPrompts}
-  alias SymphonyElixir.TestSupport.ProofSteps
+  alias SymphonyElixir.TestSupport.{ProofSteps, QaMap}
 
   @sha "0123456789abcdef0123456789abcdef01234567"
   defp issue(attrs \\ %{}) do
@@ -69,41 +69,45 @@ defmodule SymphonyElixir.QaAgentTest do
   end
 
   describe "Selection.decide/4" do
+    # QA reads the change's reach on the repository's map (`QaMap`): a client of each kind.
+    defp decide(issue, paths, config, opts \\ []), do: Selection.decide(issue, paths, config, [manifest: QaMap.manifest()] ++ opts)
+
     test "skips an internal lib refactor with no walkthrough or entry-point change" do
       assert {:skip, reason} =
-               Selection.decide(issue(), ["lib/symphony_elixir/orchestrator.ex", "lib/symphony_elixir/run_store.ex"], %{playbooks: %{}})
+               decide(issue(), ["lib/symphony_elixir/orchestrator.ex", "lib/symphony_elixir/run_store.ex"], %{playbooks: %{}})
 
-      assert reason =~ "no QA playbook applies"
+      assert reason == "the change reaches server and no client, so no client gets a QA pass"
     end
 
     test "skips docs-only and test-only changes, including configured skip globs" do
-      assert {:skip, reason} = Selection.decide(issue(), ["README.md", "docs/configuration.md", "test/foo_test.exs"], %{})
-      assert reason =~ "only changes docs, tests"
+      assert {:skip, reason} = decide(issue(), ["README.md", "docs/configuration.md", "test/foo_test.exs"], %{})
+      assert reason == "the change reaches no part of the map (docs, tests or paths shared by none), so no client gets a QA pass"
 
-      assert {:skip, _reason} = Selection.decide(issue(), ["priv/static/app.css"], %{skip_globs: ["priv/static/**"]})
-      assert {:skip, "the PR changes no files"} = Selection.decide(issue(), [], %{})
+      assert {:skip, "the PR only changes `auto_review.skip_globs` paths"} = decide(issue(), ["priv/static/app.css"], %{skip_globs: ["priv/static/**"]})
+      assert {:skip, "the PR changes no files"} = decide(issue(), [], %{})
     end
 
     test "selects the cli playbook for entry points and for a user walkthrough" do
       for path <- ["bin/symphony", "lib/symphony_elixir/cli.ex", "lib/mix/tasks/symphony.init.ex"] do
-        assert {:run, [%{kind: "cli", prompt: prompt}]} = Selection.decide(issue(), [path], %{playbooks: %{}})
+        cli_pass = %{part: "cli", platform: nil, catalogs: []}
+        assert {:run, [%{kind: "cli", prompt: prompt, passes: [^cli_pass]}]} = decide(issue(), [path], %{playbooks: %{}})
         assert prompt =~ "### Playbook: cli"
       end
 
       walkthrough = issue(%{description: "Intro\n\n## User walkthrough\n\n1. Run `symphony check`."})
       assert Selection.user_walkthrough?(walkthrough)
       refute Selection.user_walkthrough?(issue(%{description: nil}))
-      assert {:run, [%{kind: "cli"}]} = Selection.decide(walkthrough, ["lib/symphony_elixir/orchestrator.ex"], %{})
+      assert {:run, [%{kind: "cli", passes: []}]} = decide(walkthrough, ["lib/symphony_elixir/orchestrator.ex"], %{})
     end
 
     test "labels skip QA or force a playbook" do
       assert {:skip, "the issue has the `qa:skip` label"} =
-               Selection.decide(issue(%{labels: [" QA:Skip "]}), ["lib/symphony_elixir/cli.ex"], %{})
+               decide(issue(%{labels: [" QA:Skip "]}), ["lib/symphony_elixir/cli.ex"], %{})
 
-      assert {:run, [%{kind: "cli"}]} = Selection.decide(issue(%{labels: ["qa:cli"]}), ["README.md"], %{})
+      assert {:run, [%{kind: "cli"}]} = decide(issue(%{labels: ["qa:cli"]}), ["README.md"], %{})
     end
 
-    test "config overrides built-in paths, disables playbooks and adds new kinds" do
+    test "config disables playbooks and adds new kinds, selected by their paths; a built-in's paths are the map's" do
       config = %{
         playbooks: %{
           :cli => %{"paths" => ["scripts/**"]},
@@ -113,9 +117,11 @@ defmodule SymphonyElixir.QaAgentTest do
         }
       }
 
-      assert [%{kind: "cli", paths: ["scripts/**"]}, %{kind: "api", paths: ["api/**"]}] = Selection.playbooks(config)
-      assert {:run, [%{kind: "api"}]} = Selection.decide(issue(), ["api/app.js"], config)
-      assert {:skip, _reason} = Selection.decide(issue(), ["lib/symphony_elixir/cli.ex"], config)
+      assert [%{kind: "cli", paths: []}, %{kind: "api", paths: ["api/**"]}] = Selection.playbooks(config)
+      assert {:run, [%{kind: "api"} = api]} = decide(issue(), ["api/app.js"], config)
+      refute Map.has_key?(api, :passes)
+      assert {:run, [%{kind: "cli"}]} = decide(issue(), ["lib/symphony_elixir/cli.ex"], config)
+      assert {:skip, _reason} = decide(issue(), ["scripts/x.sh"], %{playbooks: %{"cli" => %{"enabled" => false}}} |> Map.merge(%{skip_globs: ["scripts/**"]}))
 
       assert [] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false, "paths" => "bin/**"}}})
     end
@@ -124,7 +130,7 @@ defmodule SymphonyElixir.QaAgentTest do
       swift = ["macos/Sources/SymphonyBar/SettingsView.swift"]
 
       refute Enum.any?(Selection.playbooks(%{playbooks: %{}}), &(&1.kind == "macos_app"))
-      assert {:skip, _reason} = Selection.decide(issue(), swift, %{playbooks: %{}})
+      assert {:skip, _reason} = decide(issue(), swift, %{playbooks: %{}})
       assert [] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app"}}})
 
       config = %{
@@ -133,8 +139,8 @@ defmodule SymphonyElixir.QaAgentTest do
         }
       }
 
-      assert {:run, [%{kind: "macos_app", build: "make -C macos app", app: "macos/build/Symphony.app", prompt: prompt}]} =
-               Selection.decide(issue(), swift, config)
+      assert {:run, [%{kind: "macos_app", build: "make -C macos app", app: "macos/build/Symphony.app", prompt: prompt, passes: [%{part: "mac", platform: :macos}]}]} =
+               decide(issue(), swift, config)
 
       assert prompt =~ "### Playbook: macos_app"
       assert prompt =~ "call `ui_wait_for` once the\n   window opens, never sleep in your shell"
@@ -143,8 +149,8 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "`ui_scroll` it to its end and `ui_look` again for the rows that appeared"
       refute prompt =~ ~r/\bqa_(?!verdict)[a-z_]+/
 
-      assert {:run, [%{kind: "macos_app"}]} = Selection.decide(issue(%{labels: ["qa:macos_app"]}), ["README.md"], config)
-      assert {:skip, _reason} = Selection.decide(issue(), ["macos/Tests/SymphonyBarCoreTests/QAModeTests.swift"], config)
+      assert {:run, [%{kind: "macos_app"}]} = decide(issue(%{labels: ["qa:macos_app"]}), ["README.md"], config)
+      assert {:skip, _reason} = decide(issue(), ["macos/Tests/SymphonyBarCoreTests/QAModeTests.swift"], config)
     end
 
     test "a playbook that still names the old QA host's tools or build timeout carries neither" do
@@ -157,6 +163,7 @@ defmodule SymphonyElixir.QaAgentTest do
     test "a change to Symphony's own QA machinery selects no playbook" do
       config = %{playbooks: %{"macos_app" => %{"build" => "make -C macos app", "app" => "macos/build/Symphony.app"}}}
 
+      # Symphony's QA machinery is the server's: a change to it reaches no client.
       for path <- [
             "lib/symphony_elixir/qa_driver.ex",
             "lib/symphony_elixir/qa_driver/pages.ex",
@@ -164,18 +171,18 @@ defmodule SymphonyElixir.QaAgentTest do
             "priv/qa_playbooks/macos_app.md",
             "priv/qa_playbooks/cli.md"
           ] do
-        assert {:skip, _reason} = Selection.decide(issue(), [path], config)
+        assert {:skip, _reason} = decide(issue(), [path], config)
       end
 
       android = %{"build" => "./gradlew assembleDebug"}
       android_config = %{playbooks: %{"android_app" => android}}
-      assert {:skip, _reason} = Selection.decide(issue(), ["priv/qa_playbooks/android_app.md"], android_config)
+      assert {:skip, _reason} = decide(issue(), ["priv/qa_playbooks/android_app.md"], android_config)
 
-      assert {:skip, _reason} = Selection.decide(issue(), ["priv/qa_playbooks/web.md"], %{}, dev_server?: true)
+      assert {:skip, _reason} = decide(issue(), ["priv/qa_playbooks/web.md"], %{}, dev_server?: true)
 
       # Beside an app-surface file the machinery adds nothing: only the app's playbook runs.
       assert {:run, [%{kind: "macos_app"}]} =
-               Selection.decide(issue(), ["macos/Sources/Home.swift", "lib/symphony_elixir/qa_driver/pages.ex"], config)
+               decide(issue(), ["macos/Sources/Home.swift", "lib/symphony_elixir/qa_driver/pages.ex"], config)
 
       # A kind from config has no instructions file: it triggers on its `paths` or its label only.
       assert [_cli, %{kind: "api", paths: []}] = Selection.playbooks(%{playbooks: %{"api" => %{"prompt" => "### Playbook: api"}}})
@@ -186,7 +193,7 @@ defmodule SymphonyElixir.QaAgentTest do
       android = %{"build" => "./gradlew :app:assembleDebug"}
       config = %{playbooks: %{"android_app" => android}}
 
-      assert {:run, [%{kind: "android_app", prompt: prompt} = playbook]} = Selection.decide(issue(), kotlin, config)
+      assert {:run, [%{kind: "android_app", prompt: prompt} = playbook]} = decide(issue(), kotlin, config)
       assert %{build: "./gradlew :app:assembleDebug"} = playbook
       assert prompt =~ "### Playbook: android_app"
       assert prompt =~ "When a tool answers `environment_fault`, stop this playbook"
@@ -195,17 +202,18 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "put it in `Download/` with `ui_upload`"
 
       for path <- ["app/src/main/AndroidManifest.xml", "app/src/main/res/layout/login.xml", "app/build.gradle.kts", "build.gradle", "lib/src/main/java/Util.java"] do
-        assert {:run, [%{kind: "android_app"}]} = Selection.decide(issue(), [path], config)
+        assert {:run, [%{kind: "android_app"}]} = decide(issue(), [path], config)
       end
 
-      assert {:run, [%{kind: "android_app"}]} = Selection.decide(issue(%{labels: ["qa:android_app"]}), ["README.md"], config)
+      assert {:run, [%{kind: "android_app"}]} = decide(issue(%{labels: ["qa:android_app"]}), ["README.md"], config)
 
       for path <- ["app/src/test/java/com/example/app/LoginTest.kt", "app/src/androidTest/java/com/example/app/LoginUiTest.kt"] do
-        assert {:skip, reason} = Selection.decide(issue(), [path], config)
-        assert reason =~ "only changes docs, tests"
+        assert {:skip, reason} = decide(issue(), [path], config)
+        assert reason =~ "reaches no part of the map"
       end
 
-      assert {:skip, _reason} = Selection.decide(issue(), kotlin, %{playbooks: %{}})
+      assert {:skip, reason} = decide(issue(), kotlin, %{playbooks: %{}})
+      assert reason == "the change reaches android on android, and no enabled QA playbook drives it"
 
       for missing <- [Map.delete(android, "build"), Map.put(android, "build", " ")] do
         assert [_cli] = Selection.playbooks(%{config | playbooks: %{"android_app" => missing}})
@@ -216,18 +224,18 @@ defmodule SymphonyElixir.QaAgentTest do
       dashboard = ["lib/symphony_elixir_web/live/dashboard_live.ex", "priv/static/dashboard.css"]
 
       refute Enum.any?(Selection.playbooks(%{playbooks: %{}}), &(&1.kind == "web"))
-      assert {:skip, _reason} = Selection.decide(issue(), dashboard, %{playbooks: %{}})
+      assert {:skip, _reason} = decide(issue(), dashboard, %{playbooks: %{}})
 
-      assert {:run, [%{kind: "web", prompt: prompt}]} = Selection.decide(issue(), dashboard, %{playbooks: %{}}, dev_server?: true)
+      assert {:run, [%{kind: "web", prompt: prompt}]} = decide(issue(), dashboard, %{playbooks: %{}}, dev_server?: true)
       assert prompt =~ "### Playbook: web"
       assert prompt =~ "`ui_start_app`"
       assert prompt =~ "`ui_logs`"
 
-      for path <- ["lib/my_app_web.ex", "assets/js/app.tsx", "src/components/Card.vue"] do
-        assert {:run, [%{kind: "web"}]} = Selection.decide(issue(), [path], %{}, dev_server?: true)
+      for path <- ["lib/my_app_web.ex", "assets/js/app.tsx", "src/components/Card.vue", "lib/symphony_elixir_web/router.ex"] do
+        assert {:run, [%{kind: "web"}]} = decide(issue(), [path], %{}, dev_server?: true)
       end
 
-      assert {:run, [%{kind: "web"}]} = Selection.decide(issue(%{labels: ["qa:web"]}), ["README.md"], %{}, dev_server?: true)
+      assert {:run, [%{kind: "web"}]} = decide(issue(%{labels: ["qa:web"]}), ["README.md"], %{}, dev_server?: true)
 
       assert [_cli] = Selection.playbooks(%{playbooks: %{"web" => %{"enabled" => false}}}, dev_server?: true)
     end
@@ -236,8 +244,8 @@ defmodule SymphonyElixir.QaAgentTest do
       server = %{"paths" => ["server/**"], "prompt" => "### Playbook: server"}
       config = %{playbooks: %{"cli" => %{"enabled" => false}, "server" => server}}
 
-      assert {:run, [%{kind: "server"}]} = Selection.decide(issue(), ["server/main.go"], config, dev_server?: true)
-      assert {:run, [%{kind: "web"}]} = Selection.decide(issue(), ["assets/app.css"], config, dev_server?: true)
+      assert {:run, [%{kind: "server"}]} = decide(issue(), ["server/main.go"], config, dev_server?: true)
+      assert {:run, [%{kind: "web"}]} = decide(issue(), ["assets/app.css"], config, dev_server?: true)
 
       # A start command with verification off starts no server on this host, so the web playbook stays off.
       command_only = [dev_server?: false, dev_server_command?: true]
@@ -273,6 +281,38 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert Selection.unavailable(config, dev_server?: true) == [{"cli", "`enabled: false`"}, {"api", "no `prompt`"}]
       assert config |> Selection.playbooks(dev_server?: true) |> Enum.map(& &1.kind) == ["macos_app", "android_app", "web"]
+    end
+
+    test "a server change reaches the clients connected to it; a catalog alone gets the machine checks; an unmapped file runs every playbook" do
+      config = %{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "A.app"}}}
+      connected = [manifest: QaMap.connected(), dev_server?: true]
+
+      mac_pass = %{part: "mac", platform: :macos, catalogs: ["gallery"]}
+
+      assert {:run, [%{kind: "macos_app", passes: [^mac_pass]} = placed, %{kind: "web", passes: [%{part: "web"}]}]} =
+               Selection.decide(issue(), ["lib/symphony_elixir/orchestrator.ex"], config, connected)
+
+      refute Map.has_key?(placed, :unplaced)
+
+      assert {:skip, reason} = decide(issue(), ["macos/Gallery/RowStories.swift"], config)
+      assert reason == "the change reaches only the catalog gallery: the machine checks prove it builds and its stories render, and no client gets a QA pass"
+
+      # The map did not place these changes: every playbook runs marked so, and none says what it reaches.
+      assert {:run, [%{unplaced: true}, %{kind: "macos_app", unplaced: true}] = unplaced, why} = decide(issue(), ["Makefile"], config)
+      assert why == "the manifest's map owns no part of Makefile, so Symphony cannot say what the change reaches and every enabled playbook runs"
+      assert Selection.unplaced?(unplaced)
+
+      assert {:run, [%{unplaced: true}, %{kind: "macos_app", unplaced: true}], why} = Selection.decide(issue(), ["lib/a.ex"], config)
+      assert why == "the repository has no manifest whose map says what the change reaches, so every enabled playbook runs"
+
+      # A label picks the playbook, and the map still could not place the change.
+      labelled = %{issue() | labels: ["qa:macos_app"]}
+      assert {:run, [%{kind: "macos_app", passes: [], unplaced: true}]} = Selection.decide(labelled, ["lib/a.ex"], config)
+      assert {:run, [%{kind: "macos_app", unplaced: true}]} = decide(labelled, ["Makefile"], config)
+      assert {:run, [%{kind: "macos_app", passes: [^mac_pass]} = labelled_placed]} = Selection.decide(labelled, ["lib/symphony_elixir/orchestrator.ex"], config, connected)
+      refute Selection.unplaced?([labelled_placed])
+      assert Selection.trace_reach(["lib/a.ex"], %{}, nil) == nil
+      assert Selection.pass_name(%{part: "cli", platform: nil}) == "cli"
     end
 
     test "glob matching keeps single stars inside one directory" do
@@ -573,7 +613,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~
                "Never stand in for the system under test: the project's own server, API or CLI, and the database it stores in"
 
-      assert prompt =~ "Servers the app talks to are products of the repository's manifest (`app.needs`); `ui_start_app` starts them in order."
+      assert prompt =~ "Servers the app talks to are parts of the repository's manifest it connects to (`connections`); `ui_start_app` starts them in order."
       assert prompt =~ "mark each step that needs it `blocked` with the error in `details`: that is never a reason to write a stub of it"
       refute prompt =~ "needs_dev_server"
     end

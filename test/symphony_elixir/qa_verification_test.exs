@@ -515,7 +515,7 @@ defmodule SymphonyElixir.QaVerificationTest do
       assert :ok = run(workspace, [])
 
       assert_received {:fixer_create, %{scope: @repo_key, component: "dev_server", description: description}}
-      assert description =~ "add it to the app product's `app.needs`"
+      assert description =~ "connect the app to it (`connections`, from the app to the server)"
     end
 
     test "names a ticket with no title by its identifier alone when it asks a person" do

@@ -2,21 +2,23 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
   @moduledoc """
   The `manifest_check` agent tool: reads the repository manifest of the session's workspace
   (`.symphony/manifest.yml`, the file on disk, committed or not) with Symphony's own loader
-  (`SymphonyElixir.RepoManifest.parse/1`) and answers what Symphony makes of it, so a run that
+  (`SymphonyElixir.RepoManifest.parse/2`) and answers what Symphony makes of it, so a run that
   writes or changes a manifest knows before it ends whether Symphony takes it. It also serves the
   manifest's format, which a run in another repository cannot read from Symphony's own.
 
   `show` picks the answer:
 
     * `check` (the default): `accepted`, and for a manifest Symphony refuses its `errors`, each the
-      place in the document (`at`, a JSON pointer such as `#/toolchain/lint/0`) and the `problem`
+      place in the document (the map's against the workspace's files too, as a push checks it: every
+      file the workspace's git tracks or would add has one owner, every CI workflow is listed) (`at`, a JSON pointer such as `#/toolchain/lint/0`) and the `problem`
       there. For one it takes, `derived`: the `toolchain` (its host, runtimes, what it requires, its
       secrets' names and network), the `steps` of a coding run's step list that the manifest gives
       commands (`SymphonyElixir.StepList`), each with its entries or why it is `empty`, what
       `run_checks` and `run_tests` pick from (`run_checks`: the fast `format`, `lint` and `types`
-      entries; `run_tests`: the test runners with their `test_files`), the `products` (their app
-      environment's commands, services and builds, their UI adapter and end-to-end suite) and the
-      `services`. `in_use` says whether the run's tools and steps already use this manifest: they use
+      entries; `run_tests`: the test runners with their `test_files`), the map (`parts`, each with
+      its kind, platforms and paths; `connections`; `scenarios`, each with what it covers, its run
+      line or workflow), the `products` (their app environment's commands, services and builds,
+      their UI adapter) and the `services`. `in_use` says whether the run's tools and steps already use this manifest: they use
       the one the run started with (the session's `manifest`), so a manifest the run changed takes
       effect for the runs that start after it reaches the base branch.
     * `format`: the manifest's reference (`docs/design/repo-manifest/README.md`), as text.
@@ -29,7 +31,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
 
   alias SymphonyElixir.AgentTools.CodeStep
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Product, Schema, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Part, Product, Scenario, Schema, Toolchain}
   alias SymphonyElixir.StepList
 
   @manifest_path ".symphony/manifest.yml"
@@ -50,7 +52,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "description" =>
         "Check the workspace's repository manifest (#{@manifest_path}) as Symphony reads it, or read the manifest's format. " <>
           "With no argument: whether Symphony accepts the file as it is on disk, the errors with the place of each, and what Symphony derives from it " <>
-          "(the toolchain, the commands of each step, what run_checks and run_tests pick from, the products and their services). " <>
+          "(the toolchain, the commands of each step, what run_checks and run_tests pick from, the map's parts, connections and scenarios, the products and their services). " <>
           "`show: \"format\"` returns the format's reference, `show: \"schema\"` its JSON schema. It changes nothing and has no call limit.",
       "inputSchema" => %{
         "type" => "object",
@@ -72,7 +74,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
     case Map.get(args, "show", "check") do
       "check" -> check(context)
       "format" -> {:ok, %{"format" => @reference, "schema_note" => "The JSON schema the loader validates against: manifest_check with show: \"schema\"."}}
-      "schema" -> {:ok, %{"schema" => Schema.document(6)}}
+      "schema" -> {:ok, %{"schema" => Schema.document(7)}}
       other -> refusal("invalid_show", "#{inspect(other)} is not one of #{Enum.join(@shows, ", ")}.")
     end
   end
@@ -82,10 +84,19 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       path = Path.join(workspace, @manifest_path)
 
       case File.read(path) do
-        {:ok, yaml} -> {:ok, checked(RepoManifest.parse(yaml), context)}
+        {:ok, yaml} -> {:ok, checked(RepoManifest.parse(yaml, tree: tracked_files(workspace), read_file: &File.read(Path.join(workspace, &1))), context)}
         {:error, :enoent} -> {:ok, rejected([%{"at" => @manifest_path, "problem" => "the workspace has no such file: Symphony reads the manifest from this path at the repository root"}])}
         {:error, reason} -> {:ok, rejected([%{"at" => @manifest_path, "problem" => "the file cannot be read (#{:file.format_error(reason)})"}])}
       end
+    end
+  end
+
+  # The files the workspace's git tracks or would add (not ignored), as a push of it would carry;
+  # nil (no tree check) for a workspace git cannot list.
+  defp tracked_files(workspace) do
+    case SymphonyElixir.Workspace.safe_git(["-C", workspace, "ls-files", "--cached", "--others", "--exclude-standard"]) do
+      {output, 0} -> output |> String.split("\n", trim: true) |> Enum.filter(&File.exists?(Path.join(workspace, &1)))
+      {_output, _status} -> nil
     end
   end
 
@@ -103,7 +114,15 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
   end
 
   defp checked({:ok, %RepoManifest{} = manifest}, context) do
-    %{"accepted" => true, "path" => @manifest_path, "version" => manifest.version, "in_use" => in_use(manifest, Map.get(context, :manifest)), "derived" => derived(manifest)}
+    %{
+      "accepted" => true,
+      "path" => @manifest_path,
+      "version" => manifest.version,
+      # An older manifest Symphony upgraded in memory: the map rules wait for it to be written as the current version.
+      "upgraded_from" => manifest.raw["upgraded_from"],
+      "in_use" => in_use(manifest, Map.get(context, :manifest)),
+      "derived" => derived(manifest)
+    }
   end
 
   defp checked({:error, {:invalid, problems}}, _context), do: rejected(Enum.map(problems, &error_json/1))
@@ -141,6 +160,12 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
   end
 
   defp derived(%RepoManifest{toolchains: toolchains, products: products, raw: raw} = manifest) do
+    map = %{
+      "parts" => Enum.map(manifest.parts, &part_json/1),
+      "connections" => Enum.map(manifest.connections, &(&1 |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end) |> Map.reject(fn {_key, value} -> is_nil(value) end))),
+      "scenarios" => Enum.map(manifest.scenarios, &scenario_json/1)
+    }
+
     toolchain = List.first(toolchains)
 
     %{
@@ -150,6 +175,29 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "run_tests" => toolchain && run_tests_json(toolchain),
       "products" => Enum.map(products, &product_json/1),
       "services" => Map.get(raw, "services", [])
+    }
+    |> Map.merge(map)
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp part_json(%Part{} = part) do
+    %{
+      "id" => part.id,
+      "kind" => Atom.to_string(part.kind),
+      "platforms" => Enum.map(part.platforms, &Atom.to_string/1),
+      "paths" => part.paths
+    }
+  end
+
+  defp scenario_json(%Scenario{} = scenario) do
+    %{
+      "id" => scenario.id,
+      "covers" => scenario.covers,
+      "run" => scenario.run,
+      "dir" => scenario.dir,
+      "tool" => scenario.tool,
+      "workflow" => scenario.workflow,
+      "needs" => Enum.map(scenario.needs, &Atom.to_string/1)
     }
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
@@ -200,10 +248,8 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       "name" => product.name,
       "kind" => Atom.to_string(product.kind),
       "platform" => product.platform && Atom.to_string(product.platform),
-      "path" => product.path,
       "app" => product.app && app_json(product.app),
-      "ui" => product.ui && %{"adapter" => product.ui.adapter, "version" => product.ui.version},
-      "e2e" => product.e2e && %{"tool" => product.e2e.tool, "run" => product.e2e.run, "needs" => Enum.map(product.e2e.needs, &Atom.to_string/1)}
+      "ui" => product.ui && %{"adapter" => product.ui.adapter, "version" => product.ui.version}
     }
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end

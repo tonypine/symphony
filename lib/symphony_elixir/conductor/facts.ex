@@ -48,7 +48,10 @@ defmodule SymphonyElixir.Conductor.Facts do
   vocabulary a plan names, each with what it means; a plan may name none), `conductor` (what earlier
   turns wrote), `earlier_tries` (each Grooming try on the ticket that wrote no plan, oldest first:
   the `try`'s number and the `reason` Symphony gave, such as why it refused the answer; empty on a
-  first try) and `budget`.
+  first try) and `budget`. When the repository has an architecture map (`SymphonyElixir.RepoManifest`),
+  `map` holds its parts (each one's id, kind, platforms, paths, what it uses and runs in, and how it
+  ships), connections and scenarios, which the plan names its `parts` from; once a draft names them,
+  `slice` is the slice of the map they cut (`SymphonyElixir.RepoManifest.Slice`).
 
   At `sub_ticket_ended` and `final_check`, on a groomed ticket, the document is the tree's (same
   `schema`, `junction` and `focus`): `ticket` (identifier, title, URL, `repo`, `phase` and its own
@@ -79,6 +82,10 @@ defmodule SymphonyElixir.Conductor.Facts do
   (`turn_tries/1`), and, on a ticket with sub-tickets, its `sub_tickets` as the tree's, since every
   turn on such a ticket may change them.
 
+  At every junction after Grooming, a groomed ticket's document holds `map` too when the repository
+  has one: its parts only (each one's id, kind, platforms and what it uses), what a turn that writes
+  the plan again names the plan's `parts` and a new QA check's client and platform by.
+
   Every check in the document (the ticket's and each sub-ticket's) carries, once proved, how it was
   proved (`proved_by`: `by`, the `test` or `details`, and the proof's `event_id`); a split ticket
   whose final check passed has its checks proved `by: sub_tickets` (`SymphonyElixir.Conductor.Tree`).
@@ -92,8 +99,9 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.Conductor.{Filing, PlanTrace, Tree}
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents}
-  alias SymphonyElixir.QaPages
+  alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents, TicketItems}
+  alias SymphonyElixir.{QaPages, RepoManifest}
+  alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixir.{TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
 
@@ -204,7 +212,8 @@ defmodule SymphonyElixir.Conductor.Facts do
   `build/3`'s options: `events:` (the ticket's events, oldest first), `token_cap:`, `diff_stat:`
   (`(record -> [map()] | nil)`), `conductor:` (the `conductor` settings, default
   `Config.conductor_settings/0`), `repos:` (the managed repo keys, as `Filing.facts/3` takes them)
-  and `records:` (every ticket record, where `grooming` finds the parent and its other sub-tickets).
+  `records:` (every ticket record, where `grooming` finds the parent and its other sub-tickets) and
+  `map:` (the repository's architecture map `grooming` gives, read from its base branch when left out).
   """
   @type opt ::
           {:events, [Event.t()]}
@@ -213,6 +222,7 @@ defmodule SymphonyElixir.Conductor.Facts do
           | {:conductor, Schema.Conductor.t()}
           | {:repos, [String.t()]}
           | {:records, [map()]}
+          | {:map, RepoManifest.t() | nil}
 
   @doc "The junctions a document may be shaped for: the Conductor's, `during_run` for a watch turn and `before_park` for the turn before the idle park."
   @spec junctions() :: [String.t()]
@@ -291,6 +301,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       earlier_tries: turn_tries(events),
       budget: budget(record, events, opts)
     }
+    |> put_plan_map(record, events, opts)
   end
 
   # The tickets under `record`, at any depth: its sub-tickets, each with its own sub-tickets. The
@@ -324,6 +335,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       earlier_tries: turn_tries(events),
       budget: budget(record, events, opts)
     }
+    |> put_plan_map(record, events, opts)
   end
 
   @doc """
@@ -394,6 +406,8 @@ defmodule SymphonyElixir.Conductor.Facts do
         # a page from a plan written before it, free text, is given as the data it reads as.
         setting: QaPages.started(Map.get(check, :setting)),
         walked_on: Map.get(check, :walked_on),
+        part: Map.get(check, :part),
+        platform: Map.get(check, :platform),
         state: Atom.to_string(check.state),
         proved_by: proved_by(check.proved_by),
         waived: check.waived && check.waived.reason,
@@ -430,6 +444,24 @@ defmodule SymphonyElixir.Conductor.Facts do
     |> put_checks(events)
     |> put_open_checks(junction)
     |> put_qa_pass(junction, events)
+    |> put_plan_map(record, events, opts)
+    |> put_items(events)
+  end
+
+  # The items the Conductor recorded for later runs (`SymphonyElixir.TicketItems`), with where each
+  # stands, so a turn never records one again. Nothing when there is none.
+  defp put_items(facts, events) do
+    case TicketItems.list(events) do
+      [] ->
+        facts
+
+      items ->
+        Map.put(
+          facts,
+          :items,
+          for(item <- items, do: drop_nil(%{id: item.id, run_kind: item.run_kind, text: item.text, state: item.state, answer: item.answered && cut(item.answered.answer, @text_max)}))
+        )
+    end
   end
 
   # Before the merge or the park, the newest QA pass that ended `pass`, with what each of its steps
@@ -545,16 +577,81 @@ defmodule SymphonyElixir.Conductor.Facts do
       budget: budget(record, events, opts)
     }
     |> Map.merge(last_draft(PlanTrace.draft(events), events))
+    |> put_map(map(record, opts), PlanTrace.draft(events))
+  end
+
+  # The repository's architecture map, which the plan names its parts from, and the slice the last
+  # draft's parts cut from it.
+  defp put_map(facts, %RepoManifest{} = map, draft) do
+    if RepoManifest.places_changes?(map), do: put_placing_map(facts, map, draft), else: facts
+  end
+
+  # No map, one Symphony cannot read (the plan's write refuses then) or one that places no change.
+  defp put_map(facts, _none, _draft), do: facts
+
+  defp put_placing_map(facts, map, draft) do
+    facts = Map.put(facts, :map, map_facts(map))
+
+    case draft && payload(draft, :parts) do
+      [_ | _] = parts -> Map.put(facts, :slice, Slice.build_from_parts(map, parts))
+      _none -> facts
+    end
+  end
+
+  # A turn after Grooming may write the plan again: it reads the parts of the repository's map, to
+  # name the plan's `parts` and the client and platform of a new QA check by.
+  defp put_plan_map(facts, record, events, opts) do
+    with true <- TicketPlan.groomed?(events),
+         %RepoManifest{} = map <- map(record, opts),
+         true <- RepoManifest.places_changes?(map) do
+      parts = for part <- map.parts, do: %{id: part.id, kind: Atom.to_string(part.kind), platforms: Enum.map(part.platforms, &Atom.to_string/1), uses: part.uses}
+      Map.put(facts, :map, %{parts: parts})
+    else
+      _none -> facts
+    end
+  end
+
+  defp map(record, opts), do: Keyword.get_lazy(opts, :map, fn -> RepoManifest.read_at_base(record.repo_key) end)
+
+  defp map_facts(%RepoManifest{} = map) do
+    %{
+      parts:
+        for part <- map.parts do
+          drop_nil(%{
+            id: part.id,
+            kind: Atom.to_string(part.kind),
+            platforms: Enum.map(part.platforms, &Atom.to_string/1),
+            paths: part.paths,
+            uses: part.uses,
+            runs_in: part.runs_in,
+            ships_with: part.ships_with,
+            delivery: part.delivery && Atom.to_string(part.delivery)
+          })
+        end,
+      connections: for(connection <- map.connections, do: Map.put(connection, :id, "#{connection.from}>#{connection.to}")),
+      scenarios: for(scenario <- map.scenarios, do: drop_nil(%{id: scenario.id, covers: scenario.covers, run: scenario.run, workflow: scenario.workflow}))
+    }
   end
 
   @doc """
   What the reviewer of `draft` (a `plan.drafted`) reads of the ticket `record` with these `events`
   (`SymphonyElixir.Conductor.PlanTrace`): what was asked, what the Director said since, and the draft's
-  plan. Nothing says that there were rounds before, or that the draft is not the first.
+  plan. With the repository's architecture map (`opts[:map]`, else read from its base branch,
+  `SymphonyElixir.RepoManifest.read_at_base/1`) and a draft that names its parts, also the `slice`
+  of the map those parts cut (`SymphonyElixir.RepoManifest.Slice`), the segments the trace walks.
+
+  When an earlier draft was traced and the slice is the same, `earlier_round` holds that trace's
+  `segments`, each with its evidence and `flagged` when a gap was found on it (never the gap's
+  words: whether a gap is closed is the earlier gaps' reading, `Conductor`'s second session), and
+  what the redraft `changed`, so the trace re-checks only those and the flagged segments. A changed
+  slice, or a second trace of the same draft (the Director asked for one), gets a whole fresh read:
+  no `earlier_round`.
   """
-  @spec plan_trace(map(), Event.t(), [Event.t()]) :: map()
-  def plan_trace(record, %Event{payload: draft}, events) do
+  @spec plan_trace(map(), Event.t(), [Event.t()], keyword()) :: map()
+  def plan_trace(record, %Event{payload: draft} = drafted, events, opts \\ []) do
     record = TicketState.normalize(record)
+    map = map(record, opts)
+    slice = slice(map, draft)
 
     %{
       ticket: %{identifier: record.issue_identifier, title: record.title, repo: record.repo_key},
@@ -562,9 +659,56 @@ defmodule SymphonyElixir.Conductor.Facts do
       messages: Enum.map(messages(events), & &1.text) ++ loop_words(events),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
-      plan: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :sub_tickets])
+      plan: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits])
     }
+    |> put_present(:slice, slice)
+    |> put_present(:earlier_round, earlier_round(drafted, events, map, slice))
   end
+
+  defp slice(%RepoManifest{} = map, draft) do
+    case payload_field(draft, :parts) do
+      [_ | _] = parts -> Slice.build_from_parts(map, parts)
+      _none -> nil
+    end
+  end
+
+  defp slice(_no_map, _draft), do: nil
+
+  # The newest trace of an earlier draft, when the slice did not change since it.
+  defp earlier_round(%Event{id: id} = drafted, events, map, slice) do
+    traced = Enum.find(Enum.reverse(events), &(&1.type == "plan.traced"))
+    earlier = traced && Enum.find(events, &(&1.type == "plan.drafted" and &1.id == payload(traced, :draft_id)))
+
+    if slice && earlier && earlier.id != id && slice(map, earlier.payload) == slice,
+      do: %{segments: flagged_segments(traced.payload), changed: changed(earlier.payload, drafted.payload)}
+  end
+
+  defp flagged_segments(traced) do
+    flagged = for gap <- payload_field(traced, :gaps) || [], into: MapSet.new(), do: payload_field(gap, :segment)
+
+    for segment <- payload_field(traced, :segments) || [] do
+      segment |> Map.new(fn {key, value} -> {to_string(key), value} end) |> Map.put("flagged", MapSet.member?(flagged, payload_field(segment, :id)))
+    end
+  end
+
+  # What the redraft changed: the plan's fields, and its checks by id.
+  defp changed(before, now) do
+    fields =
+      for field <- [:shape, :summary, :text, :parts, :limits, :sub_tickets],
+          payload_field(before, field) != payload_field(now, field),
+          do: Atom.to_string(field)
+
+    checks_before = Map.new(payload_field(before, :checks) || [], &{payload_field(&1, :id), &1})
+    checks_now = Map.new(payload_field(now, :checks) || [], &{payload_field(&1, :id), &1})
+    changed_checks = for {id, check} <- checks_now, Map.get(checks_before, id) != check, do: id
+    removed_checks = for id <- Map.keys(checks_before), not Map.has_key?(checks_now, id), do: id
+    %{fields: fields, checks: Enum.sort(changed_checks), removed_checks: Enum.sort(removed_checks)}
+  end
+
+  defp payload_field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
 
   # The answers to the questions other than the loop's own, whose words would tell of its rounds.
   defp own_answers(events) do
@@ -676,8 +820,11 @@ defmodule SymphonyElixir.Conductor.Facts do
       summary: plan.summary,
       text: cut(plan.text, @plan_text_max),
       size: Map.get(plan, :size),
-      sub_tickets: for(entry <- Map.get(plan, :sub_tickets, []), do: Map.take(entry, [:key, :title, :after, :identifier]))
+      sub_tickets: for(entry <- Map.get(plan, :sub_tickets, []), do: Map.take(entry, [:key, :title, :after, :identifier])),
+      parts: Map.get(plan, :parts),
+      limits: Map.get(plan, :limits)
     }
+    |> drop_nil()
   end
 
   # The parent's other sub-tickets that hold a note a run tagged.

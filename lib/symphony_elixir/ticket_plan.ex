@@ -22,16 +22,23 @@ defmodule SymphonyElixir.TicketPlan do
   reads the store no more.
   """
 
-  alias SymphonyElixir.{CheckType, PrWatch, RunStore, TicketEvents, TicketProjection}
+  alias SymphonyElixir.{CheckType, PrWatch, RepoManifest, RunStore, TicketEvents, TicketProjection}
   alias SymphonyElixir.QaPages
+  alias SymphonyElixir.RepoManifest.{Part, Reach}
   alias SymphonyElixir.TicketEvents.{Event, Types}
 
   @machine_fields [:signal, :signal_details]
   # Where a `qa` check is walked and the state it is walked on, kept across versions (`placed/2`).
   @placed_fields [:setting, :walked_on]
+  # What a version keeps of the one before it when it leaves them out: the parts of the map it
+  # touches and the limits it states.
+  @kept_fields [:parts, :limits]
   @ask_max 100_000
   @max_checks 30
   @max_sub_tickets 12
+  # The most parts of the map one plan names (the `plan.written` schema holds as many).
+  @max_parts 30
+  @limits [{:checks, @max_checks, "checks"}, {:sub_tickets, @max_sub_tickets, "sub-tickets"}, {:parts, @max_parts, "parts"}]
 
   @typedoc "A ticket: its issue id, or its events, oldest first."
   @type ticket :: String.t() | [Event.t()]
@@ -103,6 +110,18 @@ defmodule SymphonyElixir.TicketPlan do
   turn's plan), a `qa` check new to the plan that names no `setting` or no `walked_on` is refused
   too. Nothing is written then.
 
+  With `map:` (the repository's architecture map, `SymphonyElixir.RepoManifest`), the plan is
+  checked against it too: every id of its `parts` is a part of the map, and a `qa` check new to the
+  plan names the client it drives (`part`, a part of kind `client` that the plan's parts reach,
+  `SymphonyElixir.RepoManifest.Reach.trace_parts/2`) and the `platform` it is driven on, one of the
+  client's (none for a client on no platform, a command line); a `part` or `platform` a kept check
+  gives is checked the same way. A plan that names no parts is refused, whoever writes it: a version
+  that leaves out `parts` or `limits` keeps the ones of the version before it, so only a plan
+  written before plans named parts must name them when it is written again. A stored plan is read
+  as it was written. Without a map neither is checked: a repository with no map plans as before,
+  and so do Symphony's own writes of the stored plan (its sub-tickets' identifiers, the QA state
+  check's correction), which change no part and no check.
+
   Outcomes bind: a version that removes an `outcome` check of the version before it, or changes
   its statement, is refused the same way, unless an `ask.recorded` was written after that version.
   A new ask is what permits changing what the ticket must reach. The first version is free. A
@@ -127,9 +146,12 @@ defmodule SymphonyElixir.TicketPlan do
     {qa_setting?, opts} = Keyword.pop(opts, :qa_setting, false)
     binding = if new_ask? or change?, do: [], else: history
 
+    {map, opts} = Keyword.pop(opts, :map)
+
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.written", payload, :machine, nil),
-         :ok <- coherent(valid, changed_outcomes(valid, binding) ++ unplaced(valid, earlier, qa_setting?)),
+         unplaced_or_unmapped = unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
+         :ok <- coherent(valid, changed_outcomes(valid, binding) ++ unplaced_or_unmapped),
          {:ok, event} <- TicketEvents.record(repo_key, issue_id, "plan.written", valid, opts) do
       TicketProjection.changed(repo_key, issue_id)
       # A new version holds a merge the code is behind (`SymphonyElixir.PrDecision`'s R9a): the
@@ -144,30 +166,93 @@ defmodule SymphonyElixir.TicketPlan do
   `plan.drafted` with the version it assigns, its checks named and refused as `write/4` does, so a
   draft can be published as it stands. A check keeps the id an earlier draft gave it. No outcome of
   an earlier draft binds. `plan` also holds the draft's own fields (`began_at`, `answers`, `update`,
-  `services`). A draft is no plan: only `write/4` makes one.
+  `services`). A draft is no plan: only `write/4` makes one. With `opts[:map]` it is checked against
+  the map as `write/4` checks a plan.
   """
   @spec draft(String.t(), String.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, term()}
   def draft(repo_key, issue_id, plan, opts) when is_binary(issue_id) and is_map(plan) do
     earlier = for %Event{payload: payload} <- events(issue_id, "plan.drafted"), do: payload
     payload = versioned(plan, earlier, false)
+    {map, opts} = Keyword.pop(opts, :map)
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
-         :ok <- coherent(valid, []),
+         :ok <- coherent(valid, unmapped(valid, earlier, map)),
          do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
   end
 
   # The plan with the version after `earlier`, and its checks' ids: the ones it comes with, or the
   # ones the earlier versions leave it.
   defp versioned(plan, earlier, ids_kept?) do
-    plan = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1)
+    plan = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1) |> kept(List.last(earlier))
     if ids_kept?, do: plan, else: plan |> identified(earlier) |> placed(earlier)
+  end
+
+  # The parts and limits of the version before, for a version that leaves them out.
+  defp kept(plan, nil), do: plan
+
+  defp kept(plan, before) do
+    for name <- @kept_fields, is_nil(field(plan, name)), value = field(before, name), not is_nil(value), reduce: plan do
+      plan -> put_field(plan, name, value)
+    end
+  end
+
+  # Against the repository's map: the plan names parts, all the map's, and each QA check names a
+  # client the parts reach and one of its platforms (required of a check new to the plan). A map
+  # that places no change (`RepoManifest.places_changes?/1`) asks for none: QA runs every playbook
+  # on such a change, routing no check by client. Nor does one Symphony cannot read: a plan is never
+  # held on it (the ticket fixing the manifest included); the repository's runs are, at the
+  # dispatch gate, which shows it as "Invalid manifest".
+  defp unmapped(_plan, _earlier, nil), do: []
+  defp unmapped(_plan, _earlier, :unreadable), do: []
+
+  defp unmapped(plan, earlier, %RepoManifest{} = map) do
+    if RepoManifest.places_changes?(map), do: placed_parts(plan, earlier, map), else: []
+  end
+
+  defp placed_parts(plan, earlier, map) do
+    case Map.get(plan, :parts) || [] do
+      [] -> ["the plan names no `parts`: name the parts of the repository's map it touches"]
+      parts -> mapped(plan, earlier, map, parts)
+    end
+  end
+
+  defp mapped(plan, earlier, map, parts) do
+    by_id = Map.new(map.parts, &{&1.id, &1})
+    reached = map |> Reach.trace_parts(parts) |> Map.fetch!(:parts)
+    used = used_ids(earlier)
+
+    unknown = for id <- parts, not Map.has_key?(by_id, id), do: "part #{id} is not on the repository's map"
+    unknown ++ for(check <- plan.checks, CheckType.walked?(check), reason <- driven(check, check.id in used, by_id, reached), do: reason)
+  end
+
+  defp driven(%{id: id} = check, kept?, by_id, reached) do
+    part = Map.get(check, :part)
+    platform = Map.get(check, :platform)
+
+    case by_id[part] do
+      nil when is_nil(part) -> if kept?, do: [], else: ["QA check #{id} names no `part`: the client of the map it drives"]
+      nil -> ["QA check #{id} drives #{part}, which is not on the repository's map"]
+      %Part{kind: :client} = client -> client_driven(id, client, platform, reached)
+      %Part{kind: kind} -> ["QA check #{id} drives #{part}, a #{kind}: QA drives a client"]
+    end
+  end
+
+  defp client_driven(id, %Part{id: part, platforms: platforms}, platform, reached) do
+    names = Enum.map(platforms, &Atom.to_string/1)
+
+    cond do
+      part not in reached -> ["QA check #{id} drives #{part}, which the plan's parts do not reach"]
+      names == [] and not is_nil(platform) -> ["QA check #{id} names platform #{platform}, and #{part} runs on none"]
+      names != [] and platform not in names -> ["QA check #{id} must name the `platform` it drives #{part} on: one of #{Enum.join(names, ", ")}"]
+      true -> []
+    end
   end
 
   # A plan a person can read: no more checks or sub-tickets than the limits.
   defp sized(plan) do
     reasons =
-      for {key, max, what} <- [{:checks, @max_checks, "checks"}, {:sub_tickets, @max_sub_tickets, "sub-tickets"}],
+      for {key, max, what} <- @limits,
           entries = field(plan, key),
           is_list(entries) and length(entries) > max,
           do: "a plan holds at most #{max} #{what}, and this one holds #{length(entries)}"
@@ -302,6 +387,10 @@ defmodule SymphonyElixir.TicketPlan do
   @doc "The most checks one plan version holds."
   @spec max_checks() :: pos_integer()
   def max_checks, do: @max_checks
+
+  @doc "The most parts of the repository's map one plan version names."
+  @spec max_parts() :: pos_integer()
+  def max_parts, do: @max_parts
 
   @doc "The most sub-tickets one plan version holds."
   @spec max_sub_tickets() :: pos_integer()

@@ -1,23 +1,23 @@
 defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   @moduledoc """
   The End-to-end tests step of a coding run: Symphony's own machine step command
-  (`SymphonyElixir.Config.Schema.Phases.e2e_tests_command/0`) that runs the end-to-end suites of the
-  products a change touches.
+  (`SymphonyElixir.Config.Schema.Phases.e2e_tests_command/0`) that runs the end-to-end scenarios a
+  change reaches.
 
-  Which suites exist is declared in one place, the repository's manifest: each product may declare
-  one suite (`products[].e2e`, `SymphonyElixir.RepoManifest.Product.E2e`), its tool, the line that
-  runs it from the product's path (`run`) and what it needs (`needs`). The step runs (`selected/1`)
-  the whole suite of every product a changed file is under, and of every product with one when the
-  manifest itself changed (`SymphonyElixir.StepList.e2e_products/2`); which of a suite's tests run is
-  the tool's own business, never the step's. It is skipped with the reason when the change touches
-  no product with a suite (`skip_reason/1`).
+  Which suites exist is declared in one place, the repository's manifest: each scenario with a `run`
+  line (`scenarios[]`, `SymphonyElixir.RepoManifest.Scenario`), its tool, the line that runs it from
+  its `dir`, what it needs (`needs`) and what it covers. The step runs (`selected/1`) the whole suite
+  of every scenario the change reaches, and of every one when the manifest itself changed
+  (`SymphonyElixir.StepList.e2e_scenarios/2`); which of a suite's tests run is the tool's own
+  business, never the step's. It is skipped with the reason when the change reaches no scenario
+  (`skip_reason/1`).
 
   A suite that needs the desktop (`needs: [desktop]`, an XCUITest suite) runs only through the macOS
   host's desktop jobs, as `symphony-desktop`, the desktop user: a remote run on a macOS host runs it
   as a desktop job of the host's agent (`SymphonyElixir.Runner.DesktopJobs`, which the walk hands
-  the step as `:desktop_jobs` in `e2e_tests_opts`), from the product's path in the workspace. A run
+  the step as `:desktop_jobs` in `e2e_tests_opts`), from the scenario's `dir` in the workspace. A run
   anywhere else has no desktop to run it on, so the step could not run there. Any other suite runs
-  in the workspace through the step's shell runner, from the product's path.
+  in the workspace through the step's shell runner, from the scenario's `dir`.
 
   The manifest's `prepare` commands run in the workspace before its desktop suites, so a test file
   the code step added is built; one that fails fails the step back to the code with its output.
@@ -44,7 +44,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StepList}
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Scenario
   alias SymphonyElixir.TestRunner
   alias SymphonyElixir.TestRunner.XcodeOutput
 
@@ -62,11 +62,11 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   @typedoc """
   How suites ran (the host's desktop jobs, `SymphonyElixir.Runner.DesktopJobs.run/5`, or the
-  step's shell): each product with its suite's exit status and what it printed, and the output of
+  step's shell): each scenario with its suite's exit status and what it printed, and the output of
   them all; or none, when they ran past the step's time or could not run.
   """
   @type ran ::
-          {:ok, [{Product.t(), non_neg_integer(), String.t()}], String.t()}
+          {:ok, [{Scenario.t(), non_neg_integer(), String.t()}], String.t()}
           | {:timeout, String.t()}
           | {:could_not_run, String.t(), String.t()}
 
@@ -82,12 +82,12 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
           (String.t(), pos_integer() -> {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()})
 
   @typedoc """
-  One suite that failed, as the step's `step.completed` keeps it (`failures`): its product, its
+  One suite that failed, as the step's `step.completed` keeps it (`failures`): its scenario, its
   tool, its exit status and its failing tests with their messages, else the last lines it printed.
   `first`, the first failing test, is for the step's `reason` alone.
   """
   @type failure :: %{
-          required(:product) => String.t(),
+          required(:scenario) => String.t(),
           required(:tool) => String.t(),
           required(:exit_status) => non_neg_integer(),
           optional(:printed) => String.t(),
@@ -100,28 +100,28 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   """
   @type run_result :: result() | {:ok, {String.t(), integer()}, map()}
 
-  @doc "The products whose suites the change of `context` (its `manifest` and `changes`) runs; none without a manifest."
-  @spec selected(map()) :: [Product.t()]
-  def selected(%{manifest: %RepoManifest{} = manifest, changes: %{changed: changed}}), do: StepList.e2e_products(manifest, changed)
+  @doc "The scenarios whose suites the change of `context` (its `manifest` and `changes`) runs; none without a manifest."
+  @spec selected(map()) :: [Scenario.t()]
+  def selected(%{manifest: %RepoManifest{} = manifest, changes: %{changed: changed}}), do: StepList.e2e_scenarios(manifest, changed)
   def selected(_context), do: []
 
-  @doc "Why the step is skipped for `context`, else nil: the run has no manifest, or the change touches no product with a suite."
+  @doc "Why the step is skipped for `context`, else nil: the run has no manifest, or the change reaches no scenario with a suite."
   @spec skip_reason(map()) :: String.t() | nil
   def skip_reason(%{manifest: %RepoManifest{}} = context) do
-    if selected(context) == [], do: "the change touches no product with an end-to-end suite"
+    if selected(context) == [], do: "the change reaches no end-to-end scenario with a run line"
   end
 
   def skip_reason(_context), do: "the run has no repository manifest (.symphony/manifest.yml) to take the end-to-end suites from"
 
   @doc """
   Runs the suites `context` selects within `timeout_ms` (see the moduledoc), shell lines through
-  `shell`. `context.e2e_tests_opts`: `:desktop_jobs` (`fn context, products, deadline -> t:ran/0 end`),
+  `shell`. `context.e2e_tests_opts`: `:desktop_jobs` (`fn context, scenarios, deadline -> t:ran/0 end`),
   the host's desktop jobs; without it a suite that needs the desktop could not run.
   """
   @spec run(map(), pos_integer(), shell()) :: run_result()
   def run(context, timeout_ms, shell) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
-    {desktop, others} = Enum.split_with(selected(context), &(:desktop in &1.e2e.needs))
+    {desktop, others} = Enum.split_with(selected(context), &(:desktop in &1.needs))
 
     ran =
       with {:ok, results, output} <- run_shells(others, shell, deadline, ""),
@@ -136,29 +136,29 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
     end
   end
 
-  # The suites that run in the workspace, one after the other from their product's path.
-  defp run_shells(products, shell, deadline, output), do: run_shells(products, shell, deadline, output, [])
+  # The suites that run in the workspace, one after the other from their scenario's dir.
+  defp run_shells(scenarios, shell, deadline, output), do: run_shells(scenarios, shell, deadline, output, [])
 
   defp run_shells([], _shell, _deadline, output, results), do: {:ok, Enum.reverse(results), output}
 
-  defp run_shells([product | rest], shell, deadline, output, results) do
-    command = in_path(product)
-    output = output <> "\n== #{product.name} (#{product.e2e.tool}): $ #{command}\n"
+  defp run_shells([scenario | rest], shell, deadline, output, results) do
+    command = in_dir(scenario)
+    output = output <> "\n== #{scenario.id} (#{scenario.tool}): $ #{command}\n"
 
     case shell.(command, max(deadline - System.monotonic_time(:millisecond), 1)) do
       {:ok, {printed, status}} ->
-        run_shells(rest, shell, deadline, output <> line_ended(printed), [{product, status, printed} | results])
+        run_shells(rest, shell, deadline, output <> line_ended(printed), [{scenario, status, printed} | results])
 
       {:timeout, printed} ->
-        {:timeout, output <> line_ended(printed) <> "(#{product.name}'s suite gave no result before the step's timeout)\n"}
+        {:timeout, output <> line_ended(printed) <> "(#{scenario.id}'s suite gave no result before the step's timeout)\n"}
 
       {:error, reason} ->
-        {:could_not_run, "the #{product.name} end-to-end suite could not start: #{inspect(reason)}", output}
+        {:could_not_run, "the #{scenario.id} end-to-end suite could not start: #{inspect(reason)}", output}
     end
   end
 
-  defp in_path(%Product{path: ".", e2e: e2e}), do: e2e.run
-  defp in_path(%Product{path: path, e2e: e2e}), do: "cd #{ProjectFiles.command_line([path])} && #{e2e.run}"
+  defp in_dir(%Scenario{dir: ".", run: run}), do: run
+  defp in_dir(%Scenario{dir: dir, run: run}), do: "cd #{ProjectFiles.command_line([dir])} && #{run}"
 
   # The manifest's `prepare` commands, in the workspace, before its desktop suites.
   defp prepare(context, [_ | _], shell, deadline, output) do
@@ -204,13 +204,13 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   # Only the host's desktop jobs run a suite that needs the desktop, as symphony-desktop.
   defp run_desktop(_context, [], _deadline, results, output), do: {:ok, results, output}
 
-  defp run_desktop(context, products, deadline, results, output) do
+  defp run_desktop(context, scenarios, deadline, results, output) do
     case option(context, :desktop_jobs) do
       nil ->
         {:could_not_run, "a suite that needs the desktop runs only as desktop jobs of a macOS host, as symphony-desktop, and this run is on none", output}
 
       jobs ->
-        case jobs.(context, products, deadline) do
+        case jobs.(context, scenarios, deadline) do
           {:ok, ran, printed} -> {:ok, results ++ ran, output <> printed}
           {:timeout, printed} -> {:timeout, output <> printed}
           {:could_not_run, why, printed} -> {:could_not_run, why, output <> printed}
@@ -222,8 +222,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   # what each printed at the end of the output.
   defp judge(results, output) do
     failing =
-      for {product, status, printed} <- results, not passed?(product, status, printed) do
-        %{product: product, status: status, printed: printed}
+      for {scenario, status, printed} <- results, not passed?(scenario, status, printed) do
+        %{scenario: scenario, status: status, printed: printed}
       end
 
     case failing do
@@ -232,14 +232,14 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
     end
   end
 
-  defp passed?(%Product{e2e: %{tool: "xcuitest"}}, 0, printed), do: not XcodeOutput.ran_none?(printed)
-  defp passed?(_product, status, _printed), do: status == 0
+  defp passed?(%Scenario{tool: "xcuitest"}, 0, printed), do: not XcodeOutput.ran_none?(printed)
+  defp passed?(_scenario, status, _printed), do: status == 0
 
   # What each failing suite says of its failure, its failing tests last, for the code step and the person.
   defp summary(failing) do
     suites =
       Enum.map_join(Enum.take(failing, @failures_max), "", fn failure ->
-        "- the #{failure.product.name} suite (#{failure.product.e2e.tool}), exit status #{failure.status}:\n" <>
+        "- the #{failure.scenario.id} suite (#{failure.scenario.tool}), exit status #{failure.status}:\n" <>
           (failure |> said() |> elem(1) |> indent())
       end)
 
@@ -248,14 +248,14 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   # A failing desktop XCUITest suite's tests run alone with the `run_e2e_tests` tool, in a turn.
   defp run_one_hint(failing) do
-    case Enum.filter(failing, &(&1.product.e2e.tool == "xcuitest" and :desktop in &1.product.e2e.needs)) do
+    case Enum.filter(failing, &(&1.scenario.tool == "xcuitest" and :desktop in &1.scenario.needs)) do
       [] ->
         ""
 
       [failure | _rest] ->
         example = failure.printed |> XcodeOutput.failing_tests() |> List.wrap() |> List.first("<Class>/<test>")
 
-        "\nRun a failing end-to-end test alone with the `run_e2e_tests` tool (`product` #{inspect(failure.product.name)}, " <>
+        "\nRun a failing end-to-end test alone with the `run_e2e_tests` tool (`scenario` #{inspect(failure.scenario.id)}, " <>
           "`tests` [#{inspect(example)}]) to check your fix before you end the turn.\n"
     end
   end
@@ -313,7 +313,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   defp failures(failing) do
     for failure <- Enum.take(failing, @failures_max) do
-      %{product: String.slice(failure.product.name, 0, 200), tool: failure.product.e2e.tool, exit_status: failure.status}
+      %{scenario: String.slice(failure.scenario.id, 0, 200), tool: failure.scenario.tool, exit_status: failure.status}
       |> put_said(said(failure))
     end
   end
@@ -324,14 +324,14 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   @doc """
   What the step's failed `step.completed` says of the suites that failed: `reason`, one line naming
-  each suite (its product and tool) and how it ended, and `failures` (`t:failure/0`), each with its
+  each suite (its scenario and tool) and how it ended, and `failures` (`t:failure/0`), each with its
   failing tests, or the last lines it printed.
   """
   @spec details([failure()]) :: %{reason: String.t(), failures: [failure()]}
   def details(failures) do
     named =
       Enum.map_join(failures, "; ", fn failure ->
-        "the #{failure.product} suite (#{failure.tool}) exited #{failure.exit_status}" <> with_colon(Map.get(failure, :first))
+        "the #{failure.scenario} suite (#{failure.tool}) exited #{failure.exit_status}" <> with_colon(Map.get(failure, :first))
       end)
 
     %{reason: StepAnswer.reason("Failed: " <> named), failures: Enum.map(failures, &Map.delete(&1, :first))}
@@ -357,7 +357,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
       title: String.slice("#{name}: the end-to-end tests could not run", 0, 120),
       question: "The end-to-end tests of #{name} could not run, so the run stopped before it pushed anything. Should Symphony run them again?",
       why:
-        "The change touches a product whose end-to-end suite must pass before the hand off, and it could not run: " <>
+        "The change reaches an end-to-end scenario whose suite must pass before the hand off, and it could not run: " <>
           problem <> ". Symphony never counts an end-to-end suite as passed without running it, so nothing was pushed.",
       if_unanswered: "#{name} stays paused before its hand off, and nothing is pushed.",
       recommendation_reason: "Once what stopped it works again, running the suites again lets the run hand off with them passed.",

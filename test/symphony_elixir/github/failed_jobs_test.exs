@@ -9,7 +9,7 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
 
   alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, StepLog}
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Scenario
   alias SymphonyElixir.TestSupport.JobLogs
 
   @fixtures "test/fixtures/github_actions"
@@ -187,22 +187,21 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
 
     assert test.lines == ["XCTAssertEqual failed (HomeTests.swift:40)"]
 
-    # The manifest's XCUITest product whose `-scheme` is the test's target runs it alone, from its
-    # path, as run_e2e_tests does; with no such product the evidence says so.
-    suite = %Product.E2e{tool: "xcuitest", run: "xcodebuild test -project UITests/W.xcodeproj -scheme SymphonyWindowTests", needs: [:desktop]}
-    app = %Product{name: "App", kind: :frontend, platform: :macos, path: "macos", e2e: suite}
-    web = %Product{name: "Web", kind: :frontend, platform: :web, path: "web", e2e: %Product.E2e{tool: "playwright", run: "npx playwright test"}}
-    manifest = %RepoManifest{version: 6, products: [web, app]}
+    # The manifest's XCUITest scenario whose `-scheme` is the test's target runs it alone, from its
+    # dir, as run_e2e_tests does; with no such scenario the evidence says so.
+    app = %Scenario{id: "app-home", covers: ["app"], tool: "xcuitest", run: "xcodebuild test -project UITests/W.xcodeproj -scheme SymphonyWindowTests", dir: "macos", needs: [:desktop]}
+    web = %Scenario{id: "web-e2e", covers: ["web"], tool: "playwright", run: "npx playwright test", dir: "web"}
+    manifest = %RepoManifest{version: 7, scenarios: [web, app]}
 
     assert %{reproduce: [command], unreproducible: []} = FailedJobs.evidence(mac, xcode_log, manifest: manifest)
     assert command == "cd macos && xcodebuild test -project UITests/W.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/HomeTests/testDrag"
 
-    at_root = fn -> %{manifest | products: [%{app | path: "."}]} end
+    at_root = fn -> %{manifest | scenarios: [%{app | dir: "."}]} end
     assert %{reproduce: ["xcodebuild test " <> _rest]} = FailedJobs.evidence(mac, xcode_log, manifest: at_root)
 
-    for none <- [%{manifest | products: [web]}, nil] do
+    for none <- [%{manifest | scenarios: [web]}, nil] do
       assert %{reproduce: [], unreproducible: [note]} = FailedJobs.evidence(mac, xcode_log, manifest: none)
-      assert note =~ "HomeTests.testDrag(): no product of the repository's manifest has an XCUITest suite whose `-scheme` is `SymphonyWindowTests`"
+      assert note =~ "HomeTests.testDrag(): no scenario of the repository's manifest has an XCUITest suite whose `-scheme` is `SymphonyWindowTests`"
     end
 
     # A failing list with no test case line names no target.

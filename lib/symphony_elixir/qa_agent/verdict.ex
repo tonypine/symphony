@@ -160,10 +160,24 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   @doc """
   The `qa_verdict` tool's call: reads `args` as a verdict and sends it to `sink`, the QA process
   (`{:qa_verdict, result}`), which takes the last one the session recorded. A verdict it cannot
-  read comes back as the error, so the agent fixes it in the same turn.
+  read comes back as the error, so the agent fixes it in the same turn. `opts[:open_items]` are the
+  ids of the QA run's items still open (`SymphonyElixir.TicketItems.open_ids/2`): any verdict is
+  refused while one is (`{:open_items, ids}`).
   """
   @spec record(map(), pid() | nil) :: {:ok, map()} | {:error, term()}
-  def record(args, sink) when is_pid(sink) do
+  def record(args, sink), do: record(args, sink, [])
+
+  @spec record(map(), pid() | nil, keyword()) :: {:ok, map()} | {:error, term()}
+  def record(args, sink, opts) when is_pid(sink) do
+    with :ok <- answered_items(Keyword.get(opts, :open_items, [])), do: send_verdict(args, sink)
+  end
+
+  def record(_args, _sink, _opts), do: {:error, :qa_verdict_unavailable}
+
+  defp answered_items([]), do: :ok
+  defp answered_items(ids), do: {:error, {:invalid_qa_verdict, {:open_items, ids}}}
+
+  defp send_verdict(args, sink) do
     case from_map(args) do
       {:ok, result} ->
         send(sink, {:qa_verdict, result})
@@ -179,8 +193,6 @@ defmodule SymphonyElixir.QaAgent.Verdict do
         {:error, {:invalid_qa_verdict, reason}}
     end
   end
-
-  def record(_args, _sink), do: {:error, :qa_verdict_unavailable}
 
   @doc "Reads a decoded verdict object into the QA agent's result."
   @spec from_map(term()) :: {:ok, map()} | {:error, term()}
@@ -245,6 +257,10 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   @doc "What was wrong with a verdict, in a sentence the agent can act on."
   @spec describe_error(term()) :: String.t()
   def describe_error(:empty_response), do: "the answer was empty."
+
+  def describe_error({:open_items, ids}),
+    do: "the run's items #{Enum.join(ids, ", ")} are still open. Read them with ticket_items, answer each with ticket_record `item.answered`, then record the verdict again."
+
   def describe_error(:no_verdict_object), do: "the answer had no #{@tool_name} call and no JSON verdict object."
   def describe_error(:not_a_json_object), do: "the verdict must be a JSON object."
   def describe_error(:invalid_verdict), do: "`verdict` must be one of pass, fail or blocked."

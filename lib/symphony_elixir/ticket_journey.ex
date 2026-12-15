@@ -18,7 +18,9 @@ defmodule SymphonyElixir.TicketJourney do
       criterion;
     * a `qa` check's `setting` (where it is walked: a fixture or the live server, the page, the
       window and the appearance) rides on its step as `:setting`, and decides whether the pass runs
-      the live server (`live_checks/1`). A check written before settings has none;
+      the live server (`live_checks/1`). A check written before settings has none; the client it
+      drives (`part`, `platform`) rides on it too, and routes it to the QA pass of that client
+      and platform (`for_pass/2`);
     * the prompt carries `## Ask`, `## Plan` and `## Checks` (`plan_text/1`).
 
   A ticket that is not groomed answers what the callers computed before plans, from the
@@ -30,6 +32,7 @@ defmodule SymphonyElixir.TicketJourney do
   alias SymphonyElixir.QaAgent.PlanCheck
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.Event
+  alias SymphonyElixir.TicketProjection
 
   @screen_layers ["screen", "gallery"]
   # The proofs an implementation run owes before it hands the ticket off (`unproved/1`).
@@ -134,6 +137,39 @@ defmodule SymphonyElixir.TicketJourney do
   defp journey_text(steps), do: Enum.map_join(steps, "\n", &"#{&1.number}. #{&1.text}")
 
   @doc """
+  The journey of one QA pass of a change (`SymphonyElixir.QaVerification`), `pass` the client and
+  platform it drives (`part`, `platform`; nil for a pass that drives none, the playbooks no pass
+  names): a step whose check names the client it drives (`part` and `platform`) is walked by the
+  pass of that client and platform alone, and a step whose check names none (a plan written before
+  checks named one) by every pass. A journey that is not a groomed ticket's is every pass's whole.
+  """
+  @spec for_pass(map(), map() | nil) :: map()
+  def for_pass(%{groomed: true, steps: steps} = journey, pass) do
+    case Enum.filter(steps, &(is_nil(Map.get(&1, :part)) or drives?(pass, &1))) do
+      [] -> %{journey | steps: [], text: "No QA check of the plan drives the client of this pass: no step is yours to walk."}
+      walked -> %{journey | steps: walked, text: journey_text(walked)}
+    end
+  end
+
+  def for_pass(journey, _pass), do: journey
+
+  @doc """
+  The steps of a groomed ticket's `journey` that no pass of the change walks: each one a check
+  names the client and platform of, when none of `passes` drives that client on that platform (a
+  step a recorded test proves is not walked, so it is none of them). Their checks stay open: QA
+  does not prove them, and the ticket does not merge while they are.
+  """
+  @spec not_covered(map(), [map()]) :: [step()]
+  def not_covered(%{groomed: true, steps: steps}, passes) do
+    for step <- steps, Map.get(step, :part), not Walkthrough.named_test?(step), not Enum.any?(passes, &drives?(&1, step)), do: step
+  end
+
+  def not_covered(_journey, _passes), do: []
+
+  defp drives?(%{part: part, platform: platform}, step), do: part == step.part and (platform && to_string(platform)) == Map.get(step, :platform)
+  defp drives?(nil, _step), do: false
+
+  @doc """
   The text of the steps QA walks, those no recorded test proves: "" when a test proves every one,
   nil when the ticket has no step. A walkthrough with no numbered step is walked whole.
   """
@@ -205,7 +241,8 @@ defmodule SymphonyElixir.TicketJourney do
   What a run's prompt carries of a groomed ticket in place of its description: `## Ask` (every ask,
   oldest first, as written), `## Plan` (the plan's text) and `## Checks` (one line per check: its
   id, kind, how it is proved, where it stands and its statement, and under a `qa` check what it
-  needs, the action and what to expect). Nil for a ticket that is not groomed.
+  needs, the action and what to expect), then the plan's `## Limits` when it states any
+  (`SymphonyElixir.TicketProjection.limits/1`). Nil for a ticket that is not groomed.
 
   The text fits the prompt's limit for it (`SymphonyElixir.PromptSafety.ticket_plan_limit/0`) with
   every check whole: when it would not, the ask and then the plan's text are cut, each ending in a
@@ -221,7 +258,7 @@ defmodule SymphonyElixir.TicketJourney do
         id = id(ticket)
         checks = check_lines(TicketChecks.list(id))
         {ask, words} = fit(asks(id), plan_words(plan), PromptSafety.ticket_plan_limit() - String.length(checks) - @plan_text_margin)
-        "## Ask\n\n#{ask}\n\n## Plan\n\n#{words}\n\n## Checks\n\n#{checks}"
+        "## Ask\n\n#{ask}\n\n## Plan\n\n#{words}\n\n## Checks\n\n#{checks}" <> TicketProjection.limits(plan)
     end
   end
 
@@ -620,6 +657,7 @@ defmodule SymphonyElixir.TicketJourney do
 
   defp step({check, number}) do
     step = %{number: number, text: step_text(check), proof: %{by: :qa}, check_id: check.id}
+    step = for key <- [:part, :platform], value = field(check, key), into: step, do: {key, value}
 
     case setting(Map.get(check, :setting)) do
       nil -> step

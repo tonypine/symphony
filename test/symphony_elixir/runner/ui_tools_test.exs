@@ -25,11 +25,20 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
   defp web(name, extra \\ []) do
     ui = %Ui{target: %{base_url: "http://fixture.test", test_id_attribute: "data-cy"}}
-    struct!(%Product{name: name, kind: :frontend, path: ".", platform: :web, ui: ui}, extra)
+    struct!(%Product{name: name, kind: :frontend, platform: :web, ui: ui}, with_catalogs(extra))
   end
 
   defp desktop(name, extra) do
-    struct!(%Product{name: name, kind: :frontend, path: ".", platform: :macos, ui: %Ui{target: %{bundle_id: "dev.symphony.#{name}"}}}, extra)
+    ui = %Ui{target: %{bundle_id: "dev.symphony.#{name}"}}
+    struct!(%Product{name: name, kind: :frontend, platform: :macos, ui: ui}, with_catalogs(extra))
+  end
+
+  # A product's one catalog, as most tests give it.
+  defp with_catalogs(extra) do
+    case Keyword.pop(extra, :catalog) do
+      {nil, extra} -> extra
+      {catalog, extra} -> Keyword.put(extra, :catalogs, [catalog])
+    end
   end
 
   defp manifest(products), do: %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}], products: products}
@@ -519,16 +528,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   test "on Symphony's 2 UI products, the stepped pass's product starts, and the Gallery's stories are answered by SymphonyGallery", context do
     with_appium = fn product -> %{product | ui: %{product.ui | adapter: "macos-appium"}} end
     app = with_appium.(desktop("Symphony.app", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"}))
-    gallery = with_appium.(desktop("SymphonyGallery", []))
+    gallery = %{with_appium.(desktop("SymphonyGallery", [])) | kind: :catalog}
     {app_fake, gallery_fake} = {fixture(context), fixture(context)}
     products = [app, gallery]
     fakes = %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake}
 
-    # With no product named, the tools still ask for one.
-    {%{"error" => %{"code" => "invalid_params", "detail" => "Name the product to start: one of Symphony.app, SymphonyGallery."}}, false, _state} =
-      call!(new_state(context, products, fakes), "ui_start_app")
+    # With no product named, the app starts: a catalog is never the pass's subject, and naming one is refused.
+    {%{"state" => "running"}, true, %{primary: "Symphony.app"}} = call!(new_state(context, products, fakes), "ui_start_app")
 
-    product = QaSteps.pass_product(manifest(products))
+    {%{"error" => %{"code" => "invalid_params", "detail" => "SymphonyGallery is a catalog" <> _why}}, false, _state} =
+      call!(new_state(context, products, fakes), "ui_start_app", %{"product" => "SymphonyGallery"})
+
+    assert {:ok, product} = QaSteps.pass_product(manifest(products), [])
     assert product == "Symphony.app"
     {%{"state" => "running"}, true, state} = call!(new_state(context, products, fakes), "ui_start_app", %{"product" => product})
     assert state.primary == "Symphony.app"
@@ -539,6 +550,37 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert ["hello", "start", "catalog_list" | rest] = methods(gallery_fake)
     assert List.last(rest) == "open"
     refute "catalog_list" in methods(app_fake)
+  end
+
+  test "an app several catalogs show opens the one named, and refuses to pick one by its order", context do
+    app = desktop("App", catalogs: [%Catalog{kind: :gallery, product: "Gallery"}, %Catalog{kind: :gallery, product: "Screens"}])
+    fakes = %{"App" => fixture(context), "Gallery" => fixture(context), "Screens" => fixture(context)}
+    state = new_state(context, [app, desktop("Gallery", kind: :catalog), desktop("Screens", kind: :catalog)], fakes)
+    {_status, true, state} = call!(state, "ui_start_app")
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_catalog_list")
+    assert detail == "App is shown by 2 catalogs (Gallery, Screens): name the one to open (catalog)"
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_open", %{"component" => "Row", "state" => "a"})
+    {%{"error" => %{"detail" => "Nowhere is not a catalog of App (Gallery, Screens)"}}, false, state} = call!(state, "ui_catalog_list", %{"catalog" => "Nowhere"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_catalog_draw", %{"component" => "Row", "state" => "a"})
+
+    {%{"entries" => _entries}, true, state} = call!(state, "ui_catalog_list", %{"catalog" => "Screens"})
+    {%{}, true, state} = call!(state, "ui_open", %{"component" => "Row", "state" => "a", "catalog" => "Screens"})
+    assert state.current == "Screens"
+    assert "open" in methods(fakes["Screens"])
+    refute "catalog_list" in methods(fakes["Gallery"])
+  end
+
+  test "a pass the change's reach names drives only its subjects", context do
+    fakes = %{"One" => fixture(context), "Two" => fixture(context)}
+    products = [web("One"), web("Two")]
+
+    {%{"state" => "running"}, true, %{primary: "Two"}} = call!(new_state(context, products, fakes, subjects: ["Two"]), "ui_start_app")
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} =
+      call!(new_state(context, products, fakes, subjects: ["Two"]), "ui_start_app", %{"product" => "One"})
+
+    assert detail == "This pass drives what the change reaches: Two; One is not one of them."
   end
 
   test "ui_catalog_draw draws on the catalog's product and keeps its pictures; a variant the adapter lacks is a gap", context do
@@ -852,7 +894,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     looping = [web("A", app: %App{needs: ["B"]}), web("B", app: %App{needs: ["A"]}, ui: nil)]
     state = new_state(context, looping, %{"A" => fixture(context)})
-    {%{"error" => %{"code" => "app_not_started", "detail" => "app.needs come back round: A → B → A"}}, false, _state} = call!(state, "ui_start_app")
+    {%{"error" => %{"code" => "app_not_started", "detail" => "the app environments the apps connect to come back round: A → B → A"}}, false, _state} = call!(state, "ui_start_app")
   end
 
   test "an app whose secret the run lacks, an adapter that cannot start the app, a catalog that cannot start, a log the adapter cannot give", context do

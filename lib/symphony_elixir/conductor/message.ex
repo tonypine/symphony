@@ -106,7 +106,7 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.RunQuestions
-  alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketRecord, TicketState}
+  alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents, TicketPlan, TicketRecord, TicketState}
   alias SymphonyElixir.TicketEvents.Event
 
   @junction "message"
@@ -509,7 +509,15 @@ defmodule SymphonyElixir.Conductor.Message do
     # An outcome changes only with the reason the turn gave for it.
     change? = is_binary(Map.get(answered, :reason))
     # A new QA check says where it is walked; one it keeps keeps the stored setting (`TicketPlan.write/4`).
-    opts = [run_id: run_id, idempotency: "plan.written:#{run_id}", new_ask: answer.ask == true, change_outcomes: change?, qa_setting: true]
+    # and names the client of the map it drives (`map`, the repository's, at its base branch).
+    opts = [
+      run_id: run_id,
+      idempotency: "plan.written:#{run_id}",
+      new_ask: answer.ask == true,
+      change_outcomes: change?,
+      qa_setting: true,
+      map: RepoManifest.read_at_base(repo_key)
+    ]
 
     with {:ok, _event} <- TicketPlan.write(repo_key, issue_id, next, opts),
          :ok <- record_asks(answer, repo_key, issue_id, messages, run_id) do

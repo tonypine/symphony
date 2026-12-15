@@ -307,7 +307,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
       assert :ok = host_run(ended(dev_server_block()))
 
       assert_received {:fixer_create, %{scope: @repo_key, component: "dev_server", description: description}}
-      assert description =~ "add it to the app product's `app.needs`"
+      assert description =~ "connect the app to it (`connections`, from the app to the server)"
     end
 
     test "a second ticket hitting the same break reuses the one fix ticket" do
@@ -717,6 +717,20 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
 
       assert :ok = run_hub(%{verdict: :pass, summary: "Fine.", steps: [step("Run it", "pass")]})
       assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+    end
+  end
+
+  describe "the items a QA run must answer" do
+    test "a pass verdict a host's runner let through with a QA item open does not pass the ticket" do
+      clone!()
+      {:ok, _items} = SymphonyElixir.TicketItems.record(@repo_key, @issue_id, [%{run_kind: "qa", text: "Walk the empty list."}], "after_coding")
+
+      passed = %{verdict: :pass, summary: "Fine.", steps: [%{name: "Run it", status: "pass", details: "ran", evidence: []}]}
+      host_run(ended(passed), settings: hub_settings())
+
+      refute_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert [%{outcome: "blocked", details: %{reason: reason}}] = verdicts()
+      assert reason == "the QA run on its host gave its verdict with its items i1 unanswered"
     end
   end
 

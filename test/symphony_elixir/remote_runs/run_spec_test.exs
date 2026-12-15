@@ -66,7 +66,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert decoded["limits"] == %{"cpus" => 4, "memory_mb" => 8192}
     assert decoded["session"] == %{"resume_id" => nil}
     assert decoded["host_id"] == "host-1"
-    assert decoded["manifest"]["version"] == 6
+    assert decoded["manifest"]["version"] == 7
     assert decoded["api_url"] == "https://symphony.test/run-api/run-1"
     assert decoded["agent"] == %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high", "base_url" => nil}
     assert %{"events" => events, "unproved_checks" => _checks, "interrupted_run" => _run, "artifacts" => %{}, "refused_checks_answer" => answer} = decoded["context"]
@@ -76,7 +76,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
 
   test "a spec names the images of the app services its manifest's products start, as the host's agent compares them", %{manifest: manifest} do
     app = %RepoManifest.Product.App{services: ["postgres", "redis"]}
-    api = %RepoManifest.Product{name: "Api", kind: :backend, path: ".", platform: :web, app: app}
+    api = %RepoManifest.Product{name: "Api", kind: :backend, platform: :web, app: app}
     with_services = %{manifest | products: [api], raw: Map.put(manifest.raw, "services", [%{"name" => "postgres", "version" => "16"}])}
 
     decoded = @ticket |> RunSpec.build(:qa, with_services, options()) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!()

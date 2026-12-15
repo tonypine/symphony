@@ -222,7 +222,10 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
       {_ended, %{} = info} ->
         hold(run_id, spec, info)
 
-      {_ended, nil} when spec.qa.epic_review == true ->
+      {_ended, nil} when :erlang.map_get(:epic_review, spec.qa) == true ->
+        hand_back(run_id, spec, payload)
+
+      {_ended, nil} when :erlang.map_get(:combined, spec.qa) == true ->
         hand_back(run_id, spec, payload)
 
       {_ended, nil} ->
@@ -247,9 +250,11 @@ defmodule SymphonyElixir.RemoteRuns.QaPass do
     :held
   end
 
-  # An epic review's pass is decided by the review that waits on it (`review_epic/3`): its end is
-  # handed back, and recorded as decided once handed. A pass no review waits on (Symphony restarted
-  # while it ran) is left undecided for the review that starts again to take (`unclaimed_pass/1`).
+  # An epic review's pass is decided by the review that waits on it (`review_epic/3`), and one of the
+  # several passes of a change reaching several clients (`combined`) by the QA run that combines
+  # their verdicts (`QaVerification`): its end is handed back, and recorded as decided once handed.
+  # A pass no one waits on (Symphony restarted while it ran) is left undecided: the review that
+  # starts again takes it (`unclaimed_pass/1`), and a ticket's QA runs every pass again.
   defp hand_back(run_id, spec, payload) do
     if HostRun.awaited?(run_id) do
       :ok = HostRun.notify_end(run_id, {:pass, pass_end(run_id, spec.ticket.issue_id, payload)})

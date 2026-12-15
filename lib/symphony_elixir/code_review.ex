@@ -651,7 +651,7 @@ defmodule SymphonyElixir.CodeReview do
   defp route_approve(issue, workspace, opts, settings, extra) do
     policy = Keyword.get(opts, :qa_policy, QaPolicy)
 
-    case policy.decide(issue, settings, workspace: workspace, repo_key: repo_key(issue, opts)) do
+    case policy.decide(issue, settings, workspace: workspace, repo_key: repo_key(issue, opts), sha: workspace_head(workspace, opts)) do
       {:run, _playbooks, reason} ->
         Logger.info("Code Review approved #{issue_label(issue)}; QA runs: #{reason}")
         enter_qa(issue, workspace, opts, settings, Map.merge(extra, %{qa_decision: "run", reason: reason}))

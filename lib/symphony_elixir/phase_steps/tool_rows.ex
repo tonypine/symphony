@@ -77,6 +77,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     "ticket_record" => {@ticket, "Recorded on the ticket"},
     "ticket_events" => {@ticket, "Read the ticket's record"},
     "ticket_plan" => {@ticket, "Read the plan"},
+    "ticket_items" => {@ticket, "Read the items to answer"},
     "ticket_repo" => {@ticket, "Read the ticket's repository"},
     "review_verdict" => {"checkmark.seal.fill", "Gave the review's verdict"},
     "qa_verdict" => {"checkmark.seal.fill", "Gave the QA verdict"},

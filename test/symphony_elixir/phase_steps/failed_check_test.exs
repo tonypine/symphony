@@ -6,20 +6,12 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
 
   alias SymphonyElixir.{PhaseSteps, Questions, RepoManifest, StepList, TicketEvents}
   alias SymphonyElixir.PhaseSteps.FailedCheck
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Scenario
 
   # A repository whose desktop app declares an end-to-end suite, so its coding runs have the End-to-end tests step.
   @desktop_app %RepoManifest{
-    version: 6,
-    products: [
-      %Product{
-        name: "App",
-        kind: :frontend,
-        platform: :macos,
-        path: "macos",
-        e2e: %Product.E2e{tool: "xcuitest", run: "xcodebuild test", needs: [:desktop]}
-      }
-    ]
+    version: 7,
+    scenarios: [%Scenario{id: "app-home", covers: ["app"], tool: "xcuitest", run: "xcodebuild test", dir: "macos", needs: [:desktop]}]
   }
   @repo_key "default"
   @issue_id "issue-failed-check"
@@ -286,7 +278,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert output =~ "- coverage (2/4): its failed test files, test/app/thing_test.exs\n"
       assert output =~ "$ mix test test/app/thing_test.exs\nok\n"
       assert output =~ "(every failed check passed on this run's commit)"
-      assert [%{outcome: "skipped", reason: "the change touches no product with an end-to-end suite"}] = completed("e2e_tests")
+      assert [%{outcome: "skipped", reason: "the change reaches no end-to-end scenario with a run line"}] = completed("e2e_tests")
     end
 
     test "a test that still fails returns the run to the fix step with the output, and nothing is pushed" do

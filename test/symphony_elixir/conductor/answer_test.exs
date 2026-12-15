@@ -832,6 +832,35 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
   end
 
+  describe "items for later runs" do
+    defp itemizing(items, opts \\ [items: true]), do: Answer.parse(Jason.encode!(%{"instructions" => nil, "items" => items}), opts)
+
+    test "are read where a turn may record them, and a malformed one is dropped" do
+      assert {:ok, %{items: [%{run_kind: "code_review", text: "Read the mapping."}], instructions: nil}} =
+               itemizing([%{"run_kind" => "code_review", "text" => " Read the mapping. "}])
+
+      assert {:ok, %{items: []}} = itemizing([%{"run_kind" => "code_review", "text" => "Read it."}], [])
+      assert {:ok, %{items: []}} = itemizing(nil)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{items: [%{run_kind: "qa"}]}} =
+                   itemizing([%{"run_kind" => "landing", "text" => "No."}, %{"run_kind" => "qa", "text" => "Walk it."}, %{"run_kind" => "qa", "text" => " "}, "qa"])
+        end)
+
+      assert log =~ "`items[1]` was dropped"
+      assert log =~ "`items[3]` was dropped"
+      assert log =~ "`items[4]` was dropped"
+    end
+
+    test "a text over its limit, or more of them than an answer holds, refuses the answer" do
+      assert {:error, why} = itemizing([%{"run_kind" => "qa", "text" => String.duplicate("a", 1_001)}])
+      assert why =~ "`items[1].text` holds 1001 characters"
+      assert {:error, many} = itemizing(List.duplicate(%{"run_kind" => "qa", "text" => "A."}, 11))
+      assert many =~ "at most 10"
+    end
+  end
+
   describe "proofs from QA's record (TP-1679)" do
     defp proving(prove, opts \\ [prove: true]), do: Answer.parse(Jason.encode!(%{"instructions" => "Go on.", "prove" => prove}), opts)
 
@@ -989,6 +1018,42 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     defp placed_plan_with(outcome) do
       plan = %{"shape" => "single", "summary" => "Keeps the filter.", "text" => "Approach: store it.", "checks" => [outcome, @qa], "size" => %{"tokens" => 1, "runs" => 1}}
       Answer.parse(json(%{"plan" => plan}), plan: true, qa_setting: true)
+    end
+
+    test "a plan names the parts of the map it touches and its limits, and a QA check the client it drives and its platform" do
+      limits = [%{"statement" => " The update on a person's Mac. ", "because" => "runner ships with server, server with mac-app (release)"}]
+      qa = Map.merge(@qa, %{"part" => " mac-app ", "platform" => "macos"})
+      plan = %{"shape" => "single", "summary" => "s", "text" => "t", "checks" => [@outcome, qa], "size" => %{"tokens" => 1, "runs" => 1}}
+      read = &Answer.parse(json(%{"plan" => Map.merge(plan, &1)}), plan: true, qa_setting: true)
+
+      assert {:ok, %{plan: mapped}} = read.(%{"parts" => ["runner", " runner", "", 3], "limits" => limits})
+      assert %{parts: ["runner"], limits: [%{statement: "The update on a person's Mac.", because: "runner ships with" <> _rest}]} = mapped
+      assert [%{type: "test"} = outcome, %{part: "mac-app", platform: "macos"}] = mapped.checks
+      refute Map.has_key?(outcome, :part)
+
+      # Left out, neither is read: the plan keeps the ones before it.
+      assert {:ok, %{plan: unmapped}} = read.(%{})
+      refute Map.has_key?(unmapped, :parts) or Map.has_key?(unmapped, :limits)
+      assert {:ok, %{plan: %{limits: []}}} = read.(%{"limits" => []})
+
+      # A plan names at most 30 parts, as its event holds; the same name twice counts once.
+      thirty = for n <- 1..30, do: "part-#{n}"
+      assert {:ok, %{plan: %{parts: ^thirty}}} = read.(%{"parts" => thirty ++ ["part-1"]})
+      assert {:error, "`plan.parts` lists 31 parts, and a plan names at most 30"} = read.(%{"parts" => thirty ++ ["part-31"]})
+
+      assert {:error, "`plan.checks[2].platform` must be one of web, ios, android, macos, windows, linux"} = read.(%{"checks" => [@outcome, %{qa | "platform" => "amiga"}]})
+      assert {:error, "`plan.limits[1].because` must be a non-blank string"} = read.(%{"limits" => [%{"statement" => "x"}]})
+      assert {:error, "`plan.limits[1]` must be an object with its `statement` and `because`"} = read.(%{"limits" => ["x"]})
+      assert {:error, "`plan.limits` must list at most 10 limits, each with its `statement` and `because`"} = read.(%{"limits" => List.duplicate(hd(limits), 11)})
+      assert {:error, "`plan.limits` must list" <> _rest} = read.(%{"limits" => "none"})
+    end
+
+    test "Grooming's rules ask for the map's parts, a QA check's client and platform, and the limits the plan states" do
+      rules = File.read!(Path.join(:code.priv_dir(:symphony_elixir), "conductor/grooming_prompt.md"))
+
+      for words <- [~s("parts": ["<the id of a part), ~s("part": "<the client of the map it drives>", "platform"), ~s("limits": [{"statement"), "never\n   another ticket's to prove"] do
+        assert rules =~ words
+      end
     end
 
     test "Grooming's rules ask for both in the validated shapes, their own example passes, and new state ships with the change" do

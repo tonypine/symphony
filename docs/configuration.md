@@ -241,22 +241,34 @@ the previous release's `symphony.yml` and `WORKFLOW.md` on the new build, with t
 A repository's `.symphony/manifest.yml` is what Symphony runs it by, on a host: the commands of
 Symphony's step list and what QA drives. It is the repository's, reviewed as a pull request, never
 `symphony.yml`'s. Symphony reads it from the base branch at each dispatch and validates it against
-`priv/manifest.schema.json` (version 6); a version 5 file is checked against
-`priv/manifest.v5.schema.json` and upgraded in memory. A repository with no manifest holds its
+`priv/manifest.schema.json` (version 7, the architecture map); a version 6 or 5 file is checked
+against `priv/manifest.v6.schema.json` or `priv/manifest.v5.schema.json` and upgraded in memory. A
+version 7 file must also keep the map's rules (every reference resolves, every id is unique, kinds
+and platforms fit) and, at a push and in `manifest_check`, own every file the repository tracks. A repository with no manifest holds its
 coding runs and QA passes ("No manifest"), and so does one whose manifest on the base branch fails
 that validation ("Invalid manifest", with the problems), until a push to the base branch changes it:
 the dispatch is never tried again on the same commit. A branch never brings such a manifest to
 GitHub: a push that changes `.symphony/manifest.yml` since the base branch (`github_push_branch`, or
-a run's push on a host) is refused with the same problems while the file fails the validation.
+a run's push on a host) is refused with the same problems while the file fails the validation; a
+push that leaves the manifest alone is refused only when its tree breaks the map (a new file no
+entry owns, a removed path a part still claims).
 
 - `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands, and the
   boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by
   globs and a `cost` (`fast` runs in the code loop); the `secrets` the run needs, by name; the extra
   hosts its runs reach (`network`).
-- `products`: what the repository ships, each with its `app` (how its app environment is prepared,
-  started and known to be up, with its `services` and the other products it `needs`), its `ui`
-  (the UI adapter QA drives it with, what it opens, and the `launch_settings` a pass may start it
-  in), its `catalog` and its one end-to-end suite (`e2e`).
+- `parts`: what the software is made of (clients, services, workers, libraries, catalogs,
+  databases, queues, caches, runtimes, externals), each with its dash-case `id`, `kind`,
+  `platforms`, the `paths` it owns, what it `uses`, `runs_in` and `ships_with` or its `delivery`,
+  its `build`, its `app` (how its app environment is prepared, started and known to be up, with its
+  `services`), its `ui` by platform (the UI adapter QA drives it with, its `app_id`, and the
+  `launch_settings` a pass may start it in) and its `catalog`. A catalog part (`catalogs`) is never
+  QA's subject.
+- `connections`: which part talks to which (`from`, `to`, `protocol`); a client's app starts the
+  apps it connects to first.
+- `scenarios`: the end-to-end workflows, what each `covers` (parts or `from>to` connections), and
+  its `run` line or the CI `workflow` it runs in.
+- `shared`: paths no part owns and the parts a change to them reaches.
 - `services`: what production needs (postgres, redis...), which a Linux run starts beside its
   sandbox.
 
@@ -1237,6 +1249,16 @@ error with `workers.ssh_hosts`.
 - Every `claude` run starts with `CLAUDE_CODE_FORK_SUBAGENT=0`: a run never forks itself. A fork
   is a copy of the session with its whole context, on the same model, so each of its calls reads
   that context again. A sub-agent started from a brief stays available.
+- Every `claude` run (implementation, review, QA, Conductor, plan trace, on this host, on a worker
+  and in a remote run's runner) starts with none of the operator's personal Claude context. Its
+  argv carries `--setting-sources ""`, so no user, project or local settings file and none of the
+  CLAUDE.md files they bring load, only Symphony's own `--settings` and `--mcp-config`. Its env
+  carries `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so the operator's auto-memory
+  (`~/.claude/projects/<repository>/memory/MEMORY.md`, which the CLI keys by git repository and so
+  finds from every workspace of a repository the operator works in) never loads. The project's own
+  instructions reach the run in its prompt (`prompts.include_project_guides`). Sign-in is
+  untouched: the CLI keeps its own login, so the logged-in account's email still reaches the
+  session as the CLI's account context.
 - `claude` starts with `--model <model>` and, when an effort resolves, `--effort <effort>`,
   appended after Symphony's own flags. On `anthropic` Symphony sets no provider env. On
   `openrouter` it sets:
@@ -1660,21 +1682,29 @@ Before any agent runs, Symphony decides whether the PR needs QA and which playbo
 | --- | --- |
 | `qa:skip` label | skipped |
 | `qa:<kind>` label (for example `qa:cli`) | that playbook runs |
-| only docs, tests or `skip_globs` paths changed | skipped |
+| the change reaches a client on the repository's map | the playbook of each reached client's platform runs, one pass per client and platform |
 | `## User walkthrough` in the ticket | `cli` playbook runs |
-| web paths changed, `verification.enabled` on and `verification.dev_server` configured | `web` playbook runs |
-| Android paths changed and `android_app` configured | `android_app` playbook runs |
-| a playbook's trigger paths changed | that playbook runs |
-| nothing else | skipped (internal changes rely on tests and Code Review) |
+| a custom playbook's `paths` changed | that playbook runs |
+| no map, or a changed file the map does not own | every enabled playbook runs |
+| nothing else (docs, tests, `skip_globs`, a catalog alone, a part no client reaches) | skipped (internal changes rely on tests and Code Review) |
+
+What a change reaches is read from the repository's map (`.symphony/manifest.yml`): each changed
+file's owning part, every part that uses, runs in or catalogs it, and every part with a connection
+to one, so a server change reaches the clients that call it. A built-in playbook drives the
+clients on its platform (`cli` a client on no platform, `macos_app` `macos`, `android_app`
+`android`, `web` `web`); its `paths` are ignored. The catalogs that show a reached part on a
+pass's platform are that pass's instrument, all of them; a catalog is never a pass's subject. The
+reach is recorded on the ticket's timeline ("The change reaches ..."). A change reaching several
+clients or platforms gets one QA run per pass, each placed by its platform, its verdict on the
+timeline ("QA pass on mac-app on macos: fail"); the ticket's verdict is the worst of them, naming
+its pass, and a rerun runs every pass again.
 
 A ticket with a plan is never skipped while its plan holds an open check only QA proves (`proof:
 qa` or `design`, of any kind): the plan asked for the pass, so a `qa:skip` label or a docs-only
 change does not skip it, and every enabled playbook runs. QA walks each such check, a check that
 is not of kind `qa` from its statement.
 
-The built-in `cli` playbook triggers on `bin/**`, `lib/symphony_elixir/cli.ex` and
-`lib/mix/tasks/**`. Symphony's own QA machinery (the playbooks' instructions, the host drivers) triggers no
-playbook: the installed Symphony runs the pass, so it cannot show a change to itself. The `cli` playbook builds the CLI, runs the walkthrough commands with
+The `cli` playbook builds the CLI, runs the walkthrough commands with
 throwaway config and state under `$TMPDIR`, and attaches a command transcript. A CLI pass
 typically costs 1–4 minutes and 50–150k tokens.
 
@@ -2192,7 +2222,8 @@ the manifest's product names the app (`app`, its `builds`, and `ui.target.app_pa
 `android-appium` adapter drives it through the `ui_*` tools. A QA run of a manifest with an Android
 product goes to a host whose sandboxes offer `android-emulator`: a Linux host VM with KVM on a
 Windows PC's Hyper-V first, then one on OrbStack, then a macOS host with Hypervisor.framework
-(`RepoManifest.placement/2`); with none the ticket's status says no host has what its run needs.
+(`RepoManifest.placement/3`, from the pass's platform: a pass of another client on the same
+repository goes where that client runs); with none the ticket's status says no host has what its run needs.
 The playbook is on when a repository names `build`:
 
 ```md
@@ -3623,7 +3654,7 @@ toolchain `install` and `prepare` commands, in the run's runtimes), `code` (dele
 (the manifest's `format` and `lint` entries whose `cost` is `fast`, on the changed files), `types`
 (the `types` box with the slow `format` and `lint` entries), `build` (the `generated` box), the
 tests in four tiers (`tests_last_failures`, `tests_changed`, `tests_related`, `tests_wider`),
-`e2e_tests` (only for a repository whose manifest's products declare a suite), `plan_checks` and
+`e2e_tests` (only for a repository whose manifest has a scenario with a run line), `plan_checks` and
 `handoff` (delegated). Every machine step returns to `code` on failure. A Rework run reads the open
 findings first (`findings`) and enters at `code`, as a Review Feedback run does; a CI Fix run enters
 at its own agent step (`fix`), runs again what failed on GitHub after the wider tests
@@ -3645,7 +3676,7 @@ of it: a tool reads its configuration where it runs, `.credo.exs`, `.formatter.e
 manifest does not state (a test runner, a wider run, a check whose command is not given its `files`
 through `{files}` or `{sources}`, such as `mix format --check-formatted` or `mix compile`, whose
 `files` only trigger it, a generated step with no `when`), every file under its `dir` but an
-end-to-end suite's own files (`products[].e2e.test_files`). Files the toolchain ignores
+end-to-end suite's own files (`scenarios[].test_files`). Files the toolchain ignores
 (`toolchain.ignore`) are no step's inputs. The
 `e2e_tests` step reads the paths of the products whose suites it runs. A step whose inputs no file
 states always runs: `tests_last_failures` (its work is the last failures), and Symphony's own
@@ -3707,13 +3738,15 @@ with no finding, the step ends with no result instead of failing back to the cod
 only a `fix` runs it here too, and each file it rewrote is a finding.
 
 The `e2e_tests` step runs
-the end-to-end suite of each product the change touches. Which suites exist is declared in one
-place, the repository manifest (`.symphony/manifest.yml`): each product may declare one suite,
-`products[].e2e`, with its `tool` (`xcuitest`, `playwright`, `cypress`, `espresso`, `maestro` or
-`other`), the `run` line that runs it from the product's `path`, and what it `needs` (`desktop`,
-`emulator`). The step runs the whole suite of every product a changed file is under (every product
-with one when the manifest itself changed); which of the suite's tests run is the tool's business,
-never the step's. It is skipped, saying why, when the change touches no product with a suite. A
+the end-to-end scenarios the change reaches. Which exist is declared in one place, the repository
+manifest (`.symphony/manifest.yml`): each scenario with a `run` line, `scenarios[]`, with its
+`tool` (`xcuitest`, `playwright`, `cypress`, `espresso`, `maestro` or `other`), the `dir` it runs
+from, and what it `needs` (`desktop`, `emulator`). A changed file reaches the part that owns it
+(the longest matching path of the map) and every part that uses that one; the step runs every
+scenario that covers a reached part or a connection with a reached end, or whose `test_files`
+changed (every one when the manifest itself changed); which of the suite's tests run is the
+tool's business, never the step's. It is skipped, saying why, when the change reaches no scenario
+with a run line. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
 UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests` from `macos/`)
 runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
@@ -3736,7 +3769,7 @@ before Hand off and nothing is pushed; the answer runs it again, or sends the pe
 `code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
 it): no separate Unblock is needed, whatever option the person
 picks. A v5 manifest's end-to-end tests (`macos/Tests/window-tests.json`) are read once, when the
-manifest is upgraded to v6 in memory: the tests that are on become one suite on the first macOS
+manifest is upgraded in memory: the tests that are on become one scenario covering the first macOS
 frontend product. To check a fix to a failing XCUITest test without waiting for the whole step list,
 the agent runs that test alone during its turn with the `run_e2e_tests` tool (below); the step's
 failing output says so.
@@ -4176,6 +4209,7 @@ Every run kind, the reviewer and QA included, gets these tools on the current ti
 | `ticket_events` | Reads the ticket's events, oldest first, each with its id, seq, time, type, actor, summary, payload, head and artifacts (`{id, kind, label, url}`). `types`, `since` (ISO 8601, exclusive), `run_id`, `open_findings` (the findings QA has not confirmed fixed: open, resolved awaiting QA, reopened; each finding's `finding.recorded` carries `finding`, its `state`, resolution, the head it was resolved on, the event that reopened it and the resolution that event superseded) and `limit` (at most 200) narrow the read. |
 | `ticket_record` | Records one event: `finding.resolved`, a delegated step's `step.started` and `step.completed` (its `outcome`: `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, `skipped` with a `reason`; Symphony records machine and orchestrated steps, and refuses them from an agent), `evidence` (with an optional `proof`: the walkthrough step and its test; `measures`, each measured value as `name`, a number `value`, `unit` and an optional number `expected`; and for a QA step its `step` and its answer as `result`: `status` and optional `expected`, `actual` and `measures`), `checklist.answered`, `check.proved` (a check of the plan by its `check_id`, and how it was proved: `by` `test` with the `test`, `qa`, `design`, or `attached`; recorded once per check and head, and refused as `unknown_check`, with the ids the plan holds, for any other id) and `note` (with an optional `tag`: `discovery` or `base_fault`) in any run, `finding.recorded` in a QA run, and `brief.written` (the ticket's brief: `text` and `walkthrough`, prose with no backtick) in an implementation, rework or review-feedback run. Symphony fills the run, run kind, phase and head. `artifacts` are files under the workspace or the run's `$TMPDIR`, kept in the artifact store: a tool argument, never a payload field. In a run on a host the two folders are the sandbox's own (its clone, and the `$TMPDIR` the host sets: `/tmp` in a Linux sandbox, `/private/tmp/sy/<8 hex>` in a macOS one): the runner checks each path there, reads the file (at most 25 MB) and sends its name and bytes to Symphony with the call, which keeps them with the event under the same size and type checks; a refused path names the two folders. Nothing is accepted and then dropped: a payload field the type lacks (`artifacts` inside the payload included) or a value out of shape is refused. The tool's description lists every type's payload shape, generated from the event catalog. A refusal (`unknown_type`, `not_allowed` with the types the run may record, `invalid_payload` naming the fields, `unknown_finding`, `already_resolved` naming the resolution, `no_head` for a resolution with no head that fixes it, `unknown_parent`, `invalid_artifact`) returns the type's schema and its one-line shape and writes nothing. |
 | `ticket_plan` | Reads what a groomed ticket works from, with no argument: `ask` (every `ask.recorded`, oldest first: `text`, `source`, `from`, `at`, `event_id`), `plan` (the newest `plan.written` without its checks, with its `event_id` and `at`; `null` for a ticket with no plan), `checks` (the plan's checks, each with its `state`, `open`, `proved` or `waived`, the newest proof in `proved_by` and the waiver in `waived`; the app state a `qa` check needs is `needs`) and `notes` (the notes tagged `discovery` or `base_fault` of the ticket and of its parent, each saying which it is `on`). Each ask's `text`, the plan's `text` and each sub-ticket's `ask` are wrapped as untrusted text (`<linear_ticket_plan>`), as in the prompts. |
+| `ticket_items` | Reads the items the run's kind must answer, with no argument: the points the Conductor recorded on the ticket (`item.recorded`, its answer's `items`), each with its `id` (`i1`, ...), `text`, the `junction` that asked, its `state` (`open` or `answered`) and the `answered` answer, and the `open` ids. A run answers each with `ticket_record`'s `item.answered` (`item_id`, `answer`, `evidence`), refused as `unknown_item`, `not_allowed` (another run kind's) or `already_answered`. The `review_verdict` and `qa_verdict` tools refuse any verdict while one of their run kind's items is open, naming the ids; `ticket_record` refuses an implementation or rework run's `step.completed` of `code` or `handoff` with `passed` the same way (`items_open`, with the `open` ids). A run with an open item is told in one line of its prompt to fetch them; their text is never in the prompt. |
 | `ticket_repo` | Reads the repository the ticket belongs to, from its record, with no argument: `key`, `github_repository` (`owner/repo`, `null` when it has none), `base_branch` and `workflow` (the `WORKFLOW.md` Symphony reads: `file`, `source` `ref` or `local`, and `read_from`, the remote base branch or the file's path). A ticket whose record names no configured repository is the `no_repo` refusal, logged. An implementation or rework run's prompt carries the same attributes in its runtime context. |
 
 ### The `run_tests` tool
@@ -4247,9 +4281,9 @@ from.
 ### The `run_e2e_tests` tool
 
 A coding run (not the reviewer, not QA) runs one or a few end-to-end (E2E) tests during its turn with
-`run_e2e_tests`, which takes `product` (a product of the manifest with an end-to-end suite) and
+`run_e2e_tests`, which takes `scenario` (the id of a manifest scenario with a run line) and
 `tests` (1 to 10, each `<Class>/<test>` or a whole `<Class>`; the `<Class>.<test>()` a failing suite
-names is taken too). Only an XCUITest suite that needs the desktop (`products[].e2e` with
+names is taken too). Only an XCUITest suite that needs the desktop (a scenario with
 `tool: xcuitest` and `needs: [desktop]`) runs this way: the manifest has no generic way to pick some
 tests of another tool's suite, so any other suite is refused (`not_xcuitest`) and runs whole in the
 End-to-end tests step. Each test becomes `-only-testing:<scheme>/<Class>/<test>` after the suite's
@@ -4260,7 +4294,7 @@ minutes. A run with no host desktop (on the Mac, or on a Linux host) is refused 
 
 It returns the counts (`passed`, `failed`, `skipped`), the duration, the failing tests with their
 messages (at most 20, plus `more_failures`) and `failed_tests`, the given tests whose run failed,
-never the full output, and records the result on the ticket as `tests.ran`, with the `product`, the
+never the full output, and records the result on the ticket as `tests.ran`, with the `scenario`, the
 `tests` it ran and the `failed_tests`. A call that reached no result (a prepare or build that failed,
 no test of those names, a timeout) answers its last 40 lines and records nothing. Its limits are
 `run_tests`', by test: a test whose last run passed runs once per round of the `code` step
@@ -4286,8 +4320,12 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   manifest gives commands, each with its `entries` as the manifest writes them (on any host,
   whatever changed) or why it is `empty`; `run_checks`, the fast `format`, `lint` and `types`
   entries that tool picks from, with their globs; `run_tests`, the test runners with their
-  `test_files`; the `products` (kind, platform, path, the app environment's commands, services,
-  needs and builds, the UI adapter, the end-to-end suite); and the `services`.
+  `test_files`; the map's `parts` (id, kind, platforms, paths), `connections` and `scenarios`; the
+  `products` Symphony's QA reads from the parts (kind, platform, the app environment's commands,
+  services, needs and builds, the UI adapter); and the `services`. In a git workspace the file is
+  also checked against the files a push would carry (tracked and untracked, ignored ones left out).
+- `upgraded_from`: the older version Symphony upgraded the file from in memory, else null; the map's
+  rules apply once it is written as version 7.
 - `in_use`: whether this run's steps and tools already use this manifest. They use the manifest the
   run started with, so a manifest the run changed takes effect for the runs that start after it is
   on the base branch.

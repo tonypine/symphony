@@ -299,6 +299,21 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.plan_text(@issue_id) == "## Ask\n\nNo ask was recorded.\n\n## Plan\n\nRead the plan from the ledger and draw it.\n\n## Checks\n\nThe plan has no check."
     end
 
+    test "a plan's stated limits follow its checks, in the run's prompt and in Linear's projection, and nothing waits on them" do
+      :ok = RunStore.clear()
+      limits = [%{statement: "The update on a person's Mac", because: "runner ships with server, server with mac-app (release)"}]
+      plan!(Map.put(%{@plan | checks: []}, :limits, limits))
+
+      assert String.ends_with?(
+               TicketJourney.plan_text(@issue_id),
+               "## Checks\n\nThe plan has no check.\n\n## Limits\n\n- The update on a person's Mac, because runner ships with server, server with mac-app (release)"
+             )
+
+      {:ok, _ask} = TicketPlan.record_ask(@repo_key, @issue_id, "Retry the push.")
+      assert SymphonyElixir.TicketProjection.render(RunStore.list_ticket_events(@issue_id, [])) =~ "\n\n## Limits\n\n- The update on a person's Mac, because"
+      assert SymphonyElixir.TicketProjection.limits(%{limits: []}) == ""
+    end
+
     test "check_proofs/2 takes a test for a `test` check of the plan" do
       assert TicketJourney.check_proofs(@issue_id, [%{"step" => " c1 ", "test" => " plan_test.exs › shows the plan "}, %{"check" => "c3", "test" => "attached_test.exs"}]) ==
                {:ok, [%{check_id: "c1", test: "plan_test.exs › shows the plan"}, %{check_id: "c3", test: "attached_test.exs"}]}
@@ -511,6 +526,30 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.owed_before_merge(issue()) == []
       assert TicketJourney.unproved(issue()) == []
       assert TicketJourney.owed_by_qa(issue()) == []
+    end
+  end
+
+  describe "a QA check's client" do
+    test "routes its step to the pass of that client and platform; one that names none is every pass's, and one no pass drives is not covered" do
+      walk = &Map.merge(%{kind: "qa", statement: "Walked.", proof: "qa", action: "Open it", expect: "It opens"}, &1)
+      on_mac = walk.(%{id: "c2", part: "mac", platform: "macos"})
+      plan!(%{@plan | checks: [@outcome, on_mac, walk.(%{id: "c3", part: "cli"}), walk.(%{id: "c4"})]})
+      journey = TicketJourney.journey(@issue_id)
+      mac = %{part: "mac", platform: :macos, catalogs: []}
+      cli = %{part: "cli", platform: nil, catalogs: []}
+
+      assert %{steps: [%{check_id: "c2", part: "mac", platform: "macos"}, %{check_id: "c4"}]} = TicketJourney.for_pass(journey, mac)
+      assert %{steps: [%{check_id: "c3"}, %{check_id: "c4"}]} = TicketJourney.for_pass(journey, cli)
+      assert %{steps: [%{check_id: "c4"}]} = TicketJourney.for_pass(journey, nil)
+      assert TicketJourney.not_covered(journey, [mac, cli]) == []
+      assert [%{check_id: "c3"}] = TicketJourney.not_covered(journey, [mac])
+
+      # A pass no check is for walks nothing, and a journey read from a description is every pass's whole.
+      plan!(%{@plan | checks: [@outcome, on_mac]})
+      assert %{steps: [], text: "No QA check of the plan drives the client of this pass: no step is yours to walk."} = TicketJourney.for_pass(TicketJourney.journey(@issue_id), cli)
+      described = %{source: "the ticket's `## User walkthrough`", text: "1. Open it.", steps: []}
+      assert TicketJourney.for_pass(described, cli) == described
+      assert TicketJourney.not_covered(described, []) == []
     end
   end
 

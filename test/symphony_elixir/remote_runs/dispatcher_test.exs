@@ -1276,6 +1276,27 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{host_id: ^host_id} = RunStore.get_run_spec("run-2")
     end
 
+    @tag manifest: "symphony"
+    test "a coding run goes where the parts its change reaches run, not where the whole repository's checks do", %{root: root, clone: clone} do
+      host_id = host!("linux", 2, 0)
+
+      # A backend-only change reaches no macOS part, so a Linux host takes it though the repository has macOS checks.
+      _backend = ticket_branch!(root, clone, "auto/SY-1", &File.write!(Path.join(&1, "server.ex"), "backend\n"))
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert %{host_id: ^host_id} = RunStore.get_run_spec("run-1")
+
+      # The app's change needs a Mac, which no host here is.
+      _app = ticket_branch!(root, clone, "auto/SY-2", fn seed -> File.mkdir_p!(Path.join(seed, "macos")) && File.write!(Path.join(seed, "macos/App.swift"), "app\n") end)
+      assert Dispatcher.dispatch(%{@ticket | identifier: "SY-2"}, :implementation, run_id: "run-2") == {:held, :no_host}
+
+      # A QA run goes where its passes' clients run: the command line's on Linux, the app's on a Mac.
+      qa = fn passes -> [qa: %{head: rev_parse!(clone, "main"), passes: passes}, branch: "qa/SY-3"] end
+      mac_pass = %{part: "symphony-app", platform: "macos", catalogs: []}
+      assert Dispatcher.dispatch(%{@ticket | identifier: "SY-3"}, :qa, [run_id: "run-qa-2"] ++ qa.([mac_pass])) == {:held, :no_host}
+      cli_pass = %{part: "symphony-cli", platform: nil}
+      assert Dispatcher.dispatch(%{@ticket | identifier: "SY-3"}, :qa, [run_id: "run-qa"] ++ qa.([cli_pass])) == {:ok, "run-qa"}
+    end
+
     test "a pull request's head and a QA run's head merge nothing and run the base's manifest as of the commit they hold",
          %{root: root, clone: clone, base_commit: old_base} do
       host!("linux", 2, 0)

@@ -45,12 +45,12 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     end
   end
 
-  defp product(name, services), do: %Product{name: name, kind: :backend, path: ".", platform: :web, app: %App{services: services}}
+  defp product(name, services), do: %Product{name: name, kind: :backend, platform: :web, app: %App{services: services}}
 
   test "the services the products' apps name, once each, each its image at the manifest's version and open to the app" do
     manifest = %RepoManifest{
       version: 6,
-      products: [product("Api", ["postgres", "redis", "sqlite"]), product("Web", ["redis", "mongodb", "acme/search"]), %Product{name: "Lib", kind: :library, path: "."}],
+      products: [product("Api", ["postgres", "redis", "sqlite"]), product("Web", ["redis", "mongodb", "acme/search"]), %Product{name: "Lib", kind: :library}],
       raw: %{
         "services" => [
           %{"name" => "postgres", "version" => "16"},
@@ -72,6 +72,20 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     refute Map.has_key?(unknown, :port)
 
     assert AppServices.needed(%RepoManifest{version: 6, products: [product("Api", [])]}) == []
+  end
+
+  test "a pass's subjects start only their own services and those of the apps they need, never another client's" do
+    api = product("Api", ["postgres"])
+    web = %{product("Web", ["redis"]) | app: %App{services: ["redis"], needs: ["Api"]}}
+    manifest = %RepoManifest{version: 7, products: [api, web, product("Admin", ["mongodb"])], raw: %{}}
+
+    assert manifest |> AppServices.needed(["Web"]) |> Enum.map(& &1.name) == ["postgres", "redis"]
+    assert manifest |> AppServices.needed(["Api", "Web"]) |> Enum.map(& &1.name) == ["postgres", "redis"]
+    assert AppServices.needed(manifest, ["Nobody"]) == []
+
+    cyclic = %RepoManifest{manifest | products: [%{api | app: %App{services: ["postgres"], needs: ["Web"]}}, web]}
+    assert AppServices.needed(cyclic, ["Web"]) == []
+    assert manifest |> AppServices.needed() |> Enum.map(& &1.name) == ["postgres", "redis", "mongodb"]
   end
 
   test "the manifest's services are the catalogue a name is resolved from, then the known names, then an image" do

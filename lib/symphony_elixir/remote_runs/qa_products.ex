@@ -1,11 +1,11 @@
 defmodule SymphonyElixir.RemoteRuns.QaProducts do
   @moduledoc """
   The products a QA run on a host drives, as its prompt names them: each product of the repository's
-  manifest with an app environment (`products[].app`), the UI adapter that drives it (the one its
+  manifest with an app environment (its part's `app`), the UI adapter that drives it (the one its
   manifest names, `ui.adapter`, else its platform's default, `SymphonyElixir.UiDriver.Registry`), the
   tools that adapter declares `limited` or `unsupported` in its `capabilities.json`
   (`SymphonyElixir.UiDriver.Capabilities.gaps/1`) less those the product's own QA root lifts, and
-  its catalog (`products[].catalog`), where `ui_catalog_list` lists the components and
+  its catalog (a catalog part's `catalog`, or its own), where `ui_catalog_list` lists the components and
   `ui_open {component, state}` opens one.
 
   An adapter declares `ui_look.app_report` and `ui_requests` `limited` when they read what the app
@@ -58,12 +58,13 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   @doc """
   The prompt's section on the products of `manifest` a QA run drives: one entry per product with an
-  app environment, naming its adapter, the adapter's gaps and its catalog. Empty when the manifest has
-  no such product.
+  app environment that is no catalog (a catalog is reached through the app that shows its
+  components, never driven itself), naming its adapter, the adapter's gaps and its catalog. Empty
+  when the manifest has no such product.
   """
   @spec prompt_section(RepoManifest.t()) :: String.t()
   def prompt_section(%RepoManifest{products: products}) do
-    case Enum.filter(products, &match?(%Product{app: %Product.App{}}, &1)) do
+    case Enum.filter(products, &match?(%Product{app: %Product.App{}, kind: kind} when kind != :catalog, &1)) do
       [] ->
         ""
 
@@ -82,7 +83,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   defp product_entry(%Product{name: name} = product) do
     case adapter_name(product) do
       nil -> "- **#{name}**: no UI adapter drives it; start it with `ui_start_app` and use it as its other products do.\n"
-      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> gap_lines(product_gaps(gaps(adapter), product)) <> catalog_line(product.catalog)
+      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> gap_lines(product_gaps(gaps(adapter), product)) <> catalog_lines(product.catalogs)
     end
   end
 
@@ -97,10 +98,16 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   defp product_gaps(gaps, _product), do: gaps
 
-  defp catalog_line(nil), do: "  - Catalog: none.\n"
+  defp catalog_lines([]), do: "  - Catalog: none.\n"
 
-  defp catalog_line(%Product.Catalog{kind: kind, product: product}) do
+  defp catalog_lines([%Product.Catalog{kind: kind, product: product}]) do
     drawn_by = if is_binary(product), do: ", drawn by #{product}", else: ""
     "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `ui_catalog_list`; open one with `ui_open` `{component, state}`.\n"
+  end
+
+  defp catalog_lines(catalogs) do
+    "  - Catalogs: " <>
+      Enum.map_join(catalogs, ", ", &"a #{&1.kind} drawn by #{&1.product}") <>
+      ". Name the one to use (`catalog`) in `ui_catalog_list`, `ui_catalog_draw` and `ui_open` `{component, state}`.\n"
   end
 end

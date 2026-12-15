@@ -131,6 +131,11 @@
         "launch_arguments": { "type": "array", "items": { "type": "string" }, "description": "The app's launch arguments: macos passes them to the app, android as its start intent's arguments. The target's own, then those its launch settings set (ui_start_app settings)." },
         "environment": { "type": "object", "additionalProperties": { "type": "string" }, "description": "macos: the variables the app starts with: app.env, then those its launch settings set." },
         "start_route": { "type": "string", "pattern": "^/", "description": "web: the path under base_url the first page opens, as a launch setting picked it. Left out: /." },
+        "executable": {
+          "type": "string",
+          "minLength": 1,
+          "description": "macos: the program inside the app's bundle the target runs when it is not the bundle's own (a gallery a QA build carries as a helper, launched through the app): the session refuses a process running any other one."
+        },
         "app_path": {
           "type": "string",
           "pattern": "^/",

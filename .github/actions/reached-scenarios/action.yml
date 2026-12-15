@@ -1,0 +1,47 @@
+name: reached-scenarios
+description: >-
+  The end-to-end scenarios of the architecture map (.symphony/manifest.yml) the run's change reaches,
+  as `mix manifest.reached_scenarios` reads them: a JSON list of scenario ids. The checkout must hold
+  HEAD^1 (fetch-depth 2): HEAD is the pull request merged into its base, or the commit pushed to
+  main, so HEAD^1 is what it changed. A scenario's workflow skips its end-to-end job when its id is
+  not in the list (a skipped job counts as passed), and its gate job, the required check, fails
+  when this step fails, so a change is never let through on a map that could not be read.
+
+outputs:
+  scenarios:
+    description: JSON list of the ids of the scenarios the change reaches, in the map's order.
+    value: ${{ steps.reach.outputs.scenarios }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up mise tools
+      uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+      with:
+        install: true
+        cache: true
+
+    # backend-ci's dev cache, saved on main: the task compiles only what changed since.
+    - name: Restore deps and build
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: |
+          deps
+          _build/dev/lib
+        key: ${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-mix-dev-${{ hashFiles('mix.lock', 'mix.exs', 'mise.toml') }}-
+          ${{ runner.os }}-mix-dev-
+
+    - name: Install dependencies
+      shell: bash
+      run: mix deps.get
+
+    - name: Read the scenarios the change reaches
+      id: reach
+      shell: bash
+      run: |
+        git diff --name-only --no-renames HEAD^1 HEAD
+        # The compiler prints to stdout too: the output is the task's one `scenarios=` line.
+        mix manifest.reached_scenarios --base HEAD^1 --head HEAD > reached.txt
+        grep '^scenarios=' reached.txt | tail -1 | tee -a "$GITHUB_OUTPUT"
