@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fails, naming each one, when anything of a Mac host sandbox is left on this machine: a sandbox user
 # (symphony-run-*), its home, its private temp folder (/private/tmp/sy/*), its Seatbelt profiles and
-# control folder (/var/run/symphony), its state folder (/var/db/symphony-agent/sandboxes), a file in
+# control folder (/var/run/symphony), its state folder (/var/db/symphony-agent/sandboxes), its UI
+# sessions' evidence (/var/db/symphony-ui-evidence/<ticket>), a file in
 # /private/tmp of a user that no longer exists (Claude Code's /tmp/claude-<uid> among them), an
 # egress proxy listener on the agent's ports (47200-47455), or a running symphony-agent.
 # /var/db/symphony-desktop-grants.json is not one: it is the host's provisioning record of the grants
@@ -25,6 +26,7 @@ home_root="${LEFTOVERS_HOME_ROOT:-/Users}"
 temp_root="${LEFTOVERS_TEMP_ROOT:-/private/tmp/sy}"
 control_root="${LEFTOVERS_CONTROL_ROOT:-/var/run/symphony}"
 state_root="${LEFTOVERS_STATE_ROOT:-/var/db/symphony-agent/sandboxes}"
+evidence_root="${LEFTOVERS_EVIDENCE_ROOT:-/var/db/symphony-ui-evidence}"
 tmp_root="${LEFTOVERS_TMP_ROOT:-/private/tmp}"
 list_users="${LEFTOVERS_LIST_USERS:-dscl . -list /Users}"
 list_listeners="${LEFTOVERS_LIST_LISTENERS:-lsof -nP -iTCP:47200-47455 -sTCP:LISTEN}"
@@ -37,6 +39,9 @@ delete_user="${LEFTOVERS_DELETE_USER:-sudo -n /usr/sbin/sysadminctl -deleteUser}
 delete_group="${LEFTOVERS_DELETE_GROUP:-sudo -n /usr/bin/dscl . -delete}"
 remove_path="${LEFTOVERS_REMOVE_PATH:-sudo -n rm -rf}"
 stop_agents="${LEFTOVERS_STOP_AGENTS:-sudo -n pkill -f /opt/symphony/symphony-agent}"
+# Lists the folders only root lists (the agent makes the state folder's parent 0700 and the
+# evidence root 0711); the override is for this script's own test.
+as_root="${LEFTOVERS_AS_ROOT-sudo -n}"
 
 found=0
 leftover() {
@@ -62,10 +67,17 @@ for home in "$home_root"/symphony-run-*; do
   leftover "sandbox home $home"
   [ "$remove" -eq 1 ] && $remove_path "$home"
 done
-for path in "$temp_root"/* "$control_root"/* "$state_root"/*; do
+for path in "$temp_root"/* "$control_root"/*; do
   [ -e "$path" ] || continue
   leftover "sandbox path $path"
   [ "$remove" -eq 1 ] && $remove_path "$path"
+done
+for root in "$state_root" "$evidence_root"; do
+  $as_root find "$root" -mindepth 1 -maxdepth 1 2>/dev/null | while read -r path; do
+    echo "leftover: sandbox path $path" >&2
+    [ "$remove" -eq 1 ] && $remove_path "$path"
+    echo found
+  done | grep -q found && found=1
 done
 if [ -d "$tmp_root" ]; then
   # A file whose owner no longer exists was a sandbox user's: Claude Code's /tmp/claude-<uid>, or

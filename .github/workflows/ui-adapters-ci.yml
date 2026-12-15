@@ -86,7 +86,7 @@ jobs:
           else
             echo "web-playwright=false" | tee -a "$GITHUB_OUTPUT"
           fi
-          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^scripts/ci/register-only-build|^test/ui_adapters/fixtures/macos/" changed.txt; then
+          if grep -Eq "$shared|^adapters/macos-appium/|^macos/UITests/QaFixture/|^macos/UITests/project\.yml$|^scripts/ci/register-only-build|^scripts/build-adapter\.sh$|^test/ui_adapters/fixtures/macos/" changed.txt; then
             echo "macos-appium=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "macos-appium=false" | tee -a "$GITHUB_OUTPUT"
@@ -210,15 +210,28 @@ jobs:
             fi
           done
 
+      # Its own modules' tests run from the checkout, with its locked dependencies.
       - name: Install the adapter
         working-directory: adapters/macos-appium
-        run: |
-          npm ci --no-audit --no-fund
-          npm run prepare-artifact
+        run: npm ci --no-audit --no-fund
 
       - name: Test the adapter's own modules
         working-directory: adapters/macos-appium
         run: npm test
+
+      # The suite drives the adapter as a host runs it: its artifact, packed as the release packs it
+      # (scripts/build-adapter.sh: npm ci and prepare-artifact in a folder of its own), unpacked at
+      # another path and made read-only, so a write into its folder, or a path its build recorded,
+      # fails here and not on a host.
+      - name: Pack the adapter as a host runs it
+        run: |
+          tarball=$(scripts/build-adapter.sh macos-appium darwin-arm64 "$RUNNER_TEMP/adapter-dist")
+          adapters="$RUNNER_TEMP/adapters"
+          [ -d "$adapters" ] && chmod -R u+w "$adapters" && rm -rf "$adapters"
+          mkdir -p "$adapters/macos-appium"
+          tar -xzf "$tarball" -C "$adapters/macos-appium"
+          chmod -R a-w "$adapters"
+          echo "ADAPTERS_DIRECTORY=$adapters" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: time mix deps.get
@@ -260,7 +273,7 @@ jobs:
         # be the only one Launch Services knows.
         run: |
           sh scripts/ci/register-only-build.sh "$RUNNER_TEMP/qa-fixture/Debug/QaFixture.app"
-          mix ui_adapters.conformance macos-appium
+          mix ui_adapters.conformance macos-appium --adapters-directory "$ADAPTERS_DIRECTORY"
 
       # The suite's pictures and the adapter's logs (adapter-logs/: its stages, xcodebuild's output
       # and WebDriverAgentMac's result bundle, the Appium server's log).
@@ -272,6 +285,11 @@ jobs:
           path: ${{ runner.temp }}/ui-conformance-macos-appium-*/
           if-no-files-found: ignore
           retention-days: 7
+
+      # The read-only adapter folder writable again, so the runner can clean its temp folder.
+      - name: Make the packed adapter removable
+        if: ${{ always() }}
+        run: '[ ! -d "$RUNNER_TEMP/adapters" ] || chmod -R u+w "$RUNNER_TEMP/adapters"'
 
   # The Android adapter drives the fixture app on an emulator, on a hosted runner with KVM (a udev
   # rule opens /dev/kvm to the runner's user), as a Linux host's sandbox does. The SDK's emulator,

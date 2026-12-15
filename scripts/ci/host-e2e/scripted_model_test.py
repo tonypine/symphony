@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -15,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scripted_model  # noqa: E402
 import model_requests  # noqa: E402
 import ticket_events  # noqa: E402
+import ui_session  # noqa: E402
 
 SCRIPT = [
     [{"type": "text", "text": "writing"}, {"type": "tool_use", "name": "Bash", "input": {"command": "echo hi"}}],
@@ -196,6 +198,125 @@ class TicketEventsTest(unittest.TestCase):
             "u?since=3&limit=200": {"events": [], "next_since": 3},
         }
         self.assertEqual(ticket_events.all_events("u", pages.__getitem__), [{"seq": 1}, {"seq": 2}, {"seq": 3}])
+
+
+class FakeAgent:
+    """A macOS host agent's desktop socket, as ui_session.py meets it: the relay's 101, then the
+    adapter's answers line by line (ended_after: the method after which the adapter ends), and the
+    evidence read back."""
+
+    PICTURE = ui_session.PNG_SIGNATURE + b"picture"
+
+    def __init__(self, refuse=False, ended_after=None):
+        self.dir = tempfile.mkdtemp(dir="/tmp")
+        self.path = os.path.join(self.dir, "desktop.sock")
+        self.refuse, self.ended_after = refuse, ended_after
+        self.requests, self.methods, self.evidence = [], [], []
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(self.path)
+        self.server.listen()
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                connection, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(connection,), daemon=True).start()
+
+    def serve(self, connection):
+        with connection:
+            headers, rest = self.read_request_head(connection)
+            line = rest  # what came after the head: the POST's body, then the protocol's lines
+            if headers.get("content-length"):
+                body = ui_session.read_body(connection, headers, rest)
+                self.requests.append(json.loads(body))
+                line = rest[len(body):]
+                if self.refuse:
+                    answer = b"starting adapter macos-appium: no desktop user"
+                    connection.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: %d\r\n\r\n%s" % (len(answer), answer))
+                    return
+                connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: symphony-ui-session\r\nSymphony-Evidence-Pass: e2e-pass\r\n\r\n")
+                self.relay(connection, line)
+            else:
+                self.evidence.append(headers)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(self.PICTURE), self.PICTURE))
+
+    @staticmethod
+    def read_request_head(connection):
+        buffered = b""
+        while b"\r\n\r\n" not in buffered:
+            buffered += connection.recv(65536)
+        head, rest = buffered.split(b"\r\n\r\n", 1)
+        lines = head.decode().split("\r\n")
+        headers = {"request-line": lines[0]}
+        for line in lines[1:]:
+            name, _, value = line.partition(":")
+            headers[name.strip().lower()] = value.strip()
+        return headers, rest
+
+    def relay(self, connection, buffered):
+        results = {
+            "hello": {"protocol": 3, "adapter": "macos-appium", "version": "1.0.0", "capabilities": {}},
+            "start": {"state": "running"},
+            "look": {"picture": "look-1.png", "width": 1024, "height": 768, "tree": {}},
+            "stop": {"state": "stopped"},
+        }
+        while True:
+            while b"\n" not in buffered:
+                chunk = connection.recv(65536)
+                if not chunk:
+                    return
+                buffered += chunk
+            line, buffered = buffered.split(b"\n", 1)
+            frame = json.loads(line)
+            self.methods.append((frame["method"], frame["params"]))
+            if frame["method"] == self.ended_after:
+                ended = {"jsonrpc": "2.0", "method": "$/ended", "params": {"status": "exited with status 1", "stderr": "no grant"}}
+                connection.sendall((json.dumps(ended) + "\n").encode())
+                return
+            note = {"jsonrpc": "2.0", "method": "$/progress", "params": {}}
+            answer = {"jsonrpc": "2.0", "id": frame["id"], "result": results[frame["method"]]}
+            connection.sendall((json.dumps(note) + "\n" + json.dumps(answer) + "\n").encode())
+
+    def close(self):
+        self.server.close()
+
+
+class UiSessionTest(unittest.TestCase):
+    def session(self, agent):
+        picture = os.path.join(agent.dir, "look.png")
+        size = ui_session.run_session(agent.path, "a" * 40, "com.apple.TextEdit", "e2e-pass", picture, timeout=5, log=lambda _line: None)
+        return size, picture
+
+    def test_a_session_says_hello_starts_the_app_looks_reads_the_picture_back_and_stops(self):
+        agent = FakeAgent()
+        self.addCleanup(agent.close)
+        size, picture = self.session(agent)
+        self.assertEqual(size, (1024, 768))
+        with open(picture, "rb") as read:
+            self.assertEqual(read.read(), FakeAgent.PICTURE)
+        self.assertEqual(agent.requests, [{"adapter": "macos-appium", "tree": "a" * 40, "target": {"bundle_id": "com.apple.TextEdit"},
+                                           "evidence_dir": "/tmp/symphony-ui-evidence", "pass_id": "e2e-pass"}])
+        self.assertEqual([method for method, _params in agent.methods], ["hello", "start", "look", "stop"])
+        self.assertEqual(agent.methods[1][1], {"target": {"bundle_id": "com.apple.TextEdit"}})
+        self.assertEqual(agent.evidence[0]["request-line"], "GET /run/ui-session/evidence?pass=e2e-pass&name=look-1.png HTTP/1.1")
+
+    def test_a_refused_session_names_the_agents_answer(self):
+        agent = FakeAgent(refuse=True)
+        self.addCleanup(agent.close)
+        with self.assertRaisesRegex(ui_session.SessionFailed, r"refused the session \(502\): starting adapter macos-appium: no desktop user"):
+            self.session(agent)
+
+    def test_an_adapter_that_ends_names_the_call_and_how_it_ended(self):
+        agent = FakeAgent(ended_after="start")
+        self.addCleanup(agent.close)
+        with self.assertRaisesRegex(ui_session.SessionFailed, r"^start: the adapter ended: .*no grant"):
+            self.session(agent)
+        with unittest.mock.patch("sys.stderr"):
+            self.assertEqual(ui_session.main(["--socket", agent.path, "--tree", "a" * 40, "--bundle-id", "x", "--pass", "e2e-pass",
+                                              "--picture", os.path.join(agent.dir, "p.png"), "--timeout", "5"]), 1)
 
 
 if __name__ == "__main__":
