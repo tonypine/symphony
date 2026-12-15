@@ -137,6 +137,14 @@ defmodule SymphonyElixir.UiDriver.Session do
     :exit, _reason -> {:error, gone("the adapter's session has ended")}
   end
 
+  @doc "Whether the session has ended: its stream ended, or its process is gone (closed, or its owner ended)."
+  @spec ended?(pid()) :: boolean()
+  def ended?(session) do
+    GenServer.call(session, :ended?)
+  catch
+    :exit, _reason -> true
+  end
+
   @doc "Closes the stream and ends the session."
   @spec close(pid()) :: :ok
   def close(session) do
@@ -169,6 +177,7 @@ defmodule SymphonyElixir.UiDriver.Session do
   @impl GenServer
   def handle_call({:hello, hello}, _from, state), do: {:reply, :ok, %{state | hello: hello}}
   def handle_call(:hello, _from, state), do: {:reply, state.hello, state}
+  def handle_call(:ended?, _from, state), do: {:reply, state.gone != nil, state}
 
   # An ended session answers every call with how it ended.
   def handle_call({:call, _method, _params, _timeout_ms}, _from, %{gone: error} = state) when error != nil, do: {:reply, {:error, error}, state}

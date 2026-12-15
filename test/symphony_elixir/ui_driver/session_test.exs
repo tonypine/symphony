@@ -169,9 +169,11 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       assert {:error, ^gone} = Session.call(session, "status", %{}, 1_000)
       assert {:error, ^gone} = Session.call(session, "status", %{}, 1_000)
       assert {:error, ^gone} = Session.call(session, "screenshot", %{}, 1_000)
+      assert Session.ended?(session)
       monitor = Process.monitor(session)
       Session.close(session)
       assert_receive {:DOWN, ^monitor, :process, ^session, :normal}
+      assert Session.ended?(session), "a closed session has ended too"
       assert {:error, %{code: :adapter_gone, detail: "the adapter's session has ended"}} = Session.call(session, "status", %{}, 1_000)
     end
 

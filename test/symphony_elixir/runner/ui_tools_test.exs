@@ -77,6 +77,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {fake, state}
   end
 
+  defp wait_until(condition) do
+    if condition.() do
+      :ok
+    else
+      Process.sleep(10)
+      wait_until(condition)
+    end
+  end
+
   defp methods(fake), do: fake |> FakeAdapter.calls() |> Enum.map(&elem(&1, 0))
 
   test "the tools are the design's table, each an MCP tool with an object schema" do
@@ -831,6 +840,21 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app")
 
     {%{"error" => %{"code" => "not_found", "detail" => "ui_teleport is not a QA tool"}}, false, _state} = call!(state, "ui_teleport")
+  end
+
+  test "ui_start_app after the adapter ended closes the ended session and opens a new one", context do
+    {fake, state} = started(context)
+    assert_received {:opened, "Web"}
+    old = state.sessions["Web"].session
+    FakeAdapter.close(fake)
+    wait_until(fn -> Session.ended?(old) end)
+    assert Process.alive?(old), "an ended session stays, answering how it ended, until closed"
+
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+    assert_received {:opened, "Web"}
+    refute Process.alive?(old)
+    assert state.sessions["Web"].session != old
+    refute Session.ended?(state.sessions["Web"].session)
   end
 
   test "the app environment starts before the session, once; its failures, a cycle in app.needs and its crashes are reported", context do
