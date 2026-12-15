@@ -74,12 +74,12 @@ defmodule SymphonyElixir.StepList do
   def e2e_test_files(%RepoManifest{} = manifest), do: Enum.flat_map(e2e_scenarios(manifest), & &1.test_files)
 
   @doc """
-  The scenarios whose whole suite a change to `files` (relative to the workspace) runs: those the
-  change reaches (`SymphonyElixir.RepoManifest.reached_scenarios/2`), every one when the manifest
-  itself changed.
+  The scenarios whose whole suite a change to `files` (relative to the workspace) runs: those with
+  a `run` line the change reaches (`SymphonyElixir.RepoManifest.reached_scenarios/2`), every one
+  when the manifest itself changed. One with only a `workflow` runs in CI alone.
   """
   @spec e2e_scenarios(RepoManifest.t(), [String.t()]) :: [Scenario.t()]
-  def e2e_scenarios(%RepoManifest{} = manifest, files), do: RepoManifest.reached_scenarios(manifest, files)
+  def e2e_scenarios(%RepoManifest{} = manifest, files), do: manifest |> RepoManifest.reached_scenarios(files) |> Enum.filter(& &1.run)
 
   @doc """
   The static checks of the manifest a step runs (`SymphonyElixir.StaticChecks`): each box with the

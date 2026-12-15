@@ -166,6 +166,30 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       end
 
       assert File.exists?("macos/UITests/SymphonyE2ETests/HomeTests.swift")
+
+      # The scenarios CI runs, required checks skipped when a change reaches none of what they cover
+      # (mix manifest.reached_scenarios): the host jobs for the engine, the runner, the host agent,
+      # the GitHub stand-in and their own files; never for the app, the gallery or the docs.
+      host_jobs = ~w(linux-host-e2e mac-host-e2e)
+      reached = fn files -> manifest |> RepoManifest.reached_scenarios(files) |> Enum.map(& &1.id) end
+
+      for {files, scenarios} <- [
+            {["lib/symphony_elixir/runner/walk.ex"], host_jobs ++ ["ui-adapters-conformance"]},
+            {["host_agent/main.go"], host_jobs},
+            {["test/support/stubs/github.py"], host_jobs},
+            # The runner runs in the run image, so a change to it reaches what the runner reaches.
+            {["images/run/Dockerfile"], host_jobs ++ ["ui-adapters-conformance"]},
+            {["scripts/ci/host-e2e/scripted_model.py"], ["linux-host-e2e"]},
+            {["scripts/ci/host-e2e/macos-run.json"], ["mac-host-e2e"]},
+            {["test/fixtures/remote_run_e2e/mac_repo/App/Hello/main.swift"], ["mac-host-e2e"]},
+            {[".github/workflows/macos-host-e2e.yml"], ["mac-host-e2e"]},
+            {["adapters/web-playwright/index.js"], ["ui-adapters-conformance"]},
+            {["macos/Sources/SymphonyBarUI/Row.swift"], ["mac-home"]},
+            {["macos/Gallery/RowStories.swift"], []},
+            {["docs/ci.md"], []}
+          ] do
+        assert reached.(files) == scenarios, inspect(files)
+      end
     end
 
     test "every command expands, with no unsupported placeholder", %{manifest: manifest} do

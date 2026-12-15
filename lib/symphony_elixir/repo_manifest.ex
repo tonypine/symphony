@@ -465,7 +465,7 @@ defmodule SymphonyElixir.RepoManifest do
   defp platform_atom(platform) when is_binary(platform), do: String.to_existing_atom(platform)
 
   defp change_placement(manifest, kind, files) do
-    scenarios = reached_scenarios(manifest, files)
+    scenarios = manifest |> reached_scenarios(files) |> Enum.filter(& &1.run)
 
     cond do
       @manifest_path in files -> placement(manifest, kind)
@@ -560,22 +560,27 @@ defmodule SymphonyElixir.RepoManifest do
   end
 
   @doc """
-  The scenarios with a `run` line a change to `files` (paths from the repository's root) reaches,
-  which the End-to-end tests step runs whole: those whose own test files changed, and those that
-  cover a part the change reaches through code (`SymphonyElixir.RepoManifest.Reach`'s
-  `code_parts`: the parts that own a changed file, not a test, and every part that uses one or runs
-  in one) or a connection to or from one. A change to the manifest itself reaches every scenario.
+  The scenarios a change to `files` (paths from the repository's root) reaches, of either kind: one
+  with a `run` line, which the End-to-end tests step runs whole (`SymphonyElixir.StepList.e2e_scenarios/2`),
+  and one with only a `workflow`, which CI runs and skips when the change reaches none of it
+  (`mix manifest.reached_scenarios`). A scenario is reached when its own test files changed, when
+  its `workflow` file changed, or when it covers a part the change reaches through code
+  (`SymphonyElixir.RepoManifest.Reach`'s `code_parts`: the parts that own a changed file, not a
+  test, and every part that uses one or runs in one) or a connection to or from one. A change to
+  the manifest itself reaches every scenario.
   """
   @spec reached_scenarios(t, [String.t()]) :: [Scenario.t()]
   def reached_scenarios(%__MODULE__{scenarios: scenarios} = manifest, files) do
-    runnable = Enum.filter(scenarios, & &1.run)
     reach = Reach.trace(manifest, files)
 
     if reach.manifest_changed? do
-      runnable
+      scenarios
     else
       parts = MapSet.new(reach.code_parts)
-      Enum.filter(runnable, &(&1.id in reach.scenarios or Enum.any?(&1.covers, fn covered -> covered_reached?(covered, parts) end)))
+
+      Enum.filter(scenarios, fn scenario ->
+        scenario.id in reach.scenarios or scenario.workflow in files or Enum.any?(scenario.covers, &covered_reached?(&1, parts))
+      end)
     end
   end
 

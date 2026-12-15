@@ -4,7 +4,8 @@ defmodule SymphonyElixir.RepoManifest.Scenario do
   connections (`from>to`) it covers, and how it runs. One with `run` is run whole by the End-to-end
   tests step when a change reaches a part it covers (`SymphonyElixir.StepList.e2e_scenarios/2`),
   from `dir` (the root when left out), with `tool`; which of its tests run is the tool's own
-  business, never the manifest's. One with only a `workflow` runs in CI alone.
+  business, never the manifest's. One with only a `workflow` runs in CI alone, where the workflow
+  skips it when the change reaches none of what it covers (`mix manifest.reached_scenarios`).
 
   `needs`: `:desktop` runs it as a desktop job of the macOS host, `:emulator` on an Android
   emulator. `test_files`: its own files, globs from the repository's root, which only the scenario

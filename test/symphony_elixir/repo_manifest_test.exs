@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.RepoManifestTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.{RepoManifest, StepList}
   alias SymphonyElixir.RepoManifest.{Product, Scenario, Toolchain}
 
   @fixtures Path.expand("../fixtures/manifests", __DIR__)
@@ -450,10 +450,25 @@ defmodule SymphonyElixir.RepoManifestTest do
       ids = fn files -> manifest |> RepoManifest.reached_scenarios(files) |> Enum.map(& &1.id) end
 
       assert ids.(["packages/tokens/colors.ts"]) == ["web-e2e", "contract"]
-      assert ids.(["apps/api/server.ts"]) == ["contract"]
+      assert ids.(["apps/api/server.ts"]) == ["contract", "in-ci"]
       assert ids.(["e2e/web/home.spec.ts"]) == ["web-e2e"]
       assert ids.(["apps/docs/index.md", "docs/a.md", "nowhere/x"]) == []
-      assert ids.([".symphony/manifest.yml"]) == ["web-e2e", "contract"]
+      assert ids.([".symphony/manifest.yml"]) == ["web-e2e", "contract", "in-ci"]
+    end
+
+    test "a scenario CI runs is reached by a change to its own workflow file, which reaches no part" do
+      {:ok, manifest} = RepoManifest.parse(@reach)
+      ids = fn files -> manifest |> RepoManifest.reached_scenarios(files) |> Enum.map(& &1.id) end
+
+      assert ids.([".github/workflows/ci.yml"]) == ["in-ci"]
+      assert ids.([".github/workflows/other.yml"]) == []
+    end
+
+    test "the End-to-end tests step runs only the reached scenarios with a run line" do
+      {:ok, manifest} = RepoManifest.parse(@reach)
+
+      assert manifest |> StepList.e2e_scenarios(["apps/api/server.ts"]) |> Enum.map(& &1.id) == ["contract"]
+      assert manifest |> StepList.e2e_scenarios([".symphony/manifest.yml"]) |> Enum.map(& &1.id) == ["web-e2e", "contract"]
     end
   end
 
