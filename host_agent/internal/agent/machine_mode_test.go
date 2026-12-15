@@ -89,6 +89,10 @@ func (f *fakeVM) Create(_ context.Context, userData string, settings hyperv.Sett
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.fail["provision"]; err != nil {
+		f.exists = false
+		return err
+	}
 	f.owner = owner
 	return nil
 }
@@ -393,9 +397,8 @@ func TestNewSettingsForAVMNotMadeHaveItMadeAtOnce(t *testing.T) {
 
 	failTwice()
 	drainWake()
-	if err := a.reconfigure(context.Background(), channel.Settings{CPUCores: 2, MemoryGB: 4, DiskGB: 40}); err != nil {
-		t.Fatal(err)
-	}
+	_ = a.HandleVM(context.Background(), commands.Command{Type: "vm.reconfigure", Data: []byte(`{"cpu_cores":2,"memory_gb":4,"disk_gb":40}`)})
+	a.machine.work.Wait()
 	if !isDueNow() || !drainWake() {
 		t.Fatal("a vm.reconfigure with new settings did not make the VM due")
 	}
@@ -408,6 +411,73 @@ func TestNewSettingsForAVMNotMadeHaveItMadeAtOnce(t *testing.T) {
 	if drainWake() {
 		t.Fatal("new settings of a made VM woke the agent")
 	}
+}
+
+// Settings that change while a creation runs, which then fails, are tried at once: the failure was
+// the old settings', and counts for nothing.
+func TestSettingsThatChangeDuringAFailedCreationAreTriedAtOnce(t *testing.T) {
+	fake := &symphony{}
+	vm := &fakeVM{fail: map[string]error{"provision": errors.New("no room for the disk")}}
+	a := machineAgent(t, fake, vm)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	smaller := channel.Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 40}
+	vm.provisioning = func() { a.keepSettings(&channel.VMSettings{Current: &smaller}) }
+	a.PrepareVM(context.Background())
+	a.machine.mu.Lock()
+	failed, next, lastError := a.machine.failedCreations, a.machine.nextPrepare, a.machine.lastError
+	a.machine.mu.Unlock()
+	if failed != 0 || !next.IsZero() || !strings.Contains(lastError, "no room for the disk (the settings changed meanwhile; next try now, with them)") {
+		t.Fatalf("failed %d, next %s, error %q", failed, next, lastError)
+	}
+
+	vm.provisioning = nil
+	a.PrepareVM(context.Background())
+	a.machine.mu.Lock()
+	failed, next = a.machine.failedCreations, a.machine.nextPrepare
+	a.machine.mu.Unlock()
+	if failed != 1 || !next.After(time.Now()) {
+		t.Fatalf("the new settings failing: failed %d, next %s", failed, next)
+	}
+}
+
+// A vm.reconfigure that makes a missing VM due wakes the pass once the change is over, so the pass
+// finds the change lock free and makes the VM at once, not at the next interval.
+func TestAReconfigureThatMakesAMissingVMDueHasItMadeAtOnce(t *testing.T) {
+	defer func(previous time.Duration) { PrepareRetry = previous }(PrepareRetry)
+	PrepareRetry = time.Hour
+	fake := &symphony{}
+	vm := &fakeVM{fail: map[string]error{"create": errors.New("no room for the disk")}}
+	a := machineAgent(t, fake, vm)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.PrepareVM(ctx)
+	vm.mu.Lock()
+	vm.fail = nil
+	vm.mu.Unlock()
+	// The machine's loop, its interval an hour: only a wake runs a pass.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.wakeSignal():
+				a.MachinePass(ctx)
+			}
+		}
+	}()
+	_ = a.HandleVM(ctx, commands.Command{Type: "vm.reconfigure", Data: []byte(`{"cpu_cores":4,"memory_gb":8,"disk_gb":40}`)})
+	eventually(t, "the VM made with the new settings", func() bool {
+		vm.mu.Lock()
+		defer vm.mu.Unlock()
+		return vm.exists && vm.settings.DiskGB == 40
+	})
+	cancel()
+	a.machine.work.Wait()
 }
 
 func TestAPassPreparesAVMWhoseRetryIsDue(t *testing.T) {
