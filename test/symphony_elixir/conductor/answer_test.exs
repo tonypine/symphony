@@ -1036,6 +1036,11 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       refute Map.has_key?(unmapped, :parts) or Map.has_key?(unmapped, :limits)
       assert {:ok, %{plan: %{limits: []}}} = read.(%{"limits" => []})
 
+      # A plan names at most 30 parts, as its event holds; the same name twice counts once.
+      thirty = for n <- 1..30, do: "part-#{n}"
+      assert {:ok, %{plan: %{parts: ^thirty}}} = read.(%{"parts" => thirty ++ ["part-1"]})
+      assert {:error, "`plan.parts` lists 31 parts, and a plan names at most 30"} = read.(%{"parts" => thirty ++ ["part-31"]})
+
       assert {:error, "`plan.checks[2].platform` must be one of web, ios, android, macos, windows, linux"} = read.(%{"checks" => [@outcome, %{qa | "platform" => "amiga"}]})
       assert {:error, "`plan.limits[1].because` must be a non-blank string"} = read.(%{"limits" => [%{"statement" => "x"}]})
       assert {:error, "`plan.limits[1]` must be an object with its `statement` and `because`"} = read.(%{"limits" => ["x"]})

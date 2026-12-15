@@ -303,6 +303,19 @@ defmodule SymphonyElixir.RepoManifestTest do
       # A run that is not a coding run keeps its kind's placement.
       assert RepoManifest.placement(manifest, :landing, files: ["api/server.ts"]) == RepoManifest.placement(manifest, :landing)
 
+      # A coding run also goes where the parts its plan names reach, before a file changed: the
+      # library the app uses reaches the app's suite.
+      assert RepoManifest.placement(manifest, :implementation, files: [], parts: ["kit"]) == [{:macos, %{"desktop" => true}}]
+      assert RepoManifest.placement(manifest, :implementation, files: ["README.md"], parts: ["api"]) == [{:linux, %{}}]
+      assert [{:linux, %{"android-emulator" => "kvm"}} | _rest] = RepoManifest.placement(manifest, :implementation, parts: ["droid"])
+
+      # A rework also goes where the QA passes that failed run, as QA placed them.
+      rework = &RepoManifest.placement(manifest, :rework, files: ["api/server.ts"], qa_passes: [&1])
+      assert rework.(%{"part" => "mac", "platform" => "macos"}) == [{:macos, %{"desktop" => true}}]
+      assert rework.(%{"part" => "kit", "platform" => "macos"}) == [{:macos, %{}}]
+      assert [{:linux, %{"android-emulator" => "kvm"}} | _rest] = rework.(%{part: "droid", platform: :android})
+      assert rework.(%{part: "cli", platform: nil}) == [{:linux, %{}}]
+
       # QA: each pass's platform, as an atom or as a run spec carries it.
       mac_pass = %{part: "mac", platform: :macos, catalogs: []}
       assert RepoManifest.placement(manifest, :qa, qa_passes: [mac_pass]) == [{:macos, %{"desktop" => true}}]

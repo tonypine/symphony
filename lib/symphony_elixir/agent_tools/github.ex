@@ -603,35 +603,49 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   # checked against the branch's files): a refused one on the base branch would hold every run of
   # the repository. A branch that leaves the manifest as the base has it still pushes files the map
   # owns and workflows it lists (`RepoManifest.check_tree/2`), so a new file no part owns is refused
-  # at the push that adds it. A branch that removes the manifest, or whose unchanged manifest
-  # Symphony does not take, is not this guard's.
+  # at the push that adds it. Only what the branch adds is refused: a problem the base already has
+  # (a file main added that no part owns) is not the branch's to fix. A branch that removes the
+  # manifest, or whose unchanged manifest Symphony does not take, is not this guard's.
   defp verify_manifest(workspace, branch, %{base_sha: base_sha}, opts) do
     ref = "refs/heads/#{branch}"
 
     with {:ok, changed} <- run_git(["diff", "--name-only", "#{base_sha}...#{ref}", "--", @manifest_path], workspace, opts),
-         {:ok, yaml} <- run_git(["show", "#{ref}:#{@manifest_path}"], workspace, opts),
-         {:ok, listed} <- run_git(["ls-tree", "-r", "--name-only", ref], workspace, opts) do
-      files = String.split(listed, "\n", trim: true)
-      read_file = fn file -> run_git(["show", "#{ref}:#{file}"], workspace, opts) end
-      manifest_problems(String.trim(changed) != "", yaml, {files, read_file})
+         {:ok, problems} <- manifest_problems(String.trim(changed) != "", tree_read(workspace, ref, opts)) do
+      case problems -- base_problems(tree_read(workspace, base_sha, opts)) do
+        [] -> :ok
+        added -> {:error, {:manifest_invalid, added}}
+      end
     else
       _removed_or_unreadable -> :ok
     end
   end
 
-  defp manifest_problems(true = _changed, yaml, {files, read_file}) do
-    case RepoManifest.parse(yaml, tree: files, read_file: read_file) do
-      {:ok, _manifest} -> :ok
-      {:error, {:invalid, problems}} -> {:error, {:manifest_invalid, problems}}
+  # The manifest, the files and a file reader of the tree at `ref`.
+  defp tree_read(workspace, ref, opts) do
+    with {:ok, yaml} <- run_git(["show", "#{ref}:#{@manifest_path}"], workspace, opts),
+         {:ok, listed} <- run_git(["ls-tree", "-r", "--name-only", ref], workspace, opts) do
+      {:ok, yaml, String.split(listed, "\n", trim: true), fn file -> run_git(["show", "#{ref}:#{file}"], workspace, opts) end}
     end
   end
 
-  defp manifest_problems(false = _changed, yaml, {files, read_file}) do
-    with {:ok, manifest} <- RepoManifest.parse(yaml),
-         {:error, {:invalid, problems}} <- RepoManifest.check_tree(manifest, files, read_file) do
-      {:error, {:manifest_invalid, problems}}
-    else
-      _taken_or_not_this_guards -> :ok
+  defp manifest_problems(true = _changed, {:ok, yaml, files, read_file}), do: {:ok, problems(yaml, files, read_file)}
+
+  defp manifest_problems(false = _changed, {:ok, yaml, files, read_file}) do
+    case RepoManifest.parse(yaml) do
+      {:ok, _manifest} -> {:ok, problems(yaml, files, read_file)}
+      {:error, _not_this_guards} -> :not_this_guards
+    end
+  end
+
+  defp manifest_problems(_changed, _unreadable), do: :removed
+
+  defp base_problems({:ok, yaml, files, read_file}), do: problems(yaml, files, read_file)
+  defp base_problems(_no_manifest_at_base), do: []
+
+  defp problems(yaml, files, read_file) do
+    case RepoManifest.parse(yaml, tree: files, read_file: read_file) do
+      {:ok, _manifest} -> []
+      {:error, {:invalid, problems}} -> problems
     end
   end
 

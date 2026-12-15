@@ -86,7 +86,7 @@ defmodule SymphonyElixir.QaPolicy do
           decision(issue, settings, paths, selection)
 
         {:error, reason} ->
-          {:run, enabled_playbooks(settings, selection), "the changed paths could not be read (#{format_reason(reason)})"}
+          {:run, Selection.unplaced(enabled_playbooks(settings, selection)), "the changed paths could not be read (#{format_reason(reason)})"}
       end
 
     log_selection(issue, sha, decision, settings, selection)

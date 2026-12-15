@@ -720,6 +720,20 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
     end
   end
 
+  describe "the items a QA run must answer" do
+    test "a pass verdict a host's runner let through with a QA item open does not pass the ticket" do
+      clone!()
+      {:ok, _items} = SymphonyElixir.TicketItems.record(@repo_key, @issue_id, [%{run_kind: "qa", text: "Walk the empty list."}], "after_coding")
+
+      passed = %{verdict: :pass, summary: "Fine.", steps: [%{name: "Run it", status: "pass", details: "ran", evidence: []}]}
+      host_run(ended(passed), settings: hub_settings())
+
+      refute_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert [%{outcome: "blocked", details: %{reason: reason}}] = verdicts()
+      assert reason == "the QA run on its host gave its verdict with its items i1 unanswered"
+    end
+  end
+
   describe "the app's environments in the report's header" do
     test "names the live server and the label that forced it, or fixtures only and the label that kept it off" do
       for {playbook, line} <- [

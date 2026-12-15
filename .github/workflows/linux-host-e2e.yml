@@ -125,17 +125,19 @@ jobs:
     if: ${{ !cancelled() }}
     permissions:
       contents: read
+      actions: read
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Test the gate
+        run: sh scripts/ci/host-e2e-gate-test.sh
+
       - name: Summarize gate results
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          E2E_RESULT: ${{ needs.e2e.result }}
-        run: |
-          echo "changes: $CHANGES_RESULT"
-          echo "e2e: $E2E_RESULT"
-          [ "$CHANGES_RESULT" = "success" ] || exit 1
-          case "$E2E_RESULT" in
-            success | skipped) ;;
-            *) exit 1 ;;
-          esac
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/ci/host-e2e-gate.sh "${{ needs.changes.result }}" "${{ needs.e2e.result }}" "linux host e2e"

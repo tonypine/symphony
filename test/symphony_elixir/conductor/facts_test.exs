@@ -488,8 +488,12 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert facts.slice == Slice.build_from_parts(ctx.map, ["runner"])
       assert {:ok, _json} = Jason.encode(facts)
 
-      # A repository with no map gives neither.
+      # A repository with no map gives neither, nor one Symphony cannot read (the plan's write
+      # refuses then) or one upgraded from an older version, which places no change.
       refute Map.has_key?(Facts.build(ctx.record, "grooming", token_cap: nil, map: nil), :map)
+      refute Map.has_key?(Facts.build(ctx.record, "grooming", token_cap: nil, map: :unreadable), :map)
+      upgraded = %{ctx.map | raw: Map.put(ctx.map.raw, "upgraded_from", 6)}
+      refute Map.has_key?(Facts.build(ctx.record, "grooming", token_cap: nil, map: upgraded), :map)
     end
 
     test "every turn after Grooming on a groomed ticket reads the map's parts, to write the plan's by", ctx do
@@ -505,6 +509,8 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       end
 
       refute Map.has_key?(Facts.build(ctx.record, "message", token_cap: nil, map: nil, records: []), :map)
+      upgraded = %{ctx.map | raw: Map.put(ctx.map.raw, "upgraded_from", 6)}
+      refute Map.has_key?(Facts.build(ctx.record, "message", token_cap: nil, map: upgraded, records: []), :map)
     end
 
     test "the trace reads the slice of the draft's parts, and the earlier round's segments when the slice stayed the same", ctx do

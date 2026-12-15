@@ -11,7 +11,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.QaVerificationSupport.{FakeFixer, NothingToVerifyPolicy, OnceEmptyPolicy, RunPolicy, SkipPolicy}
-  alias SymphonyElixir.QaVerificationSupport.{ReachPolicy, TwoClientPolicy}
+  alias SymphonyElixir.QaVerificationSupport.{ReachPolicy, TwoClientPolicy, UnplacedPolicy}
   alias SymphonyElixir.RemoteRuns.{Control, FinishedRun, HostRun, QaPass, SteppedQa}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TestSupport.QaMap
@@ -313,6 +313,34 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert report =~ "- c4: mac on ios"
       assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
       assert "c4" in Enum.map(SymphonyElixir.TicketChecks.open(@issue_id), & &1.id)
+    end
+
+    test "a change the map does not place walks every QA check of the plan in one pass, and none is held as not covered" do
+      qa = fn fields -> Map.merge(%{kind: "evidence", statement: "Walked.", proof: "qa", type: "qa_step", expect: "It works"}, fields) end
+
+      checks = [
+        qa.(%{action: "Run the save command", part: "cli"}),
+        qa.(%{action: "Save a row on the phone", part: "mac", platform: "ios"}),
+        qa.(%{action: "Read the saved rows"})
+      ]
+
+      plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["screen"], summary: "Rows save.", text: "Save rows."}
+      plan = Map.merge(plan, %{checks: checks, size: %{tokens: 1, runs: 1}})
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, plan)
+      clone_at_head!()
+      merge_conductor = fn _issue, _repo_key -> {:none, nil} end
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: UnplacedPolicy, merge_conductor: merge_conductor) end)
+
+      assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
+      assert %{passes: [], not_covered: []} = opts[:qa]
+      assert journey(opts) =~ "Run the save command"
+      assert journey(opts) =~ "Save a row on the phone"
+      assert journey(opts) =~ "Read the saved rows"
+      end_pass(run_id, opts, @passed)
+
+      assert Task.await(task) == :ok
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      refute report =~ "### Not covered"
     end
 
     test "a pass that does not end ends the QA run, and the next one runs every pass again; all passed is a pass" do

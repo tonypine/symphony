@@ -102,7 +102,8 @@ defmodule SymphonyElixir.QaAgent.Selection do
           optional(:live_server) => true,
           optional(:live) => true,
           optional(:live_reason) => String.t(),
-          optional(:passes) => [Reach.qa_pass()]
+          optional(:passes) => [Reach.qa_pass()],
+          optional(:unplaced) => true
         }
   @typedoc "The playbooks to run, with the reason when the map could not decide them, or why QA is skipped."
   @type decision :: {:run, [playbook()]} | {:run, [playbook()], String.t()} | {:skip, String.t()}
@@ -116,7 +117,10 @@ defmodule SymphonyElixir.QaAgent.Selection do
   `manifest:` the repository's manifest at the head, whose map the change's reach is read on (nil:
   none, so every enabled playbook runs). A playbook selected for the passes the change reaches
   carries them (`passes`); one a label or the ticket selected carries those of its platform the
-  change reaches, none when it reaches none.
+  change reaches, none when it reaches none. When the map could not place the change (no manifest,
+  or files no part owns), every playbook it runs is marked `unplaced`: no pass of it says which
+  clients the change reaches, so none of the plan's checks is routed by client or counted as not
+  covered.
   """
   @spec decide(Issue.t(), [String.t()], map(), keyword()) :: decision()
   def decide(%Issue{} = issue, changed_paths, auto_review, opts \\ []) when is_list(changed_paths) do
@@ -132,7 +136,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
         {:skip, "the issue has the `qa:skip` label"}
 
       (labelled = labelled_playbooks(playbooks, labels)) != [] ->
-        {:run, Enum.map(labelled, &with_passes(&1, if(reach, do: reach.qa_passes, else: [])))}
+        {:run, labelled |> Enum.map(&with_passes(&1, if(reach, do: reach.qa_passes, else: []))) |> unplaced_unless(placed?(reach))}
 
       changed_paths == [] ->
         {:skip, "the PR changes no files"}
@@ -141,7 +145,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
         {:skip, "the PR only changes `auto_review.skip_globs` paths"}
 
       is_nil(reach) ->
-        {:run, playbooks, "the repository has no manifest whose map says what the change reaches, so every enabled playbook runs"}
+        {:run, unplaced(playbooks), "the repository has no manifest whose map says what the change reaches, so every enabled playbook runs"}
 
       true ->
         decide_by_reach(playbooks, issue, paths, reach)
@@ -151,7 +155,8 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp decide_by_reach(playbooks, issue, paths, reach) do
     cond do
       reach.unowned_files != [] ->
-        {:run, playbooks, "the manifest's map owns no part of #{Enum.join(Enum.take(reach.unowned_files, 5), ", ")}, so Symphony cannot say what the change reaches and every enabled playbook runs"}
+        {:run, unplaced(playbooks),
+         "the manifest's map owns no part of #{Enum.join(Enum.take(reach.unowned_files, 5), ", ")}, so Symphony cannot say what the change reaches and every enabled playbook runs"}
 
       reach.parts == [] and not Enum.any?(playbooks, &reached?(&1, paths)) ->
         {:skip, unreached_reason(reach)}
@@ -163,6 +168,20 @@ defmodule SymphonyElixir.QaAgent.Selection do
         {:skip, unreached_reason(reach)}
     end
   end
+
+  @doc "Marks `playbooks` as run for a change the map could not place (see `decide/4`)."
+  @spec unplaced([playbook()]) :: [playbook()]
+  def unplaced(playbooks), do: Enum.map(playbooks, &Map.put(&1, :unplaced, true))
+
+  @doc "Whether one of `playbooks` runs for a change the map could not place."
+  @spec unplaced?([playbook()]) :: boolean()
+  def unplaced?(playbooks), do: Enum.any?(playbooks, &Map.get(&1, :unplaced, false))
+
+  defp placed?(%Reach{unowned_files: []}), do: true
+  defp placed?(_none_or_unowned), do: false
+
+  defp unplaced_unless(playbooks, true = _placed), do: playbooks
+  defp unplaced_unless(playbooks, false), do: unplaced(playbooks)
 
   @doc """
   What the change to `changed_paths` reaches on `manifest`'s map, as `decide/4` reads it: the paths

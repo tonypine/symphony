@@ -1832,6 +1832,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
         response = DynamicTool.execute(tool, body, issue_id: issue_id, run_id: "run-1", run_kind: run_kind)
         %{"content" => [%{"type" => "text", "text" => response["output"]}], "isError" => not response["success"]}
 
+      nil when tool == "ticket_items" ->
+        %{"content" => [%{"type" => "text", "text" => Jason.encode!(%{"items" => [], "open" => []})}], "isError" => false}
+
       nil ->
         canned_ticket_record(body)
     end

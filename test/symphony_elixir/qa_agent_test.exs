@@ -289,17 +289,28 @@ defmodule SymphonyElixir.QaAgentTest do
 
       mac_pass = %{part: "mac", platform: :macos, catalogs: ["gallery"]}
 
-      assert {:run, [%{kind: "macos_app", passes: [^mac_pass]}, %{kind: "web", passes: [%{part: "web"}]}]} =
+      assert {:run, [%{kind: "macos_app", passes: [^mac_pass]} = placed, %{kind: "web", passes: [%{part: "web"}]}]} =
                Selection.decide(issue(), ["lib/symphony_elixir/orchestrator.ex"], config, connected)
+
+      refute Map.has_key?(placed, :unplaced)
 
       assert {:skip, reason} = decide(issue(), ["macos/Gallery/RowStories.swift"], config)
       assert reason == "the change reaches only the catalog gallery: the machine checks prove it builds and its stories render, and no client gets a QA pass"
 
-      assert {:run, [_cli, %{kind: "macos_app"}], why} = decide(issue(), ["Makefile"], config)
+      # The map did not place these changes: every playbook runs marked so, and none says what it reaches.
+      assert {:run, [%{unplaced: true}, %{kind: "macos_app", unplaced: true}] = unplaced, why} = decide(issue(), ["Makefile"], config)
       assert why == "the manifest's map owns no part of Makefile, so Symphony cannot say what the change reaches and every enabled playbook runs"
+      assert Selection.unplaced?(unplaced)
 
-      assert {:run, [_cli, %{kind: "macos_app"}], why} = Selection.decide(issue(), ["lib/a.ex"], config)
+      assert {:run, [%{unplaced: true}, %{kind: "macos_app", unplaced: true}], why} = Selection.decide(issue(), ["lib/a.ex"], config)
       assert why == "the repository has no manifest whose map says what the change reaches, so every enabled playbook runs"
+
+      # A label picks the playbook, and the map still could not place the change.
+      labelled = %{issue() | labels: ["qa:macos_app"]}
+      assert {:run, [%{kind: "macos_app", passes: [], unplaced: true}]} = Selection.decide(labelled, ["lib/a.ex"], config)
+      assert {:run, [%{kind: "macos_app", unplaced: true}]} = decide(labelled, ["Makefile"], config)
+      assert {:run, [%{kind: "macos_app", passes: [^mac_pass]} = labelled_placed]} = Selection.decide(labelled, ["lib/symphony_elixir/orchestrator.ex"], config, connected)
+      refute Selection.unplaced?([labelled_placed])
       assert Selection.trace_reach(["lib/a.ex"], %{}, nil) == nil
       assert Selection.pass_name(%{part: "cli", platform: nil}) == "cli"
     end

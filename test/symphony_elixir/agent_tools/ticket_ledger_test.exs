@@ -896,7 +896,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
         assert message =~ "i3 are still open"
       end
 
-      assert {true, _skipped} = call("ticket_record", ended.("code", "skipped") |> put_in(["payload", "reason"], "Nothing to change."), rework)
+      # A step ended skipped is one the walk goes on from as passed: it is held the same way.
+      skipped = ended.("code", "skipped") |> put_in(["payload", "reason"], "Nothing to change.")
+      assert {false, %{"error" => %{"reason" => "items_open", "open" => ["i3"]}}} = call("ticket_record", skipped, rework)
+      assert {true, _failed} = call("ticket_record", ended.("code", "failed") |> put_in(["payload", "returns_to"], "code"), rework)
       assert {true, _review} = call("ticket_record", ended.("code", "passed"), session(ctx, run_kind: "implementation", workspace: nil))
 
       answer = %{"type" => "item.answered", "payload" => %{"item_id" => "i3", "answer" => "It stays.", "evidence" => "lib/a.ex:3"}}

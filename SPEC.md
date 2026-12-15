@@ -747,7 +747,7 @@ it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `test
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
 statement a version changed counts only the proofs and waivers recorded after that version), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
-`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
+`proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`, at most 30; asked for only against a map that places changes, and the plan refused when the map on the base branch cannot be read) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
 something attached or, the machine's, a search that found nothing, recorded once per check and head and refused for an id the plan does not hold),
@@ -2412,8 +2412,9 @@ ids, closed kinds and platforms, the paths each owns), `connections`, `scenarios
 paths; it upgrades an older version in memory, and refuses a map whose references do not resolve,
 whose ids repeat or whose kinds and platforms do not fit, naming the place and the part. A push,
 and `manifest_check` in a git workspace, also check the map against the tree: every tracked file
-has one owner (the longest matching path), every workflow is mapped, and no claimed path matches
-nothing; a push that leaves the manifest alone is refused only for its tree's problems. Its guards run in Symphony first, on
+has one owner (the longest matching path; scenarios may share a test file, and a change to it
+reaches each), every workflow is mapped, and no claimed path matches nothing; a push is refused
+only for the problems its branch adds, never for one the base branch already has. Its guards run in Symphony first, on
 Symphony's clone of the repository at the PR
 head, fetched from the PR's branch, or from the PR's own head (`refs/pull/<number>/head`) when its
 branch is not known (`QaVerification.run_on_host/2`): the PR and CI checks, a carried pass, the
@@ -2425,9 +2426,10 @@ the ticket. A head the clone cannot fetch is the run's error, retried as a faile
 records its outcome and dispatches nothing. A pass
 that goes is placed by the platforms of its passes, the clients the change reaches
 (`RepoManifest.placement/3`: an Android pass the emulator, a macOS app's pass a Mac's desktop, a
-command line or web pass Linux), a coding run by the parts its change reaches and the end-to-end
-scenarios that will run (a backend-only change goes to Linux; a branch with no change yet takes
-the repository's placement, `placement/2`): no host of the first place's kind holds
+command line or web pass Linux), a coding run by the parts its change and its plan's `parts`
+reach, the end-to-end scenarios that will run and, for a rework, the hosts of the QA passes that
+failed (a backend-only change goes to Linux; a branch with no change, plan parts or failed pass
+takes the repository's placement, `placement/2`): no host of the first place's kind holds
 it ("no enrolled host takes linux runs"), one that lacks a capability its products need holds it as "No host
 with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
 the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps of `phases.qa`
@@ -2617,7 +2619,8 @@ The QA agent:
   subject: a change reaching only a catalog gets machine checks only. The `cli` playbook also runs
   for a `## User walkthrough` section in the issue. A change reaching no client is skipped. With no
   map, or a map that owns none of a changed file, every enabled playbook runs, the reason saying
-  why. The reach (parts, passes and catalogs) is recorded on the ticket (`reach.traced`). A change
+  why, and walks every QA check of the plan: no check is routed by client or listed as not covered,
+  since nothing placed the change. The reach (parts, passes and catalogs) is recorded on the ticket (`reach.traced`). A change
   reaching several clients or platforms gets one QA run per pass, one after another, each placed by
   its platform with its own playbook and catalogs, and the playbooks no pass names in one run more;
   each pass's verdict is recorded (`qa_pass.judged`). The ticket's verdict combines them: a pass
@@ -6150,8 +6153,12 @@ Scoped GitHub tool extension contract:
   MUST be recorded as an item, never only as text in that run's prompt; the run's prompt MUST say
   only to fetch its items. `ticket_record` MUST refuse an `item.answered` naming no item of the
   ticket, another run kind's item, or one answered already. A Code Review or QA verdict MUST be
-  refused while one of its run kind's items is open, naming the open ids, and so MUST an
-  implementation or rework run's hand-off (its `code` or `handoff` step ending `passed`). `ticket_repo` MUST read the repository
+  refused while one of its run kind's items is open, naming the open ids, on the Mac and on a
+  host (the runner reads the items from Symphony's record before it keeps a QA verdict, and
+  Symphony takes a verdict let through with an item open as blocked), and so MUST an
+  implementation or rework run's hand-off (its `code` or `handoff` step ending `passed` or
+  `skipped`). A ticket's items MUST be recorded one recording at a time, and a
+  retry of the same run's recording MUST record nothing new. `ticket_repo` MUST read the repository
   through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
   GitHub repository, base branch and workflow source, or an error when the record names no
   configured repository. `ticket_plan` MUST only read: every ask, the

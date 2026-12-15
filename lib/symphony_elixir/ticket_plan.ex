@@ -36,6 +36,9 @@ defmodule SymphonyElixir.TicketPlan do
   @ask_max 100_000
   @max_checks 30
   @max_sub_tickets 12
+  # The most parts of the map one plan names (the `plan.written` schema holds as many).
+  @max_parts 30
+  @limits [{:checks, @max_checks, "checks"}, {:sub_tickets, @max_sub_tickets, "sub-tickets"}, {:parts, @max_parts, "parts"}]
 
   @typedoc "A ticket: its issue id, or its events, oldest first."
   @type ticket :: String.t() | [Event.t()]
@@ -195,10 +198,20 @@ defmodule SymphonyElixir.TicketPlan do
   end
 
   # Against the repository's map: the plan names parts, all the map's, and each QA check names a
-  # client the parts reach and one of its platforms (required of a check new to the plan).
+  # client the parts reach and one of its platforms (required of a check new to the plan). A map
+  # that places no change (`RepoManifest.places_changes?/1`) asks for none: QA runs every playbook
+  # on such a change, routing no check by client. One Symphony cannot read refuses the plan: it is
+  # never taken as no map.
   defp unmapped(_plan, _earlier, nil), do: []
 
+  defp unmapped(_plan, _earlier, :unreadable),
+    do: ["the repository's map on its base branch cannot be read, so the plan's parts cannot be checked: the manifest must be fixed on the base branch first"]
+
   defp unmapped(plan, earlier, %RepoManifest{} = map) do
+    if RepoManifest.places_changes?(map), do: placed_parts(plan, earlier, map), else: []
+  end
+
+  defp placed_parts(plan, earlier, map) do
     case Map.get(plan, :parts) || [] do
       [] -> ["the plan names no `parts`: name the parts of the repository's map it touches"]
       parts -> mapped(plan, earlier, map, parts)
@@ -240,7 +253,7 @@ defmodule SymphonyElixir.TicketPlan do
   # A plan a person can read: no more checks or sub-tickets than the limits.
   defp sized(plan) do
     reasons =
-      for {key, max, what} <- [{:checks, @max_checks, "checks"}, {:sub_tickets, @max_sub_tickets, "sub-tickets"}],
+      for {key, max, what} <- @limits,
           entries = field(plan, key),
           is_list(entries) and length(entries) > max,
           do: "a plan holds at most #{max} #{what}, and this one holds #{length(entries)}"
@@ -375,6 +388,10 @@ defmodule SymphonyElixir.TicketPlan do
   @doc "The most checks one plan version holds."
   @spec max_checks() :: pos_integer()
   def max_checks, do: @max_checks
+
+  @doc "The most parts of the repository's map one plan version names."
+  @spec max_parts() :: pos_integer()
+  def max_parts, do: @max_parts
 
   @doc "The most sub-tickets one plan version holds."
   @spec max_sub_tickets() :: pos_integer()

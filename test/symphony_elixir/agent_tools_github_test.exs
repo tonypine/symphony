@@ -600,6 +600,35 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
+  test "push_branch refuses only the map's problems the branch adds, never one the base branch already has" do
+    fixture = sync_fixture!("github-agent-push-manifest-base-problem")
+    manifest = ".symphony/manifest.yml"
+    map = "version: 7\nstatus: empty\nparts:\n  - {id: app, kind: library, paths: [lib]}\n  - {id: tools, kind: library, paths: [tools]}\nshared:\n  - {paths: [.], reaches: []}\n"
+    base_problem = "#/parts/1/paths: tools claims tools, which matches no file of the repository"
+
+    try do
+      # Main's map already claims a path no file matches.
+      commit_files!(fixture.upstream, %{manifest => map}, "a map on main with a stale claim")
+      git!(fixture.upstream, ["push", "origin", "main"])
+      git!(fixture.workspace, ["pull", "--quiet", "origin", "main"])
+
+      commit_files!(fixture.workspace, %{"docs/new.md" => "new\n"}, "other work")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      # A change to the manifest is held to the same: main's problem is not the branch's.
+      commit_files!(fixture.workspace, %{manifest => map <> "# a note\n"}, "touch the manifest")
+      assert {:ok, %{"branch" => "auto/ACME-483"}} = GitHub.push_branch(fixture.context)
+
+      git!(fixture.workspace, ["rm", "--quiet", "lib/app.ex"])
+      git!(fixture.workspace, ["commit", "--quiet", "-m", "lib gone"])
+      assert {:error, {:manifest_invalid, problems}} = GitHub.push_branch(fixture.context)
+      assert problems == ["#/parts/0/paths: app claims lib, which matches no file of the repository"]
+      refute base_problem in problems
+    after
+      File.rm_rf(fixture.root)
+    end
+  end
+
   test "sync_base and push_branch refuse a branch that changes a protected path itself, unless a person pushed it" do
     fixture = sync_fixture!("github-agent-sync-base-protected")
 

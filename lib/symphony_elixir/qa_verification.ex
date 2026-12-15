@@ -103,6 +103,7 @@ defmodule SymphonyElixir.QaVerification do
     RunStore,
     SelfHeal,
     TicketEvents,
+    TicketItems,
     TicketJourney,
     TicketPullRequest,
     TicketSignals,
@@ -114,7 +115,7 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
-  alias SymphonyElixir.QaAgent.{Report, Steps, Verdict}
+  alias SymphonyElixir.QaAgent.{Report, Selection, Steps, Verdict}
   alias SymphonyElixir.RemoteRuns.{HostFaults, QaPass, SteppedQa}
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.TicketEvents.VerdictFacts
@@ -420,14 +421,15 @@ defmodule SymphonyElixir.QaVerification do
 
   defp run_agent(issue, clone, opts, settings, head, playbooks, proofs) do
     passes = Enum.flat_map(playbooks, &Map.get(&1, :passes, []))
-    not_covered = not_covered(issue, passes)
+    placed? = not Selection.unplaced?(playbooks)
+    not_covered = if placed?, do: not_covered(issue, passes), else: []
 
     case passes do
       [_first, _second | _rest] ->
         run_each_pass(issue, {clone, head, proofs, not_covered}, opts, settings, pass_groups(playbooks, passes))
 
       one_or_none ->
-        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> routed(List.first(one_or_none))
+        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> routed_if(placed?, List.first(one_or_none))
         pass = issue |> host_pass(job, playbooks, QaPreCheck.report_checks(proofs), opts) |> Map.put(:not_covered, not_covered)
         QaPass.dispatch(issue, job, pass, opts)
     end
@@ -440,6 +442,12 @@ defmodule SymphonyElixir.QaVerification do
   # walked by none: the verdict lists it as not covered, and the check stays open, so the guard keeps
   # the ticket from merging until a pass proves it or the plan changes.
   defp routed(job, pass), do: Map.update!(job, :journey, &TicketJourney.for_pass(&1, pass))
+
+  # A change the map could not place (`SymphonyElixir.QaAgent.Selection.unplaced/1`) runs every
+  # playbook with no pass, which says nothing of the clients it reaches: the run walks every check,
+  # and none is held as not covered.
+  defp routed_if(job, true = _placed, pass), do: routed(job, pass)
+  defp routed_if(job, false, _pass), do: job
 
   defp not_covered(issue, passes) do
     for step <- TicketJourney.not_covered(journey(issue), passes), do: %{check_id: step.check_id, part: step.part, platform: Map.get(step, :platform)}
@@ -493,7 +501,7 @@ defmodule SymphonyElixir.QaVerification do
   defp apply_combined(issue, opts, settings, head, ended) do
     judged =
       for {subject, run_id, pass, pass_end} <- ended do
-        judged = host_pass_outcome(pass, pass_end)
+        judged = pass |> host_pass_outcome(pass_end) |> held_by_items(TicketItems.open_ids(issue.id, "qa"))
         record_judged(issue, opts, head, {subject, run_id}, judged)
         {subject, judged}
       end
@@ -593,11 +601,21 @@ defmodule SymphonyElixir.QaVerification do
     settings = Keyword.fetch!(opts, :settings)
     opts = Keyword.put(opts, :pr_url, pass.pr_url)
 
-    case host_pass_outcome(pass, pass_end) do
+    case pass |> host_pass_outcome(pass_end) |> held_by_items(TicketItems.open_ids(issue.id, "qa")) do
       {:rework, outcome} -> fail_to_rework(issue, opts, settings, pass.head, outcome)
       {:apply, outcome} -> apply_outcome(issue, opts, settings, pass.head, outcome)
     end
   end
+
+  # A verdict a host's runner let through while one of QA's items was still open (the runner refuses
+  # `qa_verdict` then, as the Mac does): the pass did not answer what it was asked, so it is no
+  # verdict, and the ticket is blocked naming the items. A failed build still goes to Rework.
+  defp held_by_items({:apply, %{verdict: verdict} = outcome}, [_ | _] = open) when verdict != :blocked do
+    cause = "the QA run on its host gave its verdict with its items #{Enum.join(open, ", ")} unanswered"
+    {:apply, Map.merge(outcome, %{verdict: :blocked, reason: cause, cause: cause, needs_person: false})}
+  end
+
+  defp held_by_items(judged, _open), do: judged
 
   # The outcome of a pass's end: `{:rework, outcome}` for a change that did not build on the host,
   # else `{:apply, outcome}`, a block when the run ended without a verdict.

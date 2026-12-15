@@ -295,7 +295,9 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   defp ownership_problems(claims, files, document) do
     owned = Enum.map(files, &{&1, Ownership.find_owners(claims, &1)})
     unowned = for {file, []} <- owned, do: file
-    ties = for {file, [_, _ | _] = owners} <- owned, do: {Enum.map(owners, &owner_name(&1, document)), file}
+    # A test file several scenarios share (the step that picks which run, say) reaches each of
+    # them (`SymphonyElixir.RepoManifest.Reach`): only a tie with a part or entry is one owner too many.
+    ties = for {file, [_, _ | _] = owners} <- owned, not Enum.all?(owners, &match?({:scenario, _id}, &1)), do: {Enum.map(owners, &owner_name(&1, document)), file}
 
     unowned_problem(unowned) ++
       (ties

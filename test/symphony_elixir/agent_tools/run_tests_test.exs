@@ -177,8 +177,9 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       %{covered: session(ctx, test_command_runner: runner, manifest: manifest)}
     end
 
-    defp end_code_step(session) do
-      payload = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}
+    defp end_code_step(session, outcome \\ "passed") do
+      payload = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => outcome}
+      payload = if outcome == "skipped", do: Map.put(payload, "reason", "Nothing to change."), else: payload
       call_tool("ticket_record", %{"type" => "step.completed", "payload" => payload}, session)
     end
 
@@ -197,6 +198,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
       assert {false, %{"error" => %{"reason" => "tests_not_passed", "message" => message}}} = end_code_step(ctx.covered)
       assert message =~ "the last run_tests of test/a_test.exs in this round did not pass"
+      # Ended skipped, which the walk goes on from as passed, it is held the same way.
+      assert {false, %{"error" => %{"reason" => "tests_not_passed"}}} = end_code_step(ctx.covered, "skipped")
       assert message =~ @gap_line
       assert RunStore.list_ticket_events(@issue_id, types: ["step.completed"]) == []
 
@@ -223,12 +226,12 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, _event} = end_code_step(session(ctx))
     end
 
-    test "a step that is not the code step, an end that is not passed, and a run with no tests are not held", ctx do
+    test "a step that is not the code step, a failed end, and a run with no tests are not held", ctx do
       machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
       assert {true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
 
-      skipped = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "skipped", "reason" => "nothing to change"}
-      assert {true, _event} = call_tool("ticket_record", %{"type" => "step.completed", "payload" => skipped}, session(ctx))
+      failed = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "failed", "returns_to" => "code", "reason" => "it broke"}
+      assert {true, _event} = call_tool("ticket_record", %{"type" => "step.completed", "payload" => failed}, session(ctx))
       handoff = %{"step_id" => "handoff", "title" => "Hand off", "mode" => "delegated", "outcome" => "passed"}
       assert {true, _event} = call_tool("ticket_record", %{"type" => "step.completed", "payload" => handoff}, session(ctx))
       assert {true, _event} = end_code_step(session(ctx, run_id: "run-2"))

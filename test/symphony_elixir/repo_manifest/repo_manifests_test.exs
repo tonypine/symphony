@@ -194,6 +194,10 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
             {["adapters/web-playwright/index.js"], ["ui-adapters-conformance"]},
             {["macos/Sources/SymphonyBarUI/Row.swift"], ["mac-home"]},
             {["macos/Gallery/RowStories.swift"], []},
+            {["test/support/stubs/cloudflare.py"], ["linux-host-e2e"]},
+            {["scripts/ci/host-e2e-gate.sh"], host_jobs},
+            {[".github/actions/reached-scenarios/action.yml"], host_jobs ++ ["ui-adapters-conformance"]},
+            {["lib/symphony_elixir/phase_steps/end_to_end_tests.ex"], ["mac-host-e2e"]},
             {["docs/ci.md"], []}
           ] do
         assert reached.(files) == scenarios, inspect(files)

@@ -216,6 +216,8 @@ defmodule SymphonyElixir.QaPolicyTest do
 
       assert reason == "the changed paths could not be read (git exited 128: fatal: bad revision)"
       assert Enum.map(playbooks, & &1.kind) == Enum.map(QaPolicy.enabled_playbooks(settings!()), & &1.kind)
+      # Nothing placed the change: no check is routed by client or held as not covered.
+      assert Enum.all?(playbooks, & &1.unplaced)
     end
 
     test "a git failure with no output names only the status" do

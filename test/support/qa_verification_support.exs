@@ -100,6 +100,14 @@ defmodule SymphonyElixir.QaVerificationSupport do
     end
   end
 
+  # The real selection over a change the two-client map does not place (a file no part owns).
+  defmodule UnplacedPolicy do
+    alias SymphonyElixir.QaPolicy
+    alias SymphonyElixir.TestSupport.QaMap
+
+    def decide(issue, settings, _opts), do: QaPolicy.decision(issue, settings, ["Makefile"], manifest: QaMap.manifest())
+  end
+
   # The real selection (`QaPolicy.decision/3`) over the changed paths the test puts.
   defmodule ChangedPathsPolicy do
     def decide(issue, settings, _opts), do: SymphonyElixir.QaPolicy.decision(issue, settings, Process.get(:qa_changed_paths))

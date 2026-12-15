@@ -582,9 +582,14 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   # The repository's architecture map, which the plan names its parts from, and the slice the last
   # draft's parts cut from it.
-  defp put_map(facts, nil, _draft), do: facts
-
   defp put_map(facts, %RepoManifest{} = map, draft) do
+    if RepoManifest.places_changes?(map), do: put_placing_map(facts, map, draft), else: facts
+  end
+
+  # No map, one Symphony cannot read (the plan's write refuses then) or one that places no change.
+  defp put_map(facts, _none, _draft), do: facts
+
+  defp put_placing_map(facts, map, draft) do
     facts = Map.put(facts, :map, map_facts(map))
 
     case draft && payload(draft, :parts) do
@@ -596,13 +601,13 @@ defmodule SymphonyElixir.Conductor.Facts do
   # A turn after Grooming may write the plan again: it reads the parts of the repository's map, to
   # name the plan's `parts` and the client and platform of a new QA check by.
   defp put_plan_map(facts, record, events, opts) do
-    case TicketPlan.groomed?(events) && map(record, opts) do
-      %RepoManifest{} = map ->
-        parts = for part <- map.parts, do: %{id: part.id, kind: Atom.to_string(part.kind), platforms: Enum.map(part.platforms, &Atom.to_string/1), uses: part.uses}
-        Map.put(facts, :map, %{parts: parts})
-
-      _none ->
-        facts
+    with true <- TicketPlan.groomed?(events),
+         %RepoManifest{} = map <- map(record, opts),
+         true <- RepoManifest.places_changes?(map) do
+      parts = for part <- map.parts, do: %{id: part.id, kind: Atom.to_string(part.kind), platforms: Enum.map(part.platforms, &Atom.to_string/1), uses: part.uses}
+      Map.put(facts, :map, %{parts: parts})
+    else
+      _none -> facts
     end
   end
 
@@ -667,7 +672,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     end
   end
 
-  defp slice(nil, _draft), do: nil
+  defp slice(_no_map, _draft), do: nil
 
   # The newest trace of an earlier draft, when the slice did not change since it.
   defp earlier_round(%Event{id: id} = drafted, events, map, slice) do

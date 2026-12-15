@@ -123,20 +123,32 @@ defmodule SymphonyElixir.RepoManifest do
   @doc """
   The manifest of `repo_key` as its base branch holds it, in Symphony's clone of the repository
   (`SymphonyElixir.RemoteRuns.RepoClone`, read only: no clone is made): the map a plan's parts are
-  checked against and its slice is cut from. Nil when the repository has no clone, no manifest, or
-  one Symphony cannot read.
+  checked against and its slice is cut from. Nil when the repository has no clone or no manifest;
+  `:unreadable` when it has one Symphony cannot read (refused, or its base branch not in the
+  clone), so a check against the map is refused rather than skipped.
   """
-  @spec read_at_base(String.t() | nil) :: t | nil
+  @spec read_at_base(String.t() | nil) :: t | nil | :unreadable
   def read_at_base(repo_key) when is_binary(repo_key) do
     with {:ok, clone} <- RepoClone.path(repo_key),
          {:ok, %__MODULE__{} = manifest} <- read(clone, "origin/" <> Config.base_branch(repo_key)) do
       manifest
     else
-      _none -> nil
+      {:error, :no_manifest} -> nil
+      {:error, {reason, _detail}} when reason in [:invalid, :git] -> :unreadable
+      _no_clone -> nil
     end
   end
 
   def read_at_base(_repo_key), do: nil
+
+  @doc """
+  Whether `manifest`'s map places a change: says which parts a changed file belongs to. A manifest
+  upgraded from an older version (`upgraded_from`) was never written as a map, so its files are
+  owned by chance and no plan is asked to name its parts against it.
+  """
+  @spec places_changes?(t) :: boolean()
+  def places_changes?(%__MODULE__{raw: %{"upgraded_from" => _version}}), do: false
+  def places_changes?(%__MODULE__{}), do: true
 
   # The commit resolved, so a path missing there is a file the repository does not have.
   defp presence(clone_path, commit, path) do
@@ -427,25 +439,36 @@ defmodule SymphonyElixir.RepoManifest do
   reached scenario that needs one, a macOS host with its desktop for one that needs the desktop,
   else a macOS host when a check that runs only on macOS takes a changed file, or a part the change
   reaches through code runs on macOS and not on Linux; else a Linux host. A backend-only change goes
-  to Linux. An empty list (a branch with no change yet), or a change to the manifest itself (every
-  check and scenario may run differently), falls back to `placement/2`.
+  to Linux. A change to the manifest itself (every check and scenario may run differently) falls
+  back to `placement/2`.
 
-  `qa_passes:` a QA run's passes (`SymphonyElixir.RepoManifest.Reach`'s, each a client and its
-  platform): an Android pass drives the emulator, a macOS pass of a client with an app environment
-  the host's desktop; a pass on no platform, or on the web, needs nothing beyond a Linux host. No
-  pass falls back to `placement/2`.
+  A coding run is placed for what it will work on too, not only what its branch changed so far:
+  `parts:` the parts of the map its plan names, reached as the files they own would reach, and
+  `qa_passes:` the QA passes that failed on its change, which its fix must drive again (each needs
+  what a QA run of that pass needs). With no file, no part and no pass (a first run of an unplanned
+  ticket), it falls back to `placement/2`.
+
+  `qa_passes:` for a QA run, its passes (`SymphonyElixir.RepoManifest.Reach`'s, each a client and
+  its platform): an Android pass drives the emulator, a macOS pass of a client with an app
+  environment the host's desktop; a pass on no platform, or on the web, needs nothing beyond a
+  Linux host. No pass falls back to `placement/2`.
   """
   @spec placement(t, RunKind.t(), keyword()) :: [placement_entry()]
   def placement(%__MODULE__{} = manifest, kind, change) do
-    case {Keyword.get(change, :files, []), Keyword.get(change, :qa_passes, [])} do
-      {[], []} -> placement(manifest, kind)
-      {_files, [_ | _] = passes} when kind == :qa -> qa_pass_placement(manifest, passes)
-      {[_ | _] = files, _passes} when kind in @coding_kinds -> change_placement(manifest, kind, files)
-      _otherwise -> placement(manifest, kind)
+    files = Keyword.get(change, :files, [])
+    parts = Keyword.get(change, :parts, [])
+    passes = Keyword.get(change, :qa_passes, [])
+
+    changed? = files != [] or parts != [] or passes != []
+
+    cond do
+      kind == :qa and passes != [] -> passes_placement(manifest, passes)
+      kind in @coding_kinds and changed? -> change_placement(manifest, kind, {files, parts, passes})
+      true -> placement(manifest, kind)
     end
   end
 
-  defp qa_pass_placement(manifest, passes) do
+  defp passes_placement(manifest, passes) do
     app_parts = for %Product{app: %Product.App{}, name: name} <- manifest.products, into: MapSet.new(), do: name
     passes = Enum.map(passes, &{pass_field(&1, :part), platform_atom(pass_field(&1, :platform))})
     platforms = Enum.map(passes, &elem(&1, 1))
@@ -464,24 +487,35 @@ defmodule SymphonyElixir.RepoManifest do
   defp platform_atom(platform) when is_atom(platform), do: platform
   defp platform_atom(platform) when is_binary(platform), do: String.to_existing_atom(platform)
 
-  defp change_placement(manifest, kind, files) do
-    scenarios = manifest |> reached_scenarios(files) |> Enum.filter(& &1.run)
+  defp change_placement(manifest, kind, {files, parts, passes}) do
+    code_parts = Enum.uniq(Reach.trace(manifest, files).code_parts ++ Reach.trace_parts(manifest, parts).code_parts)
+    reached = MapSet.new(code_parts)
+    covering = Enum.filter(manifest.scenarios, &Enum.any?(&1.covers, fn covered -> covered_reached?(covered, reached) end))
+    needs = for scenario <- reached_scenarios(manifest, files) ++ covering, scenario.run, need <- scenario.needs, uniq: true, do: need
+    for_passes = if passes == [], do: nil, else: passes_placement(manifest, passes)
 
+    if @manifest_path in files,
+      do: placement(manifest, kind),
+      else: by_needs(needs, for_passes, macos_change?(manifest, files, code_parts))
+  end
+
+  # The most a coding run's change needs: an emulator, then a desktop, then macOS, else Linux; its
+  # failed QA passes need the hosts QA placed them on.
+  defp by_needs(needs, for_passes, macos?) do
     cond do
-      @manifest_path in files -> placement(manifest, kind)
-      Enum.any?(scenarios, &(:emulator in &1.needs)) -> @android_emulator_order
-      Enum.any?(scenarios, &(:desktop in &1.needs)) -> [{:macos, %{"desktop" => true}}]
-      macos_change?(manifest, files) -> [{:macos, %{}}]
+      :emulator in needs or for_passes == @android_emulator_order -> @android_emulator_order
+      :desktop in needs or for_passes == [{:macos, %{"desktop" => true}}] -> [{:macos, %{"desktop" => true}}]
+      macos? or for_passes == [{:macos, %{}}] -> [{:macos, %{}}]
       true -> [{:linux, %{}}]
     end
   end
 
   # A change needs macOS when a check that runs only there takes one of its files, or a part it
   # reaches through code runs on macOS and not on Linux.
-  defp macos_change?(manifest, files) do
+  defp macos_change?(manifest, files, code_parts) do
     macos_parts = for %Part{platforms: platforms, id: id} <- manifest.parts, :macos in platforms, :linux not in platforms, into: MapSet.new(), do: id
 
-    Enum.any?(Reach.trace(manifest, files).code_parts, &MapSet.member?(macos_parts, &1)) or
+    Enum.any?(code_parts, &MapSet.member?(macos_parts, &1)) or
       Enum.any?(macos_only_entries(manifest), fn entry -> Enum.any?(files, &takes?(entry, &1)) end)
   end
 

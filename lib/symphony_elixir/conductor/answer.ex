@@ -200,6 +200,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   # Names a plan may still give and what each reads as: `engine` was `logic`'s name.
   @older_layers %{"engine" => "logic"}
   @plan_summary_max 600
+  @max_parts TicketPlan.max_parts()
   @plan_text_max 12_000
   @check_kinds ~w(outcome evidence)
   @check_search_max 200
@@ -672,15 +673,26 @@ defmodule SymphonyElixir.Conductor.Answer do
          :ok <- with_outcome(checks),
          {:ok, size} <- plan_size(Map.get(plan, "size")),
          {:ok, sub_tickets} <- sub_tickets(Map.get(plan, "sub_tickets"), shape, mode),
-         {:ok, limits} <- limits(Map.get(plan, "limits")) do
+         {:ok, limits} <- limits(Map.get(plan, "limits")),
+         {:ok, parts} <- plan_parts(Map.get(plan, "parts")) do
       read = %{shape: shape, layers: layers, summary: summary, text: text, checks: checks, size: size}
-      read = read |> put_present(:parts, if(is_list(plan["parts"]), do: names(plan["parts"]))) |> put_present(:limits, limits)
+      read = read |> put_present(:parts, parts) |> put_present(:limits, limits)
       plan = put_text(read, :reason, plan, @reason_max, "plan")
       {:ok, if(sub_tickets, do: Map.put(plan, :sub_tickets, sub_tickets), else: plan)}
     end
   end
 
   defp plan(_plan, true, nil, _sub_tickets), do: {:error, "`plan` must be an object"}
+
+  # The parts of the map the plan touches, each once, no more than a plan names.
+  defp plan_parts(parts) when is_list(parts) do
+    case names(parts) do
+      names when length(names) > @max_parts -> {:error, "`plan.parts` lists #{length(names)} parts, and a plan names at most #{TicketPlan.max_parts()}"}
+      names -> {:ok, names}
+    end
+  end
+
+  defp plan_parts(_none), do: {:ok, nil}
 
   # Layers only add QA to work a person sees, so they never refuse a plan: unknown names are dropped.
   defp plan_layers(layers) when is_list(layers) do

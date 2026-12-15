@@ -61,6 +61,9 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     WorkspaceHead
   }
 
+  # The ends of a step the walk goes on from as passed (`SymphonyElixir.Runner.Walk`, `SymphonyElixir.AgentRunner`).
+  @handing_off_outcomes ~w(passed skipped)
+
   alias SymphonyElixir.AgentTools.{RunTests, TicketRepo}
   alias SymphonyElixir.TicketEvents.{Event, Types}
 
@@ -503,11 +506,12 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   defp paused_on(_type, _payload, _ticket, _context), do: :ok
 
-  # The `code` step ends `passed` only once the run's own last run_tests of each file passed, its
-  # coverage check of what changed included (`SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`).
-  # A forwarded call holds no workspace: the remote run's runner checks its own record before it
-  # forwards the end (`SymphonyElixir.Runner.Mcp`).
-  defp tests_hold_handoff("step.completed" = type, %{step_id: "code", outcome: "passed"}, ticket, %{workspace: workspace} = context) when is_binary(workspace) do
+  # The `code` step ends `passed` (or `skipped`, which the walk takes as passed) only once the
+  # run's own last run_tests of each file passed, its coverage check of what changed included
+  # (`SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`). A forwarded call holds no workspace:
+  # the remote run's runner checks its own record before it forwards the end (`SymphonyElixir.Runner.Mcp`).
+  defp tests_hold_handoff("step.completed" = type, %{step_id: "code", outcome: outcome}, ticket, %{workspace: workspace} = context)
+       when is_binary(workspace) and outcome in @handing_off_outcomes do
     case RunTests.handoff_refusal(context, ticket) do
       :ok -> :ok
       {:refused, message} -> refusal("tests_not_passed", message, type)
@@ -516,10 +520,12 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   defp tests_hold_handoff(_type, _payload, _ticket, _context), do: :ok
 
-  # A coding run hands off (its `code` or `handoff` step `passed`) only once it answered every item
-  # of its run kind (`SymphonyElixir.TicketItems`), as a review's or QA's verdict waits on theirs.
-  # Read from Symphony's record at the call, so a run on a host is held the same way.
-  defp items_hold_handoff("step.completed" = type, %{step_id: step_id, outcome: "passed"}, stored, run_kind) when step_id in ["code", "handoff"] do
+  # A coding run hands off (its `code` or `handoff` step `passed`, or `skipped`) only once it
+  # answered every item of its run kind (`SymphonyElixir.TicketItems`), as a review's or QA's
+  # verdict waits on theirs. Read from Symphony's record at the call, so a run on a host is held the
+  # same way.
+  defp items_hold_handoff("step.completed" = type, %{step_id: step_id, outcome: outcome}, stored, run_kind)
+       when step_id in ["code", "handoff"] and outcome in @handing_off_outcomes do
     case TicketItems.open_ids(stored, run_kind) do
       [] ->
         :ok

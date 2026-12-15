@@ -75,7 +75,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball}
-  alias SymphonyElixir.RemoteRuns.{Control, GitEndpoint, Lockfiles, Placement, QaProducts, RepoClone}
+  alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, QaProducts, RepoClone}
   alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunSpec, RunToken}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
@@ -485,12 +485,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   # The host for a run on `place`'s tree, picked among the places its manifest gives the run's kind
-  # for the change it works on (`RepoManifest.placement/3`): a QA run's passes, a coding run's
-  # files changed against the base commit (none on a tree that is the base's: the manifest's places
-  # for the kind, `placement/2`).
+  # for the change it works on (`RepoManifest.placement/3`): a QA run's passes; a coding run's files
+  # changed against the base commit, its plan's parts and the QA passes that failed on its change
+  # (`CodingScope`); with none of them the manifest's places for the kind (`placement/2`).
   defp host(ticket, place, opts) do
     kind = Keyword.get(opts, :kind, :implementation)
-    entries = RepoManifest.placement(place.manifest, kind, files: changed_files(place), qa_passes: qa_passes(opts[:qa]))
+    change = [files: changed_files(place)] ++ change_scope(ticket, kind, opts)
+    entries = RepoManifest.placement(place.manifest, kind, change)
 
     with {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject), Keyword.get(opts, :reserve_for)),
          capacity = Infrastructure.host_capacity(host_id),
@@ -510,6 +511,12 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp changed_files(%{clone: clone, tree_commit: tree, base_commit: base}) do
     {output, status} = Workspace.safe_git(["-C", clone, "diff", "--name-only", base, tree])
     if status == 0, do: String.split(output, "\n", trim: true), else: []
+  end
+
+  defp change_scope(_ticket, :qa, opts), do: [qa_passes: qa_passes(opts[:qa])]
+
+  defp change_scope(%{issue_id: issue_id}, kind, _opts) do
+    if kind in RunKind.coding_kinds(), do: CodingScope.of(issue_id), else: []
   end
 
   defp qa_passes(%{passes: passes}) when is_list(passes), do: passes

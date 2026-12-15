@@ -325,7 +325,11 @@ required check. Run it on every pull request, decide in a first job whether anyt
 changed, skip the expensive jobs when nothing did, and end with a gate job under the required
 name that passes when they passed or were skipped. Give the gate job `if: ${{ !cancelled() }}`,
 not `always()`: a run cancelled by a newer push then leaves the gate cancelled instead of failed,
-so the PR watcher doesn't rerun it or send the ticket to CI Fix. The [`macos-ci` workflow](../.github/workflows/macos-ci.yml)
+so the PR watcher doesn't rerun it or send the ticket to CI Fix. The host end-to-end gates decide
+with `scripts/ci/host-e2e-gate.sh`: a job that reads cancelled while its run is not either never got
+a runner (a newer run took its place in the Mac's queue: the Mac gate cancels its run, which then
+reads cancelled) or ran and timed out or was stopped, which fails the gate, so a slow Mac job never
+loops on reruns. The [`macos-ci` workflow](../.github/workflows/macos-ci.yml)
 does this, and only builds the app when `macos/`, `scripts/install-macos.sh` or the workflow
 itself changed.
 

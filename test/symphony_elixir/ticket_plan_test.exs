@@ -144,23 +144,30 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert {:error, {:invalid_payload, [:checks]}} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: "none"})
     end
 
-    test "a plan holds at most 30 checks and 12 sub-tickets" do
+    test "a plan holds at most 30 checks, 12 sub-tickets and 30 parts" do
       check = %{kind: "evidence", statement: "It works.", proof: "test"}
       subs = for n <- 1..13, do: %{key: "s#{n}", title: "Part #{n}", ask: "Build it."}
-      large = %{@plan | checks: List.duplicate(check, 31), shape: "split"} |> Map.put(:sub_tickets, subs)
+      parts = for n <- 1..31, do: "part-#{n}"
+      large = %{@plan | checks: List.duplicate(check, 31), shape: "split"} |> Map.merge(%{sub_tickets: subs, parts: parts})
 
       assert TicketPlan.write(@repo_key, @issue_id, large) ==
-               {:error, {:invalid_plan, ["a plan holds at most 30 checks, and this one holds 31", "a plan holds at most 12 sub-tickets, and this one holds 13"]}}
+               {:error,
+                {:invalid_plan,
+                 [
+                   "a plan holds at most 30 checks, and this one holds 31",
+                   "a plan holds at most 12 sub-tickets, and this one holds 13",
+                   "a plan holds at most 30 parts, and this one holds 31"
+                 ]}}
 
       # The event's own schema holds the same limits, whoever writes it.
       payload = Map.put(large, :version, 1)
       assert {:error, {:invalid_payload, fields}} = TicketEvents.Types.validate("plan.written", payload, :machine, nil)
-      assert Enum.sort(fields) == [:checks, :sub_tickets]
+      assert Enum.sort(fields) == [:checks, :parts, :sub_tickets]
 
-      at_the_limit = %{large | checks: List.duplicate(check, 30)} |> Map.put(:sub_tickets, Enum.take(subs, 12))
-      assert {:ok, %{payload: %{checks: checks, sub_tickets: written}}} = TicketPlan.write(@repo_key, @issue_id, at_the_limit)
-      assert {length(checks), length(written)} == {30, 12}
-      assert {TicketPlan.max_checks(), TicketPlan.max_sub_tickets()} == {30, 12}
+      at_the_limit = %{large | checks: List.duplicate(check, 30), parts: Enum.take(parts, 30)} |> Map.put(:sub_tickets, Enum.take(subs, 12))
+      assert {:ok, %{payload: %{checks: checks, sub_tickets: written, parts: named}}} = TicketPlan.write(@repo_key, @issue_id, at_the_limit)
+      assert {length(checks), length(written), length(named)} == {30, 12, 30}
+      assert {TicketPlan.max_checks(), TicketPlan.max_sub_tickets(), TicketPlan.max_parts()} == {30, 12, 30}
     end
 
     test "outcomes bind: a version that drops or rewords one is refused until the person asks for something new" do
@@ -313,6 +320,17 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert refusal(TicketPlan.write(@repo_key, @issue_id, @plan, map: map)) == ["the plan names no `parts`: name the parts of the repository's map it touches"]
       assert refusal(TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]), map: map)) == ["part nope is not on the repository's map"]
       assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]))
+    end
+
+    test "a map Symphony cannot read refuses the plan, and one that places no change asks for no parts", %{map: map} do
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["server"]), map: :unreadable)) == [
+               "the repository's map on its base branch cannot be read, so the plan's parts cannot be checked: the manifest must be fixed on the base branch first"
+             ]
+
+      upgraded = %{map | raw: Map.put(map.raw || %{}, "upgraded_from", 6)}
+      refute SymphonyElixir.RepoManifest.places_changes?(upgraded)
+      assert SymphonyElixir.RepoManifest.places_changes?(map)
+      assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan, map: upgraded)
     end
 
     test "a QA check new to the plan names a client its parts reach, and one of that client's platforms", %{map: map} do

@@ -31,6 +31,33 @@ defmodule SymphonyElixir.TicketItemsTest do
     assert id == first.id
   end
 
+  test "a run's turn that records its items again records nothing new, and its items keep their ids", %{issue_id: issue_id} do
+    items = [%{run_kind: "code_review", text: "Read the mapping."}, %{run_kind: "qa", text: "Walk the empty list."}]
+    assert {:ok, [first, second]} = TicketItems.record(@repo_key, issue_id, items, "after_coding", run_id: "c1")
+
+    # The retry of the same turn finds its items.
+    assert {:ok, [again_first, again_second]} = TicketItems.record(@repo_key, issue_id, items, "after_coding", run_id: "c1")
+    assert {again_first.id, again_second.id} == {first.id, second.id}
+
+    # Another run's items take the next ids.
+    assert {:ok, [other]} = TicketItems.record(@repo_key, issue_id, [hd(items)], "after_coding", run_id: "c2")
+    assert other.payload.item_id == "i3"
+    assert Enum.map(TicketItems.list(issue_id), & &1.id) == ~w(i1 i2 i3)
+  end
+
+  test "two turns recording at once never take the same id", %{issue_id: issue_id} do
+    record = fn run_id ->
+      Task.async(fn -> TicketItems.record(@repo_key, issue_id, [%{run_kind: "qa", text: "Walk #{run_id}."}, %{run_kind: "qa", text: "Again #{run_id}."}], "after_coding", run_id: run_id) end)
+    end
+
+    results = ~w(t1 t2 t3 t4) |> Enum.map(record) |> Task.await_many(30_000)
+    assert Enum.all?(results, &match?({:ok, [_first, _second]}, &1))
+
+    ids = Enum.map(TicketItems.list(issue_id), & &1.id)
+    assert Enum.sort(ids) == Enum.sort(Enum.uniq(ids))
+    assert length(ids) == 8
+  end
+
   test "an item is open until a run of its kind answers it, and the first answer counts", %{issue_id: issue_id} do
     {:ok, _events} = TicketItems.record(@repo_key, issue_id, [%{run_kind: "code_review", text: "A."}, %{run_kind: "qa", text: "B."}], "after_coding")
 

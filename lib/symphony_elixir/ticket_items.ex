@@ -13,8 +13,10 @@ defmodule SymphonyElixir.TicketItems do
 
   A Code Review or QA verdict is refused while one of the run kind's items is open
   (`SymphonyElixir.ReviewAgent.Verdict`, `SymphonyElixir.QaAgent.Verdict`), and so is an
-  implementation or rework run's hand-off: its `code` or `handoff` step ending `passed`
-  (`SymphonyElixir.AgentTools.TicketLedger`).
+  implementation or rework run's hand-off: its `code` or `handoff` step ending `passed` or
+  `skipped` (`SymphonyElixir.AgentTools.TicketLedger`). A QA run on a host is held the same way by
+  its runner, and its verdict, let through with an item open, is taken as blocked
+  (`SymphonyElixir.QaVerification`).
 
   Every read takes the ticket's issue id or the events a caller already holds.
   """
@@ -85,28 +87,50 @@ defmodule SymphonyElixir.TicketItems do
   @doc """
   Records `items` (each `%{run_kind: ..., text: ...}`) on `repo_key`'s ticket `issue_id`, each as an
   `item.recorded` with the next free id, asked at `junction`. `opts` are
-  `SymphonyElixir.TicketEvents.record/5`'s; the idempotency key is the item's id, so an item is
-  recorded once. Answers the events recorded.
+  `SymphonyElixir.TicketEvents.record/5`'s. One recording of a ticket's items runs at a time
+  (`locked/2`), so two turns recording at once never take the same id. An item is recorded once per
+  run and place in the run's list (its idempotency key is `opts[:run_id]` and its index): a turn
+  that records its items again (a retry) records nothing new, and its items keep their ids. Answers
+  the events recorded, or those a retry found.
   """
   @type new_item :: %{run_kind: String.t(), text: String.t()}
 
   @spec record(String.t() | nil, String.t(), [new_item()], String.t() | nil, keyword()) ::
           {:ok, [Event.t()]} | {:error, term()}
   def record(repo_key, issue_id, items, junction, opts \\ []) when is_binary(issue_id) and is_list(items) do
-    first = length(list(issue_id)) + 1
+    locked(issue_id, fn -> record_all(repo_key, issue_id, items, junction, opts) end)
+  end
 
+  defp record_all(repo_key, issue_id, items, junction, opts) do
     items
-    |> Enum.with_index(first)
-    |> Enum.reduce_while({:ok, []}, fn {item, number}, {:ok, recorded} ->
-      id = "i#{number}"
-      payload = %{item_id: id, run_kind: item.run_kind, text: item.text} |> put_present(:junction, junction)
-
-      case TicketEvents.record(repo_key, issue_id, "item.recorded", payload, Keyword.put(opts, :idempotency, "item.recorded:#{id}")) do
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {item, index}, {:ok, recorded} ->
+      case record_one(repo_key, issue_id, item, junction, Keyword.put(opts, :index, index)) do
         {:ok, event} -> {:cont, {:ok, recorded ++ [event]}}
         {:error, _reason} = error -> {:halt, error}
       end
     end)
   end
+
+  # The item under the next free id, read again for each item: one a retry found takes none.
+  defp record_one(repo_key, issue_id, item, junction, opts) do
+    {index, opts} = Keyword.pop!(opts, :index)
+    id = "i#{length(list(issue_id)) + 1}"
+    payload = %{item_id: id, run_kind: item.run_kind, text: item.text} |> put_present(:junction, junction)
+    TicketEvents.record(repo_key, issue_id, "item.recorded", payload, Keyword.put(opts, :idempotency, idempotency(opts, index, id)))
+  end
+
+  # A run's items are keyed by the run and their place in its list; items no run records keep the
+  # id's key.
+  defp idempotency(opts, index, id) do
+    case Keyword.get(opts, :run_id) do
+      run_id when is_binary(run_id) -> "item.recorded:#{run_id}:#{index}"
+      _none -> "item.recorded:#{id}"
+    end
+  end
+
+  # One reader-and-writer of a ticket's items at a time, on this node (`SymphonyElixir.DescriptionLock`'s way).
+  defp locked(issue_id, record), do: :global.trans({{__MODULE__, issue_id}, self()}, record, [node()], :infinity)
 
   @doc """
   Whether a run of `run_kind` may answer the item `item_id` of `ticket`: `:ok`, or why not: no such

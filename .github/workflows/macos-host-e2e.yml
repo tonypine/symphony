@@ -128,26 +128,19 @@ jobs:
       actions: write
 
     steps:
+      # A mac-host that reads cancelled while the run is not either never got a runner (a newer run
+      # took its place in the Mac's queue: the run is cancelled, the check reads cancelled and the PR
+      # watcher reruns it) or ran and timed out (the check fails; nothing reruns it on its own).
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Test the gate
+        run: sh scripts/ci/host-e2e-gate-test.sh
+
       - name: Summarize gate results
         env:
           GH_TOKEN: ${{ github.token }}
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          MAC_HOST_RESULT: ${{ needs.mac-host.result }}
-        run: |
-          echo "changes: $CHANGES_RESULT"
-          echo "mac-host: $MAC_HOST_RESULT"
-          [ "$CHANGES_RESULT" = "success" ] || exit 1
-          case "$MAC_HOST_RESULT" in
-            success | skipped) ;;
-            cancelled)
-              # The run is not cancelled, yet mac-host never finished: a newer run took its place in
-              # the Mac's queue (one pending job per concurrency group), or it timed out. Cancel the
-              # run so the check reads cancelled, not failed: the PR watcher reruns it, and the
-              # required gate never passes without mac-host.
-              echo "::warning::mac-host was cancelled; cancelling the run"
-              gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
-              sleep 60
-              exit 1
-              ;;
-            *) exit 1 ;;
-          esac
+        run: sh scripts/ci/host-e2e-gate.sh "${{ needs.changes.result }}" "${{ needs.mac-host.result }}" mac-host --cancel-superseded

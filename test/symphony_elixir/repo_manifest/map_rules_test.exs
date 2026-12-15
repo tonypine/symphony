@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{MapRules, Part, Scenario}
+  alias SymphonyElixir.RepoManifest.{MapRules, Part, Reach, Scenario}
 
   # A small map that keeps every rule: a web client and its API, a catalog of the UI library they
   # both show, the database the API writes, and an external payments system with its stand-in.
@@ -241,6 +241,14 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       assert [problem] = tree_problems(manifest, ["apps/web/b.tsx" | @tree])
       assert problem =~ "web and scenario web-e2e claim apps/web/"
       assert problem =~ "(and 2 more files)"
+    end
+
+    test "scenarios that share a test file as long as each other hold it together, and a change to it reaches each" do
+      sharing = fn scenario -> Map.update(scenario, "test_files", ["e2e/pick.sh"], &(&1 ++ ["e2e/pick.sh"])) end
+      {:ok, manifest} = load(Map.update!(@map, "scenarios", &Enum.map(&1, sharing)))
+      assert :ok = RepoManifest.check_tree(manifest, ["e2e/pick.sh" | @tree])
+      reached = Reach.trace(manifest, ["e2e/pick.sh"]).scenarios
+      assert Enum.sort(reached) == Enum.sort(Enum.map(manifest.scenarios, & &1.id))
     end
 
     test "with an unmapped entry named in a tie by what it is" do
