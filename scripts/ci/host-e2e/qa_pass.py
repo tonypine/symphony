@@ -6,7 +6,8 @@ ticket_events.py prints them).
                                                  (a client) on <platform>, with <catalog> as its
                                                  instrument, and decided to run it
   qa_pass.py step <step id> <outcome>             the QA run recorded the step with that outcome
-                                                 (a step of a run whose run.started says kind qa)
+                                                 (a step of the host run its run.dispatched says
+                                                 is of kind qa)
   qa_pass.py drew <changed>                       the Gallery step kept <changed> pictures the change
                                                  changed (its evidence event)
   qa_pass.py verdict                              the ticket's QA verdict is recorded (verdict.recorded
@@ -32,7 +33,7 @@ def reached(events, part, platform, catalog):
 
 
 def qa_runs(events):
-    return {event["payload"]["run_id"] for event in of_type(events, "run.started") if event["payload"].get("run_kind") == "qa"}
+    return {event["payload"]["run_id"] for event in of_type(events, "run.dispatched") if event["payload"].get("kind") == "qa"}
 
 
 def step(events, step_id, outcome):
@@ -62,7 +63,7 @@ def main(argv, stdin=sys.stdin):
         "verdict": lambda: verdict(events),
     }[check]()
     if not found:
-        bearing = {"reached": ["reach.traced"], "step": ["run.started", "step.completed"], "drew": ["evidence"], "verdict": ["verdict.recorded"]}[check]
+        bearing = {"reached": ["reach.traced"], "step": ["run.dispatched", "step.completed"], "drew": ["evidence"], "verdict": ["verdict.recorded"]}[check]
         json.dump([event for event in events if event.get("type") in bearing], sys.stderr, indent=1)
         return 1
     if check == "verdict":

@@ -260,9 +260,9 @@ class ModelRequestsTest(unittest.TestCase):
 
 QA_EVENTS = [
     {"type": "reach.traced", "payload": {"decision": "run", "passes": [{"part": "hello-app", "platform": "macos", "catalogs": ["gallery"]}]}},
-    {"type": "run.started", "run_id": "code-1", "payload": {"run_id": "code-1", "run_kind": "implementation"}},
+    {"type": "run.dispatched", "run_id": "code-1", "payload": {"run_id": "code-1", "host_id": "h", "kind": "implementation"}},
     {"type": "step.completed", "run_id": "code-1", "payload": {"step_id": "launch", "outcome": "failed"}},
-    {"type": "run.started", "run_id": "qa-1", "payload": {"run_id": "qa-1", "run_kind": "qa"}},
+    {"type": "run.dispatched", "run_id": "qa-1", "payload": {"run_id": "qa-1", "host_id": "h", "kind": "qa"}},
     {"type": "step.completed", "run_id": "qa-1", "payload": {"step_id": "launch", "outcome": "passed"}},
     {"type": "evidence", "run_id": "qa-1", "payload": {"caption": "Gallery pictures the change changed (1) or added (0), drawn by Symphony at the QA target, for the design check"}},
     {"type": "verdict.recorded", "payload": {"kind": "code_review", "outcome": "approved"}},

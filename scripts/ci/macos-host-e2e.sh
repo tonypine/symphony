@@ -28,7 +28,7 @@
 #      review): Hello is built and launched in the desktop session through the macOS UI adapter
 #      (Appium's Mac2 driver, under the grants the host holds), the gallery of the change and of its
 #      base draw the library's card and the changed picture is kept, and the review records the
-#      verdict;
+#      verdict; the PR watcher then merges the PR at the GitHub stand-in and the ticket is Done;
 #   7. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
 #      rendered Seatbelt profile and the proxy port while the run lives; prepare's runtimes from the
 #      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
@@ -111,7 +111,13 @@ control() {
 fail() {
   log "FAILED: $*"
   echo "--- ticket" >&2; curl -fsS "$engine/api/v1/$ticket" >&2 2>/dev/null || true
-  echo "--- events" >&2; python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" >&2 2>/dev/null || true
+  # Every event, whole, in the logs artifact; here one line each: seq, phase, type, run, payload.
+  echo "--- events (whole in the logs artifact, ticket-events.json)" >&2
+  python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" \
+    >"$work/logs/ticket-events.json" 2>&1 || true
+  python3 -I -c 'import json,sys
+for e in json.load(open(sys.argv[1]))["events"]: print(e.get("seq"), e.get("phase"), e.get("type"), e.get("run_id"), json.dumps(e.get("payload"))[:300])' \
+    "$work/logs/ticket-events.json" >&2 2>&1 || true
   echo "--- agent log" >&2; sudo tail -80 /var/log/symphony-agent.log >&2 || true
   # The ticket's cancel ends its run and the agent, still up, removes the sandbox: a failed job
   # leaves the machine as a passing one does.
@@ -427,9 +433,10 @@ PLIST
   log "QA's verdict: $(python3 -I $events | $qa verdict)"
   log "the QA pass drove Hello on the host, the gallery as its instrument, and recorded its verdict"
 
-  # The ticket is cancelled: its runs end and the agent removes their sandboxes, which teardown then
-  # finds gone.
-  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
+  # The pass moves the ticket on: the PR watcher merges the PR, green with no CI, at the GitHub
+  # stand-in, the ticket is Done, and the agent removes its sandbox, which teardown then finds gone.
+  stage "the PR watcher merged the PR" "curl -fsS $gh_url/pulls | python3 -c 'import json,sys; sys.exit(not any(p[\"merged\"] for p in json.load(sys.stdin)))'"
+  stage "the ticket is Done" "curl -fsS $engine/api/v1/$ticket | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)[\"phase_path\"][\"current\"] != \"Done\")'"
   stage "the sandbox is removed" "! dscl . -list /Users | grep -q '^symphony-run-'"
 }
 
