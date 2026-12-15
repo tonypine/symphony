@@ -598,6 +598,11 @@ func (d *Driver) writeGrantsFile(_ context.Context, progress io.Writer) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	what := "grants " + strings.Join(provisionedGrants, ", ") + " in " + d.GrantsFile
+	if hasGrants(recorded, provisionedGrants) {
+		printSkipped(progress, what, "recorded")
+		return nil
+	}
 	for _, grant := range provisionedGrants {
 		recorded[grant] = json.RawMessage("true")
 	}
@@ -608,8 +613,18 @@ func (d *Driver) writeGrantsFile(_ context.Context, progress io.Writer) error {
 	if err := replaceFile(d.GrantsFile, data, 0o644); err != nil {
 		return err
 	}
-	printInstalled(progress, "grants "+strings.Join(provisionedGrants, ", ")+" in "+d.GrantsFile)
+	printInstalled(progress, what)
 	return nil
+}
+
+// hasGrants says whether recorded holds every one of grants as true.
+func hasGrants(recorded map[string]json.RawMessage, grants []string) bool {
+	for _, grant := range grants {
+		if strings.TrimSpace(string(recorded[grant])) != "true" {
+			return false
+		}
+	}
+	return true
 }
 
 // replaceFile writes data to path through a file beside it renamed over it, so a reader
@@ -652,6 +667,15 @@ func (d *Driver) getDesktopPfLaunchDaemon() string {
 
 func (d *Driver) ensureDesktopNetwork(ctx context.Context, progress io.Writer) error {
 	user := d.desktopUserName()
+	what := user + " network (pf), loopback only"
+	inPlace, err := d.isDesktopNetworkInPlace(ctx, user)
+	if err != nil {
+		return err
+	}
+	if inPlace {
+		printSkipped(progress, what, "in place")
+		return nil
+	}
 	if err := replaceFile(d.ProvisioningPaths.PfRulesFile, []byte(getDesktopPfRules(user)), 0o644); err != nil {
 		return err
 	}
@@ -667,6 +691,60 @@ func (d *Driver) ensureDesktopNetwork(ctx context.Context, progress io.Writer) e
 			return err
 		}
 	}
-	printInstalled(progress, user+" network (pf), loopback only")
+	printInstalled(progress, what)
 	return nil
+}
+
+// isDesktopFileInPlace says whether path holds exactly content, readable by all (0644).
+func isDesktopFileInPlace(path, content string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && string(data) == content
+}
+
+// isDesktopNetworkInPlace says whether the desktop user's network is as ProvisionDesktop leaves it:
+// the anchor's rules file and its LaunchDaemon as wanted, the anchor loaded with the desktop user's
+// rules (pfctl shows them with its uid: "user = 502"), and pf on.
+func (d *Driver) isDesktopNetworkInPlace(ctx context.Context, user string) (bool, error) {
+	if !isDesktopFileInPlace(d.ProvisioningPaths.PfRulesFile, getDesktopPfRules(user)) ||
+		!isDesktopFileInPlace(d.ProvisioningPaths.PfLaunchDaemon, d.getDesktopPfLaunchDaemon()) {
+		return false, nil
+	}
+	desktopUser, found, err := d.lookup(ctx, user)
+	if err != nil || !found {
+		return false, err
+	}
+	loaded, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-a", desktopPfAnchor, "-s", "rules"}})
+	if err != nil {
+		return false, err
+	}
+	if !areDesktopPfRulesLoaded(string(loaded), desktopUser.uid) {
+		return false, nil
+	}
+	info, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-s", "info"}})
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(string(info), "Status: Enabled"), nil
+}
+
+// areDesktopPfRulesLoaded says whether loaded, the anchor's rules as pfctl shows them, are the
+// desktop user's (uid): a loopback pass and a block, each naming that user only.
+func areDesktopPfRulesLoaded(loaded, uid string) bool {
+	var passes, blocks bool
+	for _, line := range strings.Split(loaded, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.Contains(line, "user = "+uid+" ") && !strings.HasSuffix(line, "user = "+uid) {
+			return false
+		}
+		passes = passes || strings.HasPrefix(line, "pass out quick on lo0 ")
+		blocks = blocks || strings.HasPrefix(line, "block return out quick ")
+	}
+	return passes && blocks
 }

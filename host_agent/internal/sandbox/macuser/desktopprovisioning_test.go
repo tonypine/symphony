@@ -67,6 +67,20 @@ sqlite3)
   esac ;;
 defaults) basename "$(dirname "$(dirname "$2")")" ;;
 xcode-select) cat "$state/developer-dir" ;;
+id)
+  [ -f "$state/no-user" ] && { echo "id: $2: no such user" >&2; exit 1; }
+  case "$1" in -u) echo 502 ;; -g) echo 20 ;; esac ;;
+pfctl)
+  case "$*" in
+  "-a com.apple/symphony.desktop -s rules") cat "$state/pf-rules" 2> /dev/null ;;
+  "-s info") cat "$state/pf-info" 2> /dev/null || echo "Status: Disabled for 0 days" ;;
+  -a*-f*)
+    printf '%s\n' "pass out quick on lo0 proto tcp from any to any user = 502 flags S/SA keep state" \
+      "pass out quick on lo0 proto udp from any to any user = 502 keep state" \
+      "block return out quick proto tcp from any to any user = 502" \
+      "block return out quick proto udp from any to any user = 502" > "$state/pf-rules" ;;
+  -E) echo "Status: Enabled for 0 days 00:00:01" > "$state/pf-info" ;;
+  esac ;;
 esac
 exit 0
 `
@@ -93,6 +107,7 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 		"tar": &tools.Tar, "xcodebuild": &tools.Xcodebuild, "chown": &tools.Chown, "chmod": &tools.Chmod,
 		"codesign": &tools.Codesign, "security": &tools.Security, "openssl": &tools.Openssl, "csreq": &tools.Csreq,
 		"sqlite3": &tools.Sqlite3, "defaults": &tools.Defaults, "xcode-select": &tools.XcodeSelect, "pfctl": &tools.Pfctl,
+		"id":  &tools.ID,
 		"npm": new(string),
 	} {
 		path := filepath.Join(bin, name)
@@ -219,6 +234,15 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 		if count(argv, again) != 0 {
 			t.Fatalf("%q again:\n%s", again, strings.Join(argv, "\n"))
 		}
+	}
+	for _, skipped := range []string{"skipped: symphony-desktop network (pf), loopback only (in place)\n",
+		"skipped: grants accessibility, screen-capture, automation-mode in " + f.driver.GrantsFile + " (recorded)\n"} {
+		if !strings.Contains(progress, skipped) {
+			t.Fatalf("no %q in\n%s", skipped, progress)
+		}
+	}
+	if strings.Contains(progress, "installed: ") || count(argv, "pfctl -a com.apple/symphony.desktop -f") != 0 || count(argv, "pfctl -E") != 0 {
+		t.Fatalf("installed again:\n%s\n%s", progress, strings.Join(argv, "\n"))
 	}
 	if count(argv, "sqlite3 "+f.driver.ProvisioningPaths.TCCDatabase+" INSERT") != 0 || !strings.Contains(progress, "skipped: WebDriverAgentMac 5.3.0 (built at "+build+")") {
 		t.Fatalf("again:\n%s\n%s", strings.Join(argv, "\n"), progress)
@@ -387,5 +411,93 @@ func TestWebDriverAgentIsBuiltFromTheMac2DriverTheAdapterPinsWhereTheAdapterRead
 	}
 	if New(nil, nil, "", nil).ProvisioningPaths != DefaultDesktopProvisioningPaths() {
 		t.Fatal("the driver provisions elsewhere than macOS's places")
+	}
+}
+
+// The desktop user's network is loaded again whenever any part of it is not as wanted: its rules
+// file, its LaunchDaemon, the anchor's loaded rules, or pf itself.
+func TestTheDesktopNetworkIsLoadedAgainOnlyWhenAPartOfItDrifted(t *testing.T) {
+	for _, drift := range []struct {
+		name   string
+		change func(*provisioningFixture)
+	}{
+		{"rules file edited", func(f *provisioningFixture) {
+			_ = os.WriteFile(f.driver.ProvisioningPaths.PfRulesFile, []byte("pass out all\n"), 0o644)
+		}},
+		{"rules file not readable by all", func(f *provisioningFixture) { _ = os.Chmod(f.driver.ProvisioningPaths.PfRulesFile, 0o600) }},
+		{"daemon removed", func(f *provisioningFixture) { _ = os.Remove(f.driver.ProvisioningPaths.PfLaunchDaemon) }},
+		{"anchor flushed", func(f *provisioningFixture) { f.set("pf-rules", "") }},
+		{"anchor of another user", func(f *provisioningFixture) {
+			f.set("pf-rules", "pass out quick on lo0 proto tcp from any to any user = 503 flags S/SA keep state\nblock return out quick proto tcp from any to any user = 503\n")
+		}},
+		{"anchor without its block", func(f *provisioningFixture) {
+			f.set("pf-rules", "pass out quick on lo0 proto tcp from any to any user = 502 flags S/SA keep state\n")
+		}},
+		{"pf off", func(f *provisioningFixture) { f.set("pf-info", "Status: Disabled for 0 days") }},
+		{"desktop user unknown", func(f *provisioningFixture) { f.set("no-user", "") }},
+	} {
+		t.Run(drift.name, func(t *testing.T) {
+			f := newProvisioningFixture(t)
+			var progress bytes.Buffer
+			if err := f.driver.ensureDesktopNetwork(context.Background(), &progress); err != nil {
+				t.Fatal(err)
+			}
+			progress.Reset()
+			if err := f.driver.ensureDesktopNetwork(context.Background(), &progress); err != nil || progress.String() != "skipped: symphony-desktop network (pf), loopback only (in place)\n" {
+				t.Fatalf("in place: %v %q", err, progress.String())
+			}
+			drift.change(f)
+			_ = os.Remove(filepath.Join(f.state, "argv"))
+			progress.Reset()
+			if err := f.driver.ensureDesktopNetwork(context.Background(), &progress); err != nil || progress.String() != "installed: symphony-desktop network (pf), loopback only\n" {
+				t.Fatalf("%v %q", err, progress.String())
+			}
+			if count(f.argv(), "pfctl -a com.apple/symphony.desktop -f "+f.driver.ProvisioningPaths.PfRulesFile) != 1 || count(f.argv(), "pfctl -E") != 1 ||
+				!isDesktopFileInPlace(f.driver.ProvisioningPaths.PfRulesFile, getDesktopPfRules(DesktopUser)) ||
+				!isDesktopFileInPlace(f.driver.ProvisioningPaths.PfLaunchDaemon, f.driver.getDesktopPfLaunchDaemon()) {
+				t.Fatalf("not loaded again:\n%s", strings.Join(f.argv(), "\n"))
+			}
+		})
+	}
+}
+
+func TestAFailedPfQueryFailsTheDesktopNetwork(t *testing.T) {
+	f := newProvisioningFixture(t)
+	var progress bytes.Buffer
+	if err := f.driver.ensureDesktopNetwork(context.Background(), &progress); err != nil {
+		t.Fatal(err)
+	}
+	f.set("fail.pfctl", "-a com.apple/symphony.desktop -s rules")
+	if err := f.driver.ensureDesktopNetwork(context.Background(), &progress); err == nil ||
+		!strings.Contains(err.Error(), "pfctl -a com.apple/symphony.desktop -s rules exited with status 3; stderr: boom from pfctl") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestTheGrantsFileIsLeftAsItIsWhenItHasEveryGrant(t *testing.T) {
+	for _, existing := range []struct {
+		content string
+		skipped bool
+	}{
+		{`{"accessibility":true,"automation-mode":true,"camera":false,"screen-capture":true}`, true},
+		{`{"accessibility":true,"automation-mode":true}`, false},
+		{`{"accessibility":true,"automation-mode":true,"screen-capture":false}`, false},
+		{`{"accessibility":true,"automation-mode":true,"screen-capture":{"unknown":"SIP"}}`, false},
+		{`not json`, false},
+	} {
+		f := newProvisioningFixture(t)
+		_ = os.MkdirAll(filepath.Dir(f.driver.GrantsFile), 0o755)
+		_ = os.WriteFile(f.driver.GrantsFile, []byte(existing.content), 0o644)
+		var progress bytes.Buffer
+		if err := f.driver.writeGrantsFile(context.Background(), &progress); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(f.driver.GrantsFile)
+		if existing.skipped != strings.HasPrefix(progress.String(), "skipped: ") || existing.skipped != (string(data) == existing.content) {
+			t.Fatalf("%s: %q, file %s", existing.content, progress.String(), data)
+		}
+		if !reflect.DeepEqual(f.driver.grants()[:2], []string{"accessibility", "automation-mode"}) || !strings.Contains(string(data), `"screen-capture":true`) {
+			t.Fatalf("%s: file %s", existing.content, data)
+		}
 	}
 }
