@@ -106,7 +106,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       product = %Product{name: "Symphony server", kind: :frontend, platform: :web, app: app, ui: ui}
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}], products: [product]}
       # What `UiSessions.open_session/2` answers when the adapter closed its stream at hello.
-      gone = fn _product -> {:error, {"adapter_fault", "the adapter's session could not open: {:hello_failed, %{code: :adapter_gone, detail: \"the adapter closed its stream\"}}"}} end
+      gone = fn _product -> {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter closed its stream"}} end
 
       {:ok, sessions} =
         UiSessions.start_link(

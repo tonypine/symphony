@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -23,18 +24,25 @@ import (
 // (its primary app and a catalog app it opens beside it) share the desktop lock. Open, when set,
 // runs once for the pass, when its first session has taken the lock, before the adapter: it opens
 // what the pass's adapters read (the sandbox's home, where the run's builds are), and the close it
-// answers runs when the pass's last session ends, before the lock is given back.
+// answers runs when the pass's last session ends, before the lock is given back. Stderr, when set,
+// is given all the adapter writes on its standard error (and the processes it started that kept it),
+// read to the end before Wait answers, or for stderrDrainGrace past the adapter's end at most.
 type Session struct {
 	Adapter []string
 	Dir     string
 	Env     []string
 	Pass    string
 	Open    func() (close func(), err error)
+	Stderr  io.Writer
 }
 
 // sessionStopGrace is how long a closed session's adapter has to end once its input ends, and then
 // once its group is sent TERM, before its group is killed.
 var sessionStopGrace = 5 * time.Second
+
+// stderrDrainGrace is how long an adapter's stderr is read past its end, its group killed: a process
+// it started in a session of its own may hold the pipe open.
+var stderrDrainGrace = time.Second
 
 // Sessions runs desktop sessions under the host's desktop lock, held per QA pass: the first session
 // of a pass takes it, waiting for another pass's to end, and the pass's last session to end gives
@@ -52,6 +60,8 @@ type Sessions struct {
 	Processes     func(ctx context.Context) ([]Process, error)
 	Signal        func(pid int, signal syscall.Signal) error
 	LeftoverGrace time.Duration
+	// Log, when set, says why a sweep could not list the processes (it then ends none).
+	Log *log.Logger
 
 	mu     sync.Mutex
 	passes map[string]*passHold
@@ -186,34 +196,57 @@ type running struct {
 // launch starts the adapter in a process group of its own, on pipes of the agent's (an exec
 // pipe would be closed by Wait under a reader still reading); leave runs once it has ended.
 func launch(session Session, leave func()) (*running, error) {
-	inputRead, inputWrite, err := os.Pipe()
-	if err != nil {
-		return nil, err
+	var pipes []*os.File
+	closeAll := func() {
+		for _, pipe := range pipes {
+			pipe.Close()
+		}
 	}
-	outputRead, outputWrite, err := os.Pipe()
-	if err != nil {
-		inputRead.Close()
-		inputWrite.Close()
-		return nil, err
+	for range 3 {
+		read, write, err := os.Pipe()
+		if err != nil {
+			closeAll()
+			return nil, err
+		}
+		pipes = append(pipes, read, write)
 	}
+	inputRead, inputWrite, outputRead, outputWrite, errorRead, errorWrite := pipes[0], pipes[1], pipes[2], pipes[3], pipes[4], pipes[5]
 	command := exec.Command(session.Adapter[0], session.Adapter[1:]...)
 	command.Dir, command.Env = session.Dir, session.Env
-	command.Stdin, command.Stdout = inputRead, outputWrite
+	command.Stdin, command.Stdout, command.Stderr = inputRead, outputWrite, errorWrite
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err = command.Start()
+	err := command.Start()
 	inputRead.Close()
 	outputWrite.Close()
+	errorWrite.Close()
 	if err != nil {
 		inputWrite.Close()
 		outputRead.Close()
+		errorRead.Close()
 		return nil, fmt.Errorf("the desktop session's adapter did not start: %w", err)
 	}
+	stderr := session.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	drained := make(chan struct{})
+	go func() {
+		// A read error is the pipe closed past the grace: what was read is kept.
+		_, _ = io.Copy(stderr, errorRead)
+		close(drained)
+	}()
 	process := &running{command: command, stdin: inputWrite, stdout: outputRead, done: make(chan struct{})}
 	go func() {
 		process.waitErr = command.Wait()
 		// What the adapter started (its driver's server) ends with it: the group's number is still
 		// the group's while any of them lives.
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+		select {
+		case <-drained:
+		case <-time.After(stderrDrainGrace):
+		}
+		errorRead.Close()
+		<-drained
 		close(process.done)
 		leave()
 	}()

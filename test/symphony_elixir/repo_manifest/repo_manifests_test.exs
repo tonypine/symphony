@@ -189,6 +189,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
             {["images/run/Dockerfile"], host_jobs ++ ["ui-adapters-conformance"]},
             {["scripts/ci/host-e2e/scripted_model.py"], ["linux-host-e2e"]},
             {["scripts/ci/host-e2e/macos-run.json"], ["mac-host-e2e"]},
+            {["scripts/ci/host-e2e/ui_session.py"], ["mac-host-e2e"]},
             {["test/fixtures/remote_run_e2e/mac_repo/App/Hello/main.swift"], ["mac-host-e2e"]},
             {[".github/workflows/macos-host-e2e.yml"], ["mac-host-e2e"]},
             {["adapters/web-playwright/index.js"], ["ui-adapters-conformance"]},

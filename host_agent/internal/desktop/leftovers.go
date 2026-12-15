@@ -118,7 +118,7 @@ func systemExecutable(path string) bool {
 // sweep ends the desktop user's leftover processes: TERM, then KILL for those still there after
 // the grace. It runs when a pass takes the desktop and when it gives it back, so no app of one pass
 // (or of a desktop job before it) lives on into the next ticket's home. Without Processes it does
-// nothing; a listing that fails leaves the processes as they are.
+// nothing; a listing that fails leaves the processes as they are, and is logged (Log), once a sweep.
 func (s *Sessions) sweep() {
 	if s.Processes == nil {
 		return
@@ -133,9 +133,14 @@ func (s *Sessions) sweep() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), grace+5*time.Second)
 	defer cancel()
+	logged := false
 	list := func() []Process {
 		processes, err := s.Processes(ctx)
 		if err != nil {
+			if s.Log != nil && !logged {
+				s.Log.Printf("desktop: the leftover processes of %s are left as they are: listing them failed: %v", s.User, err)
+				logged = true
+			}
 			return nil
 		}
 		return leftovers(processes)

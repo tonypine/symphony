@@ -18,7 +18,11 @@
 // starts a sandbox's runner and the desktop jobs as their user (macuser.ExecAsUser).
 // `symphony-agent desktop-user` makes a macOS host's desktop user and its auto-login
 // (macuser.Driver.EnsureDesktopUser), as the agent does at every start: a Mac's host VM provisioning
-// runs it before the VM's first restart.
+// runs it before the VM's first restart. `symphony-agent provision-desktop` then gives that VM, once,
+// what the macOS UI adapter's sessions and the desktop jobs need beyond the desktop user (Node 22,
+// Automation Mode, WebDriverAgentMac signed with the VM's own certificate, its TCC grants and the
+// grants file, the desktop user's pf anchor: macuser.Driver.ProvisionDesktop), and exits 1 with the
+// failed step on stderr when one fails.
 package main
 
 import (
@@ -62,6 +66,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "provision-desktop" {
+		if err := provisionDesktop(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "tray" {
 		if err := tray.Run(windowsLogPath()); err != nil {
 			log.Fatal(err)
@@ -77,7 +87,7 @@ func main() {
 	vmDir := flag.String("vm-dir", windowsData(`agent\vm`), "a machine's host VM: on Windows its image, disks and cloud-init seed (locked down to SYSTEM and Administrators at every start); on a Mac its owner file and tart's log")
 	tartPath := flag.String("tart", "/opt/homebrew/bin/tart", "the tart a Mac's machine runs its host VM with")
 	vmImage := flag.String("vm-image", tart.Image, "the macOS image a Mac's host VM is cloned from")
-	desktopUser := flag.String("desktop-user", "", "macOS: a user already logged in at the desktop that desktop jobs run as, used as it is: never made, its password, keychains and the auto-login never changed (else <config dir>/desktop-user, else the agent's own symphony-desktop)")
+	desktopUser := flag.String("desktop-user", "", "macOS: a user already logged in at the desktop that desktop jobs run as, used as it is: never made, its password, keychains and the auto-login never changed, its other processes never ended (else <config dir>/desktop-user, else the agent's own symphony-desktop)")
 	logPath := flag.String("log", choose(windows, windowsLogPath(), ""), "a machine's log file (empty: standard error)")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -89,8 +99,8 @@ func main() {
 
 	err := service.Run(func(ctx context.Context) error {
 		if *asMachine {
-			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board) agent.VM {
-				return machineVM(*vmDir, *tartPath, *vmImage, board)
+			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board, logger *log.Logger) agent.VM {
+				return machineVM(*vmDir, *tartPath, *vmImage, board, logger)
 			})
 		}
 		logger := log.New(os.Stderr, "", 0)
@@ -166,12 +176,13 @@ func caBundle(logger *log.Logger, symphonyTrust *trust.Trust, configDir string) 
 
 // machineVM is the host VM a machine owns: in tart on a Mac, in Hyper-V elsewhere (Windows). The
 // steps of making it, and the image's bytes as they download, are on the board: the installer's
-// window shows them.
-func machineVM(vmDir, tartPath, image string, board *status.Board) agent.VM {
+// window shows them. A Mac's provisioning output goes to logger.
+func machineVM(vmDir, tartPath, image string, board *status.Board, logger *log.Logger) agent.VM {
 	if runtime.GOOS == "darwin" {
 		vm := tart.New(vmDir, tartPath)
 		vm.Image = image
 		vm.Stage = board.AtVMStage
+		vm.Log = logger
 		return vm
 	}
 	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
@@ -182,7 +193,7 @@ func machineVM(vmDir, tartPath, image string, board *status.Board) agent.VM {
 
 // runMachine is a machine's agent: it owns the host VM makeVM makes, logs to logPath and to its
 // status board, and serves the status and setup pages on the loopback only.
-func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVM func(*status.Board) agent.VM) error {
+func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVM func(*status.Board, *log.Logger) agent.VM) error {
 	board := status.NewBoard(version)
 	var output io.Writer = os.Stderr
 	if logPath != "" {
@@ -204,7 +215,7 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		Hostname:   os.Hostname,
 		Machine:    machine.New(),
 		Kind:       "machine",
-		VM:         makeVM(board),
+		VM:         makeVM(board, logger),
 		Board:      board,
 		Log:        logger,
 		Executable: executable,

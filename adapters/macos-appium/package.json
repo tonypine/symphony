@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "scratch=$(mktemp -d) && TMPDIR=\"$scratch\" node --test test/*.test.mjs; status=$?; rm -rf \"$scratch\"; exit $status",
     "prepare-artifact": "APPIUM_HOME=. appium driver list --installed"
   },
   "dependencies": {

@@ -92,7 +92,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       # The desktop user and its auto-login are made before the machine's restart, where the daemon
       # starts: the script never starts it, so the restart cuts no enrolment short.
       assert script =~ "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent\n"
-      assert script =~ "\n/opt/symphony/symphony-agent desktop-user\n# Started at boot"
+      # Then, once, what UI sessions and desktop jobs need beyond that user; a failed step fails the
+      # script (set -eu).
+      assert script =~ "\n/opt/symphony/symphony-agent desktop-user\n# Once: "
+      assert script =~ "\n/opt/symphony/symphony-agent provision-desktop\n# Started at boot"
+      assert script =~ "\nset -eu\n"
       assert script =~ "cat > /Library/LaunchDaemons/com.tonypine.symphony.agent.plist <<'PLIST'\n"
       refute script =~ "launchctl"
       refute script =~ "tailscale"

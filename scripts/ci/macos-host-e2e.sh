@@ -6,13 +6,16 @@
 #
 # The path, as it is meant to run:
 #   1. build the PR's host agent (darwin-arm64), its runner release (scripts/build-runner.sh
-#      darwin-arm64) and bin/symphony;
+#      darwin-arm64) and bin/symphony, and pack the macOS UI adapter of this tree
+#      (scripts/build-adapter.sh macos-appium darwin-arm64) into the host's adapter cache, root's
+#      and read-only, as the agent unpacks it from the registry;
 #   2. start the scripted model (scripts/ci/host-e2e/scripted_model.py) on the loopback;
 #   3. start a headless Symphony over the memory tracker with one repository (a fixture checkout
 #      whose manifest pins erlang, elixir and xcodegen, holds a mix.lock with one Hex package, a
 #      test command and a desktop e2e suite);
 #   4. mint an enrolment token, write it and the agent channel's address into
 #      /etc/symphony-agent, install the agent as a launchd daemon and wait for its first report;
+#      /var/db/symphony-agent is removed first, so the agent makes it 0700 as on a new host;
 #   5. file a ticket; the scripted agent's edit of a protected path is refused, it asks the Director
 #      (an option unlocks the path) and the step pauses; the job answers through the control API
 #      (decide), the run takes the answer and resumes, and while that turn runs the job takes the
@@ -20,6 +23,12 @@
 #      is allowed, the agent writes a file, runs `run_tests`, and ends its step; the walk runs the
 #      manifest's test and e2e steps, and the next turn opens with the changed answer
 #      (question.answer_corrected); the run is stopped before the handoff's push;
+#   5b. while the step waits for its answer (the sandbox lives), open a relayed macOS UI session on
+#      the sandbox's desktop socket, as a QA pass's runner does (scripts/ci/host-e2e/ui_session.py):
+#      the agent runs the cached adapter as the desktop user, which says hello, starts TextEdit and
+#      looks; the look's picture is read back through the agent's evidence endpoint; once it ends,
+#      nothing the pass started is left (app, adapter, servers, WebDriverAgentMac's runner, Appium
+#      home) and the desktop user's own processes, the GitHub runner among them, live on;
 #   6. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
 #      rendered Seatbelt profile and the proxy port while the run lives; prepare's runtimes from the
 #      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
@@ -66,7 +75,8 @@ teardown() {
     sudo rm -f "$agent_plist"
   fi
   [ -f /var/log/symphony-agent.log ] && sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
-  sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent "$agent_desktop_lock"
+  sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent /var/db/symphony-agent "$agent_desktop_lock"
+  [ -f "$work/adapter-folder" ] && sudo rm -rf "$(cat "$work/adapter-folder")"
   for pid_file in "$work"/*.pid; do
     [ -f "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null || true
   done
@@ -134,6 +144,20 @@ run() {
   else
     release="$E2E_RELEASE"
   fi
+  # The macOS UI adapter of this tree, where the agent's cache holds it (macuser's AdapterRoot,
+  # <adapter>-<tree>): packed as the release packs it, unpacked root's and read-only, at a path its
+  # build never knew. The agent finds it there and fetches nothing.
+  adapter_tree="$(git -C "$repo" rev-parse HEAD:adapters/macos-appium)"
+  adapter_folder="/opt/symphony/adapters/macos-appium-$adapter_tree"
+  mise install -q node@22
+  adapter_tarball="$(mise exec node@22 -- "$repo/scripts/build-adapter.sh" macos-appium darwin-arm64 "$work/adapter-dist" 2>"$work/logs/build-adapter.log")" \
+    || { log "packing the macOS adapter failed:"; tail -50 "$work/logs/build-adapter.log" >&2; exit 1; }
+  echo "$adapter_folder" >"$work/adapter-folder"
+  sudo rm -rf "$adapter_folder"
+  sudo mkdir -p "$adapter_folder"
+  sudo tar --no-same-owner -xzf "$adapter_tarball" -C "$adapter_folder"
+  sudo chown -R root:wheel "$adapter_folder"
+  sudo chmod -R go-w "$adapter_folder"
 
   # 2. The edges: the fixture repository (a bare origin and Symphony's own clone of it), the GitHub
   # stand-in behind the fake gh.
@@ -234,6 +258,9 @@ YAML
   enrolment="$(control POST infrastructure/hosts/enrolment_tokens -d '{"owner_id":"pac_owned"}')"
   agent_url="$(printf "%s" "$enrolment" | jq -r .agent_url)"
   case "$agent_url" in https://*) ;; *) log "the enrolment names no https address: $enrolment"; exit 1 ;; esac
+  # The agent makes its own folder, 0700, as on a host made now: a folder left by hand (0755) would
+  # hide a path the desktop user must reach under it.
+  sudo rm -rf /var/db/symphony-agent
   sudo mkdir -p /etc/symphony-agent /opt/symphony
   printf '%s' "$(printf "%s" "$enrolment" | jq -r .token)" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
   sudo chmod 600 /etc/symphony-agent/enrolment-token
@@ -244,8 +271,9 @@ YAML
   log "agent channel at $agent_url, desktop user $desktop_user"
   sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
   sudo chmod 0755 /opt/symphony/symphony-agent
-  # One desktop lock on this Mac: the agent's desktop jobs wait for the CI steps that drive the screen (the app's
-  # end-to-end tests, the update test), and those for them.
+  # One desktop lock on this Mac: the agent's lock file (desktop jobs, UI sessions) is a link to the
+  # CI steps' (scripts/ci/desktop-lock.sh), so the agent waits for the CI steps that drive the screen
+  # (the app's end-to-end tests, the update test, the adapters' conformance), and those for it.
   ci_locks="${DESKTOP_LOCK_DIR:-$HOME/.ci-locks}"
   mkdir -p "$ci_locks" && touch "$ci_locks/desktop.lock"
   sudo ln -sfn "$ci_locks/desktop.lock" "$agent_desktop_lock"
@@ -303,6 +331,46 @@ PLIST
   $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
   ! sudo test -e "$sandbox_home/workspace/.github/workflows/greet.yml" || fail "the refused .github/workflows/greet.yml is in the workspace"
   stage "the step paused on its question" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"outcome\")==\"paused\" for e in json.load(sys.stdin)[\"events\"]))'"
+  # 5b. While the step waits for its answer, its sandbox lives: a relayed macOS UI session on its
+  # desktop socket, as a QA pass's runner opens one. The agent runs the cached adapter as the desktop
+  # user (who owns the pass's evidence folder), and the look's picture comes back through the agent.
+  [ "$(sudo stat -f %Lp /var/db/symphony-agent)" = 700 ] || fail "the agent did not make /var/db/symphony-agent 0700"
+  desktop_socket="$(sudo find /var/run/symphony -name desktop.sock | head -1)"
+  [ -n "$desktop_socket" ] || fail "no desktop socket for the run's sandbox under /var/run/symphony"
+  [ "$(stat -L -f %i "$agent_desktop_lock")" = "$(stat -f %i "$ci_locks/desktop.lock")" ] \
+    || fail "the agent's desktop lock ($agent_desktop_lock) is not the CI steps' ($ci_locks/desktop.lock)"
+  ui_pass=e2e-ui-session
+  log "stage: a relayed macOS UI session as the desktop user"
+  # The agent takes the desktop lock for the session, and its lock file is the CI steps' own
+  # (the link made at step 4): the session waits while another job's step holds the screen, and
+  # holds it from them while it runs. Wrapping this call in desktop-lock.sh would deadlock: the
+  # wrapper would hold the lock the agent waits for. The timeout is room for that wait.
+  sudo python3 -I "$repo/scripts/ci/host-e2e/ui_session.py" --socket "$desktop_socket" --tree "$adapter_tree" \
+    --bundle-id com.apple.TextEdit --pass "$ui_pass" --picture "$work/logs/ui-session-look.png" --timeout 1800 >&2 \
+    || fail "the relayed macOS UI session (hello, start TextEdit, look, its picture read back)"
+  sudo grep -q "ui session: adapter macos-appium at $adapter_tree started for pass $ui_pass" "$agent_log" \
+    || fail "the agent's log names no UI session of macos-appium at $adapter_tree for $ui_pass"
+  evidence_owner="$(sudo sh -c "stat -f %Su /var/db/symphony-ui-evidence/*/$ui_pass")"
+  [ "$evidence_owner" = "$desktop_user" ] || fail "the pass's evidence folder is $evidence_owner's, not the desktop user's ($desktop_user)"
+  log "stage passed: a relayed macOS UI session as the desktop user"
+  # The pass ends only what it started, and all of it: the app, the adapter, and what the adapter's
+  # session started and made (xcodebuild, WebDriverAgentMac's runner, the Appium server and its
+  # home), as the session's adapter-logs/servers.json names them (the adapter's bin/leftovers.mjs).
+  # Only this pass's count: the other runner's jobs share the desktop user and run their own. Each
+  # one found is named. The desktop user's other processes (the GitHub runner among them) live on.
+  log "stage: the UI session's pass left nothing"
+  node_bin="$(mise exec node@22 -- sh -c 'command -v node')"
+  pass_evidence="$(sudo sh -c "ls -d /var/db/symphony-ui-evidence/*/$ui_pass")"
+  sudo "$node_bin" "$adapter_folder/bin/leftovers.mjs" --expect-records --wait 60 "$pass_evidence" \
+    || fail "the UI session's pass left what its adapter started or made (named above)"
+  # The app and the adapter itself, by this pass's adapter folder.
+  pass_own="TextEdit.app/|$adapter_folder/bin/adapter"
+  deadline=$(($(date +%s) + 60))
+  while left="$(pgrep -U "$desktop_user" -lf "$pass_own")" && [ "$(date +%s)" -lt "$deadline" ]; do sleep 2; done
+  [ -z "$left" ] || fail "the UI session's pass left its app or adapter running: $left"
+  log "stage passed: the UI session's pass left nothing"
+  [ "$(id -un)" != "$desktop_user" ] || pgrep -U "$desktop_user" -f Runner.Listener >/dev/null \
+    || fail "the desktop user's GitHub runner (Runner.Listener) did not outlive the UI session's pass"
   question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
   decide() {
     control POST decide -d "{\"issue_identifier\":\"$ticket\",\"question_id\":\"$question_id\",\"picks\":[{\"question_id\":\"$question_id\",\"question\":\"May this ticket add a CI workflow that runs the greeting test?\",\"answer\":\"Allow the workflow file\"$1}]}" >/dev/null || fail "the Director's answer was refused"

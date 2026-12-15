@@ -298,7 +298,7 @@ scenarios:
   - id: mac-host-e2e
     covers: [github-stub, host-agent>infrastructure, host-agent>runner, runner>remote-runs]
     workflow: .github/workflows/macos-host-e2e.yml
-    test_files: ["scripts/ci/macos-host-e2e*.sh", "scripts/ci/macos-host-leftovers*.sh", "scripts/ci/host-e2e/macos-run.json", "test/fixtures/remote_run_e2e/mac_repo/**", ".github/actions/reached-scenarios/**", "scripts/ci/host-e2e-gate*.sh"]
+    test_files: ["scripts/ci/macos-host-e2e*.sh", "scripts/ci/macos-host-leftovers*.sh", "scripts/ci/host-e2e/macos-run.json", "scripts/ci/host-e2e/ui_session.py", "test/fixtures/remote_run_e2e/mac_repo/**", ".github/actions/reached-scenarios/**", "scripts/ci/host-e2e-gate*.sh"]
     source: ".github/workflows/macos-host-e2e.yml mac-host"
   - id: ui-adapters-conformance
     covers: [runner>ui-adapters]

@@ -3,6 +3,7 @@ package tart
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -318,6 +319,117 @@ func TestCreateReportsWhatFails(t *testing.T) {
 	}
 }
 
+// A provisioning that fails leaves no VM and no owner file, so the next prepare makes the VM again
+// (a VM with this machine's owner is only started again); the error keeps the script's last words.
+func TestAFailedProvisioningRemovesTheVMSoTheNextPrepareMakesItAgain(t *testing.T) {
+	for _, step := range []string{"tart exec -i", "tart exec symphony-host /bin/sync", "tart exec symph", "tart set"} {
+		run := &fakeRunner{answers: map[string]string{get: imageDisk, listLocal: oneVM}, fail: map[string]int{step: -1, "launchctl print": -1}}
+		vm := testVM(t, run)
+		vm.LockDown(context.Background())
+		vm.GuestWait = 0
+		err := vm.Create(context.Background(), "x", settings, owner)
+		if err == nil || !strings.Contains(err.Error(), step+" refused") || !strings.Contains(err.Error(), "(the VM was removed, to be made again)") {
+			t.Fatalf("%s: err = %v", step, err)
+		}
+		if !strings.HasSuffix(run.seen(), "launchctl bootout gui/501/"+Label+"\ntart stop symphony-host\ntart delete symphony-host") {
+			t.Fatalf("%s: commands:\n%s", step, run.seen())
+		}
+		if _, err := os.Stat(vm.ownerPath()); !os.IsNotExist(err) {
+			t.Fatalf("%s: the owner file is left: %v", step, err)
+		}
+		if _, err := os.Stat(vm.jobPath()); !os.IsNotExist(err) {
+			t.Fatalf("%s: the VM's launchd job is left: %v", step, err)
+		}
+	}
+}
+
+// The owner file is written only once the script's writes are synced: a creation cut short while
+// the script runs (the agent ended, the Mac lost power) leaves a VM with no owner, which the next
+// prepare replaces.
+func TestTheOwnerIsKeptOnlyOnceTheProvisioningIsSynced(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"launchctl print": -1}}
+	vm := testVM(t, run)
+	vm.LockDown(context.Background())
+	ownerAt := map[string]bool{}
+	vm.Run = ownerWatch{run, vm, ownerAt}
+	if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+		t.Fatal(err)
+	}
+	if ownerAt["tart exec -i"] || ownerAt["tart exec symphony-host /bin/sync"] || !ownerAt["tart stop"] || vm.readOwner() != owner {
+		t.Fatalf("owner file there at %v", ownerAt)
+	}
+}
+
+// ownerWatch notes, for each command, whether the VM's owner file was there when it ran.
+type ownerWatch struct {
+	*fakeRunner
+	vm      *VM
+	ownerAt map[string]bool
+}
+
+func (w ownerWatch) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	line := strings.Join(append([]string{filepath.Base(program)}, args...), " ")
+	for _, watched := range []string{"tart exec -i", "tart exec symphony-host /bin/sync", "tart stop"} {
+		if strings.HasPrefix(line, watched) {
+			_, err := os.Stat(w.vm.ownerPath())
+			w.ownerAt[watched] = err == nil
+		}
+	}
+	return w.fakeRunner.Run(ctx, stdin, program, args...)
+}
+
+// A VM that cannot be removed after a failed provisioning says so beside why it failed.
+func TestAFailedProvisioningWhoseVMStaysSaysSo(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"tart exec -i": -1, "tart delete": -1, "launchctl print": -1}}
+	vm := testVM(t, run)
+	vm.LockDown(context.Background())
+	err := vm.Create(context.Background(), "x", settings, owner)
+	if err == nil || !strings.Contains(err.Error(), "provisioning the host VM: tart exec -i refused (and removing the VM it left failed: tart delete refused)") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Once the script's writes are synced, the VM has its agent: a restart that fails keeps it, owner
+// and all, and its agent starts at its next boot.
+func TestARestartThatFailsAfterTheProvisioningKeepsTheVM(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"launchctl print": -1}}
+	vm := testVM(t, run)
+	vm.LockDown(context.Background())
+	vm.GuestWait = 0
+	vm.Run = silentAfterSync{run}
+	err := vm.Create(context.Background(), "x", settings, owner)
+	if err == nil || !strings.Contains(err.Error(), "the host VM's guest never answered") || strings.Contains(run.seen(), "tart delete") || vm.readOwner() != owner {
+		t.Fatalf("err = %v, owner %+v, commands:\n%s", err, vm.readOwner(), run.seen())
+	}
+}
+
+// silentAfterSync is a guest that answers until its disk is synced, and never after: its restart
+// does not come back.
+type silentAfterSync struct{ *fakeRunner }
+
+func (s silentAfterSync) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	output, err := s.fakeRunner.Run(ctx, stdin, program, args...)
+	if strings.Contains(s.seen(), "/bin/sync") && strings.HasSuffix(s.seen(), "symphony-host /usr/bin/true") {
+		return "", errors.New("no guest")
+	}
+	return output, err
+}
+
+// A provisioning that worked leaves its output in the machine's log: what it installed and skipped.
+func TestAProvisioningThatWorkedIsLogged(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{get: imageDisk, "tart exec -i": "installed: node 22\nskipped: pf anchor (in place)\n"}, fail: map[string]int{"launchctl print": -1}}
+	vm := testVM(t, run)
+	vm.LockDown(context.Background())
+	var logged strings.Builder
+	vm.Log = log.New(&logged, "", 0)
+	if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+		t.Fatal(err)
+	}
+	if logged.String() != "provisioned the host VM:\ninstalled: node 22\nskipped: pf anchor (in place)\n" {
+		t.Fatalf("logged %q", logged.String())
+	}
+}
+
 func TestEnsureAutoStartLoadsTheJobOnlyWhenItIsNot(t *testing.T) {
 	run := &fakeRunner{}
 	vm := testVM(t, run)
@@ -463,5 +575,18 @@ func TestExecRunsTheProgramWithItsStandardInput(t *testing.T) {
 	}
 	if tail(strings.Repeat("a", 3000), 10) != strings.Repeat("a", 10) {
 		t.Fatal("tail")
+	}
+}
+
+// A provisioning script that fails says why last: the whole of it reaches the error, after any
+// amount of output before it.
+func TestAFailedProvisioningScriptsLastWordsReachTheError(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "tart")
+	failure := "error: provisioning the desktop: WebDriverAgentMac 5.3.0: /usr/bin/xcodebuild build-for-testing exited with status 65; stderr: " +
+		strings.Repeat("e", 1500) + "; stdout: " + strings.Repeat("o", 1500)
+	os.WriteFile(program, []byte("#!/bin/sh\nyes building | head -2000\necho '"+failure+"' >&2\nexit 1\n"), 0o755)
+	_, err := Exec{}.Run(context.Background(), "", program, "exec", "-i", "vm")
+	if err == nil || !strings.HasSuffix(err.Error(), "\n"+failure) || !strings.HasPrefix(err.Error(), "tart exec -i: exit status 1: ") {
+		t.Fatalf("err = %v", err)
 	}
 }

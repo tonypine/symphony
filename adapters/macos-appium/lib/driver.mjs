@@ -39,6 +39,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { catalogOf, drawEntry, entryArguments, listEntries } from "./catalog.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
+import { PROVISIONING_HINT } from "./host.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
 import { keyPress, typedKeys } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
@@ -125,6 +126,14 @@ export async function prepareQaRootFolder(target) {
 export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
+  // What host lookups say of themselves (a Launch Services listing that failed), each distinct line
+  // once a session: a lookup polled every few hundred ms would say it again and again.
+  const said = new Set();
+  const sayOnce = (line) => {
+    if (said.has(line)) return;
+    said.add(line);
+    stage(line);
+  };
   let pid = null;
   let processName = null;
   let launchedAt = 0;
@@ -364,7 +373,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function checkAccessibility() {
     const windows = await execute("macos: listWindows");
     if (Array.isArray(windows) && windows.some((window) => window.isMain === null)) {
-      throw new AdapterError("environment_fault", "WebDriverAgentMac has no Accessibility grant on this Mac: provision it with scripts/qa-vm/provision.sh", "accessibility-grant");
+      throw new AdapterError("environment_fault", `WebDriverAgentMac has no Accessibility grant on this Mac: ${PROVISIONING_HINT}`, "accessibility-grant");
     }
   }
 
@@ -385,13 +394,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // launch until it times out.
   async function endInstances(bundleId) {
     const deadline = Date.now() + INSTANCES_END_MS;
-    let running = await host.appPids(bundleId);
+    let running = await host.appPids(bundleId, { stage: sayOnce });
     while (running.length > 0) {
       stage(`end ${bundleId}: ending pid ${running.join(", ")}`);
       running.forEach((each) => host.kill(each));
       if (Date.now() >= deadline) return;
       await pause(SETTLE_MS / 3);
-      running = await host.appPids(bundleId);
+      running = await host.appPids(bundleId, { stage: sayOnce });
     }
   }
 
@@ -639,7 +648,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await checkExecutable();
       await checkAccessibility();
       newView();
-      const launched = (await host.appInstances(target.bundle_id)).find((instance) => instance.pid === pid);
+      const launched = (await host.appInstances(target.bundle_id, { stage: sayOnce })).find((instance) => instance.pid === pid);
       stage(`start ${target.bundle_id}: running as pid ${pid} from ${launched?.path ?? "an unknown path"}`);
       return { state: "running" };
     },

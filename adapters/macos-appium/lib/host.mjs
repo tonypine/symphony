@@ -6,21 +6,28 @@
 // with the adapter. The grants they need are checked first: one missing is an environment_fault
 // naming it, never a hang.
 import { execFile, spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
-import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
+import { closeSync, openSync, rmSync } from "node:fs";
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { AdapterError } from "./errors.mjs";
 
-// Where scripts/qa-vm/provision.sh builds WebDriverAgentMac, from the Mac2 driver this folder pins
+// Where the host's provisioning builds WebDriverAgentMac (`symphony-agent provision-desktop` on a host
+// VM, scripts/qa-vm/provision.sh --appium-mac2 on the CI VM), from the Mac2 driver this folder pins
 // (package.json): one build per driver version, never rebuilt.
 export const WDA_ROOT = "/opt/symphony/wda-mac/5.3.0";
 const STARTUP_TIMEOUT_MS = 90_000;
 const POLL_MS = 500;
-const PROVISION = "provision it with scripts/qa-vm/provision.sh";
-// The grants the host's provisioning recorded (scripts/qa-vm/provision.sh): each true, false, or
-// {"unknown": <why>} when it could not read the system TCC database.
-export const GRANTS_FILE = "/var/db/symphony-agent/grants.json";
+// What a person does about a host that lacks what the adapter needs: a host VM gets it all from its
+// provisioning, the CI VM from the script.
+export const PROVISIONING_HINT =
+  "a host VM gets it from its provisioning (symphony-agent provision-desktop): recreate the host VM; " +
+  "on the CI VM, run scripts/qa-vm/provision.sh --appium-mac2";
+// The grants the host's provisioning recorded (symphony-agent provision-desktop, or
+// scripts/qa-vm/provision.sh on the CI VM): each true, false, or {"unknown": <why>} when the script
+// could not read the system TCC database.
+export const GRANTS_FILE = "/var/db/symphony-desktop-grants.json";
 
 export function freePort() {
   return new Promise((resolve, reject) => {
@@ -56,16 +63,25 @@ export async function checkAutomationMode(runTool = run) {
   throw new AdapterError(
     "environment_fault",
     `Automation Mode needs a password on this Mac (automationmodetool: ${answer.trim() || "no answer"}); ` +
-      `run automationmodetool enable-automationmode-without-authentication, or ${PROVISION}`,
+      `run automationmodetool enable-automationmode-without-authentication, or ${PROVISIONING_HINT}`,
     "automation-mode-grant",
   );
 }
 
+// The grants the host recorded; none when it recorded none (no file). A file that is there but does
+// not read or parse is an environment_fault naming the file and why, never taken for "no grant".
 export async function grants(file = GRANTS_FILE) {
+  let text;
   try {
-    return JSON.parse(await readFile(file, "utf8"));
-  } catch {
-    return {};
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return {};
+    throw new AdapterError("environment_fault", `the host's grants file ${file} could not be read: ${error?.message ?? error}; ${PROVISIONING_HINT}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new AdapterError("environment_fault", `the host's grants file ${file} is not JSON: ${error?.message ?? error}; ${PROVISIONING_HINT}`);
   }
 }
 
@@ -77,8 +93,8 @@ export function checkScreenCapture(recorded) {
   if (state === true) return;
   const why =
     state?.unknown !== undefined
-      ? `its provisioning could not read the grant (${state.unknown}); give it by hand in System Settings, then run provision.sh --record-grant screen-capture`
-      : PROVISION;
+      ? `its provisioning could not read the grant (${state.unknown}); give it by hand in System Settings, then run scripts/qa-vm/provision.sh --record-grant screen-capture`
+      : PROVISIONING_HINT;
   throw new AdapterError(
     "environment_fault",
     `WebDriverAgentMac has no Screen Recording grant on this Mac, so its pictures would show only the desktop: ${why}`,
@@ -91,7 +107,7 @@ export async function xctestrun(root = WDA_ROOT) {
   const products = join(root, "Build", "Products");
   const files = await readdir(products).catch(() => []);
   const found = files.find((file) => file.endsWith(".xctestrun"));
-  if (!found) throw new AdapterError("environment_fault", `WebDriverAgentMac is not built at ${root}: ${PROVISION}`, "webdriveragent-mac");
+  if (!found) throw new AdapterError("environment_fault", `WebDriverAgentMac is not built at ${root}: ${PROVISIONING_HINT}`, "webdriveragent-mac");
   return join(products, found);
 }
 
@@ -186,40 +202,144 @@ export function appiumArguments({ folder, appiumPort }) {
   ];
 }
 
-export async function startServers({ folder, logs, stage = () => {}, wdaRoot = WDA_ROOT, timeoutMs = STARTUP_TIMEOUT_MS }) {
+// A writable Appium home for one session, in the temporary folder of the user the adapter runs as:
+// its package.json and a link to each of the adapter folder's packages. Appium needs its home
+// writable (it keeps its extension manifest there, with each driver's absolute path), and the
+// adapter folder is the host's cache, root's and read-only, at a path the artifact's build never
+// knew; so Appium writes the manifest here, naming the drivers by these links.
+// onMade is called with the session's folder as soon as it exists, before anything else can fail, so
+// the caller removes it whatever happens next.
+export async function prepareAppiumHome(folder, { parent = tmpdir(), onMade = () => {} } = {}) {
+  const made = await mkdtemp(join(parent, "symphony-appium-"));
+  onMade(made);
+  const home = join(made, "home");
+  const packages = join(home, "node_modules");
+  await mkdir(packages, { recursive: true });
+  await copyFile(join(folder, "package.json"), join(home, "package.json"));
+  for (const entry of await readdir(join(folder, "node_modules"))) {
+    if (entry !== ".cache") await symlink(join(folder, "node_modules", entry), join(packages, entry));
+  }
+  return home;
+}
+
+// The sessions' servers being started or running, each by its killNow (startServers).
+const starting = new Set();
+
+// Kills what every session's servers started and removes what they made, at once, without waiting
+// for a start in progress: for a signal that ends the adapter (bin/adapter.mjs). A kill or removal
+// that fails is said in stage, and left to leftovers.mjs, whose record names it.
+export function killServersNow(stage = () => {}) {
+  for (const killNow of starting) {
+    try {
+      killNow();
+    } catch (error) {
+      stage(`servers: could not end at once what a session started: ${error?.message ?? error}`);
+    }
+  }
+}
+
+// The file in a session's logs that says what it started and made: {wdaRoot, wdaPort, xctestrun,
+// xcodebuild, wdaRunner, appiumPort, appium, appiumHome}, pids and paths, null until started or made.
+export const SERVERS_RECORD = "servers.json";
+
+// runTool, waitForAnswer and spawnChild are the tools it runs, waits and starts with; tests give
+// their own.
+export async function startServers({
+  folder,
+  logs,
+  stage = () => {},
+  wdaRoot = WDA_ROOT,
+  timeoutMs = STARTUP_TIMEOUT_MS,
+  runTool = run,
+  waitForAnswer = waitFor,
+  spawnChild = child,
+}) {
   stage("servers: checking Automation Mode");
-  await checkAutomationMode();
+  await checkAutomationMode(runTool);
   const testRun = await xctestrun(wdaRoot);
   const wdaPort = await freePort();
   const startedAt = Date.now();
-  const planned = await testRunOnPort({ testRun, host: "127.0.0.1", port: wdaPort, folder: logs });
+  const planned = await testRunOnPort({ testRun, host: "127.0.0.1", port: wdaPort, folder: logs, runTool });
+  // The session's own runner: known by its pid once WebDriverAgentMac answers (findOwnRunner), else
+  // by the port in its environment (endOwnRunner).
+  const runner = { port: wdaPort, own: null };
   const results = join(logs, `wda-${startedAt}.xcresult`);
   stage(`servers: starting WebDriverAgentMac on 127.0.0.1:${wdaPort} (${planned})`);
-  const wda = child(
+  const wda = spawnChild(
     "/usr/bin/xcodebuild",
     ["test-without-building", "-xctestrun", planned, "-destination", "platform=macOS", "-resultBundlePath", results],
     process.env,
     join(logs, "xcodebuild.log"),
   );
   const children = [wda];
-  const stop = () => children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+  // What the session started and made, kept in the session's logs (SERVERS_RECORD) as it goes, so
+  // what an adapter killed before its stop left can be found and ended (leftovers.mjs).
+  const record = { wdaRoot, wdaPort, xctestrun: planned, xcodebuild: wda.pid ?? null, wdaRunner: null, appiumPort: null, appium: null, appiumHome: null };
+  // A signal ends the adapter at once (killServersNow): what started is killed, what was made
+  // removed, whether the start is over or not. It is registered as soon as xcodebuild runs, before
+  // anything else is awaited.
+  const killNow = () => {
+    children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+    if (runner.own) kill(runner.own);
+    if (record.appiumHome) rmSync(record.appiumHome, { recursive: true, force: true });
+  };
+  starting.add(killNow);
+  // Each keep writes the whole record to a file of its own, then renames it over the record, one
+  // after another: a reader never sees half a record.
+  let kept = Promise.resolve();
+  const keep = () => {
+    const file = join(logs, SERVERS_RECORD);
+    const snapshot = JSON.stringify(record);
+    kept = kept
+      .then(() => writeFile(`${file}.partial`, snapshot))
+      .then(() => rename(`${file}.partial`, file))
+      .catch((error) => stage(`servers: could not keep what the session started: ${error?.message ?? error}`));
+    return kept;
+  };
+  await keep();
+  // What the session made besides its servers (its Appium home), removed when they stop.
+  const removals = [];
+  // The test runner app XCTest launched for WebDriverAgentMac is no child of xcodebuild's (launchd
+  // starts it), so it is ended by its pid (endOwnRunner): nothing of the session outlives it, and
+  // nothing else of the desktop user (another session's runner among them) is touched.
+  const stop = async () => {
+    starting.delete(killNow);
+    children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+    await endOwnRunner({ ...runner, wdaRoot, stage, runTool });
+    for (const remove of removals.splice(0)) {
+      await remove().catch((error) => stage(`servers: could not remove the session's Appium home: ${error?.message ?? error}`));
+    }
+  };
   try {
-    await waitFor(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
+    await waitForAnswer(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
     stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
+    runner.own = await findOwnRunner({ port: wdaPort, wdaRoot, stage, runTool });
+    record.wdaRunner = runner.own;
+    await keep();
     const appiumPort = await freePort();
-    const appium = child(
+    record.appiumPort = appiumPort;
+    const appiumHome = await prepareAppiumHome(folder, {
+      onMade: (made) => {
+        removals.push(() => rm(made, { recursive: true, force: true }));
+        record.appiumHome = made;
+        keep();
+      },
+    });
+    const appium = spawnChild(
       process.execPath,
       appiumArguments({ folder, appiumPort }),
-      { ...process.env, APPIUM_HOME: folder },
+      { ...process.env, APPIUM_HOME: appiumHome },
       join(logs, "appium.log"),
     );
     children.push(appium);
-    await waitFor(`http://127.0.0.1:${appiumPort}/status`, appium, "The Appium server", timeoutMs);
+    record.appium = appium.pid ?? null;
+    await keep();
+    await waitForAnswer(`http://127.0.0.1:${appiumPort}/status`, appium, "The Appium server", timeoutMs);
     stage(`servers: the Appium server answered on 127.0.0.1:${appiumPort} after ${Date.now() - startedAt} ms`);
     return { appiumPort, wdaUrl: `http://127.0.0.1:${wdaPort}`, stop };
   } catch (error) {
     stage(`servers: failed: ${error?.detail ?? error?.message ?? error}`);
-    stop();
+    await stop();
     throw error;
   }
 }
@@ -227,23 +347,105 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
 // Every running copy of the app with bundleId, {pid, path}, as Launch Services lists them
 // (`lsappinfo list`; `lsappinfo info <bundle id>` answers for another app on some releases): one
 // copy per registered build can run at once, and the driver ends them all.
-export async function appInstances(bundleId, runTool = run) {
-  const answer = await runTool("/usr/bin/lsappinfo", ["list"]).catch(() => "");
+// A listing that fails reads as no copy running, and is said in stage (the driver says each distinct
+// failure once a session).
+export async function appInstances(bundleId, { runTool = run, stage = () => {} } = {}) {
+  const apps = await runningApps(runTool).catch((error) => {
+    stage(`Launch Services did not list the running apps (lsappinfo: ${error?.message ?? error}); the app is taken for not running`);
+    return [];
+  });
+  return apps.filter((app) => app.bundleId === bundleId).map(({ pid, path }) => ({ pid, path }));
+}
+
+// Every app Launch Services lists running: {pid, path, bundleId}.
+async function runningApps(runTool) {
+  const answer = await runTool("/usr/bin/lsappinfo", ["list"]);
   return answer
     .split(/^\s*\d+\) /m)
-    .filter((block) => block.includes(`bundleID="${bundleId}"`))
-    .map((block) => ({ pid: /\bpid = (\d+)/.exec(block)?.[1], path: /bundle path="([^"]*)"/.exec(block)?.[1] ?? null }))
-    .filter((instance) => instance.pid)
-    .map((instance) => ({ ...instance, pid: Number(instance.pid) }));
+    .map((block) => ({
+      pid: /\bpid = (\d+)/.exec(block)?.[1],
+      path: /bundle path="([^"]*)"/.exec(block)?.[1] ?? null,
+      bundleId: /bundleID="([^"]*)"/.exec(block)?.[1] ?? null,
+    }))
+    .filter((app) => app.pid)
+    .map((app) => ({ ...app, pid: Number(app.pid) }));
 }
 
-export async function appPids(bundleId, runTool = run) {
-  return (await appInstances(bundleId, runTool)).map((instance) => instance.pid);
+// The pids of the running apps whose bundle is under folder. A listing that fails rejects.
+export async function appPidsUnder(folder, runTool = run) {
+  return (await runningApps(runTool)).filter((app) => app.path?.startsWith(`${folder}/`)).map((app) => app.pid);
 }
 
-// The pid of the app with bundleId, the copy launched last; null when it does not run.
-export async function appPid(bundleId, runTool = run) {
-  return (await appPids(bundleId, runTool)).at(-1) ?? null;
+// The pid of the process listening on the loopback port, the adapter's user's own (lsof lists no
+// other user's sockets to it). It rejects when lsof fails or names no one.
+export async function listeningPid(port, runTool = run) {
+  const answer = await runTool("/usr/sbin/lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]);
+  const pid = Number(answer.split("\n")[0]);
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`lsof named no process listening on ${port}: ${JSON.stringify(answer)}`);
+  return pid;
+}
+
+// The session's runner, the process listening on its port (listeningPid), taken for it only when it
+// is a runner under wdaRoot; otherwise, or when it cannot be found, none, said in stage.
+export async function findOwnRunner({ port, wdaRoot, stage = () => {}, runTool = run }) {
+  try {
+    const pid = await listeningPid(port, runTool);
+    if ((await appPidsUnder(wdaRoot, runTool)).includes(pid)) return pid;
+    stage(`servers: the process listening on ${port} (pid ${pid}) is no WebDriverAgentMac runner under ${wdaRoot}, so it is not taken for the session's`);
+  } catch (error) {
+    stage(`servers: could not find WebDriverAgentMac's runner listening on ${port}: ${error?.message ?? error}`);
+  }
+  return null;
+}
+
+// Ends the session's own WebDriverAgentMac runner, and nothing it cannot prove is its own: the pid
+// that listened on the session's port (own), when it is still a runner under wdaRoot (a pid since
+// reused is not), or, with no such pid, each runner under wdaRoot whose environment says
+// USE_PORT=<port>, the port the session's test run gave it (testRunOnPort): a sibling session's,
+// started at the same time, has its own port. A runner whose environment does not read, or a
+// listing that fails, ends nothing, said in stage. It answers the pids ended.
+export async function endOwnRunner({ own, port, wdaRoot, stage = () => {}, runTool = run, end = kill }) {
+  let runners;
+  try {
+    runners = await appPidsUnder(wdaRoot, runTool);
+  } catch (error) {
+    stage(`servers: could not list WebDriverAgentMac's runners, so none is ended: ${error?.message ?? error}`);
+    return [];
+  }
+  if (own) {
+    if (runners.includes(own)) {
+      end(own);
+      return [own];
+    }
+    stage(`servers: WebDriverAgentMac's runner, pid ${own}, is no longer a runner under ${wdaRoot}, so it is not ended`);
+    return [];
+  }
+  const ended = [];
+  for (const pid of runners) {
+    try {
+      const environment = await runTool("/bin/ps", ["-E", "-ww", "-o", "command=", "-p", String(pid)]);
+      if (new RegExp(`(^|\\s)USE_PORT=${port}(\\s|$)`).test(environment)) {
+        end(pid);
+        ended.push(pid);
+      }
+    } catch (error) {
+      stage(`servers: could not read runner ${pid}'s environment, so it is not ended: ${error?.message ?? error}`);
+    }
+  }
+  return ended;
+}
+
+export async function appPids(bundleId, options = {}) {
+  return (await appInstances(bundleId, options)).map((instance) => instance.pid);
+}
+
+// The pid of the app with bundleId, the copy launched last; null when it does not run. A listing
+// that fails is an environment_fault: the app's pid is not known, which is not the app gone.
+export async function appPid(bundleId, { runTool = run } = {}) {
+  const apps = await runningApps(runTool).catch((error) => {
+    throw new AdapterError("environment_fault", `Launch Services did not list the running apps, so ${bundleId}'s pid is not known (lsappinfo: ${error?.message ?? error})`);
+  });
+  return apps.filter((app) => app.bundleId === bundleId).at(-1)?.pid ?? null;
 }
 
 export function alive(pid) {
@@ -302,7 +504,7 @@ export function startedEarly(start) {
     async stop() {
       const started = await pending?.catch(() => null);
       pending = null;
-      started?.stop();
+      await started?.stop();
     },
   };
 }

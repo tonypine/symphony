@@ -179,20 +179,29 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	executable := adaptersDir + "/" + relative + "/bin/adapter"
 	command := exec.Command("docker", "exec", "-i", "-u", sandboxUser, "-w", adaptersDir+"/"+relative, l.container,
 		"setsid", "sh", "-c", adapterScript, "adapter", pidFile, session.EvidenceDir, executable)
+	stdout, err := uisession.NewAdapterOutput(command)
+	if err != nil {
+		return nil, err
+	}
 	stdin, err := command.StdinPipe()
 	if err != nil {
+		stdout.Started(err)
 		return nil, err
 	}
-	stdout, err := command.StdoutPipe()
+	stderr := &uisession.Tail{}
+	command.Stderr = stderr
+	// A process the adapter started may keep its stderr open past its end: Wait reads it that long
+	// at most.
+	command.WaitDelay = stderrDrainGrace
+	err = command.Start()
+	stdout.Started(err)
 	if err != nil {
 		return nil, err
 	}
-	if err := command.Start(); err != nil {
-		return nil, err
-	}
-	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout, container: l.container, pidFile: pidFile, done: make(chan struct{})}
+	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, container: l.container, pidFile: pidFile, done: make(chan struct{})}
 	go func() {
 		process.waitErr = command.Wait()
+		stdout.Ended()
 		close(process.done)
 	}()
 	return process, nil
@@ -207,11 +216,15 @@ const adapterScript = `echo $$ > "$1"; evidence="$2" executable="$3"; set --; ` 
 	`eval "[ -n \"\${$name+set}\" ] && set -- \"\$@\" \"$name=\$$name\""; done; ` +
 	`exec env -i "$@" UI_EVIDENCE_DIR="$evidence" "$executable"`
 
+// stderrDrainGrace is how long an adapter's stderr is read past its end.
+const stderrDrainGrace = time.Second
+
 // adapterProcess is an adapter running in a container through `docker exec -i`.
 type adapterProcess struct {
 	command   *exec.Cmd
 	stdin     io.WriteCloser
 	stdout    io.Reader
+	stderr    *uisession.Tail
 	container string
 	pidFile   string
 	done      chan struct{}
@@ -221,6 +234,7 @@ type adapterProcess struct {
 func (p *adapterProcess) Stdin() io.WriteCloser { return p.stdin }
 func (p *adapterProcess) Stdout() io.Reader     { return p.stdout }
 func (p *adapterProcess) Wait() error           { <-p.done; return p.waitErr }
+func (p *adapterProcess) Stderr() string        { return p.stderr.String() }
 
 // Stop closes the adapter's stdin, which ends a protocol session, and waits a moment; then kills
 // its whole session in the container (killing the docker client alone would leave it running).

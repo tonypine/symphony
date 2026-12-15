@@ -642,15 +642,16 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A live session is asked its status, when it was started in the settings asked for; otherwise
   # the app environment starts, a session opens and the adapter starts the app from the product's
-  # target, in those settings.
+  # target, in those settings. A session that ended (its adapter gone) is closed and replaced.
   defp start_session(state, product, catalog, {picks, launch} \\ {%{}, nil}) do
+    state = drop_ended_session(state, product)
     entry = state.sessions[product.name]
 
     cond do
-      entry && Process.alive?(entry.session) && Map.get(state.launched, product.name, %{}) != picks ->
+      entry && Map.get(state.launched, product.name, %{}) != picks ->
         {:halt, {:error, "app_running", "#{product.name} is running in other launch settings: stop it with ui_stop_app, then start it in these"}, state}
 
-      entry && Process.alive?(entry.session) ->
+      entry ->
         state |> request(entry, "status", %{}) |> continue_with(entry)
 
       true ->
@@ -663,6 +664,21 @@ defmodule SymphonyElixir.Runner.UiTools do
           state = %{state | launched: Map.put(state.launched, product.name, picks)}
           state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
         end
+    end
+  end
+
+  defp drop_ended_session(state, product) do
+    case state.sessions[product.name] do
+      %{session: session} ->
+        if Session.ended?(session) do
+          Session.close(session)
+          %{state | sessions: Map.delete(state.sessions, product.name)}
+        else
+          state
+        end
+
+      nil ->
+        state
     end
   end
 

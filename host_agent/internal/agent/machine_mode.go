@@ -48,8 +48,12 @@ var ErrNotPaired = errors.New("this machine is not paired yet")
 var errNoSettingsYet = errors.New("the host VM's settings are not chosen yet")
 
 // PrepareRetry is the wait before a VM that could not be prepared (its network, its creation) is
-// tried again.
+// tried again. A creation that keeps failing waits twice as long after each failure in a row, at
+// most MaxCreationRetry: each try clones, boots and provisions a VM for minutes.
 var PrepareRetry = 5 * time.Minute
+
+// MaxCreationRetry is the longest wait before a VM whose creation keeps failing is tried again.
+var MaxCreationRetry = 6 * time.Hour
 
 // The kind a machine's agent enrols as.
 const machineKind = "machine"
@@ -75,6 +79,12 @@ type machineState struct {
 	hostReported   bool
 	// madeAt is when this agent last made the VM (created or replaced it); zero before it did.
 	madeAt time.Time
+	// creating is set while this agent creates (or recreates) the VM: until the creation ends, a
+	// Mac's VM has no owner file yet and is this machine's all the same.
+	creating bool
+	// failedCreations is how many creations of the VM (a create or a recreate) failed in a row since
+	// the last that worked.
+	failedCreations int
 	// settings is what Symphony last said of the host VM's settings: at pairing, in a report's
 	// answer, in the answer to a change; nil before it has said anything.
 	settings *channel.VMSettings
@@ -112,11 +122,13 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 		defer stream.Done()
 		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.HandleVM(ctx, command) })
 	}()
-	defer stream.Wait()
+	// The command stream stops first (deferred last): it may hand the work a command until then.
 	defer a.machine.work.Wait()
+	defer stream.Wait()
+	// The start prepares the VM, beside the passes: a creation takes many minutes, and the machine
+	// reports all the while.
 	a.machine.changing.Lock()
-	a.PrepareVM(ctx)
-	a.machine.changing.Unlock()
+	a.prepareBeside(ctx)
 	for {
 		a.MachinePass(ctx)
 		select {
@@ -200,22 +212,37 @@ func (a *Agent) ChangeVMSettings(ctx context.Context, settings channel.Settings)
 }
 
 // keepSettings keeps what Symphony said of the host VM's settings, for the setup page, the status
-// page and the VM's creation. The first chosen settings of a VM not made yet have it made at once.
+// page and the VM's creation. Chosen settings that change while the VM is not made (the first ones,
+// or new ones after creations failed) have it made at once.
 func (a *Agent) keepSettings(settings *channel.VMSettings) {
 	if settings == nil {
 		return
 	}
 	a.machine.mu.Lock()
-	first := (a.machine.settings == nil || a.machine.settings.Current == nil) && settings.Current != nil
+	retry := a.retryCreationOnNewSettings(settings.Current)
 	a.machine.settings = settings
-	prepared := a.machine.prepared
 	a.machine.mu.Unlock()
 	if a.Board != nil {
 		a.Board.SawSettings(settings)
 	}
-	if first && !prepared {
+	if retry {
 		a.wakeUp()
 	}
+}
+
+// retryCreationOnNewSettings answers whether next, the settings Symphony says the VM has, are new
+// while the VM is not prepared: then the creation is due at once, its backoff forgotten, since the
+// settings may be what failed it (a disk too large for the machine). The caller holds machine.mu
+// and wakes the agent when it answers true (HandleVM does, for a vm.reconfigure).
+func (a *Agent) retryCreationOnNewSettings(next *channel.Settings) bool {
+	if next == nil || a.machine.prepared {
+		return false
+	}
+	if kept := a.machine.settings; kept != nil && kept.Current != nil && *kept.Current == *next {
+		return false
+	}
+	a.machine.nextPrepare, a.machine.failedCreations = time.Time{}, 0
+	return true
 }
 
 // currentSettings are the settings the host VM has (or is made with).
@@ -277,7 +304,7 @@ func (a *Agent) awaitPairing(ctx context.Context) error {
 // (with a fresh enrolment of its host from Symphony), replaces one made for another enrolment (an
 // earlier pairing, another Symphony: its notes name another machine) the same way, and asserts the
 // auto start of the VM made for this one. The caller holds machine.changing. A failure is reported
-// and tried again after PrepareRetry.
+// and tried again after PrepareRetry; a failed creation after its backoff (countFailedCreation).
 func (a *Agent) PrepareVM(ctx context.Context) {
 	err := a.prepareVM(ctx)
 	a.machine.mu.Lock()
@@ -290,10 +317,20 @@ func (a *Agent) PrepareVM(ctx context.Context) {
 		return
 	}
 	if err != nil {
-		a.machine.nextPrepare = time.Now().Add(PrepareRetry)
+		wait, counted := a.waitAfterFailure(err)
+		switch {
+		case counted:
+			err = fmt.Errorf("%w (try %d in a row that failed; next try in %s)", err, a.machine.failedCreations, wait)
+			a.machine.nextPrepare = time.Now().Add(wait)
+		case wait == 0:
+			err = fmt.Errorf("%w (the settings changed meanwhile; next try now, with them)", err)
+			a.machine.nextPrepare = time.Time{}
+		default:
+			a.machine.nextPrepare = time.Now().Add(wait)
+		}
 		a.machine.lastError = err.Error()
 		a.Board.SawVMError(err.Error())
-		a.Log.Printf("host VM: %v; again in %s", err, PrepareRetry)
+		a.Log.Printf("host VM: %v; again in %s", err, wait)
 		a.Board.Record("Could not prepare the host VM: "+err.Error(), "")
 		return
 	}
@@ -308,6 +345,46 @@ func (a *Agent) PrepareVM(ctx context.Context) {
 func (a *Agent) awaitHostReport() {
 	a.machine.seedPending, a.machine.reportBaseline, a.machine.hostReported = true, nil, false
 	a.Board.SawHostVMReport(false)
+}
+
+// creationError is a creation of the VM (a create or a recreate) that failed: tried again after a
+// backoff, not PrepareRetry. settings are those it made the VM with.
+type creationError struct {
+	err      error
+	settings hostvm.Settings
+}
+
+func (e *creationError) Error() string { return e.err.Error() }
+func (e *creationError) Unwrap() error { return e.err }
+
+// waitAfterFailure is how long the VM waits to be prepared again after err, and whether err is
+// one more creation failed in a row. A creation whose settings are no longer the VM's (new ones
+// came while it ran) counts for nothing: the new settings are tried at once (wait 0). The caller
+// holds machine.mu.
+func (a *Agent) waitAfterFailure(err error) (time.Duration, bool) {
+	var failed *creationError
+	if !errors.As(err, &failed) {
+		return PrepareRetry, false
+	}
+	if kept := a.machine.settings; kept != nil && kept.Current != nil && hostvm.Settings(*kept.Current) != failed.settings {
+		return 0, false
+	}
+	return a.countFailedCreation(), true
+}
+
+// countFailedCreation counts one more creation failed in a row and answers the wait before the
+// next: PrepareRetry, doubled for each earlier failure in the row, at most MaxCreationRetry. The
+// caller holds machine.mu.
+func (a *Agent) countFailedCreation() time.Duration {
+	a.machine.failedCreations++
+	wait := PrepareRetry
+	for range a.machine.failedCreations - 1 {
+		if wait >= MaxCreationRetry/2 {
+			return MaxCreationRetry
+		}
+		wait *= 2
+	}
+	return min(wait, MaxCreationRetry)
 }
 
 // errNoMachineID: the machine's identity names no host, so no VM can be told apart as its own.
@@ -350,9 +427,10 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
 	owner := hostvm.Owner{MachineID: machineID, HostID: enrolment.HostID}
+	defer a.markCreating()()
 	if !state.Exists {
 		if err := a.VM.Create(ctx, enrolment.UserData, settings, owner); err != nil {
-			return err
+			return &creationError{err, settings}
 		}
 		a.madeVM()
 		a.Log.Printf("created the host VM for host %s", enrolment.HostID)
@@ -360,7 +438,7 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 		return nil
 	}
 	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, owner); err != nil {
-		return err
+		return &creationError{err, settings}
 	}
 	a.madeVM()
 	a.Log.Printf("replaced the host VM made for machine %q with one for host %s", state.Owner.MachineID, enrolment.HostID)
@@ -368,11 +446,44 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	return nil
 }
 
-// madeVM records that the VM was made (created or replaced) now.
+// prepareBeside prepares the VM (PrepareVM) beside the passes, which go on reporting, and wakes
+// them once it is done, so the next report says how it went. The caller holds machine.changing,
+// which it hands over: it is released when the preparation ends. The agent's stop waits for it.
+func (a *Agent) prepareBeside(ctx context.Context) {
+	a.machine.work.Add(1)
+	go func() {
+		defer a.machine.work.Done()
+		a.PrepareVM(ctx)
+		a.machine.changing.Unlock()
+		a.wakeUp()
+	}()
+}
+
+// isCreating is whether this agent is creating the VM now.
+func (a *Agent) isCreating() bool {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.machine.creating
+}
+
+// markCreating marks the VM as being created by this agent, until the function it answers is called.
+func (a *Agent) markCreating() (done func()) {
+	a.machine.mu.Lock()
+	a.machine.creating = true
+	a.machine.mu.Unlock()
+	return func() {
+		a.machine.mu.Lock()
+		a.machine.creating = false
+		a.machine.mu.Unlock()
+	}
+}
+
+// madeVM records that the VM was made (created or replaced) now: no creation failed since.
 func (a *Agent) madeVM() {
 	a.machine.mu.Lock()
 	defer a.machine.mu.Unlock()
 	a.machine.madeAt = time.Now()
+	a.machine.failedCreations = 0
 }
 
 // madeVMSince is whether the VM was made after since.
@@ -395,20 +506,24 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	a.machine.mu.Lock()
 	due := !a.machine.prepared && !time.Now().Before(a.machine.nextPrepare)
 	a.machine.mu.Unlock()
-	// A change in progress (a recreate) is not waited for: the pass reports meanwhile.
+	// A change in progress (a recreate, a creation) is not waited for: the pass reports meanwhile.
 	if due && a.machine.changing.TryLock() {
-		a.PrepareVM(ctx)
-		a.machine.changing.Unlock()
+		a.prepareBeside(ctx)
 	}
 
 	hostVM := manifest.HostVM{State: "Missing"}
+	// A creation may end while the VM is inspected: one that ran before or after it still owns the
+	// VM that Inspect saw without an owner.
+	creating := a.isCreating()
 	state, err := a.VM.Inspect(ctx)
+	creating = a.isCreating() || creating
 	ownerID := a.machineID()
 	switch {
 	case err != nil:
 		a.Log.Printf("host VM: %v", err)
 		hostVM.State = "Unknown"
-	case state.Exists && (ownerID == "" || state.Owner.MachineID != ownerID):
+	// A VM this agent is creating is its own before its owner is written.
+	case state.Exists && !creating && (ownerID == "" || state.Owner.MachineID != ownerID):
 		// Not this pairing's VM: it is replaced, and none of its figures are this machine's host VM's.
 		hostVM.State = status.ForeignVM
 		state = hostvm.State{Exists: true, State: status.ForeignVM}
@@ -527,6 +642,9 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 	a.machine.work.Add(1)
 	go func() {
 		defer a.machine.work.Done()
+		// The pass is woken once the change is over and changing is free: it reports what the
+		// change did, and makes a VM it left missing at once when new settings made that due.
+		defer a.wakeUp()
 		a.machine.changing.Lock()
 		defer a.machine.changing.Unlock()
 		// A VM made while the recreate waited (the start's replacement) is the new VM it asked for.
@@ -570,7 +688,8 @@ func (a *Agent) changeVM(ctx context.Context, step, reason string, settings chan
 }
 
 // recordOutcome keeps how step ended for the next report. A recreate that failed may have removed
-// the VM: the VM is prepared again (created when missing) after PrepareRetry. One that worked made a
+// the VM: the VM is prepared again (created when missing) after PrepareRetry, or after the backoff
+// of a creation that failed (countFailedCreation). One that worked made a
 // new seed.
 func (a *Agent) recordOutcome(step string, err error) {
 	outcome := &manifest.HostVMCommand{Type: step, OK: err == nil}
@@ -585,7 +704,10 @@ func (a *Agent) recordOutcome(step string, err error) {
 	}
 	if err != nil {
 		a.machine.prepared = false
-		a.machine.nextPrepare = time.Now().Add(PrepareRetry)
+		a.machine.nextPrepare = time.Time{}
+		if wait, _ := a.waitAfterFailure(err); wait > 0 {
+			a.machine.nextPrepare = time.Now().Add(wait)
+		}
 		return
 	}
 	a.awaitHostReport()
@@ -603,8 +725,9 @@ func (a *Agent) recreate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
+	defer a.markCreating()()
 	if err := a.VM.Recreate(ctx, enrolment.UserData, settings, hostvm.Owner{MachineID: a.machineID(), HostID: enrolment.HostID}); err != nil {
-		return err
+		return &creationError{err, settings}
 	}
 	a.madeVM()
 	return nil
@@ -624,6 +747,8 @@ func (a *Agent) reconfigure(ctx context.Context, settings channel.Settings) erro
 		}
 	}
 	a.machine.mu.Lock()
+	// The VM made due is made by the pass HandleVM wakes once the change lock is free.
+	a.retryCreationOnNewSettings(&settings)
 	kept := channel.VMSettings{}
 	if a.machine.settings != nil {
 		kept = *a.machine.settings
