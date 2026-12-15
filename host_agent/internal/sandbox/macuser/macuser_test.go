@@ -95,6 +95,9 @@ dseditgroup)
   exit 0 ;;
 stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
 pkill) exit 1 ;;
+# The port's holder: <root>/s/lsof and <root>/s/ps say it; none listens without them.
+lsof) [ -f "$state/lsof-fails" ] && exit 2; cat "$state/lsof" 2> /dev/null || exit 1; exit 0 ;;
+ps) cat "$state/ps" 2> /dev/null || exit 1; exit 0 ;;
 xcodebuild) printf 'Xcode 26.1\nBuild version 17B55\n'; exit 0 ;;
 launchctl)
   case "$*" in *"/swift -")
@@ -196,7 +199,7 @@ func newFixture(t *testing.T) *fixture {
 	tools := Tools{}
 	for name, field := range map[string]*string{
 		"sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "id": &tools.ID, "chown": &tools.Chown,
-		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl,
+		"chmod": &tools.Chmod, "stat": &tools.Stat, "pkill": &tools.Pkill, "launchctl": &tools.Launchctl, "lsof": &tools.Lsof, "ps": &tools.Ps,
 		"taskpolicy": &tools.Taskpolicy, "sandbox-exec": &tools.SandboxExec, "xcodebuild": &tools.Xcodebuild, "swift": &tools.Swift,
 		"mise": &tools.Mise, "defaults": &tools.Defaults, "createhomedir": &tools.Createhomedir,
 		"dseditgroup": &tools.Dseditgroup, "ioreg": &tools.Ioreg,
@@ -596,7 +599,13 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 	env := waitFor(t, filepath.Join(f.state, "env"))
 	home := filepath.Join(f.driver.HomeRoot, user)
 	argv := f.argv(t)
-	launch := argv[len(argv)-1]
+	// The runner's launch; its end's pkill may come after it.
+	launch := ""
+	for _, line := range argv {
+		if strings.HasPrefix(line, "launchctl asuser") {
+			launch = line
+		}
+	}
 	matches, _ := filepath.Glob(filepath.Join(home, ".symphony-spec-*.json"))
 	if len(matches) != 1 {
 		t.Fatalf("spec files %v", matches)

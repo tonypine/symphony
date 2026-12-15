@@ -10,6 +10,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
+  alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
+  alias SymphonyElixir.UiDriver.Session
 
   # A harness that runs no agent: each turn calls the test's `script` with the prompt, the session's
   # options (the forwarded tools among them) and the turn's.
@@ -962,6 +964,76 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
 
     assert run_walk(%{context | spec: %{spec | "kind" => "implementation"}}, script) == {:done, :handed_off}
+  end
+
+  describe "a QA pass's apps when the walk ends" do
+    # A server that takes a second to go once told to: an end that did not wait for it would find it
+    # still running.
+    @slow_server "echo $$ > server.pid; trap 'sleep 1; exit 0' TERM; while :; do sleep 0.1; done"
+
+    defp app_spec(context) do
+      app = %{"start" => %{"run" => @slow_server, "source" => "package.json"}, "foreground" => true, "ready" => "test -f server.pid"}
+      web = %{"name" => "Web", "kind" => "frontend", "platform" => "web", "path" => ".", "source" => "package.json", "app" => app, "ui" => %{"target" => %{"base_url" => "http://web.test"}}}
+      manifest = %{context.spec["manifest"] | "version" => 6, "status" => "empty", "products" => [web]}
+      %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
+    end
+
+    # The pass's sessions open on a fake adapter, and the app environment keeps its records here.
+    defp app_options(context, script) do
+      fake = FixtureApp.start(evidence_directory: Path.join(context.root, "evidence"))
+
+      open_session = fn _product ->
+        {:ok, session} = Session.open(fake.connect)
+        {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
+      end
+
+      Keyword.put(walk_options(context, script), :ui_sessions_options, open_session: open_session, app_options: [records_dir: Path.join(context.root, "records")])
+    end
+
+    defp server_alive?(context) do
+      pid = context.workspace |> Path.join("server.pid") |> File.read!() |> String.trim()
+      match?({_output, 0}, System.cmd("kill", ["-0", "--", "-#{pid}"], stderr_to_stdout: true))
+    end
+
+    test "a walk that hands off has stopped every app its pass started by the time it reports run.finished", context do
+      test = self()
+
+      script = fn "code", _prompt, session, _turn_options ->
+        assert %{"success" => true} = session.options[:runner_tools].call.("ui_start_app", %{})
+        send(test, {:running, server_alive?(context)})
+        record_step(session, "code", %{outcome: "passed"})
+      end
+
+      spec = app_spec(context)
+      assert Walk.run(spec, app_options(context, script)) == {:done, :handed_off}
+      assert_received {:running, true}
+      refute server_alive?(context)
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}} = List.last(ReportBuffer.journal(context.names.buffer))
+    end
+
+    test "a stopped walk has stopped every app its pass started by the time it reports run.finished", context do
+      test = self()
+
+      script = fn "code", _prompt, session, _turn_options ->
+        assert %{"success" => true} = session.options[:runner_tools].call.("ui_start_app", %{})
+        send(test, :working)
+        Process.sleep(:infinity)
+      end
+
+      options = app_options(context, script)
+      task = Task.async(fn -> Walk.run(app_spec(context), options) end)
+      Agent.update(context.walker, fn _old -> task.pid end)
+      assert_receive :working, 10_000
+      assert server_alive?(context)
+
+      capture_log(fn ->
+        send_line(context.control, %{type: "stop"})
+        assert Task.await(task, 10_000) == {:stopped, "code"}
+      end)
+
+      refute server_alive?(context)
+      assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped"}} = List.last(ReportBuffer.journal(context.names.buffer))
+    end
   end
 
   # The host agent's app services, as the walk asks for them: each call told to the test.

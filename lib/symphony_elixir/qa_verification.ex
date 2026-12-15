@@ -654,14 +654,20 @@ defmodule SymphonyElixir.QaVerification do
   `outcome` (a pass's result) with the block of what its host could not give it
   (`SymphonyElixir.RemoteRuns.HostFaults.block/1`, nil for none): a block the agent gave no cause
   of takes the host's fault as its cause, the fault's reason leading and the agent's own account of
-  the block beside it. Any other outcome is left as it is.
+  the block beside it. A port held on the host leads even a block that names its own cause (a
+  failed `Build the app` step), since it caused it; a block that needs a person keeps its own. Any other outcome is left as it is.
   """
   @spec with_host_fault(map(), map() | nil) :: map()
   def with_host_fault(%{verdict: :blocked} = outcome, %{} = fault) do
-    if own_block?(outcome), do: outcome, else: Map.merge(outcome, %{fault | reason: beside_agent_reason(fault.reason, Map.get(outcome, :reason))})
+    if needs_person?(outcome) or (own_block?(outcome) and not port_held?(fault)),
+      do: outcome,
+      else: Map.merge(outcome, %{fault | reason: beside_agent_reason(fault.reason, Map.get(outcome, :reason))})
   end
 
   def with_host_fault(outcome, _fault), do: outcome
+
+  # A port held on the host is the cause of what failed after it, a step's own cause included.
+  defp port_held?(fault), do: match?({:qa_host_fault, "port", _product, _detail}, Map.get(fault, :cause))
 
   defp beside_agent_reason(reason, agent), do: if(is_binary(agent) and String.trim(agent) not in ["", reason], do: "#{reason} (the QA agent: #{agent})", else: reason)
 
