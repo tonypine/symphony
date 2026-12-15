@@ -270,8 +270,18 @@ enrolment so the first boot window does not time the download), given its cores,
 provisioned through the guest agent (`tart exec`) with the script of `POST /agent/host_vm/enrolment`
 (`platform` `macos`): it writes the token and address, installs mise at `/opt/homebrew/bin/mise` when
 missing, joins the tailnet, downloads the agent, has it make the desktop user (`symphony-desktop`, a
-standard hidden user macOS logs in at boot, which desktop jobs and UI sessions run as) and installs it as
-a launchd daemon; the machine then restarts the VM, so the desktop user logs in and the daemon starts at
+standard hidden user macOS logs in at boot, which desktop jobs and UI sessions run as), then has it
+provision, once, what the macOS UI adapter's sessions and desktop jobs need beyond that user
+(`symphony-agent provision-desktop`, `macuser.Driver.ProvisionDesktop`: Node 22 in mise's shared installs,
+Automation Mode without authentication, WebDriverAgentMac built from the adapter's pinned Mac2 driver at
+`/opt/symphony/wda-mac/<version>` and signed with the VM's own certificate, its Accessibility and Screen
+Recording grants in the system TCC database, `/var/db/symphony-agent/grants.json`, and the desktop user's pf
+anchor), and installs it as a launchd daemon. A step that fails ends the script (`set -eu`) with the step,
+the command, its exit status and the tail of its stderr and stdout as the last lines of its output, which
+the machine's `tart exec` error keeps (its last 8000 bytes) and reports as the step's error
+(`host_vm.last_command` for a recreate, the report's `error` for a first creation). No timeout bounds the
+script but the agent's own (`provision-desktop` stops itself after 45 minutes); WebDriverAgentMac's build
+takes several minutes; the machine then restarts the VM, so the desktop user logs in and the daemon starts at
 that boot. The agent keeps the desktop user and its auto-login at every start too. The VM's owner is kept in a
 file beside it in place of Hyper-V's notes. The disk setting never goes below the image's disk nor the disk
 the VM reports (the report's `host_vm` `image_disk_gb` and `disk_gb`, `HostVmSettings.limits/1`): tart only
