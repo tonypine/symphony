@@ -19,10 +19,16 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
       gives are Symphony's (`{:qa_host_fault, kind, product, detail}`, the `qa_environment`
       component).
 
-  When a pass met several, the one a person must clear comes first, then the app's.
+    * A port the app's server needs, held on the host by a process Symphony could not stop (a
+      `port` fault, `{:qa_host_fault, "port", product, detail}`, the detail naming the port and the
+      process): Symphony's, and the cause of whatever else failed after it (an adapter that never
+      saw its app, an app that did not start), so it leads `SymphonyElixir.QaVerification`'s block.
+
+  When a pass met several, the one a person must clear comes first, then a held port, then the
+  app's.
   """
 
-  @order %{"grant" => 0, "secret" => 0, "app" => 1}
+  @order %{"grant" => 0, "secret" => 0, "port" => 1, "app" => 2}
 
   @typedoc "One fault as the run reported it: `kind`, `product`, `detail`; for a grant `grant`, for missing secrets `secrets`."
   @type fault :: map()
@@ -81,6 +87,11 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
   defp fault_block(%{kind: "secret", secrets: [_ | _] = secrets} = fault) do
     reason = "the QA run holds no value for the secrets #{Enum.join(secrets, ", ")} that #{fault.product} needs"
     %{reason: reason, cause: {:qa_host_secrets, secrets, fault.product}, needs_person: true}
+  end
+
+  defp fault_block(%{kind: "port"} = fault) do
+    reason = "a port on the QA host was still held, so #{fault.product}'s app environment could not start: #{fault.detail}"
+    %{reason: reason, cause: {:qa_host_fault, "port", fault.product, fault.detail}, needs_person: false}
   end
 
   defp fault_block(%{kind: "app"} = fault) do

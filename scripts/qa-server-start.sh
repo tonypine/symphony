@@ -115,6 +115,8 @@ export SYMPHONY_BAR_QA_ROOT="$root" SYMPHONY_QA_OPENROUTER_URL="$stub_url" OPENC
 # A Symphony agent environment turns the orchestrator and its HTTP server off; no token for Linear
 # or GitHub crosses over, and `gh` is the stand-in.
 unset SYMPHONY_AGENT_RUNTIME SYMPHONY_DISABLE_ORCHESTRATOR LINEAR_API_KEY GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN
-export PATH="$root/bin:$PATH" SYMPHONY_STATE_ROOT="$root/state"
+# No HTTPS listener for hosts (4443): a QA server serves no host, and one more port it holds is one
+# more a leftover of an earlier pass could block.
+export PATH="$root/bin:$PATH" SYMPHONY_STATE_ROOT="$root/state" SYMPHONY_HOSTS_PORT=off
 exec "$@" ./bin/symphony --config "$root/symphony.yml" --state-root "$root/state" --logs-root "$root/logs" \
   --host 127.0.0.1 --port "$port" --qa-seed "$seed"

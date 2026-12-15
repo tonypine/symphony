@@ -68,6 +68,9 @@ type Tools struct {
 	Chmod       string
 	Stat        string
 	Pkill       string
+	// Lsof and Ps name the process holding a port, for a sandbox's runner (portholder.go).
+	Lsof        string
+	Ps          string
 	Launchctl   string
 	Taskpolicy  string
 	SandboxExec string
@@ -93,6 +96,8 @@ func SystemTools() Tools {
 		Chmod:         "/bin/chmod",
 		Stat:          "/usr/bin/stat",
 		Pkill:         "/usr/bin/pkill",
+		Lsof:          "/usr/sbin/lsof",
+		Ps:            "/bin/ps",
 		Launchctl:     "/bin/launchctl",
 		Taskpolicy:    "/usr/sbin/taskpolicy",
 		SandboxExec:   "/usr/bin/sandbox-exec",
@@ -169,7 +174,10 @@ type Driver struct {
 	desktops map[string]*http.Server
 	// runnerEnds is how each ticket's last runner ended (RunnerEnd), until its next one starts.
 	runnerEnds map[string]sandbox.RunnerEnd
-	desktopMu  sync.Mutex
+	// runnerCleanups is closed once a ticket's runner that ended has had its user's processes
+	// stopped: the ticket's next StartRunner waits for it.
+	runnerCleanups map[string]chan struct{}
+	desktopMu      sync.Mutex
 	// desktopUser names the desktop user EnsureDesktopUser keeps in place of DesktopUser: a proof's
 	// scratch account.
 	desktopUser string
@@ -1073,6 +1081,9 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	if !found {
 		return fmt.Errorf("sandbox %s has no user", ticket)
 	}
+	if err := d.clearLeftovers(ctx, ticket, user); err != nil {
+		return fmt.Errorf("stopping what an earlier runner left: %w", err)
+	}
 	home := d.home(ticket)
 	specPath, err := d.writeSpec(ctx, home, user, start.Spec)
 	if err != nil {
@@ -1115,6 +1126,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		output.Close()
 		return fmt.Errorf("starting the runner: %w", err)
 	}
+	cleaned := d.startCleanup(ticket)
 	go func() {
 		err := command.Wait()
 		output.Close()
@@ -1123,6 +1135,13 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 			status = err.Error()
 		}
 		d.Log.Printf("sandbox %s: the runner ended (%s)", ticket, status)
+		// What the runner left (an app environment's server it had no time to stop) goes before its
+		// end is told, so the ticket's next run finds the user's processes and ports gone.
+		stopCtx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		if err := d.stopUserProcesses(stopCtx, ticket, user); err != nil {
+			d.Log.Printf("sandbox %s: stopping what the runner left: %v", ticket, err)
+		}
+		cancel()
 		end := sandbox.RunnerEnd{Status: status, Output: sandbox.OutputTail(readFrom(logPath, logStart), start.Env)}
 		d.mu.Lock()
 		if d.runnerEnds == nil {
@@ -1130,6 +1149,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		}
 		d.runnerEnds[ticket] = end
 		d.mu.Unlock()
+		d.endCleanup(ticket, cleaned)
 		if start.Ended != nil {
 			start.Ended()
 		}
@@ -1150,6 +1170,68 @@ func (d *Driver) forgetRunnerEnd(ticket string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.runnerEnds, ticket)
+}
+
+// startCleanup marks the ticket's runner as one whose end has its user's processes stopped: a
+// later StartRunner waits on the channel until endCleanup closes it.
+func (d *Driver) startCleanup(ticket string) chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.runnerCleanups == nil {
+		d.runnerCleanups = map[string]chan struct{}{}
+	}
+	cleaned := make(chan struct{})
+	d.runnerCleanups[ticket] = cleaned
+	return cleaned
+}
+
+func (d *Driver) endCleanup(ticket string, cleaned chan struct{}) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	close(cleaned)
+	if d.runnerCleanups[ticket] == cleaned {
+		delete(d.runnerCleanups, ticket)
+	}
+}
+
+// clearLeftovers readies the sandbox for a new runner: it waits for the end of the ticket's last
+// runner to be cleaned up, then, when no runner answers on the control socket (as Health decides),
+// stops every process its user still runs, which a runner that died left. A live runner (one this
+// agent did not start, as after the agent's own update) is never touched.
+func (d *Driver) clearLeftovers(ctx context.Context, ticket string, user account) error {
+	d.mu.Lock()
+	cleaned := d.runnerCleanups[ticket]
+	d.mu.Unlock()
+	if cleaned != nil {
+		select {
+		case <-cleaned:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if connection, err := d.dialControl(ctx, ticket); err == nil {
+		connection.Close()
+		return nil
+	}
+	return d.stopUserProcesses(ctx, ticket, user)
+}
+
+// stopUserProcesses kills every process of the ticket's sandbox user, and only that user's: what
+// its runner left, such as a QA pass's app server. pkill answers 1 when the user runs nothing. An
+// Android mark no live session holds goes with them, as the emulator it marked does.
+func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user account) error {
+	if user.name != userName(ticket) || user.uid == "" || user.uid == "0" {
+		return fmt.Errorf("%q is not sandbox %s's user: its processes are never stopped", user.name, ticket)
+	}
+	if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid); err != nil && exitCode(err) != 1 {
+		return err
+	}
+	d.androidMu.Lock()
+	defer d.androidMu.Unlock()
+	if d.androidSessions[ticket] == 0 {
+		_ = os.Remove(d.androidMark(ticket))
+	}
+	return nil
 }
 
 // readFrom is the file's text from offset on, its last 64 KB at most; "" when it cannot be read.

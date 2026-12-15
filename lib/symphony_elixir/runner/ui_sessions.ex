@@ -115,7 +115,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def init(options) do
     Process.flag(:trap_exit, true)
     open_session = Keyword.get(options, :open_session, &open_session(&1, options))
-    tools = UiTools.new(Keyword.put(options, :open_session, open_session))
+    # The app environment asks the host agent which process holds a port its server needs (macOS).
+    app_options = Keyword.get(options, :app_options, []) ++ [agent_socket: Keyword.get(options, :agent_socket)]
+    tools = UiTools.new(options |> Keyword.put(:open_session, open_session) |> Keyword.put(:app_options, app_options))
     keep_evidence = Keyword.get(options, :keep_evidence, fn _evidence -> [] end)
     {:ok, %{tools: tools, keep_evidence: keep_evidence, verdict: nil, evidence: [], app_started: false}}
   end
