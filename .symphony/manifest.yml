@@ -264,6 +264,14 @@ parts:
     kind: external
   - id: model-apis
     kind: external
+    stand_in: scripted-model
+  # The host end-to-end jobs' stand-in for the model APIs: the scripted model, with the readers of its
+  # requests log and of a ticket's events that both jobs assert with.
+  - id: scripted-model
+    kind: service
+    paths: [scripts/ci/host-e2e]
+    delivery: none
+    source: "scripts/ci/host-e2e/scripted_model.py"
 
 connections:
   - {from: mac-app, to: server, protocol: http}
@@ -288,14 +296,14 @@ scenarios:
     test_files: ["macos/UITests/**"]
     source: "macos/UITests/project.yml (scheme SymphonyE2ETests; HomeTests)"
   - id: linux-host-e2e
-    covers: [vm-sandbox, github-stub, infrastructure, host-agent>infrastructure, host-agent>runner, runner>remote-runs]
+    covers: [vm-sandbox, github-stub, scripted-model, infrastructure, host-agent>infrastructure, host-agent>runner, runner>remote-runs]
     workflow: .github/workflows/linux-host-e2e.yml
-    test_files: ["scripts/ci/linux-host-e2e.sh", "scripts/ci/host-e2e/**", "test/fixtures/remote_run_e2e/**"]
+    test_files: ["scripts/ci/linux-host-e2e.sh", "scripts/ci/host-e2e/linux-run.json", "test/fixtures/remote_run_e2e/**"]
     source: ".github/workflows/linux-host-e2e.yml e2e"
   - id: mac-host-e2e
-    covers: [github-stub, host-agent>infrastructure, host-agent>runner, runner>remote-runs]
+    covers: [github-stub, scripted-model, host-agent>infrastructure, host-agent>runner, runner>remote-runs]
     workflow: .github/workflows/macos-host-e2e.yml
-    test_files: ["scripts/ci/macos-host-e2e*.sh", "scripts/ci/macos-host-leftovers*.sh", "scripts/ci/host-e2e/macos-run.json", "test/fixtures/remote_run_e2e/mac_repo/**"]
+    test_files: ["scripts/ci/macos-host-e2e*.sh", "scripts/ci/macos-host-leftovers*.sh", "scripts/ci/host-e2e/macos-run.json", "scripts/ci/host-e2e/qa_pass.py", "test/fixtures/remote_run_e2e/mac_repo/**"]
     source: ".github/workflows/macos-host-e2e.yml mac-host"
   - id: ui-adapters-conformance
     covers: [runner>ui-adapters]

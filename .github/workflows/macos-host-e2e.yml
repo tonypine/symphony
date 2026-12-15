@@ -4,9 +4,11 @@ name: macos-host-e2e
 # host (no nested VM). The PR's host agent is installed as a launchd daemon and enrolled against a
 # headless Symphony (bin/symphony, no Mac app) beside it; a ticket's coding run is dispatched to it,
 # the real runner and the real Claude Code run in the sandbox, and only the model is faked
-# (scripts/ci/host-e2e/scripted_model.py). It asserts what is Mac-specific only (the Linux job proves
-# dispatch, push, pull request and review), and the ticket is cancelled once its End-to-end tests
-# step passed.
+# (scripts/ci/host-e2e/scripted_model.py, a script per session: the coding run's and the QA pass's).
+# The ticket changes the fixture's UI library, is pushed and gets its pull request, and its QA pass
+# runs on the same host in steps: Hello, the app, is built and launched in the desktop session through
+# the macOS UI adapter, the library's gallery (the pass's instrument, never its subject) draws the
+# change and its base, and the review records the verdict. The ticket is cancelled once it has one.
 #
 # One at a time across the whole repository: ci-macos has two runners, and two host agents cannot
 # share a machine. The runner user needs sudo without a password: scripts/ci/macos-host-e2e-setup.sh,

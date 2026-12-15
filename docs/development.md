@@ -314,7 +314,15 @@ already ran the job on the tree `main` now holds. Run by hand (`workflow_dispatc
 runs. A map that cannot be read fails the gate; it never skips. The host end-to-end jobs cover the map's `remote-runs` part
 (a run on a host: `lib/symphony_elixir/remote_runs/`, the Run API and git endpoint), its
 `infrastructure` part (hosts, enrolment, the agent channel, Symphony's address), the runner and the
-host agent, so a change to the rest of the server runs neither.
+host agent, so a change to the rest of the server runs neither. Both also cover `scripted-model`, the
+stand-in for the model APIs they share (`scripts/ci/host-e2e`: the scripted model and the readers of
+its log and of a ticket's events); each job's own script and assertions are its scenario's test
+files. `macos-host-e2e` carries its ticket from filing to a QA verdict on the host: the change is
+pushed and its pull request opened, and the QA pass, walked in steps on the same Mac, builds and
+launches the fixture's app through the macOS UI adapter and has its UI library's gallery draw the
+change and its base (the pass's instrument, never its subject). The adapter of the job's own tree
+goes into the host's adapter cache before the agent starts, so a change to the adapter is driven
+before the release workflow publishes it.
 
 A required check
 must report on every pull request: a check that never runs blocks the PR, and GitHub auto-merge

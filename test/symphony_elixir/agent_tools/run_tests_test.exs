@@ -6,6 +6,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Scenario, Toolchain}
   alias SymphonyElixir.Runner.ReportBuffer
+  alias SymphonyElixir.TestSupport.HostE2eScripts
   alias SymphonyElixir.TicketEvents
 
   @repo_key "default"
@@ -64,7 +65,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
   test "the host end-to-end jobs' scripted agent calls it with a test file its fixture's manifest runs", ctx do
     for {script, fixture} <- [{"linux-run.json", "repo"}, {"macos-run.json", "mac_repo"}] do
-      replies = Path.expand("../../../scripts/ci/host-e2e/" <> script, __DIR__) |> File.read!() |> Jason.decode!()
+      replies = HostE2eScripts.replies(script)
       [arguments] = for reply <- replies, %{"name" => "mcp__symphony__run_tests", "input" => input} <- reply, do: input
       workspace = Path.expand("../../fixtures/remote_run_e2e/" <> fixture, __DIR__)
       {:ok, manifest} = workspace |> Path.join(".symphony/manifest.yml") |> File.read!() |> RepoManifest.parse()

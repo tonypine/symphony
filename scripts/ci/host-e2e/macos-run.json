@@ -1,111 +1,195 @@
-[
-  [
+{
+  "sessions": [
     {
-      "type": "text",
-      "text": "Adding the workflow the ask needs."
-    },
-    {
-      "type": "tool_use",
-      "name": "Write",
-      "input": {
-        "file_path": "{{cwd}}/.github/workflows/greet.yml",
-        "content": "name: greet\non: push\njobs:\n  greet:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: sh test/greet_test.sh\n"
-      }
-    }
-  ],
-  [
-    {
-      "type": "tool_use",
-      "name": "mcp__symphony__linear_request_human_action",
-      "input": {
-        "title": "Add the greet workflow",
-        "why": "The ask needs a CI workflow that runs the greeting test. CI workflows are protected: only you can let a ticket add one.",
-        "if_unanswered": "The code step waits on this question.",
-        "decision": {
-          "question": "May this ticket add a CI workflow that runs the greeting test?",
-          "recommendation_reason": "The workflow only runs the shell test.",
-          "options": [
-            {
-              "label": "Allow the workflow file",
-              "effect": "The run adds the workflow and CI runs the greeting test on each push.",
-              "recommended": true,
-              "unlocks": [
-                ".github/workflows/greet.yml"
+      "name": "qa",
+      "offers": "qa_verdict",
+      "replies": [
+        [
+          {
+            "type": "tool_use",
+            "name": "mcp__symphony__qa_verdict",
+            "input": {
+              "verdict": "pass",
+              "summary": "Hello built, launched and checked healthy on the host's desktop; the gallery drew the greeting card's changed picture.",
+              "steps": [
+                {
+                  "name": "Hello builds, launches and runs on the host",
+                  "status": "pass",
+                  "environment": "host",
+                  "details": "The launch step started Hello in the host's desktop session and checked it running."
+                },
+                {
+                  "name": "The greeting card's Gallery picture shows the new badge",
+                  "status": "pass",
+                  "environment": "host",
+                  "details": "The gallery step drew the card in the change and its base and kept the changed picture."
+                }
               ]
-            },
-            {
-              "label": "No workflow",
-              "effect": "The run changes the greeting only, with no workflow."
             }
-          ]
-        }
-      }
-    }
-  ],
-  [
-    {
-      "type": "text",
-      "text": "Asked the Director; the step waits on the answer."
-    }
-  ],
-  [
-    {
-      "type": "wait",
-      "signal": "answer-changed"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "The verdict is recorded."
+          }
+        ]
+      ]
     },
     {
-      "type": "tool_use",
-      "name": "Write",
-      "input": {
-        "file_path": "{{cwd}}/.github/workflows/greet.yml",
-        "content": "name: greet\non: push\njobs:\n  greet:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: sh test/greet_test.sh\n"
-      }
-    }
-  ],
-  [
-    {
-      "type": "text",
-      "text": "Writing the change and leaving a mark of where Claude Code keeps its temp files."
-    },
-    {
-      "type": "tool_use",
-      "name": "Bash",
-      "input": {
-        "command": "echo scripted > scripted-change.txt && git add scripted-change.txt && git commit -qm 'chore: a scripted change' && test -n \"$CLAUDE_CODE_TMPDIR\" && touch \"$CLAUDE_CODE_TMPDIR/scripted-mark\" && command -v elixir && command -v xcodegen"
-      }
-    }
-  ],
-  [
-    {
-      "type": "tool_use",
-      "name": "mcp__symphony__list_tests", "input": {"files": ["test/greet_check.exs"]}
-    }
-  ],
-  [
-    {
-      "type": "tool_use",
-      "name": "mcp__symphony__run_tests", "input": {"files": ["test/greet_check.exs"]}
-    }
-  ],
-  [
-    {
-      "type": "tool_use",
-      "name": "mcp__symphony__ticket_record",
-      "input": {
-        "type": "step.completed",
-        "payload": {
-          "step_id": "code",
-          "mode": "delegated",
-          "title": "Write the code",
-          "outcome": "passed"
-        }
-      }
-    }
-  ],
-  [
-    {
-      "type": "text",
-      "text": "The change is written and its tests ran."
+      "name": "coding",
+      "replies": [
+        [
+          {
+            "type": "text",
+            "text": "Adding the workflow the ask needs."
+          },
+          {
+            "type": "tool_use",
+            "name": "Write",
+            "input": {
+              "file_path": "{{cwd}}/.github/workflows/greet.yml",
+              "content": "name: greet\non: push\njobs:\n  greet:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: sh test/greet_test.sh\n"
+            }
+          }
+        ],
+        [
+          {
+            "type": "tool_use",
+            "name": "mcp__symphony__linear_request_human_action",
+            "input": {
+              "title": "Add the greet workflow",
+              "why": "The ask needs a CI workflow that runs the greeting test. CI workflows are protected: only you can let a ticket add one.",
+              "if_unanswered": "The code step waits on this question.",
+              "decision": {
+                "question": "May this ticket add a CI workflow that runs the greeting test?",
+                "recommendation_reason": "The workflow only runs the shell test.",
+                "options": [
+                  {
+                    "label": "Allow the workflow file",
+                    "effect": "The run adds the workflow and CI runs the greeting test on each push.",
+                    "recommended": true,
+                    "unlocks": [
+                      ".github/workflows/greet.yml"
+                    ]
+                  },
+                  {
+                    "label": "No workflow",
+                    "effect": "The run changes the greeting only, with no workflow."
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "Asked the Director; the step waits on the answer."
+          }
+        ],
+        [
+          {
+            "type": "wait",
+            "signal": "answer-changed"
+          },
+          {
+            "type": "tool_use",
+            "name": "Write",
+            "input": {
+              "file_path": "{{cwd}}/.github/workflows/greet.yml",
+              "content": "name: greet\non: push\njobs:\n  greet:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: sh test/greet_test.sh\n"
+            }
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "Changing the UI library's greeting card and leaving a mark of where Claude Code keeps its temp files."
+          },
+          {
+            "type": "tool_use",
+            "name": "Bash",
+            "input": {
+              "command": "sed -i '' 's/GreetingUI 1/GreetingUI 2/' App/GreetingUI/GreetingCard.swift && grep -q 'GreetingUI 2' App/GreetingUI/GreetingCard.swift && git commit -qam 'feat: the greeting card shows the UI library at its second version' && test -n \"$CLAUDE_CODE_TMPDIR\" && touch \"$CLAUDE_CODE_TMPDIR/scripted-mark\" && command -v elixir && command -v xcodegen"
+            }
+          }
+        ],
+        [
+          {
+            "type": "tool_use",
+            "name": "mcp__symphony__list_tests",
+            "input": {
+              "files": [
+                "test/greet_check.exs"
+              ]
+            }
+          }
+        ],
+        [
+          {
+            "type": "tool_use",
+            "name": "mcp__symphony__run_tests",
+            "input": {
+              "files": [
+                "test/greet_check.exs"
+              ]
+            }
+          }
+        ],
+        [
+          {
+            "type": "tool_use",
+            "name": "mcp__symphony__ticket_record",
+            "input": {
+              "type": "step.completed",
+              "payload": {
+                "step_id": "code",
+                "mode": "delegated",
+                "title": "Write the code",
+                "outcome": "passed"
+              }
+            }
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "The change is written and its tests ran."
+          }
+        ],
+        [
+          {
+            "type": "tool_use",
+            "name": "mcp__symphony__github_create_pull_request",
+            "input": {
+              "title": "Show the UI library's second version on the greeting card",
+              "body": "The scripted agent of the macOS host end-to-end test changed the greeting card's badge (App/GreetingUI) and added the greet workflow."
+            }
+          }
+        ],
+        [
+          {
+            "type": "tool_use",
+            "name": "mcp__symphony__ticket_record",
+            "input": {
+              "type": "step.completed",
+              "payload": {
+                "step_id": "handoff",
+                "mode": "delegated",
+                "title": "Hand off: push and open the pull request",
+                "outcome": "passed"
+              }
+            }
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "The change is pushed and its pull request is open."
+          }
+        ]
+      ]
     }
   ]
-]
+}
