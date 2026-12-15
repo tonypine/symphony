@@ -364,13 +364,16 @@ defmodule SymphonyElixir.CLI do
   # ended.
   defp evaluate_host(["ssh", host], deps) when host != "--help", do: open_host_ssh(host, nil, deps)
 
+  defp evaluate_host(["ssh", host, "--" | [_word | _words] = words], deps), do: open_host_ssh(host, Enum.join(words, " "), deps)
+
   # A picture of the host's desktop: the agent's own command over the same SSH session, its output kept
   # in a file here.
-  defp evaluate_host(["screenshot", host], deps) when host != "--help",
-    do: evaluate_host(["screenshot", host, "symphony-screenshot-#{Calendar.strftime(NaiveDateTime.local_now(), "%Y-%m-%d-%H%M%S")}.png"], deps)
+  defp evaluate_host(["screenshot", host], deps) when host != "--help" do
+    taken_at = Calendar.strftime(NaiveDateTime.local_now(), "%Y-%m-%d-%H%M%S")
+    evaluate_host(["screenshot", host, "symphony-screenshot-#{taken_at}.png"], deps)
+  end
 
   defp evaluate_host(["screenshot", host, file], deps), do: open_host_ssh(host, HostSsh.screenshot_command(), deps, Path.expand(file))
-  defp evaluate_host(["ssh", host, "--" | [_word | _words] = words], deps), do: open_host_ssh(host, Enum.join(words, " "), deps)
 
   defp evaluate_host(["ssh-ended", session_id, exit_status], deps) do
     case Integer.parse(exit_status) do
@@ -391,8 +394,11 @@ defmodule SymphonyElixir.CLI do
 
       folder ->
         case deps.start_operator_session.(host, command, deps.person.()) do
-          {:ok, connection} -> folder |> HostSsh.hand_off(connection, command, output_file) |> handed_off(connection, deps)
-          failed -> {:error, host_ssh_error(failed, deps)}
+          {:ok, connection} ->
+            handed_off(HostSsh.hand_off(folder, connection, command, output_file), connection, deps)
+
+          failed ->
+            {:error, host_ssh_error(failed, deps)}
         end
     end
   end
