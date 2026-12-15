@@ -279,7 +279,10 @@ defmodule SymphonyElixir.TicketPlanTest do
       written = %SymphonyElixir.TicketEvents.Event{id: "e2", type: "plan.written", at: at(1), payload: Map.put(@plan, :version, 2)}
 
       assert TicketPlan.current([split]) == %{version: 1, shape: "split", event_id: "e1", at: at(0)}
-      assert [%{shape: "split"} = first, %{version: 2, checks: [%{id: "c1", type: "test"}]}] = TicketPlan.versions([split, written])
+
+      assert [%{shape: "split"} = first, %{version: 2, checks: [%{id: "c1", type: "test"}]}] =
+               TicketPlan.versions([split, written])
+
       refute Map.has_key?(first, :checks)
     end
   end
