@@ -211,19 +211,31 @@ func (d *Driver) checkExistingDesktopUser(ctx context.Context, user account, fou
 // madeByAgentUser says whether the agent made the user name (the comment above): its Comment is
 // madeByAgent, or it is DesktopUser with the full name the agent gave it before that, which then
 // gets the Comment.
+//
+// A user with no such attribute is not the agent's. A dscl that fails otherwise is logged, and the
+// user taken for not the agent's: nothing of it is changed or ended.
 func (d *Driver) madeByAgentUser(ctx context.Context, name string) (bool, error) {
-	comment, _ := d.run(ctx, d.Tools.Dscl, ".", "-read", "/Users/"+name, "Comment")
-	if strings.Contains(string(comment), madeByAgent) {
+	comment := d.readUserAttribute(ctx, name, "Comment")
+	if strings.Contains(comment, madeByAgent) {
 		return true, nil
 	}
 	if name != DesktopUser {
 		return false, nil
 	}
-	realName, _ := d.run(ctx, d.Tools.Dscl, ".", "-read", "/Users/"+name, "RealName")
-	if !strings.Contains(string(realName), legacyFullName) {
+	if !strings.Contains(d.readUserAttribute(ctx, name, "RealName"), legacyFullName) {
 		return false, nil
 	}
 	return true, d.markMadeByAgent(ctx, name)
+}
+
+// readUserAttribute is the user's dscl attribute, "" when the user has none; a dscl that fails
+// for another reason is logged and reads "".
+func (d *Driver) readUserAttribute(ctx context.Context, name, attribute string) string {
+	value, err := d.run(ctx, d.Tools.Dscl, ".", "-read", "/Users/"+name, attribute)
+	if err != nil && !strings.Contains(err.Error(), "No such key") {
+		d.Log.Printf("desktop user %s: reading its %s: %v", name, attribute, err)
+	}
+	return string(value)
 }
 
 func (d *Driver) markMadeByAgent(ctx context.Context, name string) error {

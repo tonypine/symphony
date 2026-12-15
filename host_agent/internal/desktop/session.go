@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -59,6 +60,8 @@ type Sessions struct {
 	Processes     func(ctx context.Context) ([]Process, error)
 	Signal        func(pid int, signal syscall.Signal) error
 	LeftoverGrace time.Duration
+	// Log, when set, says why a sweep could not list the processes (it then ends none).
+	Log *log.Logger
 
 	mu     sync.Mutex
 	passes map[string]*passHold

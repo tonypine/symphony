@@ -3,13 +3,16 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	osuser "os/user"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -179,6 +182,29 @@ func TestWithoutAProcessListAPassEndsNothing(t *testing.T) {
 	_ = session.Close()
 	if signalled {
 		t.Fatal("a pass with no process list signalled a process")
+	}
+}
+
+// A listing that fails ends nothing and says why, once a sweep.
+func TestASweepWhoseListingFailsEndsNothingAndLogsWhy(t *testing.T) {
+	signalled := false
+	var logged bytes.Buffer
+	sessions := newSessions(t, "symphony-desktop")
+	sessions.LeftoverGrace = 50 * time.Millisecond
+	sessions.Log = log.New(&logged, "", 0)
+	sessions.Processes = func(context.Context) ([]Process, error) { return nil, errors.New("ps: operation not permitted") }
+	sessions.Signal = func(int, syscall.Signal) error { signalled = true; return nil }
+	session, err := sessions.Start(context.Background(), echoing("pass-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = session.Close()
+	if _, free := startsWithin(t, sessions, "pass-2", 5*time.Second); !free {
+		t.Fatal("the lock was never given back")
+	}
+	line := "desktop: the leftover processes of symphony-desktop are left as they are: listing them failed: ps: operation not permitted\n"
+	if signalled || logged.String() == "" || strings.Count(logged.String(), line) < 2 || strings.ReplaceAll(logged.String(), line, "") != "" {
+		t.Fatalf("signalled %v, logged %q", signalled, logged.String())
 	}
 }
 

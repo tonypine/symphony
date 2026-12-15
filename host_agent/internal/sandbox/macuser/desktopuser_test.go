@@ -474,3 +474,23 @@ func TestOnlyADesktopUserTheAgentMadeHasItsLeftoverProcessesEnded(t *testing.T) 
 		t.Fatal("an existing desktop user is swept")
 	}
 }
+
+// A user with no Comment is simply not the agent's; a dscl that fails otherwise is logged, and the
+// user taken for not the agent's.
+func TestADesktopUserWhoseAttributesDoNotReadIsNotTheAgentsAndSaysWhy(t *testing.T) {
+	f := newFixture(t)
+	var logged strings.Builder
+	f.driver.Log = log.New(&logged, "", 0)
+	if ours, err := f.driver.madeByAgentUser(context.Background(), "admin"); ours || err != nil || logged.Len() != 0 {
+		t.Fatalf("no Comment: ours %v, %v, logged %q", ours, err, logged.String())
+	}
+	f.driver.Tools.Dscl = filepath.Join(t.TempDir(), "dscl-not-there")
+	if ours, err := f.driver.madeByAgentUser(context.Background(), DesktopUser); ours || err != nil {
+		t.Fatalf("ours %v, %v", ours, err)
+	}
+	for _, attribute := range []string{"Comment", "RealName"} {
+		if !strings.Contains(logged.String(), "desktop user symphony-desktop: reading its "+attribute+": dscl-not-there") {
+			t.Fatalf("logged %q", logged.String())
+		}
+	}
+}
