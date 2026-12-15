@@ -294,8 +294,26 @@ runner, weekly and on pull requests that change the probe, the test, the hook or
 ## Required checks
 
 `main` requires the `backend-ci`, `macos-ci` and `pr-description-check` checks; `ui-adapters-ci`
-(the UI adapters' conformance, [adapters/README.md](../adapters/README.md)) is ready to be required
-the same way. A required check
+(the UI adapters' conformance, [adapters/README.md](../adapters/README.md)), `linux-host-e2e` and
+`macos-host-e2e` (the host end-to-end jobs) are ready to be required the same way.
+
+Symphony's landing and GitHub's auto-merge wait on the required checks only: a head lands once
+every required check passed, while checks the branch doesn't require still run (SY-60's pull
+request merged while `mac-host`, the only job that runs a real run on a real Mac host, was still
+running). So every end-to-end scenario's workflow (`scenarios[].workflow` in
+`.symphony/manifest.yml`) is a required check, under its gate job's name. It runs on every pull
+request and push to `main`, and which changes its end-to-end job runs for comes from the
+architecture map, not from globs in the workflow: its `changes` job runs the
+[`reached-scenarios` action](../.github/actions/reached-scenarios/action.yml), which prints what
+`mix manifest.reached_scenarios --base HEAD^1` reads (a JSON list of the scenarios the change
+reaches: one covering a part the change reaches through code, or a connection with such a part at
+an end, or whose own `test_files` or `workflow` file changed, and every one when the manifest
+changed), and the end-to-end job runs only when its scenario's id is in the list. A push to `main`
+is read the same way, on the pushed commit: branch protection is strict, so the pull request
+already ran the job on the tree `main` now holds. Run by hand (`workflow_dispatch`), it always
+runs. A map that cannot be read fails the gate; it never skips.
+
+A required check
 must report on every pull request: a check that never runs blocks the PR, and GitHub auto-merge
 waits on it forever. Don't put a `paths` filter on the trigger of a workflow that holds a
 required check. Run it on every pull request, decide in a first job whether anything relevant

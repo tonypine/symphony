@@ -37,7 +37,10 @@ v6 listed `products`. v7 lists what the software is made of, whether it ships or
   starts the apps it connects to first.
 - `scenarios[]`: an end-to-end workflow, `id`, what it `covers` (part ids or `from>to`
   connections), and either a `run` line with its `tool`, `dir`, `needs` and `test_files`, or the CI
-  `workflow` it runs in.
+  `workflow` it runs in. A scenario's workflow is a required check that runs only for the changes
+  that reach the scenario: its `changes` job runs `mix manifest.reached_scenarios` (a covered part
+  or connection reached through code, its own `test_files`, its `workflow` file, or the manifest
+  itself) and skips the end-to-end job otherwise (docs/development.md, Required checks).
 - `shared[]`: paths no part owns (docs, CI, tooling) and the parts a change to them `reaches`.
 
 **Ownership.** Every file the repository tracks has one owner: the longest matching path among the
