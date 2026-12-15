@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
@@ -36,6 +38,9 @@ type fakeVM struct {
 	address string
 	// imageDisk is the least disk a VM made now has, which the driver reports.
 	imageDisk int
+	// provisioning, when set, runs while Create provisions the VM: it exists, with no owner yet, as
+	// a Mac's does until its provisioning is synced.
+	provisioning func()
 }
 
 func (f *fakeVM) call(name string) error {
@@ -76,8 +81,15 @@ func (f *fakeVM) Create(_ context.Context, userData string, settings hyperv.Sett
 		return err
 	}
 	f.mu.Lock()
+	f.exists, f.state, f.userData, f.settings, f.owner = true, "Running", userData, settings, hyperv.Owner{}
+	provisioning := f.provisioning
+	f.mu.Unlock()
+	if provisioning != nil {
+		provisioning()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.exists, f.state, f.userData, f.settings, f.owner = true, "Running", userData, settings, owner
+	f.owner = owner
 	return nil
 }
 func (f *fakeVM) Reconfigure(_ context.Context, settings hyperv.Settings) error {
@@ -231,6 +243,79 @@ func TestAVMThatCannotBePreparedIsReportedAndTriedAgainLater(t *testing.T) {
 	}
 	if strings.Count(vm.seen(), "create") != 2 {
 		t.Fatalf("a prepared VM is not prepared again: %s", vm.seen())
+	}
+}
+
+// A creation that keeps failing is tried again later each time: the wait doubles per failure in a
+// row, up to MaxCreationRetry, and the error says how many tries failed. One that works starts the
+// count again. A failure that is not the creation's waits PrepareRetry.
+func TestACreationThatKeepsFailingBacksOffUntilOneWorks(t *testing.T) {
+	defer func(retry, longest time.Duration) { PrepareRetry, MaxCreationRetry = retry, longest }(PrepareRetry, MaxCreationRetry)
+	PrepareRetry, MaxCreationRetry = time.Minute, 5*time.Minute
+	fake := &symphony{}
+	vm := &fakeVM{fail: map[string]error{"create": errors.New("xcodebuild failed")}}
+	a := machineAgent(t, fake, vm)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wait := func() time.Duration {
+		a.machine.mu.Lock()
+		defer a.machine.mu.Unlock()
+		return time.Until(a.machine.nextPrepare).Round(time.Minute)
+	}
+	for try, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
+		a.PrepareVM(context.Background())
+		if got := wait(); got != want {
+			t.Fatalf("try %d: next in %s, want %s", try+1, got, want)
+		}
+		if shown := a.Board.Snapshot().VMError; !strings.Contains(shown, fmt.Sprintf("xcodebuild failed (try %d in a row that failed; next try in %s)", try+1, want)) {
+			t.Fatalf("try %d: %q", try+1, shown)
+		}
+	}
+	vm.fail = nil
+	a.PrepareVM(context.Background())
+	vm.mu.Lock()
+	vm.exists, vm.owner = false, hyperv.Owner{}
+	vm.fail = map[string]error{"create": errors.New("xcodebuild failed")}
+	vm.mu.Unlock()
+	a.PrepareVM(context.Background())
+	if got := wait(); got != time.Minute || !strings.Contains(a.Board.Snapshot().VMError, "(try 1 in a row that failed") {
+		t.Fatalf("after a creation that worked: next in %s, %q", got, a.Board.Snapshot().VMError)
+	}
+	vm.fail = map[string]error{"network": errors.New("New-NetNat failed")}
+	a.PrepareVM(context.Background())
+	if got := wait(); got != time.Minute || strings.Contains(a.Board.Snapshot().VMError, "in a row") {
+		t.Fatalf("a network failure: next in %s, %q", got, a.Board.Snapshot().VMError)
+	}
+}
+
+// While the agent creates the VM, the VM has no owner yet (a Mac's owner file is written once its
+// provisioning is synced) and is reported as this machine's all the same, with its figures. Once the
+// creation ends, a VM with no owner is another's again.
+func TestAVMBeingCreatedIsReportedAsThisMachinesBeforeItHasItsOwner(t *testing.T) {
+	fake := &symphony{}
+	vm := &fakeVM{}
+	a := machineAgent(t, fake, vm)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var during manifest.HostVM
+	vm.provisioning = func() {
+		a.MachinePass(context.Background())
+		during = *fake.reports[len(fake.reports)-1].HostVM
+	}
+	a.machine.changing.Lock()
+	a.PrepareVM(context.Background())
+	a.machine.changing.Unlock()
+	if during.State != "Running" || during.CPUCores != chosen.CPUCores {
+		t.Fatalf("reported while created: %+v", during)
+	}
+	vm.mu.Lock()
+	vm.owner = hyperv.Owner{}
+	vm.mu.Unlock()
+	a.MachinePass(context.Background())
+	if state := fake.reports[len(fake.reports)-1].HostVM.State; state != status.ForeignVM {
+		t.Fatalf("a VM with no owner after its creation: %s", state)
 	}
 }
 
@@ -850,7 +935,7 @@ func TestAVMMadeForAnotherEnrolmentWaitsForItsSettingsAndIsTriedAgain(t *testing
 	a.keepSettings(&channel.VMSettings{Current: &current})
 	PrepareRetry = time.Hour
 	a.PrepareVM(context.Background())
-	if !strings.HasSuffix(vm.seen(), "recreate") || a.machine.prepared || a.machine.lastError != "Remove-VM failed" {
+	if !strings.HasSuffix(vm.seen(), "recreate") || a.machine.prepared || a.machine.lastError != "Remove-VM failed (try 1 in a row that failed; next try in 1h0m0s)" {
 		t.Fatalf("calls = %s, error %q", vm.seen(), a.machine.lastError)
 	}
 }
