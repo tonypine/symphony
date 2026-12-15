@@ -20,7 +20,9 @@
 #      answer back (Undo) and gives it again, which the host agent delivers to the runner; the edit
 #      is allowed, the agent writes a file, runs `run_tests`, and ends its step; the walk runs the
 #      manifest's test and e2e steps, and the next turn opens with the changed answer
-#      (question.answer_corrected); the change (to the UI library) is pushed and its PR opened;
+#      (question.answer_corrected); the change (to the UI library) is pushed and its PR opened; the
+#      ticket waits in Code Review (off here: it runs on Symphony's machine, not a host) and the job
+#      moves it to QA as the Director would;
 #   6. QA: the change reaches Hello, so its pass is Hello's on macOS with the gallery as its
 #      instrument; the pass runs on this host, walked in steps (build, launch, gallery, quit, attach,
 #      review): Hello is built and launched in the desktop session through the macOS UI adapter
@@ -398,6 +400,12 @@ PLIST
   stage "the PR opened" "python3 -I $events | grep -q 'https://github.com/$owner_repo/pull/'"
   stage "the handoff passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"handoff\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
   git -C "$bare" log --all --format=%s | grep -q 'greeting card' || fail "the origin has no branch with the change"
+
+  # Code Review runs on Symphony's own machine, not a host, and is off here (its reviewer is the
+  # Linux job's concern): the ticket waits in Code Review, and the job moves it on to QA as the
+  # Director would.
+  stage "the ticket waits in Code Review" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"phase.entered\" and e[\"payload\"].get(\"to\")==\"Code Review\" for e in json.load(sys.stdin)[\"events\"]))'"
+  control POST move -d "{\"issue_identifier\":\"$ticket\",\"to\":\"QA\",\"note\":\"The end-to-end job's Code Review is off: on to QA.\"}" >/dev/null || fail "the Director's move to QA was refused"
 
   # 6. QA: the change reaches Hello through the UI library, so its one pass is Hello's on macOS with
   # the gallery as its instrument, walked in steps on this host.
