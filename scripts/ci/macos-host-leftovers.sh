@@ -62,7 +62,7 @@ if [ -n "$agents" ]; then
   leftover "a running host agent: $agents"
   [ "$remove" -eq 1 ] && { $stop_agents >/dev/null 2>&1; sleep 2; }
 fi
-# Before its user goes: the operator is in the SSH access group by name.
+# Before its user goes: the SSH access group lists the operator by ID too, and only its user tells which.
 if [ -e "$remote_login_record" ]; then
   if restored="$($restore_remote_login 2>&1)"; then
     leftover "Remote Login as an earlier job left it; now $restored"
