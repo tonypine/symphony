@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestATailKeepsTheEndOfWhatWasWrittenAndMarksTheCut(t *testing.T) {
@@ -53,6 +54,13 @@ func TestExitStatusSaysHowTheProcessEnded(t *testing.T) {
 		}
 	}
 	if got := ExitStatus(errors.New("no child")); got != "ended: no child" {
+		t.Fatalf("%q", got)
+	}
+	// A clean exit whose stderr a process it started kept open past WaitDelay.
+	command := exec.Command("/bin/sh", "-c", "sleep 5 >&2 & exit 0")
+	command.Stderr = &Tail{}
+	command.WaitDelay = 50 * time.Millisecond
+	if got := ExitStatus(command.Run()); got != "exited with status 0 (a process it started kept its stderr open)" {
 		t.Fatalf("%q", got)
 	}
 }

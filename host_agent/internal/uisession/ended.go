@@ -35,10 +35,14 @@ func endedLine(ended Ended) []byte {
 }
 
 // ExitStatus describes what Wait answered for an adapter's process: its exit status, the signal
-// that killed it, or why it could not be waited for.
+// that killed it, or why it could not be waited for. exec.ErrWaitDelay is a clean exit whose
+// stderr something it started kept open past the command's WaitDelay.
 func ExitStatus(err error) string {
 	if err == nil {
 		return "exited with status 0"
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return "exited with status 0 (a process it started kept its stderr open)"
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
