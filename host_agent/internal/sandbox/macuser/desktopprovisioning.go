@@ -118,8 +118,6 @@ type stepCommand struct {
 	env   []string
 	dir   string
 	stdin string
-	// secret is an argument the error shows masked (a one-time password).
-	secret string
 }
 
 // stepCommandError is a provisioning command that failed: the command, its exit status (-1 when it
@@ -151,16 +149,9 @@ func (e *stepCommandError) Error() string {
 
 func (e *stepCommandError) Unwrap() error { return e.err }
 
-// getCommandLine is the command line as an error shows it, its secret masked.
+// getCommandLine is the command line as an error shows it.
 func (c stepCommand) getCommandLine() string {
-	words := []string{c.tool}
-	for _, arg := range c.args {
-		if c.secret != "" && strings.Contains(arg, c.secret) {
-			arg = strings.ReplaceAll(arg, c.secret, "<one-time password>")
-		}
-		words = append(words, arg)
-	}
-	return strings.Join(words, " ")
+	return strings.Join(append([]string{c.tool}, c.args...), " ")
 }
 
 // runStepCommand runs command and answers its stdout; one that fails answers a stepCommandError.
@@ -453,19 +444,22 @@ func (d *Driver) ensureSigningIdentity(ctx context.Context, progress io.Writer) 
 	if err := os.WriteFile(filepath.Join(work, "certificate.cnf"), []byte(certificateConfig), 0o600); err != nil {
 		return "", err
 	}
-	// A password made here for the import only, never printed: an error shows it masked.
+	// A password made here for the import only, never printed and never on a command line, where
+	// ps would show it: openssl reads it on its standard input, and security too, from the import
+	// command its interactive mode (-i) reads there.
 	random := make([]byte, 24)
 	if _, err := rand.Read(random); err != nil {
 		return "", err
 	}
 	password := hex.EncodeToString(random)
+	identityFile := filepath.Join(work, "identity.p12")
 	for _, command := range []stepCommand{
 		{tool: d.Tools.Openssl, args: []string{"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
 			"-config", filepath.Join(work, "certificate.cnf"), "-keyout", filepath.Join(work, "key.pem"), "-out", filepath.Join(work, "certificate.pem")}},
 		{tool: d.Tools.Openssl, args: []string{"pkcs12", "-export", "-inkey", filepath.Join(work, "key.pem"), "-in", filepath.Join(work, "certificate.pem"),
-			"-out", filepath.Join(work, "identity.p12"), "-passout", "pass:" + password}, secret: password},
-		{tool: d.Tools.Security, args: []string{"import", filepath.Join(work, "identity.p12"), "-k", d.ProvisioningPaths.SystemKeychain,
-			"-P", password, "-T", d.Tools.Codesign}, secret: password},
+			"-out", identityFile, "-passout", "stdin"}, stdin: password + "\n"},
+		{tool: d.Tools.Security, args: []string{"-i"},
+			stdin: fmt.Sprintf("import %q -k %q -P %q -T %q\n", identityFile, d.ProvisioningPaths.SystemKeychain, password, d.Tools.Codesign)},
 	} {
 		if _, err := runStepCommand(ctx, command); err != nil {
 			return "", err
@@ -589,11 +583,12 @@ func (d *Driver) ensureTCCGrant(ctx context.Context, progress io.Writer, service
 var provisionedGrants = []string{"accessibility", "screen-capture", "automation-mode"}
 
 // writeGrantsFile records provisionedGrants as true in GrantsFile, in the shape grants reads,
-// keeping the file's other grants.
+// keeping the file's other grants. A file that does not parse is replaced, and the progress says so.
 func (d *Driver) writeGrantsFile(_ context.Context, progress io.Writer) error {
 	recorded := map[string]json.RawMessage{}
 	if data, err := os.ReadFile(d.GrantsFile); err == nil {
 		if err := json.Unmarshal(data, &recorded); err != nil || recorded == nil {
+			fmt.Fprintf(progress, "replacing: %s, which held no grants (%s)\n", d.GrantsFile, describeUnparsedGrants(err))
 			recorded = map[string]json.RawMessage{}
 		}
 	} else if !os.IsNotExist(err) {
@@ -616,6 +611,14 @@ func (d *Driver) writeGrantsFile(_ context.Context, progress io.Writer) error {
 	}
 	printInstalled(progress, what)
 	return nil
+}
+
+// describeUnparsedGrants says why a grants file held no grants: its JSON's error, or null.
+func describeUnparsedGrants(err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return "it is null"
 }
 
 // hasGrants says whether recorded holds every one of grants as true.

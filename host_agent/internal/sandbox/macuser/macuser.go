@@ -220,6 +220,11 @@ type Driver struct {
 
 	// portsMu keeps two sandboxes from taking the same proxy port at once (listen).
 	portsMu sync.Mutex
+
+	// lastGrantsFileError is the last error reading GrantsFile was logged with (grants), so the same
+	// error is logged once, not at every report.
+	grantsMu            sync.Mutex
+	lastGrantsFileError string
 }
 
 // PortRange is First to Last, both in.

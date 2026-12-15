@@ -54,10 +54,12 @@ codesign)
   -d) echo "Executable=$3" >&2; echo "designated => identifier \"$(basename "$3")\" and certificate leaf = H\"0a1b\"" ;;
   --force) touch "$state/signed" ;;
   esac ;;
+openssl)
+  case "$1" in pkcs12) cat > "$state/openssl-stdin" ;; esac ;;
 security)
   case "$1" in
   find-identity) [ -f "$state/identity" ] && echo '  1) 0123ABCD "Symphony WebDriverAgent signing"'; echo "     1 valid identities found" ;;
-  import) touch "$state/identity" ;;
+  -i) cat > "$state/security-stdin"; case "$(cat "$state/security-stdin")" in import*) touch "$state/identity" ;; esac ;;
   esac ;;
 csreq) cat > "$state/csreq-stdin"; printf '\372\336\014' > "$3" ;;
 sqlite3)
@@ -178,7 +180,7 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
 		}
 	}
-	if count(argv, "xcodebuild build-for-testing -quiet -project ") != 1 || count(argv, "security import ") != 1 {
+	if count(argv, "xcodebuild build-for-testing -quiet -project ") != 1 || count(argv, "security -i") != 1 {
 		t.Fatalf("one build and one certificate import:\n%s", strings.Join(argv, "\n"))
 	}
 	for _, scratch := range []string{filepath.Join(build, "Build", "Intermediates.noindex"), filepath.Join(build, "Index.noindex")} {
@@ -229,7 +231,7 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 		t.Fatalf("again: %v", err)
 	}
 	argv = f.argv()
-	for _, again := range []string{"DevToolsSecurity -enable", "mise", "automationmodetool enable", "npm", "xcodebuild", "codesign --force", "security import", "openssl"} {
+	for _, again := range []string{"DevToolsSecurity -enable", "mise", "automationmodetool enable", "npm", "xcodebuild", "codesign --force", "security -i", "openssl"} {
 		if count(argv, again) != 0 {
 			t.Fatalf("%q again:\n%s", again, strings.Join(argv, "\n"))
 		}
@@ -283,7 +285,7 @@ func TestAFailedStepNamesTheStepTheCommandItsStatusAndItsOutput(t *testing.T) {
 		{"tar", "-xzf", "WebDriverAgentMac 5.3.0", "tar -xzf ", nil},
 		{"xcodebuild", "build-for-testing", "WebDriverAgentMac 5.3.0", "xcodebuild build-for-testing -quiet -project ", nil},
 		{"openssl", "req", "WebDriverAgentMac signature", "openssl req -x509", nil},
-		{"security", "import", "WebDriverAgentMac signature", "security import ", nil},
+		{"security", "-i", "WebDriverAgentMac signature", "security -i", nil},
 		{"codesign", "--force", "WebDriverAgentMac signature", "codesign --force --deep --sign 0123ABCD", nil},
 		{"xcode-select", "-p", "TCC grants", "xcode-select -p", nil},
 		{"csreq", "-r-", "TCC grants", "csreq -r- -b ", nil},
@@ -313,18 +315,32 @@ func TestAFailedStepNamesTheStepTheCommandItsStatusAndItsOutput(t *testing.T) {
 	}
 }
 
-func TestTheCertificatesOneTimePasswordIsMaskedInAFailedImport(t *testing.T) {
+// The certificate's one-time password is on no command line (ps shows those), nor in an error: the
+// pkcs12 export reads it on its standard input, and security's import too, in the command its
+// interactive mode reads there.
+func TestTheCertificatesOneTimePasswordIsOnNoCommandLine(t *testing.T) {
 	f := newProvisioningFixture(t)
-	f.set("fail.security", "import")
+	if _, err := f.provision(t); err != nil {
+		t.Fatal(err)
+	}
+	password := regexp.MustCompile(`[0-9a-f]{48}`)
+	if password.MatchString(strings.Join(f.argv(), "\n")) || count(f.argv(), "openssl pkcs12 -export ") != 1 ||
+		!strings.Contains(strings.Join(f.argv(), "\n"), " -passout stdin") {
+		t.Fatalf("argv:\n%s", strings.Join(f.argv(), "\n"))
+	}
+	exported, _ := os.ReadFile(filepath.Join(f.state, "openssl-stdin"))
+	imported, _ := os.ReadFile(filepath.Join(f.state, "security-stdin"))
+	given := password.FindString(string(exported))
+	if given == "" || string(exported) != given+"\n" ||
+		!regexp.MustCompile(`\Aimport "[^"]+/identity\.p12" -k "`+regexp.QuoteMeta(f.driver.ProvisioningPaths.SystemKeychain)+`" -P "`+given+`" -T "[^"]+/codesign"\n\z`).Match(imported) {
+		t.Fatalf("export's stdin %q, import's stdin %q", exported, imported)
+	}
+
+	f = newProvisioningFixture(t)
+	f.set("fail.security", "-i")
 	_, err := f.provision(t)
-	if err == nil {
-		t.Fatal("provisioned")
-	}
-	if !strings.Contains(err.Error(), "-P <one-time password> -T ") || regexp.MustCompile(`[0-9a-f]{48}`).MatchString(err.Error()) {
+	if err == nil || password.MatchString(err.Error()) {
 		t.Fatalf("%v", err)
-	}
-	if !strings.Contains(strings.Join(f.argv(), "\n"), "-passout pass:") {
-		t.Fatal("the pkcs12 export took no password")
 	}
 }
 
@@ -413,6 +429,72 @@ func TestWebDriverAgentIsBuiltFromTheMac2DriverTheAdapterPinsWhereTheAdapterRead
 	}
 }
 
+// The grants file is one path for every reader and writer: the agent (New's GrantsFile, which it
+// writes in provision-desktop and offers from), the adapter (host.mjs's GRANTS_FILE, read in each
+// session), the CI VM's provisioning (provision.sh) and the adapter's CI job, which checks it.
+func TestTheGrantsFileIsOnePathForTheAgentTheAdapterTheCIVMsProvisioningAndItsJob(t *testing.T) {
+	repository := filepath.Join("..", "..", "..", "..")
+	grantsFile := New(nil, nil, "", nil).GrantsFile
+	for _, pinned := range []struct{ file, text string }{
+		{"adapters/macos-appium/lib/host.mjs", `export const GRANTS_FILE = "` + grantsFile + `";`},
+		{"scripts/qa-vm/provision.sh", "grants_file=" + grantsFile + "\n"},
+		{".github/workflows/ui-adapters-ci.yml", `require('` + grantsFile + `')`},
+	} {
+		data, err := os.ReadFile(filepath.Join(repository, pinned.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), pinned.text) {
+			t.Errorf("%s does not read the grants file at %s (no %q)", pinned.file, grantsFile, pinned.text)
+		}
+	}
+}
+
+// macOSSystemFolders are the folders macOS itself has, where the agent's own folders start.
+var macOSSystemFolders = map[string]bool{"/": true, "/var": true, "/var/db": true}
+
+// getAgentPrivateFolders are the folders the agent makes root's alone (0700): its sandboxes' state
+// folder and each folder above it it makes too (rootDir's MkdirAll), up to the first of macOS's.
+func getAgentPrivateFolders(d *Driver) []string {
+	var private []string
+	for folder := filepath.Clean(d.StateRoot); !macOSSystemFolders[folder]; folder = filepath.Dir(folder) {
+		private = append(private, folder)
+	}
+	return private
+}
+
+// isUnderAny is whether path is one of folders or inside one.
+func isUnderAny(path string, folders []string) bool {
+	for _, folder := range folders {
+		if path == folder || strings.HasPrefix(path, folder+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// What the desktop user (or a sandbox user) reads or writes is never under a folder the agent makes
+// root's alone: no one but root passes through it. The grants file and the evidence were once under
+// /var/db/symphony-agent, and the desktop user's adapter died on its first read and write.
+func TestNothingTheDesktopUserReachesIsUnderAFolderTheAgentMakesPrivate(t *testing.T) {
+	d := New(nil, nil, "", nil)
+	private := getAgentPrivateFolders(d)
+	if !reflect.DeepEqual(private, []string{"/var/db/symphony-agent/sandboxes", "/var/db/symphony-agent"}) {
+		t.Fatalf("the agent's private folders: %v", private)
+	}
+	if !isUnderAny("/var/db/symphony-agent/grants.json", private) {
+		t.Fatal("the grants file's old path is not seen as private")
+	}
+	for name, path := range map[string]string{
+		"EvidenceRoot": d.EvidenceRoot, "GrantsFile": d.GrantsFile, "WebDriverAgentRoot": d.ProvisioningPaths.WebDriverAgentRoot,
+		"MiseShared": d.MiseShared, "AdapterRoot": d.AdapterRoot,
+	} {
+		if !filepath.IsAbs(path) || isUnderAny(filepath.Clean(path), private) {
+			t.Errorf("%s %q is under a folder the agent makes 0700 (%v): the desktop user cannot reach it", name, path, private)
+		}
+	}
+}
+
 // The desktop user's network is loaded again whenever any part of it is not as wanted: its rules
 // file, its LaunchDaemon, the anchor's loaded rules, or pf itself.
 func TestTheDesktopNetworkIsLoadedAgainOnlyWhenAPartOfItDrifted(t *testing.T) {
@@ -490,6 +572,7 @@ func TestTheGrantsFileIsLeftAsItIsWhenItHasEveryGrant(t *testing.T) {
 		{`{"accessibility":true,"automation-mode":true,"screen-capture":false}`, false},
 		{`{"accessibility":true,"automation-mode":true,"screen-capture":{"unknown":"SIP"}}`, false},
 		{`not json`, false},
+		{`null`, false},
 	} {
 		f := newProvisioningFixture(t)
 		_ = os.MkdirAll(filepath.Dir(f.driver.GrantsFile), 0o755)
@@ -501,6 +584,10 @@ func TestTheGrantsFileIsLeftAsItIsWhenItHasEveryGrant(t *testing.T) {
 		data, _ := os.ReadFile(f.driver.GrantsFile)
 		if existing.skipped != strings.HasPrefix(progress.String(), "skipped: ") || existing.skipped != (string(data) == existing.content) {
 			t.Fatalf("%s: %q, file %s", existing.content, progress.String(), data)
+		}
+		replaced := "replacing: " + f.driver.GrantsFile + ", which held no grants ("
+		if (existing.content == "not json" || existing.content == "null") != strings.HasPrefix(progress.String(), replaced) {
+			t.Fatalf("%s: %q", existing.content, progress.String())
 		}
 		if !reflect.DeepEqual(f.driver.grants()[:2], []string{"accessibility", "automation-mode"}) || !strings.Contains(string(data), `"screen-capture":true`) {
 			t.Fatalf("%s: file %s", existing.content, data)

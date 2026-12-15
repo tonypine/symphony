@@ -285,16 +285,24 @@ func (d *Driver) Capabilities() map[string]string {
 
 // grants are the OS grants provisioning recorded as given in GrantsFile: {"accessibility": true,
 // "screen-capture": {"unknown": "<why>"}, ...}. A grant recorded false, or unknown because
-// provisioning could not read the TCC database, is not offered.
+// provisioning could not read the TCC database, is not offered. No file is no grant; a file that
+// does not read or parse offers none either, and is logged (logGrantsFileError).
 func (d *Driver) grants() []string {
 	data, err := os.ReadFile(d.GrantsFile)
+	if errors.Is(err, os.ErrNotExist) {
+		d.logGrantsFileError(nil)
+		return nil
+	}
 	if err != nil {
+		d.logGrantsFileError(err)
 		return nil
 	}
 	var recorded map[string]json.RawMessage
-	if json.Unmarshal(data, &recorded) != nil {
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		d.logGrantsFileError(fmt.Errorf("%s does not parse: %w", d.GrantsFile, err))
 		return nil
 	}
+	d.logGrantsFileError(nil)
 	var granted []string
 	for grant, state := range recorded {
 		if string(state) == "true" && validGrant(grant) {
@@ -303,6 +311,24 @@ func (d *Driver) grants() []string {
 	}
 	sort.Strings(granted)
 	return granted
+}
+
+// logGrantsFileError logs err, why the grants file offers no grant, unless it is the error logged
+// last; nil (the file read, or is not there) forgets it, so the same error logs again if it comes back.
+func (d *Driver) logGrantsFileError(err error) {
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	d.grantsMu.Lock()
+	defer d.grantsMu.Unlock()
+	if text == d.lastGrantsFileError {
+		return
+	}
+	d.lastGrantsFileError = text
+	if err != nil && d.Log != nil {
+		d.Log.Printf("desktop grants: none offered: %v", err)
+	}
 }
 
 func validGrant(grant string) bool {

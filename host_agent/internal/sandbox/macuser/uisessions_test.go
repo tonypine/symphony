@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -699,5 +700,39 @@ func TestAFolderIsSearchableByItsModesBitsForItsOwnerItsGroupOrOthers(t *testing
 	}
 	if err := checkSearchable(filepath.Join(dir, "missing"), account{uid: me, gid: myGroup}); err == nil {
 		t.Fatal("a folder that is not there passed")
+	}
+}
+
+// No grants file is no grant, silently. A file that does not read or parse offers none and says why
+// in the agent's log, once per error, not at every report; the same error logs again after the file
+// read once.
+func TestAGrantsFileThatDoesNotReadIsLoggedOncePerError(t *testing.T) {
+	folder := t.TempDir()
+	var logged bytes.Buffer
+	d := &Driver{GrantsFile: filepath.Join(folder, "grants.json"), Log: log.New(&logged, "", 0)}
+	if d.grants() != nil || logged.Len() != 0 {
+		t.Fatalf("no file: %q", logged.String())
+	}
+	_ = os.WriteFile(d.GrantsFile, []byte("not json"), 0o644)
+	d.grants()
+	d.grants()
+	if lines := strings.Split(strings.TrimSpace(logged.String()), "\n"); len(lines) != 1 ||
+		!strings.Contains(lines[0], "desktop grants: none offered: "+d.GrantsFile+" does not parse: invalid character") {
+		t.Fatalf("broken file: %q", logged.String())
+	}
+	_ = os.Remove(d.GrantsFile)
+	_ = os.Mkdir(d.GrantsFile, 0o755)
+	if d.grants() != nil || !strings.Contains(logged.String(), "read "+d.GrantsFile+": is a directory") {
+		t.Fatalf("unreadable file: %q", logged.String())
+	}
+	_ = os.Remove(d.GrantsFile)
+	_ = os.WriteFile(d.GrantsFile, []byte(`{"accessibility":true}`), 0o644)
+	if got := d.grants(); !reflect.DeepEqual(got, []string{"accessibility"}) {
+		t.Fatalf("%v", got)
+	}
+	logged.Reset()
+	_ = os.WriteFile(d.GrantsFile, []byte("not json"), 0o644)
+	if d.grants(); !strings.Contains(logged.String(), "does not parse") {
+		t.Fatalf("the error that came back is not logged again: %q", logged.String())
 	}
 }
