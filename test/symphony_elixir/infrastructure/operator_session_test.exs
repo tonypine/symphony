@@ -79,8 +79,8 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     end
 
     assert [latest, _by_id, first] = Infrastructure.list_operator_sessions()
-    assert %{command: "interactive", ended_at: nil, exit_status: nil} = latest
-    assert %{session_id: ^session_id, exit_status: 3, ended_at: at} = first
+    assert %{command: "interactive", end_recorded: false, ended_at: nil, exit_status: nil} = latest
+    assert %{session_id: ^session_id, exit_status: 3, end_recorded: true, ended_at: at} = first
     assert %DateTime{} = at
   end
 

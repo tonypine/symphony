@@ -390,7 +390,8 @@ Open a shell on a Mac's host VM, or run a command there, to diagnose it. It runs
 app's `symphony` (or a release's `bin/symphony-app`), not from the `./bin/symphony` escript, on the
 machine Symphony runs on. The user it opens as becomes root with `sudo`; the exit status is the command's.
 A VM made before this command existed must be recreated first. Symphony records who opened each session, when, the command's
-text and its exit status: **put no secret in the command**:
+text and its exit status: **put no secret in the command**. A session
+whose terminal process was killed has no recorded end:
 
 ```bash
 symphony=~/Applications/Symphony.app/Contents/Resources/symphony

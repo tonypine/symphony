@@ -5432,7 +5432,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
   `person`, `command`, which is `interactive` for a shell), and once it ends,
   `infrastructure.operator_session_ended` (`host_id`, `session_id`, `exit_status`). A session whose
-  start can't be recorded does not open. SSH is for diagnosis: Symphony deploys nothing through it.
+  start can't be recorded does not open; one whose launcher was killed has no recorded end, which is
+  read as that (`end_recorded` false), not as a session still open. SSH is for diagnosis: Symphony deploys nothing through it.
 - A ticket's run whose last step paused on a question that is answered now, asked by a run that is
   gone, enters at that step with the answer and the asking run's agent session (the spec's
   `resume`: `entry_step`, `answer`, `session_id`), and asks nothing again.

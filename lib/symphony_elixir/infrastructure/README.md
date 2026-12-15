@@ -69,7 +69,7 @@ still uses an account) is the message.
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
 | `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
 | `POST …/hosts/:id/recreate` | none | `recover_host_vm/3` (`:recreate`, by `director`): the host VM recreated from its image, the sandboxes it held recorded as lost, each run ended as `lost` |
-| `GET …/hosts/ssh_sessions` | none | `list_operator_sessions/0`: each SSH session a person opened, the latest first |
+| `GET …/hosts/ssh_sessions` | none | `list_operator_sessions/0`: each SSH session a person opened, the latest first; `end_recorded` false when the ledger holds no end (open, or its launcher was killed) |
 | `POST …/hosts/ssh_sessions` | `host` (id or name), `command` (optional), `person` | `start_operator_session/3`: recorded as started, then answered with the VM's address, its host key and the key's path, never the key; `422` `operator_session_refused` with why |
 | `POST …/hosts/ssh_sessions/:id/end` | `exit_status` | `finish_operator_session/2`, once |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |

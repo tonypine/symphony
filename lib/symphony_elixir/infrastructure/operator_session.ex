@@ -11,7 +11,8 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   Each use is on the infrastructure ledger, on its host: `infrastructure.operator_session_started`
   (who, and the command as given or `interactive`) is written by the call that answers the
   connection, so there is no session without its record, and `infrastructure.operator_session_ended`
-  with the exit status (`finish/3`). The command's text is kept as it is: a secret does not belong
+  with the exit status (`finish/3`). The end is missing when the launcher was killed or Symphony
+  could not be reached: such a session has no recorded end, which does not say it is open. The command's text is kept as it is: a secret does not belong
   in one.
 
   A refusal is `{:operator_session_refused, sentence}`, the sentence a person reads. A VM that no
@@ -61,13 +62,17 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
     with {:ok, :ok, _events} <- Store.write(fn -> record_end(session_id, exit_status, now) end), do: :ok
   end
 
-  @typedoc "A session as its records say it: `ended_at` and `exit_status` are nil until its end is recorded."
+  @typedoc """
+  A session as its records say it. Without a recorded end (`end_recorded` false, `ended_at` and
+  `exit_status` nil) it may be open, or over: the launcher was killed before it recorded the end.
+  """
   @type session :: %{
           session_id: String.t(),
           host_id: String.t(),
           person: String.t(),
           command: String.t(),
           started_at: DateTime.t(),
+          end_recorded: boolean(),
           ended_at: DateTime.t() | nil,
           exit_status: non_neg_integer() | nil
         }
@@ -84,7 +89,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   defp session(started, ended) do
     started.payload
     |> Map.take([:session_id, :host_id, :person, :command])
-    |> Map.merge(%{started_at: started.at, ended_at: ended && ended.at, exit_status: ended && ended.payload.exit_status})
+    |> Map.merge(%{started_at: started.at, end_recorded: ended != nil, ended_at: ended && ended.at, exit_status: ended && ended.payload.exit_status})
   end
 
   @doc """
