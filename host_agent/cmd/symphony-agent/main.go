@@ -87,7 +87,7 @@ func main() {
 	vmDir := flag.String("vm-dir", windowsData(`agent\vm`), "a machine's host VM: on Windows its image, disks and cloud-init seed (locked down to SYSTEM and Administrators at every start); on a Mac its owner file and tart's log")
 	tartPath := flag.String("tart", "/opt/homebrew/bin/tart", "the tart a Mac's machine runs its host VM with")
 	vmImage := flag.String("vm-image", tart.Image, "the macOS image a Mac's host VM is cloned from")
-	desktopUser := flag.String("desktop-user", "", "macOS: a user already logged in at the desktop that desktop jobs run as, used as it is: never made, its password, keychains and the auto-login never changed (else <config dir>/desktop-user, else the agent's own symphony-desktop)")
+	desktopUser := flag.String("desktop-user", "", "macOS: a user already logged in at the desktop that desktop jobs run as, used as it is: never made, its password, keychains and the auto-login never changed, its other processes never ended (else <config dir>/desktop-user, else the agent's own symphony-desktop)")
 	logPath := flag.String("log", choose(windows, windowsLogPath(), ""), "a machine's log file (empty: standard error)")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()

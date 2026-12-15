@@ -181,7 +181,8 @@ type Driver struct {
 	AndroidSDK string
 	Android    capacity.AndroidEmulatorProbe
 	// DesktopProcesses lists the desktop user's processes, so a QA pass ends the ones left outside
-	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes).
+	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes):
+	// only for a desktop user the agent made, never an existing one (desktopuser.go).
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
 	// LoginWindowPreferences is loginwindow's preferences domain, whose autoLoginUser is the user
 	// macOS logs in at boot, and KcpasswordFile the password file that auto-login reads

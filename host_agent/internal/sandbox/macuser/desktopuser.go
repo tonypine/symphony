@@ -42,6 +42,11 @@ import (
 // UseExistingDesktopUser names a user already logged in at the desktop (the agent's -desktop-user
 // option, a CI VM's runner user): the agent uses it as it is, checks that it is there and whether
 // it is in _developer, and makes nothing, sets nothing and moves no auto-login.
+//
+// A QA pass ends the desktop user's leftover processes when it takes the desktop and gives it back
+// (DesktopProcesses) only when the agent made that user: the account is then the agent's alone. An
+// existing user's other processes (a person's apps, a CI VM's runner) are never ended: a pass ends
+// only what it started, its adapter's process group, whose servers and app the adapter stops.
 
 // desktopUserName is the desktop user's name: DesktopUser, or desktopUser where a test sets it.
 func (d *Driver) desktopUserName() string {
@@ -65,7 +70,25 @@ func (d *Driver) UseExistingDesktopUser(name string) {
 	defer d.desktopMu.Unlock()
 	d.desktopUser = name
 	d.existingDesktopUser = true
-	d.DesktopProcesses = desktop.UserProcesses(name)
+}
+
+// leftoverDesktopProcesses lists the desktop user's processes for a pass to end (DesktopProcesses),
+// only while the user is one the agent made (the comment above): for any other user it lists none.
+// It is nil, no sweep at all, for a user named with UseExistingDesktopUser.
+func (d *Driver) leftoverDesktopProcesses() func(ctx context.Context) ([]desktop.Process, error) {
+	d.desktopMu.Lock()
+	existing := d.existingDesktopUser
+	d.desktopMu.Unlock()
+	if existing || d.DesktopProcesses == nil {
+		return nil
+	}
+	return func(ctx context.Context) ([]desktop.Process, error) {
+		ours, err := d.madeByAgentUser(ctx, d.desktopUserName())
+		if err != nil || !ours {
+			return nil, err
+		}
+		return d.DesktopProcesses(ctx)
+	}
 }
 
 // DesktopUserName is the user desktop jobs run as: DesktopUser, or the one UseExistingDesktopUser
