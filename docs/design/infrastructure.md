@@ -27,7 +27,7 @@ so its first ticket (the scaffold) is already watched as continuous deployment.
 | D4 | The MVP ends at a live URL with deploys on merge, not at "infra exists" | Decided |
 | D5 | First host provider: **Magalu Cloud** (Brazil, first-party OpenTofu provider). First domain provider: **Cloudflare** free tier | Decided |
 | D6 | **Owned** is a host provider with no API: a machine the person booted from an Ubuntu cloud image with Symphony's cloud-init and enrolled. A test target, never production. Tony's Windows PC runs one in Hyper-V or VirtualBox | Decided |
-| D7 | Hosts are **pull-based**: a Symphony host agent, installed by cloud-init, reconciles the host to the manifest Symphony publishes. No SSH-push deploys, no OpenTofu Docker provider | Decided |
+| D7 | Hosts are **pull-based**: a Symphony host agent, installed by cloud-init, reconciles the host to the manifest Symphony publishes. No SSH-push deploys, no OpenTofu Docker provider. SSH is for a person's diagnosis of a Mac's host VM (`symphony host ssh`), never for deploying or for changing what a host runs | Decided (SSH for diagnosis added 2026-12-15) |
 | D8 | The host agent is written in **Go** (one static binary, cross-compiled, driving the `docker compose` CLI the host's packages install, so it needs no Docker SDK). Elixir stays the control plane; HTTP and JSON between them | Decided (the Docker SDK dropped 2026-12-05: Compose already does the convergence) |
 | D9 | No confirmation gate on environment changes: the author (Tony in the UI, or an agent through the control API) is the authority. Only a step that loses data confirms, in the Save sheet, naming the data. The Inbox never enters | Decided |
 | D10 | Edge protection and edge caching are properties of the domain and of the api service, not services. Redis is a real v1 service, absent by default, present when the app declares it | Decided |
@@ -295,6 +295,15 @@ hardware UUID, so the Mac is never two machines, and `SYMPHONY_THIS_MAC=off` tur
 from a macOS image and provisioned through tart's guest agent with the script `POST /agent/host_vm/enrolment`
 answers for `platform` `macos`, with a screen that can be 2560x1440 (set when it is made, reconfigured or restarted; its guest still starts at 1024x768, and the agent in it sets the desktop's screen before each desktop job and UI session, `macuser/screen.go`). It shows in Settings › Infrastructure with the same row, settings, status,
 Restart and Recreate, and Symphony decides its recovery the same way.
+
+**A person's way in** (`symphony host ssh <host> [-- command…]`). Symphony keeps one ed25519 key
+(`<state root>/operator-ssh`, 0700, the key 0600), made the first time a macOS host VM is provisioned; only
+its public half leaves, in the provisioning script. The script's `symphony-agent provision-operator` makes the
+hidden user `symphony-operator` (no password, that key only, root through sudo), has sshd take public keys
+only for it, and turns Remote Login on; a failed step fails the provisioning. The VM's agent reports its SSH
+host key, which Symphony pins, so a recreated VM needs no trust on first use. Each session's start (who, the
+command) is on the infrastructure ledger before ssh runs, and its exit status after. A VM made before this has
+no such user: recreate it. Linux and Windows host VMs have none.
 
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept
 across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the sandbox or finds it and

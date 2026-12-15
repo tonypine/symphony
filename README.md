@@ -386,6 +386,19 @@ Work an existing PR:
 ./bin/symphony pr 123 --intent "address review comments"
 ```
 
+Open a shell on a Mac's host VM, or run a command there, to diagnose it. It runs from the installed
+app's `symphony` (or a release's `bin/symphony-app`), not from the `./bin/symphony` escript, on the
+machine Symphony runs on. The user it opens as becomes root with `sudo`; the exit status is the command's.
+A VM made before this command existed must be recreated first. Symphony records who opened each session, when, the command's
+text and its exit status: **put no secret in the command**:
+
+```bash
+symphony=~/Applications/Symphony.app/Contents/Resources/symphony
+"$symphony" host ssh symphony-host                      # a shell
+"$symphony" host ssh symphony-host -- sudo -n id -u     # one command, as ssh takes it
+"$symphony" host ssh "symphony-host (my-mac)"           # when two machines have a VM of that name
+```
+
 Test OpenRouter flows without a real key: `symphony openrouter-stub` serves a stub OpenRouter on
 `127.0.0.1` with a made-up valid key and three models, prints its URL and the variables that point a
 QA-mode Symphony or app at it, and runs until stopped (see

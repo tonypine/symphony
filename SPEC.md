@@ -5428,6 +5428,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `silent_at`); at the first report after that, `infrastructure.host_heard_again` (`host_id`,
   `silent_at`), which clears it; and at a report whose host VM state differs from the last one,
   `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`).
+- A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
+  stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
+  `person`, `command`, which is `interactive` for a shell), and once it ends,
+  `infrastructure.operator_session_ended` (`host_id`, `session_id`, `exit_status`). A session whose
+  start can't be recorded does not open. SSH is for diagnosis: Symphony deploys nothing through it.
 - A ticket's run whose last step paused on a question that is answered now, asked by a run that is
   gone, enters at that step with the answer and the asking run's agent session (the spec's
   `resume`: `entry_step`, `answer`, `session_id`), and asks nothing again.
