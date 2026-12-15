@@ -462,9 +462,15 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
   defp group_gone?(signal, group, deadline) do
     cond do
-      signal.("-0", group) != :ok -> true
-      System.monotonic_time(:millisecond) >= deadline -> false
-      true -> Process.sleep(50) && group_gone?(signal, group, deadline)
+      signal.("-0", group) != :ok ->
+        true
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        false
+
+      true ->
+        Process.sleep(50)
+        group_gone?(signal, group, deadline)
     end
   end
 
