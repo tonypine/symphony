@@ -23,6 +23,9 @@
 #      is allowed, the agent writes a file, runs `run_tests`, and ends its step; the walk runs the
 #      manifest's test and e2e steps, and the next turn opens with the changed answer
 #      (question.answer_corrected); the run is stopped before the handoff's push;
+#   4b. reach the host as a person does: the real `symphony host ssh`, through a stand-in for the Mac
+#      that would hold the VM, runs a command on this machine over its own SSH server, as root by
+#      sudo; its exit status and its record on the ledger are checked;
 #   5b. while the step waits for its answer (the sandbox lives), open a relayed macOS UI session on
 #      the sandbox's desktop socket, as a QA pass's runner does (scripts/ci/host-e2e/ui_session.py):
 #      the agent runs the cached adapter as the desktop user, which says hello, starts TextEdit and
@@ -75,6 +78,19 @@ teardown() {
     sudo rm -f "$agent_plist"
   fi
   [ -f /var/log/symphony-agent.log ] && sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
+  # What provision-operator made, and Remote Login off again where the run found it off.
+  sudo rm -f /etc/sudoers.d/symphony-operator /etc/ssh/sshd_config.d/010-symphony-operator.conf
+  if dscl . -read /Users/symphony-operator >/dev/null 2>&1; then
+    sudo dseditgroup -o edit -d symphony-operator -t user com.apple.access_ssh 2>/dev/null || true
+    # shellcheck disable=SC2024 # the log is this user's, as every other
+    sudo /usr/sbin/sysadminctl -deleteUser symphony-operator >"$work/logs/delete-operator.log" 2>&1 \
+      || { echo "deleting symphony-operator failed:" >&2; cat "$work/logs/delete-operator.log" >&2; }
+  fi
+  sudo rm -rf /Users/symphony-operator
+  if [ -f "$work/remote-login-was-off" ]; then
+    sudo launchctl bootout system/com.openssh.sshd 2>/dev/null || true
+    sudo launchctl disable system/com.openssh.sshd
+  fi
   sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent /var/db/symphony-agent "$agent_desktop_lock"
   [ -f "$work/adapter-folder" ] && sudo rm -rf "$(cat "$work/adapter-folder")"
   for pid_file in "$work"/*.pid; do
@@ -254,23 +270,42 @@ YAML
   log "model at $model_url"
 
   # 4. The host: this Mac, enrolled at Symphony's own listener, the agent a launchd daemon whose
-  # desktop jobs run as the user already at the desktop.
+  # desktop jobs run as the user already at the desktop. It enrols as a Mac's host VM does, with the
+  # token of the script its machine asks for; the machine is a stand-in, two requests of its agent.
   enrolment="$(control POST infrastructure/hosts/enrolment_tokens -d '{"owner_id":"pac_owned"}')"
   agent_url="$(printf "%s" "$enrolment" | jq -r .agent_url)"
   case "$agent_url" in https://*) ;; *) log "the enrolment names no https address: $enrolment"; exit 1 ;; esac
+  printf "%s" "$enrolment" | jq -er .ca_pem >"$work/ca.pem"
+  machine_credential="$(control POST infrastructure/hosts/enrol -d "{\"token\":\"$(printf "%s" "$enrolment" | jq -r .token)\",\"name\":\"e2e-mac\",\"agent_version\":\"e2e\",\"kind\":\"machine\"}" | jq -er .agent_credential)"
+  as_machine() {
+    curl -fsS --cacert "$work/ca.pem" -H "Authorization: Bearer $machine_credential" -H 'content-type: application/json' "$agent_url/$1" -d "$2"
+  }
+  (umask 077 && as_machine host_vm/enrolment '{"platform":"macos"}' | jq -er .user_data >"$work/enrolment.sh")
+  token="$(sed -n "s/^(umask 077 && printf '%s' '\([^']*\)' > \/etc\/symphony-agent\/enrolment-token)$/\1/p" "$work/enrolment.sh")"
+  [ -n "$token" ] || { log "the host VM's enrolment script names no token"; exit 1; }
   # The agent makes its own folder, 0700, as on a host made now: a folder left by hand (0755) would
   # hide a path the desktop user must reach under it.
   sudo rm -rf /var/db/symphony-agent
   sudo mkdir -p /etc/symphony-agent /opt/symphony
-  printf '%s' "$(printf "%s" "$enrolment" | jq -r .token)" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
+  printf '%s' "$token" | sudo tee /etc/symphony-agent/enrolment-token >/dev/null
   sudo chmod 600 /etc/symphony-agent/enrolment-token
   printf '%s' "$agent_url" | sudo tee /etc/symphony-agent/url >/dev/null
-  printf "%s" "$enrolment" | jq -er .ca_pem | sudo tee /etc/symphony-agent/ca.pem >/dev/null
+  sudo cp "$work/ca.pem" /etc/symphony-agent/ca.pem
   desktop_user="${E2E_DESKTOP_USER:-$(stat -f %Su /dev/console)}"
   printf '%s' "$desktop_user" | sudo tee /etc/symphony-agent/desktop-user >/dev/null
   log "agent channel at $agent_url, desktop user $desktop_user"
   sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
   sudo chmod 0755 /opt/symphony/symphony-agent
+  # A person's SSH access, by the script's own line, twice: the second run changes nothing.
+  sudo launchctl print system/com.openssh.sshd >/dev/null 2>&1 || touch "$work/remote-login-was-off"
+  provision_operator="$(grep '^/opt/symphony/symphony-agent provision-operator ' "$work/enrolment.sh")" \
+    || { log "the host VM's enrolment script provisions no operator"; exit 1; }
+  for pass in 1 2; do
+    # shellcheck disable=SC2024 # the log is this user's, as every other
+    sudo /bin/sh -c "$provision_operator" >"$work/logs/provision-operator-$pass.log" 2>&1 \
+      || { log "provisioning the operator failed (run $pass):"; cat "$work/logs/provision-operator-$pass.log" >&2; exit 1; }
+  done
+  ! grep '^installed: ' "$work/logs/provision-operator-2.log" >&2 || { log "a second provision-operator changed the host (named above)"; exit 1; }
   # One desktop lock on this Mac: the agent's lock file (desktop jobs, UI sessions) is a link to the
   # CI steps' (scripts/ci/desktop-lock.sh), so the agent waits for the CI steps that drive the screen
   # (the app's end-to-end tests, the update test, the adapters' conformance), and those for it.
@@ -306,6 +341,20 @@ PLIST
   curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.capacity? != null)] | length > 0' >/dev/null \
     || { log "the host did not enrol:"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   log "host enrolled"
+
+  # 4b. A person's SSH session on the host, by the command they type. The machine says where its VM
+  # is; the host's own report brought its SSH host key.
+  as_machine report "{\"status\":\"live\",\"services\":{},\"machine\":{},\"agent_version\":\"e2e\",\"host_vm\":{\"state\":\"Running\",\"address\":\"$address\"}}" >/dev/null
+  host_ssh() { SYMPHONY_STATE_ROOT="$work/state" SYMPHONY_CONTROL_URL="$engine" "$release/bin/symphony-app" host ssh symphony-host "$@"; }
+  ssh_failed() { log "FAILED: symphony host ssh: $*"; cat "$work/logs/host-ssh.log" >&2; exit 1; }
+  uid="$(host_ssh -- sudo -n id -u 2>"$work/logs/host-ssh.log")" || ssh_failed "sudo -n id -u exited with status $?"
+  [ "$uid" = 0 ] || ssh_failed "sudo -n id -u answered '$uid', not 0"
+  echoed="$(printf 'over ssh' | host_ssh -- 'cat; exit 7' 2>"$work/logs/host-ssh.log")" && status=0 || status=$?
+  [ "$echoed $status" = "over ssh 7" ] || ssh_failed "'cat; exit 7' answered '$echoed' with status $status"
+  control GET infrastructure/hosts/ssh_sessions >"$work/logs/ssh-sessions.json"
+  jq -e --arg person "$(id -un)" '[.sessions[] | [.person, .command, .exit_status]] == [[$person, "cat; exit 7", 7], [$person, "sudo -n id -u", 0]]' \
+    "$work/logs/ssh-sessions.json" >/dev/null || { log "the ledger does not hold the two sessions:"; cat "$work/logs/ssh-sessions.json" >&2; exit 1; }
+  log "a person reached the host as root over SSH"
 
   # 5. The ticket: the scripted agent writes a file and runs run_tests; the walk runs the test and
   # End-to-end tests steps.
