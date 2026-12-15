@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appInstances, appPidsUnder, endAppsUnder, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
+import { appInstances, appPidsUnder, endOwnRunner, listeningPid, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -142,7 +142,7 @@ test("the stage log keeps one timestamped line per stage", async () => {
   assert.match(lines[1], /^\d{4}-\d\d-\d\dT[\d:.]+Z start com\.example: waiting for the servers$/);
 });
 
-test("every running copy of an app is listed by Launch Services' pid, and the apps under a folder alone are ended", async () => {
+test("every running copy of an app is listed by Launch Services' pid", async () => {
   const list = [
     'ASN:0x0-0x1-"LaunchServices":',
     ' 1) "QaFixture" ASN:0x0-0x1a01a:',
@@ -159,22 +159,47 @@ test("every running copy of an app is listed by Launch Services' pid, and the ap
   assert.deepEqual(await appPids("com.tonypine.symphony.qa-fixture", answering(list)), [1464, 1467]);
   assert.deepEqual(await appPids("com.example.none", answering(list)), []);
   assert.deepEqual(await appPids("com.example.none", failing("")), []);
-  const ended = [];
-  const wda = "/opt/symphony/wda-mac/5.3.0";
-  const withRunner = `${list}\n 4) "WebDriverAgentRunner-Runner" ASN:0x0-0x1c01c:\n    bundleID="com.facebook.wda.runner.xctrunner"\n    bundle path="${wda}/Build/Products/Debug/WebDriverAgentRunner-Runner.app"\n    pid = 1501 type="UIElement"`;
-  assert.deepEqual(await endAppsUnder(wda, { runTool: answering(withRunner), end: (pid) => ended.push(pid) }), [1501]);
-  assert.deepEqual(ended, [1501], "only the app under the folder is ended, not the desktop user's others");
-  assert.deepEqual(await endAppsUnder(wda, { runTool: failing(""), end: (pid) => ended.push(pid) }), []);
-  // Another session's runner, running before this session started its own, is spared.
-  const twoRunners = `${withRunner}\n 5) "WebDriverAgentRunner-Runner" ASN:0x0-0x1d01d:\n    bundleID="com.facebook.wda.runner.xctrunner"\n    bundle path="${wda}/Build/Products/Debug/WebDriverAgentRunner-Runner.app"\n    pid = 1620 type="UIElement"`;
-  const older = await appPidsUnder(wda, answering(withRunner));
-  assert.deepEqual(older, [1501]);
-  ended.length = 0;
-  assert.deepEqual(await endAppsUnder(wda, { sparing: older, runTool: answering(twoRunners), end: (pid) => ended.push(pid) }), [1620]);
-  assert.deepEqual(ended, [1620], "the older runner, another session's, is not ended");
   assert.deepEqual((await appInstances("com.tonypine.symphony.qa-fixture", answering(list))).map((instance) => instance.path), [
     "/Users/admin/runner/_work/_temp/qa-fixture/Debug/QaFixture.app",
     null,
+  ]);
+});
+
+const wda = "/opt/symphony/wda-mac/5.3.0";
+const runnerBlock = (index, pid) =>
+  ` ${index}) "WebDriverAgentRunner-Runner" ASN:0x0-0x1c0${index}:\n    bundleID="com.facebook.wda.runner.xctrunner"\n    bundle path="${wda}/Build/Products/Debug/WebDriverAgentRunner-Runner.app"\n    pid = ${pid} type="UIElement"`;
+// The pass's older session (runner 1501) and a newer one (1620), with the desktop user's Finder.
+const twoRunners = [' 1) "Finder" ASN:0x0-0x20020:\n    bundleID="com.apple.finder"\n    bundle path="/System/Library/CoreServices/Finder.app"\n    pid = 747', runnerBlock(2, 1501), runnerBlock(3, 1620)].join("\n");
+
+test("a session that stops ends only its own runner, the one that listened on its port, never a newer session's", async () => {
+  const ended = [];
+  const stages = [];
+  const stopping = { own: 1501, before: [], answered: true, wdaRoot: wda, stage: (line) => stages.push(line), runTool: answering(twoRunners), end: (pid) => ended.push(pid) };
+  assert.deepEqual(await endOwnRunner(stopping), [1501]);
+  assert.deepEqual(ended, [1501], "the newer session's runner, 1620, and the Finder live on");
+  assert.equal(await listeningPid(4723, answering("1501\n")), 1501);
+  await assert.rejects(listeningPid(4723, answering("")), /lsof named no process listening on 4723/);
+  await assert.rejects(listeningPid(4723, failing("")), /status 1/);
+});
+
+test("a session whose WebDriverAgentMac never answered ends the runners that started since, and none it cannot prove its own", async () => {
+  const ended = [];
+  const stages = [];
+  const base = { own: null, wdaRoot: wda, stage: (line) => stages.push(line), end: (pid) => ended.push(pid) };
+  assert.deepEqual(await appPidsUnder(wda, answering(twoRunners)), [1501, 1620]);
+  assert.deepEqual(await endOwnRunner({ ...base, before: [1501], answered: false, runTool: answering(twoRunners) }), [1620]);
+  assert.deepEqual(ended, [1620], "the older session's runner is not ended");
+
+  ended.length = 0;
+  await assert.rejects(appPidsUnder(wda, failing("")), /status 1/, "a listing that fails is not read as no runner");
+  assert.deepEqual(await endOwnRunner({ ...base, before: [1501], answered: false, runTool: failing("") }), []);
+  assert.deepEqual(await endOwnRunner({ ...base, before: null, answered: false, runTool: answering(twoRunners) }), []);
+  assert.deepEqual(await endOwnRunner({ ...base, before: [], answered: true, runTool: answering(twoRunners) }), []);
+  assert.deepEqual(ended, [], "nothing ended that the session cannot prove its own");
+  assert.deepEqual(stages, [
+    "servers: could not list WebDriverAgentMac's runners, so none is ended: status 1",
+    "servers: WebDriverAgentMac's runner is not known, so none is ended",
+    "servers: WebDriverAgentMac's runner is not known, so none is ended",
   ]);
 });
 

@@ -229,8 +229,13 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
   const wdaPort = await freePort();
   const startedAt = Date.now();
   const planned = await testRunOnPort({ testRun, host: "127.0.0.1", port: wdaPort, folder: logs });
-  // The runners already running (another session of the pass, on the same desktop) are theirs.
-  const otherRunners = await appPidsUnder(wdaRoot);
+  // The runners already running (another session of the pass, on the same desktop) are theirs:
+  // only a session whose WebDriverAgentMac never answered falls back on them (endOwnRunner).
+  const runners = { before: null, own: null, answered: false };
+  runners.before = await appPidsUnder(wdaRoot).catch((error) => {
+    stage(`servers: could not list the WebDriverAgentMac runners already running: ${error?.message ?? error}`);
+    return null;
+  });
   const results = join(logs, `wda-${startedAt}.xcresult`);
   stage(`servers: starting WebDriverAgentMac on 127.0.0.1:${wdaPort} (${planned})`);
   const wda = child(
@@ -243,12 +248,11 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
   // What the session made besides its servers (its Appium home), removed when they stop.
   const removals = [];
   // The test runner app XCTest launched for WebDriverAgentMac is no child of xcodebuild's (launchd
-  // starts it), so it is ended by its path, under wdaRoot, when it is not one that ran before this
-  // session's xcodebuild started: nothing of the session outlives it, and nothing else of the
-  // desktop user (another session's runner among them) is touched.
+  // starts it), so it is ended by its pid (endOwnRunner): nothing of the session outlives it, and
+  // nothing else of the desktop user (another session's runner among them) is touched.
   const stop = async () => {
     children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
-    await endAppsUnder(wdaRoot, { sparing: otherRunners }).catch((error) => stage(`servers: could not end WebDriverAgentMac's runner: ${error?.message ?? error}`));
+    await endOwnRunner({ ...runners, wdaRoot, stage });
     for (const remove of removals.splice(0)) {
       await remove().catch((error) => stage(`servers: could not remove the session's Appium home: ${error?.message ?? error}`));
     }
@@ -256,6 +260,11 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
   try {
     await waitFor(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
     stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
+    runners.answered = true;
+    runners.own = await listeningPid(wdaPort).catch((error) => {
+      stage(`servers: could not find WebDriverAgentMac's runner listening on ${wdaPort}: ${error?.message ?? error}`);
+      return null;
+    });
     const appiumPort = await freePort();
     const appiumHome = await prepareAppiumHome(folder, {
       onMade: (made) => removals.push(() => rm(made, { recursive: true, force: true })),
@@ -281,12 +290,12 @@ export async function startServers({ folder, logs, stage = () => {}, wdaRoot = W
 // (`lsappinfo list`; `lsappinfo info <bundle id>` answers for another app on some releases): one
 // copy per registered build can run at once, and the driver ends them all.
 export async function appInstances(bundleId, runTool = run) {
-  return (await runningApps(runTool)).filter((app) => app.bundleId === bundleId).map(({ pid, path }) => ({ pid, path }));
+  return (await runningApps(runTool).catch(() => [])).filter((app) => app.bundleId === bundleId).map(({ pid, path }) => ({ pid, path }));
 }
 
 // Every app Launch Services lists running: {pid, path, bundleId}.
 async function runningApps(runTool) {
-  const answer = await runTool("/usr/bin/lsappinfo", ["list"]).catch(() => "");
+  const answer = await runTool("/usr/bin/lsappinfo", ["list"]);
   return answer
     .split(/^\s*\d+\) /m)
     .map((block) => ({
@@ -298,17 +307,41 @@ async function runningApps(runTool) {
     .map((app) => ({ ...app, pid: Number(app.pid) }));
 }
 
-// The pids of the running apps whose bundle is under folder.
+// The pids of the running apps whose bundle is under folder. A listing that fails rejects.
 export async function appPidsUnder(folder, runTool = run) {
   return (await runningApps(runTool)).filter((app) => app.path?.startsWith(`${folder}/`)).map((app) => app.pid);
 }
 
-// Ends every running app whose bundle is under folder, but the pids sparing lists, and answers the
-// pids it ended.
-export async function endAppsUnder(folder, { sparing = [], runTool = run, end = kill } = {}) {
-  const ended = (await appPidsUnder(folder, runTool)).filter((pid) => !sparing.includes(pid));
-  ended.forEach((pid) => end(pid));
-  return ended;
+// The pid of the process listening on the loopback port, the adapter's user's own (lsof lists no
+// other user's sockets to it). It rejects when lsof fails or names no one.
+export async function listeningPid(port, runTool = run) {
+  const answer = await runTool("/usr/sbin/lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]);
+  const pid = Number(answer.split("\n")[0]);
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`lsof named no process listening on ${port}: ${JSON.stringify(answer)}`);
+  return pid;
+}
+
+// Ends the session's own WebDriverAgentMac runner, and nothing it cannot prove is its own: the pid
+// that listened on the session's port (own), or, when WebDriverAgentMac never answered, the runners
+// under wdaRoot that were not running before the session started its own (before). A runner it
+// cannot find, or a listing that fails, is said in stage and ends nothing. It answers the pids ended.
+export async function endOwnRunner({ own, before, answered, wdaRoot, stage = () => {}, runTool = run, end = kill }) {
+  if (own) {
+    end(own);
+    return [own];
+  }
+  if (answered || before === null) {
+    stage("servers: WebDriverAgentMac's runner is not known, so none is ended");
+    return [];
+  }
+  try {
+    const started = (await appPidsUnder(wdaRoot, runTool)).filter((pid) => !before.includes(pid));
+    started.forEach((pid) => end(pid));
+    return started;
+  } catch (error) {
+    stage(`servers: could not list WebDriverAgentMac's runners, so none is ended: ${error?.message ?? error}`);
+    return [];
+  }
 }
 
 export async function appPids(bundleId, runTool = run) {
