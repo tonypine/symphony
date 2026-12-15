@@ -29,7 +29,7 @@ defmodule SymphonyElixir.UiDriver.Session do
   stream". An adapter started here (`Adapter.connect/2`) has its launcher write the same
   notification, without its stderr, which is not read here; the session ends on it, as the
   launcher keeps the stream open: "the adapter exited with status 1 (its stderr is not read
-  here)".
+  here)". A launcher that ends before it says so is "the adapter's launcher ended with status N".
 
   `connect` answers the stream, and with it, when the stream was read past its start (a relay's
   `101` answer), the bytes read after it: they are the adapter's first.
@@ -191,7 +191,9 @@ defmodule SymphonyElixir.UiDriver.Session do
   def handle_info({:tcp, stream, data}, %{stream: stream} = state), do: read(state, data)
   def handle_info({stream, {:data, data}}, %{stream: stream} = state), do: read(state, data)
   def handle_info({:tcp_closed, stream}, %{stream: stream} = state), do: end_session(state, closed_detail(state.ended))
-  def handle_info({stream, {:exit_status, status}}, %{stream: stream} = state), do: end_session(state, "the adapter exited with status #{status}")
+  # A port is the adapter's launcher (`Adapter.connect/2`), whose own end, before it said how the
+  # adapter ended, is the launcher's (killed, or its shell failed).
+  def handle_info({stream, {:exit_status, status}}, %{stream: stream} = state), do: end_session(state, "the adapter's launcher ended with status #{status}")
   def handle_info({:EXIT, stream, reason}, %{stream: stream} = state), do: end_session(state, "the adapter's stream ended: #{inspect(reason)}")
   def handle_info({:DOWN, owner, :process, _pid, _reason}, %{owner: owner} = state), do: {:stop, :normal, state}
 

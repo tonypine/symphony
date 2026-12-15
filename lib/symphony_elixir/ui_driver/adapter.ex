@@ -95,20 +95,27 @@ defmodule SymphonyElixir.UiDriver.Adapter do
   notification's is empty.
   """
   # The adapter is "$1", whatever its path holds. A shell's status above 128 is a signal's or the
-  # adapter's own, which the shell cannot tell apart. The notification starts with a newline, as
+  # adapter's own, which the shell cannot tell apart; 126 and 127 are the shell's own, for an
+  # adapter it could not run or find, and are named as such. The notification starts with a newline, as
   # the relay's does: an adapter that died mid-line must not swallow it (the session skips the
   # empty line otherwise). A session closed before the adapter ended has nothing to read the
   # notification: the write fails, quietly.
   @launcher ~S"""
   "$1"
   status=$?
-  if [ "$status" -gt 128 ]; then
-    ended="was killed by signal $((status - 128)), or exited with status $status"
-  else
-    ended="exited with status $status"
-  fi
+  case "$status" in
+    126) ended="could not be run (not executable)" ;;
+    127) ended="was not found" ;;
+    *)
+      if [ "$status" -gt 128 ]; then
+        ended="was killed by signal $((status - 128)), or exited with status $status"
+      else
+        ended="exited with status $status"
+      fi
+      ;;
+  esac
   printf '\n{"jsonrpc":"2.0","method":"$/ended","params":{"status":"%s","stderr":""}}\n' "$ended" 2>/dev/null
-  exec cat >/dev/null
+  exec /bin/cat >/dev/null
   """
 
   @spec connect(Path.t(), Path.t()) :: Session.connect()

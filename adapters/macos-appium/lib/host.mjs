@@ -275,6 +275,15 @@ export async function startServers({
   // What the session started and made, kept in the session's logs (SERVERS_RECORD) as it goes, so
   // what an adapter killed before its stop left can be found and ended (leftovers.mjs).
   const record = { wdaRoot, wdaPort, xctestrun: planned, xcodebuild: wda.pid ?? null, wdaRunner: null, appiumPort: null, appium: null, appiumHome: null };
+  // A signal ends the adapter at once (killServersNow): what started is killed, what was made
+  // removed, whether the start is over or not. It is registered as soon as xcodebuild runs, before
+  // anything else is awaited.
+  const killNow = () => {
+    children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+    if (runner.own) kill(runner.own);
+    if (record.appiumHome) rmSync(record.appiumHome, { recursive: true, force: true });
+  };
+  starting.add(killNow);
   // Each keep writes the whole record to a file of its own, then renames it over the record, one
   // after another: a reader never sees half a record.
   let kept = Promise.resolve();
@@ -290,14 +299,6 @@ export async function startServers({
   await keep();
   // What the session made besides its servers (its Appium home), removed when they stop.
   const removals = [];
-  // A signal ends the adapter at once (killServersNow): what started is killed, what was made removed,
-  // whether the start is over or not.
-  const killNow = () => {
-    children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
-    if (runner.own) kill(runner.own);
-    if (record.appiumHome) rmSync(record.appiumHome, { recursive: true, force: true });
-  };
-  starting.add(killNow);
   // The test runner app XCTest launched for WebDriverAgentMac is no child of xcodebuild's (launchd
   // starts it), so it is ended by its pid (endOwnRunner): nothing of the session outlives it, and
   // nothing else of the desktop user (another session's runner among them) is touched.

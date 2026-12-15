@@ -25,11 +25,15 @@ const isPort = (value) => value === null || (Number.isInteger(value) && value > 
 
 // Why record, read from path, is not one to act on; null when it is. Its paths must be its own:
 // its test run in its own folder, WebDriverAgentMac's folder under WDA_ROOTS, its Appium home a
-// symphony-appium-* folder in a temporary folder; its pids and ports numbers.
+// symphony-appium-* folder in a temporary folder; its pids and ports numbers. Every path is
+// absolute and already resolved (no "..", ".", doubled or trailing slash): what is checked is what
+// is acted on.
 export function invalidRecord(record, path) {
-  if (typeof record?.xctestrun !== "string" || dirname(resolve(record.xctestrun)) !== dirname(resolve(path))) return "its test run is not in its own folder";
-  if (typeof record.wdaRoot !== "string" || !resolve(record.wdaRoot).startsWith(WDA_ROOTS)) return `its WebDriverAgentMac folder is not under ${WDA_ROOTS}`;
-  if (record.appiumHome !== null && (typeof record.appiumHome !== "string" || !basename(record.appiumHome).startsWith("symphony-appium-") || !isTemporaryFolder(dirname(resolve(record.appiumHome))))) {
+  const paths = [record?.xctestrun, record?.wdaRoot, record?.appiumHome].filter((each) => each !== null && each !== undefined);
+  if (paths.some((each) => typeof each !== "string" || resolve(each) !== each)) return "a path is not absolute and resolved";
+  if (typeof record.xctestrun !== "string" || dirname(record.xctestrun) !== dirname(resolve(path))) return "its test run is not in its own folder";
+  if (typeof record.wdaRoot !== "string" || !record.wdaRoot.startsWith(WDA_ROOTS)) return `its WebDriverAgentMac folder is not under ${WDA_ROOTS}`;
+  if (record.appiumHome !== null && (typeof record.appiumHome !== "string" || !basename(record.appiumHome).startsWith("symphony-appium-") || !isTemporaryFolder(dirname(record.appiumHome)))) {
     return "its Appium home is not a symphony-appium-* folder in a temporary folder";
   }
   if (![record.xcodebuild, record.wdaRunner ?? null, record.appium].every(isPid)) return "a pid is not a process number";

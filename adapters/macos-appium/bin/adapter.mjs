@@ -40,6 +40,13 @@ const driver = inPixels(pointDriver, pointDriver.pixelsPerPoint);
 // closes (which puts the desktop user's appearance back) and the servers stop, for SIGNAL_CLOSE_MS
 // at most, before whatever sent the signal (a cancelled CI job) kills the adapter. A second signal
 // changes nothing.
+//
+// The trade-off of not waiting: a signal while WebDriverAgentMac starts kills xcodebuild before
+// the session found its runner (launchd started it, so it is no child of the adapter's). That
+// runner, if XCTest had launched it, is not ended here, and leftovers.mjs, which takes a runner by
+// its port alone only while the record's xcodebuild runs, does not name it either; it ends when its
+// test run's connection to the killed xcodebuild drops. Waiting for the start instead would hold
+// the signal for up to the start's timeout, past what whatever sent it (a cancelled CI job) waits.
 const SIGNAL_CLOSE_MS = 3_000;
 let stopping = false;
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {

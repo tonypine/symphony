@@ -78,7 +78,12 @@ test("a record that does not read, or names paths not its own, is skipped and na
   assert.equal(invalid({}), null);
   assert.equal(invalid({ xctestrun: "/Users/admin/elsewhere/WebDriverAgentMac.xctestrun" }), "its test run is not in its own folder");
   assert.equal(invalid({ wdaRoot: "/Applications" }), "its WebDriverAgentMac folder is not under /opt/symphony/wda-mac/");
-  assert.equal(invalid({ wdaRoot: "/opt/symphony/wda-mac/../../Users" }), "its WebDriverAgentMac folder is not under /opt/symphony/wda-mac/");
+  assert.equal(invalid({ wdaRoot: "/opt/symphony/wda-mac/../../Users" }), "a path is not absolute and resolved");
+  assert.equal(invalid({ wdaRoot: "/opt/symphony/wda-mac/v1/" }), "a path is not absolute and resolved");
+  assert.equal(invalid({ xctestrun: `${logs}/./WebDriverAgentMac.xctestrun` }), "a path is not absolute and resolved");
+  assert.equal(invalid({ xctestrun: "WebDriverAgentMac.xctestrun" }), "a path is not absolute and resolved");
+  assert.equal(invalid({ appiumHome: "/private/tmp//symphony-appium-x" }), "a path is not absolute and resolved");
+  assert.equal(invalid({ appiumHome: "/private/tmp/symphony-appium-x/../../Users" }), "a path is not absolute and resolved");
   assert.equal(invalid({ appiumHome: "/Users/admin" }), "its Appium home is not a symphony-appium-* folder in a temporary folder");
   assert.equal(invalid({ appiumHome: "/Users/admin/symphony-appium-x" }), "its Appium home is not a symphony-appium-* folder in a temporary folder");
   assert.equal(invalid({ appiumHome: "/private/tmp/symphony-appium-x" }), null);

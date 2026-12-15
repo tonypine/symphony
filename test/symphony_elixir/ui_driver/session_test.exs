@@ -302,9 +302,10 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       end
     end
 
-    # A port opened without the launcher (or whose launcher died): its exit status ends the session,
-    # and a call written after the port closed is answered by that end, which comes after it.
-    test "a port without the launcher ends on its exit status, a later write answered by it", %{folder: folder} do
+    # A port whose process ended before it said how (a launcher killed, here a bare adapter): its
+    # exit status ends the session, and a call written after the port closed is answered by that
+    # end, which comes after it.
+    test "a port that ends without the launcher's notice ends on its exit status, a later write answered by it", %{folder: folder} do
       go = Path.join(folder, "go")
       write_adapter(folder, "while [ ! -e '#{go}' ]; do sleep 0.01; done\nexit 3\n")
       connect = fn -> {:ok, Port.open({:spawn_executable, Adapter.executable(folder)}, [:binary, :exit_status, :use_stdio])} end
@@ -316,7 +317,32 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       File.write!(go, "")
       wait_until(fn -> Port.info(port) == nil end)
       :ok = :sys.resume(session)
-      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3"}} = Task.await(call)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter's launcher ended with status 3"}} = Task.await(call)
+    end
+
+    test "a launcher killed while its adapter runs reads as the launcher's end", %{folder: folder} do
+      write_adapter(folder, "exec >&-\nexec sleep 30\n")
+      assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
+      %{stream: port} = :sys.get_state(session)
+      {:os_pid, launcher} = Port.info(port, :os_pid)
+      wait_until(fn -> match?({_, 0}, System.cmd("/usr/bin/pgrep", ["-P", "#{launcher}"])) end)
+      {adapter, 0} = System.cmd("/usr/bin/pgrep", ["-P", "#{launcher}"])
+      on_exit(fn -> System.cmd("/bin/kill", ["-9", String.trim(adapter)], stderr_to_stdout: true) end)
+      System.cmd("/bin/kill", ["-9", "#{launcher}"])
+      assert {:error, %{code: :adapter_gone, detail: "the adapter's launcher ended with status 137"}} = Session.call(session, "status", %{}, 5_000)
+    end
+
+    test "an adapter the launcher cannot run or find is named so", %{folder: folder} do
+      write_adapter(folder, "")
+      File.chmod!(Adapter.executable(folder), 0o644)
+      detail = "the adapter could not be run (not executable) (its stderr is not read here)"
+      assert {:error, {:hello_failed, %{code: :adapter_gone, detail: ^detail}}} = Session.open(Adapter.connect(folder, folder))
+
+      # 127, the shell's for a command it did not find (here what an adapter running one says).
+      File.write!(Adapter.executable(folder), "#!/bin/sh\nexit 127\n")
+      File.chmod!(Adapter.executable(folder), 0o755)
+      detail = "the adapter was not found (its stderr is not read here)"
+      assert {:error, {:hello_failed, %{code: :adapter_gone, detail: ^detail}}} = Session.open(Adapter.connect(folder, folder))
     end
 
     test "ends when a stream opened without an exit status closes", %{folder: folder} do
