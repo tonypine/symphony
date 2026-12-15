@@ -133,7 +133,8 @@ func (d *Driver) sshHostKeyFile() string {
 }
 
 // readOperatorAttribute is the operator's dscl attribute, "" when the user has none: dscl says so
-// with status 0, so what it says is read, not its status.
+// with status 0, so what it says is read, not its status. An attribute Open Directory has no standard
+// name for, as IsHidden, is answered as dsAttrTypeNative:IsHidden.
 func (d *Driver) readOperatorAttribute(ctx context.Context, attribute string) (string, error) {
 	command := stepCommand{tool: d.Tools.Dscl, args: []string{".", "-read", "/Users/" + OperatorUser, attribute}}
 	output, err := runStepCommandForCombinedOutput(ctx, command)
@@ -143,7 +144,7 @@ func (d *Driver) readOperatorAttribute(ctx context.Context, attribute string) (s
 	if strings.Contains(output, "No such key") {
 		return "", nil
 	}
-	value, found := strings.CutPrefix(strings.TrimSpace(output), attribute+":")
+	value, found := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(output), "dsAttrTypeNative:"), attribute+":")
 	if !found {
 		return "", fmt.Errorf("%s answered no %s: %s", command.getCommandLine(), attribute, getTail(output, commandOutputTailSize))
 	}

@@ -40,7 +40,12 @@ sysadminctl)
   echo "********" > "$state/user/Password" ;;
 dscl)
   case "$2" in
-  -read) if [ -f "$state/user/$4" ]; then printf '%s:\n %s\n' "$4" "$(cat "$state/user/$4")"; else echo "No such key: $4"; fi ;;
+  # As macOS prints it: IsHidden under its native name, and a value with a space on a line of its own.
+  -read)
+    [ -f "$state/user/$4" ] || { echo "No such key: $4"; exit 0; }
+    value=$(cat "$state/user/$4"); name=$4
+    [ "$name" = IsHidden ] && name=dsAttrTypeNative:IsHidden
+    case "$value" in *" "*) printf '%s:\n %s\n' "$name" "$value" ;; *) printf '%s: %s\n' "$name" "$value" ;; esac ;;
   -create) printf '%s\n' "$5" > "$state/user/$4" ;;
   -delete) [ -f "$state/lock-stuck" ] || rm "$state/user/$4" ;;
   -list) [ "$3" = /Users ] && { printf '_www\nadmin\nroot\nsymphony-operator\n'; exit 0; }
@@ -69,7 +74,7 @@ dseditgroup)
   esac ;;
 launchctl)
   case "$1" in
-  print) [ -f "$state/sshd-loaded" ] || exit 113 ;;
+  print) [ -f "$state/sshd-loaded" ] || { printf 'Bad request.\nCould not find service "com.openssh.sshd" in domain for system\n' >&2; exit 113; } ;;
   bootstrap) touch "$state/sshd-loaded" ;;
   esac ;;
 esac
@@ -230,6 +235,25 @@ func TestABareHostVMGetsTheOperatorAndASecondRunChangesNothing(t *testing.T) {
 
 // A machine Symphony did not make keeps its host keys and its users' logins; one it made whose keys
 // are no longer the recorded ones (a run cut short, the image's put back) gets new ones.
+// Captured on macOS 27.2 from "dscl . -read /Users/<user> <attribute>", of _mbsetupuser and root.
+func TestAnAttributeIsReadAsDsclPrintsIt(t *testing.T) {
+	for _, c := range []struct{ attribute, printed, want string }{
+		{"IsHidden", "dsAttrTypeNative:IsHidden: YES\n", "YES"},
+		{"RealName", "RealName:\n Setup User\n", "Setup User"},
+		{"Password", "Password: *\n", "*"},
+		{"AuthenticationAuthority", "No such key: AuthenticationAuthority\n", ""},
+	} {
+		dscl := filepath.Join(t.TempDir(), "dscl")
+		if err := os.WriteFile(dscl, []byte("#!/bin/sh\ncat <<'PRINTED'\n"+c.printed+"PRINTED\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		driver := &Driver{Tools: Tools{Dscl: dscl}}
+		if got, err := driver.readOperatorAttribute(context.Background(), c.attribute); err != nil || got != c.want {
+			t.Errorf("%s: %q, %v", c.attribute, got, err)
+		}
+	}
+}
+
 func TestOnlyAHostSymphonyMadeLosesItsHostKeysAndPasswordLogins(t *testing.T) {
 	f := newOperatorFixture(t)
 	f.set("admin-settings", "PasswordAuthentication yes\n")
