@@ -1211,6 +1211,18 @@ func TestARecreateThatIsNotReadyLeavesTheVMAndIsTriedAgainWithinTheCommand(t *te
 	}
 }
 
+// The agent's stop ends a recreate's wait at once.
+func TestTheAgentsStopEndsARecreatesWait(t *testing.T) {
+	tryToRecreateQuickly(t, time.Hour)
+	RecreateRetry = time.Hour
+	vm := &fakeVM{exists: true, fail: map[string]error{"network": errors.New("Hyper-V cannot answer")}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := machineAgent(t, &symphony{}, vm).readyToRecreate(ctx); err == nil || strings.Contains(vm.seen(), "recreate") {
+		t.Fatalf("%v, calls = %s", err, vm.seen())
+	}
+}
+
 // recoveringVM refuses its network refusals times, then answers.
 type recoveringVM struct {
 	fakeVM

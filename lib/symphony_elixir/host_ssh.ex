@@ -51,7 +51,7 @@ defmodule SymphonyElixir.HostSsh do
   # `symphony-agent screenshot` on the host, whose standard output is the picture. A VM provisioned before
   # it has neither the command (its agent would start a second agent) nor the approval that keeps macOS's
   # prompt off the desktop, and is left alone.
-  @screenshot_command "test -e /opt/symphony/screenshots-approved || { echo 'This VM was made before Symphony took screenshots: recreate it.' >&2; exit 1; }; " <>
+  @screenshot_command "test -e /opt/symphony/screenshots-approved || { echo 'This VM is not set up for screenshots. One made before Symphony took them needs a recreate; a desktop user Symphony did not make is left as it is.' >&2; exit 1; }; " <>
                         "exec sudo -n /opt/symphony/symphony-agent screenshot"
 
   @doc "The command that prints a picture of the host's desktop."

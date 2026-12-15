@@ -83,7 +83,7 @@ defmodule SymphonyElixir.HostSshTest do
   test "a VM made before screenshots is told apart before its agent is run" do
     command = String.replace(HostSsh.screenshot_command(), "/opt/symphony/screenshots-approved", "/no/such/file")
     {output, 1} = System.cmd("/bin/sh", ["-c", command], stderr_to_stdout: true)
-    assert output == "This VM was made before Symphony took screenshots: recreate it.\n"
+    assert output =~ "This VM is not set up for screenshots."
   end
 
   test "a key that is not on this machine and a folder that can't be written are sentences", %{tmp_dir: root} do

@@ -108,6 +108,10 @@ func (d *Driver) Screenshot(ctx context.Context, out io.Writer) error {
 	if !found {
 		return errors.New("nobody is at the desktop")
 	}
+	// Only the desktop user's session has the approval: a capture in another's raises macOS's prompt.
+	if console.name != d.desktopUserName() {
+		return fmt.Errorf("%s is at the desktop, not %s", console.name, d.desktopUserName())
+	}
 	// The user's own folder under /tmp: the capture writes the picture as that user.
 	folder, err := os.MkdirTemp("/tmp", "symphony-screenshot")
 	if err != nil {

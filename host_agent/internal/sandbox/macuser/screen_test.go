@@ -96,8 +96,8 @@ func TestAScreenNoDesktopUserIsAtIsLeft(t *testing.T) {
 	}
 }
 
-// A person's picture of the desktop is taken as the user at it, whoever that is, and leaves nothing behind.
-func TestAScreenshotIsTakenAsTheUserAtTheDesktop(t *testing.T) {
+// A person's picture of the desktop is taken as the desktop user, at it, and leaves nothing behind.
+func TestAScreenshotIsTakenAsTheDesktopUser(t *testing.T) {
 	f := newFixture(t)
 	var picture bytes.Buffer
 	if err := f.driver.Screenshot(context.Background(), &picture); err != nil || picture.String() != "picture" {
@@ -123,6 +123,12 @@ func TestAScreenshotIsTakenAsTheUserAtTheDesktop(t *testing.T) {
 	err := f.driver.Screenshot(context.Background(), &picture)
 	if err == nil || !strings.Contains(err.Error(), "could not create image from display") || picture.Len() != 0 {
 		t.Fatalf("picture %q, %v", picture.String(), err)
+	}
+
+	_ = os.Remove(filepath.Join(f.state, "argv"))
+	f.write(t, "console", "admin\n")
+	if err := f.driver.Screenshot(context.Background(), &picture); err == nil || !strings.Contains(err.Error(), "admin is at the desktop") || strings.Contains(f.read(t, "argv"), "screencapture") {
+		t.Fatalf("another user's desktop: %v", err)
 	}
 }
 

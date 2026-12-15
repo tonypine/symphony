@@ -771,13 +771,14 @@ func (d *Driver) agentMadeDesktopUser(ctx context.Context) (user account, ours b
 func (d *Driver) ensureDesktopUserFile(ctx context.Context, user account, relative, content string) (made bool, err error) {
 	home := filepath.Join(d.HomeRoot, user.name)
 	file := filepath.Join(home, relative)
-	if kept, err := os.ReadFile(file); err == nil && string(kept) == content {
-		return false, nil
+	kept, err := os.ReadFile(file)
+	if made = err != nil || string(kept) != content; made {
+		if err := replaceFile(file, []byte(content), 0o600); err != nil {
+			return false, err
+		}
 	}
-	if err := replaceFile(file, []byte(content), 0o600); err != nil {
-		return false, err
-	}
-	// What it made is the user's: the file and its folders, below Library.
+	// The file and its folders, below Library, are the user's: given again each time, for a run that was
+	// cut short before.
 	for path := file; path != filepath.Join(home, "Library"); path = filepath.Dir(path) {
 		if path != file {
 			if err := os.Chmod(path, 0o700); err != nil {
@@ -788,7 +789,7 @@ func (d *Driver) ensureDesktopUserFile(ctx context.Context, user account, relati
 			return false, err
 		}
 	}
-	return true, nil
+	return made, nil
 }
 
 // provisionedGrants are the grants ProvisionDesktop gives: each step before the grants file gave
