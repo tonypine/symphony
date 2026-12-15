@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.answer_delivered question.answer_corrected question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written plan.drafted plan.traced reach.traced plan.publish_refused check.proved check.waived check.reopened
+    ask.recorded plan.written plan.drafted plan.traced reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.reopened
     design.stored
     run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed

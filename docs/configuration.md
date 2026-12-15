@@ -1694,7 +1694,10 @@ to one, so a server change reaches the clients that call it. A built-in playbook
 clients on its platform (`cli` a client on no platform, `macos_app` `macos`, `android_app`
 `android`, `web` `web`); its `paths` are ignored. The catalogs that show a reached part on a
 pass's platform are that pass's instrument, all of them; a catalog is never a pass's subject. The
-reach is recorded on the ticket's timeline ("The change reaches ...").
+reach is recorded on the ticket's timeline ("The change reaches ..."). A change reaching several
+clients or platforms gets one QA run per pass, each placed by its platform, its verdict on the
+timeline ("QA pass on mac-app on macos: fail"); the ticket's verdict is the worst of them, naming
+its pass, and a rerun runs every pass again.
 
 A ticket with a plan is never skipped while its plan holds an open check only QA proves (`proof:
 qa` or `design`, of any kind): the plan asked for the pass, so a `qa:skip` label or a docs-only

@@ -2604,7 +2604,14 @@ The QA agent:
   subject: a change reaching only a catalog gets machine checks only. The `cli` playbook also runs
   for a `## User walkthrough` section in the issue. A change reaching no client is skipped. With no
   map, or a map that owns none of a changed file, every enabled playbook runs, the reason saying
-  why. The reach (parts, passes and catalogs) is recorded on the ticket (`reach.traced`).
+  why. The reach (parts, passes and catalogs) is recorded on the ticket (`reach.traced`). A change
+  reaching several clients or platforms gets one QA run per pass, one after another, each placed by
+  its platform with its own playbook and catalogs, and the playbooks no pass names in one run more;
+  each pass's verdict is recorded (`qa_pass.judged`). The ticket's verdict combines them: a pass
+  whose change did not build sends it to `Rework`; else the worst verdict (fail, blocked,
+  inconclusive) is the ticket's, naming its pass, and all passed is a pass. A pass that does not
+  end (held, or its run failed) ends the QA run there; the next QA run runs every pass again, since
+  verdicts bind to the head.
 - Every QA pass MUST run on a host, never on the Symphony host, where PR code would run with the
   operator's access. Its agent drives each product through the `ui_*` tools the runner serves,
   each through the product's UI adapter: `web-playwright` (a browser on the product's `app`),

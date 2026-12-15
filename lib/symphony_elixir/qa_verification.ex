@@ -188,10 +188,6 @@ defmodule SymphonyElixir.QaVerification do
   # fails to Rework with the build's output, whatever the agent recorded: a `fail` keeps its own
   # findings beside the build's, and anything else is replaced by the build failure. It never
   # becomes a fix ticket of the environment.
-  defp host_build_failed(issue, opts, settings, pass, pass_end, build, extra) do
-    outcome = pass_end.verdict |> host_build_outcome(build) |> Map.put(:artifacts, %{files: pass_end.files}) |> Map.merge(extra)
-    fail_to_rework(issue, opts, settings, pass.head, outcome)
-  end
 
   @doc """
   The `fail` a pass on a host makes of a change that did not build there (`build`,
@@ -423,9 +419,120 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   defp run_agent(issue, clone, opts, settings, head, playbooks, proofs) do
-    job = agent_job(issue, clone, opts, settings, head, playbooks, proofs)
-    QaPass.dispatch(issue, job, host_pass(issue, job, playbooks, QaPreCheck.report_checks(proofs), opts), opts)
+    case Enum.flat_map(playbooks, &Map.get(&1, :passes, [])) do
+      [_first, _second | _rest] = passes ->
+        run_each_pass(issue, {clone, head, proofs}, opts, settings, pass_groups(playbooks, passes))
+
+      _one_or_none ->
+        job = agent_job(issue, clone, opts, settings, head, playbooks, proofs)
+        QaPass.dispatch(issue, job, host_pass(issue, job, playbooks, QaPreCheck.report_checks(proofs), opts), opts)
+    end
   end
+
+  # A change reaching several clients gets one pass per client and platform (`passes`), each its
+  # own run on the host its platform needs, with its own playbook, catalogs and verdict
+  # (`qa_pass.judged`); the playbooks no pass names (a custom kind, a walkthrough's command line)
+  # run in one pass more. The passes run one after another; a pass that does not end (held, or its
+  # run failed) ends the QA run there, and the next QA run runs every pass again: verdicts bind to
+  # the head, so no pass's verdict is carried from one run to the next.
+  defp run_each_pass(issue, {clone, head, proofs}, opts, settings, groups) do
+    checks = QaPreCheck.report_checks(proofs)
+
+    ended =
+      Enum.reduce_while(groups, {:ok, []}, fn {subject, playbooks}, {:ok, ended} ->
+        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> Map.update!(:run_id, &"#{&1}-#{run_id_suffix(subject)}")
+        pass = issue |> host_pass(job, playbooks, checks, opts) |> Map.put(:combined, true)
+
+        case QaPass.dispatch(issue, job, pass, opts) do
+          {:ok, pass_end} -> {:cont, {:ok, [{subject, job.run_id, pass, pass_end} | ended]}}
+          # `HostRun` answers a bare `:ok` only for a run it decided, which a handed back pass never is.
+          other -> {:halt, with(:ok <- other, do: {:error, {:host_run_failed, :no_pass}})}
+        end
+      end)
+
+    with {:ok, ended} <- ended, do: apply_combined(issue, opts, settings, head, Enum.reverse(ended))
+  end
+
+  # Each pass with the playbook of its platform, and the playbooks no pass names in one pass more.
+  defp pass_groups(playbooks, passes) do
+    by_pass =
+      for pass <- passes,
+          driving = for(playbook <- playbooks, pass in Map.get(playbook, :passes, []), do: Map.put(playbook, :passes, [pass])),
+          do: {pass, driving}
+
+    by_pass ++ for(rest <- [Enum.filter(playbooks, &(Map.get(&1, :passes, []) == []))], rest != [], do: {nil, rest})
+  end
+
+  defp run_id_suffix(nil), do: "rest"
+  defp run_id_suffix(%{part: part, platform: nil}), do: part
+  defp run_id_suffix(%{part: part, platform: platform}), do: "#{part}-#{platform}"
+
+  defp subject_name(nil), do: "the other playbooks"
+  defp subject_name(%{part: part, platform: nil}), do: part
+  defp subject_name(%{part: part, platform: platform}), do: "#{part} on #{platform}"
+
+  # The ticket's QA verdict, from every pass's: a pass whose change did not build sends it to
+  # `Rework` as a single pass would; else the worst verdict (fail, then blocked, then inconclusive)
+  # is the ticket's, naming its pass, with every pass's steps and findings, and all passed is a pass.
+  defp apply_combined(issue, opts, settings, head, ended) do
+    judged =
+      for {subject, run_id, pass, pass_end} <- ended do
+        judged = host_pass_outcome(pass, pass_end)
+        record_judged(issue, opts, head, {subject, run_id}, judged)
+        {subject, judged}
+      end
+
+    applied = for {subject, {:apply, outcome}} <- judged, do: {subject, outcome}
+
+    case Enum.find(judged, &match?({_subject, {:rework, _outcome}}, &1)) do
+      {subject, {:rework, outcome}} -> fail_to_rework(issue, opts, settings, head, named_outcome(outcome, subject))
+      nil -> apply_outcome(issue, opts, settings, head, combined_outcome(applied))
+    end
+  end
+
+  defp record_judged(issue, opts, head, {subject, run_id}, {_how, outcome}) do
+    payload =
+      %{
+        head: head,
+        run_id: run_id,
+        part: (subject && subject.part) || "other",
+        platform: subject && subject.platform && Atom.to_string(subject.platform),
+        verdict: Atom.to_string(outcome.verdict),
+        summary: String.slice(to_string(outcome.summary), 0, 2_000)
+      }
+
+    TicketSignals.record_event(repo_key(issue, opts), issue.id, "qa_pass.judged", payload)
+  end
+
+  @verdict_rank %{fail: 0, blocked: 1, inconclusive: 2, pass: 3}
+
+  defp combined_outcome([{_subject, _outcome} | _rest] = judged) do
+    {subject, worst} = Enum.min_by(judged, fn {_subject, outcome} -> @verdict_rank[outcome.verdict] end)
+    verdicts = Enum.map_join(judged, "; ", fn {subject, outcome} -> "#{subject_name(subject)}: #{outcome.verdict}" end)
+
+    worst
+    |> named_outcome(subject)
+    |> Map.merge(%{
+      summary: "#{verdicts}. #{subject_name(subject)}: #{worst.summary}",
+      steps: Enum.flat_map(judged, fn {subject, outcome} -> Enum.map(outcome.steps, &named_step(&1, subject)) end),
+      findings: Enum.flat_map(judged, fn {_subject, outcome} -> outcome.findings end),
+      playbooks: judged |> Enum.flat_map(fn {_subject, outcome} -> Map.get(outcome, :playbooks, []) end) |> Enum.uniq(),
+      gaps: Enum.flat_map(judged, fn {_subject, outcome} -> Map.get(outcome, :gaps, []) end),
+      artifacts: %{files: Enum.reduce(judged, %{}, fn {_subject, outcome}, files -> Map.merge(files, get_in(outcome, [:artifacts, :files]) || %{}) end)}
+    })
+  end
+
+  # The outcome of one pass, its summary and its reason naming the pass.
+  defp named_outcome(outcome, subject) do
+    named = %{outcome | summary: "#{subject_name(subject)}: #{outcome.summary}"}
+
+    case Map.get(outcome, :reason) do
+      reason when is_binary(reason) -> %{named | reason: "#{subject_name(subject)}: #{reason}"}
+      _none -> named
+    end
+  end
+
+  defp named_step(%{name: name} = step, subject), do: %{step | name: "#{subject_name(subject)}: #{name}"}
 
   # What a pass on a host is applied with once it ends (`apply_host_pass/4`), kept with its spec,
   # with the QA passes the change reaches that its playbooks drive (`passes`), which place it and
@@ -468,16 +575,26 @@ defmodule SymphonyElixir.QaVerification do
   def apply_host_pass(%Issue{} = issue, pass, pass_end, opts) do
     settings = Keyword.fetch!(opts, :settings)
     opts = Keyword.put(opts, :pr_url, pass.pr_url)
+
+    case host_pass_outcome(pass, pass_end) do
+      {:rework, outcome} -> fail_to_rework(issue, opts, settings, pass.head, outcome)
+      {:apply, outcome} -> apply_outcome(issue, opts, settings, pass.head, outcome)
+    end
+  end
+
+  # The outcome of a pass's end: `{:rework, outcome}` for a change that did not build on the host,
+  # else `{:apply, outcome}`, a block when the run ended without a verdict.
+  defp host_pass_outcome(pass, pass_end) do
     fault = HostFaults.block(Map.get(pass_end, :faults))
     extra = %{playbooks: pass.playbooks, environments: pass.environments, checks: pass.checks, gaps: pass_end.gaps}
     build = HostFaults.build_failure(Map.get(pass_end, :faults))
 
     case Verdict.from_map(pass_end.verdict) do
       _verdict when build != nil ->
-        host_build_failed(issue, opts, settings, pass, pass_end, build, extra)
+        {:rework, pass_end.verdict |> host_build_outcome(build) |> Map.put(:artifacts, %{files: pass_end.files}) |> Map.merge(extra)}
 
       _verdict when is_map_key(pass, :stepped) ->
-        apply_stepped_pass(issue, opts, settings, pass, pass_end, {extra, fault})
+        {:apply, stepped_outcome(pass, pass_end, {extra, fault})}
 
       {:ok, result} ->
         started = pass_end.app_started
@@ -490,32 +607,29 @@ defmodule SymphonyElixir.QaVerification do
           |> with_host_fault(fault)
           |> settle_unprovable(pass.unprovable)
 
-        apply_outcome(issue, opts, settings, pass.head, outcome)
+        {:apply, outcome}
 
       {:error, reason} ->
         cause = "the QA run on its host ended without a verdict: #{host_pass_error(pass_end.verdict, reason, pass_end.error)}"
-        blocked(issue, opts, settings, pass.head, cause |> blocked_outcome(extra) |> Map.merge(fault || %{}))
+        {:apply, cause |> blocked_outcome(extra) |> Map.merge(fault || %{})}
     end
   end
 
   # A pass the runner walked in steps ends with the result of its steps (`SteppedQa.read_result/1`),
   # settled as a plain pass's, and a pass that could not end is a block naming why.
-  defp apply_stepped_pass(issue, opts, settings, pass, pass_end, {extra, fault}) do
+  defp stepped_outcome(pass, pass_end, {extra, fault}) do
     case SteppedQa.read_result(Map.get(pass_end, :stepped)) do
       {:ok, %{result: result, tokens: tokens}} ->
-        outcome =
-          result
-          |> Map.put(:artifacts, %{files: pass_end.files})
-          |> run_outcome(tokens, [])
-          |> Map.merge(extra)
-          |> with_host_fault(fault)
-          |> settle_unprovable(pass.unprovable)
-
-        apply_outcome(issue, opts, settings, pass.head, outcome)
+        result
+        |> Map.put(:artifacts, %{files: pass_end.files})
+        |> run_outcome(tokens, [])
+        |> Map.merge(extra)
+        |> with_host_fault(fault)
+        |> settle_unprovable(pass.unprovable)
 
       {:error, reason, tokens} ->
         cause = ErrorSentence.describe_failure("The QA run on its host could not end its pass.", reason)
-        blocked(issue, opts, settings, pass.head, cause |> blocked_outcome(Map.put(extra, :tokens, tokens)) |> Map.merge(fault || %{}))
+        cause |> blocked_outcome(Map.put(extra, :tokens, tokens)) |> Map.merge(fault || %{})
     end
   end
 

@@ -1601,7 +1601,6 @@ defmodule SymphonyElixir.TicketEvents.Types do
         ] ++ @signal,
       idempotency: :writer
     },
-    # One trace of a draft (`SymphonyElixir.TraceRecord`), by a fresh reviewer.
     # What a change reaches on the repository's architecture map (`SymphonyElixir.RepoManifest.Reach`),
     # as QA's selection read it at `head`: the parts, the catalogs among them, the QA passes (a
     # client and its platform, nil for none, with the catalogs that are its instrument) and the
@@ -1613,6 +1612,17 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [catalogs: {:list, :string}, reason: :string] ++ @signal,
       idempotency: {:fields, [:head, :decision]}
     },
+    # The verdict of one of the QA passes a change reaching several clients gets
+    # (`SymphonyElixir.QaVerification`): the run that drove the client `part` on `platform` (none
+    # for a command line), at `head`. The ticket's QA verdict combines them.
+    "qa_pass.judged" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [head: :string, run_id: :string, part: :string, verdict: {:enum, ~w(pass fail blocked inconclusive)}],
+      optional: [platform: :string, summary: {:string, 2_000}] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # One trace of a draft (`SymphonyElixir.TraceRecord`), by a fresh reviewer.
     "plan.traced" => %{
       writers: [:machine],
       run_kinds: [],

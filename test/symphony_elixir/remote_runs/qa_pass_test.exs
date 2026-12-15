@@ -11,7 +11,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.QaVerificationSupport.{FakeFixer, NothingToVerifyPolicy, OnceEmptyPolicy, RunPolicy, SkipPolicy}
-  alias SymphonyElixir.QaVerificationSupport.ReachPolicy
+  alias SymphonyElixir.QaVerificationSupport.{ReachPolicy, TwoClientPolicy}
   alias SymphonyElixir.RemoteRuns.{Control, FinishedRun, HostRun, QaPass, SteppedQa}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TestSupport.QaMap
@@ -213,6 +213,107 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       end
 
       assert run_on_host([fetch_origin: fetch_origin] ++ nothing) == unreachable
+    end
+  end
+
+  describe "a change reaching two clients" do
+    # Each pass's run ends as the runner reports it, handed back to the QA run that waits on it.
+    defp end_pass(run_id, opts, verdict) do
+      spec = %{kind: "qa", ticket: %{repo_key: @repo_key, issue_id: @issue_id}, qa: opts[:qa]}
+      payload = %{"outcome" => "passed", "qa" => %{"verdict" => verdict, "app_started" => true}}
+      assert QaPass.apply_end(run_id, spec, payload) == :decided
+    end
+
+    test "gets one pass per client and platform, each placed by its platform and judged apart; the worst verdict is the ticket's, naming its pass" do
+      {_clone, head} = clone_at_head!()
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: TwoClientPolicy) end)
+
+      # The command line's pass first, on Linux; it passes.
+      assert_receive {:host_dispatched, cli_run, _ticket, :qa, cli_opts}, 10_000
+      assert %{playbooks: ["cli"], passes: [%{part: "cli", platform: nil}], combined: true, head: ^head} = cli_opts[:qa]
+      assert RepoManifest.placement(QaMap.manifest(), :qa, qa_passes: cli_opts[:qa].passes) == [{:linux, %{}}]
+      end_pass(cli_run, cli_opts, @passed)
+
+      # Then the app's, on a Mac (no app environment of its own, so no desktop), with the gallery as
+      # its instrument; it fails.
+      assert_receive {:host_dispatched, mac_run, _ticket, :qa, mac_opts}, 10_000
+      assert mac_run != cli_run
+      assert %{playbooks: ["macos_app"], passes: [%{part: "mac", platform: :macos, catalogs: ["gallery"]}]} = mac_opts[:qa]
+      assert RepoManifest.placement(QaMap.manifest(), :qa, qa_passes: mac_opts[:qa].passes) == [{:macos, %{}}]
+      failed = %{"verdict" => "fail", "summary" => "The row is gone.", "steps" => [%{"name" => "Save", "status" => "fail", "details" => "no row"}], "findings" => ["Saving shows no row."]}
+      end_pass(mac_run, mac_opts, failed)
+
+      # The repository's own playbook, which no pass names, runs last in a pass of its own.
+      assert_receive {:host_dispatched, rest_run, _ticket, :qa, rest_opts}, 10_000
+      assert %{playbooks: ["api"], passes: []} = rest_opts[:qa]
+      end_pass(rest_run, rest_opts, @passed)
+
+      assert Task.await(task) == :ok
+
+      # Each pass's verdict is on the ticket; the ticket's is the fail, naming the app's pass.
+      judged = for %{payload: payload} <- TicketEvents.query(@issue_id, types: ["qa_pass.judged"]), do: {payload.part, payload[:platform], payload.verdict}
+      assert Enum.sort(judged) == [{"cli", nil, "pass"}, {"mac", "macos", "fail"}, {"other", nil, "pass"}]
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "cli: pass; mac on macos: fail; the other playbooks: pass. mac on macos: The row is gone."
+      assert report =~ "mac on macos: Save"
+    end
+
+    test "a pass that does not end ends the QA run, and the next one runs every pass again; all passed is a pass" do
+      {_clone, _head} = clone_at_head!()
+
+      # A first pass held: no second pass runs, and the QA run ends held.
+      HostDispatchDouble.answer({:held, :no_host})
+      held = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: TwoClientPolicy) end)
+      assert {:error, {:host_held, :no_host}} = Task.await(held)
+      assert_received {:host_dispatched, _held_run, _ticket, :qa, _opts}
+      refute_received {:host_dispatched, _second_run, _ticket, :qa, _opts}
+
+      HostDispatchDouble.answer(:placed)
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: TwoClientPolicy) end)
+
+      for _pass <- 1..3 do
+        assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
+        end_pass(run_id, opts, @passed)
+      end
+
+      assert Task.await(task) == :ok
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "cli: pass; mac on macos: pass; the other playbooks: pass."
+    end
+
+    test "a pass that ended without a verdict blocks the ticket, naming the pass" do
+      clone_at_head!()
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: TwoClientPolicy) end)
+
+      for verdict <- [@passed, nil, @passed] do
+        assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
+        end_pass(run_id, opts, verdict)
+      end
+
+      assert Task.await(task) == :ok
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "mac on macos: the QA run on its host ended without a verdict"
+    end
+
+    test "a pass whose change did not build on its host sends the ticket to Rework, naming the pass" do
+      clone_at_head!()
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: TwoClientPolicy) end)
+      build = %{"kind" => "build", "product" => "mac", "command" => "make app", "exit_status" => 2, "output" => "ld: missing"}
+
+      for faults <- [[], [build], []] do
+        assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
+        spec = %{kind: "qa", ticket: %{repo_key: @repo_key, issue_id: @issue_id}, qa: opts[:qa]}
+        payload = %{"outcome" => "passed", "qa" => %{"verdict" => @passed, "app_started" => true, "faults" => faults}}
+        assert QaPass.apply_end(run_id, spec, payload) == :decided
+      end
+
+      assert Task.await(task) == :ok
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "make app"
+      assert report =~ "mac on macos: "
     end
   end
 

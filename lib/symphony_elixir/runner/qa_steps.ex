@@ -65,7 +65,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   names none (one a label asked for on a change that reaches no client, or a spec written before
   passes) drives the manifest's one product with a UI that is no catalog, nil when there is none,
   and with several refuses rather than take the first in manifest order. A pass reaching several
-  clients with a UI is refused, naming them: one stepped pass drives one subject.
+  clients with a UI is refused, naming them: Symphony sends one pass per client and platform
+  (`SymphonyElixir.QaVerification`), so one pass never carries several.
   """
   @spec pass_product(RepoManifest.t(), [Reach.qa_pass()]) :: {:ok, String.t() | nil} | {:error, String.t()}
   def pass_product(%RepoManifest{} = manifest, passes) do

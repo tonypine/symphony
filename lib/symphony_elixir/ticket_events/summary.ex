@@ -500,6 +500,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("plan.drafted", payload, _event), do: {"Plan drafted", [text(payload, :summary)]}
   defp summary("plan.traced", payload, _event), do: {"Plan traced", [traced(payload)]}
   defp summary("reach.traced", payload, _event), do: {reach_title(list(field(payload, :passes))), [reach_parts(list(field(payload, :parts)))]}
+  defp summary("qa_pass.judged", payload, _event), do: {"QA pass on #{reach_pass(payload)}: #{text(payload, :verdict)}", [text(payload, :summary)]}
   defp summary("plan.publish_refused", payload, _event), do: {"Plan not published", [text(payload, :reason)]}
 
   defp summary("check.proved", payload, _event) do

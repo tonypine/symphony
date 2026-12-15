@@ -85,6 +85,21 @@ defmodule SymphonyElixir.QaVerificationSupport do
     def decide(issue, settings, _opts), do: QaPolicy.decision(issue, settings, ["lib/symphony_elixir/cli.ex"], manifest: QaMap.connected())
   end
 
+  # The real selection over a change reaching two clients of the test map (`QaMap`): its command
+  # line, and its macOS app with the gallery showing it, the `macos_app` playbook set up.
+  defmodule TwoClientPolicy do
+    alias SymphonyElixir.QaPolicy
+    alias SymphonyElixir.TestSupport.QaMap
+
+    def decide(issue, settings, _opts) do
+      app = %{"build" => "make app", "app" => "build/App.app"}
+      # A playbook of the repository's own, which no pass names: it runs in a pass of its own.
+      api = %{"paths" => ["lib/symphony_elixir/cli.ex"], "prompt" => "### Playbook: api"}
+      settings = update_in(settings.auto_review.playbooks, &Map.merge(&1 || %{}, %{"macos_app" => app, "api" => api}))
+      QaPolicy.decision(issue, settings, ["lib/symphony_elixir/cli.ex", "macos/App.swift"], manifest: QaMap.manifest())
+    end
+  end
+
   # The real selection (`QaPolicy.decision/3`) over the changed paths the test puts.
   defmodule ChangedPathsPolicy do
     def decide(issue, settings, _opts), do: SymphonyElixir.QaPolicy.decision(issue, settings, Process.get(:qa_changed_paths))
