@@ -56,6 +56,18 @@ defmodule SymphonyElixir.ControlClientTest do
     assert_received {:posted, "http://127.0.0.1:9999/api/v1/control/pause", %{reason: "deploy"}, "test-token"}
   end
 
+  test "an SSH session's start and end are posted to the infrastructure controls" do
+    opts = default_opts(self(), 200, %{"session_id" => "ssh_1"})
+    path = "http://127.0.0.1:9999/api/v1/control/infrastructure/hosts/ssh_sessions"
+
+    assert {:ok, %{session_id: "ssh_1"}} = ControlClient.start_operator_session("lab", nil, "tony", opts)
+    assert_received {:posted, ^path, %{host: "lab", command: nil, person: "tony"}, "test-token"}
+
+    ended = path <> "/ssh%2F1/end"
+    assert {:ok, _recorded} = ControlClient.finish_operator_session("ssh/1", 3, opts)
+    assert_received {:posted, ^ended, %{exit_status: 3}, "test-token"}
+  end
+
   test "pause_dispatch sends an empty body when reason is nil" do
     parent = self()
 

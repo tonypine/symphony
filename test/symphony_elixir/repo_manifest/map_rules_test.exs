@@ -112,6 +112,26 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       assert refused(put_part(@map, "web", &put_in(&1, ["ui", "web", "adapter"], "macos-appium"))) == "#/parts/1/ui/web/adapter: macos-appium drives macos, not web"
     end
 
+    # With a bundle id alone, a Mac that never opened the app answers that it could not be found.
+    test "a macos-appium part that names no build to start, or a target.build that is none of its builds or leaves nothing" do
+      app = fn target, builds ->
+        mac = %{"id" => "mac", "kind" => "client", "platforms" => ["macos"], "paths" => ["apps/mac"], "delivery" => "release"}
+        mac = Map.merge(mac, %{"app" => %{"builds" => builds}, "ui" => %{"macos" => %{"adapter" => "macos-appium", "app_id" => "dev.mac", "target" => target}}})
+        parts(@map, &(&1 ++ [mac]))
+      end
+
+      build = %{"name" => "qa app", "run" => "make app", "artifact" => "build/App.app"}
+      at = "#/parts/7/ui/macos/target/build: mac "
+
+      assert {:ok, _manifest} = load(app.(%{"build" => "qa app"}, [build]))
+      assert refused(app.(%{}, [build])) == at <> "names no build for macos-appium to start; name one of its app.builds"
+      # Left out, a macOS part's adapter is macos-appium.
+      unnamed = put_part(app.(%{}, [build]), "mac", &Map.put(&1, "ui", %{"macos" => %{"app_id" => "dev.mac"}}))
+      assert refused(unnamed) == at <> "names no build for macos-appium to start; name one of its app.builds"
+      assert refused(app.(%{"build" => "debug"}, [build])) == at <> ~s(starts "debug", which is none of its app.builds)
+      assert refused(app.(%{"build" => "qa app"}, [Map.delete(build, "artifact")])) == at <> ~s(starts "qa app", a build that names no artifact: the session has no app to start)
+    end
+
     test "a cycle through uses, runs_in or ships_with, and a ships_with chain that ends at no delivery" do
       looped = @map |> put_part("ui-kit", &Map.put(&1, "uses", ["web"]))
       assert refused(looped) =~ "comes back round"

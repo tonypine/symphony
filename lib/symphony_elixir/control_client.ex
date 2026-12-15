@@ -57,6 +57,20 @@ defmodule SymphonyElixir.ControlClient do
   end
 
   @doc """
+  Asks the running Symphony for an SSH session on host `host` (its name or id) for `person`, to run
+  `command` (nil: an interactive one): recorded as started and answered with how to reach it
+  (`SymphonyElixir.Infrastructure.OperatorSession`). Always goes over HTTP.
+  """
+  @spec start_operator_session(String.t(), String.t() | nil, String.t(), keyword()) :: control_result()
+  def start_operator_session(host, command, person, opts \\ []),
+    do: remote_post("infrastructure/hosts/ssh_sessions", %{host: host, command: command, person: person}, opts)
+
+  @doc "Tells the running Symphony that SSH session `session_id` ended with `exit_status`. Always goes over HTTP."
+  @spec finish_operator_session(String.t(), non_neg_integer(), keyword()) :: control_result()
+  def finish_operator_session(session_id, exit_status, opts \\ []),
+    do: remote_post("infrastructure/hosts/ssh_sessions/#{URI.encode(session_id, &URI.char_unreserved?/1)}/end", %{exit_status: exit_status}, opts)
+
+  @doc """
   Fetches the running Symphony's terminal dashboard, rendered for `columns`
   (the server's default width when nil). Always goes over HTTP.
   """

@@ -203,9 +203,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   end
 
   # The `settings.json` a Claude session starts with: the sandbox, and the permission rules that
-  # deny pushing, the `gh` CLI, the file tools on the write-protected paths the sandbox keeps
-  # from the shell, and reading the cloud-synced folders. A read-only session (`read_only: true`
-  # in `start_session/2`) also gets no file-editing tool and can't write its
+  # deny pushing, the `gh` CLI, the file tools on the write-protected paths the sandbox keeps from the
+  # shell and on Symphony's own secrets, and reading the cloud-synced folders. A read-only session
+  # (`read_only: true` in `start_session/2`) also gets no file-editing tool and can't write its
   # working directory from the shell. `unlocked_paths` are the protected paths a person's decision
   # unlocked for this run (`SymphonyElixir.PathUnlock`): neither the sandbox nor the file tools deny them.
   @doc false
@@ -229,7 +229,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
 
   defp file_tool_deny_rules(allow_read_paths, deny_write_paths, unlocked_paths) do
     edit_rules = AgentSandboxConfig.claude_edit_deny_rules(deny_write_paths, unlocked_paths)
-    edit_rules ++ AgentSandboxConfig.claude_read_deny_rules(allow_read_paths)
+    read_rules = AgentSandboxConfig.claude_read_deny_rules(allow_read_paths)
+    edit_rules ++ read_rules ++ AgentSandboxConfig.claude_state_secret_deny_rules()
   end
 
   defp build_mcp_config(mcp_session, {socket_path, shim_path}, settings, sandbox) do

@@ -25,3 +25,8 @@ func ensureDesktopUser([]string) error { return errors.New("desktop-user runs on
 func provisionDesktop([]string, io.Writer, io.Writer) error {
 	return errors.New("provision-desktop runs on macOS only")
 }
+
+// provisionOperator is macOS's; a Windows machine has no SSH access of Symphony's.
+func provisionOperator([]string, io.Writer, io.Writer) error {
+	return errors.New("provision-operator runs on macOS only")
+}

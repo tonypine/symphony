@@ -7,6 +7,7 @@ defmodule SymphonyElixir.CLI do
     BuildInfo,
     Config,
     ControlClient,
+    HostSsh,
     HttpServer,
     LogFile,
     OpenRouter,
@@ -78,7 +79,11 @@ defmodule SymphonyElixir.CLI do
           control_url: (-> String.t()),
           run_dashboard: ((-> String.t()) -> :ok),
           start_openrouter_stub: (non_neg_integer() -> {:ok, :inet.port_number()} | {:error, term()}),
-          start_report: (DateTime.t(), DateTime.t() -> ControlClient.control_result())
+          start_report: (DateTime.t(), DateTime.t() -> ControlClient.control_result()),
+          host_ssh_handoff_folder: (-> Path.t() | nil),
+          person: (-> String.t()),
+          start_operator_session: (String.t(), String.t() | nil, String.t() -> ControlClient.control_result()),
+          finish_operator_session: (String.t(), non_neg_integer() -> ControlClient.control_result())
         }
 
   @spec main([String.t()]) :: no_return()
@@ -120,6 +125,7 @@ defmodule SymphonyElixir.CLI do
   defp dispatch(["check" | check_args], deps), do: evaluate_check(check_args, deps)
   defp dispatch(["config" | config_args], deps), do: evaluate_config(config_args, deps)
   defp dispatch(["dashboard" | dashboard_args], deps), do: evaluate_dashboard(dashboard_args, deps)
+  defp dispatch(["host" | host_args], deps), do: evaluate_host(host_args, deps)
   defp dispatch(["init" | init_args], deps), do: evaluate_init(init_args, deps)
   defp dispatch(["pr" | pr_args], _deps), do: dispatch_pr(pr_args)
   defp dispatch(["report" | report_args], deps), do: evaluate_report(report_args, deps)
@@ -332,26 +338,83 @@ defmodule SymphonyElixir.CLI do
 
   defp report_result(:unavailable, _deps), do: {:error, "Symphony's orchestrator is unavailable; try again once it has started"}
 
-  defp report_result({:error, reason}, deps), do: {:error, report_error_message(reason, deps)}
+  defp report_result({:error, reason}, deps), do: {:error, control_error_message(reason, deps, "start a report")}
 
-  defp report_error_message(:no_events, _deps), do: "No notable event happened in that period, so there is nothing to report."
+  defp control_error_message(:no_events, _deps, _action), do: "No notable event happened in that period, so there is nothing to report."
 
-  defp report_error_message(:control_token_unavailable, _deps),
+  defp control_error_message(:control_token_unavailable, _deps, _action),
     do: "No control token: start Symphony first, or set SYMPHONY_CONTROL_TOKEN to the token in <state-root>/control_token"
 
-  defp report_error_message({:unauthorized, _payload}, _deps),
+  defp control_error_message({:unauthorized, _payload}, _deps, _action),
     do: "The running Symphony rejected the control token; check SYMPHONY_CONTROL_TOKEN"
 
-  defp report_error_message({:connection_failed, _reason}, deps),
+  defp control_error_message({:connection_failed, _reason}, deps, _action),
     do: "Could not reach Symphony at #{deps.control_url.()}; is it running?"
 
-  defp report_error_message({:invalid_request, %{"error" => %{"message" => message}}}, _deps) when is_binary(message),
+  defp control_error_message({:invalid_request, %{"error" => %{"message" => message}}}, _deps, _action) when is_binary(message),
     do: message
 
-  defp report_error_message({:http_status, _status, %{"error" => %{"message" => message}}}, _deps) when is_binary(message),
+  defp control_error_message({:http_status, _status, %{"error" => %{"message" => message}}}, _deps, _action) when is_binary(message),
     do: message
 
-  defp report_error_message(reason, _deps), do: "Could not start a report: #{inspect(reason)}"
+  defp control_error_message(reason, _deps, action), do: "Could not #{action}: #{inspect(reason)}"
+
+  # A person's SSH session on a Mac's host VM (`SymphonyElixir.HostSsh`): Symphony records its start and
+  # answers how to reach the VM, then the launcher runs ssh. `ssh-ended` is the launcher's, once ssh
+  # ended.
+  defp evaluate_host(["ssh", host], deps) when host != "--help", do: open_host_ssh(host, nil, deps)
+  defp evaluate_host(["ssh", host, "--" | [_word | _words] = words], deps), do: open_host_ssh(host, Enum.join(words, " "), deps)
+
+  defp evaluate_host(["ssh-ended", session_id, exit_status], deps) do
+    case Integer.parse(exit_status) do
+      {status, ""} when status >= 0 -> session_id |> deps.finish_operator_session.(status) |> host_ssh_ended(deps)
+      _not_a_status -> {:error, host_usage_message()}
+    end
+  end
+
+  defp evaluate_host(_args, _deps), do: {:error, host_usage_message()}
+
+  defp host_ssh_ended({:ok, _recorded}, _deps), do: {:halt, 0}
+  defp host_ssh_ended(failed, deps), do: {:error, "The end of this session was not recorded. " <> host_ssh_error(failed, deps)}
+
+  defp open_host_ssh(host, command, deps) do
+    case deps.host_ssh_handoff_folder.() do
+      nil ->
+        {:error, "symphony host ssh runs from the packaged symphony (Symphony.app's, or a release's bin/symphony-app): its launcher gives ssh the terminal, which this build can't"}
+
+      folder ->
+        case deps.start_operator_session.(host, command, deps.person.()) do
+          {:ok, connection} -> folder |> HostSsh.hand_off(connection, command) |> handed_off(connection, deps)
+          failed -> {:error, host_ssh_error(failed, deps)}
+        end
+    end
+  end
+
+  defp handed_off(:ok, _connection, _deps), do: {:halt, 0}
+
+  # The start is on the ledger and ssh never ran: its end is recorded with ssh's own status for that.
+  defp handed_off({:error, message}, connection, deps) do
+    case evaluate_host(["ssh-ended", connection.session_id, "255"], deps) do
+      {:halt, 0} -> {:error, message, 255}
+      {:error, unrecorded} -> {:error, message <> "\n" <> unrecorded, 255}
+    end
+  end
+
+  defp host_ssh_error(:unavailable, _deps), do: "Symphony is unavailable; try again once it has started"
+  defp host_ssh_error({:error, reason}, deps), do: control_error_message(reason, deps, "open the session")
+
+  defp host_usage_message do
+    """
+    Usage: symphony host ssh <host name or id> [-- command...]
+    Opens an SSH session on a Mac's host VM, or runs the command there, as a user whose sudo asks for no password.
+    It is for diagnosing the VM. Who opened it, when and the command's text are recorded: put no secret in the command.\
+    """
+  end
+
+  defp person do
+    {name, 0} = System.cmd("id", ["-un"])
+    String.trim(name)
+  end
 
   defp report_usage_message do
     "Usage: symphony report --from <time> [--to <time>] (an ISO 8601 time, now, today or yesterday with an hour such as 18:00, or 2 hours ago)"
@@ -455,7 +518,7 @@ defmodule SymphonyElixir.CLI do
       :not_packaged ->
         :ok
 
-      [command | _args] = args when command in ["check", "config", "dashboard", "report"] ->
+      [command | _args] = args when command in ["check", "config", "dashboard", "host", "report"] ->
         args |> evaluate() |> halt()
 
       args ->
@@ -465,8 +528,8 @@ defmodule SymphonyElixir.CLI do
     end
   end
 
-  # Only the service takes the node name; `check`, `config`, `dashboard` and `report` above run
-  # undistributed so they work next to a running Symphony.
+  # Only the service takes the node name; `check`, `config`, `dashboard`, `host` and `report` above
+  # run undistributed so they work next to a running Symphony.
   defp configure_service(args) do
     with :ok <- configure(args), do: ReleaseNode.start(ReleaseNode.runtime_deps())
   end
@@ -610,6 +673,7 @@ defmodule SymphonyElixir.CLI do
       "       symphony openrouter-stub [--port <port>]\n" <>
       "       symphony [--config <path-to-symphony.yml>] [--state-root <path>] [--logs-root <path>] [--host <host>|unix:<socket>] [--port <port>] [--qa-seed <dir>]\n" <>
       "       symphony pr <url-or-number> [--intent \"address review comments\"]\n" <>
+      "       symphony host ssh <host name or id> [-- command...]\n" <>
       "       symphony report --from <time> [--to <time>]\n" <>
       "       symphony run <issue-identifier> [--config <path-to-symphony.yml>] [--timeout <duration>] [--no-retry] [--state-root <path>] [--logs-root <path>]\n" <>
       "       symphony workflow preview [--file WORKFLOW.md] [--agent codex|claude] [--repo REPO_KEY] [--kind RUN_KIND]"
@@ -659,6 +723,10 @@ defmodule SymphonyElixir.CLI do
       control_url: fn -> ControlClient.control_url() end,
       run_dashboard: &run_dashboard/1,
       start_report: &ControlClient.start_report/2,
+      host_ssh_handoff_folder: &HostSsh.handoff_folder/0,
+      person: &person/0,
+      start_operator_session: &ControlClient.start_operator_session/3,
+      finish_operator_session: &ControlClient.finish_operator_session/2,
       start_openrouter_stub: &start_openrouter_stub/1
     }
   end

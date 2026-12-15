@@ -8,12 +8,13 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 )
 
 // The enrolment script's output carries the failed step: its error is the last thing on stderr.
 func TestAFailedDesktopProvisioningPrintsItsErrorAfterItsProgress(t *testing.T) {
 	var progress, failures bytes.Buffer
-	err := runDesktopProvisioning(func(ctx context.Context, out io.Writer) error {
+	err := runProvisioning(time.Minute, func(ctx context.Context, out io.Writer) error {
 		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 			t.Error("no deadline")
 		}
@@ -25,7 +26,7 @@ func TestAFailedDesktopProvisioningPrintsItsErrorAfterItsProgress(t *testing.T) 
 		t.Fatalf("%v %q %q", err, progress.String(), failures.String())
 	}
 	failures.Reset()
-	if err := runDesktopProvisioning(func(context.Context, io.Writer) error { return nil }, &progress, &failures); err != nil || failures.Len() != 0 {
+	if err := runProvisioning(time.Minute, func(context.Context, io.Writer) error { return nil }, &progress, &failures); err != nil || failures.Len() != 0 {
 		t.Fatalf("%v %q", err, failures.String())
 	}
 }

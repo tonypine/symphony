@@ -407,6 +407,44 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert script =~ "printf '%s' 'http://192.168.64.1:4000/agent' > /etc/symphony-agent/url\n"
     end
 
+    # The way in of a person's SSH session: the script's key, the VM's own report of its host key, and
+    # the control API's answer to `symphony host ssh`, which no token-less caller gets.
+    test "a Mac's host VM is reached over SSH once its agent reports its host key", %{credential: credential} do
+      path = "/api/v1/control/infrastructure/hosts/ssh_sessions"
+      as_operator = fn path, body -> post_json(path, body, control_token()) end
+      %{"host_id" => host_id, "user_data" => script} = post_json("/agent/host_vm/enrolment", %{platform: "macos"}, credential) |> json_response(200)
+      [_, public_key] = Regex.run(~r/provision-operator -authorized-key '([^']+)'/, script)
+      [_, token] = Regex.run(~r{printf '%s' '([^']+)' > /etc/symphony-agent/enrolment-token}, script)
+      post_json("/agent/report", contract("machine_report.json"), credential) |> json_response(200)
+
+      %{"agent_credential" => vm} = post_json("/agent/enrol", %{token: token, name: "symphony-host", agent_version: "0.3.0"}) |> json_response(200)
+      access = %{provisioned: true, authorized_key: public_key, host_key: "ssh-ed25519 AAAAhost"}
+      report = %{status: "live", services: %{}, machine: %{}, agent_version: "0.3.0", agent_arch: "darwin-arm64"}
+
+      post_json("/agent/report", report, vm) |> json_response(200)
+      body = %{host: "symphony-host", command: "sudo -n id -u", person: "tony"}
+      assert %{"error" => %{"code" => "operator_session_refused", "message" => message}} = as_operator.(path, body) |> json_response(422)
+      assert message =~ "recreate it"
+
+      post_json("/agent/report", Map.put(report, :operator_access, access), vm) |> json_response(200)
+      assert post_json(path, body, "wrong") |> json_response(401)
+      answer = as_operator.(path, body) |> json_response(200)
+
+      assert %{"session_id" => session_id, "host_id" => ^host_id, "address" => "192.168.231.10", "user" => "symphony-operator", "host_key" => "ssh-ed25519 AAAAhost", "key_file" => key_file} = answer
+      assert File.read!(key_file) =~ "PRIVATE KEY"
+      refute inspect(answer) =~ "PRIVATE KEY"
+
+      assert %{"error" => %{"message" => "The exit status isn't valid."}} = as_operator.("#{path}/#{session_id}/end", %{exit_status: "0"}) |> json_response(422)
+      assert as_operator.("#{path}/#{session_id}/end", %{exit_status: 0}) |> json_response(200) == %{"ok" => true}
+      read = fn token -> build_conn() |> put_req_header("authorization", "Bearer " <> token) |> get(path) end
+      assert %{"sessions" => [%{"session_id" => ^session_id, "person" => "tony", "command" => "sudo -n id -u", "exit_status" => 0}]} = read.(control_token()) |> json_response(200)
+      assert read.("wrong") |> json_response(401)
+      assert as_operator.("#{path}/ssh_none/end", %{exit_status: 0}) |> json_response(404)
+      assert as_operator.(path, %{host: "symphony-host", person: "tony"}) |> json_response(200)
+      assert %{"error" => %{"message" => "The command isn't valid."}} = as_operator.(path, %{body | command: 3}) |> json_response(422)
+      assert as_operator.(path, %{person: "tony"}) |> json_response(422)
+    end
+
     test "the contract machine report is accepted, its host VM kept and its failed restart recorded", %{machine_id: machine_id, credential: credential} do
       {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(machine_id)
       {:ok, _} = Infrastructure.recover_host_vm(host_vm.id, :restart, "director")

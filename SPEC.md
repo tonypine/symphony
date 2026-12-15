@@ -5263,6 +5263,16 @@ Current Elixir sandbox behavior:
   `~/Library/CloudStorage` (Google Drive, Dropbox, OneDrive) and `~/Library/Mobile Documents`
   (iCloud Drive), which Claude's file tools are denied with `Read(<path>)` rules as well, so an
   agent never makes macOS ask the operator to let Symphony access them.
+- Every file and folder of Symphony's own state that holds a credential is read-denied, from one list
+  (`SymphonyElixir.StateSecrets`): `control_token`, `erlang_cookie`, `secret_key_base`,
+  `github_webhook_secret`, `operator-ssh`, `hosts-tls`, `infrastructure` and `machine-agent/state` under
+  the state root in use, the default one and the packaged release's (an engine on one must not open
+  another's), and the macOS app's `secrets.json`. Each is denied by its configured and its
+  real path, in the Claude, SRT and Codex settings and in the sandbox of dev servers, tests and OpenCode
+  turns. Claude's file tools are
+  denied them with `Read(<path>)` and `Edit(<path>)` rules as well. Operator `allow_read_paths`
+  entries cannot re-allow them: one that is or is in such a path is ignored, and SRT also ignores one
+  that holds such a path. Each is logged once, with why.
 - Shared write denies protect workflow and runtime guardrail files such as `WORKFLOW.md`,
   `symphony.yml`, `symphony.local.yml`, `.claude/settings.json`, `.git`, `mise.toml`,
   `.tool-versions`, `.github` (CI workflows, actions, `CODEOWNERS`, dependabot),
@@ -5428,6 +5438,12 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `silent_at`); at the first report after that, `infrastructure.host_heard_again` (`host_id`,
   `silent_at`), which clears it; and at a report whose host VM state differs from the last one,
   `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`).
+- A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
+  stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
+  `person`, `command`, which is `interactive` for a shell), and once it ends,
+  `infrastructure.operator_session_ended` (`host_id`, `session_id`, `exit_status`). A session whose
+  start can't be recorded does not open; one whose launcher was killed has no recorded end, which is
+  read as that (`end_recorded` false), not as a session still open. SSH is for diagnosis: Symphony deploys nothing through it.
 - A ticket's run whose last step paused on a question that is answered now, asked by a run that is
   gone, enters at that step with the answer and the asking run's agent session (the spec's
   `resume`: `entry_step`, `answer`, `session_id`), and asks nothing again.

@@ -53,8 +53,8 @@ defmodule SymphonyElixir.Infrastructure.HostsTls do
   @server_days 397
 
   @doc "Where the authority and the listener's certificate are kept: `<state root>/hosts-tls`."
-  @spec directory() :: Path.t()
-  def directory, do: Path.join(SymphonyElixir.Paths.state_root(), "hosts-tls")
+  @spec directory(Path.t()) :: Path.t()
+  def directory(root \\ SymphonyElixir.Paths.state_root()), do: Path.join(root, "hosts-tls")
 
   @doc """
   Makes the authority in `directory` when it has none, then signs a new server certificate for

@@ -103,7 +103,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert {:ok, "mac-app"} = QaSteps.pass_product(manifest, [%{part: "mac-app", platform: :macos, catalogs: ["gallery"]}])
       assert "inbox" in QaSteps.pages(manifest, "mac-app")
       app = Enum.find(manifest.products, &(&1.name == "mac-app"))
-      assert %Product.Ui{adapter: "macos-appium", target: %{bundle_id: "com.tonypine.symphony.bar"}} = app.ui
+      assert %Product.Ui{adapter: "macos-appium", target: %{bundle_id: "com.tonypine.symphony.bar", build: "qa app"}} = app.ui
       assert [%Product.Catalog{kind: :gallery, product: "gallery"}] = app.catalogs
       assert LaunchSettings.values(app, "appearance") == ["dark", "light"]
       # The gallery is launched from the QA app's bundle but is its own program, never Symphony.app.

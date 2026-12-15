@@ -3,7 +3,7 @@
 #
 # In Symphony.app this script is `Contents/Resources/symphony` and the release is
 # `Contents/Resources/symphony-release/`; inside the release it is `bin/symphony-app`.
-# It execs the bundled ERTS directly, so `:init.get_plain_arguments/0` returns
+# It execs the bundled ERTS directly (but for `host ssh`, below), so `:init.get_plain_arguments/0` returns
 # exactly "$@" (everything after `-extra`). Node name and cookie are set in Elixir
 # (`SymphonyElixir.ReleaseNode`, `ReleaseCookie`), so `env.sh` is not sourced.
 set -e
@@ -58,6 +58,34 @@ if grep -q "RUNTIME_CONFIG=true" "$rel_dir/sys.config" 2>/dev/null; then
   fi
 fi
 export RELEASE_SYS_CONFIG
+
+# `host ssh`: ssh needs the terminal itself (Ctrl-C, the window's size, the standard streams), which
+# the BEAM can't hand it. So the release records the session's start and writes the ssh command in a
+# folder of its own (`SymphonyElixir.HostSsh`), this script runs it with its own streams, and the
+# release records the end. The exit status is ssh's, which is the remote command's. No `session`
+# file, no session: the release refused it and said why.
+if [ "${1:-}" = host ] && [ "${2:-}" = ssh ]; then
+  run_release() {
+    "$root/erts-$erts_vsn/bin/erl" -boot "$rel_dir/start" -boot_var RELEASE_LIB "$root/lib" \
+      -config "$RELEASE_SYS_CONFIG" -args_file "$rel_dir/vm.args" -mode embedded -noshell -extra "$@"
+  }
+  SYMPHONY_HOST_SSH_HANDOFF="$(mktemp -d "${TMPDIR:-/tmp}/symphony-host-ssh.XXXXXX")"
+  export SYMPHONY_HOST_SSH_HANDOFF
+  trap 'rm -rf "$SYMPHONY_HOST_SSH_HANDOFF"' EXIT
+  status=0
+  # Standard input and output are the remote command's: the release gets neither.
+  run_release "$@" < /dev/null >&2 || status=$?
+  if [ "$status" -ne 0 ] || [ ! -f "$SYMPHONY_HOST_SSH_HANDOFF/session" ]; then
+    [ "$status" -ne 0 ] || status=1
+    exit "$status"
+  fi
+  # Ctrl-C and a closed window are ssh's: this script outlives them to record the end.
+  trap ':' INT HUP
+  /bin/sh "$SYMPHONY_HOST_SSH_HANDOFF/ssh.sh" || status=$?
+  # A failure to record it says so on standard error, and the status stays ssh's.
+  run_release host ssh-ended "$(cat "$SYMPHONY_HOST_SSH_HANDOFF/session")" "$status" < /dev/null >&2 || true
+  exit "$status"
+fi
 
 exec "$root/erts-$erts_vsn/bin/erl" \
   -boot "$rel_dir/start" \

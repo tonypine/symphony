@@ -252,7 +252,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   checked by its driver (the result, `ok` or `refused`, the reason of a refusal and, for a domain
   account, the zones it sees), an enrolment token minted,
   a host enrolled, a machine's host VM added, a step of its recovery (restart or recreate, by
-  Symphony or the Director, with the runs a recreate loses) and its end, an environment saved as a
+  Symphony or the Director, with the runs a recreate loses) and its end, a person's SSH session on a
+  host VM started (who, and the command or `interactive`) and ended (the exit status), an environment saved as a
   new revision, a secret put. Their payloads carry ids
   and names only, never a secret's value.
 
@@ -1529,6 +1530,20 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [machine_id: :string, state: :string],
       optional: [previous_state: :string] ++ @signal,
       idempotency: :writer
+    },
+    "infrastructure.operator_session_started" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, session_id: :string, person: {:string, 200}, command: {:string, 10_000}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.operator_session_ended" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, session_id: :string, exit_status: :non_neg_integer],
+      optional: @signal,
+      idempotency: {:fields, [:session_id]}
     },
     "infrastructure.host_recovered" => %{
       writers: [:machine],

@@ -143,6 +143,12 @@ jobs:
       - name: Test the gate
         run: sh scripts/ci/host-e2e-gate-test.sh
 
+      # What puts ci-macos back after a killed job, on scratch folders and stand-in tools.
+      - name: Test the Mac's clean-up scripts
+        run: |
+          sh scripts/ci/macos-host-leftovers-test.sh
+          sh scripts/ci/macos-host-remote-login-test.sh
+
       - name: Summarize gate results
         env:
           GH_TOKEN: ${{ github.token }}

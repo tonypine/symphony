@@ -49,7 +49,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   require Logger
 
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVmSettings, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVmSettings, OperatorSession, Secret, Store}
   alias SymphonyElixir.RemoteRuns.{Placement, Report}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -81,12 +81,15 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   The host VM of machine `machine_id`, made the first time, with the cloud-init user-data its new
   disk boots with to enrol as that host, or for a Mac's VM (`opts`' `platform` `macos`) the script
   that provisions it (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`, `opts` as there).
-  Asked again for a recreate: the same host, a new token.
+  Asked again for a recreate: the same host, a new token. A Mac's VM's SSH access is then the one its
+  agent reports once it enrolled with this token, or any agent of the host's that started after the
+  token was minted: the old VM's agent may report until it is replaced, and restarts when it is not.
   """
   @spec enrol(String.t(), keyword()) :: {:ok, %{host: Entity.record(), user_data: String.t()}} | {:error, term()}
   def enrol(machine_id, opts) when is_binary(machine_id) do
     with {:ok, host, _events} <- Store.write(fn -> find_or_add_child(machine_id, DateTime.utc_now()) end),
-         {:ok, %{user_data: user_data}} <- Infrastructure.mint_enrolment_token(host.id, opts) do
+         {:ok, %{user_data: user_data, secret_id: token_id}} <- Infrastructure.mint_enrolment_token(host.id, opts),
+         {:ok, host} <- await_operator_access(host, Keyword.get(opts, :platform), token_id) do
       {:ok, %{host: host, user_data: user_data}}
     end
   end
@@ -106,6 +109,25 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
         {:error, :not_a_machine}
     end
   end
+
+  # The SSH access a Mac's old VM reported is not the one this script makes, nor is any its agent
+  # still reports. Read again here: a report may have come since.
+  defp await_operator_access(%{id: host_id}, "macos", token_id) do
+    written =
+      Store.write(fn ->
+        last_report = OperatorSession.forget_access(Map.get(Store.get(Host, host_id), :last_report))
+        # When it was minted, not now: of two requests at once, the older may be written last, after the
+        # newer one's agent enrolled.
+        %{created_at: minted_at} = Store.get(Secret, token_id)
+        awaited = %{operator_access_token_id: token_id, operator_access_minted_at: minted_at, last_report: last_report}
+        {:ok, host} = Store.update(Host, host_id, awaited, DateTime.utc_now())
+        {:ok, host, []}
+      end)
+
+    with {:ok, host, _events} <- written, do: {:ok, host}
+  end
+
+  defp await_operator_access(host, _platform, _token_id), do: {:ok, host}
 
   defp add_child(machine, now) do
     fields = %{name: @host_vm_name, kind: "host", machine_id: machine.id, provider_account_id: machine.provider_account_id, created_by: "symphony", ingress_mode: "tunnel"}

@@ -12,6 +12,9 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
       `services[].required_by[].parts`;
     * a part's `ui` keys and `build[].platform` are among its `platforms` (when it names any), and
       its UI adapter drives that platform;
+    * a `ui` entry's `target.build` is one of the part's `app.builds` and leaves an `artifact`, and
+      a part `macos-appium` drives names one: its session starts that app by its path, where a
+      bundle id alone finds nothing on a Mac that never opened the app;
     * `uses`, `runs_in` and `ships_with` have no cycle, and every `ships_with` chain ends at a part
       with a `delivery`;
     * a client, service, worker or catalog has exactly one of `ships_with` and `delivery`, any
@@ -159,14 +162,33 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
         "#{at}/build/#{build_index}/platform: #{part["id"]} runs on #{Enum.join(platforms, ", ")}, not #{platform}"
       end
 
-    ui_keys ++ builds ++ adapter_fit(part, at)
+    ui_keys ++ builds ++ adapter_fit(part, at) ++ session_build_fit(part, at)
   end
 
-  defp platform_fit(part, at), do: adapter_fit(part, at)
+  defp platform_fit(part, at), do: adapter_fit(part, at) ++ session_build_fit(part, at)
 
   defp adapter_fit(part, at) do
     for {platform, %{"adapter" => adapter}} <- Enum.sort(part["ui"] || %{}), Map.get(@adapter_platforms, adapter) not in [nil, platform] do
       "#{at}/ui/#{platform}/adapter: #{adapter} drives #{@adapter_platforms[adapter]}, not #{platform}"
+    end
+  end
+
+  defp session_build_fit(part, at) do
+    builds = get_in(part, ["app", "builds"]) || []
+
+    for {platform, ui} <- Enum.sort(part["ui"] || %{}), platform in Map.get(part, "platforms", [platform]), problem = session_build_problem(platform, ui, builds) do
+      "#{at}/ui/#{platform}/target/build: #{part["id"]} #{problem}"
+    end
+  end
+
+  defp session_build_problem(platform, ui, builds) do
+    name = get_in(ui, ["target", "build"])
+
+    case Enum.find(builds, &(&1["name"] == name)) do
+      %{"artifact" => _path} -> nil
+      %{} -> "starts #{inspect(name)}, a build that names no artifact: the session has no app to start"
+      nil when is_binary(name) -> "starts #{inspect(name)}, which is none of its app.builds"
+      nil -> if platform == "macos" and Map.get(ui, "adapter", "macos-appium") == "macos-appium", do: "names no build for macos-appium to start; name one of its app.builds"
     end
   end
 

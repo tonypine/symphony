@@ -285,10 +285,13 @@ class FakeAgent:
         self.server.close()
 
 
+SESSION_TARGET = {"bundle_id": "test.symphony.hello", "app_path": "/Users/symphony-run-1/Hello.app"}
+
+
 class UiSessionTest(unittest.TestCase):
     def session(self, agent):
         picture = os.path.join(agent.dir, "look.png")
-        size = ui_session.run_session(agent.path, "a" * 40, "com.apple.TextEdit", "e2e-pass", picture, timeout=5, log=lambda _line: None)
+        size = ui_session.run_session(agent.path, "a" * 40, SESSION_TARGET, "e2e-pass", picture, timeout=5, log=lambda _line: None)
         return size, picture
 
     def test_a_session_says_hello_starts_the_app_looks_reads_the_picture_back_and_stops(self):
@@ -298,10 +301,10 @@ class UiSessionTest(unittest.TestCase):
         self.assertEqual(size, (1024, 768))
         with open(picture, "rb") as read:
             self.assertEqual(read.read(), FakeAgent.PICTURE)
-        self.assertEqual(agent.requests, [{"adapter": "macos-appium", "tree": "a" * 40, "target": {"bundle_id": "com.apple.TextEdit"},
+        self.assertEqual(agent.requests, [{"adapter": "macos-appium", "tree": "a" * 40, "target": {"bundle_id": "test.symphony.hello"},
                                            "evidence_dir": "/tmp/symphony-ui-evidence", "pass_id": "e2e-pass"}])
         self.assertEqual([method for method, _params in agent.methods], ["hello", "start", "look", "stop"])
-        self.assertEqual(agent.methods[1][1], {"target": {"bundle_id": "com.apple.TextEdit"}})
+        self.assertEqual(agent.methods[1][1], {"target": SESSION_TARGET})
         self.assertEqual(agent.evidence[0]["request-line"], "GET /run/ui-session/evidence?pass=e2e-pass&name=look-1.png HTTP/1.1")
 
     def test_a_refused_session_names_the_agents_answer(self):
@@ -316,14 +319,14 @@ class UiSessionTest(unittest.TestCase):
         with self.assertRaisesRegex(ui_session.SessionFailed, r"^start: the adapter ended: .*no grant"):
             self.session(agent)
         with unittest.mock.patch("sys.stderr"):
-            self.assertEqual(ui_session.main(["--socket", agent.path, "--tree", "a" * 40, "--bundle-id", "x", "--pass", "e2e-pass",
+            self.assertEqual(ui_session.main(["--socket", agent.path, "--tree", "a" * 40, "--bundle-id", "x", "--app-path", "/x.app", "--pass", "e2e-pass",
                                               "--picture", os.path.join(agent.dir, "p.png"), "--timeout", "5"]), 1)
 
     def test_a_null_result_fails_the_session_by_name_not_with_a_traceback(self):
         agent = FakeAgent(null_result_for="hello")
         self.addCleanup(agent.close)
         with unittest.mock.patch("sys.stderr") as stderr:
-            self.assertEqual(ui_session.main(["--socket", agent.path, "--tree", "a" * 40, "--bundle-id", "x", "--pass", "e2e-pass",
+            self.assertEqual(ui_session.main(["--socket", agent.path, "--tree", "a" * 40, "--bundle-id", "x", "--app-path", "/x.app", "--pass", "e2e-pass",
                                               "--picture", os.path.join(agent.dir, "p.png"), "--timeout", "5"]), 1)
         self.assertIn("ui session: ", "".join(call.args[0] for call in stderr.write.call_args_list))
 
