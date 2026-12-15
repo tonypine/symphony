@@ -419,14 +419,30 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   defp run_agent(issue, clone, opts, settings, head, playbooks, proofs) do
-    case Enum.flat_map(playbooks, &Map.get(&1, :passes, [])) do
-      [_first, _second | _rest] = passes ->
-        run_each_pass(issue, {clone, head, proofs}, opts, settings, pass_groups(playbooks, passes))
+    passes = Enum.flat_map(playbooks, &Map.get(&1, :passes, []))
+    not_covered = not_covered(issue, passes)
 
-      _one_or_none ->
-        job = agent_job(issue, clone, opts, settings, head, playbooks, proofs)
-        QaPass.dispatch(issue, job, host_pass(issue, job, playbooks, QaPreCheck.report_checks(proofs), opts), opts)
+    case passes do
+      [_first, _second | _rest] ->
+        run_each_pass(issue, {clone, head, proofs, not_covered}, opts, settings, pass_groups(playbooks, passes))
+
+      one_or_none ->
+        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> routed(List.first(one_or_none))
+        pass = issue |> host_pass(job, playbooks, QaPreCheck.report_checks(proofs), opts) |> Map.put(:not_covered, not_covered)
+        QaPass.dispatch(issue, job, pass, opts)
     end
+  end
+
+  # How a groomed ticket's QA checks are routed to the passes of its change: a check that names the
+  # client it drives and its platform (`part`, `platform`) is walked by the pass of that client and
+  # platform alone, and one that names none (a plan written before checks named one) by every pass
+  # (`TicketJourney.for_pass/2`). A check whose client and platform no pass of the change drives is
+  # walked by none: the verdict lists it as not covered, and the check stays open, so the guard keeps
+  # the ticket from merging until a pass proves it or the plan changes.
+  defp routed(job, pass), do: Map.update!(job, :journey, &TicketJourney.for_pass(&1, pass))
+
+  defp not_covered(issue, passes) do
+    for step <- TicketJourney.not_covered(journey(issue), passes), do: %{check_id: step.check_id, part: step.part, platform: Map.get(step, :platform)}
   end
 
   # A change reaching several clients gets one pass per client and platform (`passes`), each its
@@ -435,13 +451,13 @@ defmodule SymphonyElixir.QaVerification do
   # run in one pass more. The passes run one after another; a pass that does not end (held, or its
   # run failed) ends the QA run there, and the next QA run runs every pass again: verdicts bind to
   # the head, so no pass's verdict is carried from one run to the next.
-  defp run_each_pass(issue, {clone, head, proofs}, opts, settings, groups) do
+  defp run_each_pass(issue, {clone, head, proofs, not_covered}, opts, settings, groups) do
     checks = QaPreCheck.report_checks(proofs)
 
     ended =
       Enum.reduce_while(groups, {:ok, []}, fn {subject, playbooks}, {:ok, ended} ->
-        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> Map.update!(:run_id, &"#{&1}-#{run_id_suffix(subject)}")
-        pass = issue |> host_pass(job, playbooks, checks, opts) |> Map.put(:combined, true)
+        job = issue |> agent_job(clone, opts, settings, head, playbooks, proofs) |> Map.update!(:run_id, &"#{&1}-#{run_id_suffix(subject)}") |> routed(subject)
+        pass = issue |> host_pass(job, playbooks, checks, opts) |> Map.merge(%{combined: true, not_covered: not_covered})
 
         case QaPass.dispatch(issue, job, pass, opts) do
           {:ok, pass_end} -> {:cont, {:ok, [{subject, job.run_id, pass, pass_end} | ended]}}
@@ -518,6 +534,7 @@ defmodule SymphonyElixir.QaVerification do
       findings: Enum.flat_map(judged, fn {_subject, outcome} -> outcome.findings end),
       playbooks: judged |> Enum.flat_map(fn {_subject, outcome} -> Map.get(outcome, :playbooks, []) end) |> Enum.uniq(),
       gaps: Enum.flat_map(judged, fn {_subject, outcome} -> Map.get(outcome, :gaps, []) end),
+      not_covered: judged |> Enum.flat_map(fn {_subject, outcome} -> Map.get(outcome, :not_covered, []) end) |> Enum.uniq(),
       artifacts: %{files: Enum.reduce(judged, %{}, fn {_subject, outcome}, files -> Map.merge(files, get_in(outcome, [:artifacts, :files]) || %{}) end)}
     })
   end
@@ -586,7 +603,7 @@ defmodule SymphonyElixir.QaVerification do
   # else `{:apply, outcome}`, a block when the run ended without a verdict.
   defp host_pass_outcome(pass, pass_end) do
     fault = HostFaults.block(Map.get(pass_end, :faults))
-    extra = %{playbooks: pass.playbooks, environments: pass.environments, checks: pass.checks, gaps: pass_end.gaps}
+    extra = %{playbooks: pass.playbooks, environments: pass.environments, checks: pass.checks, gaps: pass_end.gaps, not_covered: Map.get(pass, :not_covered, [])}
     build = HostFaults.build_failure(Map.get(pass_end, :faults))
 
     case Verdict.from_map(pass_end.verdict) do

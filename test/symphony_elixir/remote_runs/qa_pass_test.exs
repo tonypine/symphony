@@ -259,6 +259,62 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       assert report =~ "mac on macos: Save"
     end
 
+    defp journey(opts), do: opts[:prompt] |> String.split("Journeys to verify") |> Enum.at(1) |> String.split("This ticket has a plan") |> hd()
+
+    test "routes each QA check of the plan to the pass of the client and platform it names; one no pass drives is not covered and stays open" do
+      qa = fn fields -> Map.merge(%{kind: "evidence", statement: "Walked.", proof: "qa", type: "qa_step", expect: "It works"}, fields) end
+
+      checks = [
+        %{kind: "outcome", statement: "Rows save.", proof: "test"},
+        qa.(%{action: "Run the save command", part: "cli"}),
+        qa.(%{action: "Save a row in the window", part: "mac", platform: "macos"}),
+        qa.(%{action: "Save a row on the phone", part: "mac", platform: "ios"}),
+        qa.(%{action: "Read the saved rows"})
+      ]
+
+      plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["screen"], summary: "Rows save.", text: "Save rows."}
+      plan = Map.merge(plan, %{checks: checks, size: %{tokens: 1, runs: 1}})
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, plan)
+      clone_at_head!()
+      merge_conductor = fn _issue, _repo_key -> {:none, nil} end
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: TwoClientPolicy, merge_conductor: merge_conductor) end)
+      not_covered = [%{check_id: "c4", part: "mac", platform: "ios"}]
+
+      # The command line's pass walks its own check and the one that names no client.
+      assert_receive {:host_dispatched, cli_run, _ticket, :qa, cli_opts}, 10_000
+      # The prompt holds the whole plan; the steps to walk are the pass's own.
+      assert journey(cli_opts) =~ "Run the save command"
+      assert journey(cli_opts) =~ "Read the saved rows"
+      refute journey(cli_opts) =~ "Save a row"
+      assert cli_opts[:qa].not_covered == not_covered
+      end_pass(cli_run, cli_opts, @passed)
+
+      # The app's pass on macOS walks the macOS check, never the iOS one: no pass drives the app on iOS.
+      assert_receive {:host_dispatched, mac_run, _ticket, :qa, mac_opts}, 10_000
+      assert journey(mac_opts) =~ "Save a row in the window"
+      assert journey(mac_opts) =~ "Read the saved rows"
+      refute journey(mac_opts) =~ "Run the save command"
+      refute journey(mac_opts) =~ "Save a row on the phone"
+      end_pass(mac_run, mac_opts, @passed)
+
+      # The playbooks no pass names walk only the check that names no client.
+      assert_receive {:host_dispatched, rest_run, _ticket, :qa, rest_opts}, 10_000
+      assert journey(rest_opts) =~ "Read the saved rows"
+      refute journey(rest_opts) =~ "Save a row"
+      refute journey(rest_opts) =~ "Run the save command"
+      end_pass(rest_run, rest_opts, @passed)
+
+      assert Task.await(task) == :ok
+
+      # Every pass passed, and the report lists the check no pass covered; it stays open, so the
+      # ticket goes back to Rework instead of merging.
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "### Not covered"
+      assert report =~ "- c4: mac on ios"
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      assert "c4" in Enum.map(SymphonyElixir.TicketChecks.open(@issue_id), & &1.id)
+    end
+
     test "a pass that does not end ends the QA run, and the next one runs every pass again; all passed is a pass" do
       {_clone, _head} = clone_at_head!()
 

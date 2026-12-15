@@ -529,6 +529,30 @@ defmodule SymphonyElixir.TicketJourneyTest do
     end
   end
 
+  describe "a QA check's client" do
+    test "routes its step to the pass of that client and platform; one that names none is every pass's, and one no pass drives is not covered" do
+      walk = &Map.merge(%{kind: "qa", statement: "Walked.", proof: "qa", action: "Open it", expect: "It opens"}, &1)
+      on_mac = walk.(%{id: "c2", part: "mac", platform: "macos"})
+      plan!(%{@plan | checks: [@outcome, on_mac, walk.(%{id: "c3", part: "cli"}), walk.(%{id: "c4"})]})
+      journey = TicketJourney.journey(@issue_id)
+      mac = %{part: "mac", platform: :macos, catalogs: []}
+      cli = %{part: "cli", platform: nil, catalogs: []}
+
+      assert %{steps: [%{check_id: "c2", part: "mac", platform: "macos"}, %{check_id: "c4"}]} = TicketJourney.for_pass(journey, mac)
+      assert %{steps: [%{check_id: "c3"}, %{check_id: "c4"}]} = TicketJourney.for_pass(journey, cli)
+      assert %{steps: [%{check_id: "c4"}]} = TicketJourney.for_pass(journey, nil)
+      assert TicketJourney.not_covered(journey, [mac, cli]) == []
+      assert [%{check_id: "c3"}] = TicketJourney.not_covered(journey, [mac])
+
+      # A pass no check is for walks nothing, and a journey read from a description is every pass's whole.
+      plan!(%{@plan | checks: [@outcome, on_mac]})
+      assert %{steps: [], text: "No QA check of the plan drives the client of this pass: no step is yours to walk."} = TicketJourney.for_pass(TicketJourney.journey(@issue_id), cli)
+      described = %{source: "the ticket's `## User walkthrough`", text: "1. Open it.", steps: []}
+      assert TicketJourney.for_pass(described, cli) == described
+      assert TicketJourney.not_covered(described, []) == []
+    end
+  end
+
   describe "what the merge waits on (TP-1589)" do
     defp started!(kind), do: put_dispatch(@repo_key, @issue_id, kind: kind)
 
