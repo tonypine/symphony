@@ -16,6 +16,20 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
     {fake, session}
   end
 
+  # A connect whose stream the far side has closed, with `buffered` already read from it (what a
+  # relay's 101 answer brought after its headers).
+  defp closed_stream_with(buffered) do
+    fn ->
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
+      {:ok, port} = :inet.port(listener)
+      {:ok, stream} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+      {:ok, far} = :gen_tcp.accept(listener)
+      :gen_tcp.close(far)
+      :gen_tcp.close(listener)
+      {:ok, stream, buffered}
+    end
+  end
+
   describe "open/2" do
     test "says hello and keeps what the adapter said" do
       {fake, session} = open!([])
@@ -156,6 +170,43 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       assert {:error, %{code: :adapter_gone, detail: "the adapter closed its stream"}} = Session.call(session, "status", %{}, 1_000)
       assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_gone}}
       assert {:error, %{code: :adapter_gone}} = Session.call(session, "status", %{}, 1_000)
+    end
+
+    test "says how a relayed adapter ended, as its host agent's last line says, in the call in flight" do
+      ended = ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 1","stderr":"Error: EACCES: permission denied"}})
+      {_fake, session} = open!([{"status", {:raw, "\n" <> ended}}, {"status", :close}])
+      monitor = Process.monitor(session)
+      # The line answers no call: the first times out.
+      assert {:error, %{code: :timeout}} = Session.call(session, "status", %{}, 100)
+      detail = "the adapter exited with status 1: Error: EACCES: permission denied"
+      assert {:error, %{code: :adapter_gone, detail: ^detail}} = Session.call(session, "status", %{}, 1_000)
+      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_gone}}
+    end
+
+    test "an adapter that died before hello fails it with how it ended, its stderr's end at most 1,200 characters" do
+      stderr = String.duplicate("a", 100) <> String.duplicate("b", 1_200)
+      ended = Jason.encode!(%{"jsonrpc" => "2.0", "method" => "$/ended", "params" => %{"status" => "exited with status 1", "stderr" => stderr}})
+      connect = closed_stream_with("\n" <> ended <> "\n")
+      detail = "the adapter exited with status 1: …" <> String.duplicate("b", 1_200)
+      assert {:error, {:hello_failed, %{code: :adapter_gone, detail: ^detail}}} = Session.open(connect)
+
+      silent = Jason.encode!(%{"jsonrpc" => "2.0", "method" => "$/ended", "params" => %{"status" => "exited with status 2", "stderr" => ""}})
+      detail = "the adapter exited with status 2, and wrote nothing on its stderr"
+      assert {:error, {:hello_failed, %{code: :adapter_gone, detail: ^detail}}} = Session.open(closed_stream_with(silent <> "\n"))
+
+      # An older host agent writes nothing of the end.
+      assert {:error, {:hello_failed, %{code: :adapter_gone, detail: "the adapter closed its stream"}}} = Session.open(closed_stream_with(""))
+    end
+
+    test "a stream that ends before hello is asked answers hello with its first end, whatever ends come after" do
+      fake = FakeAdapter.scripted([])
+      {:ok, session} = GenServer.start(Session, {fake.connect, self(), 1_024})
+      monitor = Process.monitor(session)
+      stream = :sys.get_state(session).stream
+      send(session, {:tcp_closed, stream})
+      send(session, {:EXIT, stream, :normal})
+      assert {:error, %{code: :adapter_gone, detail: "the adapter closed its stream"}} = Session.call(session, "hello", %{"protocol" => 3}, 1_000)
+      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :adapter_gone}}
     end
 
     test "ends the session when its owner ends" do

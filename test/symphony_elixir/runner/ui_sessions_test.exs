@@ -120,6 +120,50 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     GenServer.stop(sessions)
   end
 
+  # Answers 101, then, as the host agent does for an adapter that died at its start, how it ended
+  # (`$/ended`, sent with the 101 when `together`), and closes the connection.
+  defp relay_dying_adapter(ended, together \\ true) do
+    fn connection ->
+      switch = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: symphony-ui-session\r\n\r\n"
+      line = "\n" <> Jason.encode!(%{"jsonrpc" => "2.0", "method" => "$/ended", "params" => ended}) <> "\n"
+
+      if together do
+        :ok = :gen_tcp.send(connection, switch <> line)
+      else
+        :ok = :gen_tcp.send(connection, switch)
+        Process.sleep(50)
+        :ok = :gen_tcp.send(connection, line)
+      end
+
+      :gen_tcp.close(connection)
+    end
+  end
+
+  @eacces "Error: EACCES: permission denied, mkdir '/var/db/symphony-ui-evidence/SY-1/run-9/adapter-logs'"
+
+  test "a stepped pass's build on an adapter that dies at its start says its exit status and stderr", context do
+    start_agent(context.socket, relay_dying_adapter(%{"status" => "exited with status 1", "stderr" => @eacces}))
+    manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :macos}], products: [desktop_app()]}
+    {:ok, sessions} = UiSessions.start_link(options(context, manifest: manifest, workspace: context.root, pass_id: "run-9"))
+    walk = %{ui_sessions: sessions, manifest: manifest, workspace: context.root, base_branch: "main", spec: %{}, run_id: "run-9", agent_socket: context.socket}
+    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, %{playbooks: [%{kind: "macos_app"}]}, "Symphony.app"))
+
+    output = "adapter_fault: the adapter ended before it answered hello: the adapter exited with status 1: " <> @eacces
+    assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 1, "output" => output}}
+    GenServer.stop(sessions)
+  end
+
+  test "an adapter that dies at its start is an adapter fault saying how it ended, whenever its end comes", context do
+    start_agent(context.socket, relay_dying_adapter(%{"status" => "was killed by signal 9 (killed)", "stderr" => ""}, false))
+    detail = "the adapter ended before it answered hello: the adapter was killed by signal 9 (killed), and wrote nothing on its stderr"
+    assert {:error, {"adapter_fault", ^detail}} = UiSessions.open_session(desktop_app(), options(context))
+
+    # An older agent says nothing of the end.
+    File.rm!(context.socket)
+    start_agent(context.socket, fn connection -> :gen_tcp.send(connection, "HTTP/1.1 101 Switching Protocols\r\n\r\n") && :gen_tcp.close(connection) end)
+    assert {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter closed its stream"}} = UiSessions.open_session(desktop_app(), options(context))
+  end
+
   test "an adapter the sandbox does not hold is relayed too; a product with no ui sends no target", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
 
@@ -169,6 +213,14 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 3: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
   end
 
+  test "an adapter whose hello brings invalid capabilities is an adapter fault naming why", context do
+    core_missing = FakeAdapter.capabilities(%{"ui_find" => %{"status" => "unsupported", "reason" => "no"}})
+    start_agent(context.socket, relay_to(FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello(core_missing)}}])))
+
+    assert {:error, {"adapter_fault", "the adapter's session could not open: " <> reason}} = UiSessions.open_session(desktop_app(), options(context))
+    assert reason =~ "ui_find is a core tool and must be supported"
+  end
+
   test "no host agent, no adapter of the run, no adapter for the platform", context do
     no_agent = options(context, agent_socket: nil)
     assert {:error, {:environment_fault, %{detail: "this sandbox has no host agent socket"}}} = UiSessions.open_session(desktop_app(), no_agent)
@@ -192,7 +244,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     File.chmod!(Path.join(folder, "bin/adapter"), 0o755)
 
     local = options(context, agent_socket: nil, hello_timeout_ms: 2_000)
-    assert {:error, {"adapter_fault", "the adapter's session could not open: " <> _reason}} = UiSessions.open_session(web_app(), local)
+    assert {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter exited with status 3"}} = UiSessions.open_session(web_app(), local)
   end
 
   test "the pass runs each tool call, hands its evidence over, and stops its apps when it ends", context do

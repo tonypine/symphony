@@ -177,13 +177,26 @@ ticket's home. While the pass holds the
 desktop, `symphony-desktop` holds the sandbox's home, as it does for a desktop job, so the adapter
 reads the builds the run made there (`ui_install`); the home is closed again when the pass's last
 session ends. What it writes under
-`UI_EVIDENCE_DIR` stays on the host, and the runner reads it back through the relay
-(`GET /run/ui-session/evidence`). The host offers each OS grant provisioning recorded as given in
+`UI_EVIDENCE_DIR` stays on the host, under `/var/db/symphony-ui-evidence/<ticket>/<pass>` (root's,
+0711, the pass's folder the adapter's user's alone), and the runner reads it back through the relay
+(`GET /run/ui-session/evidence`). The agent refuses the session, naming the folder and its mode, when
+the adapter's user cannot pass through a folder above its own: the adapter would die on its first
+write. The host offers each OS grant provisioning recorded as given in
 `/var/db/symphony-agent/grants.json` as a capability (`accessibility-grant`), so placement sends the
 run only where its adapter's grants are. A grant provisioning could not read (the TCC database
 behind SIP) is recorded as unknown and not offered; once given by hand in System Settings, it is
 recorded with `scripts/qa-vm/provision.sh --record-grant <grant> <host>`, and a later
 provisioning run that can't read the database keeps it.
+
+## How a relayed adapter ended
+
+The host agent keeps the last 8 KiB of a relayed adapter's stderr. When the adapter ends the session
+itself (it exits, or closes its stdout), the agent writes one more line after its last: the
+`$/ended` notification (`priv/ui_driver/protocol.schema.json`, `ended`), params `{status, stderr}`,
+how its process ended and that stderr. The runner's session answers the calls the stream's end
+fails with both, so an adapter that dies at its start is "the adapter ended before it answered
+hello: the adapter exited with status 1: Error: EACCES: ...", never a bare "the adapter closed its
+stream". The agent logs every session's end with the same, and each relay direction's copy error.
 
 ## An emulator adapter on a host
 

@@ -22,6 +22,7 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   @oldest_version @document["oldest_protocol"]
   @handshake @document["handshake"]
   @cancel @document["cancel"]["method"]
+  @ended @document["ended"]["method"]
   @methods @document["methods"]
   @variants @document["variants"]
   @error_numbers Map.new(@document["errors"], fn {name, %{"number" => number}} -> {String.to_atom(name), number} end)
@@ -37,7 +38,10 @@ defmodule SymphonyElixir.UiDriver.Protocol do
           :stale | :not_found | :timeout | :gap | :environment_fault | :app_crashed | :invalid_params | :adapter_fault
   @typedoc "An error as it reaches the QA tools: its code, the adapter's text, and the OS grant it lacks, if that is why."
   @type error :: %{required(:code) => error_code(), required(:detail) => String.t(), optional(:grant) => String.t()}
-  @type frame :: {:result, integer(), map()} | {:error, integer(), error()}
+  @type frame :: {:result, integer(), map()} | {:error, integer(), error()} | {:ended, ended()}
+
+  @typedoc "How a relayed adapter ended, as its host agent says (the `$/ended` notification): its process's end and the last of its stderr."
+  @type ended :: %{status: String.t(), stderr: String.t()}
 
   @doc "The protocol version this side speaks."
   @spec version() :: pos_integer()
@@ -107,9 +111,10 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   def encode_cancel(id), do: Jason.encode!(%{"jsonrpc" => "2.0", "method" => @cancel, "params" => %{"id" => id}}) <> "\n"
 
   @doc """
-  Reads one line from the adapter: a result or an error for a request id. An error number
-  outside the closed list is an `adapter_fault` that names it; only `detail` and `grant` of an
-  error's data are kept.
+  Reads one line from the adapter: a result or an error for a request id, or the `$/ended`
+  notification its relaying host agent writes after its last line (`{:ended, ended}`). An error
+  number outside the closed list is an `adapter_fault` that names it; only `detail` and `grant` of
+  an error's data are kept.
   """
   @spec decode_frame(binary()) :: {:ok, frame()} | {:error, String.t()}
   def decode_frame(line) do
@@ -121,13 +126,19 @@ defmodule SymphonyElixir.UiDriver.Protocol do
       when is_integer(id) and is_integer(number) and is_binary(message) ->
         {:ok, {:error, id, read_error(number, message, Map.get(error, "data"))}}
 
-      {:ok, _other} ->
-        {:error, "not a JSON-RPC response: #{String.slice(line, 0, 200)}"}
+      {:ok, other} ->
+        decode_ended(other, line)
 
       {:error, _reason} ->
         {:error, "not JSON: #{String.slice(line, 0, 200)}"}
     end
   end
+
+  defp decode_ended(%{"jsonrpc" => "2.0", "method" => @ended, "params" => %{"status" => status, "stderr" => stderr}}, _line)
+       when is_binary(status) and is_binary(stderr),
+       do: {:ok, {:ended, %{status: status, stderr: stderr}}}
+
+  defp decode_ended(_other, line), do: {:error, "not a JSON-RPC response: #{String.slice(line, 0, 200)}"}
 
   defp read_error(number, message, data) do
     data = if is_map(data), do: data, else: %{}

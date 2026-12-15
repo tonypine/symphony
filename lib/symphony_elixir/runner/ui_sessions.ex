@@ -267,8 +267,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   @doc """
   The connect of a relayed session: `POST /run/ui-session` with `request` on the host agent's
-  `socket`, then the connection itself once the agent answers `101`. Any other answer is
-  `{:relay_refused, status, body}`.
+  `socket`, then the connection itself once the agent answers `101`, with what came after the
+  answer's headers (the adapter's first bytes, or how an adapter that died at once ended). Any
+  other answer is `{:relay_refused, status, body}`.
   """
   @spec relay_connect(Path.t() | nil, map()) :: Session.connect()
   def relay_connect(socket, request) do
@@ -282,8 +283,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
     head = "POST #{@relay_path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: #{byte_size(body)}\r\n\r\n"
 
     with :ok <- :gen_tcp.send(connection, head <> body),
-         {:ok, 101, _rest} <- AgentSocket.read_answer(connection, "") do
-      {:ok, connection}
+         {:ok, 101, buffered} <- AgentSocket.read_answer(connection, "") do
+      {:ok, connection, buffered}
     else
       other ->
         :gen_tcp.close(connection)
@@ -299,6 +300,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
   defp open_error({:agent_unreachable, detail}), do: {:environment_fault, %{detail: detail}}
   defp open_error({:relay_unanswered, reason}), do: {:environment_fault, %{detail: "the host agent did not answer the session request: #{inspect(reason)}"}}
   defp open_error({:hello_failed, %{code: :environment_fault} = error}), do: {:environment_fault, error}
+  defp open_error({:hello_failed, %{code: :adapter_gone, detail: detail}}), do: {"adapter_fault", "the adapter ended before it answered hello: #{detail}"}
   defp open_error({"no_adapter", _detail} = error), do: error
   defp open_error({:protocol_mismatch, detail}), do: {"adapter_fault", detail}
   defp open_error(reason), do: {"adapter_fault", "the adapter's session could not open: #{inspect(reason)}"}

@@ -22,6 +22,14 @@ defmodule SymphonyElixir.UiDriver.Session do
   The session ends with its stream: when the adapter exits or the socket closes, calls in flight
   and every later call answer `adapter_gone`, and the process stops with
   `{:shutdown, :adapter_gone}`. It also ends when its owner (the process that opened it) does.
+  A relayed adapter's host agent writes how the adapter ended as the stream's last line (the
+  `$/ended` notification): the `adapter_gone` detail then says its exit status and the last of its
+  stderr (at most 1,200 characters, its end), as in "the adapter exited with status 1: Error:
+  EACCES: ...". A stream that closes without it (an older agent) is "the adapter closed its
+  stream".
+
+  `connect` answers the stream, and with it, when the stream was read past its start (a relay's
+  `101` answer), the bytes read after it: they are the adapter's first.
   """
 
   use GenServer
@@ -35,9 +43,12 @@ defmodule SymphonyElixir.UiDriver.Session do
   @max_line_bytes 16 * 1024 * 1024
   # How long `call/4` waits past the call's own bound for the session to answer.
   @call_margin_ms 5_000
+  # The most of an ended adapter's stderr its `adapter_gone` detail says: its end. The detail then
+  # fits whole in what a QA pass's step results keep of a step's output.
+  @stderr_detail_max 1_200
 
   @type stream :: port()
-  @type connect :: (-> {:ok, stream()} | {:error, term()})
+  @type connect :: (-> {:ok, stream()} | {:ok, stream(), binary()} | {:error, term()})
   @type call_error :: %{
           required(:code) => Protocol.error_code() | :adapter_gone,
           required(:detail) => String.t(),
@@ -135,20 +146,28 @@ defmodule SymphonyElixir.UiDriver.Session do
     Process.flag(:trap_exit, true)
 
     case connect.() do
-      {:ok, stream} ->
-        transport = transport(stream)
-        if transport == :tcp, do: :ok = :inet.setopts(stream, active: true)
-        state = %{stream: stream, transport: transport, owner: Process.monitor(owner), buffer: ""}
-        {:ok, Map.merge(state, %{max_line_bytes: max_line_bytes, next_id: 1, pending: %{}, hello: nil})}
-
-      {:error, reason} ->
-        {:stop, reason}
+      {:ok, stream} -> {:ok, start_reading(stream, "", owner, max_line_bytes)}
+      {:ok, stream, buffered} -> {:ok, start_reading(stream, buffered, owner, max_line_bytes)}
+      {:error, reason} -> {:stop, reason}
     end
+  end
+
+  # The bytes `connect` already read are read first: sent before the stream is made active, they
+  # come before anything it brings.
+  defp start_reading(stream, buffered, owner, max_line_bytes) do
+    transport = transport(stream)
+    if buffered != "", do: send(self(), {:tcp, stream, buffered})
+    if transport == :tcp, do: :ok = :inet.setopts(stream, active: true)
+    state = %{stream: stream, transport: transport, owner: Process.monitor(owner), buffer: ""}
+    Map.merge(state, %{max_line_bytes: max_line_bytes, next_id: 1, pending: %{}, hello: nil, ended: nil, gone: nil})
   end
 
   @impl GenServer
   def handle_call({:hello, hello}, _from, state), do: {:reply, :ok, %{state | hello: hello}}
   def handle_call(:hello, _from, state), do: {:reply, state.hello, state}
+
+  # The stream ended before hello was asked: hello is answered with why, then the session stops.
+  def handle_call({:call, _method, _params, _timeout_ms}, _from, %{gone: {error, reason}} = state), do: {:stop, {:shutdown, reason}, {:error, error}, state}
 
   def handle_call({:call, method, params, timeout_ms}, from, state) do
     case Protocol.validate_params(method, params) do
@@ -168,7 +187,7 @@ defmodule SymphonyElixir.UiDriver.Session do
   @impl GenServer
   def handle_info({:tcp, stream, data}, %{stream: stream} = state), do: read(state, data)
   def handle_info({stream, {:data, data}}, %{stream: stream} = state), do: read(state, data)
-  def handle_info({:tcp_closed, stream}, %{stream: stream} = state), do: end_session(state, "the adapter closed its stream")
+  def handle_info({:tcp_closed, stream}, %{stream: stream} = state), do: end_session(state, closed_detail(state.ended))
   def handle_info({stream, {:exit_status, status}}, %{stream: stream} = state), do: end_session(state, "the adapter exited with status #{status}")
   def handle_info({:EXIT, stream, reason}, %{stream: stream} = state), do: end_session(state, "the adapter's stream ended: #{inspect(reason)}")
   def handle_info({:DOWN, owner, :process, _pid, _reason}, %{owner: owner} = state), do: {:stop, :normal, state}
@@ -215,6 +234,9 @@ defmodule SymphonyElixir.UiDriver.Session do
 
   defp answer(line, state) do
     case Protocol.decode_frame(line) do
+      {:ok, {:ended, ended}} ->
+        %{state | ended: ended}
+
       {:ok, {_kind, id, _body} = frame} ->
         case Map.pop(state.pending, id) do
           {nil, _pending} ->
@@ -243,6 +265,12 @@ defmodule SymphonyElixir.UiDriver.Session do
 
   defp end_session(state, detail) when is_binary(detail), do: end_session(state, gone(detail), :adapter_gone)
 
+  # A stream that ends while the session opens, before its hello is asked (an adapter that died at
+  # its start), keeps the session until that call, which it answers with why; the stream's later
+  # end messages (a port's exit, then its EXIT) change nothing.
+  defp end_session(%{gone: {_, _}} = state, _error, _reason), do: {:noreply, state}
+  defp end_session(%{hello: nil, pending: pending, gone: nil} = state, error, reason) when map_size(pending) == 0, do: {:noreply, %{state | gone: {error, reason}}}
+
   defp end_session(state, error, reason) do
     Enum.each(state.pending, fn {_id, %{from: from, timer: timer}} ->
       Process.cancel_timer(timer)
@@ -253,6 +281,14 @@ defmodule SymphonyElixir.UiDriver.Session do
   end
 
   defp gone(detail), do: %{code: :adapter_gone, detail: detail}
+
+  defp closed_detail(nil), do: "the adapter closed its stream"
+  defp closed_detail(%{status: status, stderr: ""}), do: "the adapter #{status}, and wrote nothing on its stderr"
+  defp closed_detail(%{status: status, stderr: stderr}), do: "the adapter #{status}: #{stderr_end(stderr)}"
+
+  defp stderr_end(stderr) do
+    if String.length(stderr) > @stderr_detail_max, do: "…" <> String.slice(stderr, -@stderr_detail_max, @stderr_detail_max), else: stderr
+  end
 
   defp write(%{transport: :tcp, stream: socket}, line), do: :gen_tcp.send(socket, line)
   defp write(%{transport: :port, stream: port}, line), do: Port.command(port, line)

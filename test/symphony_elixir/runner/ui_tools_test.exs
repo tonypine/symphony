@@ -974,7 +974,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     test "goes when the session cannot open (the adapter closed its stream at hello), and when the target's build fails", context do
       server = web("Server", app: %App{start: step("echo $$ > server.pid; sleep 300"), foreground: true, ready: "test -f server.pid"}, ui: nil)
       app = web("App", app: %App{needs: ["Server"]})
-      gone = {:error, {"adapter_fault", "the adapter's session could not open: {:hello_failed, %{code: :adapter_gone}}"}}
+      gone = {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter exited with status 1: Error: EACCES"}}
       state = new_state(context, [server, app], %{"App" => gone}, app_options: [records_dir: context.records])
 
       {%{"error" => %{"code" => "adapter_fault"}}, false, state} = call!(state, "ui_start_app", %{"product" => "App"})
