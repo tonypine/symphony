@@ -209,7 +209,8 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
   describe "what earlier passes left behind" do
     setup context do
       records = Path.join(Path.dirname(context.workspace), "records")
-      %{records: records, options: context.options ++ [records_dir: records, ready_timeout_ms: 10_000, stop_grace_ms: 200]}
+      options = context.options ++ [records_dir: records, ready_timeout_ms: 10_000, stop_grace_ms: 200]
+      %{records: records, options: options}
     end
 
     test "a start that fails stops the server it started: no process of its group is left and the port binds again", context do

@@ -681,13 +681,26 @@ defmodule SymphonyElixir.Runner.UiTools do
       faults = cleared_port_fault(state.faults, product.name)
       {:ok, %{state | environments: Map.put(state.environments, product.name, environment), app_failures: app_failures, faults: faults}}
     else
-      {:environment, _started} -> {:ok, state}
-      {:refused, kind, detail} -> state |> add_fault(product.name, kind, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
-      {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
-      {:error, {:missing_secrets, name, secrets}} -> missing_secrets(state, product.name, "#{name}: #{AppEnvironment.missing_secrets_text(secrets)}", secrets)
-      {:error, {:build_failed, name, build}} -> change_build_failed(state, product.name, "#{name}: prepare", build)
-      {:error, {:port_held, _name, _port, _holder} = held} -> state |> add_fault(product.name, "port", %{detail: AppEnvironment.port_held_text(held)}) |> then(fn {body, state} -> {:halt, body, state} end)
-      {:error, reason} -> {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, %{"kind" => "app", "detail" => reason})}
+      {:environment, _started} ->
+        {:ok, state}
+
+      {:refused, kind, detail} ->
+        state |> add_fault(product.name, kind, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
+
+      {:error, {:cycle, names}} ->
+        {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
+
+      {:error, {:missing_secrets, name, secrets}} ->
+        missing_secrets(state, product.name, "#{name}: #{AppEnvironment.missing_secrets_text(secrets)}", secrets)
+
+      {:error, {:build_failed, name, build}} ->
+        change_build_failed(state, product.name, "#{name}: prepare", build)
+
+      {:error, {:port_held, _name, _port, _holder} = held} ->
+        state |> add_fault(product.name, "port", %{detail: AppEnvironment.port_held_text(held)}) |> then(fn {body, state} -> {:halt, body, state} end)
+
+      {:error, reason} ->
+        {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, %{"kind" => "app", "detail" => reason})}
     end
   end
 

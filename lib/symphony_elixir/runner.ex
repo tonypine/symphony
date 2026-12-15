@@ -48,7 +48,8 @@ defmodule SymphonyElixir.Runner do
   """
 
   alias SymphonyElixir.BuildInfo
-  alias SymphonyElixir.Runner.{AppEnvironment, DesktopJobs, EgressProxy, ReportBuffer, RunApiClient, ToolHomes, UiSessions, Walk}
+  alias SymphonyElixir.Runner.AppEnvironment
+  alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, ReportBuffer, RunApiClient, ToolHomes, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"

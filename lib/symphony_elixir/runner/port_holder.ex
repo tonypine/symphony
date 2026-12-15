@@ -56,10 +56,12 @@ defmodule SymphonyElixir.Runner.PortHolder do
   def decode(body) do
     case Jason.decode(body) do
       {:ok, %{"holder" => nil}} -> :none
-      {:ok, %{"pid" => pid, "pgid" => pgid} = holder} -> {:ok, %{pid: pid, pgid: pgid, user: to_string(holder["user"]), command: to_string(holder["command"])}}
+      {:ok, %{"pid" => pid, "pgid" => pgid} = holder} -> {:ok, holder(pid, pgid, holder)}
       _other -> {:error, {:port_holder_unreadable, body}}
     end
   end
+
+  defp holder(pid, pgid, named), do: %{pid: pid, pgid: pgid, user: to_string(named["user"]), command: to_string(named["command"])}
 
   @doc "The holder of `port` read from the `/proc` tree at `root` (Linux)."
   @spec proc(:inet.port_number(), Path.t()) :: result()

@@ -42,7 +42,8 @@ defmodule SymphonyElixir.CLIHostsPortTest do
   end
 
   test "a SYMPHONY_HOSTS_PORT that is not a port stops the start, naming the variable" do
-    assert {:error, message} = CLI.configure([], deps(%{set_hosts_port_from_env: fn -> HostsListener.set_port_from_env("nope") end}))
+    refusing = deps(%{set_hosts_port_from_env: fn -> HostsListener.set_port_from_env("nope") end})
+    assert {:error, message} = CLI.configure([], refusing)
     assert message =~ "SYMPHONY_HOSTS_PORT"
     assert Application.get_env(:symphony_elixir, :host_agent)[:tls_port] == 4443
   end

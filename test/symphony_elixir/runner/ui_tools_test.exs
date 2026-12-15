@@ -941,8 +941,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       refute match?({_output, 0}, System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
       assert File.ls(context.records) in [{:ok, []}, {:error, :enoent}]
 
-      failing = desktop("Gallery", app: %App{builds: [%{name: "qa app", run: "exit 3", artifact: "build/App.app"}], start: step("sleep 300"), foreground: true}, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "qa app"}})
-      state = new_state(context, [failing], %{"Gallery" => fixture(context)}, head_tree: fn _workspace -> {:ok, "tree"} end, app_options: [records_dir: context.records])
+      failing =
+        desktop("Gallery",
+          app: %App{builds: [%{name: "qa app", run: "exit 3", artifact: "build/App.app"}], start: step("sleep 300"), foreground: true},
+          ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "qa app"}}
+        )
+
+      tree = fn _workspace -> {:ok, "tree"} end
+      options = [head_tree: tree, app_options: [records_dir: context.records]]
+      state = new_state(context, [failing], %{"Gallery" => fixture(context)}, options)
       {%{"error" => %{"code" => "build_failed"}}, false, state} = call!(state, "ui_start_app")
       assert state.environments == %{}
       assert File.ls!(context.records) == []
@@ -955,7 +962,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       server = web("Server", app: %App{start: step("sleep 300"), foreground: true, ready: "http://127.0.0.1:#{port}/"}, ui: nil)
       app = web("App", app: %App{needs: ["Server"]})
       fake = fixture(context)
-      options = [app_options: [records_dir: context.records, ready_timeout_ms: 2_000, port_holder: fn ^port -> {:ok, holder} end]]
+      named = fn ^port -> {:ok, holder} end
+      options = [app_options: [records_dir: context.records, ready_timeout_ms: 2_000, port_holder: named]]
       state = new_state(context, [server, app], %{"App" => fake}, options)
 
       {%{"environment_fault" => %{"detail" => detail}}, true, state} = call!(state, "ui_start_app", %{"product" => "App"})

@@ -117,7 +117,10 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   `agent_socket` (the host agent's, which names a port's holder on macOS) and `port_holder` (a
   function of a port answering as `SymphonyElixir.Runner.PortHolder.lookup/2`).
   """
-  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, String.t() | missing_secrets() | build_failed() | port_held()}
+  @typedoc "Why a start failed (see `start/2`)."
+  @type start_error :: String.t() | missing_secrets() | build_failed() | port_held()
+
+  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, start_error()}
   def start(products, options) do
     environment = %__MODULE__{products: Enum.map(products, & &1.name), options: options}
     sweep(options)
@@ -643,7 +646,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       if notify, do: Process.monitor(notify)
       port = Port.open({:spawn_executable, "/bin/sh"}, port_options)
       process_group = process_group(port)
-      {:ok, %{port: port, process_group: process_group, log: log, notify: notify, state: :running, record: write_record(record, process_group)}}
+      record = write_record(record, process_group)
+      {:ok, %{port: port, process_group: process_group, log: log, notify: notify, state: :running, record: record}}
     end
 
     # A command that ends at once can close its port before the pid is read: it has no group left

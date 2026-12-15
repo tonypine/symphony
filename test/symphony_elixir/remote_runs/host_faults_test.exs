@@ -30,7 +30,8 @@ defmodule SymphonyElixir.RemoteRuns.HostFaultsTest do
       fault = HostFaults.block([adapter_fault(), port_fault()])
       outcome = %{verdict: :blocked, reason: "Build the app failed: adapter_fault: the adapter closed its stream", cause: {:qa_step_failed, "Build the app"}}
 
-      assert %{verdict: :blocked, reason: reason, cause: {:qa_host_fault, "port", _product, _detail}} = QaVerification.with_host_fault(outcome, fault)
+      blocked = QaVerification.with_host_fault(outcome, fault)
+      assert %{verdict: :blocked, reason: reason, cause: {:qa_host_fault, "port", _product, _detail}} = blocked
       assert String.starts_with?(reason, "a port on the QA host was still held")
       assert reason =~ "(the QA agent: Build the app failed: adapter_fault: the adapter closed its stream)"
     end

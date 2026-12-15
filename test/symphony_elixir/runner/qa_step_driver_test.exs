@@ -102,7 +102,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       serve = "echo $$ > server.pid; exec python3 -m http.server #{port} --bind 127.0.0.1 > /dev/null 2>&1"
       app = %App{start: %{"run" => serve, "source" => "test"}, foreground: true, ready: "http://127.0.0.1:#{port}/"}
-      product = %Product{name: "Symphony server", kind: :frontend, path: ".", platform: :web, app: app, ui: %Ui{target: %{base_url: "http://127.0.0.1:#{port}"}}}
+      ui = %Ui{target: %{base_url: "http://127.0.0.1:#{port}"}}
+      product = %Product{name: "Symphony server", kind: :frontend, path: ".", platform: :web, app: app, ui: ui}
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}], products: [product]}
       # What `UiSessions.open_session/2` answers when the adapter closed its stream at hello.
       gone = fn _product -> {:error, {"adapter_fault", "the adapter's session could not open: {:hello_failed, %{code: :adapter_gone, detail: \"the adapter closed its stream\"}}"}} end
@@ -116,7 +117,10 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
           app_options: [records_dir: Path.join(ctx.root, "records"), ready_timeout_ms: 10_000]
         )
 
-      {:ok, driver} = QaStepDriver.start_link(ui_sessions: sessions, target: {1400, 900}, appearance: "dark", workspace: ctx.workspace, open_base: fn _checkout -> {:error, :no_base} end)
+      no_base = fn _checkout -> {:error, :no_base} end
+      options = [ui_sessions: sessions, target: {1400, 900}, appearance: "dark", workspace: ctx.workspace]
+      options = Keyword.put(options, :open_base, no_base)
+      {:ok, driver} = QaStepDriver.start_link(options)
 
       assert {:ok, %{"exit_status" => 1, "output" => "adapter_fault: " <> _detail}} = QaStepDriver.call_tool(driver, "qa_build", %{})
       pid = ctx.workspace |> Path.join("server.pid") |> File.read!() |> String.trim()

@@ -343,7 +343,8 @@ defmodule SymphonyElixir.RunnerTest do
     test = self()
     # A server that takes a second to go once told to: the end waits for it, then kills what is left.
     start = %{"run" => "echo $$ > server.pid; trap 'sleep 1; exit 0' TERM; while :; do sleep 0.1; done", "source" => "test"}
-    server = %Product{name: "Server", kind: :frontend, path: ".", platform: :web, app: %App{start: start, foreground: true, ready: "test -f server.pid"}}
+    app = %App{start: start, foreground: true, ready: "test -f server.pid"}
+    server = %Product{name: "Server", kind: :frontend, path: ".", platform: :web, app: app}
 
     walk = fn _spec ->
       {:ok, _environment} = AppEnvironment.start([server], workspace: workspace, log_directory: Path.join(context.root, "logs"), records_dir: records)
