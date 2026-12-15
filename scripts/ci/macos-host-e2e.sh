@@ -361,7 +361,7 @@ PLIST
   log "stage: the UI session's pass left nothing"
   node_bin="$(mise exec node@22 -- sh -c 'command -v node')"
   pass_evidence="$(sudo sh -c "ls -d /var/db/symphony-ui-evidence/*/$ui_pass")"
-  sudo "$node_bin" "$adapter_folder/bin/leftovers.mjs" --wait 60 "$pass_evidence" \
+  sudo "$node_bin" "$adapter_folder/bin/leftovers.mjs" --expect-records --wait 60 "$pass_evidence" \
     || fail "the UI session's pass left what its adapter started or made (named above)"
   # The app and the adapter itself, by this pass's adapter folder.
   pass_own="TextEdit.app/|$adapter_folder/bin/adapter"

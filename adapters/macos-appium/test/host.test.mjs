@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appInstances, appPidsUnder, endOwnRunner, findOwnRunner, listeningPid, startServers, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
+import { appInstances, appPidsUnder, endOwnRunner, findOwnRunner, killServersNow, listeningPid, startServers, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -275,8 +275,22 @@ async function fakeServers({ wdaAnswers = true, appiumAnswers = true, tools = ho
     return each;
   };
   const waitForAnswer = async (_url, _child, what) => {
+    if (what === "The Appium server" && appiumAnswers === "never") return new Promise(() => {});
     if (what === "WebDriverAgentMac" ? !wdaAnswers : !appiumAnswers) throw new Error(`${what} did not answer`);
   };
+  if (appiumAnswers === "never") {
+    // A start still in progress: it waits for Appium for ever.
+    startServers({ folder, logs, wdaRoot, stage: (line) => said.push(line), runTool, waitForAnswer, spawnChild });
+    const keptAppium = () => {
+      try {
+        return JSON.parse(readFileSync(join(logs, "servers.json"), "utf8")).appium !== null;
+      } catch {
+        return false;
+      }
+    };
+    while (!keptAppium()) await new Promise((resolve) => setTimeout(resolve, 5));
+    return { said, children, ended, logs, wdaRoot };
+  }
   const servers = await recordingKills(ended, () => startServers({ folder, logs, wdaRoot, stage: (line) => said.push(line), runTool, waitForAnswer, spawnChild }).catch((error) => ({ error })));
   return { servers, said, children, ended, logs, wdaRoot };
 }
@@ -292,9 +306,26 @@ test("startServers records the runner listening on its port once WebDriverAgentM
   assert.equal(record.appium, 9001);
   assert.ok(record.wdaPort > 0 && record.appiumPort > 0 && record.xctestrun.startsWith(started.logs));
   assert.match(record.appiumHome, /symphony-appium-/);
+  assert.equal(record.wdaRunner, 1501, "the runner listening on its port");
+  assert.ok(!existsSync(join(started.logs, "servers.json.partial")), "kept by a rename, nothing half written left");
   await recordingKills(started.ended, () => started.servers.stop());
   assert.deepEqual(started.ended, [1501], "the runner on the session's port, not 1620");
   assert.ok(started.children.every((each) => each.exitCode !== null), "xcodebuild and Appium are ended");
+});
+
+// A signal does not wait for a start in progress: what it started is killed and what it made
+// removed at once.
+test("killServersNow ends a start in progress at once: its children, its runner, its Appium home", async () => {
+  const started = await fakeServers({ appiumAnswers: "never" });
+  const record = JSON.parse(readFileSync(join(started.logs, "servers.json"), "utf8"));
+  assert.ok(existsSync(record.appiumHome), "kept as soon as it was made");
+  assert.equal(record.appium, 9001);
+  const said = [];
+  await recordingKills(started.ended, () => killServersNow((line) => said.push(line)));
+  assert.ok(started.children.every((each) => each.exitCode !== null), "xcodebuild and Appium killed");
+  assert.deepEqual(started.ended, [1501], "its own runner killed");
+  assert.ok(!existsSync(record.appiumHome), "its Appium home removed");
+  assert.deepEqual(said, []);
 });
 
 test("startServers whose Appium never answers stops on the way out, ending its recorded runner", async () => {

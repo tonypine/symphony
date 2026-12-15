@@ -6,8 +6,8 @@
 // with the adapter. The grants they need are checked first: one missing is an environment_fault
 // naming it, never a hang.
 import { execFile, spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { closeSync, openSync, rmSync } from "node:fs";
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -222,8 +222,24 @@ export async function prepareAppiumHome(folder, { parent = tmpdir(), onMade = ()
   return home;
 }
 
+// The sessions' servers being started or running, each by its killNow (startServers).
+const starting = new Set();
+
+// Kills what every session's servers started and removes what they made, at once, without waiting
+// for a start in progress: for a signal that ends the adapter (bin/adapter.mjs). A kill or removal
+// that fails is said in stage, and left to leftovers.mjs, whose record names it.
+export function killServersNow(stage = () => {}) {
+  for (const killNow of starting) {
+    try {
+      killNow();
+    } catch (error) {
+      stage(`servers: could not end at once what a session started: ${error?.message ?? error}`);
+    }
+  }
+}
+
 // The file in a session's logs that says what it started and made: {wdaRoot, wdaPort, xctestrun,
-// xcodebuild, appiumPort, appium, appiumHome}, pids and paths, null until started or made.
+// xcodebuild, wdaRunner, appiumPort, appium, appiumHome}, pids and paths, null until started or made.
 export const SERVERS_RECORD = "servers.json";
 
 // runTool, waitForAnswer and spawnChild are the tools it runs, waits and starts with; tests give
@@ -258,15 +274,35 @@ export async function startServers({
   const children = [wda];
   // What the session started and made, kept in the session's logs (SERVERS_RECORD) as it goes, so
   // what an adapter killed before its stop left can be found and ended (leftovers.mjs).
-  const record = { wdaRoot, wdaPort, xctestrun: planned, xcodebuild: wda.pid ?? null, appiumPort: null, appium: null, appiumHome: null };
-  const keep = () => writeFile(join(logs, SERVERS_RECORD), JSON.stringify(record)).catch((error) => stage(`servers: could not keep what the session started: ${error?.message ?? error}`));
+  const record = { wdaRoot, wdaPort, xctestrun: planned, xcodebuild: wda.pid ?? null, wdaRunner: null, appiumPort: null, appium: null, appiumHome: null };
+  // Each keep writes the whole record to a file of its own, then renames it over the record, one
+  // after another: a reader never sees half a record.
+  let kept = Promise.resolve();
+  const keep = () => {
+    const file = join(logs, SERVERS_RECORD);
+    const snapshot = JSON.stringify(record);
+    kept = kept
+      .then(() => writeFile(`${file}.partial`, snapshot))
+      .then(() => rename(`${file}.partial`, file))
+      .catch((error) => stage(`servers: could not keep what the session started: ${error?.message ?? error}`));
+    return kept;
+  };
   await keep();
   // What the session made besides its servers (its Appium home), removed when they stop.
   const removals = [];
+  // A signal ends the adapter at once (killServersNow): what started is killed, what was made removed,
+  // whether the start is over or not.
+  const killNow = () => {
+    children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
+    if (runner.own) kill(runner.own);
+    if (record.appiumHome) rmSync(record.appiumHome, { recursive: true, force: true });
+  };
+  starting.add(killNow);
   // The test runner app XCTest launched for WebDriverAgentMac is no child of xcodebuild's (launchd
   // starts it), so it is ended by its pid (endOwnRunner): nothing of the session outlives it, and
   // nothing else of the desktop user (another session's runner among them) is touched.
   const stop = async () => {
+    starting.delete(killNow);
     children.forEach((each) => each.exitCode === null && each.kill("SIGKILL"));
     await endOwnRunner({ ...runner, wdaRoot, stage, runTool });
     for (const remove of removals.splice(0)) {
@@ -277,12 +313,15 @@ export async function startServers({
     await waitForAnswer(`http://127.0.0.1:${wdaPort}/status`, wda, "WebDriverAgentMac", timeoutMs);
     stage(`servers: WebDriverAgentMac answered after ${Date.now() - startedAt} ms`);
     runner.own = await findOwnRunner({ port: wdaPort, wdaRoot, stage, runTool });
+    record.wdaRunner = runner.own;
+    await keep();
     const appiumPort = await freePort();
     record.appiumPort = appiumPort;
     const appiumHome = await prepareAppiumHome(folder, {
       onMade: (made) => {
         removals.push(() => rm(made, { recursive: true, force: true }));
         record.appiumHome = made;
+        keep();
       },
     });
     const appium = spawnChild(

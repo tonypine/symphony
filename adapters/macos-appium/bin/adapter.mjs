@@ -35,17 +35,22 @@ const stage = host.stageLog(logs);
 const servers = host.startedEarly(() => host.startServers({ folder, logs, stage }));
 const pointDriver = createDriver({ servers, remote, evidenceDirectory, host, stage });
 const driver = inPixels(pointDriver, pointDriver.pixelsPerPoint);
-// A signal ends the adapter as input ending does: the driver closes first, which puts the desktop
-// user's appearance back. A close slower than SIGNAL_CLOSE_MS is not waited for: the servers stop
-// then, before whatever sent the signal (a cancelled CI job) kills the adapter and leaves them.
+// A signal ends the adapter at once, whatever it is doing: what the servers started is killed and
+// what they made removed (killServersNow), never waiting for a start in progress; then the driver
+// closes (which puts the desktop user's appearance back) and the servers stop, for SIGNAL_CLOSE_MS
+// at most, before whatever sent the signal (a cancelled CI job) kills the adapter. A second signal
+// changes nothing.
 const SIGNAL_CLOSE_MS = 3_000;
+let stopping = false;
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
-  process.once(signal, () => {
-    const closed = Promise.resolve(driver.close()).catch(() => {});
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    host.killServersNow(stage);
+    const closed = Promise.resolve(driver.close()).then(() => servers.stop());
     const late = new Promise((resolve) => setTimeout(resolve, SIGNAL_CLOSE_MS).unref());
     Promise.race([closed, late])
-      .then(() => servers.stop())
-      .catch((error) => stage(`signal ${signal}: the servers did not stop: ${error?.message ?? error}`))
+      .catch((error) => stage(`signal ${signal}: the driver or the servers did not stop: ${error?.message ?? error}`))
       .finally(() => process.exit(0));
   });
 }

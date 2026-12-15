@@ -280,7 +280,7 @@ jobs:
       # them (bin/leftovers.mjs). Only those count: the other runner's jobs share the desktop user.
       # The last session may still be stopping as the suite ends, so it is given 60 s.
       - name: Nothing left by the conformance run
-        run: node "$ADAPTERS_DIRECTORY/macos-appium/bin/leftovers.mjs" --wait 60 "$RUNNER_TEMP"/ui-conformance-macos-appium-*/
+        run: node "$ADAPTERS_DIRECTORY/macos-appium/bin/leftovers.mjs" --expect-records --wait 60 "$RUNNER_TEMP"/ui-conformance-macos-appium-*/
 
       # What a failed or cancelled run left (an adapter killed before its stop) is removed, so the
       # VM's next job starts clean. Before the evidence upload, which keeps the records.
