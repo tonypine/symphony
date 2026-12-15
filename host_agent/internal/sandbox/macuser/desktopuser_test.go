@@ -368,18 +368,29 @@ func TestAPersonsMacKeepsItsOwnSleepUpdatesSpotlightAndClock(t *testing.T) {
 	}
 }
 
-// A step that fails is logged and stops nothing.
+// A step that fails is logged and stops nothing here; it is answered as unset, which fails a host VM's
+// provisioning.
 func TestADesktopStepThatFailsStopsNothing(t *testing.T) {
 	f := newFixture(t)
 	var logged strings.Builder
 	f.driver.Log = log.New(&logged, "", 0)
 	f.write(t, "mdutil-fails", "")
 	f.write(t, "user-script-fails", "")
-	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
+	state, err := f.driver.EnsureDesktopUser(context.Background())
+	if err != nil {
 		t.Fatal(err)
+	}
+	if state.Unset == nil || !strings.Contains(state.Unset.Error(), "!! mdutil -a -i off") || !strings.Contains(state.Unset.Error(), "the user's part") {
+		t.Fatalf("unset: %v", state.Unset)
 	}
 	if !strings.Contains(logged.String(), "!! mdutil -a -i off") || !strings.Contains(logged.String(), "the user's part") {
 		t.Fatalf("logged %q", logged.String())
+	}
+
+	_ = os.Remove(filepath.Join(f.state, "mdutil-fails"))
+	_ = os.Remove(filepath.Join(f.state, "user-script-fails"))
+	if state, err := f.driver.EnsureDesktopUser(context.Background()); err != nil || state.Unset != nil {
+		t.Fatalf("all set: %v, %v", state.Unset, err)
 	}
 }
 

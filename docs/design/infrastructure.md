@@ -277,7 +277,8 @@ disk; 2 cores, 4 GB and 20 GB stay free for the machine, the disk only grows), c
 the Mac app through one write path (`change_host_vm_settings/3`, a `person.action` with `by` `mac_app` or
 `machine_page`); Symphony sends `vm.reconfigure` once the host VM holds no run. Its agent is a Windows
 service that owns one Hyper-V host VM, built from the pinned Ubuntu cloud image with the cloud-init of
-`POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`, guest `.10`)
+`POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`, guest `.10`) (a second switch
+of the same name, which Hyper-V then refuses a VM on, is removed, and a recreate has the network and the image ready before it removes the old VM)
 and NAT, started with Windows. The VM's agent enrols the VM's own host row (`machine_id` set), which takes
 runs; the machine takes none. The machine reports the VM's state; Symphony decides recovery from those reports:
 a host VM silent past 180 s while its machine reports is restarted (`vm.restart`), still silent 300 s later
@@ -412,7 +413,9 @@ off sleep, macOS's own update installs and Spotlight indexing and sets the clock
 host sleeps); `desktop-user.sh` as the user turns off Setup Assistant's first-login window
 (`MiniBuddyLaunch` false, its panes marked seen for the host's macOS version and build), the screen
 saver and its password, crash dialogs, windows restored at login, App Nap, widgets and the Dock. A step
-that fails is logged and stops nothing; only a lock at login left in place stops the start. Whatever
+that fails at a start is logged and stops nothing (only a lock at login left in place does); at the host
+VM's provisioning (`symphony-agent desktop-user`) it fails the provisioning, since a setting missing at
+the first login opens Setup Assistant, which macOS then reopens at every login. Whatever
 the user, a desktop behind the lock screen (ioreg's `CGSSessionScreenIsLocked`) is not offered, and a
 desktop job is refused while the desktop is locked or covered: the screen script finds the lock
 screen, Setup Assistant or a system dialog over a quarter of the screen or in front. The desktop user has an

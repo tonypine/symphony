@@ -112,21 +112,39 @@ func New(dir string, run Runner) *VM {
 	}
 }
 
-// network is which of the VM's network pieces exist.
+// network is which of the VM's network pieces exist, and how many switches have the VM's switch's name.
 type network struct {
-	Switch  bool `json:"switch"`
-	Address bool `json:"address"`
-	NAT     bool `json:"nat"`
+	Switches int  `json:"switches"`
+	Address  bool `json:"address"`
+	NAT      bool `json:"nat"`
 }
 
+// networkQuery asks what exists. It lists and then picks by name: asked for one name, Hyper-V answers
+// an error both when there is none and when it cannot answer yet (Windows just started). Taken for
+// "there is none", that made a second switch with the same name, which New-VM refuses.
+const networkQuery = `$switches = @(Get-VMSwitch | Where-Object { $_.Name -eq %s }).Count
+$address = [bool]@(Get-NetIPAddress | Where-Object { $_.IPAddress -eq %s }).Count
+$nat = [bool]@(Get-NetNat | Where-Object { $_.Name -eq %s }).Count
+@{switches = $switches; address = $address; nat = $nat} | ConvertTo-Json -Compress`
+
+// removeDuplicateSwitches keeps, of the switches with the VM's switch's name, the one the gateway
+// address is on (any one when none has it), puts the VM on it, and removes the others.
+const removeDuplicateSwitches = `$switches = @(Get-VMSwitch | Where-Object { $_.Name -eq %[1]s })
+$gateway = Get-NetIPAddress | Where-Object { $_.IPAddress -eq %[2]s } | Select-Object -First 1
+$keep = $switches[0]
+if ($gateway) {
+  $adapter = Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceIndex -eq $gateway.InterfaceIndex } | Select-Object -First 1
+  $own = Get-VMNetworkAdapter -ManagementOS | Where-Object { $adapter -and ([guid]$_.DeviceId -eq [guid]$adapter.InterfaceGuid) } | Select-Object -First 1
+  $holder = $switches | Where-Object { $own -and ($_.Id -eq $own.SwitchId) } | Select-Object -First 1
+  if ($holder) { $keep = $holder }
+}
+Get-VM | Where-Object { $_.Name -eq %[3]s } | Get-VMNetworkAdapter | Where-Object { $_.SwitchId -ne $keep.Id } | Connect-VMNetworkAdapter -VMSwitch $keep
+$switches | Where-Object { $_.Id -ne $keep.Id } | ForEach-Object { Remove-VMSwitch -VMSwitch $_ -Force }`
+
 // EnsureNetwork makes what is missing of the VM's switch, the machine's gateway address on it and
-// the NAT of its subnet, and leaves what exists.
+// the NAT of its subnet, removes a second switch of the same name, and leaves what exists.
 func (v *VM) EnsureNetwork(ctx context.Context) error {
-	output, err := v.Run.Run(ctx, fmt.Sprintf(`$switch = [bool](Get-VMSwitch -Name %s -ErrorAction SilentlyContinue)
-$address = [bool](Get-NetIPAddress -IPAddress %s -ErrorAction SilentlyContinue)
-$nat = [bool](Get-NetNat -Name %s -ErrorAction SilentlyContinue)
-@{switch = $switch; address = $address; nat = $nat} | ConvertTo-Json -Compress`,
-		quote(v.Switch), quote(GatewayAddress), quote(v.NAT)))
+	output, err := v.Run.Run(ctx, fmt.Sprintf(networkQuery, quote(v.Switch), quote(GatewayAddress), quote(v.NAT)))
 	if err != nil {
 		return fmt.Errorf("the host VM's network: %w", err)
 	}
@@ -134,8 +152,13 @@ $nat = [bool](Get-NetNat -Name %s -ErrorAction SilentlyContinue)
 	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &found); err != nil {
 		return fmt.Errorf("the host VM's network: %q: %w", output, err)
 	}
+	if found.Switches > 1 {
+		if _, err := v.Run.Run(ctx, fmt.Sprintf(removeDuplicateSwitches, quote(v.Switch), quote(GatewayAddress), quote(v.Name))); err != nil {
+			return fmt.Errorf("the host VM's network has %d switches named %q: %w", found.Switches, v.Switch, err)
+		}
+	}
 	var lines []string
-	if !found.Switch {
+	if found.Switches == 0 {
 		lines = append(lines, fmt.Sprintf("New-VMSwitch -Name %s -SwitchType Internal | Out-Null", quote(v.Switch)))
 	}
 	if !found.Address {
@@ -312,11 +335,16 @@ func (v *VM) Recreate(ctx context.Context, userData string, settings Settings, o
 }
 Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
 		quote(v.Name), quote(filepath.Join(v.Dir, v.Name+".vhdx")), quote(v.seedDisk()))
-	if _, err := v.Run.Run(ctx, script); err != nil {
-		return fmt.Errorf("removing the host VM: %w", err)
-	}
+	// What the new VM needs is there before the old one goes: a network or an image that cannot be had
+	// leaves the machine its VM.
 	if err := v.EnsureNetwork(ctx); err != nil {
 		return err
+	}
+	if err := v.FetchImage(ctx); err != nil {
+		return err
+	}
+	if _, err := v.Run.Run(ctx, script); err != nil {
+		return fmt.Errorf("removing the host VM: %w", err)
 	}
 	return v.Create(ctx, userData, settings, owner)
 }
