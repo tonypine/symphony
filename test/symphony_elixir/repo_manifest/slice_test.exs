@@ -15,14 +15,15 @@ defmodule SymphonyElixir.RepoManifest.SliceTest do
 
     assert for(part <- slice.parts, do: {part.id, part.role}) == [
              {"host-agent", "reached"},
+             {"infrastructure", "beside"},
              {"runner", "touched"},
-             {"server", "beside"},
+             {"remote-runs", "beside"},
              {"ui-adapters", "beside"},
              {"model-apis", "beside"}
            ]
 
     assert for(connection <- slice.connections, do: connection.id) ==
-             ["host-agent>runner", "host-agent>server", "runner>server", "runner>ui-adapters", "runner>model-apis"]
+             ["host-agent>infrastructure", "host-agent>runner", "runner>remote-runs", "runner>ui-adapters", "runner>model-apis"]
 
     assert %{protocol: "file", scenarios: ["linux-host-e2e", "mac-host-e2e"]} = Enum.find(slice.connections, &(&1.id == "host-agent>runner"))
     # The model APIs are reached for real: no scenario covers the runner's calls to them.

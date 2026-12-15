@@ -129,8 +129,11 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       cli_pass = %{part: "cli", platform: nil, catalogs: []}
 
       for {files, parts, passes, coding_host} <- [
-            # A backend file: its clients through their connections; its coding run on Linux.
-            {["lib/symphony_elixir/orchestrator.ex"], ~w(server cli runner run-store host-agent mac-app github), [cli_pass, mac_pass], [linux: %{}]},
+            # A backend file: its clients through their connections; its coding run on Linux. The
+            # runner and the host agent call remote-runs and infrastructure, not the rest of it.
+            {["lib/symphony_elixir/orchestrator.ex"], ~w(server cli run-store mac-app github), [cli_pass, mac_pass], [linux: %{}]},
+            # A run on a host: the server it ships in, and the runner and host agent that call it.
+            {["lib/symphony_elixir/remote_runs/host_run.ex"], ~w(server remote-runs cli runner run-store host-agent mac-app github), [cli_pass, mac_pass], [linux: %{}]},
             # The UI library: the app, with the gallery as the pass's instrument; the app's suite needs a desktop.
             {["macos/Sources/SymphonyBarUI/Row.swift"], ~w(ui-library mac-app gallery), [%{mac_pass | catalogs: ["gallery"]}], [macos: %{"desktop" => true}]},
             # The gallery alone: machine checks only (it builds, its stories render), on a Mac.
@@ -174,6 +177,11 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       reached = fn files -> manifest |> RepoManifest.reached_scenarios(files) |> Enum.map(& &1.id) end
 
       for {files, scenarios} <- [
+            {["lib/symphony_elixir/ticket_plan.ex"], []},
+            {["lib/symphony_elixir/orchestrator.ex"], []},
+            {["lib/symphony_elixir/remote_runs/host_run.ex"], host_jobs},
+            {["lib/symphony_elixir_web/controllers/run_api_controller.ex"], host_jobs},
+            {["lib/symphony_elixir/infrastructure/address.ex"], host_jobs},
             {["lib/symphony_elixir/runner/walk.ex"], host_jobs ++ ["ui-adapters-conformance"]},
             {["host_agent/main.go"], host_jobs},
             {["test/support/stubs/github.py"], host_jobs},

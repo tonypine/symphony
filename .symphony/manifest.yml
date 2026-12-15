@@ -32,7 +32,11 @@
 # - The scenarios CI runs (a `workflow`) are required checks, skipped when a change reaches none of
 #   what they cover (mix manifest.reached_scenarios, docs/ci.md): both host jobs cover the GitHub
 #   stand-in they run, and the Mac job's own script and fixture repository are its test files (the
-#   scripted model and the Linux fixture are the Linux job's, a path has one owner).
+#   scripted model and the Linux fixture are the Linux job's, a path has one owner). The server-side
+#   code the host jobs cross is its own parts, so a change to the rest of the server reaches neither:
+#   remote-runs (a run on a host: dispatch, its spec, the Run API and git endpoint the runner calls,
+#   its end) and infrastructure (hosts, their enrolment and agent channel, Symphony's address). The
+#   runner is built from the whole app, yet the map says what its runs call: remote-runs.
 version: 7
 status: mapped
 facts_hash: 390a0f77947812fe
@@ -42,6 +46,7 @@ parts:
     kind: service
     framework: phoenix
     paths: [lib, config, priv, rel, test, mix.exs, mix.lock, .formatter.exs, .credo.exs, symphony.yml, WORKFLOW.md]
+    uses: [remote-runs, infrastructure]
     ships_with: mac-app
     build:
       - run: make release
@@ -60,6 +65,16 @@ parts:
         source: "scripts/qa-server-start.sh (SYMPHONY_VERIFICATION_PORT=8090 scripts/qa-server-start.sh)"
       foreground: true
       ready: "http://127.0.0.1:8090/api/v1/state"
+  - id: remote-runs
+    kind: service
+    paths: [lib/symphony_elixir/remote_runs, lib/symphony_elixir_web/controllers/run_api_controller.ex, lib/symphony_elixir_web/controllers/run_git_controller.ex]
+    ships_with: server
+    source: "lib/symphony_elixir/remote_runs/host_run.ex; lib/symphony_elixir_web/router.ex (the Run API)"
+  - id: infrastructure
+    kind: service
+    paths: [lib/symphony_elixir/infrastructure, lib/symphony_elixir/infrastructure.ex, lib/symphony_elixir_web/controllers/agent_channel_controller.ex, lib/symphony_elixir_web/controllers/agent_command_stream_controller.ex]
+    ships_with: server
+    source: "lib/symphony_elixir/infrastructure/README.md; lib/symphony_elixir_web/router.ex (the agent channel)"
   - id: cli
     kind: client
     paths: [lib/symphony_elixir/cli.ex]
@@ -73,7 +88,6 @@ parts:
     kind: worker
     platforms: [linux, macos]
     paths: [lib/symphony_elixir/runner, lib/symphony_elixir/runner.ex, rel/runner, test/symphony_elixir/runner]
-    uses: [server]
     runs_in: [vm-sandbox]
     ships_with: server
     build:
@@ -254,9 +268,9 @@ parts:
 connections:
   - {from: mac-app, to: server, protocol: http}
   - {from: cli, to: server, protocol: http}
-  - {from: host-agent, to: server, protocol: http}
+  - {from: host-agent, to: infrastructure, protocol: http}
   - {from: host-agent, to: runner, protocol: file}
-  - {from: runner, to: server, protocol: http}
+  - {from: runner, to: remote-runs, protocol: http}
   - {from: runner, to: model-apis, protocol: http}
   - {from: runner, to: ui-adapters, protocol: ui-driver}
   - {from: server, to: github, protocol: http}
@@ -274,12 +288,12 @@ scenarios:
     test_files: ["macos/UITests/**"]
     source: "macos/UITests/project.yml (scheme SymphonyE2ETests; HomeTests)"
   - id: linux-host-e2e
-    covers: [vm-sandbox, github-stub, server>github, host-agent>server, host-agent>runner, runner>server]
+    covers: [vm-sandbox, github-stub, infrastructure, host-agent>infrastructure, host-agent>runner, runner>remote-runs]
     workflow: .github/workflows/linux-host-e2e.yml
     test_files: ["scripts/ci/linux-host-e2e.sh", "scripts/ci/host-e2e/**", "test/fixtures/remote_run_e2e/**"]
     source: ".github/workflows/linux-host-e2e.yml e2e"
   - id: mac-host-e2e
-    covers: [github-stub, host-agent>server, host-agent>runner, runner>server]
+    covers: [github-stub, host-agent>infrastructure, host-agent>runner, runner>remote-runs]
     workflow: .github/workflows/macos-host-e2e.yml
     test_files: ["scripts/ci/macos-host-e2e*.sh", "scripts/ci/macos-host-leftovers*.sh", "scripts/ci/host-e2e/macos-run.json", "test/fixtures/remote_run_e2e/mac_repo/**"]
     source: ".github/workflows/macos-host-e2e.yml mac-host"

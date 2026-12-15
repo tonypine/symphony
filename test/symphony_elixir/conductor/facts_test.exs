@@ -479,7 +479,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
     test "Grooming reads the map, and the slice of its last draft's parts", ctx do
       facts = Facts.build(ctx.record, "grooming", token_cap: nil, map: ctx.map)
       assert %{id: "runner", kind: "worker", platforms: ["linux", "macos"], ships_with: "server", runs_in: ["vm-sandbox"]} = Enum.find(facts.map.parts, &(&1.id == "runner"))
-      assert %{id: "runner>server", from: "runner", to: "server", protocol: "http"} in facts.map.connections
+      assert %{id: "runner>remote-runs", from: "runner", to: "remote-runs", protocol: "http"} in facts.map.connections
       assert %{id: "mac-home", covers: ["mac-app"], run: "xcodebuild" <> _rest} = Enum.find(facts.map.scenarios, &(&1.id == "mac-home"))
       refute Map.has_key?(facts, :slice)
 
@@ -514,7 +514,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
       first = draft!(ctx, %{parts: ["runner"]})
       facts = Facts.plan_trace(ctx.record, first, Facts.events(ctx.issue_id), map: ctx.map)
-      assert %{plan: %{parts: ["runner"]}, slice: %{connections: [%{id: "host-agent>runner"} | _rest]}} = facts
+      assert %{plan: %{parts: ["runner"]}, slice: %{connections: [%{id: "host-agent>infrastructure"}, %{id: "host-agent>runner"} | _rest]}} = facts
       refute Map.has_key?(facts, :earlier_round)
 
       traced!(ctx, first)
