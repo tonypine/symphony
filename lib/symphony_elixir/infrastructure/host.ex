@@ -22,7 +22,8 @@ defmodule SymphonyElixir.Infrastructure.Host do
   its agent's command stream last connected at (`SymphonyElixir.Infrastructure.Address`), kept across
   restarts so a switch of Symphony's address moves a host offline since. `operator_access_token_id` is
   the enrolment token of the script a Mac's host VM was last provisioned with, until an agent enrols
-  with it: the SSH access any other agent reports is of a VM being replaced.
+  with it, and `operator_access_minted_at` is when that script was minted: the SSH access an agent that
+  started before then reports is of a VM being replaced.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -36,7 +37,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   @impl true
   def fields,
     do:
-      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change start_refusal machine_identity silent_at reached_at operator_access_token_id)a
+      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change start_refusal machine_identity silent_at reached_at operator_access_token_id operator_access_minted_at)a
 
   @impl true
   def append_only?, do: false

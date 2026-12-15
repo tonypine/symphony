@@ -108,19 +108,36 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   def read_report(_access), do: nil
 
   @doc """
-  `last_report` of a host VM that is being made again: the access its old VM reported is not the new
-  one's, which its agent has yet to report.
+  `last_report` of a host VM that is being made again, or whose new agent just enrolled: the access its
+  old VM reported is not the new one's, which its agent has yet to report.
   """
   @spec forget_access(map() | nil) :: map() | nil
   def forget_access(nil), do: nil
   def forget_access(last_report), do: Map.put(last_report, "operator_access", @awaited)
 
   @doc """
-  The access of `host` that counts of what its agent `reported`: none while the host awaits the agent
-  its last script enrols (`operator_access_token_id`), since one that reports then is the old VM's.
+  The access of `host` that counts of what its agent `reported`, the agent having started at
+  `agent_started_at`. While the host awaits the agent its last script enrols
+  (`operator_access_token_id`), only an agent started after that script was minted counts: the old
+  VM's, running since before, is about to go. It starts again when the old VM was kept (its
+  recreate failed), and then its access is the host's.
   """
-  @spec accept_report(map(), map() | nil) :: map() | nil
-  def accept_report(host, reported), do: if(Map.get(host, :operator_access_token_id), do: @awaited, else: reported)
+  @spec accept_report(map(), map() | nil, String.t() | nil) :: map() | nil
+  def accept_report(host, reported, agent_started_at) do
+    awaited? = Map.get(host, :operator_access_token_id) != nil
+    if awaited? and not started_after?(agent_started_at, Map.get(host, :operator_access_minted_at)), do: @awaited, else: reported
+  end
+
+  defp started_after?(agent_started_at, minted_at) when is_binary(agent_started_at) and is_binary(minted_at) do
+    with {:ok, started, _offset} <- DateTime.from_iso8601(agent_started_at),
+         {:ok, minted, _offset} <- DateTime.from_iso8601(minted_at) do
+      DateTime.compare(started, minted) == :gt
+    else
+      {:error, _not_a_time} -> false
+    end
+  end
+
+  defp started_after?(_agent_started_at, _minted_at), do: false
 
   defp recordable(what, text, max) do
     cond do

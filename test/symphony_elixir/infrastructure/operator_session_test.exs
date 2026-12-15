@@ -197,6 +197,55 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     assert {:ok, %{host_key: @host_key}} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
   end
 
+  # The machine asked for a script and then failed to delete the old VM, which it stopped: the VM
+  # starts again, and its agent with it.
+  test "a VM kept by a recreate that failed gets its SSH access back once its agent starts again", context do
+    not_yet = "symphony-host (tony-mac) has not reported its SSH host key yet: try again once its agent reports."
+    credential = host!(context).agent_credential_id
+    old_access = access(context.public_key, %{"host_key" => "ssh-ed25519 AAAAold"})
+    report = &report_started!(context.host_vm, &1, &2, credential)
+    report.(old_access, seconds_from_now(-600))
+
+    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director")
+    %{user_data: script} = host_vm!(context.machine)
+    report_machine!(context.machine, %{"last_command" => %{"type" => "vm.recreate", "ok" => false, "error" => "removing the host VM: busy"}})
+    # Still the agent from before, or one that does not say when it started.
+    for started_at <- [seconds_from_now(-600), "soon", nil] do
+      report.(old_access, started_at)
+      assert refusal("symphony-host") == not_yet
+    end
+
+    report.(old_access, seconds_from_now(5))
+    assert {:ok, %{host_key: "ssh-ed25519 AAAAold"}} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+
+    # The script is used after all: the old VM's host key is not the new one's, from the enrolment on.
+    new_credential = enrol_agent!(script)
+    assert {:error, {:operator_session_refused, ^not_yet}} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+    report_started!(context.host_vm, access(context.public_key), seconds_from_now(10), new_credential)
+    assert {:ok, %{host_key: @host_key}} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+  end
+
+  # Two requests at once: the older one's wait is written last, over the newer one's.
+  test "a VM made with the newer of two scripts is reached though the older was stored last", context do
+    %{user_data: older} = host_vm!(context.machine)
+    awaited = Map.take(host!(context), [:operator_access_token_id, :operator_access_minted_at])
+    assert older =~ awaited.operator_access_token_id
+    %{user_data: newer} = host_vm!(context.machine)
+    assert host!(context).operator_access_minted_at > awaited.operator_access_minted_at
+    credential = enrol_agent!(newer)
+    {:ok, _host, _events} = Store.write(fn -> with {:ok, host} <- Store.update(Host, context.host_vm.id, awaited, DateTime.utc_now()), do: {:ok, host, []} end)
+
+    report_started!(context.host_vm, access(context.public_key), seconds_from_now(5), credential)
+    assert {:ok, %{host_key: @host_key}} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+  end
+
+  defp seconds_from_now(seconds), do: DateTime.utc_now() |> DateTime.add(seconds) |> DateTime.to_iso8601()
+
+  defp report_started!(host_vm, access, started_at, credential) do
+    report = %{"status" => "live", "agent_arch" => "darwin-arm64", "operator_access" => access, "agent_started_at" => started_at}
+    {:ok, _host} = Infrastructure.report_host(host_vm.id, report, credential)
+  end
+
   # A script that could not be minted replaces no VM.
   test "a refused script leaves the VM its SSH access", context do
     report_vm!(context.host_vm, access(context.public_key))

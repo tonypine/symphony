@@ -1585,8 +1585,7 @@ defmodule SymphonyElixir.Infrastructure do
 
     case {Store.get(Host, owner_id), Store.get(ProviderAccount, owner_id)} do
       {%{} = host, _account} ->
-        awaited? = Map.get(host, :operator_access_token_id) == enrolment.secret_id
-        Store.update(Host, host.id, if(awaited?, do: Map.put(agent, :operator_access_token_id, nil), else: agent), now)
+        Store.update(Host, host.id, Map.merge(agent, operator_access(host, enrolment.secret_id)), now)
 
       {nil, %{} = account} ->
         with {:ok, name} <- name(attrs) do
@@ -1599,6 +1598,19 @@ defmodule SymphonyElixir.Infrastructure do
       {nil, nil} ->
         {:error, {:unknown_owner, owner_id}}
     end
+  end
+
+  # A new agent enrolled: the access on record is an earlier one's, and it has yet to report its own.
+  defp operator_access(host, secret_id) do
+    changes =
+      case Map.get(host, :last_report) do
+        %{"operator_access" => _earlier} = last_report -> %{last_report: OperatorSession.forget_access(last_report)}
+        _none -> %{}
+      end
+
+    if Map.get(host, :operator_access_token_id) == secret_id,
+      do: Map.merge(changes, %{operator_access_token_id: nil, operator_access_minted_at: nil}),
+      else: changes
   end
 
   # What an agent enrols as: a machine (a Windows PC that owns a host VM) when it says so, else a host.
@@ -1704,7 +1716,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> Map.put("status", report.status)
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
-          |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access))
+          |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))
           |> put_present("runs", report.runs)
           |> put_present("agent_started_at", report.agent_started_at)
 
