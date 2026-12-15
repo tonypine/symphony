@@ -39,6 +39,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { catalogOf, drawEntry, entryArguments, listEntries } from "./catalog.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
+import { PROVISIONING_HINT } from "./host.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
 import { keyPress, typedKeys } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
@@ -364,7 +365,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function checkAccessibility() {
     const windows = await execute("macos: listWindows");
     if (Array.isArray(windows) && windows.some((window) => window.isMain === null)) {
-      throw new AdapterError("environment_fault", "WebDriverAgentMac has no Accessibility grant on this Mac: provision it with scripts/qa-vm/provision.sh", "accessibility-grant");
+      throw new AdapterError("environment_fault", `WebDriverAgentMac has no Accessibility grant on this Mac: ${PROVISIONING_HINT}`, "accessibility-grant");
     }
   }
 

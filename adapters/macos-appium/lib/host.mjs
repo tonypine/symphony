@@ -12,14 +12,20 @@ import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { AdapterError } from "./errors.mjs";
 
-// Where scripts/qa-vm/provision.sh builds WebDriverAgentMac, from the Mac2 driver this folder pins
+// Where the host's provisioning builds WebDriverAgentMac (`symphony-agent provision-desktop` on a host
+// VM, scripts/qa-vm/provision.sh --appium-mac2 on the CI VM), from the Mac2 driver this folder pins
 // (package.json): one build per driver version, never rebuilt.
 export const WDA_ROOT = "/opt/symphony/wda-mac/5.3.0";
 const STARTUP_TIMEOUT_MS = 90_000;
 const POLL_MS = 500;
-const PROVISION = "provision it with scripts/qa-vm/provision.sh";
-// The grants the host's provisioning recorded (scripts/qa-vm/provision.sh): each true, false, or
-// {"unknown": <why>} when it could not read the system TCC database.
+// What a person does about a host that lacks what the adapter needs: a host VM gets it all from its
+// provisioning, the CI VM from the script.
+export const PROVISIONING_HINT =
+  "a host VM gets it from its provisioning (symphony-agent provision-desktop): recreate the host VM; " +
+  "on the CI VM, run scripts/qa-vm/provision.sh --appium-mac2";
+// The grants the host's provisioning recorded (symphony-agent provision-desktop, or
+// scripts/qa-vm/provision.sh on the CI VM): each true, false, or {"unknown": <why>} when the script
+// could not read the system TCC database.
 export const GRANTS_FILE = "/var/db/symphony-agent/grants.json";
 
 export function freePort() {
@@ -56,7 +62,7 @@ export async function checkAutomationMode(runTool = run) {
   throw new AdapterError(
     "environment_fault",
     `Automation Mode needs a password on this Mac (automationmodetool: ${answer.trim() || "no answer"}); ` +
-      `run automationmodetool enable-automationmode-without-authentication, or ${PROVISION}`,
+      `run automationmodetool enable-automationmode-without-authentication, or ${PROVISIONING_HINT}`,
     "automation-mode-grant",
   );
 }
@@ -77,8 +83,8 @@ export function checkScreenCapture(recorded) {
   if (state === true) return;
   const why =
     state?.unknown !== undefined
-      ? `its provisioning could not read the grant (${state.unknown}); give it by hand in System Settings, then run provision.sh --record-grant screen-capture`
-      : PROVISION;
+      ? `its provisioning could not read the grant (${state.unknown}); give it by hand in System Settings, then run scripts/qa-vm/provision.sh --record-grant screen-capture`
+      : PROVISIONING_HINT;
   throw new AdapterError(
     "environment_fault",
     `WebDriverAgentMac has no Screen Recording grant on this Mac, so its pictures would show only the desktop: ${why}`,
@@ -91,7 +97,7 @@ export async function xctestrun(root = WDA_ROOT) {
   const products = join(root, "Build", "Products");
   const files = await readdir(products).catch(() => []);
   const found = files.find((file) => file.endsWith(".xctestrun"));
-  if (!found) throw new AdapterError("environment_fault", `WebDriverAgentMac is not built at ${root}: ${PROVISION}`, "webdriveragent-mac");
+  if (!found) throw new AdapterError("environment_fault", `WebDriverAgentMac is not built at ${root}: ${PROVISIONING_HINT}`, "webdriveragent-mac");
   return join(products, found);
 }
 
