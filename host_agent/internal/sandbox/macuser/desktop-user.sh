@@ -11,7 +11,13 @@
 #   - no notifications, no widgets or desktop icons, the Dock out of the way.
 set -u
 failed=0
-step() { "$@" >/dev/null 2>&1 || { echo "!! $*"; failed=1; }; }
+# step runs a command: one that fails is named with its exit status and what it said. With DESKTOP_STEPS set, each is
+# named before it runs ("-- "), so a script stopped for taking too long says where.
+step() {
+  local said
+  [ -z "${DESKTOP_STEPS:-}" ] || echo "-- $*"
+  said=$("$@" 2>&1) || { echo "!! $*: exit $?: $said"; failed=1; }
+}
 
 step defaults -currentHost write com.apple.loginwindow MiniBuddyLaunch -bool false
 step defaults write com.apple.loginwindow MiniBuddyLaunch -bool false

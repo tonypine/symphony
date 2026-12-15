@@ -26,7 +26,9 @@ func execAsUser(args []string) error { return macuser.ExecAsUser(args) }
 // ensureDesktopUser is `symphony-agent desktop-user [-config-dir dir] [-desktop-user name]`: the
 // host VM's provisioning makes the desktop user and its auto-login with it before the VM's first
 // restart, so the user is at the desktop from that boot on. With a desktop user named (the flag, or
-// <config dir>/desktop-user), it only checks that user, as the agent does.
+// <config dir>/desktop-user), it only checks that user, as the agent does. A desktop setting that
+// could not be set fails it, and so the provisioning: applied only at the agent's start, the settings
+// race the first login, which opens Setup Assistant over the desktop.
 func ensureDesktopUser(args []string) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("desktop-user runs on macOS only")
@@ -38,11 +40,26 @@ func ensureDesktopUser(args []string) error {
 		return err
 	}
 	logger := log.New(os.Stderr, "", 0)
-	driver := macuser.New(nil, nil, "", logger)
-	if name := desktopUserOption(*named, *configDir); name != "" {
-		driver.UseExistingDesktopUser(name)
+	driver, err := desktopUserDriver(logger, desktopUserOption(*named, *configDir))
+	if err != nil {
+		logger.Print(err)
+		return err
 	}
-	return logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
+	return provisionDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
+}
+
+// desktopUserDriver is the driver that makes the desktop user, or uses the one named existing. The
+// user's settings are set by this program, run again as that user (as-user), so it takes its own path.
+func desktopUserDriver(logger *log.Logger, existing string) (*macuser.Driver, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("the agent's own path: %w", err)
+	}
+	driver := macuser.New(nil, nil, executable, logger)
+	if existing != "" {
+		driver.UseExistingDesktopUser(existing)
+	}
+	return driver, nil
 }
 
 // provisionDesktop is `symphony-agent provision-desktop [-config-dir dir] [-desktop-user name]`,
@@ -112,8 +129,30 @@ func runProvisioning(timeout time.Duration, provision func(context.Context, io.W
 	return err
 }
 
+// screenshot is `symphony-agent screenshot`, run as root: a PNG of the desktop on picture
+// (macuser.Screenshot). `symphony host screenshot` runs it over SSH.
+func screenshot(picture, failures io.Writer) error {
+	driver, err := desktopUserDriver(log.New(failures, "", 0), "")
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err = driver.Screenshot(ctx, picture)
+	}
+	if err != nil {
+		fmt.Fprintf(failures, "error: %v\n", err)
+	}
+	return err
+}
+
+// provisionDesktopUser ensures the desktop user name as a host VM's provisioning does: a setting that
+// could not be set fails it.
+func provisionDesktopUser(logger *log.Logger, name string, ensure func(context.Context) (macuser.DesktopState, error)) error {
+	state, err := logDesktopUser(logger, name, ensure)
+	return errors.Join(err, state.Unset)
+}
+
 // logDesktopUser ensures the desktop user name and says what it found and did.
-func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context) (macuser.DesktopState, error)) error {
+func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context) (macuser.DesktopState, error)) (macuser.DesktopState, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	state, err := ensure(ctx)
@@ -136,7 +175,7 @@ func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context
 	default:
 		logger.Printf("the desktop user %s logs in at the host's next restart (made %t, auto-login set %t): until then desktop jobs are refused", name, state.Made, state.AutoLoginSet)
 	}
-	return err
+	return state, err
 }
 
 // sandboxes is the sandbox driver of the host's kind, with the runner cache it starts runners from:
@@ -172,7 +211,7 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) 
 		driver.SweepAndroidMarks(ctx)
 		// The desktop user desktop jobs and UI sessions run as, made and logged in automatically
 		// at boot: a person may have changed either since the last start.
-		_ = logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
+		_, _ = logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	}
 	return nil, nil

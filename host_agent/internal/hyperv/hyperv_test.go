@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -79,7 +80,7 @@ func testVM(t *testing.T, run Runner) (*VM, *int) {
 }
 
 func TestEnsureNetworkMakesWhatIsMissing(t *testing.T) {
-	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":false,"address":false,"nat":false}`}}
+	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switches":0,"address":false,"nat":false}`}}
 	vm, _ := testVM(t, run)
 	if err := vm.EnsureNetwork(context.Background()); err != nil {
 		t.Fatal(err)
@@ -90,7 +91,7 @@ func TestEnsureNetworkMakesWhatIsMissing(t *testing.T) {
 	create := run.scripts[1]
 	for _, want := range []string{
 		"New-VMSwitch -Name 'Symphony host' -SwitchType Internal",
-		"New-NetIPAddress -IPAddress '192.168.231.1' -PrefixLength 24 -InterfaceAlias 'vEthernet (Symphony host)'",
+		"New-NetIPAddress -IPAddress '192.168.231.1' -PrefixLength 24 -InterfaceIndex $adapter.InterfaceIndex",
 		"New-NetNat -Name 'symphony-host-nat' -InternalIPInterfaceAddressPrefix '192.168.231.0/24'",
 	} {
 		if !strings.Contains(create, want) {
@@ -103,7 +104,7 @@ func TestEnsureNetworkMakesWhatIsMissing(t *testing.T) {
 }
 
 func TestEnsureNetworkIsIdempotent(t *testing.T) {
-	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":true,"address":true,"nat":true}`}}
+	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switches":1,"address":true,"nat":true}`}}
 	vm, _ := testVM(t, run)
 	if err := vm.EnsureNetwork(context.Background()); err != nil {
 		t.Fatal(err)
@@ -112,13 +113,79 @@ func TestEnsureNetworkIsIdempotent(t *testing.T) {
 		t.Fatalf("an existing network is left as it is:\n%s", run.all())
 	}
 
-	run = &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":true,"address":true,"nat":false}`}}
+	run = &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switches":1,"address":true,"nat":false}`}}
 	vm, _ = testVM(t, run)
 	if err := vm.EnsureNetwork(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(run.all(), "New-VMSwitch") || !strings.Contains(run.all(), "New-NetNat") {
 		t.Fatalf("only the NAT is made:\n%s", run.all())
+	}
+}
+
+// duplicateSwitches is a machine with two switches of the VM's switch's name until one is removed.
+type duplicateSwitches struct {
+	fakeRunner
+	after   string
+	removed bool
+}
+
+func (d *duplicateSwitches) Run(_ context.Context, script string) (string, error) {
+	d.scripts = append(d.scripts, script)
+	switch {
+	case strings.Contains(script, "Remove-VMSwitch"):
+		d.removed = true
+		return "kept a, removed b\r\n", nil
+	case strings.Contains(script, "ConvertTo-Json") && d.removed:
+		return d.after, nil
+	case strings.Contains(script, "ConvertTo-Json"):
+		return `{"switches":2,"address":true,"nat":true}`, nil
+	}
+	return "", nil
+}
+
+// A second switch with the VM's switch's name, which New-VM refuses, goes; the one with the gateway stays.
+func TestEnsureNetworkRemovesADuplicateSwitch(t *testing.T) {
+	run := &duplicateSwitches{after: `{"switches":1,"address":true,"nat":true}`}
+	vm, _ := testVM(t, run)
+	var logged strings.Builder
+	vm.Log = log.New(&logged, "", 0)
+	if err := vm.EnsureNetwork(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.scripts) != 3 || !strings.Contains(run.scripts[1], "$_.IPAddress -eq '192.168.231.1'") ||
+		!strings.Contains(run.scripts[1], "which is on none of the switches") || strings.Contains(run.all(), "New-") {
+		t.Fatalf("scripts:\n%s", run.all())
+	}
+	if !strings.Contains(logged.String(), `had 2 switches named "Symphony host": kept a, removed b`) {
+		t.Fatalf("logged %q", logged.String())
+	}
+
+	// What is missing is judged after the removal: an address that went with it is made again.
+	run = &duplicateSwitches{after: `{"switches":1,"address":false,"nat":true}`}
+	vm, _ = testVM(t, run)
+	if err := vm.EnsureNetwork(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.scripts) != 4 || !strings.Contains(run.scripts[3], "New-NetIPAddress") || strings.Contains(run.all(), "New-VMSwitch") {
+		t.Fatalf("scripts:\n%s", run.all())
+	}
+
+	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"ConvertTo-Json": `{"switches":2,"address":true,"nat":true}`}, fail: "Remove-VMSwitch"})
+	if err := vm.EnsureNetwork(context.Background()); err == nil || !strings.Contains(err.Error(), `2 switches named "Symphony host"`) {
+		t.Fatalf("a duplicate that stays is an error: %v", err)
+	}
+}
+
+// What cannot be asked is an error, never taken for a piece that is not there.
+func TestTheNetworkQueryHidesNoError(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switches":1,"address":true,"nat":true}`}}
+	vm, _ := testVM(t, run)
+	if err := vm.EnsureNetwork(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(run.all(), "SilentlyContinue") {
+		t.Fatalf("script = %s", run.all())
 	}
 }
 
@@ -131,7 +198,12 @@ func TestEnsureNetworkReportsWhatFails(t *testing.T) {
 	if err := vm.EnsureNetwork(context.Background()); err == nil {
 		t.Fatal("an unreadable answer is an error")
 	}
-	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{}`}, fail: "New-VMSwitch"})
+	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"address":true,"nat":true}`}}
+	vm, _ = testVM(t, run)
+	if err := vm.EnsureNetwork(context.Background()); err == nil || strings.Contains(run.all(), "New-") {
+		t.Fatalf("an answer without the switches makes none: %v\n%s", err, run.all())
+	}
+	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switches":0}`}, fail: "New-VMSwitch"})
 	if err := vm.EnsureNetwork(context.Background()); err == nil {
 		t.Fatal("a refused create is an error")
 	}
@@ -367,22 +439,24 @@ func TestRestartTurnsTheVMOffAndOn(t *testing.T) {
 }
 
 func TestRecreateRemovesTheVMThenMakesItAgain(t *testing.T) {
-	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":true,"address":true,"nat":true}`}}
+	run := &fakeRunner{}
 	vm, _ := testVM(t, run)
 	if err := vm.Recreate(context.Background(), "#cloud-config\n", settings, owner); err != nil {
 		t.Fatal(err)
 	}
-	if len(run.scripts) != 3 {
+	if len(run.scripts) != 2 {
 		t.Fatalf("scripts:\n%s", run.all())
 	}
-	if !strings.Contains(run.scripts[0], "Remove-VM -Name 'symphony-host' -Force") || !strings.Contains(run.scripts[0], "symphony-host.vhdx") {
+	// The VM is picked from the list: an error of Get-VM is never read as "no VM".
+	if !strings.Contains(run.scripts[0], "Get-VM | Where-Object { $_.Name -eq 'symphony-host' }") ||
+		!strings.Contains(run.scripts[0], "Remove-VM -VM $_ -Force") || !strings.Contains(run.scripts[0], "symphony-host.vhdx") {
 		t.Fatalf("remove = %s", run.scripts[0])
 	}
-	if !strings.Contains(run.scripts[2], "New-VM") || !strings.Contains(run.scripts[2], "-Notes 'symphony-machine=hst_machine symphony-host=hst_vm'") {
-		t.Fatalf("create = %s", run.scripts[2])
+	if !strings.Contains(run.scripts[1], "New-VM") || !strings.Contains(run.scripts[1], "-Notes 'symphony-machine=hst_machine symphony-host=hst_vm'") {
+		t.Fatalf("create = %s", run.scripts[1])
 	}
 
-	for _, fail := range []string{"Remove-VM", "Get-VMSwitch"} {
+	for _, fail := range []string{"Remove-VM", "New-VM"} {
 		vm, _ = testVM(t, &fakeRunner{fail: fail})
 		if err := vm.Recreate(context.Background(), "x", settings, owner); err == nil {
 			t.Fatalf("a refused %s is an error", fail)

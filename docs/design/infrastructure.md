@@ -278,7 +278,9 @@ the Mac app through one write path (`change_host_vm_settings/3`, a `person.actio
 `machine_page`); Symphony sends `vm.reconfigure` once the host VM holds no run. Its agent is a Windows
 service that owns one Hyper-V host VM, built from the pinned Ubuntu cloud image with the cloud-init of
 `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`, guest `.10`)
-and NAT, started with Windows. The VM's agent enrols the VM's own host row (`machine_id` set), which takes
+and NAT, started with Windows. A second switch of the same name is removed, the one with the gateway address kept. A recreate
+has the network, the image and the enrolment ready before it removes the old VM, trying for two minutes beyond the image's download; if it can't, the old
+VM stays and the recreate says why. The VM's agent enrols the VM's own host row (`machine_id` set), which takes
 runs; the machine takes none. The machine reports the VM's state; Symphony decides recovery from those reports:
 a host VM silent past 180 s while its machine reports is restarted (`vm.restart`), still silent 300 s later
 recreated once (`vm.recreate`, its sandboxes recorded lost), then left until it reports. Each step is on the
@@ -309,6 +311,13 @@ No agent run on the Mac may read that key, or any credential in the state root t
 command) is on the infrastructure ledger before ssh runs, and its exit status after; a launcher that is killed records no end, so a session without one may be open
 or over. A VM made before this has
 no such user: recreate it. Linux and Windows host VMs have none.
+
+`symphony host screenshot <host> [file.png]` keeps a picture of a Mac's host VM's desktop: the agent's own command
+(`symphony-agent screenshot`) over the same session, recorded the same way. It raises no prompt: macOS asks once more, beyond the
+Screen Recording grant, before a capture without its window picker, and the provisioning writes its record of having asked
+(`ScreenCaptureApprovals.plist`, `macuser/desktopprovisioning.go`) before the desktop user's first login. A VM made before
+this is refused (recreate it). The provisioning also gives the desktop user a plain dark grey wallpaper, so a picture of the screen
+holds the app and nothing else: 0.3 MB, against 19 MB with macOS's own.
 
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept
 across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the sandbox or finds it and
@@ -412,7 +421,9 @@ off sleep, macOS's own update installs and Spotlight indexing and sets the clock
 host sleeps); `desktop-user.sh` as the user turns off Setup Assistant's first-login window
 (`MiniBuddyLaunch` false, its panes marked seen for the host's macOS version and build), the screen
 saver and its password, crash dialogs, windows restored at login, App Nap, widgets and the Dock. A step
-that fails is logged and stops nothing; only a lock at login left in place stops the start. Whatever
+that fails at a start is logged, with what it said, and stops nothing (only a lock at login left in place does); at the host
+VM's provisioning (`symphony-agent desktop-user`) it fails the provisioning, since a setting missing at
+the first login opens Setup Assistant, which macOS then reopens at every login. Whatever
 the user, a desktop behind the lock screen (ioreg's `CGSSessionScreenIsLocked`) is not offered, and a
 desktop job is refused while the desktop is locked or covered: the screen script finds the lock
 screen, Setup Assistant or a system dialog over a quarter of the screen or in front. The desktop user has an

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -42,40 +43,64 @@ func (d *Driver) scriptPath() string {
 }
 
 // readyDesktop runs the desktop scripts for the desktop user, one the agent made. Only a lock at
-// login left in place stops it (and so the agent's start or a sandbox): a step that failed is logged,
-// and the desktop is still checked before each job.
-func (d *Driver) readyDesktop(ctx context.Context, user account) error {
+// login left in place stops it (and so the agent's start or a sandbox): a step that failed is logged and
+// answered as unset, which fails a host VM's provisioning (`symphony-agent desktop-user`); the desktop is
+// checked before each job.
+func (d *Driver) readyDesktop(ctx context.Context, user account) (unset, err error) {
 	name := d.desktopUserName()
 	rootCtx, cancel := context.WithTimeout(ctx, scriptTimeout)
 	defer cancel()
 	root := exec.CommandContext(rootCtx, "/bin/bash", "-s", name)
 	root.Dir = "/"
-	root.Env = []string{"PATH=" + d.scriptPath(), "LOGINWINDOW_PREFERENCES=" + d.LoginWindowPreferences}
-	d.runDesktopScript(root, desktopRootScript, "the Mac's part")
+	root.Env = []string{"PATH=" + d.scriptPath(), "LOGINWINDOW_PREFERENCES=" + d.LoginWindowPreferences, "DESKTOP_STEPS=1"}
+	unset = d.runDesktopScript(root, desktopRootScript, "the Mac's part")
 	if _, err := d.run(ctx, d.Tools.Defaults, "read", d.LoginWindowPreferences, lockedAtLogin); err == nil {
-		return fmt.Errorf("loginwindow still logs %s in behind the lock screen (%s)", name, lockedAtLogin)
+		return unset, fmt.Errorf("loginwindow still logs %s in behind the lock screen (%s)", name, lockedAtLogin)
 	}
 	// The user's home and name are said, not inherited: the agent's are root's.
 	home := filepath.Join(d.HomeRoot, name)
 	argv := append([]string{"asuser", user.uid}, d.AsUser...)
-	argv = append(argv, user.uid, user.gid, "--", envTool, "HOME="+home, "USER="+name, "PATH="+d.scriptPath(), "/bin/bash", "-s")
+	argv = append(argv, user.uid, user.gid, "--", envTool, "HOME="+home, "USER="+name, "PATH="+d.scriptPath(), "DESKTOP_STEPS=1", "/bin/bash", "-s")
 	userCtx, cancelUser := context.WithTimeout(ctx, scriptTimeout)
 	defer cancelUser()
 	own := exec.CommandContext(userCtx, d.Tools.Launchctl, argv...)
 	own.Dir = "/"
-	d.runDesktopScript(own, desktopUserScript, "the user's part")
-	return nil
+	return errors.Join(unset, d.runDesktopScript(own, desktopUserScript, "the user's part")), nil
 }
 
-// runDesktopScript runs one desktop script and logs what failed in it.
-func (d *Driver) runDesktopScript(command *exec.Cmd, script, part string) {
+// runDesktopScript runs one desktop script; what failed in it is logged and answered.
+func (d *Driver) runDesktopScript(command *exec.Cmd, script, part string) error {
 	command.Stdin = strings.NewReader(script)
 	var output bytes.Buffer
 	command.Stdout, command.Stderr = &output, &output
 	command.WaitDelay = time.Second
-	if err := command.Run(); err != nil {
-		d.Log.Printf("the desktop, %s: %v: %s", part, err, strings.TrimSpace(output.String()))
+	err := command.Run()
+	said, last := splitSteps(output.String())
+	if err == nil {
+		if said != "" {
+			d.Log.Printf("the desktop, %s: %s", part, said)
+		}
+		return nil
 	}
+	if command.ProcessState == nil || command.ProcessState.ExitCode() < 0 {
+		said = strings.TrimSpace(said + "\nstopped at: " + last)
+	}
+	err = fmt.Errorf("the desktop, %s: %w: %s", part, err, said)
+	d.Log.Print(err)
+	return err
+}
+
+// splitSteps is what a desktop script said beyond the steps it named ("-- "), and the last step named.
+func splitSteps(output string) (said, last string) {
+	var lines []string
+	for _, line := range strings.SplitAfter(output, "\n") {
+		if step, named := strings.CutPrefix(line, "-- "); named {
+			last = strings.TrimSpace(step)
+		} else {
+			lines = append(lines, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines, "")), last
 }
 
 // envTool runs the desktop user's script with its own home and name.
