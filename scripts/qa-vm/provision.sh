@@ -163,7 +163,8 @@ desktop_user() {
     sudo -n dseditgroup -o edit -a "$user" -t user _developer
     note_installed "$user in _developer"
   fi
-  if DevToolsSecurity -status 2>/dev/null | grep -q enabled; then
+  # "currently disabled" holds "enabled" too.
+  if DevToolsSecurity -status 2>/dev/null | grep -q 'currently enabled'; then
     note_skipped "developer mode" "on"
   else
     sudo -n DevToolsSecurity -enable >/dev/null
