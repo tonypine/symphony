@@ -273,6 +273,15 @@ defmodule SymphonyElixir.TicketPlanTest do
       refute Map.has_key?(qa, :setting) or Map.has_key?(qa, :walked_on)
       assert [_c1, %{id: "c2", needs: "2 states", state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
     end
+
+    test "a history whose split holds no checks, as Initiatives reads a ticket's, gives that split as it is, with no checks made up" do
+      split = %SymphonyElixir.TicketEvents.Event{id: "e1", type: "plan.written", at: at(0), payload: %{version: 1, shape: "split"}}
+      written = %SymphonyElixir.TicketEvents.Event{id: "e2", type: "plan.written", at: at(1), payload: Map.put(@plan, :version, 2)}
+
+      assert TicketPlan.current([split]) == %{version: 1, shape: "split", event_id: "e1", at: at(0)}
+      assert [%{shape: "split"} = first, %{version: 2, checks: [%{id: "c1", type: "test"}]}] = TicketPlan.versions([split, written])
+      refute Map.has_key?(first, :checks)
+    end
   end
 
   describe "the plan against the repository's architecture map" do

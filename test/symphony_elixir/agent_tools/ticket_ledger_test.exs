@@ -404,8 +404,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       refute_receive {:linear_request, _query, _variables}, 50
     end
 
-    test "a session with no ticket is refused by both tools", ctx do
-      for {tool, args} <- [{"ticket_events", %{}}, {"ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}}}] do
+    test "a session with no ticket, or a ticket with no repository, is refused by every tool that reads the ticket", ctx do
+      for {tool, args} <- [{"ticket_events", %{}}, {"ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}}}, {"ticket_repo", %{}}] do
         assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call(tool, args, session(ctx, issue: nil))
         # A ticket with no record has no repository, whatever key its ticket copy carries.
         assert {false, %{"error" => %{"reason" => "no_repo", "message" => message}}} =
