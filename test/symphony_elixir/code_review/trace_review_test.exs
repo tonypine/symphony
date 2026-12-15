@@ -1,12 +1,14 @@
 defmodule SymphonyElixir.CodeReview.TraceReviewTest do
   @moduledoc """
   One story of a change through Code Review, with the real parts and a scripted reviewer: a review
-  finds a major gap, the rework run on a host is told of it, and the next review closes it.
+  finds a major gap, the rework run on a host is told of it, and the next review closes it. And a
+  point the Conductor recorded after coding reaches the reviewer through its tool, whose approve is
+  refused until it answers it.
   """
 
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{CodeReview, PhaseSteps, RepoManifest, ReviewAgent, StepList}
+  alias SymphonyElixir.{CodeReview, Conductor, PhaseSteps, RepoManifest, ReviewAgent, StepList, TicketItems}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PhaseSteps.RemoteSink
@@ -14,16 +16,30 @@ defmodule SymphonyElixir.CodeReview.TraceReviewTest do
   alias SymphonyElixir.Runner.ReportBuffer
   alias SymphonyElixir.TestSupport.ReviewTrace
 
-  # Each turn makes the next scripted `review_verdict` call, as an agent's tool call does.
+  # Each turn makes the next scripted `review_verdict` call, as an agent's tool call does; a turn
+  # scripted as `{:calls, [{tool, arguments}, ...]}` makes those calls in order, and each response
+  # comes back as `{:tool_response, tool, response}`, refused or not.
   defmodule ScriptedReviewer do
     def start_session(workspace, opts), do: {:ok, %{workspace: workspace, opts: opts}}
 
     def run_turn(_session, prompt, issue, opts) do
-      [verdict | rest] = Process.get(:scripted_verdicts)
+      [turn | rest] = Process.get(:scripted_verdicts)
       Process.put(:scripted_verdicts, rest)
       send(self(), {:review_turn, prompt})
-      response = DynamicTool.execute("review_verdict", verdict, [issue: issue] ++ Keyword.take(opts, [:tool_scope, :review_verdict_sink]))
-      if not response["success"], do: raise(response["output"])
+      tool_opts = [issue: issue] ++ Keyword.take(opts, [:tool_scope, :review_verdict_sink])
+
+      case turn do
+        {:calls, calls} ->
+          for {tool, arguments} <- calls do
+            response = DynamicTool.execute(tool, arguments, tool_opts)
+            send(self(), {:tool_response, tool, Jason.decode!(response["output"])})
+          end
+
+        verdict ->
+          response = DynamicTool.execute("review_verdict", verdict, tool_opts)
+          if not response["success"], do: raise(response["output"])
+      end
+
       {:ok, %{result: "Done."}}
     end
 
@@ -117,6 +133,39 @@ defmodule SymphonyElixir.CodeReview.TraceReviewTest do
     assert_received {:moved, _issue_id, "Rework"}
     assert [%{payload: %{comments: [_finding], trace: %{segments: [_segment]} = trace}}] = RunStore.list_ticket_events(ctx.issue.id, types: ["verdict.recorded"])
     assert Map.get(trace, :earlier, []) == []
+  end
+
+  test "a point the Conductor recorded after coding reaches the reviewer, and its approve waits on the answer", ctx do
+    :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: ctx.issue.id, issue_identifier: "TP-9", phase: "Code Review", title: "Trace it"})
+    point = "Check the covering_tests mapping in mix.exs and the shared test double the run changed."
+    answer = Jason.encode!(%{"instructions" => nil, "items" => [%{"run_kind" => "code_review", "text" => point}]})
+    plan = %{junction: "after_coding", issue_id: ctx.issue.id, repo_key: "default", run_profile: Config.run(Config.settings!(), :conductor), timeout_ms: 5_000}
+    assert Conductor.run(plan, ctx.issue, turn: fn _plan, _issue, _run_id, _prompt -> {:ok, [answer], 10} end, facts: %{}) == :ok
+
+    answered = %{"item_id" => "i1", "answer" => "The mapping names every changed module.", "evidence" => "mix.exs:88"}
+
+    # The reviewer approves at once: refused, so its turn ends with no verdict, and the repair turn
+    # fetches the item, answers it and approves.
+    assert :ok =
+             review(ctx, [
+               {:calls, [{"review_verdict", approve()}]},
+               {:calls, [{"ticket_items", %{}}, {"ticket_record", %{"type" => "item.answered", "payload" => answered}}, {"review_verdict", approve()}]}
+             ])
+
+    assert_received {:review_turn, first}
+    assert first =~ "Start by calling `ticket_items`"
+    refute first =~ "covering_tests"
+    assert_received {:tool_response, "review_verdict", %{"error" => %{"code" => "invalid_review_verdict", "message" => refused}}}
+    assert refused =~ "i1 is still open"
+    assert_received {:review_turn, repair}
+    assert repair =~ "i1 is still open"
+    assert_received {:tool_response, "ticket_items", %{"open" => ["i1"], "items" => [%{"id" => "i1", "text" => ^point, "state" => "open"}]}}
+    assert_received {:tool_response, "ticket_record", %{"event" => %{"type" => "item.answered"}}}
+    assert_received {:tool_response, "review_verdict", %{"recorded" => true}}
+    assert_received {:moved, _issue_id, "QA"}
+
+    assert [%{id: "i1", state: :answered, answered: %{evidence: "mix.exs:88"}}] = TicketItems.list(ctx.issue.id)
+    assert [%{payload: %{outcome: "approve"}}] = RunStore.list_ticket_events(ctx.issue.id, types: ["verdict.recorded"])
   end
 
   # The ticket's first change request, whose place among its events names what it asked for.

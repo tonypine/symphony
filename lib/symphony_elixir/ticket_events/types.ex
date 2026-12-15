@@ -73,7 +73,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   as a Conductor turn's when a person picks its option to send the ticket to Rework,
   `SymphonyElixir.DecisionMove`, and as its own when the QA seed and fixtures on a head miss a QA
   check's walked-on state, `SymphonyElixir.QaState`); `finding.resolved`,
-  `step.started`, `step.completed`, `evidence`, `checklist.answered`, `check.proved` and `note` in any run. Every other type is the
+  `step.started`, `step.completed`, `evidence`, `checklist.answered`, `check.proved`, `item.answered` and `note` in any run. Every other type is the
   machine's or a person's (a question is asked through the question tool), and a legacy type is
   never an agent's.
 
@@ -325,6 +325,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
   most 1,000) and the ticket it names (`target`). A `note` may carry a `tag` an agent writes:
   `discovery` (something a run found that is not its own to solve) or `base_fault` (a fault of the
   base branch).
+
+  `item.recorded` is machine-only: a point the Conductor's turn at `junction` asks a later run of
+  the ticket to answer (`SymphonyElixir.TicketItems`): its `item_id` (`i1`, ...), the `run_kind`
+  that must answer it (`implementation`, `rework`, `code_review`, `qa`) and its `text` (at most
+  1,000). `item.answered` is an agent's, in a run of the item's run kind (`ticket_record` refuses
+  another's, and a second answer): the `item_id`, the `answer` (at most 2,000) and its `evidence`
+  (at most 1,000: a file and line, a test, a command).
   """
 
   alias SymphonyElixir.RunKind
@@ -1670,6 +1677,22 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [check_id: {:string, 20}, reason: {:string, 1_000}],
       optional: @signal,
+      idempotency: :writer
+    },
+    # A point a later run of the ticket must answer, recorded by the Conductor (`SymphonyElixir.TicketItems`).
+    "item.recorded" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [item_id: {:string, 20}, run_kind: {:enum, ~w(implementation rework code_review qa)}, text: {:string, 1_000}],
+      optional: [junction: {:enum, @conductor_junctions}] ++ @signal,
+      idempotency: :writer
+    },
+    # A run's answer to an item of its run kind, with what proves it (`SymphonyElixir.TicketItems`).
+    "item.answered" => %{
+      writers: [:agent],
+      run_kinds: :any,
+      required: [item_id: {:string, 20}, answer: {:string, 2_000}, evidence: {:string, 1_000}],
+      optional: [],
       idempotency: :writer
     },
     "conductor.intervention" => %{

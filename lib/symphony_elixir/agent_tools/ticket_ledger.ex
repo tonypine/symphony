@@ -7,6 +7,11 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   `SymphonyElixir.TicketChecks`): every ask, the current plan, its checks with where each stands,
   and the tagged notes of the ticket and of its parent. A ticket that is not groomed has no plan
   and no checks.
+  `ticket_items` reads the items the run's kind must answer (`SymphonyElixir.TicketItems`), which
+  it answers with `ticket_record`'s `item.answered`; an answer to no item of the ticket
+  (`unknown_item`), to another run kind's (`not_allowed`) or to one answered already
+  (`already_answered`) is refused. A `step.completed` of the step `code` or `handoff` `passed` is
+  refused while one of the run kind's items is open (`items_open`, naming them).
   `ticket_repo` reads the repository the ticket's record belongs to: its key, GitHub repository,
   base branch and workflow (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`).
 
@@ -51,6 +56,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     RunStore,
     TicketChecks,
     TicketEvents,
+    TicketItems,
     TicketPlan,
     WorkspaceHead
   }
@@ -137,6 +143,14 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
       },
       %{
+        "name" => "ticket_items",
+        "description" =>
+          "Read the items this run must answer: the points the Conductor recorded on the ticket for this kind of run, each with its `id`, `text`, `state` (`open` or `answered`) and, once answered, the `answered` answer. " <>
+            "Answer each open item with `ticket_record` type `item.answered` (`item_id`, `answer`, and the `evidence` that proves it: a file and line, a test or a command). " <>
+            "A review or QA verdict is refused while one of this run's items is open. It takes no argument.",
+        "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
+      },
+      %{
         "name" => "ticket_repo",
         "description" =>
           "Read the repository the current ticket belongs to, from Symphony's record: its `key`, its `github_repository` (`owner/repo`, null when it has none), its `base_branch`, " <>
@@ -190,6 +204,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
       "ticket_events" => ["types", "since", "run_id", "open_findings", "limit"],
       "ticket_record" => ["type", "payload", "artifacts", "parent"],
       "ticket_plan" => [],
+      "ticket_items" => [],
       "ticket_repo" => []
     }
   end
@@ -272,6 +287,23 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp finding_state(state), do: Atom.to_string(state)
 
   @doc """
+  `ticket_items`: the items of the current ticket the session's run kind must answer
+  (`SymphonyElixir.TicketItems.for_run_kind/2`), each with where it stands, and the ids still open.
+  """
+  @spec items(context()) :: {:ok, map()} | {:error, error() | term()}
+  def items(context) do
+    with {:ok, %{issue_id: issue_id}} <- ticket(context) do
+      items = TicketItems.for_run_kind(issue_id, Map.get(context, :run_kind))
+      open = for %{state: :open, id: id} <- items, do: id
+      {:ok, %{"items" => Enum.map(items, &item_json/1), "open" => open}}
+    end
+  end
+
+  defp item_json(item) do
+    %{"id" => item.id, "text" => item.text, "state" => Atom.to_string(item.state), "junction" => item.junction, "answered" => item.answered && Map.take(item.answered, [:answer, :evidence, :event_id])}
+  end
+
+  @doc """
   `ticket_record`: records `args`' event on the current ticket (see the moduledoc).
   """
   @spec record(context(), map(), keyword()) :: {:ok, map()} | {:error, error() | term()}
@@ -287,8 +319,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
          stored when is_list(stored) <- RunStore.list_ticket_events(ticket.issue_id, []),
          :ok <- finding(type, payload, stored, head),
          :ok <- check(type, payload, stored),
+         :ok <- item(type, payload, stored, run_kind),
          :ok <- paused_on(type, payload, ticket, context),
          :ok <- tests_hold_handoff(type, payload, ticket, context),
+         :ok <- items_hold_handoff(type, payload, stored, run_kind),
          :ok <- proof_test(type, payload, context),
          {:ok, parent} <- parent(type, Map.get(args, "parent"), stored),
          {:ok, sources} <- sources(type, Map.get(args, "artifacts"), context),
@@ -434,6 +468,25 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   defp check(_type, _payload, _stored), do: :ok
 
+  # An answer names an open item of the run's own kind (`SymphonyElixir.TicketItems.answerable/3`).
+  defp item("item.answered" = type, %{item_id: id}, stored, run_kind) do
+    case TicketItems.answerable(stored, id, run_kind) do
+      :ok ->
+        :ok
+
+      {:error, :unknown_item} ->
+        refusal("unknown_item", "#{inspect(id)} is not an item of this ticket. Read this run's items with ticket_items.", type)
+
+      {:error, {:not_for_run_kind, kind}} ->
+        refusal("not_allowed", "#{inspect(id)} is for a #{kind} run, not this #{run_kind} run. Read this run's items with ticket_items.", type)
+
+      {:error, {:already_answered, event_id}} ->
+        refusal("already_answered", "#{inspect(id)} is already answered by #{event_id}.", type)
+    end
+  end
+
+  defp item(_type, _payload, _stored, _run_kind), do: :ok
+
   # A step ends `paused` only on a Question this run asked, open or answered since it asked (the step
   # resumes on it at once): the run waits on that Question's answer, so an id the agent made up
   # would wait for an answer that never comes (SY-17).
@@ -462,6 +515,27 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   defp tests_hold_handoff(_type, _payload, _ticket, _context), do: :ok
+
+  # A coding run hands off (its `code` or `handoff` step `passed`) only once it answered every item
+  # of its run kind (`SymphonyElixir.TicketItems`), as a review's or QA's verdict waits on theirs.
+  # Read from Symphony's record at the call, so a run on a host is held the same way.
+  defp items_hold_handoff("step.completed" = type, %{step_id: step_id, outcome: "passed"}, stored, run_kind) when step_id in ["code", "handoff"] do
+    case TicketItems.open_ids(stored, run_kind) do
+      [] ->
+        :ok
+
+      open ->
+        refusal(
+          "items_open",
+          "This run's items #{Enum.join(open, ", ")} are still open. Read them with ticket_items, answer each with ticket_record `item.answered`, then end the step again.",
+          type,
+          nil,
+          %{"open" => open}
+        )
+    end
+  end
+
+  defp items_hold_handoff(_type, _payload, _stored, _run_kind), do: :ok
 
   defp unknown_question(type, id, question) do
     why = if question, do: "is not a question this run asked that is still open or answered", else: "is not a question of this ticket"

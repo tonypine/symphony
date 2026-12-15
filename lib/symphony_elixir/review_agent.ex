@@ -15,6 +15,7 @@ defmodule SymphonyElixir.ReviewAgent do
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.ReviewAgent.{Context, EarlierReview, MapSlice, PlanTrace, Verdict}
+  alias SymphonyElixir.TicketItems
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketPullRequest
 
@@ -506,7 +507,7 @@ defmodule SymphonyElixir.ReviewAgent do
       {nil, {:ok, result}} ->
         result
         |> response_texts(messages)
-        |> pick_review_response(plan_checks: Verdict.plan_checks(issue.id))
+        |> read_final_verdict(issue)
         |> classify_review_turn_result()
 
       {nil, {:error, {:model_api_unreachable, _info} = reason}} ->
@@ -514,6 +515,15 @@ defmodule SymphonyElixir.ReviewAgent do
 
       {nil, {:error, reason}} ->
         {:error, classify_review_turn_failure(reason)}
+    end
+  end
+
+  # A turn that recorded no verdict while one of the review's items is open has no verdict to read
+  # from its text either: it is refused naming the items, so the repair turn answers them first.
+  defp read_final_verdict(texts, issue) do
+    case TicketItems.open_ids(issue.id, "code_review") do
+      [] -> pick_review_response(texts, plan_checks: Verdict.plan_checks(issue.id))
+      open -> {:error, {:malformed_review_agent_response, {:open_items, open}}}
     end
   end
 
@@ -847,7 +857,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
     #{ticket_judgment()}
     #{completeness_rule()}
-    #{checks_rule(Verdict.plan_checks(issue.id))}#{rule_findings(reasons)}
+    #{checks_rule(Verdict.plan_checks(issue.id))}#{items_rule(TicketItems.open_ids(issue.id, "code_review"))}#{rule_findings(reasons)}
     Diff context:
     #{truncate(source.diff, @max_diff_prompt_bytes)}
 
@@ -928,6 +938,17 @@ defmodule SymphonyElixir.ReviewAgent do
   defp checks_rule(check_ids) do
     """
     The plan's checks. State each check of the plan in your verdict's `checks`, by its id (#{Enum.join(check_ids, ", ")}): `proved` true when the diff, its tests and the pull request's title and description prove it, false when they do not, with the `evidence` you read. Approve only when every check is proved: the `review_verdict` tool refuses an approve that leaves a check unproved or unstated. Request changes for a check the change does not meet, naming it. QA proves the plan's `qa_step` and `design_match` checks after the review: they are not yours to state.
+    """
+  end
+
+  # The points the Conductor recorded for this review (`SymphonyElixir.TicketItems`) are data the
+  # reviewer fetches, never text in this prompt: one line says to fetch them first. The
+  # `review_verdict` tool refuses any verdict while one is open. Nothing when none is.
+  defp items_rule([]), do: ""
+
+  defp items_rule(_open_ids) do
+    """
+    Start by calling `ticket_items`: it gives the points recorded for this review. Answer each with `ticket_record` `item.answered` before your verdict, which is refused while one is open.
     """
   end
 

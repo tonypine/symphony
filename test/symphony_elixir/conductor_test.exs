@@ -269,6 +269,23 @@ defmodule SymphonyElixir.ConductorTest do
       assert log =~ "Conductor's services were not attached"
     end
 
+    test "records the items its answer gives for later runs, and says on the ticket when it could not", ctx do
+      items = [%{"run_kind" => "code_review", "text" => "Read the covering_tests mapping."}, %{"run_kind" => "qa", "text" => "Walk the empty list."}]
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"items" => items})], 10}), facts: %{}) == :ok
+
+      assert [first, %{payload: %{item_id: "i2", run_kind: "qa"}}] = events(ctx.issue_id, "item.recorded")
+      assert %{payload: %{item_id: "i1", run_kind: "code_review", junction: "after_coding"}, run_id: "conductor-" <> _id} = first
+
+      log =
+        capture_log(fn ->
+          run_store_table_unreadable(:symphony_run_store_ticket_events, fn ->
+            Conductor.run(plan(ctx, %{junction: "after_rework"}), ctx.issue, turn: turn({:ok, [answer(%{"items" => items})], 10}), facts: %{})
+          end)
+        end)
+
+      assert log =~ "Conductor's items were not recorded"
+    end
+
     test "records its run, its instructions and its update with the refs the facts carry", ctx do
       verdict = record!(ctx.issue_id, "verdict.recorded", %{kind: "code_review", outcome: "approve"})
       facts = %{verdicts: [%{event_id: verdict.id}], last_run: %{started_event_id: "evt_started"}}

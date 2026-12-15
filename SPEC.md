@@ -6140,15 +6140,22 @@ Scoped GitHub tool extension contract:
   is: the runner accepts a regular file under the run's workspace or the sandbox's temp folder, and
   its bytes, never its path, travel to Symphony with the call. Symphony MUST keep them under the
   size and type checks of any artifact and MUST NOT read a path the sandbox names.
-- `ticket_events`, `ticket_record`, `ticket_plan` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
-  and take no ticket argument; every run kind gets all four. `ticket_repo` MUST read the repository
+- `ticket_events`, `ticket_record`, `ticket_plan`, `ticket_items` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
+  and take no ticket argument; every run kind gets them. `ticket_items` MUST only read the items
+  (`item.recorded`) the session's run kind must answer, each with its state (`open`, or `answered`
+  with the answer and its evidence). A point the Conductor wants a later run to check and answer
+  MUST be recorded as an item, never only as text in that run's prompt; the run's prompt MUST say
+  only to fetch its items. `ticket_record` MUST refuse an `item.answered` naming no item of the
+  ticket, another run kind's item, or one answered already. A Code Review or QA verdict MUST be
+  refused while one of its run kind's items is open, naming the open ids, and so MUST an
+  implementation or rework run's hand-off (its `code` or `handoff` step ending `passed`). `ticket_repo` MUST read the repository
   through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
   GitHub repository, base branch and workflow source, or an error when the record names no
   configured repository. `ticket_plan` MUST only read: every ask, the
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
-  `evidence`, `checklist.answered`, `check.proved` and `note` in any run; `brief.written` in an implementation, rework
+  `evidence`, `checklist.answered`, `check.proved`, `item.answered` and `note` in any run; `brief.written` in an implementation, rework
   or review-feedback run), MUST refuse a `check.proved` naming no check of the current plan, naming
   the ids the plan holds, MUST fill the event's actor, run, phase
   and head itself, MUST take artifacts only from regular files under the workspace or the run's

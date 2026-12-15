@@ -1060,6 +1060,24 @@ defmodule SymphonyElixir.PromptBuilderTest do
     end
   end
 
+  describe "the items recorded for a run" do
+    test "a run with an open item of its kind is told to fetch its items, never their text" do
+      write_workflow_file!(Workflow.workflow_file_path(), prompt: "Issue {{ issue.identifier }}")
+      issue_id = "issue-items-#{System.unique_integer([:positive])}"
+      issue = %Issue{id: issue_id, identifier: "MT-ITEM", title: "Items", state: "Rework"}
+      {:ok, _events} = SymphonyElixir.TicketItems.record("default", issue_id, [%{run_kind: "rework", text: "Keep the old column."}], "after_qa_fail")
+
+      full = PromptBuilder.build_prompt(issue, run_kind: :rework)
+
+      for prompt <- [full, PromptBuilder.build_compact_prompt(issue, run_kind: "rework")] do
+        assert prompt =~ "Start by calling `ticket_items`"
+        refute prompt =~ "Keep the old column."
+      end
+
+      refute PromptBuilder.build_prompt(issue, run_kind: :implementation) =~ "ticket_items"
+    end
+  end
+
   describe "the messages written to the ticket" do
     setup do
       :ok = RunStore.clear()

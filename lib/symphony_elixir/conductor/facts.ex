@@ -99,7 +99,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.Conductor.{Filing, PlanTrace, Tree}
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents}
+  alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents, TicketItems}
   alias SymphonyElixir.{QaPages, RepoManifest}
   alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
@@ -445,6 +445,23 @@ defmodule SymphonyElixir.Conductor.Facts do
     |> put_open_checks(junction)
     |> put_qa_pass(junction, events)
     |> put_plan_map(record, events, opts)
+    |> put_items(events)
+  end
+
+  # The items the Conductor recorded for later runs (`SymphonyElixir.TicketItems`), with where each
+  # stands, so a turn never records one again. Nothing when there is none.
+  defp put_items(facts, events) do
+    case TicketItems.list(events) do
+      [] ->
+        facts
+
+      items ->
+        Map.put(
+          facts,
+          :items,
+          for(item <- items, do: drop_nil(%{id: item.id, run_kind: item.run_kind, text: item.text, state: item.state, answer: item.answered && cut(item.answered.answer, @text_max)}))
+        )
+    end
   end
 
   # Before the merge or the park, the newest QA pass that ended `pass`, with what each of its steps

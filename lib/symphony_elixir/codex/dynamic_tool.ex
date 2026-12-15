@@ -23,6 +23,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.ReviewAgent.Verdict
+  alias SymphonyElixir.TicketItems
 
   # The decision writing standard (`docs/standards/decision-writing.md`), as the tool states it.
   @decision_writing_standard "Write every field in the Director's words: they decide from the Inbox and do not read code. " <>
@@ -782,12 +783,15 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("github_" <> _rest = tool, context, args, opts), do: execute_github_tool(tool, context, args, opts)
 
   # The QA agent (`SymphonyElixir.QaAgent`) records its verdict with `qa_verdict`.
-  defp execute_tool("qa_verdict", _context, args, opts), do: QaVerdict.record(args, Keyword.get(opts, :qa_verdict_sink))
+  # Refused while one of the QA run's items is open (`SymphonyElixir.TicketItems`).
+  defp execute_tool("qa_verdict", context, args, opts),
+    do: QaVerdict.record(args, Keyword.get(opts, :qa_verdict_sink), open_items: TicketItems.open_ids(context_issue_id(context), "qa"))
 
   defp execute_tool("ticket_events", context, args, _opts), do: TicketLedger.events(context, args)
   defp execute_tool("ticket_record", context, args, opts), do: TicketLedger.record(context, args, opts)
   defp execute_tool("ticket_plan", context, _args, _opts), do: TicketLedger.plan(context)
   defp execute_tool("ticket_repo", context, _args, _opts), do: TicketLedger.repo(context)
+  defp execute_tool("ticket_items", context, _args, _opts), do: TicketLedger.items(context)
   defp execute_tool("run_tests", context, args, opts), do: RunTests.run(context, args, opts)
   defp execute_tool("list_tests", context, args, _opts), do: ListTests.run(context, args)
   defp execute_tool("run_e2e_tests", context, args, opts), do: RunEndToEndTests.run(context, args, opts)
@@ -797,9 +801,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)
   defp execute_tool("code_read", context, args, _opts), do: CodeLookup.read(context, args)
   defp execute_tool(@services_tool, context, args, opts), do: Services.read(context, args, opts)
-  # The verdict answers for the checks of the session's ticket's plan: approve is refused while one is not proved.
-  defp execute_tool("review_verdict", context, args, opts),
-    do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink), plan_checks: Verdict.plan_checks(context_issue_id(context)))
+  # The verdict answers for the checks of the session's ticket's plan: approve is refused while one is
+  # not proved. Any verdict is refused while one of the review's items is open (`SymphonyElixir.TicketItems`).
+  defp execute_tool("review_verdict", context, args, opts) do
+    issue_id = context_issue_id(context)
+    Verdict.record(args, Keyword.get(opts, :review_verdict_sink), plan_checks: Verdict.plan_checks(issue_id), open_items: TicketItems.open_ids(issue_id, "code_review"))
+  end
 
   defp context_issue_id(%{issue: %{id: id}}) when is_binary(id), do: id
   defp context_issue_id(context), do: context.issue_id

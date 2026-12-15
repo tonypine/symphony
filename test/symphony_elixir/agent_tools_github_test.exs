@@ -854,6 +854,10 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       assert {:error, {:push_check_failed, %{"output" => "mix credo --strict failed."}}} =
                GitHub.push_branch(context, settings: settings)
 
+      # A remote run's push is held to the heads Symphony saw its checks pass at, never to the file.
+      assert {:error, {:push_check_required, :unproved, %{"head" => ^head}}} =
+               GitHub.push_branch_to_origin(context, workspace, "auto/ACME-424", settings: settings, proved_heads: ["another-head"])
+
       assert {_output, status} = System.cmd("git", ["rev-parse", "--verify", "--quiet", "refs/heads/auto/ACME-424"], cd: origin)
       assert status != 0
 
@@ -2236,6 +2240,25 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
                )
 
       assert Handoff.emitted?(repo_key, issue_id, head)
+
+      # A remote run's session names its pushed head and its repository's base: the pull request
+      # opens against that base, and the handoff binds to that head, not the workspace's.
+      RunStore.delete_ticket_state(issue_id)
+      :ok = put_ticket_record(issue_id)
+      remote = Map.put(context, :command_security, Map.merge(command_security, %{head: "remote-head", base_branch: "develop"}))
+      test = self()
+      gh_runner = fn args, _opts -> send(test, {:gh_args, args}) && {"https://github.com/acme/symphony/pull/10\n", 0} end
+
+      assert {:ok, %{"number" => 10}} =
+               GitHub.create_pull_request(remote, "Title", "Body", false,
+                 settings: settings,
+                 git_runner: git_runner,
+                 gh_runner: gh_runner
+               )
+
+      assert_received {:gh_args, args}
+      assert ["--base", "develop"] == Enum.drop_while(args, &(&1 != "--base")) |> Enum.take(2)
+      assert Handoff.emitted?(repo_key, issue_id, "remote-head")
 
       # A ticket with no record names no repository: the push stores no handoff and says so,
       # never a silent success, and nothing lands under the default repository.
