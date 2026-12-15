@@ -249,6 +249,31 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3"}} = Session.call(session, "status", %{}, 5_000)
     end
 
+    # The adapter exits after the call is asked and before it is written: the write to the closed
+    # port fails, and the port's end, which comes after the call, answers it.
+    test "a call written after the adapter exited is answered with how it ended", %{folder: folder} do
+      go = Path.join(folder, "go")
+      write_adapter(folder, "while [ ! -e '#{go}' ]; do sleep 0.01; done\nexit 3\n")
+      assert {:ok, session} = Session.open(Adapter.connect(folder, folder))
+      %{stream: port} = :sys.get_state(session)
+      :ok = :sys.suspend(session)
+      call = Task.async(fn -> Session.call(session, "status", %{}, 5_000) end)
+      wait_until(fn -> Process.info(session, :message_queue_len) == {:message_queue_len, 1} end)
+      File.write!(go, "")
+      wait_until(fn -> Port.info(port) == nil end)
+      :ok = :sys.resume(session)
+      assert {:error, %{code: :adapter_gone, detail: "the adapter exited with status 3"}} = Task.await(call)
+    end
+
+    defp wait_until(condition) do
+      if condition.() do
+        :ok
+      else
+        Process.sleep(10)
+        wait_until(condition)
+      end
+    end
+
     test "ends when a stream opened without an exit status closes", %{folder: folder} do
       write_adapter(folder, "read line\nexit 0\n")
       connect = fn -> {:ok, Port.open({:spawn_executable, Adapter.executable(folder)}, [:binary, :use_stdio])} end

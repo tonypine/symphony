@@ -291,7 +291,13 @@ defmodule SymphonyElixir.UiDriver.Session do
   end
 
   defp write(%{transport: :tcp, stream: socket}, line), do: :gen_tcp.send(socket, line)
-  defp write(%{transport: :port, stream: port}, line), do: Port.command(port, line)
+
+  # A port whose adapter has exited refuses the write; its end, already on its way, answers the call.
+  defp write(%{transport: :port, stream: port}, line) do
+    Port.command(port, line)
+  rescue
+    ArgumentError -> false
+  end
 
   # A TCP socket is a port too; its driver's name tells them apart.
   defp transport(stream), do: if(Port.info(stream, :name) == {:name, ~c"tcp_inet"}, do: :tcp, else: :port)
