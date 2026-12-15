@@ -14,7 +14,13 @@ set -u
 user=${1:?usage: desktop-root.sh <user>}
 uid=$(id -u "$user") || exit 1
 failed=0
-step() { "$@" >/dev/null 2>&1 || { echo "!! $*"; failed=1; }; }
+# step runs a command: one that fails is named with its exit status and what it said. With DESKTOP_STEPS set, each is
+# named before it runs ("-- "), so a script stopped for taking too long says where.
+step() {
+  local said
+  [ -z "${DESKTOP_STEPS:-}" ] || echo "-- $*"
+  said=$("$@" 2>&1) || { echo "!! $*: exit $?: $said"; failed=1; }
+}
 
 loginwindow=${LOGINWINDOW_PREFERENCES:-/Library/Preferences/com.apple.loginwindow}
 if defaults read "$loginwindow" autoLoginUserScreenLocked >/dev/null 2>&1; then
@@ -35,6 +41,10 @@ if [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ]; then
   step defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
   step mdutil -a -i off
   step systemsetup -setusingnetworktime on
-  step sntp -t 5 -sS time.apple.com
+  # The network's word, not the Mac's: a time server that does not answer is said and fails nothing.
+  kept=$failed
+  # Perl's alarm, since sntp's own limit leaves out the name's lookup and macOS has no timeout(1).
+  step perl -e 'alarm 10; exec @ARGV' sntp -t 5 -sS time.apple.com
+  failed=$kept
 fi
 exit $failed

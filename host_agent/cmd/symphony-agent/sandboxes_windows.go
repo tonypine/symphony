@@ -30,3 +30,6 @@ func provisionDesktop([]string, io.Writer, io.Writer) error {
 func provisionOperator([]string, io.Writer, io.Writer) error {
 	return errors.New("provision-operator runs on macOS only")
 }
+
+// screenshot is macOS's; a Windows machine's desktop is a person's.
+func screenshot(io.Writer, io.Writer) error { return errors.New("screenshot runs on macOS only") }

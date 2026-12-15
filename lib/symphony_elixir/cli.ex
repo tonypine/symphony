@@ -363,7 +363,21 @@ defmodule SymphonyElixir.CLI do
   # answers how to reach the VM, then the launcher runs ssh. `ssh-ended` is the launcher's, once ssh
   # ended.
   defp evaluate_host(["ssh", host], deps) when host != "--help", do: open_host_ssh(host, nil, deps)
+
   defp evaluate_host(["ssh", host, "--" | [_word | _words] = words], deps), do: open_host_ssh(host, Enum.join(words, " "), deps)
+
+  # A picture of the host's desktop: the agent's own command over the same SSH session, its output kept
+  # in a file here.
+  defp evaluate_host(["screenshot", host], deps) when host != "--help" do
+    taken_at = Calendar.strftime(NaiveDateTime.local_now(), "%Y-%m-%d-%H%M%S")
+    evaluate_host(["screenshot", host, "symphony-screenshot-#{taken_at}.png"], deps)
+  end
+
+  defp evaluate_host(["screenshot", host, file], deps) do
+    if File.dir?(file),
+      do: {:error, "#{file} is a folder: name the picture's file"},
+      else: open_host_ssh(host, HostSsh.screenshot_command(), deps, Path.expand(file))
+  end
 
   defp evaluate_host(["ssh-ended", session_id, exit_status], deps) do
     case Integer.parse(exit_status) do
@@ -377,15 +391,18 @@ defmodule SymphonyElixir.CLI do
   defp host_ssh_ended({:ok, _recorded}, _deps), do: {:halt, 0}
   defp host_ssh_ended(failed, deps), do: {:error, "The end of this session was not recorded. " <> host_ssh_error(failed, deps)}
 
-  defp open_host_ssh(host, command, deps) do
+  defp open_host_ssh(host, command, deps, output_file \\ nil) do
     case deps.host_ssh_handoff_folder.() do
       nil ->
         {:error, "symphony host ssh runs from the packaged symphony (Symphony.app's, or a release's bin/symphony-app): its launcher gives ssh the terminal, which this build can't"}
 
       folder ->
         case deps.start_operator_session.(host, command, deps.person.()) do
-          {:ok, connection} -> folder |> HostSsh.hand_off(connection, command) |> handed_off(connection, deps)
-          failed -> {:error, host_ssh_error(failed, deps)}
+          {:ok, connection} ->
+            handed_off(HostSsh.hand_off(folder, connection, command, output_file), connection, deps)
+
+          failed ->
+            {:error, host_ssh_error(failed, deps)}
         end
     end
   end
@@ -406,8 +423,10 @@ defmodule SymphonyElixir.CLI do
   defp host_usage_message do
     """
     Usage: symphony host ssh <host name or id> [-- command...]
+           symphony host screenshot <host name or id> [file.png]
     Opens an SSH session on a Mac's host VM, or runs the command there, as a user whose sudo asks for no password.
-    It is for diagnosing the VM. Who opened it, when and the command's text are recorded: put no secret in the command.\
+    It is for diagnosing the VM. Who opened it, when and the command's text are recorded: put no secret in the command.
+    screenshot keeps a picture of the VM's desktop in the file (a new one in this folder by default) and prints its path.\
     """
   end
 
@@ -674,6 +693,7 @@ defmodule SymphonyElixir.CLI do
       "       symphony [--config <path-to-symphony.yml>] [--state-root <path>] [--logs-root <path>] [--host <host>|unix:<socket>] [--port <port>] [--qa-seed <dir>]\n" <>
       "       symphony pr <url-or-number> [--intent \"address review comments\"]\n" <>
       "       symphony host ssh <host name or id> [-- command...]\n" <>
+      "       symphony host screenshot <host name or id> [file.png]\n" <>
       "       symphony report --from <time> [--to <time>]\n" <>
       "       symphony run <issue-identifier> [--config <path-to-symphony.yml>] [--timeout <duration>] [--no-retry] [--state-root <path>] [--logs-root <path>]\n" <>
       "       symphony workflow preview [--file WORKFLOW.md] [--agent codex|claude] [--repo REPO_KEY] [--kind RUN_KIND]"

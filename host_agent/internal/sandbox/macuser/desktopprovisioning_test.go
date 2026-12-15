@@ -5,7 +5,10 @@ package macuser
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -64,9 +67,11 @@ security)
 csreq) cat > "$state/csreq-stdin"; printf '\372\336\014' > "$3" ;;
 sqlite3)
   case "$2" in
+  SELECT*sshd-keygen-wrapper*) [ -f "$state/no-ssh-grant" ] || echo 1 ;;
   SELECT*) cat "$state/tcc-granted" 2> /dev/null ;;
   INSERT*) echo "$2" >> "$state/tcc-inserts" ;;
   esac ;;
+dscl) [ -f "$state/not-ours" ] || echo 'Comment: made by symphony-agent' ;;
 defaults) basename "$(dirname "$(dirname "$2")")" ;;
 xcode-select) cat "$state/developer-dir" ;;
 id)
@@ -108,8 +113,9 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 		"tar": &tools.Tar, "xcodebuild": &tools.Xcodebuild, "chown": &tools.Chown, "chmod": &tools.Chmod,
 		"codesign": &tools.Codesign, "security": &tools.Security, "openssl": &tools.Openssl, "csreq": &tools.Csreq,
 		"sqlite3": &tools.Sqlite3, "defaults": &tools.Defaults, "xcode-select": &tools.XcodeSelect, "pfctl": &tools.Pfctl,
-		"id":  &tools.ID,
-		"npm": new(string),
+		"dscl": &tools.Dscl,
+		"id":   &tools.ID,
+		"npm":  new(string),
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeProvisioningTool), 0o755); err != nil {
@@ -124,11 +130,13 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 	driver := &Driver{
 		Tools:      tools,
 		MiseShared: filepath.Join(root, "mise"),
+		HomeRoot:   filepath.Join(root, "Users"),
 		GrantsFile: filepath.Join(root, "db", "grants.json"),
 		ProvisioningPaths: DesktopProvisioningPaths{
 			WebDriverAgentRoot:  filepath.Join(root, "wda-mac"),
 			SystemKeychain:      filepath.Join(root, "System.keychain"),
 			TCCDatabase:         filepath.Join(root, "TCC.db"),
+			SymphonyFolder:      filepath.Join(root, "symphony"),
 			PfRulesFile:         filepath.Join(root, "pf.anchors", "symphony.desktop"),
 			PfLaunchDaemon:      filepath.Join(root, "LaunchDaemons", "com.symphony.desktop-pf.plist"),
 			DisplaySettingsFile: filepath.Join(root, "displays.plist"),
@@ -275,6 +283,76 @@ func TestTheDisplayTakesTheVMsOwnSize(t *testing.T) {
 	}
 	if progress, err := f.provision(t); err != nil || !strings.Contains(progress, "skipped: display at the VM's own size (no size saved)\n") {
 		t.Fatalf("again: %v\n%s", err, progress)
+	}
+}
+
+// A new VM's desktop is ready for pictures before its first login: macOS finds its own record that it
+// asked about SSH's screenshots, and a plain dark grey wallpaper. A person's desktop is left.
+func TestTheDesktopIsReadyForPicturesBeforeTheFirstLogin(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.set("no-ssh-grant", "")
+	progress, err := f.provision(t)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, progress)
+	}
+	home := filepath.Join(f.driver.HomeRoot, DesktopUser)
+	symphonyFolder := f.driver.ProvisioningPaths.SymphonyFolder
+	configuration := base64.StdEncoding.EncodeToString([]byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>type</key><string>imageFile</string>` +
+		"<key>url</key><dict><key>relative</key><string>file://" + filepath.Join(symphonyFolder, "desktop.png") + "</string></dict></dict></plist>"))
+	for relative, want := range map[string]string{
+		screenCaptureApprovalsFile: "<key>/usr/libexec/sshd-keygen-wrapper</key>",
+		wallpaperStore:             configuration,
+	} {
+		file := filepath.Join(home, relative)
+		if kept, err := os.ReadFile(file); err != nil || !strings.Contains(string(kept), want) {
+			t.Fatalf("%v: %s", err, kept)
+		}
+		if info, _ := os.Stat(file); info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode %v", file, info.Mode())
+		}
+		for path := file; path != filepath.Join(home, "Library"); path = filepath.Dir(path) {
+			if count(f.argv(), "chown -h 502:20 "+path) == 0 {
+				t.Fatalf("%s is not the desktop user's:\n%s", path, strings.Join(f.argv(), "\n"))
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(symphonyFolder, screenshotsMarker)); err != nil {
+		t.Fatal(err)
+	}
+	picture, err := os.Open(filepath.Join(symphonyFolder, "desktop.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer picture.Close()
+	decoded, err := png.Decode(picture)
+	if err != nil || color.NRGBAModel.Convert(decoded.At(1, 1)) != wallpaperColor {
+		t.Fatalf("wallpaper: %v", err)
+	}
+	inserts, _ := os.ReadFile(filepath.Join(f.state, "tcc-inserts"))
+	if !strings.Contains(string(inserts), "VALUES ('kTCCServiceScreenCapture', '/usr/libexec/sshd-keygen-wrapper', 1, 2,") {
+		t.Fatalf("an image that does not grant SSH the screen:\n%s", inserts)
+	}
+
+	again, err := f.provision(t)
+	for _, skipped := range []string{"skipped: screenshots over SSH without a prompt (set)\n", "skipped: plain dark grey wallpaper (set)\n"} {
+		if err != nil || !strings.Contains(again, skipped) {
+			t.Fatalf("again: %v\n%s", err, again)
+		}
+	}
+
+	for name, leave := range map[string]func(*provisioningFixture){
+		"named":    func(f *provisioningFixture) { f.driver.UseExistingDesktopUser("person") },
+		"not ours": func(f *provisioningFixture) { f.set("not-ours", "") },
+	} {
+		f = newProvisioningFixture(t)
+		leave(f)
+		progress, err := f.provision(t)
+		if err != nil || strings.Count(progress, "(the desktop user is not Symphony's)\n") != 2 {
+			t.Fatalf("%s: %v\n%s", name, err, progress)
+		}
+		if _, err := os.Stat(f.driver.HomeRoot); !os.IsNotExist(err) {
+			t.Fatalf("%s: a person's home was written in: %v", name, err)
+		}
 	}
 }
 

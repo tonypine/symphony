@@ -400,6 +400,18 @@ defmodule SymphonyElixir.CLITest do
       %{folder: folder, connection: connection, deps: deps}
     end
 
+    test "screenshot runs the agent's own command and keeps the picture in the file, a new one by default", %{deps: deps, folder: folder} do
+      assert {:halt, 0} = CLI.evaluate(["host", "screenshot", "lab", Path.join(folder, "desk.png")], deps)
+      assert_received {:started, "lab", "test -e /opt/symphony/screenshots-approved || " <> _run, "tony"}
+      assert File.read!(Path.join(folder, "ssh.sh")) =~ "'#{folder}/desk.png'"
+
+      assert CLI.evaluate(["host", "screenshot", "lab", folder], deps) == {:error, "#{folder} is a folder: name the picture's file"}
+      refute_received {:started, _host, _command, _person}
+
+      assert {:halt, 0} = CLI.evaluate(["host", "screenshot", "lab"], deps)
+      assert File.read!(Path.join(folder, "ssh.sh")) =~ ~r|'#{Regex.escape(File.cwd!())}/symphony-screenshot-\d{4}-\d\d-\d\d-\d{6}\.png'|
+    end
+
     test "records the start, then hands ssh to the launcher, and its end once ssh ended", %{folder: folder, deps: deps} do
       assert {{:halt, 0}, ""} = evaluate_captured(deps, ["host", "ssh", "symphony-host", "--", "sudo", "-n", "id", "-u"])
       assert_received {:started, "symphony-host", "sudo -n id -u", "tony"}
@@ -440,8 +452,18 @@ defmodule SymphonyElixir.CLITest do
     test "without the launcher nothing is recorded, and other words get the usage, with its warning", %{deps: deps} do
       assert {:error, "symphony host ssh runs from the packaged symphony" <> _rest} = CLI.evaluate(["host", "ssh", "lab"], %{deps | host_ssh_handoff_folder: fn -> nil end})
 
-      for args <- [[], ["ssh"], ["ssh", "--help"], ["ssh", "lab", "id"], ["ssh", "lab", "--"], ["ssh-ended", "ssh_1", "x"]] do
-        assert {:error, "Usage: symphony host ssh <host name or id> [-- command...]\n" <> rest} = CLI.evaluate(["host" | args], deps)
+      for args <- [
+            [],
+            ["screenshot"],
+            ["screenshot", "--help"],
+            ["screenshot", "lab", "a.png", "b.png"],
+            ["ssh"],
+            ["ssh", "--help"],
+            ["ssh", "lab", "id"],
+            ["ssh", "lab", "--"],
+            ["ssh-ended", "ssh_1", "x"]
+          ] do
+        assert {:error, "Usage: symphony host ssh <host name or id> [-- command...]\n       symphony host screenshot <host name or id> [file.png]\n" <> rest} = CLI.evaluate(["host" | args], deps)
         assert rest =~ "the command's text are recorded: put no secret in the command."
       end
 

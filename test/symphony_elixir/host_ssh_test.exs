@@ -60,6 +60,32 @@ defmodule SymphonyElixir.HostSshTest do
     assert ["identityfile " <> _path] = Enum.filter(settings, &String.starts_with?(&1, "identityfile "))
   end
 
+  # ssh replaced by a command that prints, or fails.
+  defp run_screenshot(folder, file, instead) do
+    connection = connection(folder)
+    assert HostSsh.hand_off(folder, connection, HostSsh.screenshot_command(), file) == :ok
+    script = folder |> Path.join("ssh.sh") |> File.read!()
+    assert script =~ "exec sudo -n /opt/symphony/symphony-agent screenshot' > "
+    File.write!(Path.join(folder, "fake.sh"), Regex.replace(~r{^'/usr/bin/ssh' .* > }m, script, "#{instead} > "))
+    System.cmd("/bin/sh", [Path.join(folder, "fake.sh")])
+  end
+
+  test "a screenshot is kept in its file, and one that fails leaves the file there was", %{tmp_dir: root} do
+    file = Path.join(root, "Tony's desktop.png")
+    assert run_screenshot(root, file, "printf picture") == {file <> "\n", 0}
+    assert File.read!(file) == "picture"
+
+    assert run_screenshot(root, file, "sh -c 'printf half; exit 7'") == {"", 7}
+    assert File.read!(file) == "picture"
+    refute File.exists?(file <> ".partial")
+  end
+
+  test "a VM made before screenshots is told apart before its agent is run" do
+    command = String.replace(HostSsh.screenshot_command(), "/opt/symphony/screenshots-approved", "/no/such/file")
+    {output, 1} = System.cmd("/bin/sh", ["-c", command], stderr_to_stdout: true)
+    assert output =~ "This VM is not set up for screenshots."
+  end
+
   test "a key that is not on this machine and a folder that can't be written are sentences", %{tmp_dir: root} do
     connection = connection(root)
     assert {:error, "Symphony's SSH key is not at /no/key on this machine: " <> _where} = HostSsh.hand_off(root, %{connection | key_file: "/no/key"}, nil)

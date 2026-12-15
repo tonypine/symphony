@@ -4,12 +4,15 @@ package macuser
 
 import (
 	"context"
+	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 )
@@ -339,7 +342,7 @@ func TestTheDesktopUserTheAgentMadeGetsADesktopATestCanUse(t *testing.T) {
 		"mdutil -a -i off",
 		"sntp -t 5 -sS time.apple.com",
 		"launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- /usr/bin/env HOME=" +
-			filepath.Join(f.driver.HomeRoot, DesktopUser) + " USER=symphony-desktop PATH=" + f.driver.ScriptPath + " /bin/bash -s",
+			filepath.Join(f.driver.HomeRoot, DesktopUser) + " USER=symphony-desktop PATH=" + f.driver.ScriptPath + " DESKTOP_STEPS=1 /bin/bash -s",
 	} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
@@ -368,18 +371,47 @@ func TestAPersonsMacKeepsItsOwnSleepUpdatesSpotlightAndClock(t *testing.T) {
 	}
 }
 
-// A step that fails is logged and stops nothing.
+// A step that fails is logged and stops nothing here; it is answered as unset, which fails a host VM's
+// provisioning.
 func TestADesktopStepThatFailsStopsNothing(t *testing.T) {
 	f := newFixture(t)
 	var logged strings.Builder
 	f.driver.Log = log.New(&logged, "", 0)
 	f.write(t, "mdutil-fails", "")
 	f.write(t, "user-script-fails", "")
-	if _, err := f.driver.EnsureDesktopUser(context.Background()); err != nil {
+	state, err := f.driver.EnsureDesktopUser(context.Background())
+	if err != nil {
 		t.Fatal(err)
+	}
+	if state.Unset == nil || !strings.Contains(state.Unset.Error(), "!! mdutil -a -i off: exit 4: mdutil cannot") || !strings.Contains(state.Unset.Error(), "the user's part") {
+		t.Fatalf("unset: %v", state.Unset)
 	}
 	if !strings.Contains(logged.String(), "!! mdutil -a -i off") || !strings.Contains(logged.String(), "the user's part") {
 		t.Fatalf("logged %q", logged.String())
+	}
+
+	_ = os.Remove(filepath.Join(f.state, "mdutil-fails"))
+	_ = os.Remove(filepath.Join(f.state, "user-script-fails"))
+	if state, err := f.driver.EnsureDesktopUser(context.Background()); err != nil || state.Unset != nil {
+		t.Fatalf("all set: %v, %v", state.Unset, err)
+	}
+
+	// The time server is the network's: one that does not answer is said, and nothing is unset.
+	logged.Reset()
+	f.write(t, "sntp-fails", "")
+	if state, err := f.driver.EnsureDesktopUser(context.Background()); err != nil || state.Unset != nil || !strings.Contains(logged.String(), "sntp cannot") {
+		t.Fatalf("%v, %v, logged %q", state.Unset, err, logged.String())
+	}
+}
+
+// A desktop script stopped for taking too long says what failed before and the step it was at.
+func TestADesktopScriptThatTakesTooLongSaysWhereItWas(t *testing.T) {
+	driver := &Driver{Log: log.New(io.Discard, "", 0)}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	err := driver.runDesktopScript(exec.CommandContext(ctx, "/bin/bash", "-s"), "echo '-- one'; echo '!! one: exit 1: no'; echo '-- two'; exec sleep 5", "the Mac's part")
+	if err == nil || !strings.Contains(err.Error(), "!! one: exit 1: no\nstopped at: two") {
+		t.Fatalf("%v", err)
 	}
 }
 
