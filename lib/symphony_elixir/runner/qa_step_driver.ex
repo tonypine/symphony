@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
     * `qa_build`: `ui_start_app` in the product's default launch settings, which builds the change
       once per tree, then `ui_stop_app`; a start that fails is the build's failure, its answer the
-      output.
+      output, and is stopped too (`ui_stop_app`), so nothing it started outlives the step.
     * `qa_launch_app`: `ui_stop_app` when an app of the pass runs, then `ui_start_app` with the
       arguments the product declares as launch settings (`environment`, `api_fixtures`,
       `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is
@@ -125,6 +125,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         {{:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}, %{state | running: nil}}
 
       {:error, {:qa_tool, code, detail}} ->
+        # A start that failed may have started the app environment or a session: they go too.
+        _stopped = ui(state, "ui_stop_app", %{})
         {{:ok, %{"exit_status" => 1, "output" => "#{code}: #{detail}"}}, %{state | running: nil}}
     end
   end

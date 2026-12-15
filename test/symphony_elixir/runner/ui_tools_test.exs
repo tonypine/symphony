@@ -924,6 +924,55 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute_received {:opened, "Symphony.app"}
   end
 
+  describe "an app environment a start began" do
+    setup context do
+      %{records: Path.join(Path.dirname(context.workspace), "records")}
+    end
+
+    test "goes when the session cannot open (the adapter closed its stream at hello), and when the target's build fails", context do
+      server = web("Server", app: %App{start: step("echo $$ > server.pid; sleep 300"), foreground: true, ready: "test -f server.pid"}, ui: nil)
+      app = web("App", app: %App{needs: ["Server"]})
+      gone = {:error, {"adapter_fault", "the adapter's session could not open: {:hello_failed, %{code: :adapter_gone}}"}}
+      state = new_state(context, [server, app], %{"App" => gone}, app_options: [records_dir: context.records])
+
+      {%{"error" => %{"code" => "adapter_fault"}}, false, state} = call!(state, "ui_start_app", %{"product" => "App"})
+      assert state.environments == %{}
+      pid = context.workspace |> Path.join("server.pid") |> File.read!() |> String.trim()
+      refute match?({_output, 0}, System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
+      assert File.ls(context.records) in [{:ok, []}, {:error, :enoent}]
+
+      failing = desktop("Gallery", app: %App{builds: [%{name: "qa app", run: "exit 3", artifact: "build/App.app"}], start: step("sleep 300"), foreground: true}, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "qa app"}})
+      state = new_state(context, [failing], %{"Gallery" => fixture(context)}, head_tree: fn _workspace -> {:ok, "tree"} end, app_options: [records_dir: context.records])
+      {%{"error" => %{"code" => "build_failed"}}, false, state} = call!(state, "ui_start_app")
+      assert state.environments == %{}
+      assert File.ls!(context.records) == []
+    end
+
+    test "a port another process holds is a port fault naming the port and the holder, cleared once the product starts cleanly", context do
+      {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(listener)
+      holder = %{pid: 60_263, pgid: 60_263, user: "symphony-run-symphony-SY-46", command: "beam.smp"}
+      server = web("Server", app: %App{start: step("sleep 300"), foreground: true, ready: "http://127.0.0.1:#{port}/"}, ui: nil)
+      app = web("App", app: %App{needs: ["Server"]})
+      fake = fixture(context)
+      options = [app_options: [records_dir: context.records, ready_timeout_ms: 2_000, port_holder: fn ^port -> {:ok, holder} end]]
+      state = new_state(context, [server, app], %{"App" => fake}, options)
+
+      {%{"environment_fault" => %{"detail" => detail}}, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+      assert detail =~ "port #{port}, which its server needs, is held by beam.smp, pid 60263"
+      assert [%{kind: "port", product: "App", detail: ^detail}] = UiTools.faults(state)
+      refute_received {:opened, "App"}
+
+      # The port freed, the next start is clean: the fault goes.
+      :gen_tcp.close(listener)
+      free = web("Server", app: %App{start: step("sleep 300"), foreground: true, ready: "true"}, ui: nil)
+      state = %{state | manifest: manifest([free, app])}
+      {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+      assert UiTools.faults(state) == []
+      UiTools.close(state)
+    end
+  end
+
   defp step(run), do: %{"run" => run, "source" => "test"}
 
   # A keeper whose command already exited with status 9.

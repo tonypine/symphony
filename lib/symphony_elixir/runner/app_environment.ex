@@ -14,6 +14,17 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   and a stop signals the whole group: TERM, then KILL after a grace period. A dev server a script
   started in the background goes with it, so a later start never finds the old one on its port.
 
+  A foreground app's keeper writes a record of its process group while it runs (`records_dir/1`:
+  its `pgid`, product, command, the runner's OS pid as `owner` and the keeper's Erlang pid), and
+  removes it once the group is gone. A runner killed before it could stop its apps leaves its
+  record, so `start/2` first stops every group whose record no live start holds: its owner is gone,
+  or it is this runner's and its keeper is gone (TERM, a grace period, then KILL). A group that
+  refuses the signal, and a record of another live runner, are kept. Then, before a product's
+  `start`, the port of its local ready URL must be free: a leftover of this runner's is stopped and
+  the port checked once more; any other holder (`SymphonyElixir.Runner.PortHolder`: another start of
+  this runner, another user's process, one no record names) is never stopped, and the start fails
+  as `{:port_held, product, port, holder}`. `close_owned/1` stops what this runner still holds.
+
   Every command gets only the allow-listed variables of the runner's environment (`PATH`, `HOME`,
   `TMPDIR`, `LANG`, `LC_*`, the CA bundle the host agent names (`SSL_CERT_FILE`, `HEX_CACERTS_PATH`:
   a macOS sandbox cannot read the system's roots any other way), and the proxy variables `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their
@@ -34,8 +45,14 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   alias SymphonyElixir.AgentEnv
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
-  alias SymphonyElixir.Runner.{Prepare, ToolHomes}
+  alias SymphonyElixir.Runner.{PortHolder, Prepare, ToolHomes}
 
+  require Logger
+
+  @local_hosts ["localhost", "127.0.0.1", "::1", "0.0.0.0"]
+  @port_probe_timeout_ms 1_000
+  @stop_grace_ms 2_000
+  @close_wait_ms 10_000
   @kept_variables ~w(PATH HOME TMPDIR LANG SSL_CERT_FILE HEX_CACERTS_PATH HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
   @ready_timeout_ms 120_000
   @command_timeout_ms 600_000
@@ -77,6 +94,14 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @typedoc "A command that exited non-zero: the command, its exit status and the end of what it printed."
   @type build :: %{command: String.t(), exit_status: pos_integer(), output: String.t()}
 
+  @typedoc """
+  A port the product's server needs (its local ready URL's), held by a process the start must not
+  stop: the product, the port, and the holder (`SymphonyElixir.Runner.PortHolder.holder/0`, with
+  the `product` of this runner's environment that holds it, if one does), nil when it could not be
+  named.
+  """
+  @type port_held :: {:port_held, String.t(), :inet.port_number(), map() | nil}
+
   @doc """
   Starts `products` in order (see the moduledoc). Options: `workspace` (required), `log_directory`
   (required), `secrets` (the run's secret reader, `name -> value | nil`), `toolchain` (its
@@ -85,11 +110,17 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   what it printed; a `prepare` step that exited non-zero is `{:build_failed, product, build}`
   (`t:build_failed/0`), since it builds the change's own code; or, when the run holds no value for
   secrets a product's app names, `{:missing_secrets, product, names}`, since only a person can give
-  them.
+  them; or, when the port its server needs is held by a process it must not stop,
+  `{:port_held, product, port, holder}` (`t:port_held/0`).
+
+  More options: `records_dir` (`records_dir/1`), `signal` (`signal/2` by default), `stop_grace_ms`,
+  `agent_socket` (the host agent's, which names a port's holder on macOS) and `port_holder` (a
+  function of a port answering as `SymphonyElixir.Runner.PortHolder.lookup/2`).
   """
-  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, String.t() | missing_secrets() | build_failed()}
+  @spec start([Product.t()], keyword()) :: {:ok, t()} | {:error, String.t() | missing_secrets() | build_failed() | port_held()}
   def start(products, options) do
     environment = %__MODULE__{products: Enum.map(products, & &1.name), options: options}
+    sweep(options)
 
     Enum.reduce_while(products, {:ok, environment}, fn product, {:ok, environment} ->
       case start_product(product, options) do
@@ -124,7 +155,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
            directory: Keyword.fetch!(options, :workspace)
          },
          :ok <- run_prepare(app.prepare, started, options),
-         {:ok, started} <- run_start(app, started, options),
+         :ok <- check_port(app, name, options),
+         {:ok, started} <- run_start(app, name, started, options),
          :ok <- await_ready(app.ready, started, options) do
       {:ok, started}
     else
@@ -137,6 +169,9 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
       {:error, {:build_failed, build}} ->
         {:error, {:build_failed, name, build}}
+
+      {:error, {:port_held, _product, _port, _holder} = held} ->
+        {:error, held}
 
       {:error, reason} ->
         {:error, "#{name}: #{reason}"}
@@ -202,14 +237,15 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
   defp build(step, status, started), do: %{command: step["run"], exit_status: status, output: redacted_tail(started)}
 
-  defp run_start(%App{start: nil}, started, _options), do: {:ok, started}
+  defp run_start(%App{start: nil}, _name, started, _options), do: {:ok, started}
 
-  defp run_start(%App{start: step, foreground: true}, started, options) do
-    {:ok, keeper} = __MODULE__.Keeper.start_link(spawn_options(step, started, options), started.log)
+  defp run_start(%App{start: step, foreground: true}, name, started, options) do
+    record = %{directory: records_dir(options), product: name, command: step["run"]}
+    {:ok, keeper} = __MODULE__.Keeper.start_link(spawn_options(step, started, options), started.log, record)
     {:ok, %{started | keeper: keeper}}
   end
 
-  defp run_start(%App{start: step}, started, options) do
+  defp run_start(%App{start: step}, _name, started, options) do
     case run_steps([step], "start", started, options) do
       :ok -> {:ok, started}
       {:error, reason} -> {:error, reason, started}
@@ -325,6 +361,203 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     end
   end
 
+  # -- what earlier passes left behind ------------------------------------------------
+
+  @doc """
+  The folder of the records of the foreground apps started (see the moduledoc): the `records_dir`
+  option, else the application's `app_environment_records_dir`, else
+  `$HOME/.symphony/app-environments`, which a sandbox's user writes and keeps across runs.
+  """
+  @spec records_dir(keyword()) :: Path.t()
+  def records_dir(options), do: Keyword.get(options, :records_dir) || Application.get_env(:symphony_elixir, :app_environment_records_dir, default_records_dir())
+
+  defp default_records_dir, do: Path.join(System.user_home!(), ".symphony/app-environments")
+
+  @doc """
+  Sends `signal` (`-TERM`, `-KILL`, `-0`) to `target` (a pid, or `-<pgid>` for a process group):
+  `:ok`, or why not: `:esrch` when no such process is left, `:eperm` when it is another user's or
+  outside the sandbox, else what `kill` said.
+  """
+  @spec signal(String.t(), String.t()) :: :ok | {:error, :esrch | :eperm | String.t()}
+  def signal(signal, target) do
+    case System.cmd("kill", [signal, "--", target], stderr_to_stdout: true) do
+      {_output, 0} -> :ok
+      {output, _status} -> {:error, kill_error(output)}
+    end
+  end
+
+  defp kill_error(output) do
+    cond do
+      output =~ ~r/no such process/i -> :esrch
+      output =~ ~r/not permitted/i -> :eperm
+      true -> String.trim(output)
+    end
+  end
+
+  # Stops the process group of every record no live start holds: one whose runner (its owner OS
+  # process) is gone, or one of this runner whose keeper is gone. A record whose owner answers
+  # EPERM is another user's runner, alive: it is kept, as is one whose group refuses the kill.
+  defp sweep(options) do
+    for record <- records(options), stale?(record, options), do: stop_record(record, options)
+    :ok
+  end
+
+  defp records(options) do
+    directory = records_dir(options)
+
+    case File.ls(directory) do
+      {:ok, names} -> for name <- Enum.sort(names), String.ends_with?(name, ".json"), record = read_record(Path.join(directory, name)), do: record
+      {:error, _reason} -> []
+    end
+  end
+
+  defp read_record(path) do
+    with {:ok, contents} <- File.read(path),
+         {:ok, %{"pgid" => pgid, "owner" => owner, "keeper" => keeper} = record} when is_integer(pgid) and is_binary(owner) and is_binary(keeper) <- Jason.decode(contents) do
+      %{path: path, pgid: pgid, owner: owner, keeper: keeper, product: record["product"]}
+    else
+      _unreadable -> nil
+    end
+  end
+
+  defp stale?(%{owner: owner} = record, options) do
+    if owner == System.pid(), do: not keeper_alive?(record.keeper), else: signaller(options).("-0", owner) == {:error, :esrch}
+  end
+
+  defp keeper_alive?(keeper) do
+    pid = keeper_pid(keeper)
+    pid != nil and Process.alive?(pid)
+  end
+
+  # The keeper's Erlang pid, written as text: a pid of this node, else nil.
+  defp keeper_pid(keeper) do
+    pid = keeper |> String.to_charlist() |> :erlang.list_to_pid()
+    if node(pid) == node(), do: pid
+  rescue
+    ArgumentError -> nil
+  end
+
+  # TERM, a grace period, then KILL: the record goes once the group took the signals or was gone.
+  defp stop_record(record, options) do
+    signal = signaller(options)
+    group = "-#{record.pgid}"
+
+    case signal.("-TERM", group) do
+      :ok ->
+        deadline = System.monotonic_time(:millisecond) + Keyword.get(options, :stop_grace_ms, @stop_grace_ms)
+        unless group_gone?(signal, group, deadline), do: signal.("-KILL", group)
+        forget(record)
+
+      {:error, :esrch} ->
+        forget(record)
+
+      {:error, reason} ->
+        Logger.warning("App environment: the process group #{record.pgid} of #{record.product} an earlier pass left could not be stopped: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp group_gone?(signal, group, deadline) do
+    cond do
+      signal.("-0", group) != :ok -> true
+      System.monotonic_time(:millisecond) >= deadline -> false
+      true -> Process.sleep(50) && group_gone?(signal, group, deadline)
+    end
+  end
+
+  defp forget(record) do
+    _removed = File.rm(record.path)
+    :ok
+  end
+
+  defp signaller(options), do: Keyword.get(options, :signal, &signal/2)
+
+  # The port of a ready URL on this host is the port the product's server needs. Held by another
+  # process before the start, it is a leftover of this runner's own (stopped, then checked once
+  # more), or it is a holder Symphony never stops: the start fails, naming the port and the holder.
+  defp check_port(%App{start: nil}, _name, _options), do: :ok
+
+  defp check_port(%App{ready: ready}, name, options) do
+    port = local_port(ready)
+    if port && listening?(port), do: claim_port(name, port, options), else: :ok
+  end
+
+  defp local_port("http" <> _rest = url) do
+    uri = URI.parse(url)
+    if uri.scheme in ["http", "https"] and uri.host in @local_hosts, do: uri.port
+  end
+
+  defp local_port(_ready), do: nil
+
+  defp listening?(port) do
+    case :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], @port_probe_timeout_ms) do
+      {:ok, socket} -> :gen_tcp.close(socket) == :ok
+      {:error, _reason} -> false
+    end
+  end
+
+  defp claim_port(name, port, options) do
+    case port_holder(options).(port) do
+      :none -> :ok
+      {:ok, holder} -> claim_from(holder, name, port, options)
+      {:error, _reason} -> {:error, {:port_held, name, port, nil}}
+    end
+  end
+
+  defp claim_from(holder, name, port, options) do
+    record = Enum.find(records(options), &(&1.pgid == holder.pgid))
+
+    cond do
+      record == nil -> {:error, {:port_held, name, port, holder}}
+      not stale?(record, options) -> {:error, {:port_held, name, port, Map.put(holder, :product, record.product)}}
+      stop_record(record, options) == :ok and not listening?(port) -> :ok
+      true -> {:error, {:port_held, name, port, holder}}
+    end
+  end
+
+  defp port_holder(options), do: Keyword.get(options, :port_holder, &PortHolder.lookup(&1, Keyword.take(options, [:agent_socket])))
+
+  @doc "The words for a port a product's server needs and another process holds (`t:port_held/0`)."
+  @spec port_held_text(port_held()) :: String.t()
+  def port_held_text({:port_held, product, port, holder}), do: "#{product} could not start: port #{port}, which its server needs, is held by #{holder_text(holder)}"
+
+  defp holder_text(nil), do: "a process Symphony could not name"
+  defp holder_text(%{product: owner} = holder), do: "#{owner}'s app environment, still running (#{process_text(holder)})"
+  defp holder_text(holder), do: process_text(holder)
+
+  defp process_text(holder), do: "#{holder.command}, pid #{holder.pid}, process group #{holder.pgid}, user #{holder.user}"
+
+  @doc """
+  Stops every foreground app this runner (this BEAM) started that a record still names: the runner
+  calls it when its walk was killed (a cancel, a crash, a stop that did not end in time), so no app
+  outlives the runner, whatever became of the process that held it. A keeper still alive is waited
+  for first, up to `wait_ms` in all, as it stops its own group. Options: `records_dir`, `signal`,
+  `stop_grace_ms` and `wait_ms`.
+  """
+  @spec close_owned(keyword()) :: :ok
+  def close_owned(options \\ []) do
+    deadline = System.monotonic_time(:millisecond) + Keyword.get(options, :wait_ms, @close_wait_ms)
+
+    for record <- records(options), record.owner == System.pid() do
+      await_keeper(keeper_pid(record.keeper), deadline)
+      stop_record(record, options)
+    end
+
+    :ok
+  end
+
+  defp await_keeper(nil, _deadline), do: :ok
+
+  defp await_keeper(keeper, deadline) do
+    monitor = Process.monitor(keeper)
+
+    receive do
+      {:DOWN, ^monitor, :process, _pid, _reason} -> :ok
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) -> Process.demonitor(monitor, [:flush])
+    end
+  end
+
   @doc "Stops every started product, last first: its `app.stop` step, then its foreground process."
   @spec stop(t()) :: :ok
   def stop(%__MODULE__{started: started, options: options}) do
@@ -363,7 +596,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     @doc "Runs a command to its end and answers its exit status, or why it did not end."
     @spec run(keyword(), Path.t(), pos_integer()) :: {:ok, integer()} | {:error, String.t()}
     def run(port_options, log, timeout_ms) do
-      {:ok, keeper} = GenServer.start(__MODULE__, {port_options, log, self()})
+      {:ok, keeper} = GenServer.start(__MODULE__, {port_options, log, self(), nil})
       monitor = Process.monitor(keeper)
 
       receive do
@@ -382,9 +615,13 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       end
     end
 
-    @doc "Starts a command in the background."
-    @spec start_link(keyword(), Path.t()) :: GenServer.on_start()
-    def start_link(port_options, log), do: GenServer.start_link(__MODULE__, {port_options, log, nil})
+    @doc """
+    Starts a command in the background. With `record` (`%{directory, product, command}`), its
+    process group is recorded in `directory` while it runs (see the moduledoc of
+    `SymphonyElixir.Runner.AppEnvironment`).
+    """
+    @spec start_link(keyword(), Path.t(), map() | nil) :: GenServer.on_start()
+    def start_link(port_options, log, record \\ nil), do: GenServer.start_link(__MODULE__, {port_options, log, nil, record})
 
     @doc "Whether the command still runs, or how it exited."
     @spec state(pid()) :: :running | {:exited, integer()}
@@ -401,11 +638,12 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     # The port's OS process leads its own session, so its pid is its process group's id. A keeper
     # run for a caller (`run/3`) ends with it.
     @impl true
-    def init({port_options, log, notify}) do
+    def init({port_options, log, notify, record}) do
       Process.flag(:trap_exit, true)
       if notify, do: Process.monitor(notify)
       port = Port.open({:spawn_executable, "/bin/sh"}, port_options)
-      {:ok, %{port: port, process_group: process_group(port), log: log, notify: notify, state: :running}}
+      process_group = process_group(port)
+      {:ok, %{port: port, process_group: process_group, log: log, notify: notify, state: :running, record: write_record(record, process_group)}}
     end
 
     # A command that ends at once can close its port before the pid is read: it has no group left
@@ -435,14 +673,32 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     @impl true
     def terminate(_reason, %{process_group: nil}), do: :ok
 
-    def terminate(_reason, %{process_group: process_group}) do
+    def terminate(_reason, %{process_group: process_group} = keeper) do
       group = "-#{process_group}"
 
       if signal(["-TERM", group]) and not gone?(group, System.monotonic_time(:millisecond) + @stop_grace_ms) do
         signal(["-KILL", group])
       end
 
+      # The record goes with the group; a group that is still there keeps it, for the next sweep.
+      if Map.get(keeper, :record) && not signal(["-0", group]), do: File.rm(keeper.record)
       :ok
+    end
+
+    # The record of a foreground app's group, written as it starts; nil when it has none.
+    defp write_record(record, group) when is_nil(record) or is_nil(group), do: nil
+
+    defp write_record(record, group) do
+      path = Path.join(record.directory, "#{group}.json")
+      keeper = self() |> :erlang.pid_to_list() |> to_string()
+      body = Jason.encode!(%{pgid: group, product: record.product, command: record.command, owner: System.pid(), keeper: keeper})
+
+      with :ok <- File.mkdir_p(record.directory),
+           :ok <- File.write(path, body) do
+        path
+      else
+        {:error, _reason} -> nil
+      end
     end
 
     defp gone?(group, deadline) do

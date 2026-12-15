@@ -630,15 +630,27 @@ defmodule SymphonyElixir.Runner.UiTools do
         state |> request(entry, "status", %{}) |> continue_with(entry)
 
       true ->
+        fresh? = state.environments[product.name] == nil
+
         with {:ok, state} <- start_environment(state, product),
-             {:ok, app_path, state} <- target_build(state, product),
-             {:ok, entry, state} <- open_entry(state, product) do
+             {:ok, app_path, state} <- dropping_environment(target_build(state, product), product, fresh?),
+             {:ok, entry, state} <- dropping_environment(open_entry(state, product), product, fresh?) do
           target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
           state = %{state | launched: Map.put(state.launched, product.name, picks)}
           state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
         end
     end
   end
+
+  # An app environment this start began goes when the start cannot go on (its build or its session
+  # failed): nothing it started outlives the failure, and a later start begins afresh.
+  defp dropping_environment({:halt, body, state}, product, true) do
+    {environment, environments} = Map.pop(state.environments, product.name)
+    if environment, do: AppEnvironment.stop(environment)
+    {:halt, body, %{state | environments: environments}}
+  end
+
+  defp dropping_environment(answer, _product, _fresh?), do: answer
 
   # What the launch settings set rides on the target as the adapter takes it: variables in
   # `environment` (a workspace path made absolute, as app.env's), arguments after the target's
@@ -666,14 +678,24 @@ defmodule SymphonyElixir.Runner.UiTools do
          :ok <- refusal(product, products, state.services_fault),
          {:ok, environment} <- AppEnvironment.start(Enum.reject(products, &(&1.name in started)), state.app_options) do
       app_failures = Map.delete(state.app_failures, product.name)
-      {:ok, %{state | environments: Map.put(state.environments, product.name, environment), app_failures: app_failures}}
+      faults = cleared_port_fault(state.faults, product.name)
+      {:ok, %{state | environments: Map.put(state.environments, product.name, environment), app_failures: app_failures, faults: faults}}
     else
       {:environment, _started} -> {:ok, state}
       {:refused, kind, detail} -> state |> add_fault(product.name, kind, %{detail: detail}) |> then(fn {body, state} -> {:halt, body, state} end)
       {:error, {:cycle, names}} -> {:halt, {:error, "app_not_started", "app.needs come back round: #{Enum.join(names, " → ")}"}, state}
       {:error, {:missing_secrets, name, secrets}} -> missing_secrets(state, product.name, "#{name}: #{AppEnvironment.missing_secrets_text(secrets)}", secrets)
       {:error, {:build_failed, name, build}} -> change_build_failed(state, product.name, "#{name}: prepare", build)
+      {:error, {:port_held, _name, _port, _holder} = held} -> state |> add_fault(product.name, "port", %{detail: AppEnvironment.port_held_text(held)}) |> then(fn {body, state} -> {:halt, body, state} end)
       {:error, reason} -> {:halt, {:error, "app_not_started", reason}, app_failed(state, product.name, %{"kind" => "app", "detail" => reason})}
+    end
+  end
+
+  # A port held at an earlier start is cleared once the product starts cleanly.
+  defp cleared_port_fault(faults, product) do
+    case faults |> Map.get(product, []) |> Enum.reject(&(&1["kind"] == "port")) do
+      [] -> Map.delete(faults, product)
+      kept -> Map.put(faults, product, kept)
     end
   end
 

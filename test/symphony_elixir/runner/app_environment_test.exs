@@ -206,6 +206,248 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     assert_receive {:DOWN, ^monitor, :process, ^keeper, :normal}, 5_000
   end
 
+  describe "what earlier passes left behind" do
+    setup context do
+      records = Path.join(Path.dirname(context.workspace), "records")
+      %{records: records, options: context.options ++ [records_dir: records, ready_timeout_ms: 10_000, stop_grace_ms: 200]}
+    end
+
+    test "a start that fails stops the server it started: no process of its group is left and the port binds again", context do
+      port = free_port()
+      server = product("Server", %App{start: step(serving(port, "server.pid")), foreground: true, ready: "http://127.0.0.1:#{port}/"})
+      broken = product("Broken", %App{prepare: [step("exit 3")]})
+
+      assert {:error, {:build_failed, "Broken", _build}} = AppEnvironment.start([server, broken], context.options)
+      pid = read_pid(context, "server.pid")
+      refute alive?(pid)
+      assert binds?(port)
+      assert record_files(context) == []
+    end
+
+    test "a server whose runner was killed before it could stop it is stopped by the next start, which then binds the port", context do
+      port = free_port()
+      server = product("Server", %App{start: step(serving(port, "server.pid")), foreground: true, ready: "http://127.0.0.1:#{port}/"})
+      {holder, keeper} = start_unlinked([server], context.options)
+      old = read_pid(context, "server.pid")
+      [record] = record_files(context)
+      assert %{"pgid" => pgid, "product" => "Server", "owner" => owner} = record |> File.read!() |> Jason.decode!()
+      assert to_string(pgid) == old
+      assert owner == System.pid()
+
+      # Killed outright: neither its terminate nor its caller's ran, and its server still runs.
+      Process.exit(keeper, :kill)
+      Process.exit(holder, :kill)
+      assert alive?(old)
+
+      assert {:ok, environment} = AppEnvironment.start([server], context.options)
+      new = read_pid(context, "server.pid")
+      refute new == old
+      refute alive?(old)
+      assert {:ok, %Req.Response{status: 200}} = Req.get("http://127.0.0.1:#{port}/", retry: false)
+      AppEnvironment.stop(environment)
+      assert record_files(context) == []
+    end
+
+    test "a record whose runner is gone is swept, even a group that ignores TERM; one whose runner lives elsewhere, and an unreadable one, are kept", context do
+      File.mkdir_p!(context.records)
+      group = start_group("trap '' TERM; sleep 300")
+      write_record(context, group, %{"owner" => dead_os_pid(), "keeper" => "<0.1.0>"})
+      write_record(context, 424_242, %{"owner" => "1", "keeper" => "<0.1.0>"})
+      File.write!(Path.join(context.records, "garbage.json"), "not json")
+      File.write!(Path.join(context.records, "notes.txt"), "")
+      # The runner whose OS pid is 1 is another user's: kill -0 answers EPERM, and it lives.
+      signal = fn
+        "-0", "1" -> {:error, :eperm}
+        signal, target -> AppEnvironment.signal(signal, target)
+      end
+
+      assert {:ok, %AppEnvironment{started: []}} = AppEnvironment.start([], context.options ++ [signal: signal])
+      refute alive?("-#{group}")
+      assert context.records |> File.ls!() |> Enum.sort() == ["424242.json", "garbage.json", "notes.txt"]
+    end
+
+    test "a group that refuses the kill keeps its record, and the start answers port_held after one more try", context do
+      port = free_port()
+      server = product("Server", %App{start: step(serving(port, "server.pid")), foreground: true, ready: "http://127.0.0.1:#{port}/"})
+      {holder, keeper} = start_unlinked([server], context.options)
+      old = read_pid(context, "server.pid")
+      Process.exit(keeper, :kill)
+      Process.exit(holder, :kill)
+      on_exit(fn -> AppEnvironment.signal("-KILL", "-#{old}") end)
+
+      refusing = fn
+        "-0", target -> AppEnvironment.signal("-0", target)
+        _signal, _target -> {:error, :eperm}
+      end
+
+      named = %{pid: String.to_integer(old), pgid: String.to_integer(old), user: "sandbox", command: "python3"}
+      options = context.options ++ [signal: refusing, port_holder: fn ^port -> {:ok, named} end]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {:port_held, "Server", ^port, ^named}} = AppEnvironment.start([server], options)
+        end)
+
+      assert log =~ "could not be stopped"
+      assert alive?(old)
+      assert length(record_files(context)) == 1
+    end
+
+    test "a second environment's start leaves the first one's server running, and its record", context do
+      first_port = free_port()
+      second_port = free_port()
+      first = product("First", %App{start: step(serving(first_port, "first.pid")), foreground: true, ready: "http://127.0.0.1:#{first_port}/"})
+      second = product("Second", %App{start: step(serving(second_port, "second.pid")), foreground: true, ready: "http://127.0.0.1:#{second_port}/"})
+
+      assert {:ok, first_environment} = AppEnvironment.start([first], context.options)
+      assert {:ok, second_environment} = AppEnvironment.start([second], context.options)
+      assert alive?(read_pid(context, "first.pid"))
+      assert length(record_files(context)) == 2
+
+      AppEnvironment.stop(second_environment)
+      AppEnvironment.stop(first_environment)
+    end
+
+    test "a port held by a process no record names is never touched: the start fails naming the port and its holder", context do
+      {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(listener)
+      server = product("Server", %App{start: step("sleep 30"), foreground: true, ready: "http://localhost:#{port}/"})
+      holder = %{pid: 4242, pgid: 4242, user: "someone", command: "nginx"}
+
+      assert {:error, {:port_held, "Server", ^port, ^holder} = held} = AppEnvironment.start([server], context.options ++ [port_holder: fn ^port -> {:ok, holder} end])
+      assert AppEnvironment.port_held_text(held) == "Server could not start: port #{port}, which its server needs, is held by nginx, pid 4242, process group 4242, user someone"
+      assert {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [])
+      :gen_tcp.close(socket)
+
+      # Asked as the host asks (no host agent here on macOS; /proc on Linux), or not named at all:
+      # a held port all the same.
+      assert {:error, {:port_held, "Server", ^port, _named_or_not}} = AppEnvironment.start([server], context.options)
+      assert {:error, {:port_held, "Server", ^port, nil} = unnamed} = AppEnvironment.start([server], context.options ++ [port_holder: fn _port -> {:error, :unreachable} end])
+      assert AppEnvironment.port_held_text(unnamed) =~ "is held by a process Symphony could not name"
+
+      # Nothing listening by the time it is asked: the start goes on (and here its ready check fails).
+      assert {:error, "Server: was not ready" <> _rest} = AppEnvironment.start([server], context.options ++ [ready_timeout_ms: 600, port_holder: fn _port -> :none end])
+      :gen_tcp.close(listener)
+    end
+
+    test "a port held by a live start of this runner is never stopped: the start names the product that holds it", context do
+      port = free_port()
+      server = product("Server", %App{start: step(serving(port, "server.pid")), foreground: true, ready: "http://127.0.0.1:#{port}/"})
+      assert {:ok, environment} = AppEnvironment.start([server], context.options)
+      pid = read_pid(context, "server.pid")
+      holder = %{pid: String.to_integer(pid), pgid: String.to_integer(pid), user: "sandbox", command: "python3"}
+
+      assert {:error, {:port_held, "Server", ^port, %{product: "Server"}} = held} = AppEnvironment.start([server], context.options ++ [port_holder: fn ^port -> {:ok, holder} end])
+      assert AppEnvironment.port_held_text(held) =~ "is held by Server's app environment, still running (python3, pid #{pid}"
+      assert alive?(pid)
+      AppEnvironment.stop(environment)
+    end
+
+    test "a record that cannot be written leaves the app running", context do
+      File.write!(context.records, "a file, not a folder")
+      running = product("Running", %App{start: step("echo $$ > running.pid; sleep 30"), foreground: true, ready: "test -f running.pid"})
+      assert {:ok, environment} = AppEnvironment.start([running], context.options)
+      assert alive?(read_pid(context, "running.pid"))
+      AppEnvironment.stop(environment)
+    end
+
+    test "close_owned stops every group this runner still records, its keeper waited for first", context do
+      server = product("Server", %App{start: step("echo $$ > server.pid; sleep 300"), foreground: true, ready: "test -f server.pid"})
+      {holder, _keeper} = start_unlinked([server], context.options)
+      on_exit(fn -> Process.exit(holder, :kill) end)
+      live = read_pid(context, "server.pid")
+      orphan = start_group("sleep 300")
+      write_record(context, orphan, %{"owner" => System.pid(), "keeper" => "not a pid"})
+      gone_keeper = spawn(fn -> :ok end)
+      gone = start_group("sleep 300")
+      write_record(context, gone, %{"owner" => System.pid(), "keeper" => gone_keeper |> :erlang.pid_to_list() |> to_string()})
+      other = start_group("sleep 300")
+      on_exit(fn -> AppEnvironment.signal("-KILL", "-#{other}") end)
+      write_record(context, other, %{"owner" => dead_os_pid(), "keeper" => "<0.1.0>"})
+
+      assert AppEnvironment.close_owned(records_dir: context.records, wait_ms: 100, stop_grace_ms: 200) == :ok
+      refute alive?(live)
+      refute alive?("-#{orphan}")
+      refute alive?("-#{gone}")
+      # Another runner's record is the next start's to sweep, not this runner's to close.
+      assert alive?("-#{other}")
+    end
+
+    test "signal names why kill refused" do
+      assert AppEnvironment.signal("-0", dead_os_pid()) == {:error, :esrch}
+      assert AppEnvironment.signal("-0", "1") == {:error, :eperm}
+      assert {:error, said} = AppEnvironment.signal("-0", "not-a-pid")
+      assert is_binary(said)
+    end
+
+    test "the records are kept in the configured folder, else in the home's" do
+      assert AppEnvironment.records_dir(records_dir: "/r") == "/r"
+      assert AppEnvironment.records_dir([]) == Application.fetch_env!(:symphony_elixir, :app_environment_records_dir)
+    end
+  end
+
+  defp free_port do
+    {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(listener)
+    :gen_tcp.close(listener)
+    port
+  end
+
+  # The shell's pid is the group's: `exec` makes the server that process.
+  defp serving(port, pid_file), do: "echo $$ > #{pid_file}; exec python3 -m http.server #{port} --bind 127.0.0.1 > /dev/null 2>&1"
+
+  defp read_pid(context, name), do: context.workspace |> Path.join(name) |> File.read!() |> String.trim()
+
+  defp alive?(target), do: AppEnvironment.signal("-0", target) == :ok
+
+  defp binds?(port) do
+    case :gen_tcp.listen(port, ip: {127, 0, 0, 1}, reuseaddr: true) do
+      {:ok, listener} -> :gen_tcp.close(listener) == :ok
+      {:error, _reason} -> false
+    end
+  end
+
+  defp record_files(context) do
+    case File.ls(context.records) do
+      {:ok, names} -> for name <- names, String.ends_with?(name, ".json"), do: Path.join(context.records, name)
+      {:error, _reason} -> []
+    end
+  end
+
+  defp write_record(context, pgid, fields) do
+    record = Map.merge(%{"pgid" => pgid, "product" => "Leftover", "command" => "sleep"}, fields)
+    File.mkdir_p!(context.records)
+    File.write!(Path.join(context.records, "#{pgid}.json"), Jason.encode!(record))
+  end
+
+  # A process group of its own, as a keeper's: an Erlang port's process leads its own session.
+  defp start_group(command) do
+    port = Port.open({:spawn_executable, "/bin/sh"}, [:binary, args: ["-c", command]])
+    {:os_pid, pid} = Port.info(port, :os_pid)
+    on_exit(fn -> AppEnvironment.signal("-KILL", "-#{pid}") end)
+    pid
+  end
+
+  defp dead_os_pid do
+    {output, 0} = System.cmd("sh", ["-c", "echo $$"])
+    String.trim(output)
+  end
+
+  # Starts products from a process of their own, which answers once they are ready and then waits.
+  defp start_unlinked(products, options) do
+    test = self()
+
+    holder =
+      spawn(fn ->
+        {:ok, environment} = AppEnvironment.start(products, options)
+        send(test, {:started, environment})
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive {:started, %AppEnvironment{started: [%{keeper: keeper}]}}, 15_000
+    {holder, keeper}
+  end
+
   defp find_keeper(owner) do
     Process.list()
     |> Enum.find(fn pid ->

@@ -4,8 +4,10 @@ defmodule SymphonyElixir.RunnerTest do
   import ExUnit.CaptureIO
   import ExUnit.CaptureLog
 
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Steers, Walk}
+  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket, ReportBuffer, RunApiClient, Steers, Walk}
 
   @fake_run_token "run-token-test-not-a-real-token"
   @fake_claude_token "sk-ant-oat-test-not-a-real-token"
@@ -332,6 +334,33 @@ defmodule SymphonyElixir.RunnerTest do
     task = start_run(context)
     send_line(context.socket, ~s({"type":"cancel"}))
     assert Task.await(task) == {:ended, :cancelled}
+  end
+
+  test "a cancelled run stops the apps its killed walk left running before it ends", context do
+    records = Path.join(context.root, "records")
+    workspace = Path.join(context.root, "workspace")
+    File.mkdir_p!(workspace)
+    test = self()
+    # A server that takes a second to go once told to: the end waits for it, then kills what is left.
+    start = %{"run" => "echo $$ > server.pid; trap 'sleep 1; exit 0' TERM; while :; do sleep 0.1; done", "source" => "test"}
+    server = %Product{name: "Server", kind: :frontend, path: ".", platform: :web, app: %App{start: start, foreground: true, ready: "test -f server.pid"}}
+
+    walk = fn _spec ->
+      {:ok, _environment} = AppEnvironment.start([server], workspace: workspace, log_directory: Path.join(context.root, "logs"), records_dir: records)
+      send(test, :serving)
+      Process.sleep(:infinity)
+    end
+
+    options = Keyword.merge(options(context), walk: walk, close_apps: fn -> AppEnvironment.close_owned(records_dir: records) end)
+    task = Task.async(fn -> Runner.run(argv(context), options) end)
+    assert_receive :serving, 10_000
+    pid = workspace |> Path.join("server.pid") |> File.read!() |> String.trim()
+    assert AppEnvironment.signal("-0", "-#{pid}") == :ok
+
+    send_line(context.socket, ~s({"type":"cancel"}))
+    assert Task.await(task, 15_000) == {:ended, :cancelled}
+    assert AppEnvironment.signal("-0", "-#{pid}") == {:error, :esrch}
+    assert File.ls!(records) == []
   end
 
   test "an answer on the socket reaches the run's question", context do

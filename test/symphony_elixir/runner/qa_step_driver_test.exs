@@ -3,7 +3,10 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.PngFixture
-  alias SymphonyElixir.Runner.QaStepDriver
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.Product.{App, Ui}
+  alias SymphonyElixir.Runner.{QaStepDriver, UiSessions}
 
   # A pass's sessions as `UiSessions` answers: each tool's results from `answers` (a list is one
   # per call, the last one repeating), every call sent to the test as `{:ui, label, kept?, name, arguments}`.
@@ -88,6 +91,38 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert QaStepDriver.launched_pids(driver) == []
 
       assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 1, "output" => "app_not_started: the build failed: exit 65"}}
+      # What the failed start may have started is stopped too.
+      assert [{:head, true, "ui_start_app", _arguments}, {:head, true, "ui_stop_app", %{}}] = calls()
+    end
+
+    test "a build whose adapter closes its stream at hello leaves no process of the app environment it started, and its port binds again", ctx do
+      {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(listener)
+      :gen_tcp.close(listener)
+
+      serve = "echo $$ > server.pid; exec python3 -m http.server #{port} --bind 127.0.0.1 > /dev/null 2>&1"
+      app = %App{start: %{"run" => serve, "source" => "test"}, foreground: true, ready: "http://127.0.0.1:#{port}/"}
+      product = %Product{name: "Symphony server", kind: :frontend, path: ".", platform: :web, app: app, ui: %Ui{target: %{base_url: "http://127.0.0.1:#{port}"}}}
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}], products: [product]}
+      # What `UiSessions.open_session/2` answers when the adapter closed its stream at hello.
+      gone = fn _product -> {:error, {"adapter_fault", "the adapter's session could not open: {:hello_failed, %{code: :adapter_gone, detail: \"the adapter closed its stream\"}}"}} end
+
+      {:ok, sessions} =
+        UiSessions.start_link(
+          manifest: manifest,
+          workspace: ctx.workspace,
+          evidence_directory: Path.join(ctx.root, "evidence"),
+          open_session: gone,
+          app_options: [records_dir: Path.join(ctx.root, "records"), ready_timeout_ms: 10_000]
+        )
+
+      {:ok, driver} = QaStepDriver.start_link(ui_sessions: sessions, target: {1400, 900}, appearance: "dark", workspace: ctx.workspace, open_base: fn _checkout -> {:error, :no_base} end)
+
+      assert {:ok, %{"exit_status" => 1, "output" => "adapter_fault: " <> _detail}} = QaStepDriver.call_tool(driver, "qa_build", %{})
+      pid = ctx.workspace |> Path.join("server.pid") |> File.read!() |> String.trim()
+      refute match?({_output, 0}, System.cmd("kill", ["-0", "--", "-#{pid}"], stderr_to_stdout: true))
+      assert {:ok, listener} = :gen_tcp.listen(port, ip: {127, 0, 0, 1}, reuseaddr: true)
+      :gen_tcp.close(listener)
     end
 
     test "a launch stops the running app, then starts one in the launch settings the product declares, counting the starts", ctx do

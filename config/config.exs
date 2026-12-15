@@ -41,6 +41,9 @@ if config_env() == :test do
     # the flushes of several test processes at once queue on the one disk. A test of the flush
     # itself turns it back on.
     run_store_sync_log: false,
+    # An app environment's records of the apps it started (`SymphonyElixir.Runner.AppEnvironment`)
+    # go to a temp folder of the test run, never the home's.
+    app_environment_records_dir: Path.join(System.tmp_dir!(), "symphony-elixir-test-app-environments-#{System.pid()}-#{System.unique_integer([:positive])}"),
     # The infrastructure secret store's key is held in memory in tests, never in the Keychain
     # (`SymphonyElixir.Infrastructure.Secrets.Store`). Set here: `mix test` boots the app, which
     # starts the store and reads its key, before the helper runs.
