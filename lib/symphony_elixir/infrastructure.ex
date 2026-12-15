@@ -451,13 +451,16 @@ defmodule SymphonyElixir.Infrastructure do
   A host VM's report from an agent started after its recovery step ends the recovery; a machine's
   report records a step its agent could not carry out (`host_vm.last_command`) and decides its host
   VM's recovery (`SymphonyElixir.Infrastructure.HostVm`).
+
+  `credential_id` is the id of the agent credential the report came with: a host that enrolled again
+  since holds another, and the old agent's report is refused (`:unauthorized`).
   """
-  @spec report_host(String.t(), map()) :: {:ok, record()} | error()
-  def report_host(host_id, report) when is_binary(host_id) and is_map(report) do
+  @spec report_host(String.t(), map(), String.t() | nil) :: {:ok, record()} | error()
+  def report_host(host_id, report, credential_id \\ nil) when is_binary(host_id) and is_map(report) do
     now = now()
 
     with {:ok, report} <- read_report(report),
-         {:ok, host} <- fn -> record_report(host_id, report, now) end |> Store.write() |> drop_events() do
+         {:ok, host} <- fn -> record_report(host_id, report, credential_id, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
       RunnerLoss.after_host_report(host, report.runs, now)
       :ok = notify_setup_steps(report.runs)
@@ -1582,7 +1585,8 @@ defmodule SymphonyElixir.Infrastructure do
 
     case {Store.get(Host, owner_id), Store.get(ProviderAccount, owner_id)} do
       {%{} = host, _account} ->
-        Store.update(Host, host.id, agent, now)
+        awaited? = Map.get(host, :operator_access_token_id) == enrolment.secret_id
+        Store.update(Host, host.id, if(awaited?, do: Map.put(agent, :operator_access_token_id, nil), else: agent), now)
 
       {nil, %{} = account} ->
         with {:ok, name} <- name(attrs) do
@@ -1685,10 +1689,13 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
-  defp record_report(host_id, report, now) do
+  defp record_report(host_id, report, credential_id, now) do
     case Store.get(Host, host_id) do
       nil ->
         {:error, {:unknown_host, host_id}}
+
+      %{agent_credential_id: current} when credential_id not in [nil, current] ->
+        {:error, :unauthorized}
 
       host ->
         last_report =
@@ -1697,7 +1704,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> Map.put("status", report.status)
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
-          |> put_present("operator_access", report.operator_access)
+          |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access))
           |> put_present("runs", report.runs)
           |> put_present("agent_started_at", report.agent_started_at)
 

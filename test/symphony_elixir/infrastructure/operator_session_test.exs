@@ -12,6 +12,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     on_exit(fn -> RunStore.clear() end)
     machine = machine!("tony-mac")
     %{host: host_vm, user_data: script} = host_vm!(machine)
+    enrol_agent!(script)
     report_machine!(machine)
     {:ok, public_key} = OperatorKey.ensure_public_key()
     %{machine: machine, host_vm: host_vm, script: script, public_key: public_key}
@@ -26,6 +27,13 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
   defp host_vm!(machine, platform \\ "macos") do
     {:ok, enrolled} = Infrastructure.enrol_host_vm(machine.id, platform: platform)
     enrolled
+  end
+
+  # What the VM's agent does first: it trades the script's token for its credential.
+  defp enrol_agent!(script) do
+    [_, token] = Regex.run(~r{printf '%s' '([^']+)' > /etc/symphony-agent/enrolment-token}, script)
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "symphony-host", agent_version: "0.3.0"})
+    host.agent_credential_id
   end
 
   defp report!(host, fields) do
@@ -153,11 +161,50 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
 
     # Its machine asks for a new VM's script: the old VM's host key is not the new one's.
     report_vm!(context.host_vm, access(context.public_key))
-    host_vm!(context.machine)
+    %{user_data: script} = host_vm!(context.machine)
+    assert refusal("symphony-host") == not_yet
+    enrol_agent!(script)
     assert refusal("symphony-host") == not_yet
     report_vm!(context.host_vm, access(context.public_key))
     assert {:ok, _connection} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
   end
+
+  # The old VM runs, and its agent reports, until the machine replaces it: no heartbeat of it, whatever
+  # its time, gives its host key to the new VM.
+  test "while a VM is replaced, only the agent its last script enrols says its SSH access", context do
+    not_yet = "symphony-host (tony-mac) has not reported its SSH host key yet: try again once its agent reports."
+    old_credential = host!(context).agent_credential_id
+    old_access = access(context.public_key, %{"host_key" => "ssh-ed25519 AAAAold"})
+    new_access = access(context.public_key)
+    report = fn access, credential -> Infrastructure.report_host(context.host_vm.id, %{"status" => "live", "agent_arch" => "darwin-arm64", "operator_access" => access}, credential) end
+
+    # Two scripts: the first VM's making failed, and the machine asked again.
+    %{user_data: first} = host_vm!(context.machine)
+    %{user_data: last} = host_vm!(context.machine)
+    assert {:ok, _host} = report.(old_access, old_credential)
+    assert refusal("symphony-host") == not_yet
+
+    first_credential = enrol_agent!(first)
+    assert {:ok, _host} = report.(old_access, first_credential)
+    assert refusal("symphony-host") == not_yet
+
+    # A report on its way as the new agent enrols is the old agent's still.
+    new_credential = enrol_agent!(last)
+    assert report.(old_access, first_credential) == {:error, :unauthorized}
+    assert refusal("symphony-host") == not_yet
+
+    assert {:ok, _host} = report.(new_access, new_credential)
+    assert {:ok, %{host_key: @host_key}} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+  end
+
+  # A script that could not be minted replaces no VM.
+  test "a refused script leaves the VM its SSH access", context do
+    report_vm!(context.host_vm, access(context.public_key))
+    assert {:error, _reason} = Infrastructure.enrol_host_vm(context.machine.id, platform: "macos", agent_url: "ftp://x/agent")
+    assert {:ok, _connection} = Infrastructure.start_operator_session("symphony-host", nil, "tony")
+  end
+
+  defp host!(%{host_vm: %{id: id}}), do: Enum.find(Infrastructure.list_hosts(), &(&1.id == id))
 
   test "what the ledger could not hold opens no session", context do
     report_vm!(context.host_vm, access(context.public_key))

@@ -28,6 +28,8 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   @person_max 200
   @started "infrastructure.operator_session_started"
   @ended "infrastructure.operator_session_ended"
+  # In place of the access of a VM being made, until its agent reports it.
+  @awaited %{"awaited" => true}
   @key_pattern ~r/\A(ssh-ed25519 [A-Za-z0-9+\/]+=*)(?: |\z)/
 
   @typedoc "What the CLI runs `ssh` with. `key_file` is a path on the machine Symphony runs on."
@@ -111,7 +113,14 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   """
   @spec forget_access(map() | nil) :: map() | nil
   def forget_access(nil), do: nil
-  def forget_access(last_report), do: Map.put(last_report, "operator_access", %{"awaited" => true})
+  def forget_access(last_report), do: Map.put(last_report, "operator_access", @awaited)
+
+  @doc """
+  The access of `host` that counts of what its agent `reported`: none while the host awaits the agent
+  its last script enrols (`operator_access_token_id`), since one that reports then is the old VM's.
+  """
+  @spec accept_report(map(), map() | nil) :: map() | nil
+  def accept_report(host, reported), do: if(Map.get(host, :operator_access_token_id), do: @awaited, else: reported)
 
   defp recordable(what, text, max) do
     cond do

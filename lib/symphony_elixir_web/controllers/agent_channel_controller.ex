@@ -148,7 +148,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   def report(conn, params) do
     was_ready = claude_code_ready?(Infrastructure.host_capacity(conn.assigns.host.id))
 
-    case Infrastructure.report_host(conn.assigns.host.id, params) do
+    case Infrastructure.report_host(conn.assigns.host.id, params, conn.assigns.host.agent_credential_id) do
       {:ok, %{kind: "machine"} = host} ->
         json(conn, %{
           host_id: host.id,
