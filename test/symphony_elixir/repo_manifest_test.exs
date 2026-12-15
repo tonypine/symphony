@@ -123,10 +123,10 @@ defmodule SymphonyElixir.RepoManifestTest do
 
       assert {:ok, %RepoManifest{products: [product]}} = RepoManifest.parse(v6([mac]))
       assert product.ui.target == %{bundle_id: "dev.app", build: "qa app", update: %{"feed_url_env" => "APP_UPDATE_URL", "relaunch_env" => "APP_UPDATE_OPEN"}}
-      assert product.catalog.draw_args == ["--shot", "{component}", "--out", "{out}"]
+      assert [%Product.Catalog{draw_args: ["--shot", "{component}", "--out", "{out}"]}] = product.catalogs
 
       assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {target: {update: {feed_url_env: X}}}}"]))
-      assert {:ok, %RepoManifest{products: [%Product{catalog: %Product.Catalog{draw_args: []}}]}} = RepoManifest.parse(v6([@mac <> ", catalog: {kind: gallery, launch_args: []}}"]))
+      assert {:ok, %RepoManifest{products: [%Product{catalogs: [%Product.Catalog{draw_args: []}]}]}} = RepoManifest.parse(v6([@mac <> ", catalog: {kind: gallery, launch_args: []}}"]))
     end
 
     test "a macOS target names its QA root: the variable, its element report and its request logs, each inside the folder" do
@@ -257,6 +257,61 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert RepoManifest.placement(web_only, :qa) == [{:linux, %{}}]
     end
 
+    test "a run placed by its change goes where the parts it reaches run, never by the whole repository" do
+      {:ok, manifest} =
+        RepoManifest.parse("""
+        version: 7
+        status: empty
+        toolchain:
+          host: linux
+          lint:
+            - {name: swiftlint, check: swiftlint, files: ["mac/**/*.swift"], hosts: [macos], cost: fast, tool: other, source: Makefile}
+        parts:
+          - {id: api, kind: service, platforms: [linux], paths: [api], delivery: deploy}
+          - {id: kit, kind: library, platforms: [macos], paths: [kit]}
+          - {id: mac, kind: client, platforms: [macos], paths: [mac], uses: [kit], delivery: release, app: {host: macos, start: {run: open M.app, source: Makefile}, ready: 'http://127.0.0.1:4000/'}}
+          - {id: droid, kind: client, platforms: [android], paths: [droid], delivery: store}
+          - {id: cli, kind: client, paths: [cli], delivery: release}
+        connections:
+          - {from: mac, to: api, protocol: http}
+        scenarios:
+          - {id: mac-e2e, covers: [mac], tool: xcuitest, run: make e2e, needs: [desktop], test_files: ["mac/UITests/**"], source: Makefile}
+          - {id: droid-e2e, covers: [droid], tool: maestro, run: maestro test, needs: [emulator], test_files: ["droid/flows/**"], source: Makefile}
+        """)
+
+      # With no change to read, the repository's placement: its emulator suite decides first.
+      repository_wide = RepoManifest.placement(manifest, :implementation)
+      assert RepoManifest.placement(manifest, :implementation, files: []) == repository_wide
+      assert [{:linux, %{"android-emulator" => "kvm"}} | _rest] = RepoManifest.placement(manifest, :implementation)
+
+      # A backend change, a command line change and docs go to Linux; the app's QA pass is the Mac's.
+      for files <- [["api/server.ts"], ["cli/main.go"], ["README.md"]],
+          do: assert(RepoManifest.placement(manifest, :implementation, files: files) == [{:linux, %{}}], inspect(files))
+
+      # The app's suite reached through its library, a macOS-only part or check, the emulator's suite.
+      assert RepoManifest.placement(manifest, :rework, files: ["kit/Row.swift"]) == [{:macos, %{"desktop" => true}}]
+      assert RepoManifest.placement(manifest, :implementation, files: ["droid/Main.kt"]) |> hd() |> elem(1) |> Map.has_key?("android-emulator")
+      {:ok, no_suite} = RepoManifest.from_document(Map.put(manifest.raw, "scenarios", []))
+      assert RepoManifest.placement(no_suite, :implementation, files: ["kit/Row.swift"]) == [{:macos, %{}}]
+      {:ok, no_kit_platform} = RepoManifest.from_document(%{no_suite.raw | "parts" => Enum.map(no_suite.raw["parts"], &Map.delete(&1, "platforms"))})
+      assert RepoManifest.placement(no_kit_platform, :implementation, files: ["mac/View.swift"]) == [{:macos, %{}}]
+      assert RepoManifest.placement(no_kit_platform, :implementation, files: ["kit/Row.swift"]) == [{:linux, %{}}]
+
+      # A change to the map itself may change every check: the repository's placement.
+      assert RepoManifest.placement(manifest, :implementation, files: [".symphony/manifest.yml"]) == repository_wide
+
+      # A run that is not a coding run keeps its kind's placement.
+      assert RepoManifest.placement(manifest, :landing, files: ["api/server.ts"]) == RepoManifest.placement(manifest, :landing)
+
+      # QA: each pass's platform, as an atom or as a run spec carries it.
+      mac_pass = %{part: "mac", platform: :macos, catalogs: []}
+      assert RepoManifest.placement(manifest, :qa, qa_passes: [mac_pass]) == [{:macos, %{"desktop" => true}}]
+      assert RepoManifest.placement(manifest, :qa, qa_passes: [%{"part" => "kit", "platform" => "macos"}]) == [{:macos, %{}}]
+      assert [{:linux, %{"android-emulator" => "kvm"}} | _rest] = RepoManifest.placement(manifest, :qa, qa_passes: [%{"part" => "droid", "platform" => "android"}])
+      cli_pass = %{part: "cli", platform: nil, catalogs: []}
+      assert RepoManifest.placement(manifest, :qa, qa_passes: [cli_pass]) == [{:linux, %{}}]
+    end
+
     test "a manifest with no Android product keeps its host kind for every run, QA included" do
       assert {:ok, manifest} = RepoManifest.parse(v6([@mac <> "}"]))
       assert RepoManifest.placement(manifest, :qa) == [{:linux, %{}}]
@@ -296,7 +351,7 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert Enum.map(manifest.products, & &1.name) == ["symphony-server", "symphony-cli", "symphony-app", "symphony-gallery"]
       assert %Product{kind: :catalog, platform: :macos} = Enum.find(manifest.products, &(&1.name == "symphony-gallery"))
       app = Enum.find(manifest.products, &(&1.name == "symphony-app"))
-      assert %Product.Catalog{kind: :gallery, product: "symphony-gallery", draw_args: ["--shot" | _]} = app.catalog
+      assert [%Product.Catalog{kind: :gallery, product: "symphony-gallery", draw_args: ["--shot" | _]}] = app.catalogs
       assert %Product.Ui{adapter: "macos-appium", target: %{bundle_id: "com.tonypine.symphony.bar"}} = app.ui
       assert {:ok, [%Product{name: "symphony-server"}, %Product{name: "symphony-app"}]} = RepoManifest.app_order(manifest, "symphony-app")
       assert RepoManifest.placement(manifest, :implementation) == [{:macos, %{"desktop" => true}}]
@@ -313,7 +368,7 @@ defmodule SymphonyElixir.RepoManifestTest do
   end
 
   describe "products from the map's parts" do
-    test "a client's catalog is the catalog part showing it or a library it uses, on a platform they share, or any platform" do
+    test "a client's catalogs are every catalog part showing it or a library it uses, on a platform they share, or any platform" do
       yaml = """
       version: 7
       status: empty
@@ -322,6 +377,7 @@ defmodule SymphonyElixir.RepoManifestTest do
         - {id: web, kind: client, platforms: [web], paths: [apps/web], uses: [ui-kit], delivery: deploy}
         - {id: mac, kind: client, platforms: [macos], paths: [apps/mac], uses: [ui-kit], delivery: release}
         - {id: stories, kind: catalog, paths: [catalog], catalogs: [ui-kit], delivery: none, catalog: {kind: storybook, url_template: "http://s/{component}"}}
+        - {id: screens, kind: catalog, platforms: [web], paths: [screens], catalogs: [web], delivery: none, catalog: {kind: url, url_template: "http://w/{component}"}}
         - {id: db, kind: database, paths: [db], ships_with: web}
       """
 
@@ -329,14 +385,43 @@ defmodule SymphonyElixir.RepoManifestTest do
       by_name = Map.new(manifest.products, &{&1.name, &1})
 
       stories = %Product.Catalog{kind: :storybook, product: "stories", url_template: "http://s/{component}"}
-      assert %Product{kind: :frontend, platform: :web, catalog: ^stories} = by_name["web"]
-      assert %Product{catalog: %Product.Catalog{product: "stories"}} = by_name["mac"]
-      assert %Product{kind: :catalog, catalog: nil} = by_name["stories"]
+      assert %Product{kind: :frontend, platform: :web, catalogs: [^stories, screens]} = by_name["web"]
+      assert %Product.Catalog{product: "screens"} = screens
+      assert %Product{catalogs: [%Product.Catalog{product: "stories"}]} = by_name["mac"]
+      assert %Product{kind: :catalog, catalogs: []} = by_name["stories"]
       refute Map.has_key?(by_name, "db")
 
       web_only = String.replace(yaml, "{id: stories, kind: catalog, paths", "{id: stories, kind: catalog, platforms: [web], paths")
       {:ok, manifest} = RepoManifest.parse(web_only)
-      assert %Product{catalog: nil} = Enum.find(manifest.products, &(&1.name == "mac"))
+      assert %Product{catalogs: []} = Enum.find(manifest.products, &(&1.name == "mac"))
+    end
+
+    test "a part on several platforms keeps its ui on each, and a pass drives it on one" do
+      yaml = """
+      version: 7
+      status: empty
+      parts:
+        - id: app
+          kind: client
+          platforms: [macos, android, web]
+          paths: [app]
+          delivery: release
+          ui:
+            macos: {app_id: dev.app.mac}
+            android: {app_id: dev.app.android}
+      """
+
+      {:ok, %RepoManifest{products: [app]}} = RepoManifest.parse(yaml)
+      assert %Product{platform: nil, ui: nil} = app
+      assert %{macos: %Product.Ui{target: %{bundle_id: "dev.app.mac"}}, web: %Product.Ui{}} = app.ui_by_platform
+      assert %Product.Ui{target: %{app_package: "dev.app.android"}} = app.ui_by_platform.android
+
+      on_android = Product.get_on_platform(app, :android)
+      assert %Product{platform: :android, ui: %Product.Ui{target: %{app_package: "dev.app.android"}}} = on_android
+      assert %Product{platform: :ios, ui: nil} = Product.get_on_platform(app, :ios)
+      assert Product.get_on_platform(app, nil) == app
+      mac = Product.get_on_platform(app, :macos)
+      assert Product.get_on_platform(mac, :macos) == mac
     end
   end
 

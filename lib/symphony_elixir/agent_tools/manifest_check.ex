@@ -84,7 +84,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       path = Path.join(workspace, @manifest_path)
 
       case File.read(path) do
-        {:ok, yaml} -> {:ok, checked(RepoManifest.parse(yaml, tree: tracked_files(workspace)), context)}
+        {:ok, yaml} -> {:ok, checked(RepoManifest.parse(yaml, tree: tracked_files(workspace), read_file: &File.read(Path.join(workspace, &1))), context)}
         {:error, :enoent} -> {:ok, rejected([%{"at" => @manifest_path, "problem" => "the workspace has no such file: Symphony reads the manifest from this path at the repository root"}])}
         {:error, reason} -> {:ok, rejected([%{"at" => @manifest_path, "problem" => "the file cannot be read (#{:file.format_error(reason)})"}])}
       end

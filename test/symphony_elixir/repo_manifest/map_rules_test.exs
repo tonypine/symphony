@@ -141,10 +141,17 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       assert {:ok, _manifest} = load(put_part(@map, "ui-kit", &Map.delete(&1, "platforms")))
     end
 
-    test "two clients with one app id on a platform; a catalog may share the app's" do
+    test "two parts with one app id on a platform, unless one names the program it runs inside the other's bundle" do
       admin = %{"id" => "admin", "kind" => "client", "platforms" => ["web"], "paths" => ["apps/admin"], "delivery" => "deploy", "ui" => %{"web" => %{"app_id" => "http://127.0.0.1:3000"}}}
-      assert refused(parts(@map, &(&1 ++ [admin]))) == "#/parts/7/ui/web/app_id: admin and web are both http://127.0.0.1:3000 on web; each client's app is its own"
-      assert {:ok, _manifest} = load(put_part(@map, "storybook", &Map.put(&1, "ui", %{"web" => %{"app_id" => "http://127.0.0.1:3000"}})))
+
+      assert refused(parts(@map, &(&1 ++ [admin]))) ==
+               "#/parts/7/ui/web/app_id: admin and web are both http://127.0.0.1:3000 on web; each part's app is its own (one launched through the other's bundle names the program it runs, target.executable)"
+
+      shared = &Map.put(&1, "ui", %{"web" => %{"app_id" => "http://127.0.0.1:3000"}})
+      assert refused(put_part(@map, "storybook", shared)) =~ "#/parts/4/ui/web/app_id: storybook and web are both http://127.0.0.1:3000 on web"
+
+      helper = &Map.put(&1, "ui", %{"web" => %{"app_id" => "http://127.0.0.1:3000", "target" => %{"executable" => "storybook"}}})
+      assert {:ok, _manifest} = load(put_part(@map, "storybook", helper))
     end
 
     test "a from>to listed twice, and a connection with no protocol" do
@@ -186,6 +193,38 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
     test "a workflow no ci entry, scenario or unmapped path lists" do
       {:ok, manifest} = load(Map.put(@map, "unmapped", [%{"what" => "a release script", "source" => "scripts/release.sh", "reason" => "r", "paths" => ["scripts"]}]))
       assert tree_problems(manifest, @tree) == ["#/ci: the workflow .github/workflows/release.yml is no ci entry's workflow, no scenario's and not unmapped; list the checks it runs"]
+    end
+
+    test "a job of a workflow pull requests run that no ci entry names, when its entries name jobs", %{manifest: manifest} do
+      workflow = """
+      on: {pull_request: {}, push: {branches: [main]}}
+      jobs:
+        ci: {runs-on: ubuntu-latest}
+        windows: {runs-on: windows-latest}
+        reused: {uses: ./.github/workflows/smoke.yml}
+        elsewhere: {uses: ./.github/workflows/other.yml}
+      """
+
+      read = fn ".github/workflows/ci.yml" -> {:ok, workflow} end
+      assert {:error, {:invalid, problems}} = RepoManifest.check_tree(manifest, @tree, read)
+
+      assert problems == [
+               "#/ci: the job elsewhere of .github/workflows/ci.yml runs on pull requests and is no ci entry's job; list the check it runs",
+               "#/ci: the job windows of .github/workflows/ci.yml runs on pull requests and is no ci entry's job; list the check it runs"
+             ]
+
+      # A job a ci entry names, a called workflow the map lists (a scenario's here), and a workflow
+      # pushes alone run are each fine.
+      for on <- ["push", "[push, workflow_dispatch]", "{push: {branches: [main]}}"],
+          do: assert(:ok = RepoManifest.check_tree(manifest, @tree, fn _file -> {:ok, "on: #{on}\njobs: {ci: {}, windows: {}}"} end))
+
+      assert :ok = RepoManifest.check_tree(manifest, @tree, fn _file -> {:ok, "on: pull_request\njobs: {ci: {}}"} end)
+      assert :ok = RepoManifest.check_tree(manifest, @tree, fn _file -> {:ok, ": not yaml"} end)
+      assert :ok = RepoManifest.check_tree(manifest, @tree, fn _file -> {:error, :enoent} end)
+      assert :ok = RepoManifest.check_tree(manifest, @tree, fn _file -> {:ok, "jobs: {ci: {}, windows: {}}"} end)
+      # With nothing to read the workflows with, their jobs are not checked.
+      assert :ok = MapRules.check_tree(@map, @tree)
+      assert {:error, {:invalid, [_windows]}} = RepoManifest.check_tree(manifest, @tree, fn _file -> {:ok, "on: [pull_request_target]\njobs: {ci: {}, windows: {}}"} end)
     end
 
     test "a path, test glob or workflow that matches no file", %{manifest: manifest} do

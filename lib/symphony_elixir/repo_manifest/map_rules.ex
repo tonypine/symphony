@@ -19,13 +19,16 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
       an external part, `service` only on a database, cache or queue, `catalog` only on a catalog
       or a client;
     * a catalog shares a platform with each part it shows (no platforms: all of them);
-    * a client's `app_id` is its own on each platform;
+    * a client's or catalog's `app_id` is its own on each platform, unless its `ui.target.executable`
+      names the program it runs inside the bundle it shares (a gallery launched through its app);
     * each `from>to` appears once, and has a `protocol`;
     * no two parts claim the same path.
 
   `check_tree/2` holds at a push and in `manifest_check`, against the files the repository tracks:
   every file has exactly one owner (`SymphonyElixir.RepoManifest.Ownership`); every CI workflow
-  (`.github/workflows/*.yml`) is a `ci` entry's `workflow`, a scenario's or an `unmapped` path;
+  (`.github/workflows/*.yml`) is a `ci` entry's `workflow`, a scenario's or an `unmapped` path; in
+  a workflow pull requests run whose `ci` entries name jobs, every job is one's `job` (or calls a
+  workflow a `ci` entry names), so a check is never left out by being listed beside its workflow;
   every part's and `shared` entry's path, and every scenario's `test_files` and `workflow`, matches
   a file.
 
@@ -60,13 +63,19 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
     if problems == [], do: :ok, else: {:error, problems}
   end
 
-  @doc "The map rules that read the files the repository tracks, `files` (paths from its root; see the moduledoc)."
-  @spec check_tree(map(), [String.t()]) :: :ok | {:error, [String.t()]}
-  def check_tree(document, files) do
+  @doc """
+  The map rules that read the files the repository tracks, `files` (paths from its root; see the
+  moduledoc). `read_file` reads one of them (`{:ok, text}`), for the jobs of its CI workflows; a
+  workflow it cannot read is checked by its file alone.
+  """
+  @spec check_tree(map(), [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()})) ::
+          :ok | {:error, [String.t()]}
+  def check_tree(document, files, read_file \\ fn _file -> {:error, :not_read} end) do
     claims = claims(document)
 
     problems =
-      ownership_problems(claims, files, document) ++ workflow_problems(document, files) ++ stale_claims(document, files)
+      ownership_problems(claims, files, document) ++
+        workflow_problems(document, files) ++ job_problems(document, files, read_file) ++ stale_claims(document, files)
 
     if problems == [], do: :ok, else: {:error, problems}
   end
@@ -259,12 +268,18 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   end
 
   defp app_id_problems(parts) do
-    for({%{"kind" => "client"} = part, index} <- parts, {platform, %{"app_id" => app_id}} <- Enum.sort(part["ui"] || %{}), do: {{platform, app_id}, {part["id"], index, platform}})
+    for(
+      {%{"kind" => kind} = part, index} <- parts,
+      kind in ["client", "catalog"],
+      {platform, %{"app_id" => app_id} = ui} <- Enum.sort(part["ui"] || %{}),
+      do: {{platform, app_id, get_in(ui, ["target", "executable"])}, {part["id"], index, platform}}
+    )
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Enum.filter(fn {_key, owners} -> length(owners) > 1 end)
     |> Enum.sort()
-    |> Enum.map(fn {{platform, app_id}, [{first, _first_index, _platform} | [{id, index, _} | _rest]]} ->
-      "#/parts/#{index}/ui/#{platform}/app_id: #{id} and #{first} are both #{app_id} on #{platform}; each client's app is its own"
+    |> Enum.map(fn {{platform, app_id, _executable}, [{first, _first_index, _platform} | [{id, index, _} | _rest]]} ->
+      "#/parts/#{index}/ui/#{platform}/app_id: #{id} and #{first} are both #{app_id} on #{platform}; each part's app is its own " <>
+        "(one launched through the other's bundle names the program it runs, target.executable)"
     end)
   end
 
@@ -322,6 +337,43 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
       "#/ci: the workflow #{file} is no ci entry's workflow, no scenario's and not unmapped; list the checks it runs"
     end
   end
+
+  # A workflow a pull request runs whose `ci` entries name its jobs has each job named, or calling
+  # a workflow a `ci` entry or a scenario names (a reusable workflow's jobs are that workflow's).
+  defp job_problems(document, files, read_file) do
+    entries = for {check, _index} <- indexed(document["ci"]), is_binary(check["workflow"]), do: check
+    scenario_workflows = for {scenario, _index} <- indexed(document["scenarios"]), is_binary(scenario["workflow"]), do: scenario["workflow"]
+    workflows = MapSet.new(Enum.map(entries, & &1["workflow"]) ++ scenario_workflows)
+    jobs_named = Enum.group_by(entries, & &1["workflow"], & &1["job"])
+
+    for file <- files,
+        jobs = Map.get(jobs_named, file, []),
+        jobs != [] and Enum.all?(jobs, &is_binary/1),
+        {:ok, workflow} <- [read_workflow(read_file, file)],
+        pull_request?(workflow["on"] || workflow[true]),
+        {job, definition} <- Enum.sort(workflow["jobs"] || %{}),
+        job not in jobs,
+        not called_workflow_listed?(definition, workflows) do
+      "#/ci: the job #{job} of #{file} runs on pull requests and is no ci entry's job; list the check it runs"
+    end
+  end
+
+  defp read_workflow(read_file, file) do
+    with {:ok, text} <- read_file.(file),
+         {:ok, %{} = workflow} <- YamlElixir.read_from_string(text) do
+      {:ok, workflow}
+    else
+      _unreadable -> :error
+    end
+  end
+
+  defp pull_request?(triggers) when is_binary(triggers), do: triggers in ["pull_request", "pull_request_target"]
+  defp pull_request?(triggers) when is_list(triggers), do: Enum.any?(triggers, &pull_request?/1)
+  defp pull_request?(%{} = triggers), do: triggers |> Map.keys() |> pull_request?()
+  defp pull_request?(_none), do: false
+
+  defp called_workflow_listed?(%{"uses" => "./" <> called}, workflows), do: MapSet.member?(workflows, called)
+  defp called_workflow_listed?(_definition, _workflows), do: false
 
   defp stale_claims(document, files) do
     parts = for {part, index} <- indexed(document["parts"]), path <- part["paths"] || [], do: {"#/parts/#{index}/paths", part["id"], path}

@@ -3,7 +3,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
 
   alias SymphonyElixir.RemoteRuns.QaProducts
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Command, LaunchSettings, Part, Product, Scenario, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Command, LaunchSettings, Part, Product, Reach, Scenario, Toolchain}
   alias SymphonyElixir.Runner.{AppServices, QaSteps}
   alias SymphonyElixir.StepList
 
@@ -100,13 +100,16 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
     # from the products it replaced (the SY-60 gap: nothing tested the consumers against this file).
     test "every consumer answers from the real map", %{manifest: manifest} do
       # QA: the pass drives the app, never the gallery, and opens on the app's pages.
-      assert {:ok, "mac-app"} = QaSteps.pass_product(manifest)
+      assert {:ok, "mac-app"} = QaSteps.pass_product(manifest, [%{part: "mac-app", platform: :macos, catalogs: ["gallery"]}])
       assert "inbox" in QaSteps.pages(manifest, "mac-app")
       app = Enum.find(manifest.products, &(&1.name == "mac-app"))
       assert %Product.Ui{adapter: "macos-appium", target: %{bundle_id: "com.tonypine.symphony.bar"}} = app.ui
-      assert %Product.Catalog{kind: :gallery, product: "gallery"} = app.catalog
+      assert [%Product.Catalog{kind: :gallery, product: "gallery"}] = app.catalogs
       assert LaunchSettings.values(app, "appearance") == ["dark", "light"]
-      assert %Product{kind: :catalog, ui: %Product.Ui{target: %{build: "qa app"}}} = Enum.find(manifest.products, &(&1.name == "gallery"))
+      # The gallery is launched from the QA app's bundle but is its own program, never Symphony.app.
+      gallery = Enum.find(manifest.products, &(&1.name == "gallery"))
+      assert %Product{kind: :catalog, ui: %Product.Ui{target: %{build: "qa app", executable: "Contents/Helpers/SymphonyGallery"}}} = gallery
+      refute Map.has_key?(app.ui.target, :executable)
       assert QaProducts.prompt_section(manifest) =~ "**mac-app**, driven by `macos-appium`"
       refute QaProducts.prompt_section(manifest) =~ "**gallery**"
 
@@ -117,9 +120,38 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert RepoManifest.macos_app_needs_server?(manifest)
       assert AppServices.needed(manifest) == []
 
-      # Placement: the app's desktop suite and the app QA drives both need a Mac's desktop.
+      # Placement with no change to read (a fresh branch): the repository's, the app's desktop suite.
       assert RepoManifest.placement(manifest, :implementation) == [{:macos, %{"desktop" => true}}]
       assert RepoManifest.placement(manifest, :qa) == [{:macos, %{"desktop" => true}}]
+
+      # What each kind of change reaches, the QA passes it gets, where its runs go and the services they start.
+      mac_pass = %{part: "mac-app", platform: :macos, catalogs: []}
+      cli_pass = %{part: "cli", platform: nil, catalogs: []}
+
+      for {files, parts, passes, coding_host} <- [
+            # A backend file: its clients through their connections; its coding run on Linux.
+            {["lib/symphony_elixir/orchestrator.ex"], ~w(server cli runner run-store host-agent mac-app github), [cli_pass, mac_pass], [linux: %{}]},
+            # The UI library: the app, with the gallery as the pass's instrument; the app's suite needs a desktop.
+            {["macos/Sources/SymphonyBarUI/Row.swift"], ~w(ui-library mac-app gallery), [%{mac_pass | catalogs: ["gallery"]}], [macos: %{"desktop" => true}]},
+            # The gallery alone: machine checks only (it builds, its stories render), on a Mac.
+            {["macos/Gallery/RowStories.swift"], ~w(gallery), [], [macos: %{}]},
+            # The runner, on Linux and macOS: no client, Linux.
+            {["lib/symphony_elixir/runner/walk.ex"], ~w(runner host-agent), [], [linux: %{}]},
+            {["docs/configuration.md"], [], [], [linux: %{}]}
+          ] do
+        reach = Reach.trace(manifest, files)
+        assert {reach.parts, reach.qa_passes, reach.unowned_files} == {parts, passes, []}, inspect(files)
+        assert RepoManifest.placement(manifest, :implementation, files: files) == coding_host, inspect(files)
+        assert reach.catalogs == Enum.filter(["gallery"], &(&1 in parts)), inspect(files)
+      end
+
+      # QA goes where its passes' clients run: the app's on a Mac's desktop, the command line's on Linux.
+      assert RepoManifest.placement(manifest, :qa, qa_passes: [mac_pass]) == [{:macos, %{"desktop" => true}}]
+      assert RepoManifest.placement(manifest, :qa, qa_passes: [cli_pass]) == [{:linux, %{}}]
+
+      # Only the services of the clients a pass drives start; Symphony's app needs its server, no container.
+      assert AppServices.needed(manifest, ["mac-app"]) == []
+      assert AppServices.needed(manifest, ["cli"]) == []
 
       # The End-to-end tests step: the app's suite runs for the app and the library it uses, for its
       # own files and for the manifest; never for the gallery alone, the server or the docs.

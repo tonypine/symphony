@@ -83,7 +83,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   defp product_entry(%Product{name: name} = product) do
     case adapter_name(product) do
       nil -> "- **#{name}**: no UI adapter drives it; start it with `ui_start_app` and use it as its other products do.\n"
-      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> gap_lines(product_gaps(gaps(adapter), product)) <> catalog_line(product.catalog)
+      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> gap_lines(product_gaps(gaps(adapter), product)) <> catalog_lines(product.catalogs)
     end
   end
 
@@ -98,10 +98,16 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   defp product_gaps(gaps, _product), do: gaps
 
-  defp catalog_line(nil), do: "  - Catalog: none.\n"
+  defp catalog_lines([]), do: "  - Catalog: none.\n"
 
-  defp catalog_line(%Product.Catalog{kind: kind, product: product}) do
+  defp catalog_lines([%Product.Catalog{kind: kind, product: product}]) do
     drawn_by = if is_binary(product), do: ", drawn by #{product}", else: ""
     "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `ui_catalog_list`; open one with `ui_open` `{component, state}`.\n"
+  end
+
+  defp catalog_lines(catalogs) do
+    "  - Catalogs: " <>
+      Enum.map_join(catalogs, ", ", &"a #{&1.kind} drawn by #{&1.product}") <>
+      ". Name the one to use (`catalog`) in `ui_catalog_list`, `ui_catalog_draw` and `ui_open` `{component, state}`.\n"
   end
 end

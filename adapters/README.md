@@ -43,6 +43,10 @@ to `registry.yml`.
   in the run's workspace. `install {build}` installs that artifact once Symphony has built it.
 - `target.app_path`: the artifact of the build the product's `ui.target.build` names, the app the
   session starts.
+- `target.executable`: the program the target runs, inside its app's bundle, when it is launched
+  from another product's bundle (`Contents/Helpers/SymphonyGallery`, the gallery inside the QA app
+  build): `macos-appium` refuses a process whose executable is not that program, so the target is
+  never mistaken for the app whose bundle id it shares.
 - `target.qa_root`: the folder a QA-mode launch of the app writes its own reports in, when the
   product has one: the variable the app reads its path from (`env`), its element report
   (`element_report`, `{pid}` filled in) and its request logs (`request_logs`). The adapter sets that

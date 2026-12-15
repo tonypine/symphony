@@ -612,22 +612,23 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          {:ok, yaml} <- run_git(["show", "#{ref}:#{@manifest_path}"], workspace, opts),
          {:ok, listed} <- run_git(["ls-tree", "-r", "--name-only", ref], workspace, opts) do
       files = String.split(listed, "\n", trim: true)
-      manifest_problems(String.trim(changed) != "", yaml, files)
+      read_file = fn file -> run_git(["show", "#{ref}:#{file}"], workspace, opts) end
+      manifest_problems(String.trim(changed) != "", yaml, {files, read_file})
     else
       _removed_or_unreadable -> :ok
     end
   end
 
-  defp manifest_problems(true = _changed, yaml, files) do
-    case RepoManifest.parse(yaml, tree: files) do
+  defp manifest_problems(true = _changed, yaml, {files, read_file}) do
+    case RepoManifest.parse(yaml, tree: files, read_file: read_file) do
       {:ok, _manifest} -> :ok
       {:error, {:invalid, problems}} -> {:error, {:manifest_invalid, problems}}
     end
   end
 
-  defp manifest_problems(false = _changed, yaml, files) do
+  defp manifest_problems(false = _changed, yaml, {files, read_file}) do
     with {:ok, manifest} <- RepoManifest.parse(yaml),
-         {:error, {:invalid, problems}} <- RepoManifest.check_tree(manifest, files) do
+         {:error, {:invalid, problems}} <- RepoManifest.check_tree(manifest, files, read_file) do
       {:error, {:manifest_invalid, problems}}
     else
       _taken_or_not_this_guards -> :ok

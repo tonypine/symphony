@@ -25,9 +25,10 @@ defmodule SymphonyElixir.RepoManifest do
   """
 
   alias SymphonyElixir.{GitConfigCommands, RunKind}
-  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Product, Scenario, Schema, Upgrade}
+  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade}
 
   @manifest_path ".symphony/manifest.yml"
+  @coding_kinds RunKind.coding_kinds()
 
   # Where an Android emulator runs, best first: KVM in a Linux host VM on the Windows machine's
   # Hyper-V, then KVM in OrbStack's Linux VM on a Mac, then the Mac's own Hypervisor.framework.
@@ -160,29 +161,31 @@ defmodule SymphonyElixir.RepoManifest do
   @doc """
   The manifest YAML text holds (see the moduledoc). `opts`: `tree:`, the files the repository
   tracks (paths from its root), against which a manifest written as v7 is also checked
-  (`SymphonyElixir.RepoManifest.MapRules.check_tree/2`), as a push and `manifest_check` check it.
+  (`SymphonyElixir.RepoManifest.MapRules.check_tree/3`), as a push and `manifest_check` check it;
+  `read_file:` reads one of them (`{:ok, text}`), for the jobs of its CI workflows.
   """
   @spec parse(String.t(), keyword()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
   def parse(yaml, opts \\ []) when is_binary(yaml) do
     with {:ok, document} <- decode(yaml),
          {:ok, manifest} <- load(document, fn -> {:ok, nil} end),
-         :ok <- tree(manifest, Keyword.get(opts, :tree)),
+         :ok <- tree(manifest, Keyword.get(opts, :tree), Keyword.get(opts, :read_file)),
          do: {:ok, manifest}
   end
 
   @doc """
   The problems of a loaded `manifest`'s map against `files`, the files the repository tracks
-  (`SymphonyElixir.RepoManifest.MapRules.check_tree/2`); none for a manifest upgraded from an older
+  (`SymphonyElixir.RepoManifest.MapRules.check_tree/3`, `read_file` reading one of them); none for a manifest upgraded from an older
   version, whose map was never written.
   """
-  @spec check_tree(t, [String.t()]) :: :ok | {:error, {:invalid, [String.t()]}}
-  def check_tree(%__MODULE__{} = manifest, files) when is_list(files), do: tree(manifest, files)
+  @spec check_tree(t, [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()}) | nil) ::
+          :ok | {:error, {:invalid, [String.t()]}}
+  def check_tree(%__MODULE__{} = manifest, files, read_file \\ nil) when is_list(files), do: tree(manifest, files, read_file)
 
-  defp tree(_manifest, nil), do: :ok
-  defp tree(%__MODULE__{raw: %{"upgraded_from" => _version}}, _files), do: :ok
+  defp tree(_manifest, nil, _read_file), do: :ok
+  defp tree(%__MODULE__{raw: %{"upgraded_from" => _version}}, _files, _read_file), do: :ok
 
-  defp tree(%__MODULE__{raw: raw}, files) do
-    case MapRules.check_tree(raw, files) do
+  defp tree(%__MODULE__{raw: raw}, files, read_file) do
+    case MapRules.check_tree(raw, files, read_file || fn _file -> {:error, :not_read} end) do
       :ok -> :ok
       {:error, problems} -> {:error, {:invalid, problems}}
     end
@@ -396,6 +399,83 @@ defmodule SymphonyElixir.RepoManifest do
     end
   end
 
+  @doc """
+  Where a run of `kind` goes for the change it works on, read from the map rather than the whole
+  repository (`placement/2` is the fallback when the change is not known yet).
+
+  `files:` the files the run's tree changes against its base. A coding run goes where every check
+  of the change can run and every end-to-end scenario it reaches can run: an emulator for a
+  reached scenario that needs one, a macOS host with its desktop for one that needs the desktop,
+  else a macOS host when a check that runs only on macOS takes a changed file, or a part the change
+  reaches through code runs on macOS and not on Linux; else a Linux host. A backend-only change goes
+  to Linux. An empty list (a branch with no change yet), or a change to the manifest itself (every
+  check and scenario may run differently), falls back to `placement/2`.
+
+  `qa_passes:` a QA run's passes (`SymphonyElixir.RepoManifest.Reach`'s, each a client and its
+  platform): an Android pass drives the emulator, a macOS pass of a client with an app environment
+  the host's desktop; a pass on no platform, or on the web, needs nothing beyond a Linux host. No
+  pass falls back to `placement/2`.
+  """
+  @spec placement(t, RunKind.t(), keyword()) :: [placement_entry()]
+  def placement(%__MODULE__{} = manifest, kind, change) do
+    case {Keyword.get(change, :files, []), Keyword.get(change, :qa_passes, [])} do
+      {[], []} -> placement(manifest, kind)
+      {_files, [_ | _] = passes} when kind == :qa -> qa_pass_placement(manifest, passes)
+      {[_ | _] = files, _passes} when kind in @coding_kinds -> change_placement(manifest, kind, files)
+      _otherwise -> placement(manifest, kind)
+    end
+  end
+
+  defp qa_pass_placement(manifest, passes) do
+    app_parts = for %Product{app: %Product.App{}, name: name} <- manifest.products, into: MapSet.new(), do: name
+    passes = Enum.map(passes, &{pass_field(&1, :part), platform_atom(pass_field(&1, :platform))})
+    platforms = Enum.map(passes, &elem(&1, 1))
+
+    cond do
+      :android in platforms -> @android_emulator_order
+      Enum.any?(passes, fn {part, platform} -> platform == :macos and MapSet.member?(app_parts, part) end) -> [{:macos, %{"desktop" => true}}]
+      Enum.any?(platforms, &(&1 in [:macos, :ios])) -> [{:macos, %{}}]
+      true -> [{:linux, %{}}]
+    end
+  end
+
+  # A pass as `Reach` gives it, or as a run spec carries it (string keys).
+  defp pass_field(pass, field), do: Map.get(pass, field) || Map.get(pass, Atom.to_string(field))
+
+  defp platform_atom(platform) when is_atom(platform), do: platform
+  defp platform_atom(platform) when is_binary(platform), do: String.to_existing_atom(platform)
+
+  defp change_placement(manifest, kind, files) do
+    scenarios = reached_scenarios(manifest, files)
+
+    cond do
+      @manifest_path in files -> placement(manifest, kind)
+      Enum.any?(scenarios, &(:emulator in &1.needs)) -> @android_emulator_order
+      Enum.any?(scenarios, &(:desktop in &1.needs)) -> [{:macos, %{"desktop" => true}}]
+      macos_change?(manifest, files) -> [{:macos, %{}}]
+      true -> [{:linux, %{}}]
+    end
+  end
+
+  # A change needs macOS when a check that runs only there takes one of its files, or a part it
+  # reaches through code runs on macOS and not on Linux.
+  defp macos_change?(manifest, files) do
+    macos_parts = for %Part{platforms: platforms, id: id} <- manifest.parts, :macos in platforms, :linux not in platforms, into: MapSet.new(), do: id
+
+    Enum.any?(Reach.trace(manifest, files).code_parts, &MapSet.member?(macos_parts, &1)) or
+      Enum.any?(macos_only_entries(manifest), fn entry -> Enum.any?(files, &takes?(entry, &1)) end)
+  end
+
+  defp macos_only_entries(%__MODULE__{toolchains: toolchains}) do
+    for %Toolchain{raw: raw} <- toolchains,
+        {_box, entries} <- Map.take(raw, ~w(format lint types generated tests wider)),
+        %{} = entry <- List.wrap(entries),
+        List.wrap(entry["hosts"]) == ["macos"],
+        do: entry
+  end
+
+  defp takes?(entry, file), do: Enum.any?((entry["files"] || []) ++ (entry["test_files"] || []), &Ownership.matches?(&1, file))
+
   defp desktop_suite?(%__MODULE__{scenarios: scenarios}),
     do: Enum.any?(scenarios, &(&1.run != nil and :desktop in &1.needs))
 
@@ -462,32 +542,22 @@ defmodule SymphonyElixir.RepoManifest do
 
   @doc """
   The scenarios with a `run` line a change to `files` (paths from the repository's root) reaches,
-  which the End-to-end tests step runs whole: those that own a changed file (their `test_files`),
-  and those that cover a part a changed file reaches or a connection to or from one. A file reaches
-  the parts that own it (the longest matching path, `SymphonyElixir.RepoManifest.Ownership`) and
-  every part that uses one of them, at any depth (`uses`). A change to the manifest itself reaches
-  every scenario.
+  which the End-to-end tests step runs whole: those whose own test files changed, and those that
+  cover a part the change reaches through code (`SymphonyElixir.RepoManifest.Reach`'s
+  `code_parts`: the parts that own a changed file, not a test, and every part that uses one or runs
+  in one) or a connection to or from one. A change to the manifest itself reaches every scenario.
   """
   @spec reached_scenarios(t, [String.t()]) :: [Scenario.t()]
   def reached_scenarios(%__MODULE__{scenarios: scenarios} = manifest, files) do
     runnable = Enum.filter(scenarios, & &1.run)
+    reach = Reach.trace(manifest, files)
 
-    if @manifest_path in files do
+    if reach.manifest_changed? do
       runnable
     else
-      claims = claims(manifest)
-      owners = files |> Enum.flat_map(&Ownership.find_owners(claims, &1)) |> MapSet.new()
-      parts = reached_parts(manifest, for({:part, id} <- owners, do: id))
-      Enum.filter(runnable, &(MapSet.member?(owners, {:scenario, &1.id}) or Enum.any?(&1.covers, fn covered -> covered_reached?(covered, parts) end)))
+      parts = MapSet.new(reach.code_parts)
+      Enum.filter(runnable, &(&1.id in reach.scenarios or Enum.any?(&1.covers, fn covered -> covered_reached?(covered, parts) end)))
     end
-  end
-
-  # The paths each owner of the map claims (`SymphonyElixir.RepoManifest.Ownership`).
-  defp claims(%__MODULE__{} = manifest) do
-    for(part <- manifest.parts, path <- part.paths, do: {{:part, part.id}, path}) ++
-      for({entry, index} <- Enum.with_index(manifest.shared), path <- entry.paths, do: {{:shared, index}, path}) ++
-      for(scenario <- manifest.scenarios, path <- scenario.test_files, do: {{:scenario, scenario.id}, path}) ++
-      for {%{} = entry, index} <- Enum.with_index(List.wrap(manifest.raw["unmapped"])), path <- entry["paths"] || [], do: {{:unmapped, index}, path}
   end
 
   defp covered_reached?(covered, parts) do
@@ -495,18 +565,6 @@ defmodule SymphonyElixir.RepoManifest do
       [from, to] -> MapSet.member?(parts, from) or MapSet.member?(parts, to)
       [part] -> MapSet.member?(parts, part)
     end
-  end
-
-  # The parts `ids` and every part that uses one of them, at any depth.
-  defp reached_parts(%__MODULE__{parts: parts}, ids) do
-    users = for part <- parts, used <- part.uses, reduce: %{}, do: (acc -> Map.update(acc, used, [part.id], &[part.id | &1]))
-    reach(ids, users, MapSet.new())
-  end
-
-  defp reach([], _users, reached), do: reached
-
-  defp reach([id | rest], users, reached) do
-    if MapSet.member?(reached, id), do: reach(rest, users, reached), else: reach(Map.get(users, id, []) ++ rest, users, MapSet.put(reached, id))
   end
 
   defp build_toolchain(raw) do

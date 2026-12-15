@@ -2,9 +2,11 @@ defmodule SymphonyElixir.QaPolicy do
   @moduledoc """
   The QA state's skip rule: which changes need a QA run, and which skip it.
 
-  The rule is hybrid, as the design says. A deterministic rule skips QA automatically when the
-  changed paths are all docs, tests or `auto_review.skip_globs` paths (or no playbook applies);
-  everything else runs it. A head that changes no paths at all is neither: there is nothing to
+  The rule is hybrid, as the design says. A deterministic rule reads the change's reach on the
+  repository's architecture map (`SymphonyElixir.QaAgent.Selection`, `SymphonyElixir.RepoManifest.Reach`):
+  QA runs one pass per client and platform the change reaches, and skips a change that reaches no
+  client (docs, tests, `auto_review.skip_globs` paths, a backend nothing connects to, a catalog
+  alone). A head that changes no paths at all is neither: there is nothing to
   verify, and the ticket is held rather than skipped (`SymphonyElixir.ClosedPullRequest`). The Code
   Review verdict carries the decision — `SymphonyElixir.CodeReview` asks this module at approve time
   and records the outcome with its reason — and the QA state's own run re-checks it
@@ -17,13 +19,13 @@ defmodule SymphonyElixir.QaPolicy do
 
   A groomed ticket's plan can also spare the pass: when it says nothing on screen changes (its layers
   hold neither `screen` nor `gallery`), holds no check QA proves and the pass is not asked live, a
-  path match alone does not start the `macos_app` pass (a Swift file that draws nothing). The
+  reach alone does not start the `macos_app` pass (a Swift file that draws nothing). The
   decision is a skip with the reason; a `qa:macos_app` label still runs it, and another selected
-  playbook runs alone. A ticket with no plan is decided by its paths.
+  playbook runs alone. A ticket with no plan is decided by its reach.
 
-  A run can have nothing on screen to judge: a `macos_app` pass selected although no changed path
-  matches any selected playbook's `paths` (a `qa:macos_app` label on a backend change, say) and the
-  ticket has no `## User walkthrough`. Its `macos_app` playbook is then marked `scope: :none`, so
+  A run can have nothing on screen to judge: a `macos_app` pass selected although the change reaches
+  no macOS client (a `qa:macos_app` label on a backend change, say) and the ticket has no
+  `## User walkthrough`. Its `macos_app` playbook is then marked `scope: :none`, so
   the QA agent is told up front that building and launching the app are the whole check, and the
   merge stays gated on the app starting (`SymphonyElixir.QaVerification`).
 
@@ -45,6 +47,7 @@ defmodule SymphonyElixir.QaPolicy do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.Verification
   alias SymphonyElixir.Workspace
@@ -63,18 +66,22 @@ defmodule SymphonyElixir.QaPolicy do
   The decision for `issue`'s change: the paths `sha` (default `HEAD`) changes against the merge
   base of `origin/<base>` in `workspace`. A diff that cannot be read runs QA rather than skipping
   it, so a broken read never smuggles a change past verification. Whether the app has a live
-  server is read from the repository's manifest at `sha` (`opts[:read_manifest]`, default
-  `SymphonyElixir.RepoManifest.read/2`).
+  server, and the map the change's reach is read on, from the repository's manifest at `sha`
+  (`opts[:read_manifest]`, default `SymphonyElixir.RepoManifest.read/2`). The reach is recorded on
+  the ticket with the decision (`reach.traced`, once per head and decision).
   """
   @spec decide(Issue.t(), map(), keyword()) :: decision()
   def decide(%Issue{} = issue, settings, opts) do
     workspace = Keyword.fetch!(opts, :workspace)
     repo_key = Keyword.get(opts, :repo_key) || Map.get(issue, :repo_key)
     sha = Keyword.get(opts, :sha) || "HEAD"
-    selection = [live_server?: live_server?(workspace, sha, Keyword.get(opts, :read_manifest, &RepoManifest.read/2))]
+    manifest = manifest(workspace, sha, Keyword.get(opts, :read_manifest, &RepoManifest.read/2))
+    selection = [live_server?: manifest != nil and RepoManifest.macos_app_needs_server?(manifest), manifest: manifest]
+
+    changed = changed_paths(workspace, repo_key, sha, opts)
 
     decision =
-      case changed_paths(workspace, repo_key, sha, opts) do
+      case changed do
         {:ok, paths} ->
           decision(issue, settings, paths, selection)
 
@@ -83,14 +90,46 @@ defmodule SymphonyElixir.QaPolicy do
       end
 
     log_selection(issue, sha, decision, settings, selection)
+    record_reach(issue, repo_key, {changed, sha}, decision, {settings, manifest})
     decision
   end
 
-  # A manifest that cannot be read gives the app no live server.
-  defp live_server?(workspace, sha, read_manifest) do
+  # The reach the decision read, kept on the ticket (`reach.traced`) for the later stages and the
+  # person, at the head it was read at; a change whose paths could not be read, a repository with no
+  # manifest, or a head known only as `HEAD`, has none.
+  defp record_reach(issue, repo_key, {{:ok, paths}, sha}, decision, {settings, %RepoManifest{} = manifest}) do
+    with head when head != "HEAD" <- sha do
+      reach = Selection.trace_reach(paths, settings.auto_review, manifest)
+      {verdict, reason} = verdict_of(decision)
+
+      payload = %{
+        head: head,
+        parts: reach.parts,
+        catalogs: reach.catalogs,
+        passes: Enum.map(reach.qa_passes, &%{part: &1.part, platform: &1.platform && Atom.to_string(&1.platform), catalogs: &1.catalogs}),
+        decision: verdict,
+        reason: reason
+      }
+
+      case TicketEvents.record(repo_key, issue.id, "reach.traced", payload) do
+        {:ok, _event} -> :ok
+        {:error, error} -> Logger.warning("Failed to record the change's reach for #{issue.identifier}: #{inspect(error)}")
+      end
+    end
+
+    :ok
+  end
+
+  defp record_reach(_issue, _repo_key, _changed, _decision, _manifest), do: :ok
+
+  defp verdict_of({:run, _playbooks, reason}), do: {"run", reason}
+  defp verdict_of({verdict, reason}), do: {Atom.to_string(verdict), reason}
+
+  # A manifest that cannot be read is none: the app has no live server and the map no reach.
+  defp manifest(workspace, sha, read_manifest) do
     case read_manifest.(workspace, sha) do
-      {:ok, manifest} -> RepoManifest.macos_app_needs_server?(manifest)
-      {:error, _reason} -> false
+      {:ok, manifest} -> manifest
+      {:error, _reason} -> nil
     end
   end
 
@@ -126,7 +165,8 @@ defmodule SymphonyElixir.QaPolicy do
   def decision(%Issue{} = issue, settings, paths, selection) when is_list(paths) do
     case Selection.decide(issue, paths, settings.auto_review, selection_opts(settings, selection)) do
       {:skip, reason} -> skip(issue, settings, reason, selection)
-      {:run, playbooks} -> run(issue, playbooks, paths)
+      {:run, playbooks} -> run(issue, playbooks)
+      {:run, playbooks, reason} -> run_unplaced(issue, playbooks, reason)
     end
   end
 
@@ -146,15 +186,21 @@ defmodule SymphonyElixir.QaPolicy do
     end
   end
 
-  defp run(issue, playbooks, paths) do
+  defp run(issue, playbooks) do
     case spare_macos_app(issue, playbooks) do
       {:spared, []} -> {:skip, @plan_spares_macos_app}
-      {:spared, rest} -> run_selected(issue, rest, paths)
-      :kept -> run_selected(issue, playbooks, paths)
+      {:spared, rest} -> run_selected(issue, rest)
+      :kept -> run_selected(issue, playbooks)
     end
   end
 
-  # A groomed ticket's plan spares the `macos_app` pass a path match started: it says nothing on
+  # The map could not place the change: every enabled playbook runs, and the reason says why.
+  defp run_unplaced(issue, playbooks, reason) do
+    {playbooks, live_note} = mark_live(issue, playbooks)
+    {:run, playbooks, reason <> live_note}
+  end
+
+  # A groomed ticket's plan spares the `macos_app` pass the reach started: it says nothing on
   # screen changes, holds no check QA proves, and the pass is not asked live. A `qa:macos_app`
   # label still wins.
   defp spare_macos_app(issue, playbooks) do
@@ -168,17 +214,27 @@ defmodule SymphonyElixir.QaPolicy do
     end
   end
 
-  defp run_selected(issue, playbooks, paths) do
+  defp run_selected(issue, playbooks) do
     {playbooks, live_note} = mark_live(issue, playbooks)
 
-    if nothing_on_screen?(issue, playbooks, paths) do
+    if nothing_on_screen?(issue, playbooks) do
       {:run, Enum.map(playbooks, &scope_none/1),
-       "nothing on screen to judge: the PR changes none of the selected playbooks' paths and the ticket has no `## User walkthrough`, " <>
+       "nothing on screen to judge: the change reaches no client the selected playbooks drive and the ticket has no `## User walkthrough`, " <>
          "so building and launching the app are the whole check" <> live_note}
     else
-      {:run, playbooks, "the change delivers or updates a user journey" <> live_note}
+      {:run, playbooks, reached_reason(playbooks) <> live_note}
     end
   end
+
+  defp reached_reason(playbooks) do
+    case Enum.flat_map(playbooks, &Map.get(&1, :passes, [])) do
+      [] -> "the ticket asks for the pass"
+      passes -> "the change reaches " <> Enum.map_join(passes, ", ", &pass_with_catalogs/1)
+    end
+  end
+
+  defp pass_with_catalogs(%{catalogs: []} = pass), do: Selection.pass_name(pass)
+  defp pass_with_catalogs(pass), do: "#{Selection.pass_name(pass)} (shown in #{Enum.join(pass.catalogs, ", ")})"
 
   # Marks the `macos_app` playbook live when the plan asks for the live server, which the manifest's
   # server for the app gives, and says why in the reason.
@@ -206,10 +262,9 @@ defmodule SymphonyElixir.QaPolicy do
   end
 
   # A groomed ticket whose plan's layers hold `screen` or `gallery` always has something on screen.
-  defp nothing_on_screen?(issue, playbooks, paths) do
+  defp nothing_on_screen?(issue, playbooks) do
     Enum.any?(playbooks, &(&1.kind == "macos_app")) and not Selection.user_walkthrough?(issue) and
-      not TicketJourney.on_screen?(issue) and
-      not Enum.any?(paths, fn path -> Enum.any?(playbooks, fn playbook -> Enum.any?(playbook.paths, &Selection.glob_match?(path, &1)) end) end)
+      not TicketJourney.on_screen?(issue) and Enum.all?(playbooks, &(Map.get(&1, :passes, []) == []))
   end
 
   defp scope_none(%{kind: "macos_app"} = playbook), do: Map.put(playbook, :scope, :none)

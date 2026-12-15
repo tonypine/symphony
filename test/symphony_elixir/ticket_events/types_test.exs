@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     question.asked question.answered question.answer_delivered question.answer_corrected question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     services.attached conductor.update conductor.instructions conductor.steer conductor.intervention
-    ask.recorded plan.written plan.drafted plan.traced plan.publish_refused check.proved check.waived check.reopened
+    ask.recorded plan.written plan.drafted plan.traced reach.traced plan.publish_refused check.proved check.waived check.reopened
     design.stored
     run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
@@ -575,6 +575,15 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       checks: [@check],
       size: %{tokens: 200_000, runs: 2}
     }
+
+    test "a change's reach names its parts and its QA passes, each a client, its platform or none, and its catalogs" do
+      passes = [%{part: "mac-app", platform: "macos", catalogs: ["gallery"]}, %{part: "cli", catalogs: []}]
+      reach = %{head: "abc", parts: ["server", "mac-app", "cli"], passes: passes, decision: "run", catalogs: [], reason: "the change reaches cli"}
+      assert {:ok, ^reach} = Types.validate("reach.traced", reach, :machine, nil)
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("reach.traced", %{reach | passes: [%{part: "cli"}]}, :machine, nil)
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("reach.traced", %{reach | decision: "maybe"}, :machine, nil)
+      assert {:error, {:not_allowed, _why}} = Types.validate("reach.traced", reach, :agent, "conductor")
+    end
 
     test "a draft is a plan with when its turn began, a trace is of one draft, and both are the machine's" do
       began = "2026-12-10T10:00:00Z"

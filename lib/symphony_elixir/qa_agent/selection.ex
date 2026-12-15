@@ -3,18 +3,29 @@ defmodule SymphonyElixir.QaAgent.Selection do
   Decides, without an agent, whether a PR head gets a QA pass and which playbooks
   the QA agent follows.
 
-  The decision uses only the changed paths, the issue labels, the issue body and the ticket's plan:
+  The decision uses only the changed paths read on the repository's architecture map
+  (`SymphonyElixir.RepoManifest.Reach`), the issue labels, the issue body and the ticket's plan:
 
   - a `qa:skip` label skips QA;
   - a `qa:<kind>` label always selects that playbook;
-  - a diff that only touches docs, tests or `auto_review.skip_globs` is skipped;
-  - otherwise each playbook is selected by its trigger paths or, for the `cli`
-    playbook, a `## User walkthrough` section in the ticket, and the `macos_app`
-    playbook also when the plan sets a QA check it walks on its `live` server (`live/1`);
-  - when nothing is selected (an internal refactor, say), QA is skipped.
+  - otherwise the change's reach on the map decides: QA covers every client the change reaches,
+    one pass per client and platform it runs on (`passes`), each with every catalog that shows a
+    reached part on that platform as its instrument. The playbook of a pass's platform is selected
+    for it (`macos_app` for macOS, `android_app` for Android, `web` for the web, `cli` for a client
+    on no platform), carrying its passes. A file of `auto_review.skip_globs` counts for nothing;
+    so do test files and `shared` paths that reach no part (docs). A change reaching no client gets
+    no QA (an internal refactor, say), and one reaching only a catalog gets the machine checks
+    alone (it builds, its stories render), never a QA pass;
+  - a playbook of a kind of the repository's own (`auto_review.playbooks.<kind>.paths`) is selected
+    by its paths, the only paths that select one;
+  - the `cli` playbook is also selected by a `## User walkthrough` section in the ticket, and the
+    `macos_app` playbook when the plan sets a QA check it walks on its `live` server (`live/1`):
+    the ticket asks for them;
+  - a change the map cannot place (no manifest, or files an upgraded manifest's map owns no part
+    of) runs every enabled playbook, naming why, rather than guessing.
 
   Built-in playbooks ship as `priv/qa_playbooks/<kind>.md`. `auto_review.playbooks`
-  can override a built-in's `paths`, turn it off with `enabled: false`, or add a new
+  can turn a built-in off with `enabled: false` (a built-in has no `paths`: the map selects it), or add a new
   kind with `paths` and `prompt`. The built-in `macos_app` playbook's text is built at compile
   time by `SymphonyElixir.QaAgent.PromptTerms` (its statuses and QA tools from their one
   definition, no window size by hand); a repo's own `prompt` is used as it is.
@@ -42,6 +53,8 @@ defmodule SymphonyElixir.QaAgent.Selection do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaAgent.PromptTerms
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Reach
   alias SymphonyElixir.TicketJourney
 
   @skip_label "qa:skip"
@@ -49,28 +62,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
   @fixture_label "qa:fixture"
   @label_prefix "qa:"
   @walkthrough_heading ~r/^\#{2,6}[ \t]*User walkthrough[ \t]*$/mi
-
-  @docs_and_test_globs ~w(
-    **/*.md
-    **/*.mdx
-    **/*.rst
-    **/*.txt
-    docs/**
-    **/LICENSE*
-    test/**
-    **/test/**
-    tests/**
-    **/tests/**
-    spec/**
-    **/__tests__/**
-    **/src/test/**
-    **/src/androidTest/**
-    **/*_test.exs
-    **/*_test.go
-    **/*.test.*
-    **/*.spec.*
-    macos/Tests/**
-  )
 
   @source_root Path.expand(Path.join([__DIR__, "..", "..", "..", "priv", "qa_playbooks"]))
   @built_in_kinds ~w(cli macos_app android_app web)
@@ -90,40 +81,8 @@ defmodule SymphonyElixir.QaAgent.Selection do
                          else: {kind, text}
                      end)
 
-  # Symphony's own QA machinery (the playbooks' instructions, the host drivers) is not a trigger:
-  # the installed Symphony runs the pass, so it cannot show a change to itself.
-  @built_in_paths %{
-    "cli" => ["bin/**", "lib/symphony_elixir/cli.ex", "lib/mix/tasks/**"],
-    "macos_app" => [
-      "**/*.swift",
-      "**/Info.plist",
-      "**/*.xib",
-      "**/*.storyboard",
-      "**/*.xcassets/**"
-    ],
-    "android_app" => [
-      "**/*.kt",
-      "**/*.java",
-      "**/AndroidManifest.xml",
-      "**/src/main/res/**",
-      "**/*.gradle.kts",
-      "**/*.gradle"
-    ],
-    "web" => [
-      "lib/*_web/**",
-      "lib/*_web.ex",
-      "priv/static/**",
-      "assets/**",
-      "**/*.heex",
-      "**/*.html",
-      "**/*.css",
-      "**/*.scss",
-      "**/*.jsx",
-      "**/*.tsx",
-      "**/*.vue",
-      "**/*.svelte"
-    ]
-  }
+  # The platform each built-in playbook drives a pass on (`cli`: a client on no platform).
+  @playbook_platforms %{"cli" => nil, "macos_app" => :macos, "android_app" => :android, "web" => :web}
 
   # Playbooks that need host-side settings before they can run.
   @required_settings %{"macos_app" => ["build", "app"], "android_app" => ["build"]}
@@ -142,9 +101,11 @@ defmodule SymphonyElixir.QaAgent.Selection do
           optional(:scope) => :none,
           optional(:live_server) => true,
           optional(:live) => true,
-          optional(:live_reason) => String.t()
+          optional(:live_reason) => String.t(),
+          optional(:passes) => [Reach.qa_pass()]
         }
-  @type decision :: {:run, [playbook()]} | {:skip, String.t()}
+  @typedoc "The playbooks to run, with the reason when the map could not decide them, or why QA is skipped."
+  @type decision :: {:run, [playbook()]} | {:run, [playbook()], String.t()} | {:skip, String.t()}
 
   @doc """
   Selects playbooks for `issue` given the PR's changed paths and `auto_review` config.
@@ -152,33 +113,96 @@ defmodule SymphonyElixir.QaAgent.Selection do
   on this host, which the `web` playbook needs; `dev_server_command?: true` says
   `verification.dev_server` is configured, so the reason names the switch or the server.
   `live_server?: true` says the repository's manifest gives its macOS app a server to start first.
+  `manifest:` the repository's manifest at the head, whose map the change's reach is read on (nil:
+  none, so every enabled playbook runs). A playbook selected for the passes the change reaches
+  carries them (`passes`); one a label or the ticket selected carries those of its platform the
+  change reaches, none when it reaches none.
   """
   @spec decide(Issue.t(), [String.t()], map(), keyword()) :: decision()
   def decide(%Issue{} = issue, changed_paths, auto_review, opts \\ []) when is_list(changed_paths) do
     labels = issue |> Issue.label_names() |> Enum.map(&normalize_label/1)
     playbooks = playbooks(auto_review, opts)
-    skip_globs = Map.get(auto_review, :skip_globs) || []
+    skip_globs = skip_globs(auto_review)
+
+    paths = Enum.reject(changed_paths, &skipped?(&1, skip_globs))
+    reach = trace_reach(changed_paths, auto_review, Keyword.get(opts, :manifest))
 
     cond do
       @skip_label in labels ->
         {:skip, "the issue has the `qa:skip` label"}
 
       (labelled = labelled_playbooks(playbooks, labels)) != [] ->
-        {:run, labelled}
+        {:run, Enum.map(labelled, &with_passes(&1, if(reach, do: reach.qa_passes, else: [])))}
 
       changed_paths == [] ->
         {:skip, "the PR changes no files"}
 
-      Enum.all?(changed_paths, &docs_test_or_skipped?(&1, skip_globs)) ->
-        {:skip, "the PR only changes docs, tests or `auto_review.skip_globs` paths"}
+      paths == [] ->
+        {:skip, "the PR only changes `auto_review.skip_globs` paths"}
 
-      (triggered = triggered_playbooks(playbooks, issue, changed_paths)) != [] ->
+      is_nil(reach) ->
+        {:run, playbooks, "the repository has no manifest whose map says what the change reaches, so every enabled playbook runs"}
+
+      true ->
+        decide_by_reach(playbooks, issue, paths, reach)
+    end
+  end
+
+  defp decide_by_reach(playbooks, issue, paths, reach) do
+    cond do
+      reach.unowned_files != [] ->
+        {:run, playbooks, "the manifest's map owns no part of #{Enum.join(Enum.take(reach.unowned_files, 5), ", ")}, so Symphony cannot say what the change reaches and every enabled playbook runs"}
+
+      reach.parts == [] and not Enum.any?(playbooks, &reached?(&1, paths)) ->
+        {:skip, unreached_reason(reach)}
+
+      (triggered = triggered_playbooks(playbooks, issue, paths, reach.qa_passes)) != [] ->
         {:run, triggered}
 
       true ->
-        {:skip, "no QA playbook applies: no `## User walkthrough` in the ticket, no entry-point change, and no `qa:<kind>` label"}
+        {:skip, unreached_reason(reach)}
     end
   end
+
+  @doc """
+  What the change to `changed_paths` reaches on `manifest`'s map, as `decide/4` reads it: the paths
+  of `auto_review.skip_globs` count for nothing. Nil with no manifest.
+  """
+  @spec trace_reach([String.t()], map(), RepoManifest.t() | nil) :: Reach.t() | nil
+  def trace_reach(_changed_paths, _auto_review, nil), do: nil
+
+  def trace_reach(changed_paths, auto_review, %RepoManifest{} = manifest) do
+    skip_globs = skip_globs(auto_review)
+    Reach.trace(manifest, Enum.reject(changed_paths, &skipped?(&1, skip_globs)))
+  end
+
+  defp skip_globs(auto_review), do: Map.get(auto_review, :skip_globs) || []
+  defp skipped?(path, skip_globs), do: Enum.any?(skip_globs, &glob_match?(path, &1))
+
+  # Why nothing runs: the change reaches no client, only a catalog, or clients whose playbook is off.
+  defp unreached_reason(%Reach{qa_passes: [_ | _] = passes}) do
+    "the change reaches #{Enum.map_join(passes, ", ", &pass_name/1)}, and no enabled QA playbook drives #{if length(passes) == 1, do: "it", else: "them"}"
+  end
+
+  defp unreached_reason(%Reach{parts: parts} = reach) do
+    catalogs = reach.catalogs
+
+    cond do
+      parts == [] ->
+        "the change reaches no part of the map (docs, tests or paths shared by none), so no client gets a QA pass"
+
+      catalogs != [] and catalogs == parts ->
+        "the change reaches only the catalog #{Enum.join(catalogs, ", ")}: the machine checks prove it builds and its stories render, and no client gets a QA pass"
+
+      true ->
+        "the change reaches #{Enum.join(parts, ", ")} and no client, so no client gets a QA pass"
+    end
+  end
+
+  @doc "A QA pass as the person reads it: its client and the platform it is driven on."
+  @spec pass_name(Reach.qa_pass()) :: String.t()
+  def pass_name(%{part: part, platform: nil}), do: part
+  def pass_name(%{part: part, platform: platform}), do: "#{part} on #{platform}"
 
   @doc """
   Whether a `macos_app` playbook's `live` server runs for this ticket's QA pass, and why. The plan
@@ -216,10 +240,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
   def user_walkthrough?(issue), do: TicketJourney.walkthrough?(issue, &walkthrough_heading?/1)
 
   defp walkthrough_heading?(description), do: is_binary(description) and Regex.match?(@walkthrough_heading, description)
-
-  @doc "Whether `path` is a docs or test file, by the globs that skip QA for docs/test-only diffs."
-  @spec docs_or_test?(String.t()) :: boolean()
-  def docs_or_test?(path) when is_binary(path), do: Enum.any?(@docs_and_test_globs, &glob_match?(path, &1))
 
   @doc "Whether `path` matches the glob (`**` spans directories, `*` and `?` do not)."
   @spec glob_match?(String.t(), String.t()) :: boolean()
@@ -293,10 +313,9 @@ defmodule SymphonyElixir.QaAgent.Selection do
   end
 
   defp prompt(kind, override), do: string_value(Map.get(override, "prompt")) || Map.get(@built_in_prompts, kind)
-  defp paths(kind, override), do: string_list(Map.get(override, "paths")) || built_in_paths(kind)
-
-  defp built_in_paths(kind) when kind in @built_in_kinds, do: Map.fetch!(@built_in_paths, kind)
-  defp built_in_paths(_kind), do: []
+  # Only a repository's own kind is selected by paths; a built-in's reach comes from the map.
+  defp paths(kind, _override) when kind in @built_in_kinds, do: []
+  defp paths(_kind, override), do: string_list(Map.get(override, "paths")) || []
 
   defp off_reason(kind, override, host) do
     cond do
@@ -350,22 +369,32 @@ defmodule SymphonyElixir.QaAgent.Selection do
     Enum.filter(playbooks, &((@label_prefix <> &1.kind) in labels))
   end
 
-  defp triggered_playbooks(playbooks, issue, changed_paths) do
+  # A built-in playbook is selected by the passes of its platform the change reaches, or by the
+  # ticket (a walkthrough for `cli`, the plan's live server for `macos_app`); a repository's own
+  # kind by its paths.
+  defp triggered_playbooks(playbooks, issue, paths, passes) do
     walkthrough? = user_walkthrough?(issue)
 
-    Enum.filter(playbooks, fn playbook ->
-      (walkthrough? and playbook.kind in @walkthrough_kinds) or live_server_runs?(playbook, issue) or
-        Enum.any?(changed_paths, fn path -> Enum.any?(playbook.paths, &glob_match?(path, &1)) end)
-    end)
+    for playbook <- playbooks,
+        playbook = with_passes(playbook, passes),
+        reached?(playbook, paths) or (walkthrough? and playbook.kind in @walkthrough_kinds) or live_server_runs?(playbook, issue),
+        do: playbook
   end
+
+  defp reached?(%{kind: kind, passes: passes}, _paths) when is_map_key(@playbook_platforms, kind), do: passes != []
+  defp reached?(%{paths: globs}, paths), do: Enum.any?(paths, fn path -> Enum.any?(globs, &glob_match?(path, &1)) end)
+
+  # A built-in playbook carries the reached passes on its platform; a repository's own kind none.
+  defp with_passes(%{kind: kind} = playbook, passes) when is_map_key(@playbook_platforms, kind) do
+    platform = Map.fetch!(@playbook_platforms, kind)
+    Map.put(playbook, :passes, Enum.filter(passes, &(&1.platform == platform)))
+  end
+
+  defp with_passes(playbook, _passes), do: playbook
 
   # A `macos_app` playbook whose live server the plan asks for is selected for a diff outside its paths too.
   defp live_server_runs?(%{live_server: _live_server}, issue), do: elem(live(issue), 0)
   defp live_server_runs?(_playbook, _issue), do: false
-
-  defp docs_test_or_skipped?(path, skip_globs) do
-    docs_or_test?(path) or Enum.any?(skip_globs, &glob_match?(path, &1))
-  end
 
   defp glob_regex(glob) do
     body =

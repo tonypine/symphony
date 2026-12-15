@@ -10,15 +10,17 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
     * `kind`: a client with platforms is `frontend`, one with none `cli`; a catalog is `catalog`
       (never a QA pass's subject); a service or worker `backend`; a library `library`.
-    * `platform`: the part's one platform; a part on several, or none, has none (QA by platform is
-      the map's next step), and its `ui` is then none.
+    * `platform`: the part's one platform; a part on several, or none, has none, and its `ui` is
+      then none: a QA pass drives it on one platform (`get_on_platform/2`).
+    * `ui_by_platform`: the part's `ui` on each platform it names one for, read as `ui` is.
     * `app.needs`: the parts it connects to (`connections`, `from` this part) that have an app
       environment of their own, in the order the connections are listed.
     * `ui`: the part's `ui` for its platform, its `app_id` back as the target's `bundle_id` (macOS,
       iOS), `app_package` (Android) or `base_url` (web).
-    * `catalog`: the part's own (a client that draws its own catalog), else that of the first
-      catalog part, in map order, that shows the part or a library it uses (through `uses`, at any
-      depth) and shares a platform with it, drawn by that catalog part (`catalog.product`).
+    * `catalogs`: the part's own (a client that draws its own catalog), else those of every
+      catalog part that shows the part or a library it uses (through `uses`, at any depth) and
+      shares a platform with it, in map order, each drawn by its catalog part (`catalog.product`).
+      None is picked by its order: a pass with several names the one it opens.
 
   A web product's
   `ui.target.test_id_attribute` is `data-testid` when the manifest leaves it out (a web product
@@ -80,7 +82,9 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
     @typedoc """
     What the adapter opens: a web app's URL, an app's bundle id or package, a web app's test id
-    attribute, the app.builds entry the session starts (`build`), how QA drives the app's own
+    attribute, the app.builds entry the session starts (`build`), the program inside that build the
+    session runs when it is not the bundle's own (`executable`, a catalog launched through its app's
+    bundle, say), how QA drives the app's own
     updater (`update`: `feed_url_env` and `relaunch_env`) and the folder a QA-mode launch of the
     app writes its own reports in (`qa_root`: the variable it reads the folder from, `env`, and its
     `element_report` and `request_logs` in it).
@@ -91,6 +95,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
             optional(:app_package) => String.t(),
             optional(:test_id_attribute) => String.t(),
             optional(:build) => String.t(),
+            optional(:executable) => String.t(),
             optional(:update) => %{String.t() => String.t()},
             optional(:qa_root) => %{String.t() => String.t() | [String.t()]}
           }
@@ -146,7 +151,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
   end
 
   @enforce_keys [:name, :kind]
-  defstruct name: nil, kind: nil, platform: nil, app: nil, ui: nil, catalog: nil
+  defstruct name: nil, kind: nil, platform: nil, app: nil, ui: nil, ui_by_platform: %{}, catalogs: []
 
   @type t :: %__MODULE__{
           name: String.t(),
@@ -154,12 +159,13 @@ defmodule SymphonyElixir.RepoManifest.Product do
           platform: Part.platform() | nil,
           app: App.t() | nil,
           ui: Ui.t() | nil,
-          catalog: Catalog.t() | nil
+          ui_by_platform: %{optional(Part.platform()) => Ui.t()},
+          catalogs: [Catalog.t()]
         }
 
   @default_test_id_attribute "data-testid"
   @catalog_kinds Map.new(~w(storybook gallery url)a, &{Atom.to_string(&1), &1})
-  @targets Map.new(~w(base_url bundle_id app_package test_id_attribute build update qa_root)a, &{Atom.to_string(&1), &1})
+  @targets Map.new(~w(base_url bundle_id app_package test_id_attribute build executable update qa_root)a, &{Atom.to_string(&1), &1})
   @app_id_targets %{web: "base_url", android: "app_package"}
   @product_kinds %{service: :backend, worker: :backend, library: :library, catalog: :catalog}
 
@@ -175,18 +181,29 @@ defmodule SymphonyElixir.RepoManifest.Product do
   @spec from_part(Part.t(), [Part.t()], [connection()]) :: t() | nil
   def from_part(%Part{kind: kind} = part, parts, connections) when kind in [:client, :catalog, :service, :worker, :library] do
     platform = sole_platform(part)
+    ui_by_platform = for platform <- part.platforms, into: %{}, do: {platform, ui(part.ui[platform] && with_app_id(part.ui[platform], platform), platform)}
 
     %__MODULE__{
       name: part.id,
       kind: product_kind(part),
       platform: platform,
       app: app(part.app, needs(part, parts, connections)),
-      ui: ui(platform && part.ui[platform] && with_app_id(part.ui[platform], platform), platform),
-      catalog: catalog_of(part, parts, platform)
+      ui: platform && ui_by_platform[platform],
+      ui_by_platform: ui_by_platform |> Enum.reject(fn {_platform, ui} -> is_nil(ui) end) |> Map.new(),
+      catalogs: catalogs_of(part, parts)
     }
   end
 
   def from_part(%Part{}, _parts, _connections), do: nil
+
+  @doc """
+  `product` as a QA pass drives it on `platform`: that platform, and its `ui` there. A product on
+  one platform is itself on it; on a platform it does not run on it has no `ui`.
+  """
+  @spec get_on_platform(t(), Part.platform() | nil) :: t()
+  def get_on_platform(%__MODULE__{} = product, nil), do: product
+  def get_on_platform(%__MODULE__{platform: platform} = product, platform), do: product
+  def get_on_platform(%__MODULE__{} = product, platform), do: %{product | platform: platform, ui: Map.get(product.ui_by_platform, platform)}
 
   defp sole_platform(%Part{platforms: [platform]}), do: platform
   defp sole_platform(%Part{}), do: nil
@@ -208,19 +225,16 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
   defp with_app_id(ui, _platform), do: ui
 
-  defp catalog_of(%Part{kind: :catalog}, _parts, _platform), do: nil
-  defp catalog_of(%Part{catalog: %{} = own}, _parts, _platform), do: catalog(own, nil)
+  defp catalogs_of(%Part{kind: :catalog}, _parts), do: []
+  defp catalogs_of(%Part{catalog: %{} = own}, _parts), do: [catalog(own, nil)]
 
-  defp catalog_of(%Part{} = part, parts, _platform) do
+  defp catalogs_of(%Part{} = part, parts) do
     shown = MapSet.new([part.id | used(part, Map.new(parts, &{&1.id, &1}), MapSet.new())])
 
-    Enum.find_value(parts, fn
-      %Part{kind: :catalog, catalog: %{} = opening} = catalog ->
-        if Enum.any?(catalog.catalogs, &MapSet.member?(shown, &1)) and platforms_meet?(catalog, part), do: catalog(opening, catalog.id)
-
-      _part ->
-        nil
-    end)
+    for %Part{kind: :catalog, catalog: %{} = opening} = catalog <- parts,
+        Enum.any?(catalog.catalogs, &MapSet.member?(shown, &1)),
+        platforms_meet?(catalog, part),
+        do: catalog(opening, catalog.id)
   end
 
   # Every part `part` uses, at any depth.

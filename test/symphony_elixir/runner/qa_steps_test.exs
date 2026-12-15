@@ -18,7 +18,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     context = %{ui_sessions: self(), workspace: "/w", base_branch: "dev", manifest: manifest, spec: spec}
     context = Map.merge(context, %{run_id: "run-base", agent_socket: nil})
 
-    assert {:ok, "web"} = QaSteps.pass_product(manifest)
+    assert {:ok, "web"} = QaSteps.pass_product(manifest, [])
     options = QaSteps.driver_options(context, %{playbooks: [%{kind: "cli"}, %{kind: "macos_app", appearance: "light"}]}, "web")
     assert options[:appearance] == "light"
     assert options[:base_branch] == "dev"
@@ -32,7 +32,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
   describe "the pass's product" do
     defp product(name, extra \\ []) do
       ui = %Ui{target: %{bundle_id: "dev.symphony.#{name}"}, launch_settings: Keyword.get(extra, :settings, %{})}
-      %Product{name: name, kind: Keyword.get(extra, :kind, :frontend), platform: :macos, ui: ui, catalog: extra[:catalog]}
+      %Product{name: name, kind: Keyword.get(extra, :kind, :frontend), platform: :macos, ui: ui, catalogs: List.wrap(extra[:catalog])}
     end
 
     defp gallery_of(name), do: %Catalog{kind: :gallery, product: name}
@@ -42,18 +42,43 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       app = product("mac-app", catalog: gallery_of("gallery"))
       gallery = product("gallery", kind: :catalog)
 
-      assert QaSteps.pass_product(manifest([app, gallery])) == {:ok, "mac-app"}
-      assert QaSteps.pass_product(manifest([gallery, app])) == {:ok, "mac-app"}
+      assert QaSteps.pass_product(manifest([app, gallery]), []) == {:ok, "mac-app"}
+      assert QaSteps.pass_product(manifest([gallery, app]), []) == {:ok, "mac-app"}
+    end
+
+    test "a pass that names what the change reaches drives that client; several clients are refused, naming them" do
+      one = manifest([product("one"), product("two")])
+      mac = %{part: "two", platform: :macos, catalogs: ["gallery"]}
+
+      assert QaSteps.pass_product(one, [mac]) == {:ok, "two"}
+      assert QaSteps.pass_product(one, [mac, %{part: "cli", platform: nil, catalogs: []}]) == {:ok, "two"}
+
+      assert {:error, why} = QaSteps.pass_product(one, [mac, %{part: "one", platform: :web, catalogs: []}])
+      assert why == "The change reaches 2 clients a QA pass drives (two on macos, one on web), and one stepped pass drives one, so Symphony will not pick one by its order."
+    end
+
+    test "a run spec's passes are read back as the pass drives them, and the manifest drives each subject on its platform" do
+      spec = %{"qa" => %{"passes" => [%{"part" => "app", "platform" => "android", "catalogs" => ["stories"]}, %{"part" => "cli"}]}}
+      passes = QaSteps.passes(spec)
+      assert passes == [%{part: "app", platform: :android, catalogs: ["stories"]}, %{part: "cli", platform: nil, catalogs: []}]
+      assert QaSteps.passes(%{"qa" => %{}}) == []
+      assert QaSteps.subjects(passes ++ passes) == ["app", "cli"]
+
+      android = %Ui{target: %{app_package: "dev.app"}}
+      app = %Product{name: "app", kind: :frontend, ui_by_platform: %{android: android}}
+      other = product("other")
+      driven = QaSteps.drive_on_pass_platforms(manifest([app, other]), passes)
+      assert [%Product{platform: :android, ui: ^android}, ^other] = driven.products
     end
 
     test "the one app with a UI is the pass's; none names none; several, with nothing naming one, are refused" do
-      server = %Product{name: "server", kind: :backend, platform: :linux, catalog: gallery_of("two")}
+      server = %Product{name: "server", kind: :backend, platform: :linux, catalogs: [gallery_of("two")]}
 
-      assert QaSteps.pass_product(manifest([product("only"), server])) == {:ok, "only"}
-      assert QaSteps.pass_product(manifest([server])) == {:ok, nil}
-      assert QaSteps.pass_product(manifest([product("gallery", kind: :catalog)])) == {:ok, nil}
+      assert QaSteps.pass_product(manifest([product("only"), server]), []) == {:ok, "only"}
+      assert QaSteps.pass_product(manifest([server]), []) == {:ok, nil}
+      assert QaSteps.pass_product(manifest([product("gallery", kind: :catalog)]), []) == {:ok, nil}
 
-      assert {:error, why} = QaSteps.pass_product(manifest([product("one"), product("two"), server]))
+      assert {:error, why} = QaSteps.pass_product(manifest([product("one"), product("two"), server]), [])
       assert why == "The repository's manifest has 2 apps a QA pass can drive (one, two), and nothing names the one this pass drives, so Symphony will not pick one by its order."
     end
 

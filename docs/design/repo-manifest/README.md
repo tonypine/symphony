@@ -43,10 +43,23 @@ v6 listed `products`. v7 lists what the software is made of, whether it ships or
 **Ownership.** Every file the repository tracks has one owner: the longest matching path among the
 parts' `paths`, the scenarios' `test_files`, the `shared` entries and the `unmapped` entries'
 `paths`. A glob is as long as its characters before the first wildcard; a plain path beats a glob
-as long; `.` is the shortest. A change reaches its files' owners and every part that uses them, at
-any depth; the End-to-end tests step runs each scenario with a `run` line that covers a reached
-part or a connection with a reached end, or whose `test_files` changed (every one when the
-manifest changed).
+as long; `.` is the shortest.
+
+**Reach** (`RepoManifest.Reach.trace/2`). A change reaches its files' owners (a test file, one a
+toolchain test runner's or a scenario's `test_files` names, reaches none) and every part that
+uses, runs in or catalogs them, at any depth (`code_parts`); then every part with a connection to a
+reached one, and what uses or runs in it (`parts`: an API change reaches its clients; a catalog
+draws from fixtures, so a connection never reaches it). QA gets one pass per reached client and
+platform (a client on no platform: one with none); each pass takes as its instrument every
+catalog that shows the client or a reached part it uses on that platform. A catalog is never a
+pass's subject: a change reaching only a catalog gets machine checks only. The reach is recorded on
+the ticket (`reach.traced`). The End-to-end tests step runs each scenario with a `run` line that
+covers a part of `code_parts` or a connection with one at an end, or whose `test_files` changed
+(every one when the manifest changed). A run is placed by its change (`RepoManifest.placement/3`):
+a coding run on the host its reached scenarios need (the emulator, a Mac's desktop), else a Mac
+when a macOS-only check takes a changed file or a reached part runs on macOS and not Linux, else
+Linux; a QA run by its passes' platforms. A branch with no change yet, or a change to the manifest,
+takes the repository's placement (`placement/2`).
 
 **Rules.** Besides the schema, Symphony refuses a map, naming the place and the part, when: an id
 repeats; a reference (`uses`, `runs_in`, `ships_with`, `stand_in`, `catalogs`, `covers`,
@@ -55,10 +68,14 @@ a `ui` key, build platform or UI adapter is off the part's platforms; `uses`, `r
 `ships_with` loops, or a `ships_with` chain reaches no delivery; a client, service, worker or
 catalog has neither or both of `ships_with` and `delivery`; a field sits on a kind it does not
 belong to; a catalog shares no platform with a part it shows; a connection repeats or has no
-protocol; two clients share an app id on a platform; two parts claim one path. Against the
+protocol; two clients or catalogs share an app id and executable on a platform (a part launched
+from another's bundle names the program it runs, `ui.<platform>.target.executable`, and the
+adapter refuses a process that is not that program); two parts claim one path. Against the
 repository's tracked files (at a push and in `manifest_check`): a file no entry owns, a file two
 claims as long hold, a `.github/workflows/*` file no `ci` entry, scenario or `unmapped` path names,
-and a path, test glob or workflow that matches nothing. A manifest upgraded from an older version
+a job of a workflow pull requests run that no `ci` entry names when that workflow's entries name
+jobs (a job calling a workflow a `ci` entry or scenario names is covered by it), and a path, test
+glob or workflow that matches nothing. A manifest upgraded from an older version
 is spared both sets: it never said what they read.
 
 **Upgrade from v6.** Symphony upgrades a v6 manifest in memory (`upgraded_from: 6`): each product

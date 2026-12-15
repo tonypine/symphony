@@ -11,7 +11,10 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.QaVerificationSupport.{FakeFixer, NothingToVerifyPolicy, OnceEmptyPolicy, RunPolicy, SkipPolicy}
+  alias SymphonyElixir.QaVerificationSupport.ReachPolicy
   alias SymphonyElixir.RemoteRuns.{Control, FinishedRun, HostRun, QaPass, SteppedQa}
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.TestSupport.QaMap
 
   @repo_key "repo-qa-verification"
   @issue_id "issue-qa-verification"
@@ -48,7 +51,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   # The guards of a pass on a host, run on Symphony's clone at the pull request's head.
   defp run_on_host(opts) do
     guards = [settings: settings!(), repo_key: @repo_key, qa_policy: RunPolicy, fixer: FakeFixer, symphony_repo_key: "repo-symphony"]
-    QaVerification.run_on_host(issue(), opts ++ guards)
+    QaVerification.run_on_host(issue(), Keyword.merge(guards, opts))
   end
 
   defp clone_at_head! do
@@ -60,12 +63,16 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   describe "the guards before dispatch" do
     test "let a pass go to a host: they read its head in Symphony's clone, and it carries the job's prompt, the pass and its head's branch, and waits for its end" do
       {clone, head} = clone_at_head!()
-      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: []) end)
+      task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_policy: ReachPolicy) end)
 
       assert_receive {:qa_head, "auto/TP-816"}, 10_000
       assert_receive {:host_dispatched, run_id, ticket, :qa, opts}, 10_000
       assert ticket == %{repo_key: @repo_key, issue_id: @issue_id, identifier: "TP-816"}
       assert %{head: ^head, pr_branch: "auto/TP-816", playbooks: ["cli"], checks: []} = opts[:qa]
+
+      # The pass carries the clients the change reaches, and the host is picked by their platforms.
+      assert opts[:qa].passes == [%{part: "cli", platform: nil, catalogs: []}]
+      assert RepoManifest.placement(QaMap.connected(), :qa, qa_passes: opts[:qa].passes) == [{:linux, %{}}]
       assert opts[:branch] == "qa/TP-816"
       assert opts[:qa_steps] == []
       assert opts[:prompt] =~ "## This pass runs on a host"

@@ -159,7 +159,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp dispatch_placed(ticket, kind, run_id, opts) do
-    place_opts = [kind: kind, clone_if_missing: true, fetch_base: true, reserve_for: run_id] ++ Keyword.take(opts, [:subject, :image])
+    place_opts = [kind: kind, clone_if_missing: true, fetch_base: true, reserve_for: run_id] ++ Keyword.take(opts, [:subject, :image, :qa])
 
     # The address first: a run held for it touches no clone.
     with {:ok, symphony_url} <- symphony_url(opts),
@@ -484,9 +484,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
-  # The host for a run on `place`'s tree, picked among the places its manifest gives the run's kind.
+  # The host for a run on `place`'s tree, picked among the places its manifest gives the run's kind
+  # for the change it works on (`RepoManifest.placement/3`): a QA run's passes, a coding run's
+  # files changed against the base commit (none on a tree that is the base's: the manifest's places
+  # for the kind, `placement/2`).
   defp host(ticket, place, opts) do
-    entries = RepoManifest.placement(place.manifest, Keyword.get(opts, :kind, :implementation))
+    kind = Keyword.get(opts, :kind, :implementation)
+    entries = RepoManifest.placement(place.manifest, kind, files: changed_files(place), qa_passes: qa_passes(opts[:qa]))
 
     with {:ok, host_id, host_kind} <- placement(ticket, entries, Keyword.get(opts, :subject), Keyword.get(opts, :reserve_for)),
          capacity = Infrastructure.host_capacity(host_id),
@@ -499,6 +503,17 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   defp branch(ticket, opts), do: Keyword.get(opts, :branch, "auto/#{ticket.identifier}")
+
+  defp changed_files(%{tree_commit: tree, base_commit: base}) when tree == base, do: []
+
+  # A diff git cannot read (it names commits the clone holds) is no change known: `placement/2`.
+  defp changed_files(%{clone: clone, tree_commit: tree, base_commit: base}) do
+    {output, status} = Workspace.safe_git(["-C", clone, "diff", "--name-only", base, tree])
+    if status == 0, do: String.split(output, "\n", trim: true), else: []
+  end
+
+  defp qa_passes(%{passes: passes}) when is_list(passes), do: passes
+  defp qa_passes(_qa), do: []
 
   # The tree the run works on is the one the runner has after its checkout
   # (`SymphonyElixir.Runner.Prepare`): a QA run's `qa.head`; else its branch as Symphony's clone

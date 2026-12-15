@@ -92,8 +92,13 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert QaProducts.gaps("nowhere-adapter") == []
 
     [web | _rest] = Enum.filter(manifest.products, & &1.app)
-    unknown = %{manifest | products: [%{web | name: "Kiosk", ui: %RepoManifest.Product.Ui{adapter: "kiosk-unknown"}, catalog: nil}]}
+    unknown = %{manifest | products: [%{web | name: "Kiosk", ui: %RepoManifest.Product.Ui{adapter: "kiosk-unknown"}, catalogs: []}]}
     assert QaProducts.prompt_section(unknown) =~ "- **Kiosk**, driven by `kiosk-unknown`:\n  - Gaps: none.\n  - Catalog: none.\n"
+
+    # An app several catalogs show names them all, and the agent names the one it opens.
+    catalogs = for product <- ["stories", "screens"], do: %RepoManifest.Product.Catalog{kind: :storybook, product: product}
+    shown = %{manifest | products: [%{Enum.find(manifest.products, &(&1.name == "web")) | catalogs: catalogs}]}
+    assert QaProducts.prompt_section(shown) =~ "  - Catalogs: a storybook drawn by stories, a storybook drawn by screens. Name the one to use (`catalog`)"
   end
 
   test "a product's own adapter wins over its platform's default; a platform with no default has none" do

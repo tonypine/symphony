@@ -87,6 +87,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @install_timeout_ms 180_000
   # A gallery draw has the adapter's 120 s, and a little more for its answer to come back.
   @catalog_draw_timeout_ms 125_000
+  @catalog_argument %{"type" => "string", "description" => "The catalog to use, by its part id, when the app is shown by several (the pass names them)."}
   # A file ui_upload hands the app: its most bytes, how many files one upload gives,
   # and the name it takes on the device (protocol.schema.json, file_name).
   @max_file_bytes 1_048_576
@@ -142,6 +143,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         }
 
   defstruct manifest: nil,
+            subjects: [],
             workspace: nil,
             evidence_directory: nil,
             open_session: nil,
@@ -169,8 +171,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
   default), `call_timeout_ms`, `wait_poll_ms`, `app_options` (more options for
-  `AppEnvironment.start/2`) and `services_fault` (why the host could not start the run's
-  `app.services`, nil when it did or there were none). The evidence directory is made here, before any adapter writes to it.
+  `AppEnvironment.start/2`), `services_fault` (why the host could not start the run's
+  `app.services`, nil when it did or there were none) and `subjects` (the products the change
+  reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none: any the manifest
+  has). The evidence directory is made here, before any adapter writes to it.
   """
   @spec new(keyword()) :: t()
   def new(options) do
@@ -184,6 +188,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     %__MODULE__{
       manifest: Keyword.fetch!(options, :manifest),
+      subjects: Keyword.get(options, :subjects, []),
       workspace: workspace,
       evidence_directory: evidence_directory,
       open_session: Keyword.fetch!(options, :open_session),
@@ -345,10 +350,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp run("ui_open", %{"component" => component, "state" => entry_state}, state) when is_binary(component) and is_binary(entry_state) do
+  defp run("ui_open", %{"component" => component, "state" => entry_state} = arguments, state) when is_binary(component) and is_binary(entry_state) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      primary -> open_catalog(state, primary, %{"component" => component, "state" => entry_state})
+      primary -> open_catalog(state, primary, Map.get(arguments, "catalog"), %{"component" => component, "state" => entry_state})
     end
   end
 
@@ -379,17 +384,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     end)
   end
 
-  defp run("ui_catalog_list", _arguments, state) do
+  defp run("ui_catalog_list", arguments, state) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      primary -> on_catalog(state, primary, "ui_catalog_list", "catalog_list", %{})
+      primary -> on_catalog(state, primary, {"ui_catalog_list", Map.get(arguments, "catalog")}, "catalog_list", %{})
     end
   end
 
   defp run("ui_catalog_draw", arguments, state) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      primary -> on_catalog(state, primary, "ui_catalog_draw", "catalog_draw", arguments)
+      primary -> on_catalog(state, primary, {"ui_catalog_draw", Map.get(arguments, "catalog")}, "catalog_draw", Map.delete(arguments, "catalog"))
     end
   end
 
@@ -582,6 +587,9 @@ defmodule SymphonyElixir.Runner.UiTools do
       named && state.primary && named != state.primary ->
         {:error, "primary_target_set", "This pass drives #{state.primary}: one primary target per pass."}
 
+      not_a_subject?(named, state.subjects) ->
+        {:error, "invalid_params", "This pass drives what the change reaches: #{Enum.join(state.subjects, ", ")}; #{named} is not one of them."}
+
       named ->
         with {:ok, product} <- find_product(state, named), do: subject(product)
 
@@ -593,9 +601,12 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # With no product named, the one app with a UI that is no catalog; with several, the agent names one.
+  defp not_a_subject?(named, subjects), do: is_binary(named) and subjects != [] and named not in subjects
+
+  # With no product named, the one app with a UI that is no catalog (among the pass's subjects, when
+  # it has some); with several, the agent names one.
   defp unnamed_product(state) do
-    case Enum.filter(state.manifest.products, &(&1.ui && &1.kind != :catalog)) do
+    case Enum.filter(state.manifest.products, &(&1.ui != nil and &1.kind != :catalog and (state.subjects == [] or &1.name in state.subjects))) do
       [product] -> {:ok, product}
       products -> {:error, "invalid_params", "Name the product to start: one of #{Enum.map_join(products, ", ", & &1.name)}."}
     end
@@ -834,22 +845,41 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp catalog_timeout("catalog_draw"), do: @catalog_draw_timeout_ms
   defp catalog_timeout(_method), do: nil
 
-  defp own_catalog(%{catalog: %{product: catalog_name} = catalog, name: name}) when catalog_name in [nil, name], do: catalog
-  defp own_catalog(_product), do: nil
+  defp own_catalog(%{catalogs: catalogs, name: name}), do: Enum.find(catalogs, &(&1.product in [nil, name]))
+
+  # The catalog of `product` a tool opens: its only one, or the one `named` (its catalog part's id)
+  # among several. Several and none named is refused: no catalog is picked by its order.
+  defp choose_catalog(%{catalogs: []}, _named), do: :none
+  defp choose_catalog(%{catalogs: [catalog]}, nil), do: {:ok, catalog}
+
+  defp choose_catalog(%{catalogs: catalogs, name: name}, nil),
+    do: {:error, "invalid_params", "#{name} is shown by #{length(catalogs)} catalogs (#{catalog_names(catalogs, name)}): name the one to open (catalog)"}
+
+  defp choose_catalog(%{catalogs: catalogs, name: name}, named) do
+    case Enum.find(catalogs, &((&1.product || name) == named)) do
+      nil -> {:error, "invalid_params", "#{named} is not a catalog of #{name} (#{catalog_names(catalogs, name)})"}
+      catalog -> {:ok, catalog}
+    end
+  end
+
+  defp catalog_names(catalogs, name), do: Enum.map_join(catalogs, ", ", &(&1.product || name))
 
   # The primary's catalog lists its entries, or draws one, on the product that draws it, started if
   # it is another product's; the current product stays as it was.
-  defp on_catalog(state, primary, tool, method, params) do
+  defp on_catalog(state, primary, {tool, named}, method, params) do
     product = primary.product
 
-    case product.catalog do
-      nil ->
+    case choose_catalog(product, named) do
+      :none ->
         add_gap(state, %{"gap" => tool, "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
 
-      %{product: catalog_name} when catalog_name in [nil, product.name] ->
+      {:error, code, detail} ->
+        {{:error, code, detail}, state}
+
+      {:ok, %{product: catalog_name}} when catalog_name in [nil, product.name] ->
         on_session(state, primary, tool, [], &catalog_request(&1, &2, method, params))
 
-      %{product: catalog_name} = catalog ->
+      {:ok, %{product: catalog_name} = catalog} ->
         with {:ok, catalog_product} <- find_product(state, catalog_name),
              :ok <- same_host(state, product, catalog_product),
              {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
@@ -861,17 +891,20 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp open_catalog(state, primary, entry_params) do
+  defp open_catalog(state, primary, named, entry_params) do
     product = primary.product
 
-    case product.catalog do
-      nil ->
+    case choose_catalog(product, named) do
+      :none ->
         add_gap(state, %{"gap" => "ui_open.catalog", "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
 
-      %{product: catalog_name} when catalog_name in [nil, product.name] ->
+      {:error, code, detail} ->
+        {{:error, code, detail}, state}
+
+      {:ok, %{product: catalog_name}} when catalog_name in [nil, product.name] ->
         on_session(%{state | current: product.name}, primary, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
 
-      %{product: catalog_name} = catalog ->
+      {:ok, %{product: catalog_name} = catalog} ->
         open_catalog_product(state, primary, catalog_name, catalog, entry_params)
     end
   end
@@ -1288,7 +1321,13 @@ defmodule SymphonyElixir.Runner.UiTools do
       spec(
         "ui_open",
         "Open a route, URL, deep link or screen on the primary target, or a catalog entry {component, state} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
-        %{"route" => %{"type" => "string"}, "component" => %{"type" => "string"}, "state" => %{"type" => "string"}, "back" => %{"type" => "boolean", "enum" => [true]}}
+        %{
+          "route" => %{"type" => "string"},
+          "component" => %{"type" => "string"},
+          "state" => %{"type" => "string"},
+          "catalog" => @catalog_argument,
+          "back" => %{"type" => "boolean", "enum" => [true]}
+        }
       )
 
   defp tool_spec("ui_look"),
@@ -1390,7 +1429,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         ["mode"]
       )
 
-  defp tool_spec("ui_catalog_list"), do: spec("ui_catalog_list", "The catalog's components and their states.", %{})
+  defp tool_spec("ui_catalog_list"), do: spec("ui_catalog_list", "The catalog's components and their states.", %{"catalog" => @catalog_argument})
 
   defp tool_spec("ui_catalog_draw"),
     do:
@@ -1400,6 +1439,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         %{
           "component" => %{"type" => "string"},
           "state" => %{"type" => "string"},
+          "catalog" => @catalog_argument,
           "width" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000},
           "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
         },

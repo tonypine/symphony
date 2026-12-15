@@ -1682,21 +1682,26 @@ Before any agent runs, Symphony decides whether the PR needs QA and which playbo
 | --- | --- |
 | `qa:skip` label | skipped |
 | `qa:<kind>` label (for example `qa:cli`) | that playbook runs |
-| only docs, tests or `skip_globs` paths changed | skipped |
+| the change reaches a client on the repository's map | the playbook of each reached client's platform runs, one pass per client and platform |
 | `## User walkthrough` in the ticket | `cli` playbook runs |
-| web paths changed, `verification.enabled` on and `verification.dev_server` configured | `web` playbook runs |
-| Android paths changed and `android_app` configured | `android_app` playbook runs |
-| a playbook's trigger paths changed | that playbook runs |
-| nothing else | skipped (internal changes rely on tests and Code Review) |
+| a custom playbook's `paths` changed | that playbook runs |
+| no map, or a changed file the map does not own | every enabled playbook runs |
+| nothing else (docs, tests, `skip_globs`, a catalog alone, a part no client reaches) | skipped (internal changes rely on tests and Code Review) |
+
+What a change reaches is read from the repository's map (`.symphony/manifest.yml`): each changed
+file's owning part, every part that uses, runs in or catalogs it, and every part with a connection
+to one, so a server change reaches the clients that call it. A built-in playbook drives the
+clients on its platform (`cli` a client on no platform, `macos_app` `macos`, `android_app`
+`android`, `web` `web`); its `paths` are ignored. The catalogs that show a reached part on a
+pass's platform are that pass's instrument, all of them; a catalog is never a pass's subject. The
+reach is recorded on the ticket's timeline ("The change reaches ...").
 
 A ticket with a plan is never skipped while its plan holds an open check only QA proves (`proof:
 qa` or `design`, of any kind): the plan asked for the pass, so a `qa:skip` label or a docs-only
 change does not skip it, and every enabled playbook runs. QA walks each such check, a check that
 is not of kind `qa` from its statement.
 
-The built-in `cli` playbook triggers on `bin/**`, `lib/symphony_elixir/cli.ex` and
-`lib/mix/tasks/**`. Symphony's own QA machinery (the playbooks' instructions, the host drivers) triggers no
-playbook: the installed Symphony runs the pass, so it cannot show a change to itself. The `cli` playbook builds the CLI, runs the walkthrough commands with
+The `cli` playbook builds the CLI, runs the walkthrough commands with
 throwaway config and state under `$TMPDIR`, and attaches a command transcript. A CLI pass
 typically costs 1–4 minutes and 50–150k tokens.
 
@@ -2214,7 +2219,8 @@ the manifest's product names the app (`app`, its `builds`, and `ui.target.app_pa
 `android-appium` adapter drives it through the `ui_*` tools. A QA run of a manifest with an Android
 product goes to a host whose sandboxes offer `android-emulator`: a Linux host VM with KVM on a
 Windows PC's Hyper-V first, then one on OrbStack, then a macOS host with Hypervisor.framework
-(`RepoManifest.placement/2`); with none the ticket's status says no host has what its run needs.
+(`RepoManifest.placement/3`, from the pass's platform: a pass of another client on the same
+repository goes where that client runs); with none the ticket's status says no host has what its run needs.
 The playbook is on when a repository names `build`:
 
 ```md

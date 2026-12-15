@@ -372,6 +372,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # expected.
   @measure {:map, [name: {:string, 200}, value: :number, unit: {:string, 40}, expected: {:optional, :number}]}
   @measures {:list, @measure, 20}
+  # One QA pass a change reaches: its client, the platform it is driven on (none for a command line)
+  # and the catalogs that show a reached part there.
+  @reach_pass {:map, [part: :string, platform: {:optional, :string}, catalogs: {:list, :string}]}
   # A QA step's answer, wherever it is stored (`step_answer_spec/0`).
   @step_answer_fields [
     status: {:enum, @step_statuses},
@@ -1599,6 +1602,17 @@ defmodule SymphonyElixir.TicketEvents.Types do
       idempotency: :writer
     },
     # One trace of a draft (`SymphonyElixir.TraceRecord`), by a fresh reviewer.
+    # What a change reaches on the repository's architecture map (`SymphonyElixir.RepoManifest.Reach`),
+    # as QA's selection read it at `head`: the parts, the catalogs among them, the QA passes (a
+    # client and its platform, nil for none, with the catalogs that are its instrument) and the
+    # decision it led to.
+    "reach.traced" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [head: :string, parts: {:list, :string}, passes: {:list, @reach_pass}, decision: {:enum, ~w(run skip nothing_to_verify)}],
+      optional: [catalogs: {:list, :string}, reason: :string] ++ @signal,
+      idempotency: {:fields, [:head, :decision]}
+    },
     "plan.traced" => %{
       writers: [:machine],
       run_kinds: [],

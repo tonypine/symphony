@@ -1012,6 +1012,11 @@
               "minLength": 1,
               "description": "macos and android: the app.builds entry (its name) the QA session starts, built once per tree before the app starts. Left out: the app the system knows by bundle_id or app_package."
             },
+            "executable": {
+              "type": "string",
+              "minLength": 1,
+              "description": "macos: the program inside the build's bundle this target runs when it is not the bundle's own, a path relative to the bundle (a catalog a QA build carries as a helper and launches through the app's bundle id, say). The session refuses a process running any other program, so the target is never taken for the app whose bundle id it shares. Two parts' ui on one platform with the same app_id must each name a different executable."
+            },
             "update": {
               "type": "object",
               "required": [

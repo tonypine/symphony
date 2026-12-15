@@ -154,13 +154,15 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @typedoc """
   A QA run's pass context: the head its verdict binds to, the PR and its branch, the playbooks' kinds and what
   their environments were, the report's pre-check lines (`SymphonyElixir.QaPreCheck.report_checks/1`)
-  and what no playbook of the pass can prove (`unprovable`); for a pass walked in steps, the pass
+  and what no playbook of the pass can prove (`unprovable`), the QA passes the change reaches that
+  it drives (`passes`: a client, its platform and the catalogs that show it); for a pass walked in steps, the pass
   (`stepped`, `SymphonyElixir.RemoteRuns.SteppedQa.pass/3`), which the runner walks in place of
   the steps of `phases.qa`.
   """
   @type qa :: %{
           optional(:epic_review) => boolean(),
           optional(:stepped) => %{String.t() => String.t()},
+          optional(:passes) => [SymphonyElixir.RepoManifest.Reach.qa_pass()],
           head: String.t(),
           pr_url: String.t() | nil,
           pr_branch: String.t() | nil,

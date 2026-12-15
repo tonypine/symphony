@@ -2410,7 +2410,11 @@ workspace is re-synced: a local "nothing to verify" GitHub's diff disagrees with
 clone's origin once, reads the head again and decides again, and one that still disagrees pauses
 the ticket. A head the clone cannot fetch is the run's error, retried as a failed run. A guard that ends the pass
 records its outcome and dispatches nothing. A pass
-that goes is placed by the manifest (`RepoManifest.placement/2`): no host of the first place's kind holds
+that goes is placed by the platforms of its passes, the clients the change reaches
+(`RepoManifest.placement/3`: an Android pass the emulator, a macOS app's pass a Mac's desktop, a
+command line or web pass Linux), a coding run by the parts its change reaches and the end-to-end
+scenarios that will run (a backend-only change goes to Linux; a branch with no change yet takes
+the repository's placement, `placement/2`): no host of the first place's kind holds
 it ("no enrolled host takes linux runs"), one that lacks a capability its products need holds it as "No host
 with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
 the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps of `phases.qa`
@@ -2510,10 +2514,11 @@ Fields:
   `1800000`)
   - The QA agent session. Its harness, provider, model, effort and command are the `qa` run
     kind's (`runs.qa`, Section 5.4.8c).
-- `skip_globs` (list of strings, default `[]`): extra paths that, like docs and tests, never need
-  QA.
-- `playbooks` (map, default `{}`): per-kind overrides. A built-in kind takes `paths` and
-  `enabled`; a new kind needs `paths` and `prompt`. The built-in `macos_app` kind also takes
+- `skip_globs` (list of strings, default `[]`): extra paths that count for nothing in QA's
+  reach, as docs and tests do.
+- `playbooks` (map, default `{}`): per-kind overrides. A built-in kind takes `enabled` (its
+  `paths` are ignored: the repository's map decides what it drives); a new kind needs `paths` and
+  `prompt`, and runs when a changed file matches them. The built-in `macos_app` kind also takes
   `build` and `app`, and is off unless both are set; the app a pass drives is the one its
   manifest product builds and starts, so neither command runs. It takes `appearance` (`light` or
   `dark`, default `dark`) and `window_width` and `window_height` (points, 320..8192, defaults
@@ -2587,17 +2592,19 @@ The QA agent:
   request's CI on a proof's account: the proved steps reach the QA agent as proved, named with their
   tests, and QA does not walk them.
 - QA selection is deterministic and runs before any agent: a `qa:skip` label skips; a
-  `qa:<kind>` label selects that playbook; a diff that only touches docs, tests or `skip_globs`
-  skips; otherwise playbooks are selected by their trigger paths, and the `cli` playbook also by a
-  `## User walkthrough` section in the issue. No selected playbook means skip. The built-in `cli`
-  playbook triggers on `bin/**`, `lib/symphony_elixir/cli.ex` and `lib/mix/tasks/**`; the built-in
-  `macos_app` playbook on `**/*.swift`, `**/Info.plist`, `**/*.xib`, `**/*.storyboard` and
-  `**/*.xcassets/**`; the built-in `android_app` playbook on `**/*.kt`, `**/*.java`,
-  `**/AndroidManifest.xml`, `**/src/main/res/**`, `**/*.gradle.kts` and `**/*.gradle`, with
-  `**/src/test/**` and `**/src/androidTest/**` counted as tests; the built-in `web` playbook on
-  `lib/*_web/**`, `lib/*_web.ex`, `priv/static/**`, `assets/**` and `.heex`, `.html`, `.css`,
-  `.scss`, `.jsx`, `.tsx`, `.vue` and `.svelte` files. Symphony's own QA machinery (the playbooks' instructions, the host drivers) triggers
-  none of them: the installed Symphony runs the pass, so it cannot show a change to itself.
+  `qa:<kind>` label selects that playbook; otherwise QA covers every client the change reaches on
+  the repository's map (`.symphony/manifest.yml`, `RepoManifest.Reach`), one pass per client and
+  platform, never a default and never a guess. Each changed file goes to its owning part (the
+  longest matching path); the change reaches every part that uses, runs in or catalogs a reached
+  one, and every part with a connection to one (an API change reaches its clients). A test file, a
+  `shared` entry reaching nothing (docs) and a `skip_globs` path reach no part. A built-in playbook
+  runs for the passes on its platform (`cli`: a client on no platform; `macos_app`: `macos`;
+  `android_app`: `android`; `web`: `web`); the catalogs that show a reached part of the pass's
+  client on its platform are the pass's instrument, every one, and a catalog is never a pass's
+  subject: a change reaching only a catalog gets machine checks only. The `cli` playbook also runs
+  for a `## User walkthrough` section in the issue. A change reaching no client is skipped. With no
+  map, or a map that owns none of a changed file, every enabled playbook runs, the reason saying
+  why. The reach (parts, passes and catalogs) is recorded on the ticket (`reach.traced`).
 - Every QA pass MUST run on a host, never on the Symphony host, where PR code would run with the
   operator's access. Its agent drives each product through the `ui_*` tools the runner serves,
   each through the product's UI adapter: `web-playwright` (a browser on the product's `app`),
@@ -4067,8 +4074,9 @@ Rules:
 - **Verdicts bind to a head.** Code Review and QA verdicts are recorded against the head SHA they
   judged. A mechanical `CI Fix` re-binds the verdict to the repaired head; `Rework` invalidates it,
   so the new head is reviewed again.
-- **QA skip.** Code Review's approve carries a recorded run-or-skip decision: a diff whose paths are
-  all docs, tests or `auto_review.skip_globs` skips QA; any other diff runs it. A diff with no
+- **QA skip.** Code Review's approve carries a recorded run-or-skip decision: a diff that reaches
+  no client on the repository's map (docs, tests, `auto_review.skip_globs`, a part no client
+  reaches) skips QA; any other diff runs it. A diff with no
   changed path is no change at all and MUST NOT skip QA: the Code Review approve and the QA run pause
   the ticket on a `Needs Decision` hold instead, with no verdict and no move.
 - **No run without the pull request.** A ticket in `Code Review`, `QA`, `CI Fix`, `Rework` or

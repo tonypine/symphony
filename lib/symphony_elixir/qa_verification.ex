@@ -427,7 +427,9 @@ defmodule SymphonyElixir.QaVerification do
     QaPass.dispatch(issue, job, host_pass(issue, job, playbooks, QaPreCheck.report_checks(proofs), opts), opts)
   end
 
-  # What a pass on a host is applied with once it ends (`apply_host_pass/4`), kept with its spec. A
+  # What a pass on a host is applied with once it ends (`apply_host_pass/4`), kept with its spec,
+  # with the QA passes the change reaches that its playbooks drive (`passes`), which place it and
+  # name what it drives and starts (`SymphonyElixir.Runner.QaSteps.passes/1`). A
   # pass whose playbook has a step list to walk (`QaAgent.Steps.list/2`) carries it, which the
   # runner walks (`SymphonyElixir.Runner.QaSteps`).
   defp host_pass(issue, job, playbooks, checks, opts) do
@@ -437,7 +439,8 @@ defmodule SymphonyElixir.QaVerification do
       playbooks: playbook_kinds(playbooks),
       environments: environments(playbooks),
       checks: checks,
-      unprovable: job.unprovable
+      unprovable: job.unprovable,
+      passes: Enum.flat_map(playbooks, &Map.get(&1, :passes, []))
     }
 
     case Steps.list(job, opts) do

@@ -76,6 +76,15 @@ defmodule SymphonyElixir.QaVerificationSupport do
     def decide(_issue, _settings, _opts), do: {:run, [Process.get(:qa_live_playbook)], "the change delivers or updates a user journey"}
   end
 
+  # The real selection over the reach of a command line change on the test map (`QaMap`), whose
+  # server's clients are connected to it.
+  defmodule ReachPolicy do
+    alias SymphonyElixir.QaPolicy
+    alias SymphonyElixir.TestSupport.QaMap
+
+    def decide(issue, settings, _opts), do: QaPolicy.decision(issue, settings, ["lib/symphony_elixir/cli.ex"], manifest: QaMap.connected())
+  end
+
   # The real selection (`QaPolicy.decision/3`) over the changed paths the test puts.
   defmodule ChangedPathsPolicy do
     def decide(issue, settings, _opts), do: SymphonyElixir.QaPolicy.decision(issue, settings, Process.get(:qa_changed_paths))

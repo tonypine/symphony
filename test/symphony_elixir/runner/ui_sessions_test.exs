@@ -102,7 +102,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
 
   test "a stepped pass's driver on 2 UI products builds and launches the main app through the host agent", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
-    app = %{desktop_app() | catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"}}
+    app = %{desktop_app() | catalogs: [%Catalog{kind: :gallery, product: "SymphonyGallery"}]}
     gallery = %{desktop_app() | name: "SymphonyGallery", kind: :catalog, ui: %Ui{adapter: "macos-appium", target: %{bundle_id: "dev.symphony.gallery"}}}
     manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :macos}], products: [gallery, app]}
 

@@ -74,6 +74,20 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     assert AppServices.needed(%RepoManifest{version: 6, products: [product("Api", [])]}) == []
   end
 
+  test "a pass's subjects start only their own services and those of the apps they need, never another client's" do
+    api = product("Api", ["postgres"])
+    web = %{product("Web", ["redis"]) | app: %App{services: ["redis"], needs: ["Api"]}}
+    manifest = %RepoManifest{version: 7, products: [api, web, product("Admin", ["mongodb"])], raw: %{}}
+
+    assert manifest |> AppServices.needed(["Web"]) |> Enum.map(& &1.name) == ["postgres", "redis"]
+    assert manifest |> AppServices.needed(["Api", "Web"]) |> Enum.map(& &1.name) == ["postgres", "redis"]
+    assert AppServices.needed(manifest, ["Nobody"]) == []
+
+    cyclic = %RepoManifest{manifest | products: [%{api | app: %App{services: ["postgres"], needs: ["Web"]}}, web]}
+    assert AppServices.needed(cyclic, ["Web"]) == []
+    assert manifest |> AppServices.needed() |> Enum.map(& &1.name) == ["postgres", "redis", "mongodb"]
+  end
+
   test "the manifest's services are the catalogue a name is resolved from, then the known names, then an image" do
     manifest = %RepoManifest{
       version: 6,
