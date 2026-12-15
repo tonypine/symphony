@@ -62,7 +62,13 @@ defmodule SymphonyElixir.Conductor.Answer do
       repo-relative path is not absolute and holds no `~`, `./` or `..`; only its shape is checked.
       Grooming's answer (`qa_setting: true`) must give both on every `qa_step` check; any turn's answer
       that gives one in another shape is refused, with the field's path
-      (`plan.checks[2].setting.appearance`). Other types carry neither. A sub-ticket
+      (`plan.checks[2].setting.appearance`). Other types carry neither. A `qa_step` check may also
+      name the client of the repository's map it drives (`part`, a string) and the `platform` it is
+      driven on (`web`, `ios`, `android`, `macos`, `windows` or `linux`; another value is refused);
+      whether the map holds them is `SymphonyElixir.TicketPlan.write/4`'s to check. The plan may
+      name the `parts` of the map it touches (the strings it lists, each once; left out, the plan
+      keeps the ones before it) and its `limits`: at most 10, each a `statement` of what cannot be
+      proved before the delivery and `because` (each at most 600 characters, refused otherwise). A sub-ticket
       holds a `title` (cut to 120) and an `ask` (at most 20,000), the sibling keys it waits `after`,
       a `repo`, and the `identifier` of a sub-ticket the ticket already has, which is adopted
       instead of created. A check keeps the `id` it gives and is left without one otherwise:
@@ -199,6 +205,9 @@ defmodule SymphonyElixir.Conductor.Answer do
   # Whether the seed and fixtures hold a state a QA check is walked on (`present`), or the change adds it (`added`).
   @walked_on_holds ~w(present added)
   @walked_on_max 20
+  @limits_max 10
+  @part_max 100
+  @platforms ~w(web ios android macos windows linux)
   @path_max 300
   @path_rule ~s[ (not absolute, and no "~", "./" or ".." in it)]
   @placed_why %{
@@ -270,7 +279,9 @@ defmodule SymphonyElixir.Conductor.Answer do
           required(:checks) => [map()],
           required(:size) => %{tokens: non_neg_integer(), runs: non_neg_integer()},
           optional(:sub_tickets) => [map()],
-          optional(:reason) => String.t()
+          optional(:reason) => String.t(),
+          optional(:parts) => [String.t()],
+          optional(:limits) => [%{statement: String.t(), because: String.t()}]
         }
 
   @typedoc "A `ticket` route as the answer gave it (see the module doc); `SymphonyElixir.Conductor.Filing` checks it."
@@ -616,8 +627,10 @@ defmodule SymphonyElixir.Conductor.Answer do
          {:ok, checks} <- entries(Map.get(plan, "checks"), "plan.checks", TicketPlan.max_checks(), &check(&1, &2, qa_setting?)),
          :ok <- with_outcome(checks),
          {:ok, size} <- plan_size(Map.get(plan, "size")),
-         {:ok, sub_tickets} <- sub_tickets(Map.get(plan, "sub_tickets"), shape, mode) do
+         {:ok, sub_tickets} <- sub_tickets(Map.get(plan, "sub_tickets"), shape, mode),
+         {:ok, limits} <- limits(Map.get(plan, "limits")) do
       read = %{shape: shape, layers: layers, summary: summary, text: text, checks: checks, size: size}
+      read = read |> put_present(:parts, if(is_list(plan["parts"]), do: names(plan["parts"]))) |> put_present(:limits, limits)
       plan = put_text(read, :reason, plan, @reason_max, "plan")
       {:ok, if(sub_tickets, do: Map.put(plan, :sub_tickets, sub_tickets), else: plan)}
     end
@@ -631,6 +644,32 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp plan_layers(_layers), do: []
+
+  # What the plan states cannot be proved before its delivery, each with why. Left out, a later
+  # version keeps the ones before it (`SymphonyElixir.TicketPlan.write/4`).
+  defp limits(nil), do: {:ok, nil}
+  defp limits([]), do: {:ok, []}
+
+  defp limits(limits) when is_list(limits) and length(limits) <= @limits_max do
+    limits
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, []}, fn {limit, place}, {:ok, read} ->
+      case limit(limit, "plan.limits[#{place}]") do
+        {:ok, limit} -> {:cont, {:ok, read ++ [limit]}}
+        {:error, _why} = refused -> {:halt, refused}
+      end
+    end)
+  end
+
+  defp limits(_limits), do: {:error, "`plan.limits` must list at most #{@limits_max} limits, each with its `statement` and `because`"}
+
+  defp limit(%{} = limit, where) do
+    with {:ok, statement} <- required_whole(limit, "statement", @check_statement_max, where),
+         {:ok, because} <- required_whole(limit, "because", @check_statement_max, where),
+         do: {:ok, %{statement: statement, because: because}}
+  end
+
+  defp limit(_limit, where), do: {:error, "`#{where}` must be an object with its `statement` and `because`"}
 
   defp with_outcome(checks) do
     if Enum.any?(checks, &(&1.kind == "outcome")), do: :ok, else: {:error, "`plan.checks` holds no check of kind `outcome`"}
@@ -650,10 +689,12 @@ defmodule SymphonyElixir.Conductor.Answer do
          {:ok, texts} <- whole_texts(check, @check_texts, where),
          :ok <- walkable(texts, type, where),
          {:ok, searched} <- searched(check, type, where),
-         {:ok, placed} <- placed(check, type, where, qa_setting?) do
+         {:ok, placed} <- placed(check, type, where, qa_setting?),
+         {:ok, driven} <- driven(check, type, where) do
       %{kind: kind, statement: statement, type: type, proof: CheckType.proof(type)}
       |> Map.merge(searched)
       |> Map.merge(placed)
+      |> Map.merge(driven)
       |> Map.merge(texts)
       |> put_present(:size, if(Map.get(check, "size") in @check_sizes, do: Map.get(check, "size")))
       |> then(&{:ok, &1})
@@ -692,6 +733,20 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp search_path(path, where) do
     with :error <- repo_path(path), do: {:error, "`#{where}.path` must be the repo-relative path Symphony searches under" <> @path_rule}
   end
+
+  # The client of the map a QA check drives (`part`) and its `platform`, as given: whether the map
+  # holds them is `SymphonyElixir.TicketPlan.write/4`'s to check.
+  defp driven(check, "qa_step", where) do
+    with {:ok, part} <- whole_text(check, "part", @part_max, where),
+         {:ok, platform} <- platform(Map.get(check, "platform"), where),
+         do: {:ok, %{} |> put_present(:part, part) |> put_present(:platform, platform)}
+  end
+
+  defp driven(_check, _type, _where), do: {:ok, %{}}
+
+  defp platform(nil, _where), do: {:ok, nil}
+  defp platform(platform, _where) when platform in @platforms, do: {:ok, platform}
+  defp platform(_platform, where), do: {:error, "`#{where}.platform` must be one of #{Enum.join(@platforms, ", ")}"}
 
   # Where a QA check is walked (`setting`) and the state it is walked on (`walked_on`), in fixed
   # shapes a reader takes as data. Grooming (`qa_setting?`) must give both; a later turn may leave

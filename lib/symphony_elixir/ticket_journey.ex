@@ -30,6 +30,7 @@ defmodule SymphonyElixir.TicketJourney do
   alias SymphonyElixir.QaAgent.PlanCheck
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.Event
+  alias SymphonyElixir.TicketProjection
 
   @screen_layers ["screen", "gallery"]
   # The proofs an implementation run owes before it hands the ticket off (`unproved/1`).
@@ -205,7 +206,8 @@ defmodule SymphonyElixir.TicketJourney do
   What a run's prompt carries of a groomed ticket in place of its description: `## Ask` (every ask,
   oldest first, as written), `## Plan` (the plan's text) and `## Checks` (one line per check: its
   id, kind, how it is proved, where it stands and its statement, and under a `qa` check what it
-  needs, the action and what to expect). Nil for a ticket that is not groomed.
+  needs, the action and what to expect), then the plan's `## Limits` when it states any
+  (`SymphonyElixir.TicketProjection.limits/1`). Nil for a ticket that is not groomed.
 
   The text fits the prompt's limit for it (`SymphonyElixir.PromptSafety.ticket_plan_limit/0`) with
   every check whole: when it would not, the ask and then the plan's text are cut, each ending in a
@@ -221,7 +223,7 @@ defmodule SymphonyElixir.TicketJourney do
         id = id(ticket)
         checks = check_lines(TicketChecks.list(id))
         {ask, words} = fit(asks(id), plan_words(plan), PromptSafety.ticket_plan_limit() - String.length(checks) - @plan_text_margin)
-        "## Ask\n\n#{ask}\n\n## Plan\n\n#{words}\n\n## Checks\n\n#{checks}"
+        "## Ask\n\n#{ask}\n\n## Plan\n\n#{words}\n\n## Checks\n\n#{checks}" <> TicketProjection.limits(plan)
     end
   end
 

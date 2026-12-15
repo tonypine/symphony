@@ -4,8 +4,9 @@ defmodule SymphonyElixir.TicketProjection do
   record, and no run reads it.
 
   The text (`render/1`) is `## Ask` (every `ask.recorded`, word for word, oldest first), `## Plan`
-  (the current plan's `summary`, written for a person) and `## Checks` (one line per check of the
-  plan: where it stands, its id and its statement). `put/2` sets it in a description in place of
+  (the current plan's `summary`, written for a person), `## Checks` (one line per check of the
+  plan: where it stands, its id and its statement) and, when the plan states any, `## Limits`
+  (`limits/1`). `put/2` sets it in a description in place of
   everything but Symphony's own blocks (the summary block, `SymphonyElixir.IssueSummary`, and the
   Decisions section an older description may still carry, `SymphonyElixir.Decisions`), which stay
   as they are, below it. A ticket that
@@ -43,9 +44,22 @@ defmodule SymphonyElixir.TicketProjection do
     case {TicketPlan.current(events), asks(events)} do
       {nil, _asks} -> nil
       {_plan, []} -> nil
-      {plan, asks} -> "## Ask\n\n#{Enum.join(asks, "\n\n")}\n\n## Plan\n\n#{one_line(plan.summary)}\n\n## Checks\n\n#{checks(events)}"
+      {plan, asks} -> "## Ask\n\n#{Enum.join(asks, "\n\n")}\n\n## Plan\n\n#{one_line(plan.summary)}\n\n## Checks\n\n#{checks(events)}" <> limits(plan)
     end
   end
+
+  @doc """
+  The `## Limits` section of a plan that states limits (what it cannot prove before its delivery,
+  each with why), the empty string for one that states none. Nothing waits on a limit: it is shown
+  with the plan, known.
+  """
+  @spec limits(map()) :: String.t()
+  def limits(%{limits: [_ | _] = limits}),
+    do: "\n\n## Limits\n\n" <> Enum.map_join(limits, "\n", &"- #{one_line(field(&1, :statement))}, because #{one_line(field(&1, :because))}")
+
+  def limits(_plan), do: ""
+
+  defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
   defp asks(events), do: for(%{text: text} <- TicketPlan.ask(events), is_binary(text), do: String.trim(text))
 

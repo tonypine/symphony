@@ -991,6 +991,37 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       Answer.parse(json(%{"plan" => plan}), plan: true, qa_setting: true)
     end
 
+    test "a plan names the parts of the map it touches and its limits, and a QA check the client it drives and its platform" do
+      limits = [%{"statement" => " The update on a person's Mac. ", "because" => "runner ships with server, server with mac-app (release)"}]
+      qa = Map.merge(@qa, %{"part" => " mac-app ", "platform" => "macos"})
+      plan = %{"shape" => "single", "summary" => "s", "text" => "t", "checks" => [@outcome, qa], "size" => %{"tokens" => 1, "runs" => 1}}
+      read = &Answer.parse(json(%{"plan" => Map.merge(plan, &1)}), plan: true, qa_setting: true)
+
+      assert {:ok, %{plan: mapped}} = read.(%{"parts" => ["runner", " runner", "", 3], "limits" => limits})
+      assert %{parts: ["runner"], limits: [%{statement: "The update on a person's Mac.", because: "runner ships with" <> _rest}]} = mapped
+      assert [%{type: "test"} = outcome, %{part: "mac-app", platform: "macos"}] = mapped.checks
+      refute Map.has_key?(outcome, :part)
+
+      # Left out, neither is read: the plan keeps the ones before it.
+      assert {:ok, %{plan: unmapped}} = read.(%{})
+      refute Map.has_key?(unmapped, :parts) or Map.has_key?(unmapped, :limits)
+      assert {:ok, %{plan: %{limits: []}}} = read.(%{"limits" => []})
+
+      assert {:error, "`plan.checks[2].platform` must be one of web, ios, android, macos, windows, linux"} = read.(%{"checks" => [@outcome, %{qa | "platform" => "amiga"}]})
+      assert {:error, "`plan.limits[1].because` must be a non-blank string"} = read.(%{"limits" => [%{"statement" => "x"}]})
+      assert {:error, "`plan.limits[1]` must be an object with its `statement` and `because`"} = read.(%{"limits" => ["x"]})
+      assert {:error, "`plan.limits` must list at most 10 limits, each with its `statement` and `because`"} = read.(%{"limits" => List.duplicate(hd(limits), 11)})
+      assert {:error, "`plan.limits` must list" <> _rest} = read.(%{"limits" => "none"})
+    end
+
+    test "Grooming's rules ask for the map's parts, a QA check's client and platform, and the limits the plan states" do
+      rules = File.read!(Path.join(:code.priv_dir(:symphony_elixir), "conductor/grooming_prompt.md"))
+
+      for words <- [~s("parts": ["<the id of a part), ~s("part": "<the client of the map it drives>", "platform"), ~s("limits": [{"statement"), "never\n   another ticket's to prove"] do
+        assert rules =~ words
+      end
+    end
+
     test "Grooming's rules ask for both in the validated shapes, their own example passes, and new state ships with the change" do
       rules = File.read!(Path.join(:code.priv_dir(:symphony_elixir), "conductor/grooming_prompt.md"))
       [_before, after_example] = String.split(rules, "A small example, for the ask", parts: 2)

@@ -1021,7 +1021,7 @@ defmodule SymphonyElixir.Conductor do
   defp trace(%{issue_id: issue_id, repo_key: repo_key} = plan, issue, events, opts) do
     plan = plan |> Map.put(:junction, @plan_trace) |> in_workspace(issue, opts)
     draft = PlanTrace.draft(events)
-    facts = Facts.plan_trace(record(issue_id, opts), draft, events) |> with_code(plan) |> Map.merge(surroundings(opts))
+    facts = Facts.plan_trace(record(issue_id, opts), draft, events, Keyword.take(opts, [:map])) |> with_code(plan) |> Map.merge(surroundings(opts))
     first_gap = PlanTrace.next_gap(events)
 
     with {:ok, traced, run_id} <- reviewed(@plan_trace_prompt, facts, &TraceRecord.parse(&1, first_gap: first_gap), plan, issue, opts),
@@ -1202,7 +1202,7 @@ defmodule SymphonyElixir.Conductor do
       opts
       |> Keyword.get_lazy(:facts, fn ->
         record
-        |> Facts.build(junction)
+        |> Facts.build(junction, Keyword.take(opts, [:map]))
         |> with_routes(plan)
         |> with_parking(plan)
         |> with_code(plan)

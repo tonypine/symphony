@@ -565,8 +565,18 @@ defmodule SymphonyElixir.TicketEvents.Types do
      story: {:optional, {:string, 200}},
      # Optional, so a plan written before a QA check named them still reads.
      setting: {:optional, @check_setting},
-     walked_on: {:optional, {:list, @walked_on}}
+     walked_on: {:optional, {:list, @walked_on}},
+     # The client of the architecture map a QA check drives, and the platform it is driven on
+     # (`SymphonyElixir.TicketPlan.write/4` checks them against the map).
+     part: {:optional, {:string, 100}},
+     platform: {:optional, {:enum, ~w(web ios android macos windows linux)}}
    ]}
+  # The parts of the repository's architecture map a plan touches, and what it states cannot be
+  # proved before its delivery, with why: known and visible, never a pending check.
+  @plan_mapped [
+    parts: {:list, {:string, 100}, 30},
+    limits: {:list, {:map, [statement: {:string, 600}, because: {:string, 600}]}, 10}
+  ]
   @plan_sub_ticket {:map,
                     [
                       key: {:string, 20},
@@ -1582,7 +1592,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: @plan,
-      optional: [sub_tickets: {:list, @plan_sub_ticket, 12}] ++ @signal,
+      optional: [sub_tickets: {:list, @plan_sub_ticket, 12}] ++ @plan_mapped ++ @signal,
       idempotency: :writer
     },
     # A draft of the ticket's first plan (`SymphonyElixir.TicketPlan.draft/4`): what `plan.written`
@@ -1598,7 +1608,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           answers: {:list, {:map, [gap: {:string, 20}, answer: {:string, 3_000}]}, 100},
           update: {:string, 1_200},
           services: {:list, {:string, 100}, 8}
-        ] ++ @signal,
+        ] ++ @plan_mapped ++ @signal,
       idempotency: :writer
     },
     # What a change reaches on the repository's architecture map (`SymphonyElixir.RepoManifest.Reach`),

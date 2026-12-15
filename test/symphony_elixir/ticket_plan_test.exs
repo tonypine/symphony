@@ -275,6 +275,67 @@ defmodule SymphonyElixir.TicketPlanTest do
     end
   end
 
+  describe "the plan against the repository's architecture map" do
+    setup do
+      {:ok, map} = SymphonyElixir.RepoManifest.parse(File.read!(".symphony/manifest.yml"))
+      %{map: map}
+    end
+
+    defp qa_check(fields), do: Map.merge(%{kind: "evidence", statement: "The page reads.", proof: "qa", type: "qa_step", action: "Open it", expect: "It reads"}, fields)
+
+    defp refusal(result) do
+      assert {:error, {:invalid_plan, reasons}} = result
+      reasons
+    end
+
+    test "a draft names the parts it touches, each one on the map", %{map: map} do
+      assert refusal(TicketPlan.draft(@repo_key, @issue_id, Map.put(@plan, :began_at, "x"), map: map)) == [
+               "the plan names no `parts`: name the parts of the repository's map it touches"
+             ]
+
+      unknown = @plan |> Map.merge(%{began_at: "x", parts: ["server", "the-api"]})
+      assert refusal(TicketPlan.draft(@repo_key, @issue_id, unknown, map: map)) == ["part the-api is not on the repository's map"]
+      assert {:ok, %{payload: %{parts: ["server"]}}} = TicketPlan.draft(@repo_key, @issue_id, %{unknown | parts: ["server"]}, map: map)
+
+      # A plan is checked the same way, and without a map nothing is.
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]), map: map)) == ["part nope is not on the repository's map"]
+      assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :parts, ["nope"]))
+    end
+
+    test "a QA check new to the plan names a client its parts reach, and one of that client's platforms", %{map: map} do
+      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check, qa_check(&1)]})
+
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{}), map: map)) == ["QA check c2 names no `part`: the client of the map it drives"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "web"}), map: map)) == ["QA check c2 drives web, which is not on the repository's map"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "gallery", platform: "macos"}), map: map)) == ["QA check c2 drives gallery, a catalog: QA drives a client"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "mac-app"}), map: map)) == ["QA check c2 must name the `platform` it drives mac-app on: one of macos"]
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "cli", platform: "linux"}), map: map)) == ["QA check c2 names platform linux, and cli runs on none"]
+
+      runner = Map.put(plan.(%{part: "mac-app", platform: "macos"}), :parts, ["runner"])
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, runner, map: map)) == ["QA check c2 drives mac-app, which the plan's parts do not reach"]
+
+      assert {:ok, %{payload: %{checks: [_outcome, %{part: "mac-app", platform: "macos"}]}}} = TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "mac-app", platform: "macos"}), map: map)
+      assert {:ok, _cli} = TicketPlan.write(@repo_key, @issue_id, plan.(%{id: "c2", part: "cli"}), map: map)
+    end
+
+    test "a version keeps the parts and limits of the one before when it leaves them out, and a kept QA check may go without a client", %{map: map} do
+      limits = [%{statement: "The update on a person's Mac.", because: "server ships with mac-app, delivered by release"}]
+      unmapped_qa = qa_check(%{})
+      {:ok, _first} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, unmapped_qa]})
+
+      assert {:ok, %{payload: second}} = TicketPlan.write(@repo_key, @issue_id, Map.merge(@plan, %{checks: [@check, Map.put(unmapped_qa, :id, "c2")], parts: ["server"], limits: limits}), map: map)
+      assert %{parts: ["server"], limits: ^limits} = second
+
+      assert {:ok, %{payload: third}} = TicketPlan.write(@repo_key, @issue_id, @plan, map: map)
+      assert %{parts: ["server"], limits: ^limits} = third
+      assert %{parts: ["server"], limits: ^limits} = TicketPlan.current(@issue_id)
+
+      # A plan written before plans named parts names none: its QA checks are not checked.
+      :ok = RunStore.clear()
+      assert {:ok, _old} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, unmapped_qa]}, map: map)
+    end
+  end
+
   describe "a check's type" do
     test "a plan written before types reads each check with the type its kind and proof derive to, and without the ones that fit none" do
       old = [

@@ -40,6 +40,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
   alias SymphonyElixir.Conductor.{Facts, Tree}
   alias SymphonyElixir.{Config, DesignAttachments, RunStore, TicketEvents, TicketPlan, TicketProjection, TicketRecord}
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.{Tracker, Workspace, WorkspaceCleanup}
 
@@ -194,7 +195,8 @@ defmodule SymphonyElixir.Conductor.Grooming do
   every one of them by `identifier`, and the reason names the ones it left out. A split is
   carried out after it is recorded (`split/3`); where it can't be (the waiting state is off), the
   plan is recorded as a `single` one. `opts[:repo]` is `Tree.refusal/4`'s; the others are
-  `TicketPlan.write/4`'s.
+  `TicketPlan.write/4`'s; `opts[:map]`, the repository's architecture map the plan is checked
+  against, is read from its base branch when left out (`SymphonyElixir.RepoManifest.read_at_base/1`).
   """
   @spec write_plan(String.t(), Issue.t(), map(), keyword()) :: {:ok, Event.t()} | {:error, String.t()}
   def write_plan(repo_key, %Issue{} = issue, plan, opts \\ []),
@@ -225,6 +227,8 @@ defmodule SymphonyElixir.Conductor.Grooming do
 
   defp record_plan(record, repo_key, %Issue{id: issue_id} = issue, plan, opts) do
     {split_opts, opts} = Keyword.split(opts, [:repo])
+    # The plan is checked against the repository's map, as its base branch holds it.
+    opts = Keyword.put_new_lazy(opts, :map, fn -> RepoManifest.read_at_base(repo_key) end)
 
     with {:ok, plan} <- shaped(repo_key, issue, plan, split_opts),
          {:ok, event} <- record.(repo_key, issue_id, Map.merge(plan, %{reason: @reason, by: "grooming"}), opts) do

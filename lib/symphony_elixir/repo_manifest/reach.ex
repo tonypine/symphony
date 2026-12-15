@@ -66,7 +66,23 @@ defmodule SymphonyElixir.RepoManifest.Reach do
           uniq: true,
           do: id
 
-    code_parts = closure(owning_parts, code_edges(manifest.parts, [:uses, :runs_in, :catalogs]))
+    %__MODULE__{
+      trace_parts(manifest, owning_parts)
+      | scenarios: for({_file, owners} <- owned, {:scenario, id} <- owners, uniq: true, do: id),
+        unowned_files: for({file, []} <- owned, not test_file?(file, test_globs), do: file),
+        manifest_changed?: @manifest_path in files
+    }
+  end
+
+  @doc """
+  What changing the parts `ids` reaches on `manifest`'s map, as `trace/2` reaches from the parts
+  that own the changed files: a plan names the parts it touches before any file changed. An id the
+  map does not hold reaches nothing.
+  """
+  @spec trace_parts(RepoManifest.t(), [String.t()]) :: t()
+  def trace_parts(%RepoManifest{} = manifest, ids) do
+    known = MapSet.new(manifest.parts, & &1.id)
+    code_parts = closure(Enum.filter(ids, &MapSet.member?(known, &1)), code_edges(manifest.parts, [:uses, :runs_in, :catalogs]))
     # A catalog draws from fixtures, never through a connection: a change reaching it only
     # through one is none of its own.
     non_catalog_parts = Enum.reject(manifest.parts, &(&1.kind == :catalog))
@@ -79,10 +95,7 @@ defmodule SymphonyElixir.RepoManifest.Reach do
       code_parts: in_map_order(manifest, code_parts),
       parts: in_map_order(manifest, parts),
       catalogs: in_map_order(manifest, catalogs),
-      qa_passes: qa_passes,
-      scenarios: for({_file, owners} <- owned, {:scenario, id} <- owners, uniq: true, do: id),
-      unowned_files: for({file, []} <- owned, not test_file?(file, test_globs), do: file),
-      manifest_changed?: @manifest_path in files
+      qa_passes: qa_passes
     }
   end
 

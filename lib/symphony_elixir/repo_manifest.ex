@@ -24,7 +24,8 @@ defmodule SymphonyElixir.RepoManifest do
   is its default host class; a single check can narrow it with `hosts`.
   """
 
-  alias SymphonyElixir.{GitConfigCommands, RunKind}
+  alias SymphonyElixir.{Config, GitConfigCommands, RunKind}
+  alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade}
 
   @manifest_path ".symphony/manifest.yml"
@@ -118,6 +119,24 @@ defmodule SymphonyElixir.RepoManifest do
       load(document, fn -> read_v5_e2e_tests(clone_path, commit) end)
     end
   end
+
+  @doc """
+  The manifest of `repo_key` as its base branch holds it, in Symphony's clone of the repository
+  (`SymphonyElixir.RemoteRuns.RepoClone`, read only: no clone is made): the map a plan's parts are
+  checked against and its slice is cut from. Nil when the repository has no clone, no manifest, or
+  one Symphony cannot read.
+  """
+  @spec read_at_base(String.t() | nil) :: t | nil
+  def read_at_base(repo_key) when is_binary(repo_key) do
+    with {:ok, clone} <- RepoClone.path(repo_key),
+         {:ok, %__MODULE__{} = manifest} <- read(clone, "origin/" <> Config.base_branch(repo_key)) do
+      manifest
+    else
+      _none -> nil
+    end
+  end
+
+  def read_at_base(_repo_key), do: nil
 
   # The commit resolved, so a path missing there is a file the repository does not have.
   defp presence(clone_path, commit, path) do

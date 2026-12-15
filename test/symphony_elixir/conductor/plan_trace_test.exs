@@ -197,8 +197,27 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       for prompt <- [trace, earlier], do: assert(prompt =~ "{{facts}}")
     end
 
-    test "say nothing of rounds before to the reviewer who traces" do
-      refute File.read!("priv/conductor/plan_trace_prompt.md") =~ ~r/\bround \d|earlier|revis|again since|previous/i
+    test "tell the reviewer who traces of a round before only through its segments, never its gaps" do
+      trace = File.read!("priv/conductor/plan_trace_prompt.md")
+      [_before, rounds] = String.split(trace, "- `earlier_round`, sometimes:", parts: 2)
+      refute String.replace(rounds, ~r/`earlier_round`|an earlier trace of this plan/, "") =~ ~r/\bround \d|earlier|revis|again since|previous/i
+      for words <- ["`flagged`", "re-check only the segments the plan's `changed` fields and checks"], do: assert(trace =~ words)
+    end
+
+    test "walk the map's slice junction by junction, and close an unproved gap only by a proof here or a stated limit" do
+      [trace, earlier] = for file <- ~w(plan_trace_prompt earlier_gaps_prompt), do: File.read!("priv/conductor/#{file}.md")
+
+      for words <- [
+            "walk the slice: one segment for each of its connections",
+            "contract on both sides",
+            "A junction you find on the path that the slice lacks is itself a gap",
+            "An inference with no stated basis is this gap",
+            "A plan that names another ticket or an\n  owner to prove it has not closed it"
+          ] do
+        assert trace =~ words
+      end
+
+      assert earlier =~ "names another ticket or an owner to prove it\nleaves the gap `open`"
     end
   end
 
