@@ -299,10 +299,12 @@ Restart and Recreate, and Symphony decides its recovery the same way.
 **A person's way in** (`symphony host ssh <host> [-- command…]`). Symphony keeps one ed25519 key
 (`<state root>/operator-ssh`, 0700, the key 0600), made the first time a macOS host VM is provisioned; only
 its public half leaves, in the provisioning script. The script's `symphony-agent provision-operator` makes the
-hidden user `symphony-operator` (no password, that key only, root through sudo), has sshd take public keys
-only for it, and turns Remote Login on; a failed step fails the provisioning. The VM's agent reports its SSH
+hidden user `symphony-operator` (no password, that key only, root through sudo), replaces, once, the SSH
+host keys every VM of the image shares, has sshd take public keys only, from every user (the image's admin has
+a known password), and turns Remote Login on; a failed step fails the provisioning. The VM's agent reports its SSH
 host key, which Symphony pins, so a recreated VM needs no trust on first use. Each session's start (who, the
-command) is on the infrastructure ledger before ssh runs, and its exit status after. A VM made before this has
+command) is on the infrastructure ledger before ssh runs, and its exit status after; a launcher that is killed records no end, so a session without one may be open
+or over. A VM made before this has
 no such user: recreate it. Linux and Windows host VMs have none.
 
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept

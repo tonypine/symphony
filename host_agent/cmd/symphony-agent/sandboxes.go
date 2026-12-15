@@ -72,7 +72,8 @@ func provisionDesktop(args []string, progress, failures io.Writer) error {
 
 // provisionOperator is `symphony-agent provision-operator -authorized-key <public key>`, run once as
 // root by the host VM's provisioning: the user a person's SSH session opens as, let in by that key
-// only, and root through sudo (macuser.ProvisionOperator). It prints and fails as provisionDesktop.
+// only, and root through sudo, with the host's own SSH host keys and no login by password
+// (macuser.ProvisionOperator). It prints and fails as provisionDesktop.
 func provisionOperator(args []string, progress, failures io.Writer) error {
 	if runtime.GOOS != "darwin" {
 		err := errors.New("provision-operator runs on macOS only")
@@ -82,12 +83,13 @@ func provisionOperator(args []string, progress, failures io.Writer) error {
 	flags := flag.NewFlagSet("provision-operator", flag.ContinueOnError)
 	flags.SetOutput(failures)
 	authorizedKey := flags.String("authorized-key", "", "Symphony's operator key: the public half, an ssh-ed25519 line")
+	keepSSHSettings := flags.Bool("keep-ssh-settings", false, "keep this machine's SSH host keys and its other users' logins: for a machine Symphony did not make")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	driver := macuser.New(nil, nil, "", log.New(failures, "", 0))
 	return runProvisioning(operatorProvisioningTimeout, func(ctx context.Context, progress io.Writer) error {
-		return driver.ProvisionOperator(ctx, *authorizedKey, progress)
+		return driver.ProvisionOperator(ctx, *authorizedKey, *keepSSHSettings, progress)
 	}, progress, failures)
 }
 

@@ -96,11 +96,12 @@ type Tools struct {
 	Sqlite3            string
 	XcodeSelect        string
 	Pfctl              string
-	// SSHKeygen, Sshd, Visudo and Sudo provision the operator (operatoraccess.go).
-	SSHKeygen string
-	Sshd      string
-	Visudo    string
-	Sudo      string
+	// SSHKeygen, SSHKeyscan, Sshd, Visudo and Sudo provision the operator (operatoraccess.go).
+	SSHKeygen  string
+	SSHKeyscan string
+	Sshd       string
+	Visudo     string
+	Sudo       string
 }
 
 // SystemTools are macOS's own.
@@ -137,10 +138,11 @@ func SystemTools() Tools {
 		XcodeSelect:        "/usr/bin/xcode-select",
 		Pfctl:              "/sbin/pfctl",
 
-		SSHKeygen: "/usr/bin/ssh-keygen",
-		Sshd:      "/usr/sbin/sshd",
-		Visudo:    "/usr/sbin/visudo",
-		Sudo:      "/usr/bin/sudo",
+		SSHKeygen:  "/usr/bin/ssh-keygen",
+		SSHKeyscan: "/usr/bin/ssh-keyscan",
+		Sshd:       "/usr/sbin/sshd",
+		Visudo:     "/usr/sbin/visudo",
+		Sudo:       "/usr/bin/sudo",
 	}
 }
 

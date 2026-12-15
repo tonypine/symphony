@@ -31,18 +31,22 @@ const operatorFullName = "Symphony operator"
 //
 //   - the hidden user OperatorUser, not an admin, with a shell and no way to authenticate by password;
 //   - its authorized_keys (0600, in a home and a .ssh of 0700), exactly authorizedKey;
-//   - the VM's SSH host keys, which macOS makes only at the first connection: the ed25519 one is
-//     reported to Symphony (OperatorAccess), which pins it;
-//   - sshd taking only public keys for that user, checked with `sshd -t` before the file is put in
-//     place and in sshd's whole configuration (`sshd -T`) after;
+//   - SSH host keys of its own, in place of the image's, which every VM of that image shares: the
+//     ed25519 one is reported to Symphony (OperatorAccess), which pins it;
+//   - sshd taking only public keys, for every user: Remote Login is on, and the image's own admin
+//     has a password anyone knows. Checked with `sshd -t` before the file is put in place and in
+//     sshd's whole configuration (`sshd -T`) after;
 //   - its sudoers file (0440), checked with visudo before it is put in place and by a sudo after;
 //   - the user in the SSH service's access group, where there is one;
-//   - Remote Login on, checked by an SSH server answering on the loopback.
+//   - Remote Login on, checked by the SSH server on the loopback presenting that host key.
+//
+// keepSSHSettings is for a machine Symphony did not make (the CI VM, kept between jobs): its host
+// keys stay, and only the operator's logins are limited to public keys.
 //
 // authorizedKey is the public half: the private one never leaves Symphony. Every step reads the
 // host's state first, so a second run changes nothing. The progress and the errors are
 // ProvisionDesktop's.
-func (d *Driver) ProvisionOperator(ctx context.Context, authorizedKey string, progress io.Writer) error {
+func (d *Driver) ProvisionOperator(ctx context.Context, authorizedKey string, keepSSHSettings bool, progress io.Writer) error {
 	authorizedKey, err := parseAuthorizedKey(authorizedKey)
 	if err != nil {
 		return fmt.Errorf("provisioning the operator: %w", err)
@@ -55,8 +59,15 @@ func (d *Driver) ProvisionOperator(ctx context.Context, authorizedKey string, pr
 		{"authorized key", func(ctx context.Context, progress io.Writer) error {
 			return d.ensureOperatorAuthorizedKey(ctx, authorizedKey, progress)
 		}},
-		{"SSH host key", d.ensureSSHHostKey},
-		{"sshd", d.ensureOperatorSSHDConfig},
+		{"SSH host key", func(ctx context.Context, progress io.Writer) error {
+			if keepSSHSettings {
+				return d.ensureSSHHostKey(ctx, progress)
+			}
+			return d.ensureOwnSSHHostKeys(ctx, progress)
+		}},
+		{"sshd", func(ctx context.Context, progress io.Writer) error {
+			return d.ensureSSHDConfig(ctx, keepSSHSettings, progress)
+		}},
 		{"sudoers", d.ensureOperatorSudoers},
 		{"SSH access group", d.ensureOperatorSSHAccess},
 		{"Remote Login", d.ensureRemoteLogin},
@@ -75,6 +86,8 @@ type OperatorPaths struct {
 	// to be read before any other: sshd keeps the first value a Match block gives.
 	SSHFolder      string
 	SSHDConfigFile string
+	// MadeHostKeyFile records the ed25519 public host key the agent made, so a second run knows it.
+	MadeHostKeyFile string
 	// SudoersFile has no dot in its name: sudo skips one that does.
 	SudoersFile string
 	// SSHAddress is where this host's own SSH server answers, and SSHWait how long Remote Login has
@@ -86,11 +99,12 @@ type OperatorPaths struct {
 // DefaultOperatorPaths are macOS's places.
 func DefaultOperatorPaths() OperatorPaths {
 	return OperatorPaths{
-		SSHFolder:      "/etc/ssh",
-		SSHDConfigFile: "/etc/ssh/sshd_config.d/010-symphony-operator.conf",
-		SudoersFile:    "/etc/sudoers.d/symphony-operator",
-		SSHAddress:     "127.0.0.1:22",
-		SSHWait:        15 * time.Second,
+		SSHFolder:       "/etc/ssh",
+		SSHDConfigFile:  "/etc/ssh/sshd_config.d/010-symphony-operator.conf",
+		MadeHostKeyFile: "/etc/ssh/symphony-made-host-key",
+		SudoersFile:     "/etc/sudoers.d/symphony-operator",
+		SSHAddress:      "127.0.0.1:22",
+		SSHWait:         15 * time.Second,
 	}
 }
 
@@ -252,6 +266,66 @@ func isFileInPlace(path, content string, mode os.FileMode) bool {
 	return err == nil && string(data) == content
 }
 
+// ensureOwnSSHHostKeys replaces, once, the host keys the image came with. The record is written last,
+// and holds the key it speaks of: a run cut short, or keys someone else put there, are replaced. sshd
+// needs no restart: launchd starts one per connection, and ensureRemoteLogin checks what it presents.
+func (d *Driver) ensureOwnSSHHostKeys(ctx context.Context, progress io.Writer) error {
+	record := d.OperatorPaths.MadeHostKeyFile
+	if made, err := os.ReadFile(record); err == nil {
+		if current, err := d.readSSHHostKey(); err == nil && strings.TrimSpace(string(made)) == current {
+			printSkipped(progress, "SSH host keys", "made by the agent")
+			return nil
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	// Made aside (ssh-keygen -f is a prefix of /etc/ssh), so a failure leaves the host its keys.
+	folder := d.OperatorPaths.SSHFolder
+	scratch, err := os.MkdirTemp(folder, "symphony-host-keys.")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	made := filepath.Join(scratch, "etc", "ssh")
+	if err := os.MkdirAll(made, 0o700); err != nil {
+		return err
+	}
+	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.SSHKeygen, args: []string{"-A", "-f", scratch}}); err != nil {
+		return err
+	}
+	if _, err := readPublicHostKey(filepath.Join(made, filepath.Base(d.sshHostKeyFile())+".pub")); err != nil {
+		return err
+	}
+	old, err := filepath.Glob(filepath.Join(folder, "ssh_host_*"))
+	if err != nil {
+		return err
+	}
+	for _, path := range old {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(made)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.Rename(filepath.Join(made, entry.Name()), filepath.Join(folder, entry.Name())); err != nil {
+			return err
+		}
+	}
+	hostKey, err := d.readSSHHostKey()
+	if err != nil {
+		return err
+	}
+	if err := replaceFile(record, []byte(hostKey+"\n"), 0o644); err != nil {
+		return err
+	}
+	printInstalled(progress, "SSH host keys of this host's own")
+	return nil
+}
+
+// ensureSSHHostKey makes the host keys macOS has not made yet, and keeps those there.
 func (d *Driver) ensureSSHHostKey(ctx context.Context, progress io.Writer) error {
 	file := d.sshHostKeyFile()
 	if _, err := os.Stat(file); err == nil {
@@ -276,7 +350,10 @@ func (d *Driver) ensureSSHHostKey(ctx context.Context, progress io.Writer) error
 // readSSHHostKey is the host's ed25519 public host key as a known_hosts line holds it: its type and
 // the key, without its comment.
 func (d *Driver) readSSHHostKey() (string, error) {
-	file := d.sshHostKeyFile() + ".pub"
+	return readPublicHostKey(d.sshHostKeyFile() + ".pub")
+}
+
+func readPublicHostKey(file string) (string, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return "", fmt.Errorf("the SSH host key: %w", err)
@@ -298,10 +375,26 @@ const operatorSSHDConfig = "# Symphony's operator (symphony host ssh): its key, 
 	"\tKbdInteractiveAuthentication no\n" +
 	"\tAuthorizedKeysFile .ssh/authorized_keys\n"
 
-func (d *Driver) ensureOperatorSSHDConfig(ctx context.Context, progress io.Writer) error {
-	file := d.OperatorPaths.SSHDConfigFile
-	if isFileInPlace(file, operatorSSHDConfig, 0o644) {
-		if err := d.checkOperatorSSHD(ctx); err != nil {
+// publicKeysOnly are sshd's settings that let no one in by a password.
+const publicKeysOnly = "AuthenticationMethods publickey\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+
+// hostSSHDConfig is the part of a host Symphony made: public keys only, for every user. Said twice: a
+// Match block wins over the global settings, so "Match all" comes before any other file's block.
+const hostSSHDConfig = "# Symphony: no one logs in by a password.\n" + publicKeysOnly + "Match all\n" + publicKeysOnly + operatorSSHDConfig
+
+func (d *Driver) ensureSSHDConfig(ctx context.Context, keepSSHSettings bool, progress io.Writer) error {
+	file, config := d.OperatorPaths.SSHDConfigFile, hostSSHDConfig
+	if keepSSHSettings {
+		config = operatorSSHDConfig
+	}
+	check := func() error {
+		if err := d.checkOperatorSSHD(ctx); err != nil || keepSSHSettings {
+			return err
+		}
+		return d.checkPublicKeysOnly(ctx)
+	}
+	if isFileInPlace(file, config, 0o644) {
+		if err := check(); err != nil {
 			return err
 		}
 		printSkipped(progress, file, "in place")
@@ -309,7 +402,7 @@ func (d *Driver) ensureOperatorSSHDConfig(ctx context.Context, progress io.Write
 	}
 	// Beside the folder sshd includes, never in it: sshd reads every file there.
 	candidate := filepath.Join(d.OperatorPaths.SSHFolder, "symphony-operator.conf.candidate")
-	if err := replaceFile(candidate, []byte(operatorSSHDConfig), 0o644); err != nil {
+	if err := replaceFile(candidate, []byte(config), 0o644); err != nil {
 		return err
 	}
 	defer os.Remove(candidate)
@@ -322,7 +415,7 @@ func (d *Driver) ensureOperatorSSHDConfig(ctx context.Context, progress io.Write
 	if err := os.Rename(candidate, file); err != nil {
 		return err
 	}
-	if err := d.checkOperatorSSHD(ctx); err != nil {
+	if err := check(); err != nil {
 		// Never leave sshd a configuration it refuses: that would close every other way in.
 		return errors.Join(err, removeFile(file))
 	}
@@ -337,11 +430,36 @@ func removeFile(path string) error {
 	return nil
 }
 
+// checkPublicKeysOnly checks that sshd's whole configuration takes no password from any user a person
+// could log in as: every account but the system's own (_name).
+func (d *Driver) checkPublicKeysOnly(ctx context.Context) error {
+	users, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Dscl, args: []string{".", "-list", "/Users"}})
+	if err != nil {
+		return err
+	}
+	for _, user := range strings.Fields(string(users)) {
+		if strings.HasPrefix(user, "_") {
+			continue
+		}
+		if err := d.checkSSHD(ctx, user, "authenticationmethods publickey", "passwordauthentication no", "kbdinteractiveauthentication no"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkOperatorSSHD checks sshd's whole configuration (`sshd -T` runs the test of -t too) and that
 // it gives the operator public keys only, and the host key Symphony pins: a main file that includes
 // no folder, or an earlier Match block, would not.
 func (d *Driver) checkOperatorSSHD(ctx context.Context) error {
-	read := stepCommand{tool: d.Tools.Sshd, args: []string{"-T", "-C", "user=" + OperatorUser + ",host=localhost,addr=127.0.0.1"}}
+	return d.checkSSHD(ctx, OperatorUser, "authenticationmethods publickey", "pubkeyauthentication yes", "passwordauthentication no",
+		"kbdinteractiveauthentication no", "authorizedkeysfile .ssh/authorized_keys", "hostkey "+d.sshHostKeyFile())
+}
+
+// checkSSHD checks that sshd, with its whole configuration, gives user every wanted setting: a line of
+// `sshd -T`, its keyword in lower case.
+func (d *Driver) checkSSHD(ctx context.Context, user string, wantedSettings ...string) error {
+	read := stepCommand{tool: d.Tools.Sshd, args: []string{"-T", "-C", "user=" + user + ",host=localhost,addr=127.0.0.1"}}
 	output, err := runStepCommand(ctx, read)
 	if err != nil {
 		return err
@@ -351,12 +469,9 @@ func (d *Driver) checkOperatorSSHD(ctx context.Context) error {
 		keyword, value, _ := strings.Cut(strings.TrimSpace(line), " ")
 		settings[strings.ToLower(keyword)+" "+value] = true
 	}
-	for _, wanted := range []string{
-		"authenticationmethods publickey", "pubkeyauthentication yes", "passwordauthentication no",
-		"kbdinteractiveauthentication no", "authorizedkeysfile .ssh/authorized_keys", "hostkey " + d.sshHostKeyFile(),
-	} {
+	for _, wanted := range wantedSettings {
 		if !settings[wanted] {
-			return fmt.Errorf("sshd does not give %s %q once %s is in place (%s)", OperatorUser, wanted, d.OperatorPaths.SSHDConfigFile, read.getCommandLine())
+			return fmt.Errorf("sshd does not give %s %q once %s is in place (%s)", user, wanted, d.OperatorPaths.SSHDConfigFile, read.getCommandLine())
 		}
 	}
 	return nil
@@ -461,12 +576,38 @@ func (d *Driver) ensureRemoteLogin(ctx context.Context, progress io.Writer) erro
 	if err := awaitSSHServer(ctx, d.OperatorPaths.SSHAddress, d.OperatorPaths.SSHWait); err != nil {
 		return err
 	}
+	if err := d.checkPresentedHostKey(ctx); err != nil {
+		return err
+	}
 	if loaded {
 		printSkipped(progress, "Remote Login", "on")
 	} else {
 		printInstalled(progress, "Remote Login")
 	}
 	return nil
+}
+
+// checkPresentedHostKey checks that the SSH server presents the host key this host reports.
+func (d *Driver) checkPresentedHostKey(ctx context.Context) error {
+	hostKey, err := d.readSSHHostKey()
+	if err != nil {
+		return err
+	}
+	host, port, err := net.SplitHostPort(d.OperatorPaths.SSHAddress)
+	if err != nil {
+		return err
+	}
+	scan := stepCommand{tool: d.Tools.SSHKeyscan, args: []string{"-T", "10", "-t", "ed25519", "-p", port, host}}
+	presented, err := runStepCommand(ctx, scan)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(presented), "\n") {
+		if _, key, found := strings.Cut(strings.TrimSpace(line), " "); found && key == hostKey {
+			return nil
+		}
+	}
+	return fmt.Errorf("the SSH server at %s does not present the host key in %s.pub: %s answered %q", d.OperatorPaths.SSHAddress, d.sshHostKeyFile(), scan.getCommandLine(), getTail(string(presented), commandOutputTailSize))
 }
 
 // awaitSSHServer waits at most wait for an SSH server to greet at address.

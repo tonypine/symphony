@@ -43,13 +43,19 @@ dscl)
   -read) if [ -f "$state/user/$4" ]; then printf '%s:\n %s\n' "$4" "$(cat "$state/user/$4")"; else echo "No such key: $4"; fi ;;
   -create) printf '%s\n' "$5" > "$state/user/$4" ;;
   -delete) [ -f "$state/lock-stuck" ] || rm "$state/user/$4" ;;
-  -list) printf 'admin\ncom.apple.access_ssh-disabled\n'; [ -f "$state/ssh-restricted" ] && echo com.apple.access_ssh ;;
+  -list) [ "$3" = /Users ] && { printf '_www\nadmin\nroot\nsymphony-operator\n'; exit 0; }
+    printf 'admin\ncom.apple.access_ssh-disabled\n'; [ -f "$state/ssh-restricted" ] && echo com.apple.access_ssh ;;
   esac ;;
 ssh-keygen)
   folder=$(cat "$state/ssh-folder")
+  [ "$2" = -f ] && folder="$3/etc/ssh"
   echo private > "$folder/ssh_host_ed25519_key"
   echo "ssh-ed25519 AAAAhost root@vm" > "$folder/ssh_host_ed25519_key.pub" ;;
+ssh-keyscan)
+  if [ -f "$state/presented" ]; then cat "$state/presented"
+  else echo "$7 $(cut -d' ' -f1,2 "$(cat "$state/ssh-folder")/ssh_host_ed25519_key.pub")"; fi ;;
 sshd)
+  case "$3" in user=admin,*) [ -f "$state/admin-settings" ] && { cat "$state/admin-settings"; exit 0; } ;; esac
   if [ "$1" = -T ] && [ -f "$state/sshd-settings" ]; then cat "$state/sshd-settings"
   elif [ "$1" = -T ]; then
     printf '%s\n' "Port 22" "HostKey $(cat "$state/ssh-folder")/ssh_host_ed25519_key" "PubkeyAuthentication yes" \
@@ -82,7 +88,7 @@ func newOperatorFixture(t *testing.T) *provisioningFixture {
 	}
 	tools := Tools{}
 	for name, field := range map[string]*string{
-		"id": &tools.ID, "sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "chown": &tools.Chown, "ssh-keygen": &tools.SSHKeygen,
+		"id": &tools.ID, "sysadminctl": &tools.Sysadminctl, "dscl": &tools.Dscl, "chown": &tools.Chown, "ssh-keygen": &tools.SSHKeygen, "ssh-keyscan": &tools.SSHKeyscan,
 		"sshd": &tools.Sshd, "visudo": &tools.Visudo, "sudo": &tools.Sudo, "dseditgroup": &tools.Dseditgroup, "launchctl": &tools.Launchctl,
 	} {
 		path := filepath.Join(bin, name)
@@ -92,12 +98,18 @@ func newOperatorFixture(t *testing.T) *provisioningFixture {
 		*field = path
 	}
 	f.set("ssh-folder", sshFolder)
+	// The image's own host keys, one of a kind the agent does not make.
+	for _, name := range []string{"ssh_host_ed25519_key", "ssh_host_dsa_key"} {
+		_ = os.WriteFile(filepath.Join(sshFolder, name), []byte("the image's\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(sshFolder, name+".pub"), []byte("ssh-ed25519 AAAAimage root@image\n"), 0o644)
+	}
 	f.driver = &Driver{Tools: tools, HomeRoot: filepath.Join(root, "Users"), OperatorPaths: OperatorPaths{
-		SSHFolder:      sshFolder,
-		SSHDConfigFile: filepath.Join(sshFolder, "sshd_config.d", "010-symphony-operator.conf"),
-		SudoersFile:    filepath.Join(root, "sudoers.d", "symphony-operator"),
-		SSHAddress:     greetingServer(t, "SSH-2.0-OpenSSH_10\r\n"),
-		SSHWait:        5 * time.Second,
+		SSHFolder:       sshFolder,
+		SSHDConfigFile:  filepath.Join(sshFolder, "sshd_config.d", "010-symphony-operator.conf"),
+		MadeHostKeyFile: filepath.Join(sshFolder, "symphony-made-host-key"),
+		SudoersFile:     filepath.Join(root, "sudoers.d", "symphony-operator"),
+		SSHAddress:      greetingServer(t, "SSH-2.0-OpenSSH_10\r\n"),
+		SSHWait:         5 * time.Second,
 	}}
 	return f
 }
@@ -125,7 +137,7 @@ func greetingServer(t *testing.T, greeting string) string {
 
 func (f *provisioningFixture) provisionOperator() (string, error) {
 	var progress bytes.Buffer
-	err := f.driver.ProvisionOperator(context.Background(), testOperatorKey+"\n", &progress)
+	err := f.driver.ProvisionOperator(context.Background(), testOperatorKey+"\n", false, &progress)
 	return progress.String(), err
 }
 
@@ -153,7 +165,7 @@ func TestABareHostVMGetsTheOperatorAndASecondRunChangesNothing(t *testing.T) {
 	home := filepath.Join(f.driver.HomeRoot, "symphony-operator")
 	requireFile(t, filepath.Join(home, ".ssh", "authorized_keys"), testOperatorKey+"\n", 0o600)
 	requireFile(t, f.driver.OperatorPaths.SudoersFile, "symphony-operator ALL=(ALL) NOPASSWD: ALL\n", 0o440)
-	requireFile(t, f.driver.OperatorPaths.SSHDConfigFile, operatorSSHDConfig, 0o644)
+	requireFile(t, f.driver.OperatorPaths.SSHDConfigFile, hostSSHDConfig, 0o644)
 	for _, folder := range []string{home, filepath.Join(home, ".ssh")} {
 		if info, _ := os.Stat(folder); info.Mode().Perm() != 0o700 {
 			t.Fatalf("%s mode %v", folder, info.Mode())
@@ -168,7 +180,9 @@ func TestABareHostVMGetsTheOperatorAndASecondRunChangesNothing(t *testing.T) {
 	for _, want := range []string{
 		"sysadminctl -addUser symphony-operator -fullName Symphony operator -shell /bin/zsh -home " + home,
 		"chown -h 503:20 " + filepath.Join(home, ".ssh", "authorized_keys"),
-		"ssh-keygen -A",
+		"ssh-keygen -A -f " + f.driver.OperatorPaths.SSHFolder + "/symphony-host-keys.",
+		"sshd -T -C user=admin,",
+		"sshd -T -C user=root,",
 		"sshd -t -f " + filepath.Join(f.driver.OperatorPaths.SSHFolder, "symphony-operator.conf.candidate"),
 		"visudo -c -f " + f.driver.OperatorPaths.SudoersFile + ".candidate",
 		"dseditgroup -o edit -a symphony-operator -t user com.apple.access_ssh",
@@ -182,6 +196,14 @@ func TestABareHostVMGetsTheOperatorAndASecondRunChangesNothing(t *testing.T) {
 	// The home, its .ssh and the key file are the user's.
 	if count(argv, "chown -h 503:20 "+home) != 3 {
 		t.Fatalf("not all the user's:\n%s", strings.Join(argv, "\n"))
+	}
+	// The image's keys are gone, and the agent's recorded as its own.
+	requireFile(t, f.driver.OperatorPaths.MadeHostKeyFile, "ssh-ed25519 AAAAhost\n", 0o644)
+	if left, _ := filepath.Glob(filepath.Join(f.driver.OperatorPaths.SSHFolder, "*")); len(left) != 4 {
+		t.Fatalf("the SSH folder holds %v", left)
+	}
+	if count(argv, "sshd -T -C user=_www") != 0 {
+		t.Fatal("a system account was checked")
 	}
 	// Nothing half made is left where sshd or sudo would read it.
 	for _, folder := range []string{filepath.Dir(f.driver.OperatorPaths.SudoersFile), filepath.Dir(f.driver.OperatorPaths.SSHDConfigFile)} {
@@ -203,6 +225,41 @@ func TestABareHostVMGetsTheOperatorAndASecondRunChangesNothing(t *testing.T) {
 		if count(f.argv(), again) != 0 {
 			t.Fatalf("%q again:\n%s", again, strings.Join(f.argv(), "\n"))
 		}
+	}
+}
+
+// A machine Symphony did not make keeps its host keys and its users' logins; one it made whose keys
+// are no longer the recorded ones (a run cut short, the image's put back) gets new ones.
+func TestOnlyAHostSymphonyMadeLosesItsHostKeysAndPasswordLogins(t *testing.T) {
+	f := newOperatorFixture(t)
+	f.set("admin-settings", "PasswordAuthentication yes\n")
+	if err := f.driver.ProvisionOperator(context.Background(), testOperatorKey, true, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	requireFile(t, f.driver.sshHostKeyFile(), "the image's\n", 0o600)
+	requireFile(t, f.driver.OperatorPaths.SSHDConfigFile, operatorSSHDConfig, 0o644)
+	if _, err := os.Stat(f.driver.OperatorPaths.MadeHostKeyFile); !os.IsNotExist(err) || count(f.argv(), "ssh-keygen") != 0 {
+		t.Fatal("the kept keys were touched")
+	}
+
+	_ = os.Remove(filepath.Join(f.state, "admin-settings"))
+	_ = os.WriteFile(f.driver.OperatorPaths.MadeHostKeyFile, []byte("ssh-ed25519 AAAAanother\n"), 0o644)
+	if _, err := f.provisionOperator(); err != nil {
+		t.Fatal(err)
+	}
+	requireFile(t, f.driver.sshHostKeyFile(), "private\n", 0o644)
+	requireFile(t, f.driver.OperatorPaths.MadeHostKeyFile, "ssh-ed25519 AAAAhost\n", 0o644)
+}
+
+func TestAFailedKeyGenerationLeavesTheHostItsKeys(t *testing.T) {
+	f := newOperatorFixture(t)
+	f.set("fail.ssh-keygen", "-A")
+	if _, err := f.provisionOperator(); err == nil {
+		t.Fatal("provisioned")
+	}
+	requireFile(t, f.driver.sshHostKeyFile(), "the image's\n", 0o600)
+	if left, _ := filepath.Glob(filepath.Join(f.driver.OperatorPaths.SSHFolder, "symphony-*")); len(left) != 0 {
+		t.Fatalf("left %v", left)
 	}
 }
 
@@ -247,6 +304,7 @@ func TestAFailedOperatorStepNamesTheStepTheCommandItsStatusAndItsOutput(t *testi
 		{"dseditgroup", "-o edit", "SSH access group"},
 		{"launchctl", "enable", "Remote Login"},
 		{"launchctl", "bootstrap", "Remote Login"},
+		{"ssh-keyscan", "-T 10 -t ed25519", "Remote Login"},
 	} {
 		t.Run(failure.tool+" "+failure.arguments, func(t *testing.T) {
 			f := newOperatorFixture(t)
@@ -293,6 +351,12 @@ func TestAnAccessThatDidNotTakeFailsTheProvisioning(t *testing.T) {
 		{"a configuration that does not reach sshd", `sshd: sshd does not give symphony-operator "authenticationmethods publickey"`, func(_ *testing.T, f *provisioningFixture) {
 			f.set("sshd-settings", "AuthenticationMethods any\n")
 		}},
+		{"a password login another file keeps", `sshd: sshd does not give admin "passwordauthentication no"`, func(_ *testing.T, f *provisioningFixture) {
+			f.set("admin-settings", "AuthenticationMethods publickey\nPasswordAuthentication yes\n")
+		}},
+		{"a server that presents another key", "does not present the host key in ", func(_ *testing.T, f *provisioningFixture) {
+			f.set("presented", "127.0.0.1 ssh-ed25519 AAAAimage\n")
+		}},
 		{"a sudo that is not root's", "answered \"503\", not root's 0", func(_ *testing.T, f *provisioningFixture) { f.set("sudo-uid", "503\n") }},
 		{"no SSH server", "Remote Login: Remote Login is on, but no SSH server answered at ", func(t *testing.T, f *provisioningFixture) {
 			f.driver.OperatorPaths.SSHAddress = greetingServer(t, "HTTP/1.1 400\r\n")
@@ -312,7 +376,7 @@ func TestAnAccessThatDidNotTakeFailsTheProvisioning(t *testing.T) {
 func TestOnlyOneEd25519PublicKeyIsTaken(t *testing.T) {
 	for _, key := range []string{"", "ssh-rsa AAAA", "ssh-ed25519", "ssh-ed25519 not-base64!", testOperatorKey + "\n" + testOperatorKey, `command="x" ` + testOperatorKey} {
 		f := newOperatorFixture(t)
-		err := f.driver.ProvisionOperator(context.Background(), key, &bytes.Buffer{})
+		err := f.driver.ProvisionOperator(context.Background(), key, false, &bytes.Buffer{})
 		if err == nil || !strings.Contains(err.Error(), "the authorized key is not") {
 			t.Fatalf("%q: %v", key, err)
 		}
@@ -378,5 +442,21 @@ func TestTheRealSSHDAndVisudoTakeTheOperatorsFiles(t *testing.T) {
 		operator["authorizedkeysfile .ssh/authorized_keys"], other["authenticationmethods publickey"], other["passwordauthentication yes"]}
 	if !reflect.DeepEqual(got, []bool{true, true, true, true, false, true}) {
 		t.Fatalf("%v", got)
+	}
+
+	// On a host Symphony made, no later file opens a password login, for one user or for all.
+	write("operator.conf", hostSSHDConfig)
+	write("sshd_config", "HostKey "+hostKey+"\nInclude "+included+"\nAuthorizedKeysFile .ssh/other\nPasswordAuthentication yes\n"+
+		"Match User admin\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\nAuthenticationMethods any\n")
+	for _, user := range []string{OperatorUser, "admin", "root"} {
+		given := settings(user)
+		for _, wanted := range []string{"authenticationmethods publickey", "passwordauthentication no", "kbdinteractiveauthentication no"} {
+			if !given[wanted] {
+				t.Fatalf("%s has no %q", user, wanted)
+			}
+		}
+	}
+	if !settings(OperatorUser)["authorizedkeysfile .ssh/authorized_keys"] || !settings("admin")["authorizedkeysfile .ssh/other"] {
+		t.Fatal("the operator's keys file is not its own")
 	}
 }

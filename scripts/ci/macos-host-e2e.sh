@@ -296,15 +296,25 @@ YAML
   log "agent channel at $agent_url, desktop user $desktop_user"
   sudo curl -fsS --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent "$agent_url/binary/darwin-arm64"
   sudo chmod 0755 /opt/symphony/symphony-agent
-  # A person's SSH access, by the script's own line, twice: the second run changes nothing.
+  # A person's SSH access, by the script's own line, twice: the second run changes nothing. This VM is
+  # kept between jobs and Symphony did not make it, so it keeps its SSH host keys and its users'
+  # logins (-keep-ssh-settings): nothing to put back, even when a job is killed before its teardown.
+  ssh_settings() {
+    sudo sh -c 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null; true'
+    sudo /usr/sbin/sshd -T -C "user=$(id -un),host=localhost,addr=127.0.0.1" | sort
+  }
+  sudo ssh-keygen -A >/dev/null
+  ssh_settings >"$work/logs/ssh-settings-before.txt"
   sudo launchctl print system/com.openssh.sshd >/dev/null 2>&1 || touch "$work/remote-login-was-off"
   provision_operator="$(grep '^/opt/symphony/symphony-agent provision-operator ' "$work/enrolment.sh")" \
     || { log "the host VM's enrolment script provisions no operator"; exit 1; }
   for pass in 1 2; do
     # shellcheck disable=SC2024 # the log is this user's, as every other
-    sudo /bin/sh -c "$provision_operator" >"$work/logs/provision-operator-$pass.log" 2>&1 \
+    sudo /bin/sh -c "$provision_operator -keep-ssh-settings" >"$work/logs/provision-operator-$pass.log" 2>&1 \
       || { log "provisioning the operator failed (run $pass):"; cat "$work/logs/provision-operator-$pass.log" >&2; exit 1; }
   done
+  ssh_settings >"$work/logs/ssh-settings-after.txt"
+  diff "$work/logs/ssh-settings-before.txt" "$work/logs/ssh-settings-after.txt" >&2 || { log "provision-operator changed this VM's own SSH host keys or logins (above)"; exit 1; }
   ! grep '^installed: ' "$work/logs/provision-operator-2.log" >&2 || { log "a second provision-operator changed the host (named above)"; exit 1; }
   # One desktop lock on this Mac: the agent's lock file (desktop jobs, UI sessions) is a link to the
   # CI steps' (scripts/ci/desktop-lock.sh), so the agent waits for the CI steps that drive the screen
