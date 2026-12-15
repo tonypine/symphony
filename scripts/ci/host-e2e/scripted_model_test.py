@@ -1,6 +1,5 @@
 """Tests of the host end-to-end jobs' scripted model: python3 -I scripts/ci/host-e2e/scripted_model_test.py"""
 
-import io
 import json
 import os
 import sys
@@ -15,7 +14,6 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scripted_model  # noqa: E402
 import model_requests  # noqa: E402
-import qa_pass  # noqa: E402
 import ticket_events  # noqa: E402
 
 SCRIPT = [
@@ -164,69 +162,6 @@ class ScriptedModelTest(unittest.TestCase):
         self.assertEqual(json.loads(body), {"input_tokens": 1})
 
 
-SESSIONS = {
-    "sessions": [
-        {"name": "qa", "offers": "qa_verdict", "replies": [[{"type": "tool_use", "name": "mcp__symphony__qa_verdict", "input": {"verdict": "pass"}}], [{"type": "text", "text": "judged"}]]},
-        {"name": "coding", "replies": SCRIPT},
-    ]
-}
-
-
-class SessionScriptsTest(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp()
-        self.log = os.path.join(self.dir, "requests.jsonl")
-        self.server = scripted_model.serve(SESSIONS, self.log)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-    def post(self, body):
-        request = urllib.request.Request(self.url + "/v1/messages", data=json.dumps(body).encode(), headers={"content-type": "application/json"})
-        with urllib.request.urlopen(request) as response:
-            return json.loads(response.read().decode())
-
-    def logged(self):
-        with open(self.log, encoding="utf-8") as log:
-            return [json.loads(line) for line in log]
-
-    def test_each_run_follows_its_own_script_by_the_tools_it_offers(self):
-        later = [{"role": "user", "content": "go"}, {"role": "assistant", "content": []}, {"role": "user", "content": []}]
-        coding = self.post({"tools": TOOLS, "messages": later})
-        qa = self.post({"tools": TOOLS + [{"name": "mcp__symphony__qa_verdict"}], "messages": [{"role": "user", "content": "judge"}]})
-        qa_later = self.post({"tools": [{"name": "qa_verdict"}], "messages": later})
-        self.assertEqual(coding["content"], [{"type": "text", "text": "done"}])
-        self.assertEqual(qa["content"][0]["name"], "mcp__symphony__qa_verdict")
-        self.assertEqual(qa_later["content"], [{"type": "text", "text": "judged"}])
-        self.assertEqual([(entry["session"], entry["reply"]) for entry in self.logged()], [("coding", 1), ("qa", 0), ("qa", 1)])
-
-    def test_a_side_request_follows_no_session(self):
-        self.post({"messages": [{"role": "user", "content": "title?"}]})
-        self.assertIsNone(self.logged()[-1]["session"])
-
-    def test_a_list_is_one_session_every_request_follows(self):
-        self.assertEqual(scripted_model.sessions_of(SCRIPT), [{"name": "script", "offers": None, "replies": SCRIPT}])
-
-    def test_a_script_of_no_known_shape_is_refused(self):
-        for script in [{}, {"sessions": []}, "replies", {"sessions": [{"name": "a", "replies": "x"}]}]:
-            with self.assertRaises(scripted_model.BadScript):
-                scripted_model.sessions_of(script)
-        # Exactly one default: none, or two, leaves a request with no script or two.
-        for defaults in [[], [{"name": "a", "replies": []}, {"name": "b", "replies": []}]]:
-            with self.assertRaises(scripted_model.BadScript):
-                scripted_model.sessions_of({"sessions": [{"name": "qa", "offers": "qa_verdict", "replies": []}] + defaults})
-
-    def test_the_command_line_refuses_a_bad_script(self):
-        path = os.path.join(self.dir, "bad.json")
-        with open(path, "w", encoding="utf-8") as file:
-            json.dump({"sessions": []}, file)
-        with unittest.mock.patch("sys.stderr"):
-            self.assertEqual(scripted_model.main(["--script", path, "--log", self.log]), 2)
-
-
 class ModelRequestsTest(unittest.TestCase):
     def test_a_refusal_counts_only_when_a_permission_denied_the_tool(self):
         denied = {"reply": 1, "last_tool_error": True, "last_tool_result": "Permission to edit /w/.github/workflows/greet.yml has been denied."}
@@ -238,11 +173,6 @@ class ModelRequestsTest(unittest.TestCase):
     def test_a_write_landed_when_its_result_is_no_error(self):
         self.assertTrue(model_requests.landed([{"reply": 4, "last_tool_error": False}], 4))
         self.assertFalse(model_requests.landed([{"reply": 4, "last_tool_error": True}], 4))
-
-    def test_a_reply_of_one_session_is_read_alone(self):
-        entries = [{"session": "coding", "reply": 1, "last_tool_error": False}, {"session": "qa", "reply": 1, "last_tool_error": True}]
-        self.assertTrue(model_requests.landed(entries, 1, "coding"))
-        self.assertFalse(model_requests.landed(entries, 1, "qa"))
 
     def test_the_log_is_clean_until_the_model_failed_a_request(self):
         self.assertTrue(model_requests.clean([{"reply": 0}]))
@@ -256,41 +186,6 @@ class ModelRequestsTest(unittest.TestCase):
         with unittest.mock.patch("sys.stderr"):
             self.assertEqual(model_requests.main(["m", "refused", log.name, "1"]), 1)
         os.unlink(log.name)
-
-
-QA_EVENTS = [
-    {"type": "reach.traced", "payload": {"decision": "run", "passes": [{"part": "hello-app", "platform": "macos", "catalogs": ["gallery"]}]}},
-    {"type": "run.dispatched", "run_id": "code-1", "payload": {"run_id": "code-1", "host_id": "h", "kind": "implementation"}},
-    {"type": "step.completed", "run_id": "code-1", "payload": {"step_id": "launch", "outcome": "failed"}},
-    {"type": "run.dispatched", "run_id": "qa-1", "payload": {"run_id": "qa-1", "host_id": "h", "kind": "qa"}},
-    {"type": "step.completed", "run_id": "qa-1", "payload": {"step_id": "launch", "outcome": "passed"}},
-    {"type": "evidence", "run_id": "qa-1", "payload": {"caption": "Gallery pictures the change changed (1) or added (0), drawn by Symphony at the QA target, for the design check"}},
-    {"type": "verdict.recorded", "payload": {"kind": "code_review", "outcome": "approved"}},
-    {"type": "verdict.recorded", "payload": {"kind": "qa", "outcome": "passed"}},
-]
-
-
-class QaPassTest(unittest.TestCase):
-    def test_the_pass_is_the_clients_with_the_catalog_as_its_instrument(self):
-        self.assertTrue(qa_pass.reached(QA_EVENTS, "hello-app", "macos", "gallery"))
-        self.assertFalse(qa_pass.reached(QA_EVENTS, "gallery", "macos", "gallery"))
-
-    def test_a_step_counts_only_on_the_qa_run(self):
-        self.assertTrue(qa_pass.step(QA_EVENTS, "launch", "passed"))
-        self.assertFalse(qa_pass.step(QA_EVENTS, "launch", "failed"))
-
-    def test_the_gallery_drew_the_pictures_the_change_changed(self):
-        self.assertTrue(qa_pass.drew(QA_EVENTS, 1))
-        self.assertFalse(qa_pass.drew(QA_EVENTS, 2))
-
-    def test_the_verdict_is_qas_and_is_printed(self):
-        with unittest.mock.patch("sys.stdout") as stdout:
-            self.assertEqual(qa_pass.main(["q", "verdict"], io.StringIO(json.dumps({"events": QA_EVENTS}))), 0)
-        stdout.write.assert_any_call("passed")
-        with unittest.mock.patch("sys.stderr"):
-            self.assertEqual(qa_pass.main(["q", "verdict"], io.StringIO(json.dumps({"events": QA_EVENTS[:7]}))), 1)
-            self.assertEqual(qa_pass.main(["q", "step", "gallery", "passed"], io.StringIO(json.dumps({"events": QA_EVENTS}))), 1)
-        self.assertEqual(qa_pass.main(["q", "drew", "1"], io.StringIO(json.dumps({"events": QA_EVENTS}))), 0)
 
 
 class TicketEventsTest(unittest.TestCase):

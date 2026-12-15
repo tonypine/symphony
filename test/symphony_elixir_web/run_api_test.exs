@@ -10,7 +10,6 @@ defmodule SymphonyElixirWeb.RunApiTest do
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, ToolCalls, TransferLimits}
-  alias SymphonyElixir.TestSupport.HostE2eScripts
   alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 
@@ -763,7 +762,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
     # those jobs waiting on a question that never lands.
     test "the question the host end-to-end jobs' scripted agent asks is one Symphony takes", %{token: token} do
       for script <- ["linux-run.json", "macos-run.json"] do
-        replies = HostE2eScripts.replies(script)
+        replies = Path.expand("../../scripts/ci/host-e2e/" <> script, __DIR__) |> File.read!() |> Jason.decode!()
         [arguments] = for reply <- replies, %{"name" => "mcp__symphony__linear_request_human_action", "input" => input} <- reply, do: input
         decision = arguments["decision"]
         body = Map.merge(Map.take(arguments, ~w(title why if_unanswered)), Map.take(decision, ~w(question recommendation_reason options)))

@@ -1,7 +1,5 @@
-# The fixture's apps and desktop suite: Hello (AppKit: one window, the UI library's greeting card and a
-# button), HelloGallery (the UI library's catalog: it lists and draws the card's states) and
-# HelloUITests, which clicks the button and takes a screenshot of the window, so it needs
-# Accessibility and Screen Recording. GreetingUI, the UI library, is compiled into both apps.
+# The fixture's desktop suite: Hello (AppKit: one window, one button) and HelloUITests, which clicks the
+# button and takes a screenshot of the window, so it needs Accessibility and Screen Recording.
 name: Hello
 options:
   bundleIdPrefix: test.symphony.e2e
@@ -19,18 +17,10 @@ targets:
   Hello:
     type: application
     platform: macOS
-    sources: [Hello, GreetingUI]
+    sources: [Hello]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: test.symphony.e2e.hello
-        GENERATE_INFOPLIST_FILE: YES
-  HelloGallery:
-    type: application
-    platform: macOS
-    sources: [Gallery, GreetingUI]
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: test.symphony.e2e.hello-gallery
         GENERATE_INFOPLIST_FILE: YES
   HelloUITests:
     type: bundle.ui-testing

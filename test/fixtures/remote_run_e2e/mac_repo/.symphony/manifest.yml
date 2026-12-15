@@ -1,12 +1,23 @@
-# The macOS fixture repository's manifest (schema v7, an architecture map): a Mix project with one Hex
-# package and pinned Erlang and Elixir; Hello, a macOS app (the client) built on GreetingUI (the UI
-# library); HelloGallery, the library's catalog; and a desktop end-to-end suite (XCUITest) whose Xcode
-# project XcodeGen makes at prepare. A remote run of it exercises a Mac host sandbox's runtimes, Hex
-# over the egress proxy and a desktop job; a change to the library reaches Hello and the gallery, so
-# its QA pass drives Hello on the host's desktop and takes the gallery as its instrument.
-version: 7
+# The macOS fixture repository's manifest (schema v6): a Mix project with one Hex package, pinned
+# Erlang and Elixir, and a desktop end-to-end suite (XCUITest) whose Xcode project XcodeGen makes at
+# prepare. A remote run of it exercises a Mac host sandbox's runtimes, Hex over the egress proxy, and
+# a desktop job.
+version: 6
 status: mapped
 facts_hash: 0123456789abcdef
+products:
+  - name: Hello
+    kind: frontend
+    platform: macos
+    path: App
+    build: xcodebuild build -project Hello.xcodeproj -scheme Hello
+    artifact: App/build
+    source: "App/project.yml"
+    e2e:
+      tool: xcuitest
+      run: xcodebuild test -project Hello.xcodeproj -scheme HelloUITests
+      needs: [desktop]
+      source: "App/project.yml (scheme HelloUITests)"
 toolchain:
   host: macos
   runtimes:
@@ -30,86 +41,3 @@ toolchain:
       related: mix test
       tool: exunit
       source: "README.md"
-parts:
-  - id: greeter
-    kind: library
-    paths: [lib, test, mix.exs, mix.lock]
-    source: "mix.exs"
-  - id: greeting-ui
-    kind: library
-    platforms: [macos]
-    framework: appkit
-    paths: [App/GreetingUI]
-    source: "App/project.yml (GreetingUI, compiled into Hello and HelloGallery)"
-  - id: hello-app
-    kind: client
-    platforms: [macos]
-    framework: appkit
-    paths: [App/Hello, App/project.yml, App/build.sh]
-    uses: [greeting-ui]
-    delivery: release
-    build:
-      - platform: macos
-        run: sh App/build.sh Hello
-        artifact: App/build/Hello.app
-    source: "App/project.yml (target Hello)"
-    app:
-      host: macos
-      builds:
-        - name: app
-          run: sh App/build.sh Hello
-          artifact: App/build/Hello.app
-          source: "App/build.sh"
-    ui:
-      macos:
-        adapter: macos-appium
-        app_id: test.symphony.e2e.hello
-        target:
-          build: app
-  - id: gallery
-    kind: catalog
-    platforms: [macos]
-    framework: appkit
-    paths: [App/Gallery]
-    uses: [greeting-ui]
-    catalogs: [greeting-ui]
-    delivery: none
-    build:
-      - platform: macos
-        run: sh App/build.sh HelloGallery
-        artifact: App/build/HelloGallery.app
-    source: "App/project.yml (target HelloGallery)"
-    app:
-      host: macos
-      builds:
-        - name: gallery app
-          run: sh App/build.sh HelloGallery
-          artifact: App/build/HelloGallery.app
-          source: "App/build.sh"
-    ui:
-      macos:
-        adapter: macos-appium
-        app_id: test.symphony.e2e.hello-gallery
-        target:
-          build: gallery app
-    catalog:
-      kind: gallery
-      launch_args: ["--open", "{component}", "--variation", "{state}"]
-      draw_args: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"]
-scenarios:
-  - id: hello-ui
-    covers: [hello-app]
-    tool: xcuitest
-    run: xcodebuild test -project Hello.xcodeproj -scheme HelloUITests
-    dir: App
-    needs: [desktop]
-    test_files: ["App/HelloUITests/**"]
-    source: "App/project.yml (scheme HelloUITests)"
-shared:
-  - paths: ["*.md", .gitignore, .symphony]
-    reaches: []
-unmapped:
-  - what: the greet workflow a ticket of the end-to-end job adds
-    source: "scripts/ci/host-e2e/macos-run.json (the Write of .github/workflows/greet.yml)"
-    reason: The job's ticket adds it once the Director allows the protected path; no CI runs it here.
-    paths: [.github/workflows/greet.yml]

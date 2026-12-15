@@ -316,15 +316,7 @@ runs. A map that cannot be read fails the gate; it never skips. The host end-to-
 `infrastructure` part (hosts, enrolment, the agent channel, Symphony's address), the runner and the
 host agent, so a change to the rest of the server runs neither, unless the runner's code calls the
 changed file directly: the runner's `reach: direct_calls` has the task read that from the compiled
-code (`mix xref graph`) and fail when it cannot. Both also cover `scripted-model`, the
-stand-in for the model APIs they share (`scripts/ci/host-e2e`: the scripted model and the readers of
-its log and of a ticket's events); each job's own script and assertions are its scenario's test
-files. `macos-host-e2e` carries its ticket from filing to a QA verdict on the host: the change is
-pushed and its pull request opened, and the QA pass, walked in steps on the same Mac, builds and
-launches the fixture's app through the macOS UI adapter and has its UI library's gallery draw the
-change and its base (the pass's instrument, never its subject). The adapter of the job's own tree
-goes into the host's adapter cache before the agent starts, so a change to the adapter is driven
-before the release workflow publishes it.
+code (`mix xref graph`) and fail when it cannot.
 
 A required check
 must report on every pull request: a check that never runs blocks the PR, and GitHub auto-merge

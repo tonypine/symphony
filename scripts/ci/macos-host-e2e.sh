@@ -9,9 +9,8 @@
 #      darwin-arm64) and bin/symphony;
 #   2. start the scripted model (scripts/ci/host-e2e/scripted_model.py) on the loopback;
 #   3. start a headless Symphony over the memory tracker with one repository (a fixture checkout
-#      whose manifest, an architecture map, pins erlang, elixir and xcodegen, holds a mix.lock with
-#      one Hex package, a test command, a desktop e2e suite, and an app, Hello, built on a UI library
-#      that a gallery app catalogs), QA on, walked in steps on the host;
+#      whose manifest pins erlang, elixir and xcodegen, holds a mix.lock with one Hex package, a
+#      test command and a desktop e2e suite);
 #   4. mint an enrolment token, write it and the agent channel's address into
 #      /etc/symphony-agent, install the agent as a launchd daemon and wait for its first report;
 #   5. file a ticket; the scripted agent's edit of a protected path is refused, it asks the Director
@@ -20,23 +19,14 @@
 #      answer back (Undo) and gives it again, which the host agent delivers to the runner; the edit
 #      is allowed, the agent writes a file, runs `run_tests`, and ends its step; the walk runs the
 #      manifest's test and e2e steps, and the next turn opens with the changed answer
-#      (question.answer_corrected); the change (to the UI library) is pushed and its PR opened; the
-#      ticket waits in Code Review (off here: it runs on Symphony's machine, not a host) and the job
-#      moves it to QA as the Director would;
-#   6. QA: the change reaches Hello, so its pass is Hello's on macOS with the gallery as its
-#      instrument; the pass runs on this host, walked in steps (build, launch, gallery, quit, attach,
-#      review): Hello is built and launched in the desktop session through the macOS UI adapter
-#      (Appium's Mac2 driver, under the grants the host holds), the gallery of the change and of its
-#      base draw the library's card and the changed picture is kept, and the review records the
-#      verdict; the PR watcher then merges the PR at the GitHub stand-in and the ticket is Done;
-#   7. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
+#      (question.answer_corrected); the run is stopped before the handoff's push;
+#   6. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
 #      rendered Seatbelt profile and the proxy port while the run lives; prepare's runtimes from the
 #      APFS-cloned store with xcodegen on the PATH, mix deps.get over the loopback lock, a TLS fetch
 #      through the proxy with the CA store, MIX_HOME/HEX_HOME in the home; run_tests and the test
 #      step with the runtimes; Claude Code's files under CLAUDE_CODE_TMPDIR and none in /tmp; the
-#      desktop job ran its XCUITest; the QA pass drove Hello, never the gallery, the gallery served
-#      as the pass's instrument, and the QA verdict is recorded;
-#   8. teardown (--teardown), then scripts/ci/macos-host-leftovers.sh fails on anything left.
+#      desktop job ran its XCUITest;
+#   7. teardown (--teardown), then scripts/ci/macos-host-leftovers.sh fails on anything left.
 #
 # What it relies on:
 #   A. The desktop user: the agent takes -desktop-user <name> (or /etc/symphony-agent/desktop-user)
@@ -51,11 +41,6 @@
 #      the agent and every sandbox trust it (/etc/symphony-agent/ca-bundle.pem). /etc/ssl/cert.pem
 #      is never touched.
 #   D. Claude connected: SYMPHONY_CLAUDE_TOKEN at Symphony's start.
-#   E. The macOS UI adapter's host (scripts/qa-vm/provision.sh --appium-mac2): Node 22 in mise's
-#      shared installs, WebDriverAgentMac built and granted Accessibility and Screen Recording, and
-#      the grants file. The adapter of this tree goes into the host's adapter cache before the agent
-#      starts (built here with scripts/build-adapter.sh), so a tree the release workflow has not
-#      published yet is driven as it is.
 set -eu
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -111,13 +96,7 @@ control() {
 fail() {
   log "FAILED: $*"
   echo "--- ticket" >&2; curl -fsS "$engine/api/v1/$ticket" >&2 2>/dev/null || true
-  # Every event, whole, in the logs artifact; here one line each: seq, phase, type, run, payload.
-  echo "--- events (whole in the logs artifact, ticket-events.json)" >&2
-  python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" \
-    >"$work/logs/ticket-events.json" 2>&1 || true
-  python3 -I -c 'import json,sys
-for e in json.load(open(sys.argv[1]))["events"]: print(e.get("seq"), e.get("phase"), e.get("type"), e.get("run_id"), json.dumps(e.get("payload"))[:300])' \
-    "$work/logs/ticket-events.json" >&2 2>&1 || true
+  echo "--- events" >&2; python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" >&2 2>/dev/null || true
   echo "--- agent log" >&2; sudo tail -80 /var/log/symphony-agent.log >&2 || true
   # The ticket's cancel ends its run and the agent, still up, removes the sandbox: a failed job
   # leaves the machine as a passing one does.
@@ -155,23 +134,6 @@ run() {
   else
     release="$E2E_RELEASE"
   fi
-
-  # The macOS UI adapter of this tree, in the host's adapter cache, where the agent looks before it
-  # fetches the adapter's published artifact (host_agent/internal/sandbox/macuser/adapters.go).
-  adapter_tree="$(git -C "$repo" rev-parse HEAD:adapters/macos-appium)"
-  adapter_folder="/opt/symphony/adapters/macos-appium-$adapter_tree"
-  if ! sudo test -x "$adapter_folder/bin/adapter"; then
-    node_bin=""
-    for bin in /usr/local/share/mise/installs/node/22*/bin; do [ -x "$bin/node" ] && node_bin="$bin"; done
-    [ -n "$node_bin" ] || { log "no Node 22 in mise's shared installs: scripts/qa-vm/provision.sh --appium-mac2"; exit 1; }
-    tarball="$(PATH="$node_bin:$PATH" "$repo/scripts/build-adapter.sh" macos-appium darwin-arm64 "$work/adapter-dist" 2>"$work/logs/build-adapter.log")" \
-      || { log "the macOS UI adapter did not build:"; tail -40 "$work/logs/build-adapter.log" >&2; exit 1; }
-    sudo rm -rf "$adapter_folder.partial" && sudo mkdir -p "$adapter_folder.partial"
-    sudo tar -xzf "$tarball" -C "$adapter_folder.partial"
-    sudo chmod -R a+rX "$adapter_folder.partial"
-    sudo mv "$adapter_folder.partial" "$adapter_folder"
-  fi
-  log "the macOS UI adapter at $adapter_tree"
 
   # 2. The edges: the fixture repository (a bare origin and Symphony's own clone of it), the GitHub
   # stand-in behind the fake gh.
@@ -215,13 +177,8 @@ repositories:
 workspaces:
   root: $work/workspaces
   clones_root: $work/clones
-# The PR watcher reads the PR at the GitHub stand-in: QA starts only on its decision, which waits
-# on a draft PR, so the PR opens ready for review.
 pull_requests:
-  enabled: true
   poll_interval_ms: 2000
-github:
-  open_pull_requests_as_draft: false
 execution:
   harnesses:
     claude:
@@ -233,27 +190,6 @@ runs:
     harness: claude
     provider: anthropic
     model: claude-opus-5-5
-# QA of a Mac app change, on the host, in steps: build, launch, the gallery compared with its base's,
-# quit, attach and the review that gives the verdict (no plan or walk: the ticket names no
-# walkthrough).
-auto_review:
-  enabled: true
-  playbooks:
-    macos_app:
-      build: sh App/build.sh Hello
-      app: App/build/Hello.app
-phases:
-  qa:
-    stepped: true
-    playbooks:
-      macos_app:
-        steps:
-          - {id: build, title: Build the app, mode: machine, command: "symphony:qa_build", timeout_ms: 1800000, on_fail: quit}
-          - {id: launch, title: Launch the app, mode: machine, command: "symphony:qa_launch", timeout_ms: 300000, on_fail: quit}
-          - {id: gallery, title: Draw the Gallery and compare it with the base's, mode: machine, command: "symphony:qa_gallery", timeout_ms: 1800000, on_fail: quit}
-          - {id: quit, title: Quit the app, mode: machine, command: "symphony:qa_quit", timeout_ms: 60000}
-          - {id: attach, title: Attach the evidence, mode: machine, command: "symphony:qa_attach", timeout_ms: 60000}
-          - {id: review, title: Review and verdict, mode: orchestrated, session: lead}
 YAML
   port="${E2E_ENGINE_PORT:-4777}"
   engine="http://127.0.0.1:$port"
@@ -343,9 +279,9 @@ PLIST
     || { log "the host did not enrol:"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   log "host enrolled"
 
-  # 5. The ticket: the scripted agent changes the UI library and runs run_tests; the walk runs the
-  # test and End-to-end tests steps, pushes and opens the PR; QA runs its pass on this host.
-  ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Show the UI library's second version on the greeting card\",\"ask\":\"The greeting card's badge says GreetingUI 2.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
+  # 5. The ticket: the scripted agent writes a file and runs run_tests; the walk runs the test and
+  # End-to-end tests steps.
+  ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Leave a scripted change\",\"ask\":\"Write scripted-change.txt.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
   log "filed $ticket"
   agent_log=/var/log/symphony-agent.log
   stage "a sandbox user runs it" "dscl . -list /Users | grep -q '^symphony-run-'"
@@ -390,10 +326,10 @@ PLIST
   stage "Claude Code's temp files under CLAUDE_CODE_TMPDIR" "sudo find $sandbox_home /private/tmp/sy -name scripted-mark 2>/dev/null | grep -q ."
   stage "run_tests ran" "grep -q '\"assistant_messages\": 7' $work/logs/model-requests.jsonl"
   # The happy path has no tool error: list_tests (reply 5) and run_tests (reply 6) answered without one.
-  $requests landed "$work/logs/model-requests.jsonl" 6 coding || fail "list_tests answered with a tool error"
-  $requests landed "$work/logs/model-requests.jsonl" 7 coding || fail "run_tests answered with a tool error"
+  $requests landed "$work/logs/model-requests.jsonl" 6 || fail "list_tests answered with a tool error"
+  $requests landed "$work/logs/model-requests.jsonl" 7 || fail "run_tests answered with a tool error"
   # The resumed Write, with the grant the answer gave, landed: no tool error, and the file is there.
-  stage "the resumed Write landed" "$requests landed $work/logs/model-requests.jsonl 4 coding 2>/dev/null && sudo test -f $sandbox_home/workspace/.github/workflows/greet.yml"
+  stage "the resumed Write landed" "$requests landed $work/logs/model-requests.jsonl 4 2>/dev/null && sudo test -f $sandbox_home/workspace/.github/workflows/greet.yml"
   $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
   stage "the code step passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"code\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
   # Room for the desktop job to wait while a CI step holds the screen (the update test: 25 minutes).
@@ -407,36 +343,9 @@ PLIST
   stage "the next turn opened with the changed answer" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"question.answer_corrected\" and e[\"payload\"].get(\"delivery_id\")==\"$question_id:1\" for e in json.load(sys.stdin)[\"events\"]))'"
   log "the Mac host sandbox ran the ticket's run with its runtimes, tools and desktop suite"
 
-  # The handoff: the change pushed to the origin, its PR opened at the GitHub stand-in.
-  stage "the PR opened" "python3 -I $events | grep -q 'https://github.com/$owner_repo/pull/'"
-  stage "the handoff passed" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"step.completed\" and e[\"payload\"].get(\"step_id\")==\"handoff\" and e[\"payload\"].get(\"outcome\")==\"passed\" for e in json.load(sys.stdin)[\"events\"]))'"
-  git -C "$bare" log --all --format=%s | grep -q 'greeting card' || fail "the origin has no branch with the change"
-
-  # Code Review runs on Symphony's own machine, not a host, and is off here (its reviewer is the
-  # Linux job's concern): the ticket waits in Code Review, and the job moves it on to QA as the
-  # Director would.
-  stage "the ticket waits in Code Review" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"phase.entered\" and e[\"payload\"].get(\"to\")==\"Code Review\" for e in json.load(sys.stdin)[\"events\"]))'"
-  control POST move -d "{\"issue_identifier\":\"$ticket\",\"to\":\"QA\",\"note\":\"The end-to-end job's Code Review is off: on to QA.\"}" >/dev/null || fail "the Director's move to QA was refused"
-
-  # 6. QA: the change reaches Hello through the UI library, so its one pass is Hello's on macOS with
-  # the gallery as its instrument, walked in steps on this host.
-  qa="python3 -I $repo/scripts/ci/host-e2e/qa_pass.py"
-  stage "QA traced one pass: Hello on macOS, the gallery its instrument" "python3 -I $events | $qa reached hello-app macos gallery"
-  stage "the QA run built Hello on the host" "python3 -I $events | $qa step build passed" 1800
-  stage "the QA run launched Hello in the desktop session and found it healthy" "python3 -I $events | $qa step launch passed"
-  stage "the gallery of the change and of its base drew the card; the changed picture is kept" \
-    "python3 -I $events | $qa step gallery passed && python3 -I $events | $qa drew 1" 1800
-  stage "the review recorded the QA verdict" "python3 -I $events | $qa verdict"
-  # The review's qa_verdict call landed: the request after it (its script's reply 1) carries no tool error.
-  $requests landed "$work/logs/model-requests.jsonl" 1 qa || fail "qa_verdict answered with a tool error"
-  $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request"
-  log "QA's verdict: $(python3 -I $events | $qa verdict)"
-  log "the QA pass drove Hello on the host, the gallery as its instrument, and recorded its verdict"
-
-  # The pass moves the ticket on: the PR watcher merges the PR, green with no CI, at the GitHub
-  # stand-in, the ticket is Done, and the agent removes its sandbox, which teardown then finds gone.
-  stage "the PR watcher merged the PR" "curl -fsS $gh_url/pulls | python3 -c 'import json,sys; sys.exit(not any(p[\"merged\"] for p in json.load(sys.stdin)))'"
-  stage "the ticket is Done" "curl -fsS $engine/api/v1/$ticket | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)[\"phase_path\"][\"current\"] != \"Done\")'"
+  # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run
+  # ends and the agent removes the sandbox, which teardown then finds gone.
+  control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
   stage "the sandbox is removed" "! dscl . -list /Users | grep -q '^symphony-run-'"
 }
 

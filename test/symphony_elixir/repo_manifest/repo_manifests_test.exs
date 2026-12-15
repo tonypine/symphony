@@ -9,7 +9,6 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
 
   @symphony_manifest Path.expand("../../../.symphony/manifest.yml", __DIR__)
   @formbricks_fixture Path.expand("../../fixtures/manifests/formbricks.yml", __DIR__)
-  @mac_fixture Path.expand("../../fixtures/remote_run_e2e/mac_repo", __DIR__)
 
   # Every key of a manifest whose value is a command Symphony expands.
   @command_keys ~w(check fix run related build)
@@ -188,13 +187,8 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
             {["test/support/stubs/github.py"], host_jobs},
             # The runner runs in the run image, so a change to it reaches what the runner reaches.
             {["images/run/Dockerfile"], host_jobs ++ ["ui-adapters-conformance"]},
-            # The scripted model and its readers are both jobs' stand-in for the model APIs; each
-            # job's script and assertions are its own.
-            {["scripts/ci/host-e2e/scripted_model.py"], host_jobs},
-            {["scripts/ci/host-e2e/ticket_events.py"], host_jobs},
-            {["scripts/ci/host-e2e/linux-run.json"], ["linux-host-e2e"]},
+            {["scripts/ci/host-e2e/scripted_model.py"], ["linux-host-e2e"]},
             {["scripts/ci/host-e2e/macos-run.json"], ["mac-host-e2e"]},
-            {["scripts/ci/host-e2e/qa_pass.py"], ["mac-host-e2e"]},
             {["test/fixtures/remote_run_e2e/mac_repo/App/Hello/main.swift"], ["mac-host-e2e"]},
             {[".github/workflows/macos-host-e2e.yml"], ["mac-host-e2e"]},
             {["adapters/web-playwright/index.js"], ["ui-adapters-conformance"]},
@@ -226,36 +220,6 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
     test "every command expands, with no unsupported placeholder", %{manifest: manifest} do
       assert commands(manifest.raw) != []
       assert unexpandable(manifest) == []
-    end
-  end
-
-  # The macOS host end-to-end job's fixture repository (scripts/ci/macos-host-e2e.sh): its ticket
-  # changes the UI library, and its QA pass must drive the app and take the gallery as its instrument.
-  describe "the macOS host end-to-end fixture's map" do
-    setup do
-      assert {:ok, %RepoManifest{version: 7} = manifest} = RepoManifest.parse(File.read!(Path.join(@mac_fixture, ".symphony/manifest.yml")))
-      %{manifest: manifest}
-    end
-
-    test "owns every file of the fixture, the files the job adds (WORKFLOW.md, the ticket's workflow) included", %{manifest: manifest} do
-      {tracked, 0} = System.cmd("git", ["ls-files", "--cached", "--others", "--exclude-standard", "."], cd: @mac_fixture)
-      files = String.split(tracked, "\n", trim: true) ++ ["WORKFLOW.md", ".github/workflows/greet.yml"]
-
-      assert "App/GreetingUI/GreetingCard.swift" in files
-      assert RepoManifest.check_tree(manifest, files) == :ok
-    end
-
-    test "the ticket's change to the UI library gets one QA pass, of the app, with the gallery as its instrument", %{manifest: manifest} do
-      reach = Reach.trace(manifest, ["App/GreetingUI/GreetingCard.swift"])
-
-      assert reach.qa_passes == [%{part: "hello-app", platform: :macos, catalogs: ["gallery"]}]
-      assert reach.catalogs == ["gallery"]
-      assert QaSteps.pass_product(manifest, reach.qa_passes) == {:ok, "hello-app"}
-      assert Enum.map(RepoManifest.reached_scenarios(manifest, ["App/GreetingUI/GreetingCard.swift"]), & &1.id) == ["hello-ui"]
-
-      # The app opens the gallery's entries: the gallery app draws them, launched by its own build.
-      assert %Product{kind: :frontend, catalogs: [%Product.Catalog{kind: :gallery, product: "gallery"}]} = Enum.find(manifest.products, &(&1.name == "hello-app"))
-      assert %Product{kind: :catalog, ui: %Product.Ui{target: %{build: "gallery app"}}} = Enum.find(manifest.products, &(&1.name == "gallery"))
     end
   end
 

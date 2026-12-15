@@ -12,23 +12,18 @@ prints `scripted model listening on <scheme>://<host>:<port>` once it listens. A
 it only through its egress proxy, which tunnels HTTPS and nothing else: the job serves it over TLS
 (`--tls-cert`, `--tls-key`, a certificate the sandbox trusts) on an address the host reaches.
 
-The script is a JSON list of replies, one script every session follows, or a script per session:
-`{"sessions": [{"name": ..., "offers": <tool>, "replies": [...]}, ..., {"name": ..., "replies": [...]}]}`.
-A turn's request follows the first session whose `offers` names a tool the request offers (the tool
-itself, or an MCP tool of that name, `mcp__<server>__<tool>`), else the one with no `offers`: a run's
-kind is told by its tools (a QA pass's session offers `qa_verdict`, a coding run's does not), so each
-run follows its own script, wherever the other is. Each reply is a list of content blocks as the
-Messages API returns them: `{"type": "text", "text": ...}` or `{"type": "tool_use", "name": ..., "input": {...}}`
+The script is a JSON list of replies; each reply is a list of content blocks as the Messages API
+returns them: `{"type": "text", "text": ...}` or `{"type": "tool_use", "name": ..., "input": {...}}`
 (an id is made when it has none), or `{"type": "wait", "signal": <name>}`, which is no content: the
 reply is held until the job writes the file <name> in the `--signals` folder, and the model writes
 `waiting-<name>` there when it starts holding it, so the job acts while the agent's turn is under
 way (at most WAIT_SECONDS). `{{cwd}}` in a tool's input is the agent's working directory, as
-Claude Code's system prompt names it (its file tools take absolute paths only). A request is answered with the reply of its session's script whose index is
-the number of assistant messages already in its conversation, so a resumed session or a retry gets the same
+Claude Code's system prompt names it (its file tools take absolute paths only). A request is answered with the reply whose index is the number
+of assistant messages already in its conversation, so a resumed session or a retry gets the same
 reply again. A request that offers no tools (Claude Code's own side requests: a title, a summary)
 is answered with a short text and takes no reply of the script. Past the script's end, the reply
 is a text that ends the turn. Every request is appended to the log as one JSON line (path, the
-session it followed, the number of its assistant messages, the tool names it offered, the reply index it got, and whether
+number of its assistant messages, the tool names it offered, the reply index it got, and whether
 the last tool result in its conversation was an error, such as a refused edit), for the job's
 assertions.
 """
@@ -142,44 +137,8 @@ def hold(blocks, signals):
 last_cwd = {"value": None}
 
 
-class BadScript(Exception):
-    """A script that is neither a list of replies nor sessions of them."""
-
-
-def sessions_of(script):
-    """The script's sessions, each {"name", "offers", "replies"}: a list of replies is one session
-    every request follows."""
-    if isinstance(script, list):
-        sessions = [{"name": "script", "offers": None, "replies": script}]
-    elif isinstance(script, dict) and isinstance(script.get("sessions"), list) and script["sessions"]:
-        sessions = [{"name": session.get("name"), "offers": session.get("offers"), "replies": session.get("replies")} for session in script["sessions"]]
-    else:
-        raise BadScript("the script must be a list of replies, or {\"sessions\": [...]}")
-    for session in sessions:
-        replies = session["replies"]
-        if not isinstance(replies, list) or not all(isinstance(reply, list) for reply in replies):
-            raise BadScript(f"session {session['name']}: its replies must be a list of replies, each a list of content blocks")
-    if sum(1 for session in sessions if not session["offers"]) != 1:
-        raise BadScript("exactly one session has no `offers`: the one a request offering none of the others' tools follows")
-    return sessions
-
-
-def offers(request, tool):
-    """Whether the request offers `tool`, itself or as an MCP tool (mcp__<server>__<tool>)."""
-    names = [offered.get("name", "") for offered in request.get("tools") or []]
-    return any(name == tool or name.endswith("__" + tool) for name in names)
-
-
-def session_for(request, sessions):
-    """The session a turn's request follows: the first whose tool it offers, else the default."""
-    return next((session for session in sessions if session["offers"] and offers(request, session["offers"])), None) or next(
-        session for session in sessions if not session["offers"]
-    )
-
-
 def content_for(request, script):
-    """The content blocks a request is answered with from `script` (its session's replies), and the
-    script index it used (None for none)."""
+    """The content blocks a request is answered with, and the script index it used (None for none)."""
     if is_side_request(request):
         return [{"type": "text", "text": SIDE_REQUEST_TEXT}], None
     index = reply_index(request)
@@ -239,7 +198,6 @@ def stream_events(request, blocks):
 
 def make_handler(script, log_path, signals=None):
     lock = threading.Lock()
-    sessions = sessions_of(script)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -285,8 +243,7 @@ def make_handler(script, log_path, signals=None):
                 self.send_json(404, {"type": "error", "error": {"type": "not_found_error", "message": path}})
                 return
             try:
-                session = session_for(request, sessions)
-                blocks, index = content_for(request, session["replies"])
+                blocks, index = content_for(request, script)
             except UnresolvedCwd as unresolved:
                 # Loud: the job's stages fail on an "error" line in the requests log.
                 self.record({"method": "POST", "path": path, "error": f"no working directory for {{{{cwd}}}} in {unresolved}"})
@@ -295,7 +252,6 @@ def make_handler(script, log_path, signals=None):
             self.record({
                 "method": "POST",
                 "path": path,
-                "session": None if is_side_request(request) else session["name"],
                 "assistant_messages": reply_index(request),
                 "tools": sorted(tool.get("name", "") for tool in request.get("tools") or []),
                 "reply": index,
@@ -338,10 +294,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     with open(args.script, encoding="utf-8") as file:
         script = json.load(file)
-    try:
-        sessions_of(script)
-    except BadScript as bad:
-        print(f"scripted_model: {bad}", file=sys.stderr)
+    if not isinstance(script, list) or not all(isinstance(reply, list) for reply in script):
+        print("scripted_model: the script must be a list of replies, each a list of content blocks", file=sys.stderr)
         return 2
     server = serve(script, args.log, args.port, args.host, args.signals)
     scheme = "http"
