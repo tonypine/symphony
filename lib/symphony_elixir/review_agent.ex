@@ -14,7 +14,7 @@ defmodule SymphonyElixir.ReviewAgent do
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.ReviewAgent.{Context, EarlierReview, PlanTrace, Verdict}
+  alias SymphonyElixir.ReviewAgent.{Context, EarlierReview, MapSlice, PlanTrace, Verdict}
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketPullRequest
 
@@ -837,7 +837,7 @@ defmodule SymphonyElixir.ReviewAgent do
     Issue (context for what the diff is for):
     #{present_issue(issue)}
     #{present_pull_request(pull_request)}
-    #{PlanTrace.prompt_section(issue.id)}#{decisions_rule(issue, decision_opts)}
+    #{PlanTrace.prompt_section(issue.id)}#{MapSlice.prompt_section(source)}#{decisions_rule(issue, decision_opts)}
     Review criteria. Review the code, not the ticket:
     - Correctness: bugs in the changed code, such as wrong conditions, unhandled cases, broken callers, races and resource leaks.
     - Tests: each new branch, error path and edge case the diff adds has a test that exercises it, and changed behaviour has its tests updated. A test that skips the real entry point does not prove the path. A fix for an end-to-end or QA failure brings a cheap test that catches it. Every area keeps some end-to-end test.
