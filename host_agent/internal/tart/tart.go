@@ -54,6 +54,12 @@ type Runner interface {
 // Exec runs programs on this Mac.
 type Exec struct{}
 
+// failedOutputTailSize is how much of a failed program's output its error keeps, from the end: the
+// whole of what the last step of the host VM's provisioning script said when it failed (`symphony-agent
+// provision-desktop` prints its step, command, exit status and up to 3000 bytes of that command's
+// stderr and stdout last), which reaches Symphony as the step's error.
+const failedOutputTailSize = 8000
+
 // Run runs program and answers its output; one that fails answers its output's last lines.
 func (Exec) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, program, args...)
@@ -62,7 +68,7 @@ func (Exec) Run(ctx context.Context, stdin, program string, args ...string) (str
 	}
 	output, err := command.CombinedOutput()
 	if err != nil {
-		return string(output), fmt.Errorf("%s %s: %w: %s", filepath.Base(program), strings.Join(firstArguments(args), " "), err, tail(string(output), 2000))
+		return string(output), fmt.Errorf("%s %s: %w: %s", filepath.Base(program), strings.Join(firstArguments(args), " "), err, tail(string(output), failedOutputTailSize))
 	}
 	return string(output), nil
 }

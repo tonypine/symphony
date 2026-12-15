@@ -1,0 +1,391 @@
+//go:build !windows
+
+package macuser
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// fakeProvisioningTool stands in for every tool ProvisionDesktop runs. It records its command line
+// in <root>/s/argv and does what the real tool leaves behind, reading the host's state from files in
+// <root>/s. <root>/s/fail.<tool>, when there, holds the start of the arguments on which the tool
+// fails (empty: any), saying "boom from <tool>" on stderr and "half done" on stdout, status 3.
+const fakeProvisioningTool = `#!/bin/sh
+state="$(dirname "$(dirname "$0")")/s"
+tool=$(basename "$0")
+printf '%s %s\n' "$tool" "$*" >> "$state/argv"
+if [ -f "$state/fail.$tool" ]; then
+  match=$(cat "$state/fail.$tool")
+  case "$*" in "$match"*) echo "half done"; echo "boom from $tool" >&2; exit 3 ;; esac
+fi
+case "$tool" in
+DevToolsSecurity)
+  case "$1" in
+  -status) cat "$state/devtools" 2> /dev/null || echo "Developer mode is currently enabled." ;;
+  -enable) echo "Developer mode is currently enabled." > "$state/devtools" ;;
+  esac ;;
+automationmodetool)
+  case "$1" in
+  "") cat "$state/automation" 2> /dev/null || echo "Automation Mode is enabled." ;;
+  enable-automationmode-without-authentication)
+    [ -f "$state/automation-stuck" ] || echo "Automation Mode is enabled." > "$state/automation" ;;
+  esac ;;
+mise)
+  node="$MISE_DATA_DIR/installs/node/22.11.0/bin"
+  mkdir -p "$node"
+  printf '#!/bin/sh\n' > "$node/node"; chmod +x "$node/node"
+  printf '#!/bin/sh\nexec "%s/npm" "$@"\n' "$(dirname "$0")" > "$node/npm"; chmod +x "$node/npm" ;;
+npm) touch appium-mac2-driver-5.3.0.tgz ;;
+xcodebuild)
+  while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && build=$2; shift; done
+  mkdir -p "$build/Build/Products/Debug/WebDriverAgentRunner-Runner.app/Contents" "$build/Build/Intermediates.noindex" "$build/Index.noindex"
+  touch "$build/Build/Products/WebDriverAgentRunner_macosx.xctestrun" ;;
+codesign)
+  case "$1" in
+  -dvv) if [ -f "$state/signed" ]; then echo "Authority=Symphony WebDriverAgent signing" >&2; else echo "Signature=adhoc" >&2; fi ;;
+  -d) echo "Executable=$3" >&2; echo "designated => identifier \"$(basename "$3")\" and certificate leaf = H\"0a1b\"" ;;
+  --force) touch "$state/signed" ;;
+  esac ;;
+security)
+  case "$1" in
+  find-identity) [ -f "$state/identity" ] && echo '  1) 0123ABCD "Symphony WebDriverAgent signing"'; echo "     1 valid identities found" ;;
+  import) touch "$state/identity" ;;
+  esac ;;
+csreq) cat > "$state/csreq-stdin"; printf '\372\336\014' > "$3" ;;
+sqlite3)
+  case "$2" in
+  SELECT*) cat "$state/tcc-granted" 2> /dev/null ;;
+  INSERT*) echo "$2" >> "$state/tcc-inserts" ;;
+  esac ;;
+defaults) basename "$(dirname "$(dirname "$2")")" ;;
+xcode-select) cat "$state/developer-dir" ;;
+esac
+exit 0
+`
+
+type provisioningFixture struct {
+	driver *Driver
+	root   string
+	state  string
+}
+
+func newProvisioningFixture(t *testing.T) *provisioningFixture {
+	t.Helper()
+	root := t.TempDir()
+	state := filepath.Join(root, "s")
+	bin := filepath.Join(root, "bin")
+	for _, dir := range []string{state, bin} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools := Tools{}
+	for name, field := range map[string]*string{
+		"DevToolsSecurity": &tools.DevToolsSecurity, "automationmodetool": &tools.Automationmodetool, "mise": &tools.Mise,
+		"tar": &tools.Tar, "xcodebuild": &tools.Xcodebuild, "chown": &tools.Chown, "chmod": &tools.Chmod,
+		"codesign": &tools.Codesign, "security": &tools.Security, "openssl": &tools.Openssl, "csreq": &tools.Csreq,
+		"sqlite3": &tools.Sqlite3, "defaults": &tools.Defaults, "xcode-select": &tools.XcodeSelect, "pfctl": &tools.Pfctl,
+		"npm": new(string),
+	} {
+		path := filepath.Join(bin, name)
+		if err := os.WriteFile(path, []byte(fakeProvisioningTool), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		*field = path
+	}
+	// Xcode 27: no Xcode Helper beside the developer folder.
+	developer := filepath.Join(root, "Xcode.app", "Contents", "Developer")
+	_ = os.MkdirAll(developer, 0o755)
+	_ = os.WriteFile(filepath.Join(state, "developer-dir"), []byte(developer+"\n"), 0o644)
+	driver := &Driver{
+		Tools:      tools,
+		MiseShared: filepath.Join(root, "mise"),
+		GrantsFile: filepath.Join(root, "db", "grants.json"),
+		ProvisioningPaths: DesktopProvisioningPaths{
+			WebDriverAgentRoot: filepath.Join(root, "wda-mac"),
+			SystemKeychain:     filepath.Join(root, "System.keychain"),
+			TCCDatabase:        filepath.Join(root, "TCC.db"),
+			PfRulesFile:        filepath.Join(root, "pf.anchors", "symphony.desktop"),
+			PfLaunchDaemon:     filepath.Join(root, "LaunchDaemons", "com.symphony.desktop-pf.plist"),
+		},
+	}
+	return &provisioningFixture{driver: driver, root: root, state: state}
+}
+
+func (f *provisioningFixture) argv() []string {
+	data, _ := os.ReadFile(filepath.Join(f.state, "argv"))
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func (f *provisioningFixture) set(name, content string) {
+	_ = os.WriteFile(filepath.Join(f.state, name), []byte(content), 0o644)
+}
+
+func (f *provisioningFixture) provision(t *testing.T) (string, error) {
+	t.Helper()
+	var progress bytes.Buffer
+	err := f.driver.ProvisionDesktop(context.Background(), &progress)
+	return progress.String(), err
+}
+
+func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.set("devtools", "Developer mode is currently disabled.")
+	f.set("automation", "Automation Mode is disabled. Enabling it REQUIRES user authentication.")
+	progress, err := f.provision(t)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, progress)
+	}
+	build := filepath.Join(f.driver.ProvisioningPaths.WebDriverAgentRoot, appiumMac2DriverVersion)
+	runner := filepath.Join(build, "Build", "Products", "Debug", "WebDriverAgentRunner-Runner.app")
+	argv := f.argv()
+	for _, want := range []string{
+		"DevToolsSecurity -enable",
+		"mise install node@22",
+		"chmod -R go+rX " + f.driver.MiseShared,
+		"automationmodetool enable-automationmode-without-authentication",
+		"npm pack --silent appium-mac2-driver@5.3.0",
+		"chown -R root:wheel " + build,
+		"chmod -R go+rX " + build,
+		"codesign --force --deep --sign 0123ABCD --keychain " + f.driver.ProvisioningPaths.SystemKeychain + " --preserve-metadata=identifier,entitlements " + runner,
+		"csreq -r- -b",
+		"pfctl -a com.apple/symphony.desktop -f " + f.driver.ProvisioningPaths.PfRulesFile,
+		"pfctl -E",
+	} {
+		if count(argv, want) == 0 {
+			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
+		}
+	}
+	if count(argv, "xcodebuild build-for-testing -quiet -project ") != 1 || count(argv, "security import ") != 1 {
+		t.Fatalf("one build and one certificate import:\n%s", strings.Join(argv, "\n"))
+	}
+	for _, scratch := range []string{filepath.Join(build, "Build", "Intermediates.noindex"), filepath.Join(build, "Index.noindex")} {
+		if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+			t.Fatalf("the build's scratch %s is kept", scratch)
+		}
+	}
+	csreqInput, _ := os.ReadFile(filepath.Join(f.state, "csreq-stdin"))
+	if string(csreqInput) != "identifier \"WebDriverAgentRunner-Runner.app\" and certificate leaf = H\"0a1b\"\n" {
+		t.Fatalf("csreq read %q", csreqInput)
+	}
+	inserts, _ := os.ReadFile(filepath.Join(f.state, "tcc-inserts"))
+	for _, service := range []string{"kTCCServiceAccessibility", "kTCCServiceScreenCapture"} {
+		if !strings.Contains(string(inserts), "VALUES ('"+service+"', 'WebDriverAgentRunner-Runner.app', 0, 2, 4, 1, X'fade0c', 0,") {
+			t.Fatalf("no %s grant pinned to the runner's requirement:\n%s", service, inserts)
+		}
+	}
+	if got := f.driver.grants(); !reflect.DeepEqual(got, []string{"accessibility", "automation-mode", "screen-capture"}) {
+		t.Fatalf("the agent offers %v", got)
+	}
+	rules, _ := os.ReadFile(f.driver.ProvisioningPaths.PfRulesFile)
+	if string(rules) != "pass out quick on lo0 proto { tcp udp } from any to any user symphony-desktop\n"+
+		"block return out quick proto { tcp udp } from any to any user symphony-desktop\n" {
+		t.Fatalf("pf rules %q", rules)
+	}
+	daemon, _ := os.ReadFile(f.driver.ProvisioningPaths.PfLaunchDaemon)
+	if !strings.Contains(string(daemon), "<string>"+f.driver.Tools.Pfctl+" -a com.apple/symphony.desktop -f "+f.driver.ProvisioningPaths.PfRulesFile+" &amp;&amp; "+f.driver.Tools.Pfctl+" -E</string>") ||
+		!strings.Contains(string(daemon), "<key>RunAtLoad</key><true/>") {
+		t.Fatalf("pf daemon %s", daemon)
+	}
+	for _, path := range []string{f.driver.GrantsFile, f.driver.ProvisioningPaths.PfRulesFile, f.driver.ProvisioningPaths.PfLaunchDaemon} {
+		if info, _ := os.Stat(path); info.Mode().Perm() != 0o644 {
+			t.Fatalf("%s mode %v", path, info.Mode())
+		}
+	}
+	for _, line := range []string{"installed: developer mode", "installed: Node 22 (mise shared)", "installed: Automation Mode without authentication",
+		"installed: WebDriverAgentMac 5.3.0 at " + build, "installed: code-signing certificate \"Symphony WebDriverAgent signing\" in the System keychain"} {
+		if !strings.Contains(progress, line+"\n") {
+			t.Fatalf("no %q in\n%s", line, progress)
+		}
+	}
+
+	// Again, on a host that has it all: nothing is installed, built, signed or granted again.
+	_ = os.Remove(filepath.Join(f.state, "argv"))
+	f.set("tcc-granted", "1\n")
+	progress, err = f.provision(t)
+	if err != nil {
+		t.Fatalf("again: %v", err)
+	}
+	argv = f.argv()
+	for _, again := range []string{"DevToolsSecurity -enable", "mise", "automationmodetool enable", "npm", "xcodebuild", "codesign --force", "security import", "openssl"} {
+		if count(argv, again) != 0 {
+			t.Fatalf("%q again:\n%s", again, strings.Join(argv, "\n"))
+		}
+	}
+	if count(argv, "sqlite3 "+f.driver.ProvisioningPaths.TCCDatabase+" INSERT") != 0 || !strings.Contains(progress, "skipped: WebDriverAgentMac 5.3.0 (built at "+build+")") {
+		t.Fatalf("again:\n%s\n%s", strings.Join(argv, "\n"), progress)
+	}
+}
+
+func TestXcodeHelperGetsTheGrantsWhereXcodeHasOne(t *testing.T) {
+	f := newProvisioningFixture(t)
+	helper := filepath.Join(f.root, "Xcode.app", "Contents", "Applications", "Xcode Helper.app")
+	_ = os.MkdirAll(helper, 0o755)
+	if _, err := f.provision(t); err != nil {
+		t.Fatal(err)
+	}
+	inserts, _ := os.ReadFile(filepath.Join(f.state, "tcc-inserts"))
+	for _, client := range []string{"WebDriverAgentRunner-Runner.app", "Xcode Helper.app"} {
+		for _, service := range []string{"kTCCServiceAccessibility", "kTCCServiceScreenCapture"} {
+			if !strings.Contains(string(inserts), "VALUES ('"+service+"', '"+client+"',") {
+				t.Fatalf("no %s for %s:\n%s", service, client, inserts)
+			}
+		}
+	}
+}
+
+// Every step that fails ends the provisioning with its step, its command, its exit status and what
+// the command said; the steps after it do not run.
+func TestAFailedStepNamesTheStepTheCommandItsStatusAndItsOutput(t *testing.T) {
+	for _, failure := range []struct {
+		tool, arguments, step, command string
+		setup                          func(*provisioningFixture)
+	}{
+		{"DevToolsSecurity", "-enable", "developer mode", "DevToolsSecurity -enable", func(f *provisioningFixture) {
+			f.set("devtools", "Developer mode is currently disabled.")
+		}},
+		{"mise", "install", "Node 22", "mise install node@22", nil},
+		{"automationmodetool", "enable", "Automation Mode", "automationmodetool enable-automationmode-without-authentication", func(f *provisioningFixture) {
+			f.set("automation", "Enabling Automation Mode requires user authentication.")
+		}},
+		{"npm", "pack", "WebDriverAgentMac 5.3.0", "npm pack --silent appium-mac2-driver@5.3.0", nil},
+		{"tar", "-xzf", "WebDriverAgentMac 5.3.0", "tar -xzf ", nil},
+		{"xcodebuild", "build-for-testing", "WebDriverAgentMac 5.3.0", "xcodebuild build-for-testing -quiet -project ", nil},
+		{"openssl", "req", "WebDriverAgentMac signature", "openssl req -x509", nil},
+		{"security", "import", "WebDriverAgentMac signature", "security import ", nil},
+		{"codesign", "--force", "WebDriverAgentMac signature", "codesign --force --deep --sign 0123ABCD", nil},
+		{"xcode-select", "-p", "TCC grants", "xcode-select -p", nil},
+		{"csreq", "-r-", "TCC grants", "csreq -r- -b ", nil},
+		{"sqlite3", "", "TCC grants", "sqlite3 ", nil},
+		{"pfctl", "-a", "desktop network (pf)", "pfctl -a com.apple/symphony.desktop -f ", nil},
+		{"pfctl", "-E", "desktop network (pf)", "pfctl -E", nil},
+	} {
+		t.Run(failure.tool+" "+failure.arguments, func(t *testing.T) {
+			f := newProvisioningFixture(t)
+			if failure.setup != nil {
+				failure.setup(f)
+			}
+			f.set("fail."+failure.tool, failure.arguments)
+			_, err := f.provision(t)
+			if err == nil {
+				t.Fatal("provisioned")
+			}
+			message := err.Error()
+			if !regexp.MustCompile(`\Aprovisioning the desktop: `+regexp.QuoteMeta(failure.step)+`: `+regexp.QuoteMeta(f.root)+`/\S*/`+regexp.QuoteMeta(failure.command)).MatchString(message) ||
+				!strings.Contains(message, " exited with status 3; stderr: boom from "+failure.tool+"; stdout: half done") {
+				t.Fatalf("%s", message)
+			}
+			if _, err := os.Stat(f.driver.GrantsFile); !os.IsNotExist(err) {
+				t.Fatal("the grants file was written after a step failed")
+			}
+		})
+	}
+}
+
+func TestTheCertificatesOneTimePasswordIsMaskedInAFailedImport(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.set("fail.security", "import")
+	_, err := f.provision(t)
+	if err == nil {
+		t.Fatal("provisioned")
+	}
+	if !strings.Contains(err.Error(), "-P <one-time password> -T ") || regexp.MustCompile(`[0-9a-f]{48}`).MatchString(err.Error()) {
+		t.Fatalf("%v", err)
+	}
+	if !strings.Contains(strings.Join(f.argv(), "\n"), "-passout pass:") {
+		t.Fatal("the pkcs12 export took no password")
+	}
+}
+
+func TestAutomationModeStillAskingForAPasswordFailsTheProvisioning(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.set("automation", "Enabling Automation Mode requires user authentication.")
+	f.set("automation-stuck", "")
+	_, err := f.provision(t)
+	if err == nil || !strings.Contains(err.Error(), "provisioning the desktop: Automation Mode: ") ||
+		!strings.Contains(err.Error(), "still asks for authentication after ") ||
+		!strings.Contains(err.Error(), "requires user authentication") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestAToolThatIsNotThereSaysItDidNotRun(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.driver.Tools.Pfctl = filepath.Join(f.root, "bin", "no-pfctl")
+	_, err := f.provision(t)
+	if err == nil || !strings.Contains(err.Error(), "provisioning the desktop: desktop network (pf): "+f.driver.Tools.Pfctl+" -a ") ||
+		!strings.Contains(err.Error(), " did not run: ") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestTheGrantsFileKeepsOtherGrantsAndReadsAsTheAgentReadsIt(t *testing.T) {
+	f := newProvisioningFixture(t)
+	_ = os.MkdirAll(filepath.Dir(f.driver.GrantsFile), 0o755)
+	_ = os.WriteFile(f.driver.GrantsFile, []byte(`{"camera":true,"accessibility":{"unknown":"SIP"},"screen-capture":false}`), 0o644)
+	var progress bytes.Buffer
+	if err := f.driver.writeGrantsFile(context.Background(), &progress); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(f.driver.GrantsFile)
+	var recorded map[string]any
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(recorded, map[string]any{"camera": true, "accessibility": true, "screen-capture": true, "automation-mode": true}) {
+		t.Fatalf("%s", data)
+	}
+	if got := f.driver.grants(); !reflect.DeepEqual(got, []string{"accessibility", "automation-mode", "camera", "screen-capture"}) {
+		t.Fatalf("the agent offers %v", got)
+	}
+}
+
+func TestTheSharedNodeIsTheNewestOfItsLine(t *testing.T) {
+	f := newProvisioningFixture(t)
+	for _, version := range []string{"22.9.0", "22.11.0", "23.1.0"} {
+		bin := filepath.Join(f.driver.MiseShared, "installs", "node", version, "bin")
+		_ = os.MkdirAll(bin, 0o755)
+		_ = os.WriteFile(filepath.Join(bin, "node"), nil, 0o755)
+	}
+	if got := f.driver.findSharedNodeBin(); got != filepath.Join(f.driver.MiseShared, "installs", "node", "22.11.0", "bin") {
+		t.Fatalf("%s", got)
+	}
+}
+
+// The WebDriverAgentMac built here is the one the adapter's Mac2 driver pins, at the path the
+// adapter reads it from.
+func TestWebDriverAgentIsBuiltFromTheMac2DriverTheAdapterPinsWhereTheAdapterReadsIt(t *testing.T) {
+	adapter := filepath.Join("..", "..", "..", "..", "adapters", "macos-appium")
+	data, err := os.ReadFile(filepath.Join(adapter, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if pinned := manifest.Dependencies["appium-mac2-driver"]; pinned != appiumMac2DriverVersion {
+		t.Fatalf("the adapter pins appium-mac2-driver %q, the agent builds WebDriverAgentMac from %q", pinned, appiumMac2DriverVersion)
+	}
+	host, err := os.ReadFile(filepath.Join(adapter, "lib", "host.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := filepath.Join(DefaultDesktopProvisioningPaths().WebDriverAgentRoot, appiumMac2DriverVersion)
+	if !strings.Contains(string(host), `export const WDA_ROOT = "`+built+`";`) {
+		t.Fatalf("adapters/macos-appium/lib/host.mjs reads WebDriverAgentMac elsewhere than %s", built)
+	}
+	if New(nil, nil, "", nil).ProvisioningPaths != DefaultDesktopProvisioningPaths() {
+		t.Fatal("the driver provisions elsewhere than macOS's places")
+	}
+}

@@ -84,6 +84,18 @@ type Tools struct {
 	Ioreg string
 	// Mise is the host's mise, which runtime fills run (runtimes.go).
 	Mise string
+	// DevToolsSecurity, Automationmodetool, Tar, Openssl, Security, Codesign, Csreq, Sqlite3,
+	// XcodeSelect and Pfctl provision the desktop (desktopprovisioning.go).
+	DevToolsSecurity   string
+	Automationmodetool string
+	Tar                string
+	Openssl            string
+	Security           string
+	Codesign           string
+	Csreq              string
+	Sqlite3            string
+	XcodeSelect        string
+	Pfctl              string
 }
 
 // SystemTools are macOS's own.
@@ -108,6 +120,17 @@ func SystemTools() Tools {
 		Dseditgroup:   "/usr/sbin/dseditgroup",
 		Ioreg:         "/usr/sbin/ioreg",
 		Mise:          "/opt/homebrew/bin/mise",
+
+		DevToolsSecurity:   "/usr/sbin/DevToolsSecurity",
+		Automationmodetool: "/usr/bin/automationmodetool",
+		Tar:                "/usr/bin/tar",
+		Openssl:            "/usr/bin/openssl",
+		Security:           "/usr/bin/security",
+		Codesign:           "/usr/bin/codesign",
+		Csreq:              "/usr/bin/csreq",
+		Sqlite3:            "/usr/bin/sqlite3",
+		XcodeSelect:        "/usr/bin/xcode-select",
+		Pfctl:              "/sbin/pfctl",
 	}
 }
 
@@ -151,6 +174,8 @@ type Driver struct {
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
+	// ProvisioningPaths are the places the host's provisioning of the desktop writes (ProvisionDesktop).
+	ProvisioningPaths DesktopProvisioningPaths
 	// AndroidSDK is the host's Android SDK, whose emulator an Android adapter starts (emulator.go);
 	// Android reads whether the host offers it.
 	AndroidSDK string
@@ -231,6 +256,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRegistry:        adapterRegistry,
 		EvidenceRoot:           "/var/db/symphony-agent/ui-evidence",
 		GrantsFile:             "/var/db/symphony-agent/grants.json",
+		ProvisioningPaths:      DefaultDesktopProvisioningPaths(),
 		AndroidSDK:             DefaultAndroidSDK,
 		Android:                androidEmulatorProbe(DefaultAndroidSDK),
 		DesktopProcesses:       desktop.UserProcesses(DesktopUser),
