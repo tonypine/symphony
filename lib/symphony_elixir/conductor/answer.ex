@@ -55,7 +55,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       the window, by the name or title `SymphonyElixir.QaPages.named/1` reads, stored as
       its name>}`, `{"ticket": <a ticket's identifier, stored upper case>}`, or both, a ticket's
       page over a page; free text is refused>, "window":
-      {"width": .., "height": ..} (whole points within `SymphonyElixir.PlaybookSettings`' window
+      {"width_pixels": .., "height_pixels": ..} (whole pixels within `SymphonyElixir.PlaybookSettings`' window
       limits), "appearance": <one of `PlaybookSettings.appearances/0`>}`, and the state it is walked
       on, `walked_on`: 1 to 20 `{"path": <repo-relative path of a seed or fixture file or
       directory>, "holds": "present" | "added"}` (`added`: the change adds that state). A
@@ -889,19 +889,19 @@ defmodule SymphonyElixir.Conductor.Answer do
     end
   end
 
-  defp window(%{"width" => width, "height" => height} = window, where) when map_size(window) == 2 do
-    case Enum.find([{"width", width}, {"height", height}], fn {_side, points} -> not window_points?(points) end) do
+  defp window(%{"width_pixels" => width, "height_pixels" => height} = window, where) when map_size(window) == 2 do
+    case Enum.find([{"width_pixels", width}, {"height_pixels", height}], fn {_side, pixels} -> not window_side?(pixels) end) do
       nil ->
-        {:ok, %{width: width, height: height}}
+        {:ok, %{width_pixels: width, height_pixels: height}}
 
-      {side, _points} ->
-        {:error, "`#{where}.#{side}` must be a whole number of points from #{PlaybookSettings.min_window_size()} to #{PlaybookSettings.max_window_size()}"}
+      {side, _pixels} ->
+        {:error, "`#{where}.#{side}` must be a whole number of pixels from #{PlaybookSettings.min_window_size()} to #{PlaybookSettings.max_window_size()}"}
     end
   end
 
-  defp window(_window, where), do: {:error, "`#{where}` must be an object holding the `width` and the `height`, in points"}
+  defp window(_window, where), do: {:error, "`#{where}` must be an object holding the window's `width_pixels` and `height_pixels`"}
 
-  defp window_points?(points), do: is_integer(points) and points >= PlaybookSettings.min_window_size() and points <= PlaybookSettings.max_window_size()
+  defp window_side?(pixels), do: is_integer(pixels) and pixels >= PlaybookSettings.min_window_size() and pixels <= PlaybookSettings.max_window_size()
 
   defp walked_on([_ | _] = entries, where) when length(entries) > @walked_on_max,
     do: {:error, "`#{where}` lists #{length(entries)} entries, and a check holds at most #{@walked_on_max}"}

@@ -18,23 +18,24 @@ public enum MacAppQAPlaybookError: LocalizedError, Equatable {
 }
 
 /// The `macos_app` QA playbook settings that set its QA target (window size and appearance), in the text of a
-/// `symphony.yml`: `window_width`, `window_height` and `appearance` under `auto_review.playbooks.macos_app`, with the
+/// `symphony.yml`: `window_width_pixels`, `window_height_pixels` and `appearance` under `auto_review.playbooks.macos_app`, with the
 /// project's own server (`verification.dev_server`),
 /// which Settings shows in the same block. Only the lines that change are rewritten, or inserted when missing, so the
 /// rest of the file stays as it is.
 public struct MacAppQAPlaybook: Equatable {
     /// The project's own server, `verification.dev_server`: how it runs, and when.
     public var projectServer: ProjectServerSettings
-    /// The width, in points, of the QA target window: QA sets the app's main window to it for the walkthrough.
-    public var windowWidth: Int
-    /// The height, in points, of the QA target window: QA sets the app's main window to it for the walkthrough.
-    public var windowHeight: Int
+    /// The width of the QA target window, in pixels of the QA screen (2 for each point): QA sets the app's main
+    /// window to it for the walkthrough.
+    public var windowWidthInPixels: Int
+    /// The height of the QA target window, in pixels of the QA screen (2 for each point).
+    public var windowHeightInPixels: Int
     /// The appearance QA launches the app in: `light` or `dark`.
     public var appearance: String
 
     /// What Symphony uses when a key is missing or null.
-    public static let defaultWindowWidth = 2560
-    public static let defaultWindowHeight = 1440
+    public static let defaultWindowWidthInPixels = 5120
+    public static let defaultWindowHeightInPixels = 2880
     public static let defaultAppearance = "dark"
     /// The appearances `appearance` may hold.
     public static let appearances = ["light", "dark"]
@@ -44,13 +45,13 @@ public struct MacAppQAPlaybook: Equatable {
 
     public init(
         projectServer: ProjectServerSettings = ProjectServerSettings(),
-        windowWidth: Int = defaultWindowWidth,
-        windowHeight: Int = defaultWindowHeight,
+        windowWidthInPixels: Int = defaultWindowWidthInPixels,
+        windowHeightInPixels: Int = defaultWindowHeightInPixels,
         appearance: String = defaultAppearance
     ) {
         self.projectServer = projectServer
-        self.windowWidth = windowWidth
-        self.windowHeight = windowHeight
+        self.windowWidthInPixels = windowWidthInPixels
+        self.windowHeightInPixels = windowHeightInPixels
         self.appearance = appearance
     }
 
@@ -68,8 +69,8 @@ public struct MacAppQAPlaybook: Equatable {
         guard let range = try block(path, in: document) else { return MacAppQAPlaybook(projectServer: projectServer) }
         return MacAppQAPlaybook(
             projectServer: projectServer,
-            windowWidth: try integer(document.child("window_width", in: range), key: "window_width", default: defaultWindowWidth),
-            windowHeight: try integer(document.child("window_height", in: range), key: "window_height", default: defaultWindowHeight),
+            windowWidthInPixels: try integer(document.child("window_width_pixels", in: range), key: "window_width_pixels", default: defaultWindowWidthInPixels),
+            windowHeightInPixels: try integer(document.child("window_height_pixels", in: range), key: "window_height_pixels", default: defaultWindowHeightInPixels),
             appearance: try appearance(document.child("appearance", in: range))
         )
     }
@@ -82,8 +83,8 @@ public struct MacAppQAPlaybook: Equatable {
             yaml = try setting("appearance", to: new.appearance, in: yaml)
         }
         let sizes: [(String, KeyPath<MacAppQAPlaybook, Int>)] = [
-            ("window_height", \.windowHeight),
-            ("window_width", \.windowWidth),
+            ("window_height_pixels", \.windowHeightInPixels),
+            ("window_width_pixels", \.windowWidthInPixels),
         ]
         for (key, size) in sizes where new[keyPath: size] != old[keyPath: size] {
             yaml = try setting(key, to: String(new[keyPath: size]), in: yaml)
@@ -113,7 +114,7 @@ public struct MacAppQAPlaybook: Equatable {
         return range
     }
 
-    /// A whole-number setting such as `window_width`, with `fallback` when it is missing or null.
+    /// A whole-number setting such as `window_width_pixels`, with `fallback` when it is missing or null.
     private static func integer(_ key: Document.Key?, key name: String, default fallback: Int) throws -> Int {
         guard let key else { return fallback }
         let value = ValueLine(key.rest).value

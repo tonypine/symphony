@@ -682,7 +682,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
           state: "Signed out",
           action: "Click Login",
           expect: "The home screen",
-          setting: %{source: "live", page: "Login", window: %{width: 1440, height: 900}, appearance: "dark"},
+          setting: %{source: "live", page: "Login", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"},
           walked_on: [%{path: "priv/qa_seed/symphony/seed.json", holds: "present"}]
         },
         %{id: "c3", kind: "outcome", statement: "The export matches.", proof: "test"}
@@ -724,7 +724,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
                  type: "qa_step",
                  statement: "The login works.",
                  state: "open",
-                 setting: %{source: "live", page: "Login", window: %{width: 1440, height: 900}, appearance: "dark"},
+                 setting: %{source: "live", page: "Login", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"},
                  walked_on: [%{path: "priv/qa_seed/symphony/seed.json", holds: "present"}]
                },
                %{id: "c3", kind: "outcome", statement: "The export matches.", type: "test", state: "waived", waived: "No export exists to attach."}

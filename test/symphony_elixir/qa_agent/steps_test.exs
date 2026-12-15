@@ -482,8 +482,16 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "the plan is given each walked step's setting from its plan check as facts, and told to use them", ctx do
-      live = %{source: "live", page: "Home", window: %{width: 1440, height: 900}, appearance: "light"}
-      fixture = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: %{ticket: "SHOP-410"}, window: %{width: 2560, height: 1440}, appearance: "dark"}
+      live = %{source: "live", page: "Home", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "light"}
+
+      fixture = %{
+        source: "fixture",
+        fixture: "macos/Tests/Fixtures/director-app",
+        page: %{ticket: "SHOP-410"},
+        window: %{width_pixels: 5120, height_pixels: 2880},
+        appearance: "dark"
+      }
+
       [one, two, three] = walkthrough([1, 2, 3])
       steps = [Map.merge(one, %{check_id: "c2", setting: live}), Map.merge(two, %{check_id: "c3", setting: fixture}), three]
       answers(%{"plan" => [{:write, plan([1, 2, 3])}], "review" => [{:verdict, @pass}]})
@@ -499,11 +507,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert plan_turn.prompt =~
                "- Step 1: Step 1: open page 1.\n  Setting (from the plan; use it as given): source: live (the live server, `environment: live`); " <>
-                 "page: Home; window: 1440×900; appearance: light"
+                 "page: Home; window: 2880×1800 pixels; appearance: light"
 
       assert plan_turn.prompt =~
                "- Step 2: Step 2: open page 2.\n  Setting (from the plan; use it as given): source: fixture `macos/Tests/Fixtures/director-app` " <>
-                 "(`environment: fixture`, `api_fixtures: macos/Tests/Fixtures/director-app`); page: SHOP-410's page; window: 2560×1440; appearance: dark"
+                 "(`environment: fixture`, `api_fixtures: macos/Tests/Fixtures/director-app`); page: SHOP-410's page; window: 5120×2880 pixels; appearance: dark"
 
       assert plan_turn.prompt =~ "- Step 3: Step 3: open page 3.\n  Setting: none in the plan; work out where and how to launch, on fixtures."
       # The plan's own prompt tells it to use the facts and never work them out.
@@ -698,7 +706,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         File.write!(Path.join(fixtures, file), "{}")
       end
 
-      listing = %{"entries" => [%{"id" => "button", "kind" => "component", "variations" => ["button-primary"]}], "widths" => %{"laptop" => 1440}}
+      listing = %{"entries" => [%{"id" => "button", "kind" => "component", "variations" => ["button-primary"]}]}
       Application.put_env(:symphony_elixir, @tools, Map.put(Application.fetch_env!(:symphony_elixir, @tools), "qa_gallery", {:ok, listing}))
       playbook = "Intro.\nQA names: the names.\n- `queue-row-<ticket>`: a row.\nServers the app talks to: stand-ins.\nQA does three things.\nSteps."
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
@@ -709,7 +717,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert plan_turn.prompt =~ "  - director-app/home: api/v1/: home.json, state.json"
       assert plan_turn.prompt =~ "  - facts-rail: blockers.json"
       assert plan_turn.prompt =~ QaPages.listing()
-      assert plan_turn.prompt =~ "(widths: laptop 1440 pt):\n  - button (component): button-primary"
+      assert plan_turn.prompt =~ "gallery lists them:\n  - button (component): button-primary"
       assert plan_turn.prompt =~ "QA names: the names.\n- `queue-row-<ticket>`: a row."
       # The plan is told to use them as given, and never sent to the code or the playbook for them.
       assert plan_turn.prompt =~ "Use them as given"
@@ -1626,13 +1634,14 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "c1: launches each walk session in its step's setting: source, page, appearance and window size", ctx do
       # Where the walk starts is data (TP-1695): a page of the window, or a ticket's page over a page.
-      live = %{source: "live", fixture: nil, page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "light"}
+      window = %{width_pixels: 2880, height_pixels: 1800}
+      live = %{source: "live", fixture: nil, page: %{view: "tickets"}, window: window, appearance: "light"}
 
       fixture = %{
         source: "fixture",
         fixture: "macos/Tests/Fixtures/director-app/running",
         page: %{ticket: "SHOP-410", view: "tickets"},
-        window: %{width: 2000, height: 1200},
+        window: %{width_pixels: 4000, height_pixels: 2400},
         appearance: "dark"
       }
 
@@ -1658,8 +1667,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert resizes == [
                %{"pid" => 4242},
-               %{"pid" => 4242, "width" => 1440, "height" => 900},
-               %{"pid" => 4242, "width" => 2000, "height" => 1200},
+               %{"pid" => 4242, "width" => 2880, "height" => 1800},
+               %{"pid" => 4242, "width" => 4000, "height" => 2400},
                %{"pid" => 4242},
                %{"pid" => 4242}
              ]
@@ -1672,9 +1681,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert turns["walk_1"] =~
                "Symphony started it for this session with `ui_start_app` (start 4242), running now, in this step's setting: on the live server " <>
-                 "(`environment: live`), open on its Tickets page, light appearance, its window at 1440×900 pt."
+                 "(`environment: live`), open on its Tickets page, light appearance, its window at 2880×1800 pixels."
 
-      assert turns["walk_2"] =~ "on the fixture `macos/Tests/Fixtures/director-app/running`, open on SHOP-410's page over Tickets, dark appearance, its window at 2000×1200 pt."
+      assert turns["walk_2"] =~ "on the fixture `macos/Tests/Fixtures/director-app/running`, open on SHOP-410's page over Tickets, dark appearance, its window at 4000×2400 pixels."
       assert turns["walk_3"] =~ "The plan gives this step no setting, so Symphony launched it as it launches by default"
       assert turns["design_check"] =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
 
@@ -1689,7 +1698,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "c5: a walk session is told its step's setting's window size and no other; a session with no setting, the QA target's (TP-1686)", ctx do
-      live = %{source: "live", fixture: nil, page: "Tickets", window: %{width: 1440, height: 900}, appearance: "light"}
+      live = %{source: "live", fixture: nil, page: "Tickets", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "light"}
       [one, two] = walkthrough([1, 2])
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
@@ -1700,15 +1709,15 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       sizes = fn id -> ~r/\d+×\d+/u |> Regex.scan(turns[id]) |> List.flatten() |> Enum.uniq() end
 
-      assert sizes.("walk_1") == ["1440×900"]
+      assert sizes.("walk_1") == ["2880×1800"]
       refute turns["walk_1"] =~ "The QA target:"
-      assert turns["walk_1"] =~ "call `ui_app_status` with `page` set to the page's"
+      assert turns["walk_1"] =~ "call `ui_app_status`: it says"
       assert sizes.("walk_2") == ["1800×1000"]
       assert sizes.("design_check") == ["1800×1000"]
     end
 
     test "a group of steps is launched once, in its first step's setting, and a page Symphony cannot open is said", ctx do
-      setting = %{source: "fixture", fixture: "running", page: "The board of cards", window: %{width: 1440, height: 900}, appearance: "dark"}
+      setting = %{source: "fixture", fixture: "running", page: "The board of cards", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"}
       [one, two] = walkthrough([1, 2])
       steps = [Map.merge(one, %{check_id: "c1", setting: setting}), Map.merge(two, %{check_id: "c2", setting: setting})]
       File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app/running"))
@@ -1730,7 +1739,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "a stored plan's free-text page opens the ticket it names, and a setting with no page opens the first page (TP-1695)", ctx do
-      old = %{source: "fixture", fixture: "running", page: "SHOP-410's page", window: %{width: 1440, height: 900}, appearance: "dark"}
+      old = %{source: "fixture", fixture: "running", page: "SHOP-410's page", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"}
       bare = Map.delete(old, :page)
       [one, two] = walkthrough([1, 2])
       steps = [Map.merge(one, %{check_id: "c1", setting: old}), Map.merge(two, %{check_id: "c2", setting: bare})]
@@ -1754,7 +1763,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "a stored plan's page that names nowhere opens the first page, and the plan and the walk are told its text (TP-1695)", ctx do
-      setting = %{source: "fixture", fixture: "running", page: "Ticket page", window: %{width: 1440, height: 900}, appearance: "dark"}
+      setting = %{source: "fixture", fixture: "running", page: "Ticket page", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"}
       check = %{id: "c1", kind: "qa", statement: "The ticket's steps read as a conversation.", proof: "qa", action: "Open it", expect: "It reads", setting: setting}
       plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["screen"], summary: "s", text: "t"}
       {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", @issue_id, Map.merge(plan, %{checks: [check], size: %{tokens: 1, runs: 1}}))
@@ -1840,7 +1849,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
   end
 
   describe "Symphony's check of the plan before any session (TP-1672)" do
-    defp live_setting, do: %{source: "live", fixture: nil, page: "Home", window: %{width: 1440, height: 900}, appearance: "dark"}
+    defp live_setting, do: %{source: "live", fixture: nil, page: "Home", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"}
 
     defp set_live(targets, numbers), do: for(t <- targets, do: if(t.number in numbers, do: Map.merge(t, %{check_id: "c#{t.number}", setting: live_setting()}), else: t))
 

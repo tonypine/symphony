@@ -739,7 +739,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     names = fn key -> Map.get(changes, key, []) end
 
     "Compared the Component Gallery of this change with its base's (commit #{String.slice(to_string(changes["base"]), 0, 12)}), " <>
-      "drawn at the QA target (#{changes["appearance"]}, #{changes["width"]} pt): #{length(names.("changed"))} changed, " <>
+      "drawn at the QA target (#{changes["appearance"]}, #{changes["width"]} pixels wide): #{length(names.("changed"))} changed, " <>
       "#{length(names.("new"))} new, #{length(names.("removed"))} removed, #{length(names.("same"))} the same.\n" <>
       Enum.map_join(names.("files"), "", &"- #{&1}\n") <>
       if(names.("removed") == [], do: "", else: "Removed, not judged:\n" <> Enum.map_join(names.("removed"), "", &"- #{&1}\n"))
@@ -833,7 +833,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp page_args(nil), do: %{}
 
-  defp resize_args(pid, %{window: %{width: width, height: height}}), do: %{"pid" => pid, "width" => width, "height" => height}
+  defp resize_args(pid, %{window: %{width_pixels: width, height_pixels: height}}), do: %{"pid" => pid, "width" => width, "height" => height}
   defp resize_args(pid, nil), do: %{"pid" => pid}
 
   # Only an app the driver reports running at this moment is handed to the session.
@@ -1689,9 +1689,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "so Symphony launched it as it launches by default."
   end
 
-  defp where_text(%{setting: %{window: %{width: width, height: height}} = setting, page: page}) do
+  defp where_text(%{setting: %{window: %{width_pixels: width, height_pixels: height}} = setting, page: page}) do
     "in this step's setting: #{source_text(setting)}, #{page_text(page, Map.get(setting, :page))}, #{setting.appearance} appearance, " <>
-      "its window at #{width}×#{height} pt."
+      "its window at #{width}×#{height} pixels."
   end
 
   # A session with no setting from the plan reaches its state from its brief, as before; a session
@@ -1774,11 +1774,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # Where the plan walks a step (its check's `setting`, in the fixed shape the Conductor's answer
   # validates), given as facts the plan's briefs use as they are.
-  defp setting_fact(state, %{setting: %{source: _source, window: %{width: width, height: height}, appearance: appearance} = setting}) do
+  defp setting_fact(state, %{setting: %{source: _source, window: %{width_pixels: width, height_pixels: height}, appearance: appearance} = setting}) do
     page = Map.get(setting, :page)
 
     "Setting (from the plan; use it as given): " <>
-      Enum.join([source_fact(setting), "page: #{page_fact(state, page)}", "window: #{width}×#{height}", "appearance: #{appearance}"], "; ")
+      Enum.join([source_fact(setting), "page: #{page_fact(state, page)}", "window: #{width}×#{height} pixels", "appearance: #{appearance}"], "; ")
   end
 
   defp setting_fact(_state, _step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."

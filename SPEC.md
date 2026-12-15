@@ -2537,8 +2537,9 @@ Fields:
   `prompt`, and runs when a changed file matches them. The built-in `macos_app` kind also takes
   `build` and `app`, and is off unless both are set; the app a pass drives is the one its
   manifest product builds and starts, so neither command runs. It takes `appearance` (`light` or
-  `dark`, default `dark`) and `window_width` and `window_height` (points, 320..8192, defaults
-  `2560` and `1440`), the QA target the pass judges at. Its `dev_server_port` and `launch_env` are
+  `dark`, default `dark`) and `window_width_pixels` and `window_height_pixels` (pixels of the QA
+  screen, 2 for each point, 640..16384, defaults `5120` and `2880`), the QA target the pass judges at.
+  A file that still gives them in points (`window_width`, `window_height`) is migrated to the same size. Its `dev_server_port` and `launch_env` are
   removed from a file that still sets them. No kind takes `dev_server` or `live`: a playbook that sets
   either fails validation ("auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts
   is a product of the repo manifest (app.needs)"), and a file
@@ -2649,11 +2650,16 @@ The QA agent:
   time drives the screen. Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
 - A `macos_app` pass judges the app at the playbook's QA target, one appearance (`appearance`, dark
-  by default) and one window size (`window_width`×`window_height`, 2560×1440 points by default),
+  by default) and one window size (`window_width_pixels`×`window_height_pixels`, 5120×2880 by default),
   and MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
   them). `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
+- Sizes, frames and distances MUST reach and leave an agent in pixels of the screen; only a UI adapter
+  converts them from its platform's unit, and a look answers how many pixels that unit takes.
+- A picture MUST name what it shows: the app's `window`, a `crop` or the whole `screen`. A call that
+  names none MUST be refused before anything is done, in words that name the choices; a window's
+  picture MUST say what the app has open that it leaves out.
 - A `pass` with `scope: none` (the change has nothing on screen to judge, by the agent's answer or
   because the QA policy found no changed path matching any selected playbook's `paths` and no
   `## User walkthrough`) MUST be recorded `pass` only when the pass started the app (a

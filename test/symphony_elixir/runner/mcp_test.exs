@@ -8,8 +8,8 @@ defmodule SymphonyElixir.Runner.McpTest do
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.Ui
   alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient, UiSessions, UiTools}
-  alias SymphonyElixir.UiDriver.Session
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
+  alias SymphonyElixir.UiDriver.Session
   @spec_map %{"run_id" => "run-1", "ticket" => %{"issue_id" => "issue-1"}, "manifest" => %{"version" => 5}}
 
   setup do
@@ -166,7 +166,9 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
 
     web = %Product{name: "Web", kind: :frontend, platform: :web, ui: %Ui{target: %{base_url: "http://fixture.test"}}}
-    {:ok, pass} = UiSessions.start_link(manifest: %RepoManifest{version: 6, products: [web]}, workspace: context.workspace, evidence_directory: evidence, open_session: open_session)
+    manifest = %RepoManifest{version: 6, products: [web]}
+    folders = [workspace: context.workspace, evidence_directory: evidence]
+    {:ok, pass} = UiSessions.start_link([manifest: manifest, open_session: open_session] ++ folders)
 
     options = Mcp.session_options(@spec_map, "qa", Map.to_list(Map.take(forwarding, [:run_api, :report_buffer])) ++ [ui_sessions: pass])
     {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])

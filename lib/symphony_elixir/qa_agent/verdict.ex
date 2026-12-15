@@ -407,7 +407,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   defp coerce_finding(_finding), do: :error
 
   # One line per finding, for the report's `### Findings` and the rework run's prompt:
-  # `Step 2 at 1400×900 pt: The header still says Choose a model. Expected: the model's name.
+  # `Step 2 at 2800×1800 pixels: The header still says Choose a model. Expected: the model's name.
   # Actual: "Choose a model". Evidence: <url>.`
   defp finding_line(finding, summary, actual) do
     location =

@@ -82,6 +82,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   # answer the view they leave when asked (look: what its picture shows).
   @target_params ~w(target from to)
   @acting_tools ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs)
+  # The ways ui_scroll scrolls, one a call, each with the fields that ask for it.
+  @scroll_ways [["x", "y"], ["lines"], ["to"], ["reveal"]]
+  @scroll_usage "Give `target` (a locator, a handle or a point) with one of: `lines`, a mouse wheel's steps, down when positive; " <>
+                  "`x` or `y` or both, in pixels of the screen; `to`, top or bottom. Or `reveal` alone, a handle to bring into view. " <>
+                  ~s|For example ui_scroll {"target":{"test_id":"items"},"lines":5}, or ui_scroll {"target":{"test_id":"items"},"to":"bottom"}.|
   @shallow_depth 4
   # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
   @max_side_pixels 16_384
@@ -312,9 +317,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   ## The tools
 
   defp run(tool, arguments, state) when tool in @acting_tools do
-    case UiPictureTarget.read(tool, "look", arguments) do
-      {:ok, picture} -> pass_through(tool, Map.drop(arguments, ~w(look crop)), picture, state)
+    action = Map.drop(arguments, ~w(look crop))
+
+    with {:ok, picture} <- UiPictureTarget.read(tool, "look", arguments),
+         nil <- if(tool == "ui_scroll", do: scroll_problem(action)) do
+      pass_through(tool, action, picture, state)
+    else
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
+      problem -> {{:error, "invalid_params", problem}, state}
     end
   end
 
@@ -414,7 +424,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_install", arguments, state) do
-    on_current(state, "ui_install", Protocol.asked_variants("install", arguments), fn entry, state -> install(state, entry, arguments) end)
+    variants = Protocol.asked_variants("install", arguments)
+    on_current(state, "ui_install", variants, &install(&2, &1, arguments))
   end
 
   defp run("ui_wait_for", arguments, state) do
@@ -478,6 +489,28 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     if problem, do: "#{problem} #{locator_usage(tool)}"
   end
+
+  # Why a scroll's arguments say no one way to scroll, with the calls that do; nil when they do
+  # (protocol.schema.json, scroll_params).
+  defp scroll_problem(arguments) do
+    ways = Enum.filter(@scroll_ways, fn fields -> Enum.any?(fields, &Map.has_key?(arguments, &1)) end)
+
+    problem =
+      case {Map.keys(arguments) -- ["target" | List.flatten(@scroll_ways)], ways} do
+        {[_ | _] = unknown, _ways} -> "ui_scroll takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
+        {[], []} -> "ui_scroll was not told how far to scroll."
+        {[], [_one, _other | _more]} -> "ui_scroll takes one way to scroll a call, and was given #{length(ways)}."
+        {[], [way]} -> scroll_way_problem(way, arguments)
+      end
+
+    if problem, do: "#{problem} #{@scroll_usage}"
+  end
+
+  defp scroll_way_problem(["reveal"], %{"target" => _target}), do: "ui_scroll takes no `target` with `reveal`: the element is the handle to show."
+  defp scroll_way_problem(["reveal"], _arguments), do: nil
+  defp scroll_way_problem(["to"], %{"to" => edge}) when edge not in ["top", "bottom"], do: "`to` is #{Jason.encode!(edge)}, not top or bottom."
+  defp scroll_way_problem(_way, %{"target" => _target}), do: nil
+  defp scroll_way_problem(_way, _arguments), do: "`target` is missing: it is where to scroll."
 
   defp locator_usage(tool) do
     "#{tool} takes at least one of `role`, `name`, `test_id` and `text` (an element matches all of those given)" <>

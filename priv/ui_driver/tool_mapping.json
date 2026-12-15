@@ -27,7 +27,7 @@
     { "old": "qa_gallery", "new": "ui_catalog_draw", "retires_with": "macos-appium", "note": "Listing is ui_catalog_list (the catalog's app run with --entries); drawing one entry at a width and appearance with no window is ui_catalog_draw (the catalog's app run with draw_arguments), on the catalog's product. Conformance: tools ui_catalog_list and ui_catalog_draw." },
     { "old": "qa_gallery_open", "new": "ui_open", "with": "ui_open.catalog", "retires_with": "macos-appium", "note": "The adapter relaunches the catalog's app with the catalog's launch_args, {component} and {state} filled. Conformance: tool ui_open.catalog." },
     { "old": "qa_drag", "new": "ui_drag", "retires_with": "macos-appium", "note": "steps pointer moves between the press and the release, sent as HID events (via hid). Conformance: tool ui_drag; window checks drag." },
-    { "old": "qa_crop", "new": "ui_look", "with": "ui_look.crop", "retires_with": "macos-appium", "note": "The region, in screen points, cut at full resolution from a new capture taken for the call: it never crops an earlier picture. Conformance: tool ui_look.crop." },
+    { "old": "qa_crop", "new": "ui_look", "with": "ui_look.crop", "retires_with": "macos-appium", "note": "The region, in pixels of the screen, cut at full resolution from a new capture taken for the call: it never crops an earlier picture. Conformance: tool ui_look.crop." },
     { "old": "qa_measure", "new": "ui_measure", "retires_with": "macos-appium" },
     { "old": "qa_wait_check", "new": "ui_wait_for", "retires_with": "macos-appium" },
     { "old": "qa_elements", "new": "ui_look", "with": "ui_look.app_report", "retires_with": "macos-appium" },

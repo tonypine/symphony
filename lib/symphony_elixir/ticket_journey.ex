@@ -29,6 +29,7 @@ defmodule SymphonyElixir.TicketJourney do
   """
 
   alias SymphonyElixir.{CheckProof, CheckType, PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
+  alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaAgent.PlanCheck
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.TicketEvents.Event
@@ -670,13 +671,11 @@ defmodule SymphonyElixir.TicketJourney do
   # and text that names nowhere Symphony can open stays as written, so the walk's brief still tells
   # the session where to go.
   defp setting(%{} = setting) do
-    window = field(setting, :window)
-
     %{
       source: field(setting, :source),
       fixture: field(setting, :fixture),
       page: start_page(field(setting, :page)),
-      window: if(is_map(window), do: %{width: field(window, :width), height: field(window, :height)}),
+      window: PlaybookSettings.window_pixels(field(setting, :window)),
       appearance: field(setting, :appearance)
     }
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)

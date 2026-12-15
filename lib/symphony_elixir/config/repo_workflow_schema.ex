@@ -26,7 +26,8 @@ defmodule SymphonyElixir.Config.RepoWorkflowSchema do
   # An older file describes the server a Mac app QA pass started, in a playbook's `dev_server: true`
   # or `live` or a `verification.dev_server` with a retired `runs` rule: it loads without it
   # (`DevServerMove`), in memory, so every repository and open ticket branch keeps working. Then
-  # `verification.dev_server.runs`, which had one value left, `symphony_host`, is dropped too.
+  # `verification.dev_server.runs`, which had one value left, `symphony_host`, is dropped too. The
+  # QA target's sizes it gives in points are read in pixels (`PlaybookSettings`), in memory as well.
 
   embedded_schema do
     field(:configured_paths, :map, virtual: true, default: %{})
@@ -44,7 +45,7 @@ defmodule SymphonyElixir.Config.RepoWorkflowSchema do
 
   @spec parse(map()) :: {:ok, t()} | {:error, {:invalid_repo_workflow_config, String.t()}}
   def parse(config) when is_map(config) do
-    config = config |> normalize_keys() |> Map.drop(@dropped_keys) |> DevServerMove.migrate() |> drop_server_rule()
+    config = config |> normalize_keys() |> Map.drop(@dropped_keys) |> DevServerMove.migrate() |> PlaybookSettings.convert_playbook_sizes() |> drop_server_rule()
     configured_paths = configured_paths(config)
 
     with :ok <- reject_removed_keys(config),

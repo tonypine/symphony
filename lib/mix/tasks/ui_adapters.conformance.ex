@@ -16,9 +16,17 @@ defmodule Mix.Tasks.UiAdapters.Conformance do
   must answer `gap`), then the error semantics (a stale handle after a view change, a bounded
   timeout, the declared gaps). `--fixture` picks a fixture of the adapter's `conformance.json`
   (`main` by default); `--adapters-directory` is where the adapters' folders are (`adapters`).
+
+      mix ui_adapters.conformance <adapter> --product <product> [--skip <tool>,...]
+
+  With `--product`, the app is a product of this repository's manifest (`.symphony/manifest.yml`,
+  such as `mac-app`), built and started as a QA pass does, and what runs is every QA tool as an
+  agent calls it, with right and wrong arguments, through the run's MCP session
+  (`test/support/ui_tools_exercise.exs`), each call printed with its time, its answer and its
+  pictures. `--skip` leaves tools or variants out (`ui_install,ui_update_feed`).
   """
 
-  @switches [fixture: :string, adapters_directory: :string]
+  @switches [fixture: :string, adapters_directory: :string, product: :string, skip: :string]
   @suite "test/ui_adapters/conformance"
 
   @impl Mix.Task
@@ -32,9 +40,11 @@ defmodule Mix.Tasks.UiAdapters.Conformance do
          {:ok, _capabilities} <- capabilities(folder, adapter),
          {:ok, _fixture} <- Adapter.fixture(folder, fixture) do
       System.put_env(%{"UI_ADAPTER" => adapter, "UI_ADAPTER_DIRECTORY" => folder, "UI_ADAPTER_FIXTURE" => fixture})
+      System.put_env(%{"UI_PRODUCT" => Keyword.get(opts, :product, ""), "UI_SKIPPED_TOOLS" => Keyword.get(opts, :skip, "")})
+      tag = if opts[:product], do: "ui_tools_exercise", else: "ui_adapter_conformance"
       # Tests swap the runner; `mix test` runs the suite, which the test helper otherwise excludes.
       runner = Application.get_env(:symphony_elixir, :ui_adapters_conformance_runner, &Mix.Task.run("test", &1))
-      runner.([@suite, "--include", "ui_adapter_conformance", "--seed", "0", "--max-cases", "1"])
+      runner.([@suite, "--include", tag, "--seed", "0", "--max-cases", "1"])
     else
       {:error, message} -> Mix.raise("ui_adapters.conformance: " <> message)
     end

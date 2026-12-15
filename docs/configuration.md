@@ -2104,6 +2104,18 @@ sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_a
 `ui_catalog_draw` when the product declares a `catalog`. A tool the adapter does not offer answers
 `gap`, reported with the pass and never a finding.
 
+Every size, frame and distance the tools take or answer is in pixels of the screen; only the adapter
+knows the platform's own unit. `ui_look` answers `pixels_per_unit`, the pixels one of the units
+designs are written in takes (a Mac point, a CSS pixel), so a design's value is compared in pixels.
+
+A picture says what it shows, and there is no default: `ui_look` takes it in `target`, and an action
+that answers the view it left in `look`. `window` is the app as a user sees it, `crop` one region
+(`crop`: `x`, `y`, `width`, `height`), `screen` everything on the screen. A call that names none, or a
+region that is none, is refused before anything is done, with the choices and a call that works. On
+macOS a window's picture grows to hold the sheets, popovers and menus open on it, and the answer's
+`not_shown` names what the app has open outside it. A platform that cannot tell the window from the
+screen says so in its `capabilities.json` (`ui_look.window`, `ui_look.screen`).
+
 The playbook is on when `symphony.yml` (or the repository's `WORKFLOW.md`) names `build` and
 `app`:
 
@@ -2115,8 +2127,8 @@ auto_review:
       app: macos/build/Symphony.app
       # paths: ["macos/Sources/**"]       # optional, default: Swift, Info.plist, xib, storyboard, xcassets
       # appearance: dark                  # optional, default dark
-      # window_width: 2560                # optional, default 2560 points
-      # window_height: 1440               # optional, default 1440 points
+      # window_width_pixels: 5120         # optional, default 5120 pixels
+      # window_height_pixels: 2880        # optional, default 2880 pixels
 ```
 
 | Key | Default | Does |
@@ -2124,10 +2136,10 @@ auto_review:
 | `build`, `app` | none (required) | turn the playbook on. The app a pass drives is the one the manifest's product builds and starts; neither command runs |
 | `paths` | Swift, `Info.plist`, xib, storyboard, xcassets | the changed paths that select the playbook |
 | `appearance` | `dark` | the QA target's appearance, `light` or `dark`: QA judges every step, picture and design check in it, and another appearance only when the ticket is about it |
-| `window_width`, `window_height` | `2560`, `1440` | the QA target's window size, in points (320 to 8192 each): QA sets the app's main window to it before the first walkthrough step and judges every step there, and another size only when the ticket is about it |
+| `window_width_pixels`, `window_height_pixels` | `5120`, `2880` | the QA target's window size, in pixels of the QA screen (640 to 16384 each), which shows 2 pixels per point, so the default is a window of 2560×1440 points: QA sets the app's main window to it before the first walkthrough step and judges every step there, and another size only when the ticket is about it |
 
-The Director's **Settings → macOS app QA** edits `appearance`, `window_width` and `window_height` in
-`symphony.yml`, and shows the server as one **Project server** group: a control for each
+The Director's **Settings → macOS app QA** edits `appearance`, `window_width_pixels` and
+`window_height_pixels` in `symphony.yml`, and shows the server as one **Project server** group: a control for each
 `verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
 chosen `launch_settings`; the playbook's `dev_server_port` and `launch_env` are removed from a file
 that still sets them.

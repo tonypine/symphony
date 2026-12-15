@@ -511,6 +511,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @conductor_junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework before_merge message sub_ticket_ended final_check child_message during_run before_park plan_trace)
   # What made the Conductor's watch look at a running run (`SymphonyElixir.Conductor.Watch`).
   @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens message)
+  @window_pixels {:map, [width_pixels: :non_neg_integer, height_pixels: :non_neg_integer]}
+  @window_points {:map, [width: :non_neg_integer, height: :non_neg_integer]}
 
   # How a check of a plan is proved (`SymphonyElixir.TicketChecks`).
   @check_proofs ~w(test qa design attached search)
@@ -527,14 +529,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # Where a `qa` check is walked and the state it is walked on (`SymphonyElixir.Conductor.Answer`
   # checks the paths are repo-relative and the window within the playbook limits). Its `page` is
   # where the walk starts, as data (`SymphonyElixir.QaPages.start/1`); a plan written before
-  # that holds free text, which still reads.
+  # that holds free text, which still reads. Its `window` is in pixels; one written before that is in
+  # points (`SymphonyElixir.PlaybookSettings.window_pixels/1` reads both).
   @check_start {:map, [view: {:optional, {:string, 40}}, ticket: {:optional, {:string, 40}}]}
   @check_setting {:map,
                   [
                     source: {:enum, ~w(fixture live)},
                     fixture: {:optional, {:string, 300}},
                     page: {:any_of, [@check_start, {:string, 200}]},
-                    window: {:map, [width: :non_neg_integer, height: :non_neg_integer]},
+                    window: {:any_of, [@window_pixels, @window_points]},
                     appearance: {:enum, ~w(light dark)}
                   ]}
   @walked_on {:map, [path: {:string, 300}, holds: {:enum, ~w(present added)}]}

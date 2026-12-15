@@ -348,6 +348,26 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "cross_host"}}, false, _state} = call!(state, "ui_catalog_list")
   end
 
+  test "a scroll that says no one way to scroll is refused with the ways there are, and nothing is sent", context do
+    {fake, state} = started(context, web("Web"))
+    target = %{"test_id" => "items"}
+
+    for {arguments, why} <- [
+          {%{"target" => target, "edge" => "bottom"}, "ui_scroll takes no `edge`."},
+          {%{"target" => target}, "ui_scroll was not told how far to scroll."},
+          {%{"target" => target, "lines" => 3, "to" => "top"}, "ui_scroll takes one way to scroll a call, and was given 2."},
+          {%{"target" => target, "to" => "end"}, "`to` is \"end\", not top or bottom."},
+          {%{"target" => target, "reveal" => "1:save"}, "ui_scroll takes no `target` with `reveal`"},
+          {%{"lines" => 3}, "`target` is missing: it is where to scroll."}
+        ] do
+      assert {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_scroll", arguments)
+      assert String.starts_with?(detail, why), detail
+      assert detail =~ ~s(For example ui_scroll {"target":{"test_id":"items"},"lines":5})
+    end
+
+    refute "scroll" in methods(fake)
+  end
+
   test "ui_install accepts only a build of app.builds, built in the sandbox once per HEAD tree", context do
     {:ok, tree} = Agent.start_link(fn -> "tree-1" end)
     build = %{name: "release-pair", run: "echo built >> builds.log", artifact: "build/release-pair"}

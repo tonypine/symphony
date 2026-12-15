@@ -224,7 +224,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
 
     try do
-      with {:ok, _started} <- answer(UiSessions.call_tool_unkept(state.ui_sessions, "ui_start_app", product_arguments(state))), do: read.()
+      started = UiSessions.call_tool_unkept(state.ui_sessions, "ui_start_app", product_arguments(state))
+      with {:ok, _started} <- answer(started), do: read.()
     after
       _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
     end
@@ -234,7 +235,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     Agent.update(driver, &%{&1 | running: nil})
 
     with_fresh_app(state, fn ->
-      with {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)), do: draw_all(state.ui_sessions, entries, width, state.appearance)
+      with {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)) do
+        draw_all(state.ui_sessions, entries, width, state.appearance)
+      end
     end)
   end
 

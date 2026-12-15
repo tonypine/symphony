@@ -1,0 +1,542 @@
+defmodule SymphonyElixir.UiToolsExercise do
+  @moduledoc """
+  Calls every QA tool as an agent does, with arguments it takes and arguments it refuses, on one app:
+  through the MCP session of a QA run (`SymphonyElixir.Harnesses.ToolSession`, over its socket), the
+  pass's sessions (`SymphonyElixir.Runner.UiSessions`, its tools' checks, the pixels, the files kept)
+  and the adapter. The conformance cases (`SymphonyElixir.UiAdapterConformance`) prove the adapter
+  behind the protocol; this proves what an agent reads.
+
+  `mix ui_adapters.conformance <adapter> --product <product>` runs it on a product of this
+  repository's manifest with the real adapter (`test/ui_adapters/conformance/tools_test.exs`); the
+  ordinary test run runs it on the fake adapter's fixture app.
+
+  It prints, for each call, the tool, its arguments, PASS, FAIL or SKIP, the time it took and the
+  start of its answer; for each picture what it was asked to show, its size and bytes; and a summary.
+  A call passes when it answers as it must: an answer, a refusal in words that name what is wrong, or
+  the gap the adapter declares. Every tool and variant of the adapter's `capabilities.json` is called,
+  or the run says which was not.
+
+  A subject says what to act on (`t:subject/0`); `subject/1` gives the manifest products' own.
+  """
+
+  alias SymphonyElixir.Artifacts
+  alias SymphonyElixir.Harnesses.ToolSession
+  alias SymphonyElixir.Runner.{Mcp, UiSessions}
+  alias SymphonyElixir.UiDriver.Capabilities
+
+  @answer_characters 220
+  @png_signature <<137, 80, 78, 71, 13, 10, 26, 10>>
+  # The pass's folder in the workspace, removed at the end.
+  @folder "ui-tools-exercise"
+
+  @typedoc """
+  What the exercise acts on. Locators (`ui_find`'s fields): `element` and `other`, two elements the
+  app shows once started; `row`, one inside a scroll area, that has a context menu; `drag`, two
+  elements, the first dropped on the second; `field`, a text field, on the view `field_page` opens
+  when clicked. `window` is a size in pixels; `catalog` an entry; `builds` the build to install and
+  its feed. `routes` (the home view first), `upload`, `dialog` and `select` are given only for an app that has them.
+  """
+  @type subject :: %{
+          required(:product) => String.t(),
+          required(:settings) => map(),
+          required(:element) => map(),
+          required(:other) => map(),
+          required(:row) => map(),
+          required(:drag) => {map(), map()},
+          required(:field) => map(),
+          required(:window) => {pos_integer(), pos_integer()},
+          required(:catalog) => %{component: String.t(), state: String.t()},
+          required(:builds) => %{build: String.t(), feed: String.t()},
+          optional(:field_page) => map(),
+          optional(:routes) => [String.t()],
+          optional(:upload) => map(),
+          optional(:dialog) => map(),
+          optional(:select) => %{target: map(), option: String.t()}
+        }
+
+  @typedoc "The run: the MCP server, the manifest, the folders, how a session opens, the adapter's capabilities and the tools to leave out."
+  @type context :: %{
+          required(:server) => GenServer.server(),
+          required(:manifest) => SymphonyElixir.RepoManifest.t(),
+          required(:workspace) => Path.t(),
+          required(:evidence_directory) => Path.t(),
+          required(:open_session) => (term() -> term()),
+          required(:capabilities) => Capabilities.t(),
+          optional(:skip) => [String.t()],
+          optional(:head_tree) => (Path.t() -> {:ok, String.t()})
+        }
+
+  @doc "What the exercise acts on in a product of this repository's manifest."
+  @spec subject(String.t()) :: subject()
+  def subject("mac-app") do
+    %{
+      product: "mac-app",
+      # The queue the end-to-end tests drag in (HomeTests.swift), at the QA target.
+      settings: %{"environment" => "fixture", "api_fixtures" => "home-queue-drag", "appearance" => "dark", "page" => "overview"},
+      element: %{"test_id" => "sidebar-home"},
+      other: %{"test_id" => "sidebar-tickets"},
+      row: %{"test_id" => "queue-row-TP-1590"},
+      drag: {%{"test_id" => "queue-row-TP-1605"}, %{"test_id" => "queue-row-TP-1592"}},
+      field: %{"role" => "textbox"},
+      field_page: %{"test_id" => "sidebar-settings"},
+      window: SymphonyElixir.PlaybookSettings.default_window_size(),
+      catalog: %{component: "button", state: "button-primary"},
+      builds: %{build: "release pair", feed: "update feed"}
+    }
+  end
+
+  @doc """
+  Runs every call on `subject`, printing each, and answers the calls that failed and the tools and
+  variants no call covered.
+  """
+  @spec run(subject(), context()) :: %{failed: [String.t()], uncovered: [String.t()]}
+  def run(subject, context) do
+    test = self()
+
+    {:ok, pass} =
+      UiSessions.start_link(
+        [
+          manifest: context.manifest,
+          workspace: context.workspace,
+          evidence_directory: context.evidence_directory,
+          open_session: context.open_session,
+          keep_evidence: fn evidence ->
+            send(test, {:kept, evidence})
+            []
+          end
+        ] ++ if(context[:head_tree], do: [head_tree: context.head_tree], else: [])
+      )
+
+    run_spec = %{"run_id" => "ui-tools-exercise", "ticket" => %{"issue_id" => "ui-tools-exercise"}, "manifest" => %{"version" => 5}}
+    options = Mcp.session_options(run_spec, "qa", ui_sessions: pass) ++ [mcp_server: context.server, mcp_shim_path: "/nonexistent/shim"]
+    {:ok, session} = ToolSession.start(context.workspace, nil, options)
+    socket = connect!(session)
+
+    try do
+      run = %{socket: socket, context: context, skip: Map.get(context, :skip, []), found: %{}, outcomes: []}
+      subject |> calls() |> Enum.reduce(run, &exercise/2) |> summarize()
+    after
+      :socket.close(socket)
+      SymphonyElixir.McpServer.stop_session(session, server: context.server)
+      GenServer.stop(pass, :normal, :infinity)
+      File.rm_rf!(Path.join(context.workspace, @folder))
+    end
+  end
+
+  ## The calls
+
+  # Each: the tool, its arguments (or a function of what earlier calls found), what must come back
+  # (`:answer`, or `{:refused, [words]}`), and `find:`, the name a found element is kept under, or
+  # `covers:`, the variants it proves.
+  defp calls(subject) do
+    List.flatten([
+      before_start(),
+      start(subject),
+      waits(subject),
+      looks(subject),
+      elements(subject),
+      pointer(subject),
+      scrolls(),
+      keyboard(subject),
+      files(),
+      forms(subject),
+      environment(subject),
+      catalog(subject),
+      updates(subject),
+      [call("ui_stop_app", %{}), call("ui_look", %{"target" => "window"}, {:refused, ["call ui_start_app first"]})]
+    ])
+  end
+
+  defp call(tool, arguments, expected \\ :answer, options \\ []),
+    do: %{tool: tool, arguments: arguments, expected: expected, find: options[:find], covers: [tool | List.wrap(options[:covers])]}
+
+  defp before_start, do: [call("ui_find", %{"role" => "button"}, {:refused, ["call ui_start_app first"]})]
+
+  defp start(subject) do
+    {width, height} = subject.window
+
+    [
+      call("ui_start_app", %{"product" => "no-such-product"}, {:refused, ["no-such-product"]}),
+      call("ui_start_app", %{"product" => subject.product, "settings" => "dark"}, {:refused, ["settings is an object"]}),
+      call("ui_start_app", %{"product" => subject.product, "settings" => subject.settings}),
+      call("ui_wait_for", Map.put(subject.element, "timeout_ms", 60_000)),
+      call("ui_app_status", %{}),
+      call("ui_resize", %{"width" => width, "height" => height}),
+      call("ui_resize", %{"width" => width}, {:refused, ["height"]}),
+      call("ui_resize", %{}, {:refused, ["width"]})
+    ]
+  end
+
+  defp waits(subject) do
+    [
+      call("ui_wait_for", Map.put(subject.element, "state", "visible")),
+      call("ui_wait_for", %{"test_id" => "no-such-element", "absent" => true}),
+      call("ui_wait_for", %{"test_id" => "no-such-element", "timeout_ms" => 1_000}, {:refused, ["no-such-element", "within 1000 ms"]}),
+      call("ui_wait_for", %{}, {:refused, ["was not told which element", "test_id", "For example ui_wait_for"]}),
+      call("ui_wait_for", %{"seconds" => 10}, {:refused, ["takes no `seconds`", "never for a time to pass", "For example ui_wait_for"]}),
+      call("ui_wait_for", Map.put(subject.element, "state", "ready"), {:refused, ["`state` is \"ready\"", "enabled"]})
+    ]
+  end
+
+  defp looks(subject) do
+    region = fn %{element: element} -> region_around(element["frame"]) end
+
+    [
+      call("ui_look", %{}, {:refused, ["`target` is missing", "`window`", "`crop`", "`screen`", "For example ui_look"]}),
+      call("ui_look", %{"target" => "page"}, {:refused, ["\"page\"", "`window`", "For example ui_look"]}),
+      call("ui_look", %{"target" => "crop"}, {:refused, ["`crop` is missing", "For example ui_look"]}),
+      call("ui_look", %{"target" => "crop", "crop" => %{"x" => 1}}, {:refused, ["not a region"]}),
+      call("ui_look", %{"target" => "window", "crop" => %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}}, {:refused, ["takes none"]}),
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window"),
+      call("ui_look", %{"target" => "screen"}, :answer, covers: "ui_look.screen"),
+      call("ui_find", subject.element, :answer, find: :element),
+      call("ui_look", &%{"target" => "crop", "crop" => region.(&1)}, :answer, covers: "ui_look.crop"),
+      call("ui_look", %{"target" => "window", "app_report" => true}, :answer, covers: "ui_look.app_report"),
+      call("ui_find", subject.element, :answer, find: :element),
+      call("ui_look", &%{"target" => "window", "within" => &1.element["handle"]}, :answer, covers: "ui_look.window"),
+      call("ui_look", %{"target" => "window", "within" => "no-such-handle"}, {:refused, ["no-such-handle"]})
+    ]
+  end
+
+  defp elements(subject) do
+    [
+      call("ui_find", %{}, {:refused, ["was not told which element", "For example ui_find"]}),
+      call("ui_find", %{"label" => "Save"}, {:refused, ["takes no `label`", "For example ui_find"]}),
+      call("ui_find", %{"test_id" => "no-such-element"}, {:refused, ["no-such-element"]}),
+      call("ui_find", subject.element, :answer, find: :element),
+      call("ui_find", subject.other, :answer, find: :other),
+      call("ui_read", &%{"handle" => &1.element["handle"]}),
+      call("ui_read", %{"handle" => "no-such-handle"}, {:refused, ["no-such-handle"]}),
+      call("ui_measure", &%{"handles" => [&1.element["handle"], &1.other["handle"]]}),
+      call("ui_measure", %{}, {:refused, ["ui_measure takes handles"]})
+    ]
+  end
+
+  defp pointer(subject) do
+    {from, to} = subject.drag
+
+    [
+      call("ui_click", %{"target" => subject.other, "look" => true}, {:refused, ["`look` is true", "For example ui_click"]}),
+      call("ui_click", %{"target" => subject.other, "look" => "crop"}, {:refused, ["`crop` is missing"]}),
+      call("ui_click", %{"target" => subject.other, "look" => "window"}),
+      call("ui_click", %{"target" => %{"test_id" => "no-such-element"}}, {:refused, ["no-such-element"]}),
+      call("ui_click", %{}, {:refused, ["target"]}),
+      call("ui_click", %{"target" => subject.element}),
+      call("ui_wait_for", subject.row),
+      call("ui_hover", %{"target" => subject.row, "hold_ms" => 300, "look" => "window"}),
+      call("ui_context_menu", %{"target" => subject.row, "look" => "window"}),
+      call("ui_key", %{"key" => "Escape"}),
+      call("ui_drag", %{"from" => from, "to" => to, "hold_ms" => 200, "steps" => 20, "look" => "window"}),
+      call("ui_drag", %{"from" => from}, {:refused, ["to"]}),
+      call("ui_find", subject.row, :answer, find: :row)
+    ]
+  end
+
+  # At the row's own place, as it may scroll out of view.
+  defp scrolls do
+    at = fn found, arguments -> Map.put(arguments, "target", %{"point" => center(found.row["frame"])}) end
+
+    [
+      call("ui_scroll", &at.(&1, %{"lines" => 3}), :answer, covers: "ui_scroll.lines"),
+      call("ui_scroll", &at.(&1, %{"x" => 0, "y" => 200, "look" => "window"})),
+      call("ui_scroll", &at.(&1, %{"to" => "bottom"}), :answer, covers: "ui_scroll.edge"),
+      call("ui_scroll", &at.(&1, %{"to" => "top"}), :answer, covers: "ui_scroll.edge"),
+      call("ui_scroll", &at.(&1, %{"to" => "middle"}), {:refused, ["`to` is \"middle\"", "For example ui_scroll"]}),
+      call("ui_scroll", &at.(&1, %{"edge" => "bottom"}), {:refused, ["takes no `edge`", "For example ui_scroll"]}),
+      call("ui_scroll", &at.(&1, %{}), {:refused, ["not told how far", "For example ui_scroll"]})
+    ]
+  end
+
+  defp keyboard(subject) do
+    page = if target = subject[:field_page], do: [call("ui_click", %{"target" => target}), call("ui_wait_for", subject.field)], else: []
+
+    page ++
+      [
+        call("ui_find", subject.field, :answer, find: :field),
+        call("ui_type", &%{"target" => %{"handle" => &1.field["handle"]}, "text" => "made-up text", "replace" => true, "look" => "window"}),
+        call("ui_type", %{}, {:refused, ["text"]}),
+        call("ui_key", %{"key" => "ArrowLeft", "modifiers" => ["shift"]}),
+        call("ui_key", %{}, {:refused, ["key"]})
+      ]
+  end
+
+  defp files do
+    note = Path.join(@folder, "note.txt")
+
+    [
+      call("ui_write_workspace_file", %{"path" => note, "content" => "made-up text\n"}),
+      call("ui_write_workspace_file", %{"path" => Path.join(@folder, "copy.txt"), "from" => note}),
+      call("ui_write_workspace_file", %{"path" => "../outside.txt", "content" => "x"}, {:refused, ["inside the workspace"]}),
+      call("ui_keep_file", %{"path" => note}),
+      call("ui_keep_file", %{}, {:refused, ["ui_keep_file takes a path"]}),
+      call("ui_keep_file", %{"path" => "/etc/hosts"}, {:refused, ["outside the workspace"]})
+    ]
+  end
+
+  # What a web page or a device has; an app without them gets the adapter's gap.
+  defp forms(subject) do
+    note = Path.join(@folder, "note.txt")
+    select = Map.get(subject, :select, %{target: subject.element, option: "Large"})
+    opened = if opens = subject[:dialog], do: [call("ui_click", %{"target" => opens})], else: []
+
+    [
+      call("ui_upload", %{"target" => Map.get(subject, :upload, subject.element), "from" => [note]}),
+      call("ui_upload", %{"from" => [note]}, :answer, covers: "ui_upload.downloads"),
+      call("ui_upload", %{}, {:refused, ["ui_upload takes from"]}),
+      opened,
+      call("ui_dialog", %{"accept" => false}),
+      call("ui_find", select.target, :answer, find: :select),
+      call("ui_select", &%{"target" => %{"handle" => &1.select["handle"]}, "values" => [select.option]}),
+      call("ui_tabs", %{}),
+      for(route <- Map.get(subject, :routes, []), do: call("ui_open", %{"route" => route})),
+      call("ui_open", %{"back" => true}, :answer, covers: "ui_open.back"),
+      for(route <- subject |> Map.get(:routes, []) |> Enum.take(1), do: call("ui_open", %{"route" => route})),
+      call("ui_open", %{}, {:refused, ["ui_open takes a route"]})
+    ]
+  end
+
+  defp environment(subject) do
+    [
+      call("ui_appearance", %{"mode" => "light", "look" => "window"}),
+      call("ui_appearance", %{"mode" => "light", "reduced_motion" => true}, :answer, covers: "ui_appearance.reduced_motion"),
+      call("ui_appearance", %{"mode" => "dark"}),
+      call("ui_appearance", %{"mode" => "sepia"}, {:refused, ["mode"]}),
+      call("ui_wait_for", Map.put(subject.element, "timeout_ms", 30_000)),
+      call("ui_device", %{"rotation" => "portrait"}),
+      call("ui_menu_bar", %{}),
+      call("ui_requests", %{}),
+      call("ui_requests", %{"method" => "GET"}),
+      call("ui_logs", %{}),
+      call("ui_sample", %{"seconds" => 1}),
+      call("ui_sample", %{}, {:refused, ["seconds"]}),
+      call("ui_relaunch", %{}),
+      call("ui_wait_for", Map.put(subject.element, "timeout_ms", 30_000))
+    ]
+  end
+
+  defp catalog(%{catalog: %{component: component, state: state}, window: {width, _height}}) do
+    [
+      call("ui_catalog_list", %{}),
+      call("ui_catalog_draw", %{"component" => component, "state" => state, "width" => width, "appearance" => "dark"}),
+      call("ui_catalog_draw", %{"component" => "no-such-component", "state" => "none"}, {:refused, ["no-such-component"]}),
+      call("ui_catalog_draw", %{"component" => component}, {:refused, ["state"]}),
+      call("ui_open", %{"component" => component, "state" => state}, :answer, covers: "ui_open.catalog"),
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window")
+    ]
+  end
+
+  # The app is started afresh: a catalog's app may be the current one, and the install replaces the app.
+  defp updates(%{builds: %{build: build, feed: feed}} = subject) do
+    [
+      call("ui_stop_app", %{}),
+      call("ui_start_app", %{"product" => subject.product, "settings" => subject.settings}),
+      call("ui_install", %{"build" => "no-such-build"}, {:refused, ["no-such-build"]}),
+      call("ui_install", %{"build" => build, "feed" => feed}, :answer, covers: "ui_install.feed"),
+      call("ui_update_feed", %{}),
+      call("ui_update_feed", %{"mode" => "none"}),
+      # No one asked the app to update, so its updater asks for no relaunch within the wait.
+      call("ui_relaunch", %{"follow_update" => true, "wait_seconds" => 2}, {:refused, []}, covers: "ui_relaunch.follow_update")
+    ]
+  end
+
+  defp center(%{"x" => x, "y" => y, "width" => width, "height" => height}), do: %{"x" => x + width / 2, "y" => y + height / 2}
+
+  # The element with some room around it, on the screen.
+  defp region_around(%{"x" => x, "y" => y, "width" => width, "height" => height}) do
+    {left, top} = {max(x - 20, 0), max(y - 20, 0)}
+    %{"x" => left, "y" => top, "width" => x + width + 20 - left, "height" => y + height + 20 - top}
+  end
+
+  ## One call
+
+  defp exercise(%{tool: tool, covers: covers} = call, run) do
+    if Enum.any?(covers, &(&1 in run.skip)) do
+      IO.puts("SKIP  #{tool}: left out by --skip")
+      %{run | outcomes: [%{status: :skip, line: tool, covers: covers} | run.outcomes]}
+    else
+      case arguments(call.arguments, run.found) do
+        {:ok, arguments} -> make(call, arguments, run)
+        {:missing, name} -> record(run, call, "#{tool}", ["not called: no earlier call found the #{name} it acts on"], nil)
+      end
+    end
+  end
+
+  defp arguments(build, found) when is_function(build) do
+    {:ok, build.(found)}
+  rescue
+    error in KeyError -> {:missing, error.key}
+  end
+
+  defp arguments(arguments, _found), do: {:ok, arguments}
+
+  defp make(call, arguments, run) do
+    started = System.monotonic_time(:millisecond)
+    {refused?, text} = request!(run.socket, length(run.outcomes) + 1, call.tool, arguments)
+    elapsed = System.monotonic_time(:millisecond) - started
+    answer = decode(text)
+    pictures = pictures(answer, arguments, run.context.evidence_directory)
+    answered = problems(expected(call, run.context.capabilities), refused?, answer, text)
+    problems = answered ++ Enum.flat_map(pictures, & &1.problems) ++ kept_problems()
+    detail = ["      #{first_line(text)}" | Enum.map(pictures, &("      picture: " <> &1.line))]
+    run = record(run, call, "#{call.tool} #{Jason.encode!(arguments)}  #{elapsed} ms", problems, detail)
+    if call.find, do: remember(run, call.find, answer), else: run
+  end
+
+  # A variant the adapter declares unsupported must answer its gap, whatever the call is for.
+  defp expected(%{expected: :answer, covers: covers}, capabilities) do
+    if Enum.any?(covers, &match?({:unsupported, _reason}, Capabilities.status(capabilities, &1))), do: :gap, else: :answer
+  end
+
+  defp expected(%{expected: {:refused, _words} = refused, covers: [_tool | [_ | _] = variants]}, capabilities) do
+    if Enum.any?(variants, &match?({:unsupported, _reason}, Capabilities.status(capabilities, &1))), do: :gap, else: refused
+  end
+
+  # A tool that is no use here answers its gap before it reads what is wrong with the call.
+  defp expected(%{expected: {:refused, _words} = refused, tool: tool}, capabilities) do
+    if match?({:unsupported, _reason}, Capabilities.status(capabilities, tool)), do: {:gap_or, refused}, else: refused
+  end
+
+  defp problems(:gap, false, %{"gap" => _tool, "reason" => reason}, _text) when reason != "", do: []
+  defp problems(:gap, _refused?, _answer, _text), do: ["the adapter declares it unsupported, and it answered no gap"]
+  defp problems({:gap_or, _refused}, false, %{"gap" => _tool}, _text), do: []
+  defp problems({:gap_or, refused}, refused?, answer, text), do: problems(refused, refused?, answer, text)
+  defp problems(:answer, true, _answer, _text), do: ["it was refused"]
+  defp problems(:answer, false, %{"environment_fault" => _fault}, _text), do: ["the host lacks what it needs"]
+  defp problems(:answer, false, %{"gap" => _tool}, _text), do: ["it answered a gap the adapter does not declare"]
+  defp problems(:answer, false, _answer, _text), do: []
+  defp problems({:refused, _words}, false, _answer, _text), do: ["a wrong call was accepted"]
+
+  defp problems({:refused, words}, true, %{"error" => %{"detail" => detail}}, _text) do
+    for word <- words, not String.contains?(detail, word), do: "the refusal does not say #{inspect(word)}"
+  end
+
+  defp problems({:refused, _words}, true, _answer, text), do: ["the refusal is not a readable message: #{first_line(text)}"]
+
+  defp remember(run, name, %{"elements" => [_ | _] = elements}) do
+    element = Enum.find(elements, hd(elements), &("visible" in Map.get(&1, "states", [])))
+    %{run | found: Map.put(run.found, name, element)}
+  end
+
+  # Not found (its call already failed): a later call that needs it says so.
+  defp remember(run, name, _answer), do: %{run | found: Map.delete(run.found, name)}
+
+  defp record(run, call, line, problems, detail) do
+    status = if problems == [], do: :pass, else: :fail
+    IO.puts(Enum.join(["#{status |> Atom.to_string() |> String.upcase()}  #{line}" | List.wrap(detail) ++ Enum.map(problems, &"      problem: #{&1}")], "\n"))
+    %{run | outcomes: [%{status: status, line: Enum.join([line | problems], "; "), covers: call.covers} | run.outcomes]}
+  end
+
+  ## Pictures and what the pass keeps
+
+  defp pictures(answer, arguments, directory) when is_map(answer) do
+    look = if answer["picture"], do: [{answer, arguments["target"]}], else: []
+    view = if picture = get_in(answer, ["view"]), do: [{picture, arguments["look"]}], else: []
+    drawn = for path <- List.wrap(answer["pictures"]), do: {%{"picture" => path}, "catalog entry"}
+    Enum.map(look ++ view ++ drawn, fn {picture, target} -> picture(picture, target, directory) end)
+  end
+
+  defp pictures(_answer, _arguments, _directory), do: []
+
+  defp picture(%{"picture" => path} = answered, target, directory) do
+    case File.read(Path.join(directory, path)) do
+      {:ok, <<@png_signature, _length::32, "IHDR", width::32, height::32, _rest::binary>> = bytes} ->
+        stated = {Map.get(answered, "width", width), Map.get(answered, "height", height)}
+        mismatch = if stated == {width, height}, do: [], else: ["the picture is #{width}x#{height} pixels, and its answer says #{inspect(stated)}"]
+        left_out = if answered["not_shown"] in [nil, []], do: "", else: ", leaving out #{Enum.map_join(answered["not_shown"], ", ", &"#{&1["role"]} #{&1["name"]}")}"
+        %{line: "#{target}, #{width}x#{height} pixels, #{byte_size(bytes)} bytes, #{path}#{left_out}", problems: mismatch}
+
+      {:ok, _bytes} ->
+        %{line: "#{target}, #{path}", problems: ["#{path} is no PNG"]}
+
+      {:error, reason} ->
+        %{line: "#{target}, #{path}", problems: ["#{path} could not be read: #{:file.format_error(reason)}"]}
+    end
+  end
+
+  defp picture(answered, target, _directory), do: %{line: "#{target}", problems: ["no picture: #{answered |> Jason.encode!() |> first_line()}"]}
+
+  # Each picture the call kept must be one Symphony takes onto the ticket: within the ledger's size
+  # and a picture's type, as `SymphonyElixir.PhaseSteps.RemoteSink` checks it.
+  defp kept_problems do
+    receive do
+      {:kept, evidence} ->
+        for(%{kind: :picture} = kept <- evidence, problem <- kept_problem(kept), do: problem) ++ kept_problems()
+    after
+      0 -> []
+    end
+  end
+
+  defp kept_problem(%{path: path, label: label}) do
+    with {:ok, bytes} <- File.read(path),
+         :ok <- Artifacts.check_bytes("screenshot", bytes, Path.extname(label)) do
+      []
+    else
+      {:error, reason} -> ["the ticket would not keep #{label}: #{inspect(reason)}"]
+    end
+  end
+
+  ## The summary
+
+  defp summarize(%{outcomes: outcomes, context: context}) do
+    by_status = Enum.group_by(outcomes, & &1.status)
+    failed = by_status |> Map.get(:fail, []) |> Enum.reverse() |> Enum.map(& &1.line)
+    called = outcomes |> Enum.flat_map(& &1.covers) |> MapSet.new()
+    uncovered = Enum.reject(Capabilities.declared_tools(), &(&1 in called))
+    left_out = by_status |> Map.get(:skip, []) |> Enum.flat_map(& &1.covers) |> Enum.uniq()
+
+    IO.puts("""
+
+    #{length(Map.get(by_status, :pass, []))} passed, #{length(failed)} failed, #{length(Map.get(by_status, :skip, []))} skipped, on the adapter #{context.capabilities.adapter}.
+    Tools and variants not called: #{if uncovered == [], do: "none", else: Enum.join(uncovered, ", ")}.
+    Left out by --skip: #{if left_out == [], do: "none", else: Enum.join(left_out, ", ")}.
+    Pictures, trees and reports: #{context.evidence_directory}
+    #{Enum.map_join(failed, "\n", &"FAIL  #{&1}")}
+    """)
+
+    %{failed: failed, uncovered: uncovered}
+  end
+
+  defp first_line(text) do
+    line = text |> String.split("\n", parts: 2) |> hd()
+    if String.length(line) > @answer_characters, do: String.slice(line, 0, @answer_characters) <> "…", else: line
+  end
+
+  defp decode(text) do
+    case Jason.decode(text) do
+      {:ok, answer} -> answer
+      {:error, _reason} -> nil
+    end
+  end
+
+  ## The agent's side of the MCP socket
+
+  defp connect!(%{transport: :tcp, tcp_port: port, token: token}) do
+    {:ok, socket} = :socket.open(:inet, :stream)
+    :ok = :socket.connect(socket, %{family: :inet, addr: {127, 0, 0, 1}, port: port})
+    handshake!(socket, token)
+  end
+
+  defp connect!(%{transport: :unix, socket_path: path, token: token}) do
+    {:ok, socket} = :socket.open(:local, :stream)
+    :ok = :socket.connect(socket, %{family: :local, path: path})
+    handshake!(socket, token)
+  end
+
+  defp handshake!(socket, token) do
+    :ok = :socket.send(socket, "symphony-session-token: #{token}\r\n\r\n")
+    socket
+  end
+
+  defp request!(socket, id, tool, arguments) do
+    request = %{"jsonrpc" => "2.0", "id" => id, "method" => "tools/call", "params" => %{"name" => tool, "arguments" => arguments}}
+    :ok = :socket.send(socket, Jason.encode!(request) <> "\n")
+    %{"result" => %{"content" => [%{"text" => text} | _rest], "isError" => refused?}} = socket |> read_line!([]) |> Jason.decode!()
+    {refused?, text}
+  end
+
+  defp read_line!(socket, parts) do
+    {:ok, data} = :socket.recv(socket)
+    parts = [parts | [data]]
+    if String.ends_with?(data, "\n"), do: IO.iodata_to_binary(parts), else: read_line!(socket, parts)
+  end
+end

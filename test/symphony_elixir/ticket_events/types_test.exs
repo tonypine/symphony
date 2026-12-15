@@ -642,7 +642,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
             "source" => "fixture",
             "fixture" => "macos/Tests/Fixtures/director-app",
             "page" => "Tickets",
-            "window" => %{"width" => 2560, "height" => 1440},
+            "window" => %{"width_pixels" => 5120, "height_pixels" => 2880},
             "appearance" => "dark"
           },
           "walked_on" => [%{"path" => "priv/qa_seed/symphony/seed.json", "holds" => "added"}]
@@ -651,7 +651,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert {:ok, %{checks: [%{setting: setting, walked_on: walked_on}]}} =
                Types.validate("plan.written", %{@plan | checks: [placed]}, :machine, nil)
 
-      assert %{source: "fixture", window: %{width: 2560, height: 1440}, appearance: "dark"} = setting
+      assert %{source: "fixture", window: %{width_pixels: 5120, height_pixels: 2880}, appearance: "dark"} = setting
       assert walked_on == [%{path: "priv/qa_seed/symphony/seed.json", holds: "added"}]
 
       # Where the walk starts is data (TP-1695); a plan from before it held free text, which still reads.

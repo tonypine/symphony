@@ -305,9 +305,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("look", params, state) do
     with {:ok, tree} <- subtree(params, state) do
-      {picture, state} = write_file(state, "look", "png")
       frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
-      {{:result, %{"picture" => picture, "width" => max(round(frame["width"]), 1), "height" => max(round(frame["height"]), 1), "frame" => frame, "tree" => tree}}, state}
+      {width, height} = {max(round(frame["width"]), 1), max(round(frame["height"]), 1)}
+      {picture, state} = write_file(state, "look", "png", blank_picture(width, height))
+      {{:result, %{"picture" => picture, "width" => width, "height" => height, "frame" => frame, "tree" => tree}}, state}
     end
     |> reply(state)
   end
@@ -420,7 +421,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("catalog_draw", %{"component" => "Button", "state" => entry} = params, state) when entry in ~w(default pressed) do
-    {picture, state} = write_file(state, "Button-#{entry}-#{Map.get(params, "appearance", "light")}", "png")
+    {picture, state} = write_file(state, "Button-#{entry}-#{Map.get(params, "appearance", "light")}", "png", blank_picture(20, 10))
     {{:result, %{"pictures" => [picture]}}, state}
   end
 
@@ -512,7 +513,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("tabs", _params, state), do: tabs_answer(state)
 
   defp answer("sample", _params, state) do
-    {report, state} = write_file(state, "sample", "txt")
+    {report, state} = write_file(state, "sample", "txt", "fixture")
     {{:result, %{"report" => report}}, state}
   end
 
@@ -552,10 +553,12 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp next_view(state, view), do: %{state | view: view, generation: state.generation + 1, revealed: MapSet.new(), menu_open: false}
 
-  defp write_file(state, prefix, extension) do
+  defp blank_picture(width, height), do: SymphonyElixir.PngFixture.encode(width, height, :binary.copy(<<0>>, width * height * 4), 1)
+
+  defp write_file(state, prefix, extension, contents) do
     name = "#{prefix}-#{System.unique_integer([:positive])}.#{extension}"
     File.mkdir_p!(state.evidence_directory)
-    File.write!(Path.join(state.evidence_directory, name), "fixture")
+    File.write!(Path.join(state.evidence_directory, name), contents)
     {name, %{state | files: state.files + 1}}
   end
 

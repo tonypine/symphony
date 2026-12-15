@@ -42,11 +42,14 @@ and dark (step 6); (c) the device checks: back, the keyboard action and rotation
      under the status bar, the navigation bar or the on-screen keyboard: when a field has focus,
      the field and the button that submits it stay visible above the keyboard.
 5. Take a `ui_look` of every step you judge; an action that changes the UI answers the view it
-   left when given `look: true`.
+   left when given `look: "window"`. A picture says what it shows; there is no default. An app fills
+   the device's screen, so `target: "window"` and `target: "screen"` both show all of it, system bars
+   included; `target: "crop"` with `crop` (`x`, `y`, `width`, `height`, in pixels) shows one region
+   for a detail. Every size and frame is in pixels.
 6. **Design check.** For every screen, dialog or sheet the change adds or changes, judge it by
    sight in light and in dark against its design: the ticket's or the parent's Screens (named
    under "Design" above), then `docs/design/design-system.md` alone when no Screens cover it.
-   - Light: with the screen settled, take a `ui_look`.
+   - Light: with the screen settled, take a `ui_look` (`target: "window"`).
    - Dark: switch dark mode on with `ui_appearance`, settle (step 3), take a `ui_look`, then switch it
      off.
    - The emulator has one display size; when the design names another, judge at the emulator's

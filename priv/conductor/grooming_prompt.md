@@ -145,9 +145,11 @@ How to groom, in order:
      `{"ticket": "<identifier>"}` for a ticket's page, or both, `{"ticket": "SHOP-410", "view":
      "tickets"}`, for a ticket's page opened over that page. A check about a ticket's page names
      that ticket, one its state holds (with a fixture, one the fixture serves): Symphony opens the
-     app right there, and the walk starts with no navigation to get there. `window` is its `width`
-     and `height` in whole points, from 320 to 8192 (the QA target is 2560 by 1440). `appearance`
-     is `light` or `dark`: dark unless the check is about light mode.
+     app right there, and the walk starts with no navigation to get there. `window` is its
+     `width_pixels` and `height_pixels`, whole pixels of the QA screen from 640 to 16384 (the QA
+     target is 5120 by 2880). That screen shows 2 pixels per point, so a size the ask or a design
+     gives in points is written times 2 (a laptop's 1440 by 900 is 2880 by 1800). `appearance` is
+     `light` or `dark`: dark unless the check is about light mode.
    - `walked_on`: one or more entries, each the repo-relative `path` of a seed file or directory
      (under `priv/qa_seed/`) or a fixture file or directory that holds the state, and `holds`:
      `present` when it holds that state already, `added` when this change must add it.
@@ -231,7 +233,7 @@ Write your answer as one JSON object and nothing else:
       {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step", "state": "<the app state it needs>",
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
-                   "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},
+                   "window": {"width_pixels": <whole pixels, 640 to 16384>, "height_pixels": <whole pixels, 640 to 16384>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
        "part": "<the client of the map it drives>", "platform": "<one of that client's platforms>"}
     ],
@@ -262,7 +264,7 @@ steps, walked on the fixture that serves SHOP-410:
  "state": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
  "expect": "Each step reads as one line, its notes folded", "size": "normal",
  "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "page": {"ticket": "SHOP-410"},
-             "window": {"width": 2560, "height": 1440}, "appearance": "dark"},
+             "window": {"width_pixels": 5120, "height_pixels": 2880}, "appearance": "dark"},
  "walked_on": [{"path": "macos/Tests/Fixtures/director-app/ticket-steps", "holds": "present"}]}
 
 A small example, for the ask "The ticket list forgets my filter when I reload. Keep it.":
@@ -276,7 +278,7 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
      "state": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
      "expect": "The Done filter is still picked and only Done tickets are listed", "size": "normal",
      "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "page": {"view": "tickets"},
-                 "window": {"width": 2560, "height": 1440}, "appearance": "dark"},
+                 "window": {"width_pixels": 5120, "height_pixels": 2880}, "appearance": "dark"},
      "walked_on": [{"path": "macos/Tests/Fixtures/director-app", "holds": "present"}]}],
   "size": {"tokens": 3000000, "runs": 3}},
  "update": "I read this as one small change: the ticket list should keep the filter across a reload.\n\nNext: one coding run builds it, with a test for the stored filter and 1 QA check on the list.",

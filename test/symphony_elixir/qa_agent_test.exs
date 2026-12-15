@@ -143,7 +143,7 @@ defmodule SymphonyElixir.QaAgentTest do
                decide(issue(), swift, config)
 
       assert prompt =~ "### Playbook: macos_app"
-      assert prompt =~ "call `ui_wait_for` once the\n   window opens, never sleep in your shell"
+      assert prompt =~ ~r/call `ui_wait_for` with\s+an\s+element\s+the\s+window\s+must\s+show\s+once\s+it\s+opens,\s+never\s+sleep/
       refute prompt =~ "wait about 10 seconds"
       assert prompt =~ "A tool that answers `environment_fault` names what the host lacks"
       assert prompt =~ "`ui_scroll` it to its end and `ui_look` again for the rows that appeared"
@@ -704,24 +704,29 @@ defmodule SymphonyElixir.QaAgentTest do
       end
 
       prompt = macos_app.(%{})
-      assert prompt =~ "The QA target: dark appearance, a 2560×1440 pt window."
+      assert prompt =~ "The QA target: dark appearance, a window of 5120×2880 pixels."
       assert prompt =~ "`ui_start_app` draws the app dark when you name no `appearance`; its launch settings open a page of its window."
-      assert prompt =~ "call `ui_resize` with no size: it sets the window to 2560×1440 pt."
+      assert prompt =~ "call `ui_resize` with `width` 5120 and `height` 2880, and read the size it answers."
+      # A design states points: the scale is said once, where the target is.
+      assert prompt =~ "The QA screen shows 2 pixels per point, the unit a Mac app and its design documents are written in: multiply a value a design gives in points by 2"
       assert prompt =~ "only when its ask or plan names light mode, a small window or a specific size"
       assert prompt =~ "On every page the walkthrough visits, call `ui_app_status`"
       assert prompt =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never sleep in your shell."
       refute prompt =~ ~r/sleep \d/
       # TP-1677: what the app holds comes from the app's report, not from a picture.
-      assert prompt =~ "the page shown, the selection and the focus with `ui_read` and `ui_look` (`app_report`)"
+      assert prompt =~ "the page shown, the selection and the focus with `ui_read` and `ui_look` (`app_report: true`)"
+      # A picture says what it shows, and evidence is of the window or a crop.
+      assert prompt =~ "`target: \"window\"`, the app as a user sees it, or `target: \"crop\"` with its region for a detail"
+      assert prompt =~ "Evidence is a picture of the window or a crop."
       assert prompt =~ "sizes, gaps and alignments of elements with `ui_measure`"
       refute prompt =~ "Wide pass"
 
-      prompt = macos_app.(%{"window_width" => 1440, "window_height" => 900, "appearance" => "light"})
-      assert prompt =~ "The QA target: light appearance, a 1440×900 pt window."
+      prompt = macos_app.(%{"window_width_pixels" => 2880, "window_height_pixels" => 1800, "appearance" => "light"})
+      assert prompt =~ "The QA target: light appearance, a window of 2880×1800 pixels."
       assert prompt =~ "only when its ask or plan names dark mode"
 
       # A playbook built without the target takes the defaults; a pass with no macos_app names none.
-      assert QaAgent.prompt(job(%{playbooks: [%{kind: "macos_app", paths: [], prompt: "Drive the app."}]}), nil) =~ "dark appearance, a 2560×1440 pt window"
+      assert QaAgent.prompt(job(%{playbooks: [%{kind: "macos_app", paths: [], prompt: "Drive the app."}]}), nil) =~ "dark appearance, a window of 5120×2880 pixels"
       refute QaAgent.prompt(job(), nil) =~ "The QA target:"
     end
 
@@ -770,7 +775,10 @@ defmodule SymphonyElixir.QaAgentTest do
       assert macos =~ "in the QA target's appearance at its window size"
       assert macos =~ "Judge another appearance or size only when the ticket is about it"
       assert macos =~ "Judge the menu from that picture, not only from its items"
-      assert macos =~ "open it through `ui_menu_bar`, take a `ui_look`, then `ui_key` with `key: \"escape\"` to close it"
+
+      assert macos =~
+               "open it through `ui_menu_bar`, take a `ui_look` with `target: \"screen\"` (the menu hangs from the menu bar, outside the window) or a `crop` of it, then `ui_key` with `key: \"escape\"` to close it"
+
       assert macos =~ ~r/7\. \*\*Design check\.\*\*.* 8\. \*\*Nothing on screen to judge\.\*\*/
       refute macos =~ "Wide pass"
       refute macos =~ ~s(do the same with `appearance: "light"`)
@@ -1074,7 +1082,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert Enum.map(built_ins, & &1.kind) == ["cli", "macos_app", "android_app", "web"]
 
       for %{kind: kind, prompt: prompt} <- built_ins do
-        assert prompt =~ ~r/Do not run the project's test suite, `make all`, coverage or (Dialyzer|static analysis): CI already\s+ran them/,
+        assert prompt =~ ~r/Do not\s+run the project's test suite, `make all`, coverage or (Dialyzer|static analysis): CI already\s+ran them/,
                "#{kind} playbook must leave the test suite to CI"
       end
     end

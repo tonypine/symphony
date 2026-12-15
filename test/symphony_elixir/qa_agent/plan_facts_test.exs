@@ -60,14 +60,13 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
     assert PlanFacts.pages() =~ "a ticket's page, by its identifier"
   end
 
-  test "lists the Gallery's entries and widths as its listing gives them, or why it has none" do
+  test "lists the Gallery's entries as its listing gives them, or why it has none" do
     listing = %{
-      "entries" => [%{"id" => "button", "kind" => "component", "variations" => ["button-primary", "button-plain"]}, %{"id" => "home"}, "odd"],
-      "widths" => %{"laptop" => 1440, "desktop" => 2560}
+      "entries" => [%{"id" => "button", "kind" => "component", "variations" => ["button-primary", "button-plain"]}, %{"id" => "home"}, "odd"]
     }
 
     assert PlanFacts.gallery({:ok, listing}) ==
-             "- The Component Gallery's entries, as the built app's gallery lists them (widths: desktop 2560 pt, laptop 1440 pt):\n" <>
+             "- The Component Gallery's entries, as the built app's gallery lists them:\n" <>
                "  - button (component): button-primary, button-plain\n  - home\n  - \"odd\""
 
     assert PlanFacts.gallery({:ok, %{"entries" => []}}) == "- The Component Gallery: the built app's gallery lists no entry."

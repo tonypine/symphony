@@ -7,19 +7,19 @@ You drive the app and read its pictures through the QA tools: {{tools}}.
 
 The running app:
 
-- Symphony launched the app for this session (its PID and where it runs are below), as it
-  launches a walk session with no setting: on the default fixtures, in the target's appearance,
-  with its window at the target size. Use it as it is for the screens those fixtures show. When the
-  plan's briefs name `api_fixtures` for a screen you judge, `ui_stop_app` it and
-  `ui_start_app` with them and the screen's page as `page`, leaving out `appearance`, then call
-  `ui_resize` with no size. Open each changed window (pass its `path` to
-  `ui_resize` when it is not the main one), let it settle (`ui_wait_for` with `seconds: 10`, never a
-  sleep in your shell; change focus once) and `ui_look` it. The status-bar menu: `ui_menu_bar`, `ui_look` with its
-  `window_id`, then `ui_key` `escape`.
+- Symphony launched the app for this session (its PID and where it runs are below), as it launches a
+  walk session with no setting: on the default fixtures, in the target's appearance, with its window
+  at the target size. Use it as it is for the screens those fixtures show. When the plan's briefs
+  name `api_fixtures` for a screen you judge, `ui_stop_app` it and `ui_start_app` with them and the
+  screen's page as `page`, leaving out `appearance`, then call `ui_resize` with the target's `width`
+  and `height`. Open each changed window, let it settle (`ui_wait_for` with an element it must show,
+  never a sleep in your shell; change focus once) and `ui_look` it with `target: "window"`. The
+  status-bar menu: `ui_menu_bar`, `ui_look` with `target: "screen"` (it hangs from the menu bar,
+  outside the window) or a `crop` of it, then `ui_key` `escape`.
 - Judge one appearance and one size: the target's. Only when a brief's `also` names another
   appearance, quit and `ui_start_app` once more with that `appearance` and judge the same screens
-  there; only when it names another size, resize to it (`width` and `height`) and judge them there
-  too. Name each screenshot with its appearance (`overview-dark`).
+  there; only when it names another size, resize to it (`width` and `height`, in pixels) and judge
+  them there too. Name each screenshot with its appearance (`overview-dark`).
 - When a screenshot is in the wrong appearance and the app's output (from `ui_stop_app`) lacks the
   line `symphony-qa-appearance: dark` (or `light`), the build refuses injected libraries: answer
   {{status:blocked}}, quoting the output.
@@ -37,12 +37,15 @@ The Component Gallery (the app's own views drawn from made-up inputs, built with
 - A change that adds a component, a kind, a state or a screen state with no gallery variation for it
   is a finding.
 
-For a close look at a part (an icon, a gap, a border, a "2x crop" the plan asks for), `ui_look` the
-screenshot or gallery picture and judge the crop. For an alignment or a spacing the design states
-("within 1 pt"), measure it from the app where it names the elements: `ui_measure`
-gives sizes, gaps and alignments between named elements (`ui_find` lists them) from the frames
-the app reports, and `ui_look`'s frames give other positions and sizes. `ui_measure` the edges
-in the picture only for what the app does not report; a picture is for how a thing looks. Never write image code or call `sips`.
+For a close look at a part of the app (an icon, a gap, a border, a "2x crop" the plan asks for),
+take a `ui_look` with `target: "crop"` and its region (`crop`: `x`, `y`, `width`, `height`): it is
+at full resolution. `target: "window"` is the usual picture and the evidence; `target: "screen"` is
+only for what is outside the window. There is no default. For an alignment or a spacing the design
+states, measure it from the app where it names the elements: `ui_measure` gives the sizes of
+elements and the gaps between them (`ui_find` lists them), and `ui_look`'s frames give other
+positions and sizes. They are in pixels of the screen, and a design states points: multiply its
+value by `ui_look`'s `pixels_per_unit` ("within 1 pt" is within 2 pixels at 2) before you compare. A
+picture is for how a thing looks. Never write image code or call `sips`.
 
 Judge each picture side by side with the design the plan names (the ticket's or the parent's
 Screens, else `docs/design/design-system.md`): layout, spacing, alignment, truncation, contrast,

@@ -33,7 +33,8 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  # Version 4 takes a target on every look; 3 speaks pixels and uploads to Downloads; 2 spoke points and had put_file; 1 had no find limit.
+  # Version 4 takes a target on every look; 3 speaks pixels and uploads to Downloads; 2 spoke points
+  # and had put_file; 1 had no find limit.
   test "speaks version 4 and accepts it alone" do
     assert Protocol.version() == 4
     assert Protocol.oldest_version() == 4

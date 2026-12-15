@@ -18,9 +18,9 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
     Map.merge(%{number: number, text: "Step #{number}.", proof: %{by: :qa}}, if(setting, do: %{setting: setting}, else: %{}))
   end
 
-  @live %{source: "live", fixture: nil, page: "Home", window: %{width: 1440, height: 900}, appearance: "dark"}
+  @live %{source: "live", fixture: nil, page: "Home", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"}
 
-  defp fixture(path), do: %{source: "fixture", fixture: path, page: "Inbox", window: %{width: 1440, height: 900}, appearance: "dark"}
+  defp fixture(path), do: %{source: "fixture", fixture: path, page: "Inbox", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"}
 
   describe "settings/2" do
     test "marks a step set to the live server on a pass without one, from its setting alone, with what it needed", %{facts: facts} do
@@ -195,8 +195,8 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
           "build" => "make app",
           "app" => "build/App.app",
           "appearance" => "dark",
-          "window_width" => 2560,
-          "window_height" => 1440
+          "window_width_pixels" => 5120,
+          "window_height_pixels" => 2880
         }
       }
 
@@ -214,7 +214,7 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
       assert system.phases.qa.stepped == true
 
       assert Enum.filter(SystemSchema.operator_key_paths(), &String.starts_with?(&1, "auto_review.playbooks.")) ==
-               ~w(auto_review.playbooks.macos_app.appearance auto_review.playbooks.macos_app.window_height auto_review.playbooks.macos_app.window_width)
+               ~w(auto_review.playbooks.macos_app.appearance auto_review.playbooks.macos_app.window_height_pixels auto_review.playbooks.macos_app.window_width_pixels)
     end
   end
 end

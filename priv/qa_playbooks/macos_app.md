@@ -1,21 +1,35 @@
 ### Playbook: macos_app
 
-Use the macOS app the way a user would and judge what is on screen, not what the code says.
-Do not run the project's test suite, `make all`, coverage or static analysis: CI already ran them.
-The runner drives the app in your sandbox through the `ui_*` tools: {{tools}}. `ui_start_app`
-builds the change once per tree, starts the app's environment (the products it needs, from the
-repository's manifest) and the app, in QA mode (private settings and secrets, never the real
-ones), with the launch settings you name: `environment` (`fixture` or `live`), `api_fixtures` (a
-folder of `macos/Tests/Fixtures/director-app`), `appearance` (`light` or `dark`), `page` and
-`ticket`. `ui_look` takes a picture and the element tree (`app_report` merges the app's element
-report), `ui_find` finds elements by role, name or test id, and `ui_click`, `ui_type`, `ui_key`,
-`ui_scroll`, `ui_hover`, `ui_context_menu` and `ui_drag` act on them. `ui_app_status` reports the
-app's health and crash reports, `ui_wait_for` waits for a condition, `ui_measure` gives element
-frames and gaps, `ui_resize` sets the window size, `ui_requests` lists the requests the app sent
-to its API, `ui_menu_bar` its status-bar items, and `ui_stop_app` stops it all.
+Use the macOS app the way a user would and judge what is on screen, not what the code says. Do not
+run the project's test suite, `make all`, coverage or static analysis: CI already ran them. The
+runner drives the app in your sandbox through the `ui_*` tools: {{tools}}. `ui_start_app` builds the
+change once per tree, starts the app's environment (the products it needs, from the repository's
+manifest) and the app, in QA mode (private settings and secrets, never the real ones), with the
+launch settings you name: `environment` (`fixture` or `live`), `api_fixtures` (a folder of
+`macos/Tests/Fixtures/director-app`), `appearance` (`light` or `dark`), `page` and `ticket`.
+`ui_look` takes a picture and the element tree (`app_report: true` merges the app's element report),
+`ui_find` finds elements by role, name or test id, and `ui_click`, `ui_type`, `ui_key`, `ui_scroll`,
+`ui_hover`, `ui_context_menu` and `ui_drag` act on them. `ui_app_status` reports the app's health
+and crash reports, `ui_wait_for` waits for an element (a locator, with `state`, `absent` and
+`timeout_ms`), `ui_measure` gives element frames and gaps, `ui_resize` sets the window size (`width`
+and `height`, in pixels), `ui_requests` lists the requests the app sent to its API, `ui_menu_bar`
+its status-bar items, and `ui_stop_app` stops it all.
 
 A target can be a locator (`{"test_id": "save"}`) instead of a handle; use a handle only when a
 locator matches several elements.
+
+A picture says what it shows; there is no default. `ui_look` takes it in `target`, and an action
+that should answer the view it left takes it in `look`:
+- `window`: the app as a user sees it, with its open sheets, popovers and menus. The usual one, and
+  the one for evidence. The answer's `not_shown` names what the app has open outside it.
+- `crop`: one region at full resolution, given in `crop` (`x`, `y`, `width`, `height`, in pixels of
+  the screen, such as an element's frame with some room around it), for a detail.
+- `screen`: everything on the screen, only when what is outside the window matters (the menu bar,
+  the Dock, another app).
+
+Every size, frame and distance is in pixels of the screen. `ui_look`'s `pixels_per_unit` is how
+many pixels one point takes, the unit the app and its design documents are written in: multiply a
+design's points by it before you compare.
 
 A fixture's shared base beside its directory (`_base`) goes with it, so it answers every read the
 fixture does not state and every page of the window loads. A fixture with a `clock.json` tells its
@@ -608,10 +622,12 @@ the other appearance), a small window or a specific size, or the change is to ho
 its appearance or window size:
 
 - **The target:** `ui_start_app` (plus the walkthrough's `api_fixtures`) draws the app in the
-  target's appearance. Open the windows the ticket changes and set each to the target size with
-  `ui_resize` and no size. Let each settle (step 4 below) and take a `ui_look` of it.
+  target's appearance. Open the windows the ticket changes and set each to the target's `width` and
+  `height` with `ui_resize`. Let each settle (step 4 below) and take a `ui_look` of it (`target:
+  "window"`).
 - **Status-bar menu:** when the ticket changes the status-bar menu, or a step reads it: open it
-  through `ui_menu_bar`, take a `ui_look`, then `ui_key` with `key: "escape"` to close it. Judge
+  through `ui_menu_bar`, take a `ui_look` with `target: "screen"` (the menu hangs from the menu bar,
+  outside the window) or a `crop` of it, then `ui_key` with `key: "escape"` to close it. Judge
   the menu from that picture, not only from its items.
 - **Another appearance or size, when the ticket is about it:** `ui_stop_app`, then start it again
   with that `appearance`, or resize to that size, and give both in the step.
@@ -689,14 +705,15 @@ step you proved, judge what the app shows.
    `api_fixtures`, never by setting the variable yourself: the app reads Symphony's API from those
    files instead of a running Symphony. When the walkthrough checks what the app sent or read
    (`api-requests.jsonl`, `api-reads.jsonl`), call `ui_requests` after the action and judge them.
-2. Once the window shows, and after every later start, call `ui_resize` with no size: every step,
+2. Once the window shows, and after every later start, call `ui_resize` with the QA target's `width`
+   and `height`: every step,
    picture and design check runs at the QA target size unless the ticket is about another. Name
    that size in each step's `viewport`. On every page a step visits, once it settled, call
    `ui_app_status`: a layout loop or a constraint crash in a large window shows there. A page
    where the app is not healthy (it exited, it hung, or it wrote a new crash report) fails the
    step: quote its problems, name the page and the window size, and list each one in
-   `findings`. When the app exits, call `ui_wait_for` for a few seconds before `ui_app_status`,
-   because macOS writes the crash report a few seconds after the crash. Symphony reports a pass
+   `findings`. When the app exits, call `ui_app_status` again after `ui_logs`:
+   macOS writes the crash report a few seconds after the crash. Symphony reports a pass
    that judged screens with no `ui_resize` call as `inconclusive`, and runs QA again.
 3. Open each window the ticket's walkthrough and acceptance criteria touch (menu items, buttons,
    Settings), using `ui_find` or `ui_look` to find elements and `ui_click` to act:
@@ -711,13 +728,14 @@ step you proved, judge what the app shows.
    - a step that reads rows below the fold or scrolls a list to its end (to load older rows):
      `ui_scroll` it to its end and `ui_look` again for the rows that appeared.
 4. Let every window settle before you judge it. A window can open at the right size and collapse
-   seconds later, so a check right after opening proves nothing: call `ui_wait_for` once the
-   window opens, never sleep in your shell; change focus once (press a different control, then
-   come back to the window under test); then `ui_wait_for` again and `ui_look` at that window.
+   seconds later, so a check right after opening proves nothing: call `ui_wait_for` with an
+   element the window must show once it opens, never sleep in your shell; change focus once (press a
+   different control, then come back to the window under test); then `ui_wait_for` it again and
+   `ui_look` at that window.
 5. Judge the settled window from the tree, not from the window frame alone:
    - the controls the ticket describes are present (text fields, labels, buttons), with sensible
      titles and values;
-   - content areas have a real size. A window whose content or scroll area is a few points tall,
+   - content areas have a real size. A window whose content or scroll area is a few pixels tall,
      or whose tree has no controls under the window, is empty even when the window frame looks
      normal.
    The tree shows what is there; how it looks is judged by sight in the Design check (step 7).
@@ -749,7 +767,7 @@ step you proved, judge what the app shows.
 8. **Nothing on screen to judge.** In an epic review that starts no app, because the epic changed
    none, there is no window to size. Outside an epic review, a change with nothing on screen to
    judge owes no target resize either: start the app, check it shows its first window with
-   `ui_look`, and answer {{status:pass}} with `"scope": "none"` and the reason.
+   `ui_look` (`target: "window"`), and answer {{status:pass}} with `"scope": "none"` and the reason.
 9. Call `ui_stop_app` when you are done. `ui_logs` returns what the app wrote to its output; quote
    the lines that bear on a step in that step's `details`.
 

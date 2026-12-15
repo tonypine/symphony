@@ -9,7 +9,7 @@ final class MacAppQAPlaybookTests: XCTestCase {
             macos_app:
               build: make -C macos app
               app: macos/build/App.app
-              window_width: 1_440  # the laptop
+              window_width_pixels: 1_440  # the laptop
               appearance: 'light'
             web:
               enabled: false
@@ -19,7 +19,7 @@ final class MacAppQAPlaybookTests: XCTestCase {
 
         """
 
-    private let configPlaybook = MacAppQAPlaybook(windowWidth: 1440, appearance: "light")
+    private let configPlaybook = MacAppQAPlaybook(windowWidthInPixels: 1440, appearance: "light")
 
     // MARK: Reading
 
@@ -28,14 +28,14 @@ final class MacAppQAPlaybookTests: XCTestCase {
     }
 
     func testMissingEmptyAndNullKeysReadAsSymphonysDefaults() throws {
-        let defaults = MacAppQAPlaybook(projectServer: ProjectServerSettings(), windowWidth: 2560, windowHeight: 1440, appearance: "dark")
+        let defaults = MacAppQAPlaybook(projectServer: ProjectServerSettings(), windowWidthInPixels: 5120, windowHeightInPixels: 2880, appearance: "dark")
         XCTAssertEqual(MacAppQAPlaybook(), defaults)
         for yaml in [
             "",
             "auto_review:\n  playbooks: {}\n",
             "auto_review:\n  playbooks:\n    macos_app:\n      build: make\n",
             "auto_review:\n  playbooks:\n    macos_app: ~\n",
-            "auto_review:\n  playbooks:\n    macos_app:\n      window_width: ~\n      appearance: null\n",
+            "auto_review:\n  playbooks:\n    macos_app:\n      window_width_pixels: ~\n      appearance: null\n",
         ] {
             XCTAssertEqual(try MacAppQAPlaybook.values(in: yaml), defaults, yaml)
         }
@@ -44,7 +44,7 @@ final class MacAppQAPlaybookTests: XCTestCase {
     func testRefusesValuesItCannotRead() {
         for (yaml, expected) in [
             ("auto_review:\n  playbooks: {macos_app: {}}\n", MacAppQAPlaybookError.notABlock("playbooks")),
-            ("auto_review:\n  playbooks:\n    macos_app:\n      window_height: soon\n", .unreadable(key: "window_height", value: "soon")),
+            ("auto_review:\n  playbooks:\n    macos_app:\n      window_height_pixels: soon\n", .unreadable(key: "window_height_pixels", value: "soon")),
             ("auto_review:\n  playbooks:\n    macos_app:\n      appearance: \"open\n", .unreadable(key: "appearance", value: "\"open")),
             ("auto_review:\n  playbooks:\n    macos_app:\n      appearance: \"\\q\"\n", .unreadable(key: "appearance", value: "\"\\q\"")),
         ] {
@@ -57,8 +57,8 @@ final class MacAppQAPlaybookTests: XCTestCase {
             "`playbooks:` in symphony.yml is not an indented block. Change the macOS app QA settings by hand."
         )
         XCTAssertEqual(
-            MacAppQAPlaybookError.unreadable(key: "window_height", value: "soon").errorDescription,
-            "`window_height: soon` in symphony.yml can't be read here. Change it by hand."
+            MacAppQAPlaybookError.unreadable(key: "window_height_pixels", value: "soon").errorDescription,
+            "`window_height_pixels: soon` in symphony.yml can't be read here. Change it by hand."
         )
     }
 
@@ -70,8 +70,8 @@ final class MacAppQAPlaybookTests: XCTestCase {
 
     func testChangesOnlyTheSettingsThatDiffer() throws {
         var new = configPlaybook
-        new.windowWidth = 1280
-        new.windowHeight = 800
+        new.windowWidthInPixels = 1280
+        new.windowHeightInPixels = 800
         let updated = try MacAppQAPlaybook.updating(config, from: configPlaybook, to: new)
 
         XCTAssertEqual(updated, """
@@ -79,10 +79,10 @@ final class MacAppQAPlaybookTests: XCTestCase {
             auto_review:
               playbooks:
                 macos_app:
-                  window_height: 800
+                  window_height_pixels: 800
                   build: make -C macos app
                   app: macos/build/App.app
-                  window_width: 1280  # the laptop
+                  window_width_pixels: 1280  # the laptop
                   appearance: 'light'
                 web:
                   enabled: false
@@ -97,31 +97,31 @@ final class MacAppQAPlaybookTests: XCTestCase {
 
     func testReadsAndWritesTheQATarget() throws {
         let defaults = MacAppQAPlaybook()
-        XCTAssertEqual([defaults.windowWidth, defaults.windowHeight], [2560, 1440])
+        XCTAssertEqual([defaults.windowWidthInPixels, defaults.windowHeightInPixels], [5120, 2880])
         XCTAssertEqual(defaults.appearance, "dark")
-        let yaml = "auto_review:\n  playbooks:\n    macos_app:\n      window_width: 1_440\n      window_height: ~\n      appearance: null\n"
+        let yaml = "auto_review:\n  playbooks:\n    macos_app:\n      window_width_pixels: 1_440\n      window_height_pixels: ~\n      appearance: null\n"
         let read = try MacAppQAPlaybook.values(in: yaml)
-        XCTAssertEqual(read, MacAppQAPlaybook(windowWidth: 1440))
+        XCTAssertEqual(read, MacAppQAPlaybook(windowWidthInPixels: 1440))
 
         var new = read
-        new.windowHeight = 900
+        new.windowHeightInPixels = 900
         new.appearance = "light"
         let updated = try MacAppQAPlaybook.updating(yaml, from: read, to: new)
         XCTAssertEqual(
             updated,
-            "auto_review:\n  playbooks:\n    macos_app:\n      window_width: 1_440\n      window_height: 900\n      appearance: light\n"
+            "auto_review:\n  playbooks:\n    macos_app:\n      window_width_pixels: 1_440\n      window_height_pixels: 900\n      appearance: light\n"
         )
         XCTAssertEqual(try MacAppQAPlaybook.values(in: updated), new)
         XCTAssertEqual(
-            try MacAppQAPlaybook.updating("", from: MacAppQAPlaybook(), to: MacAppQAPlaybook(windowWidth: 1280, appearance: "light")),
-            "auto_review:\n  playbooks:\n    macos_app:\n      window_width: 1280\n      appearance: light\n"
+            try MacAppQAPlaybook.updating("", from: MacAppQAPlaybook(), to: MacAppQAPlaybook(windowWidthInPixels: 1280, appearance: "light")),
+            "auto_review:\n  playbooks:\n    macos_app:\n      window_width_pixels: 1280\n      appearance: light\n"
         )
         for (value, appearance) in [("light", "light"), ("dark", "dark"), ("\"light\"", "light"), ("'dark'", "dark")] {
             let quoted = "auto_review:\n  playbooks:\n    macos_app:\n      appearance: \(value)\n"
             XCTAssertEqual(try MacAppQAPlaybook.values(in: quoted).appearance, appearance, value)
         }
         for (yaml, expected) in [
-            ("auto_review:\n  playbooks:\n    macos_app:\n      window_width: big\n", MacAppQAPlaybookError.unreadable(key: "window_width", value: "big")),
+            ("auto_review:\n  playbooks:\n    macos_app:\n      window_width_pixels: big\n", MacAppQAPlaybookError.unreadable(key: "window_width_pixels", value: "big")),
             ("auto_review:\n  playbooks:\n    macos_app:\n      appearance: dim\n", .unreadable(key: "appearance", value: "dim")),
             ("auto_review:\n  playbooks:\n    macos_app:\n      appearance: Dark\n", .unreadable(key: "appearance", value: "Dark")),
         ] {
@@ -132,7 +132,7 @@ final class MacAppQAPlaybookTests: XCTestCase {
     }
 
     func testInsertsTheSettingsAndTheSectionsAboveThem() throws {
-        let new = MacAppQAPlaybook(windowWidth: 1280, appearance: "light")
+        let new = MacAppQAPlaybook(windowWidthInPixels: 1280, appearance: "light")
         for yaml in ["workspaces:\n  root: ~/work\n", "auto_review:\n  playbooks: {}\n", "auto_review:\n  playbooks:\n    macos_app: ~\n"] {
             let updated = try MacAppQAPlaybook.updating(yaml, from: MacAppQAPlaybook(), to: new)
             XCTAssertEqual(try MacAppQAPlaybook.values(in: updated), new, updated)
@@ -140,7 +140,7 @@ final class MacAppQAPlaybookTests: XCTestCase {
     }
 
     func testRefusesToWriteUnderAnInlineSection() {
-        let new = MacAppQAPlaybook(windowWidth: 1280)
+        let new = MacAppQAPlaybook(windowWidthInPixels: 1280)
         XCTAssertThrowsError(try MacAppQAPlaybook.updating("auto_review: {playbooks: {}}\n", from: MacAppQAPlaybook(), to: new)) { error in
             XCTAssertEqual(error as? MacAppQAPlaybookError, .notABlock("auto_review"))
         }
@@ -164,7 +164,7 @@ final class MacAppQAPlaybookTests: XCTestCase {
 
         XCTAssertEqual(try file.readMacAppQAPlaybook(), configPlaybook)
         var new = configPlaybook
-        new.windowHeight = 900
+        new.windowHeightInPixels = 900
         new.projectServer.startCmd = "bin/server"
 
         let failed = try await file.writeMacAppQAPlaybook(new, from: configPlaybook) { _ in .failed("nope") }

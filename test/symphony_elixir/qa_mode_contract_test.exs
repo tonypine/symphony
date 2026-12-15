@@ -41,7 +41,7 @@ defmodule SymphonyElixir.QaModeContractTest do
     assert prompt =~ "The app logs its reads (GETs) to `#{contract.api_reads_log}` beside it"
     # The element report (TP-1677): the folder the app's QAMode.elementsFolder names, one file per process.
     assert contract.elements_folder == "elements"
-    assert prompt =~ "The app writes its element report (its named elements, their frames and its state) to `elements/<pid>.json` there, which `ui_look` reads with `app_report`."
+    assert prompt =~ "The app writes its element report (its named elements, their frames and its state) to `elements/<pid>.json` there, which `ui_look` reads with `app_report` and answers in pixels"
     swift = File.read!("macos/Sources/SymphonyBarCore/QAElementReport.swift")
     assert swift =~ ~s(public static let elementsFolder = "#{contract.elements_folder}")
     assert swift =~ ~s{appendingPathComponent("\\(pid).json")}
