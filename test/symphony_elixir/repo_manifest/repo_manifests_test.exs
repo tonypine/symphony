@@ -210,7 +210,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
     # code calls directly, read from this tree's compiled code, reaches the host jobs; a file it
     # reaches only through another, or never, does not.
     test "a change to what the runner calls directly reaches the host jobs, read from the compiled code", %{manifest: manifest} do
-      assert {:ok, graph} = DirectCalls.read_graph(File.cwd!())
+      assert {:ok, graph} = DirectCalls.read_graph(File.cwd!(), mix_env: Mix.env())
       called_by = DirectCalls.called_by(manifest, graph)
       reached = fn file -> manifest |> RepoManifest.reached_scenarios([file], called_by: called_by) |> Enum.map(& &1.id) end
       host_jobs = ~w(linux-host-e2e mac-host-e2e)

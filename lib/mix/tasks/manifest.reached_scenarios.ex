@@ -60,7 +60,7 @@ defmodule Mix.Tasks.Manifest.ReachedScenarios do
 
   defp called_by(manifest, repo) do
     if DirectCalls.any?(manifest) do
-      case DirectCalls.read_graph(repo) do
+      case DirectCalls.read_graph(repo, mix_env: Mix.env()) do
         {:ok, graph} -> DirectCalls.called_by(manifest, graph)
         {:error, reason} -> Mix.raise("What the map's direct_calls parts call could not be read: #{reason}")
       end

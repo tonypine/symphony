@@ -50,23 +50,32 @@ defmodule SymphonyElixir.RepoManifest.DirectCallsTest do
 
   describe "read_graph/2" do
     test "reads the graph mix xref wrote" do
-      run = fn "mix", ["xref", "graph", "--format", "json", "--output", output], [cd: "/repo", stderr_to_stdout: true] ->
+      run = fn "mix", ["xref", "graph", "--format", "json", "--output", output], [cd: "/repo", env: [], stderr_to_stdout: true] ->
         File.write!(output, Jason.encode!(@graph))
         {"Generated", 0}
       end
 
-      assert DirectCalls.read_graph("/repo", run) == {:ok, @graph}
+      assert DirectCalls.read_graph("/repo", run: run) == {:ok, @graph}
+    end
+
+    test "reads the build of the environment it is given" do
+      run = fn "mix", ["xref", "graph", "--format", "json", "--output", output], [cd: "/repo", env: [{"MIX_ENV", "test"}], stderr_to_stdout: true] ->
+        File.write!(output, Jason.encode!(@graph))
+        {"Generated", 0}
+      end
+
+      assert DirectCalls.read_graph("/repo", mix_env: :test, run: run) == {:ok, @graph}
     end
 
     test "a failed command, no file, or an answer that is no graph is an error, never an empty graph" do
       writing = fn content -> fn "mix", args, _opts -> File.write!(List.last(args), content) && {"", 0} end end
 
-      assert {:error, "mix xref graph exited with 1: ** (CompileError) boom"} = DirectCalls.read_graph(".", fn _cmd, _args, _opts -> {"** (CompileError) boom\n", 1} end)
-      assert {:error, "mix xref graph wrote no graph: " <> _reason} = DirectCalls.read_graph(".", fn _cmd, _args, _opts -> {"", 0} end)
-      assert DirectCalls.read_graph(".", writing.("not json")) == {:error, "mix xref graph's answer is not JSON"}
-      assert DirectCalls.read_graph(".", writing.(~s({"lib/a.ex": ["lib/b.ex"]}))) == {:error, "mix xref graph's answer is not a graph"}
-      assert DirectCalls.read_graph(".", writing.(~s({"lib/a.ex": {"lib/b.ex": 1}}))) == {:error, "mix xref graph's answer is not a graph"}
-      assert DirectCalls.read_graph(".", writing.(~s([1]))) == {:error, "mix xref graph's answer is not JSON"}
+      assert {:error, "mix xref graph exited with 1: ** (CompileError) boom"} = DirectCalls.read_graph(".", run: fn _cmd, _args, _opts -> {"** (CompileError) boom\n", 1} end)
+      assert {:error, "mix xref graph wrote no graph: " <> _reason} = DirectCalls.read_graph(".", run: fn _cmd, _args, _opts -> {"", 0} end)
+      assert DirectCalls.read_graph(".", run: writing.("not json")) == {:error, "mix xref graph's answer is not JSON"}
+      assert DirectCalls.read_graph(".", run: writing.(~s({"lib/a.ex": ["lib/b.ex"]}))) == {:error, "mix xref graph's answer is not a graph"}
+      assert DirectCalls.read_graph(".", run: writing.(~s({"lib/a.ex": {"lib/b.ex": 1}}))) == {:error, "mix xref graph's answer is not a graph"}
+      assert DirectCalls.read_graph(".", run: writing.(~s([1]))) == {:error, "mix xref graph's answer is not JSON"}
     end
   end
 end

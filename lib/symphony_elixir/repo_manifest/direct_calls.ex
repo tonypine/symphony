@@ -28,16 +28,20 @@ defmodule SymphonyElixir.RepoManifest.DirectCalls do
   def any?(%RepoManifest{parts: parts}), do: Enum.any?(parts, &(&1.reach == :direct_calls))
 
   @doc """
-  The direct dependency graph of the compiled code in `repo`, by `mix xref graph --format json`
-  (`run` runs it, `System.cmd/3` by default). `{:error, reason}` when the command fails or its
-  answer is not a graph.
+  The direct dependency graph of the compiled code in `repo`, by `mix xref graph --format json`.
+  `opts`: `:mix_env`, the build to read (the environment's own `MIX_ENV`, else Mix's default, by
+  default), so a caller whose build is compiled reads it with no compile of another; `:run`, how the
+  command runs (`System.cmd/3` by default). `{:error, reason}` when the command fails or its answer
+  is not a graph.
   """
-  @spec read_graph(Path.t(), runner()) :: {:ok, graph()} | {:error, String.t()}
-  def read_graph(repo, run \\ &System.cmd/3) do
+  @spec read_graph(Path.t(), keyword()) :: {:ok, graph()} | {:error, String.t()}
+  def read_graph(repo, opts) do
+    run = Keyword.get(opts, :run, &System.cmd/3)
+    env = for mix_env <- List.wrap(opts[:mix_env]), do: {"MIX_ENV", to_string(mix_env)}
     output = Path.join(System.tmp_dir!(), "xref-graph-#{System.unique_integer([:positive])}.json")
 
     try do
-      case run.("mix", ["xref", "graph", "--format", "json", "--output", output], cd: repo, stderr_to_stdout: true) do
+      case run.("mix", ["xref", "graph", "--format", "json", "--output", output], cd: repo, env: env, stderr_to_stdout: true) do
         {_printed, 0} -> decode(File.read(output))
         {printed, status} -> {:error, "mix xref graph exited with #{status}: #{String.trim(printed)}"}
       end

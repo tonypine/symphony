@@ -229,7 +229,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
   defp catalogs_of(%Part{catalog: %{} = own}, _parts), do: [catalog(own, nil)]
 
   defp catalogs_of(%Part{} = part, parts) do
-    shown = MapSet.new([part.id | used(part, Map.new(parts, &{&1.id, &1}), MapSet.new())])
+    shown = MapSet.new([part.id | used(part, Map.new(parts, &{&1.id, &1}), [])])
 
     for %Part{kind: :catalog, catalog: %{} = opening} = catalog <- parts,
         Enum.any?(catalog.catalogs, &MapSet.member?(shown, &1)),
@@ -237,11 +237,9 @@ defmodule SymphonyElixir.RepoManifest.Product do
         do: catalog(opening, catalog.id)
   end
 
-  # Every part `part` uses, at any depth.
+  # Every part `part` uses, at any depth; `seen` are the parts on the way to it.
   defp used(%Part{uses: uses}, by_id, seen) do
-    Enum.flat_map(uses, fn id ->
-      if MapSet.member?(seen, id) or not Map.has_key?(by_id, id), do: [], else: [id | used(by_id[id], by_id, MapSet.put(seen, id))]
-    end)
+    for id <- uses, id not in seen, %Part{} = used_part <- [Map.get(by_id, id)], reached <- [id | used(used_part, by_id, [id | seen])], do: reached
   end
 
   defp platforms_meet?(%Part{platforms: []}, _part), do: true

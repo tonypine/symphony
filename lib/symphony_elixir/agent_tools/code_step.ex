@@ -86,7 +86,7 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
   The events of `type` the session `context`'s run recorded in the current round of its `code`
   step (see the moduledoc), oldest first, each with its `payload` (atom keys).
   """
-  @spec round_events(map(), TicketRepo.ticket(), String.t()) :: [map()]
+  @spec round_events(map(), TicketRepo.ticket() | nil, String.t()) :: [map()]
   def round_events(%{report_buffer: buffer}, _ticket, type) when not is_nil(buffer) do
     reports = ReportBuffer.journal(buffer)
     round_start = reports |> Enum.with_index() |> Enum.filter(fn {report, _index} -> code_step_report?(report) end) |> List.last()

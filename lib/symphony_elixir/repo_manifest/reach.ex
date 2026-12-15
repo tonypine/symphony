@@ -140,14 +140,14 @@ defmodule SymphonyElixir.RepoManifest.Reach do
     end
   end
 
-  defp closure(ids, edges), do: closure(ids, edges, MapSet.new())
+  defp closure(ids, edges), do: closure(ids, edges, %{})
 
-  defp closure([], _edges, reached), do: MapSet.to_list(reached)
+  defp closure([], _edges, reached), do: Map.keys(reached)
 
   defp closure([id | rest], edges, reached) do
-    if MapSet.member?(reached, id),
+    if Map.has_key?(reached, id),
       do: closure(rest, edges, reached),
-      else: closure(Map.get(edges, id, []) ++ rest, edges, MapSet.put(reached, id))
+      else: closure(Map.get(edges, id, []) ++ rest, edges, Map.put(reached, id, true))
   end
 
   defp in_map_order(%RepoManifest{parts: parts}, ids) do
