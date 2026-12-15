@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner.AppEnvironment
+  alias SymphonyElixir.Runner.PortHolder
 
   setup do
     root = Path.join(System.tmp_dir!(), "app-environment-#{System.unique_integer([:positive])}")
@@ -323,12 +324,55 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
       # Asked as the host asks (no host agent here on macOS; /proc on Linux), or not named at all:
       # a held port all the same.
       assert {:error, {:port_held, "Server", ^port, _named_or_not}} = AppEnvironment.start([server], context.options)
-      assert {:error, {:port_held, "Server", ^port, nil} = unnamed} = AppEnvironment.start([server], context.options ++ [port_holder: fn _port -> {:error, :unreachable} end])
-      assert AppEnvironment.port_held_text(unnamed) =~ "is held by a process Symphony could not name"
+
+      assert {:error, {:port_held, "Server", ^port, {:unnamed, :unreachable}} = unnamed} =
+               AppEnvironment.start([server], context.options ++ [port_holder: fn _port -> {:error, :unreachable} end])
+
+      assert AppEnvironment.port_held_text(unnamed) =~
+               "is held by a process Symphony could not name: the host agent could not be asked (:unreachable)"
 
       # Nothing listening by the time it is asked: the start goes on (and here its ready check fails).
       assert {:error, "Server: was not ready" <> _rest} = AppEnvironment.start([server], context.options ++ [ready_timeout_ms: 600, port_holder: fn _port -> :none end])
       :gen_tcp.close(listener)
+    end
+
+    test "a holder the host agent could not name says why: an older agent, a refusal, no socket, an unreadable answer", context do
+      # Never accepted: each start's probe stays in its backlog, so the backlog outlasts the starts.
+      {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1}, backlog: 64)
+      {:ok, port} = :inet.port(listener)
+      on_exit(fn -> :gen_tcp.close(listener) end)
+      server = product("Server", %App{start: step("sleep 30"), foreground: true, ready: "http://localhost:#{port}/"})
+
+      unnamed = fn error ->
+        assert {:error, {:port_held, "Server", ^port, {:unnamed, ^error}} = held} =
+                 AppEnvironment.start([server], context.options ++ [port_holder: fn ^port -> {:error, error} end])
+
+        text = AppEnvironment.port_held_text(held)
+        assert text =~ "Server could not start: port #{port}, which its server needs, is held by a process Symphony could not name: "
+        text
+      end
+
+      assert unnamed.({:port_holder_refused, 404, ""}) =~
+               "the host agent does not answer /run/port-holder (HTTP 404), its build is older than this runner"
+
+      assert unnamed.({:port_holder_refused, 500, "boom"}) =~ "the host agent refused /run/port-holder (HTTP 500)"
+      assert unnamed.(:no_agent_socket) =~ "no host agent socket to ask"
+      assert unnamed.({:port_holder_unreadable, "x"}) =~ "the host agent's answer could not be read"
+      assert unnamed.(:timeout) =~ "the host agent could not be asked (:timeout)"
+
+      # Asked of a real host agent's socket, one from before it knew the question: it answers 404.
+      socket = Path.join(System.tmp_dir!(), "ae-#{System.unique_integer([:positive])}.sock")
+      on_exit(fn -> File.rm(socket) end)
+      serve_once(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 19\r\n\r\n404 page not found\n")
+
+      assert {:error, {:port_held, "Server", ^port, {:unnamed, {:port_holder_refused, 404, "404 page not found"}}} = held} =
+               AppEnvironment.start([server], context.options ++ [port_holder: &PortHolder.agent(&1, socket)])
+
+      assert AppEnvironment.port_held_text(held) =~ "(HTTP 404), its build is older than this runner"
+
+      # A holder with no reason at all keeps the plain words.
+      assert AppEnvironment.port_held_text({:port_held, "P", 1, nil}) ==
+               "P could not start: port 1, which its server needs, is held by a process Symphony could not name"
     end
 
     test "a port held by a live start of this runner is never stopped: the start names the product that holds it", context do
@@ -465,6 +509,23 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
       keeper ->
         keeper
     end
+  end
+
+  # A host agent on the unix socket `socket` that answers one request with `answer`.
+  defp serve_once(socket, answer) do
+    File.rm(socket)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+
+    acceptor =
+      spawn_link(fn ->
+        {:ok, connection} = :gen_tcp.accept(listener)
+        {:ok, _request} = :gen_tcp.recv(connection, 0)
+        :ok = :gen_tcp.send(connection, answer)
+        :gen_tcp.close(connection)
+        :gen_tcp.close(listener)
+      end)
+
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
   end
 end
 
