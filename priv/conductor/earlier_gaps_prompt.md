@@ -8,8 +8,9 @@ plan may have been written again since. Read `plan` as it stands and mark each g
 - `partly`: some of it is said and some of it is not. Say what is left.
 - `open`: the plan does not say it, or only says that it was taken care of.
 
-A gap that something is unproved closes only by a proof in this ticket (a test, or an extended
-scenario that runs the branch's build) or by a limit the plan states in its `limits`, saying what is
+A gap that something is unproved closes only by a proof in this ticket (a test, an extended
+scenario that runs the branch's build, or a QA check for appearance) or by a limit the plan
+states in its `limits`, saying what is
 not provable before the delivery and why. A plan that names another ticket or an owner to prove it
 leaves the gap `open`.
 

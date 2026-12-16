@@ -34,18 +34,20 @@ a PR.
 
 ### What a bug run does
 
-1. First, write a test that reproduces the bug: it follows `Steps to reproduce`,
-   asserts the `Expected` behaviour and fails on the current code the way
-   `Observed` describes. Run it and record the failing command and its output in
-   a `note` with `ticket_record` as the reproduction signal, before changing the code under
-   test.
+1. First, reproduce the bug. When `What gets an automated test, and how` gives it a
+   test, write that test: it follows `Steps to reproduce`, asserts the `Expected`
+   behaviour and fails on the current code the way `Observed` describes. Run it
+   and record the failing command and its output in a `note`
+   with `ticket_record` as the reproduction signal, before changing the code under
+   test. For any other bug, such as one of appearance, write no test: record a
+   screenshot or an output that shows it.
 2. When the steps do not reproduce the bug on the current default branch, do not
    fix blind: use the clarification escape hatch with one comment saying what you
    ran, on which commit, and what you saw. When no automated test can reach the
    bug (it needs a device or a real key), record the closest deterministic signal
    instead and say why in a `note` with `ticket_record`.
-3. Then fix the cause. The same test now passes and stays in the PR, next to the
-   fix, as the regression test.
+3. Then fix the cause. A test you wrote now passes and stays in the PR, next to
+   the fix.
 4. Name the root cause in a `note` with `ticket_record` and in the PR's `## This PR`.
 {%- elsif issue.labels contains "type:feature" %}
 
@@ -75,10 +77,10 @@ a PR.
 
 - One PR that meets every item under `Acceptance criteria`. Check each one off only with
   evidence: a test, a command's output or a screenshot.
-- A test for every criterion that code can check.
+- The tests `What gets an automated test, and how` asks for, and no others.
 - When the ticket has a `User walkthrough`, every step works end to end as
-  written, with the result it names. Cover every step code can drive with a test
-  in this PR, and record it on the step with `linear_record_walkthrough_proofs`
+  written, with the result it names. When a test in this PR covers a step, record
+  it on the step with `linear_record_walkthrough_proofs`
   (`Proved by: <test>`, never a check name): the step is then met by that test
   passing on the PR head, and QA links its result instead of walking it. QA walks
   a `Proved by: QA` step and a step no test covers. Anything under

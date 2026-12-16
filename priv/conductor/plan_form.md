@@ -26,6 +26,11 @@ The form of a plan:
   "size": {"tokens": <whole number>, "runs": <whole number>}
 }
 
+A `test` check is for something the list below names. A `qa_step` covers appearance: a `test` check
+about appearance is wrong.
+
+{{what_gets_tested}}
+
 `parts` is read when the facts hold a `map`. The plan keeps the `parts` the facts show on it when
 you leave them out; when they show none, the plan was written before plans named them, and you name
 them. It keeps its `limits` the same way; `[]` says there are none. A `setting` is always given

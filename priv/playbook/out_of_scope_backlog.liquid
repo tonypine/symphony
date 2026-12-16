@@ -50,9 +50,10 @@ and QA walks every step without one. Unit-level facts
 (keys, counters, error tuples) are acceptance criteria, not walkthrough steps.
 Shape each step when you write it:
 
-- A step that needs an environment QA lacks (a signed build, a device, real
-  credentials) needs an automated harness: say so under `## Acceptance criteria`,
-  so the implementer covers it with a test.
+- A step that gets a test (`What gets an automated test, and how`) and needs an
+  environment QA lacks (a signed build, a device, real credentials) needs an
+  automated harness: say so under `## Acceptance criteria`, so the implementer
+  covers it with a test.
 - A judgment by sight of what the user sees ends with `Proved by: QA`, so the
   implementer leaves it to QA, and so does a step that needs a QA tool QA has, or
   one a sibling ticket adds.

@@ -62,7 +62,7 @@ In this repository, a Director state fixture (a directory under `macos/Tests/Fix
 10. Record in a `note` with `ticket_record` what was unclear or confusing in the task.
     - Do not post any additional completion summary comment.
 11. Before the handoff push, sweep PR feedback and checks:
-    - Read the PR `Manual QA Plan` comment (when present) and use it to sharpen UI/runtime test coverage for the current change.
+    - Read the PR `Manual QA Plan` comment (when present) and use it to find what the current change still misses.
     - Run the full PR feedback sweep protocol.
 12. Then hand off: push the branch and open the PR (or update it). That push is the handoff signal; Symphony moves the ticket to `Code Review` itself.
     - Before the push, when the work changed what the ticket does (a part dropped, added or reshaped), write a new `brief.written` that says what it does now; the newest one replaces the brief.

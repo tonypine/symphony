@@ -35,7 +35,7 @@ description:
    `make check`, `make coverage`, `make all` or Dialyzer locally: CI is the
    gate for the full suite, the 100% coverage report and Dialyzer, and those
    runs are slow in a sandbox and load the shared host. Plan a test for every
-   new branch anyway. When CI's `coverage report` job finds a gap, treat it
+   new branch of Elixir code anyway. When CI's `coverage report` job finds a gap, treat it
    like any red check: add tests that exercise the missing branches. Reach for
    `mix.exs` `test_coverage` `ignore_modules` only for genuinely untestable I/O
    shims, never as a shortcut. `make all` stays an optional extra for a
