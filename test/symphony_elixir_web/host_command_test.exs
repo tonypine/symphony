@@ -214,6 +214,29 @@ defmodule SymphonyElixirWeb.HostCommandTest do
     assert Infrastructure.list_operator_sessions() == []
   end
 
+  test "a command Symphony can't start is refused, its end recorded and its text in no log", host do
+    down!(HostCommand.Carriers)
+    ask_for = fn -> cli(:post, "", %{host: host.name, command: "echo a-secret-text", person: "tony"}) |> refusal() end
+    log = capture_log(fn -> assert ask_for.() == "Symphony could not start the command, so it did not run: try again." end)
+    refute log =~ "a-secret-text"
+
+    assert [%{end_recorded: true, exit_status: 255, cause: "Symphony could not start the command, so it did not run: try again."}] =
+             Infrastructure.list_operator_sessions()
+  end
+
+  test "nor is its text logged when it starts and can't be sent to its host", host do
+    down!(CommandStream)
+    request = %{session_id: "ssh_none", host_id: host.id, command: "echo a-secret-text", time_limit_seconds: 5}
+    log = capture_log(fn -> assert {:error, "Symphony could not start the command" <> _rest} = HostCommand.start(request) end)
+    refute log =~ "a-secret-text"
+    assert GenServer.whereis(HostCommand.Carriers.name("ssh_none")) == nil
+  end
+
+  defp down!(child) do
+    on_exit(fn -> {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, child) end)
+    :ok = Supervisor.terminate_child(SymphonyElixir.Supervisor, child)
+  end
+
   test "Ctrl-C has the host stop the command; its output is dropped and its end recorded", host do
     {id, _sent} = start!(host, "sleep 900")
     agent(host, :post, id <> "/claim", %{claim: "c1"}) |> json_response(200)

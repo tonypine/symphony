@@ -322,12 +322,15 @@ command's exit status as the CLI's (`HostCommand`, `host_agent/internal/hostcomm
 `carry-host-command`, `host_agent/internal/hostcommandcli`, which the launcher runs). Only the control token starts
 one; no run, tool or Conductor has a way to. Requests are short and can be sent again, so a dropped connection loses and repeats nothing,
 and each side waits for the other to have room. A command is claimed once by the agent, so it never runs twice. Its
-process group is ended (SIGTERM, SIGKILL 5 s later) at its time limit (30 minutes unless given, a day at most), when the
+process group is ended (SIGTERM, SIGKILL 5 s later) at its time limit (30 minutes unless given, a day at most; one that
+ended by itself before it keeps its status and all its output, however slowly the person reads), when the
 CLI is interrupted or not heard for 15 s, when the agent can't reach Symphony for a minute, and when the agent stops; the
 person then reads why, and that part of the work may be done. On a host with systemd each command runs in a
-scope of its own, beside the agent's service: one the kernel kills for memory leaves the agent up, and what a command left in the
+scope of its own, beside the agent's service and described in the journal by its session id, never its text: one the kernel kills for memory leaves the agent up, and what a command left in the
 background outlives the agent's restarts (not the host's: what must survive that is a container or a unit). An agent that died with a
-command running ends it when it starts. An update of the agent waits for the
+command running ends it when it starts; should it never start, the command's own parent on the host
+(`symphony-agent bound-host-command`) kills the group 10 s past the limit, and leaves alone what a command that ended left
+running. A command Symphony can't start is refused and its session ended on the ledger, as one that did not run. An update of the agent waits for the
 commands going. The ledger holds who, when, the command's text, its exit status and why it was ended, and nothing of its input or
 output: a secret goes in on standard input, never in the command. There is no shell: asking for one is refused, as is an agent from before this.
 
