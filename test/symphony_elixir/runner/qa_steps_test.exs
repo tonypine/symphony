@@ -25,7 +25,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     assert options[:target] == {1440, 900}
     assert options[:base_branch] == "dev"
 
-    assert {:ok, sessions} = options[:open_base].(checkout, ["--shot-list", "{list}"])
+    assert {:ok, sessions} = options[:open_base].(checkout, manifest)
     assert UiSessions.pass_result(sessions).evidence == []
     # The base's pictures are in a folder of their own, which goes with its sessions.
     assert UiSessions.evidence_directory(sessions) == checkout <> "-evidence.qa-base"

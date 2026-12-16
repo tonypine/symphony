@@ -1079,7 +1079,9 @@ sandbox user's home, where the sandbox user, the agent's own tools and, on a mac
 user's app reach it. The prompts name the folder by a placeholder the runner fills. A pass starts with
 it empty; only a pass that goes on after a lost or restarted run keeps it. The folder MUST be removed
 when the pass ended, once its files are on the ticket; a run that was stopped or lost, or that a usage
-limit ended, leaves it for the pass that goes on.
+limit ended, leaves it for the pass that goes on. What an app prints is written beside that folder, not
+in it, since an app may print its secrets; every file of the pass that goes to the ticket, and every
+file `ticket_record` attaches from the sandbox, MUST have the values of the run's secrets taken out.
 
 A QA pass keeps its files and records what it found. The picture, tree and report of each QA tool are
 put in the artifact store as they are made, and every file an answer or the verdict names as evidence

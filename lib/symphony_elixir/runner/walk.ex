@@ -288,6 +288,7 @@ defmodule SymphonyElixir.Runner.Walk do
     base = if pid = context[:base_sessions], do: Task.async(fn -> UiSessions.close(pid, QaSteps.base_pass(context)) end)
     qa_pass = if pid = context[:ui_sessions], do: UiSessions.close(pid, pass_end(context))
     if base, do: end_task(base)
+    if context.kind == "qa", do: QaSteps.remove_base_evidence(context)
     Map.put(context, :qa_pass, qa_pass)
   end
 

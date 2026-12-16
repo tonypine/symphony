@@ -68,7 +68,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, UiPictureTarget, UiRedraw}
+  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, SecretRedaction, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -164,14 +164,17 @@ defmodule SymphonyElixir.Runner.UiTools do
   What the pass keeps as evidence (`SymphonyElixir.PhaseSteps.RemoteSink.keep_ui_evidence/2`): a
   `picture`, a `tree` or a `report` file, the `gaps` list so far, an environment `fault`,
   or a `note` the ticket should hold that is no fault. A file the adapter wrote on its host that did
-  not come back is `lost`, with why.
+  not come back is `lost`, with why. A file the agent wrote names its `source`, the file kept, and the
+  hash of what was read there (`contents`).
   """
   @type evidence :: %{
           required(:kind) => :picture | :tree | :report | :gaps | :fault | :note,
           required(:label) => String.t(),
           optional(:path) => Path.t(),
           optional(:lost) => String.t(),
-          optional(:bytes) => binary()
+          optional(:bytes) => binary(),
+          optional(:source) => Path.t(),
+          optional(:contents) => binary()
         }
 
   defstruct manifest: nil,
@@ -227,8 +230,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     File.mkdir_p!(evidence_directory)
 
     app_options =
-      [workspace: workspace, log_directory: evidence_directory, secrets: Keyword.get(options, :secrets, fn _name -> nil end), toolchain: Keyword.get(options, :toolchain)] ++
-        Keyword.get(options, :app_options, [])
+      [workspace: workspace, log_directory: QaEvidence.log_folder(evidence_directory), secrets: Keyword.get(options, :secrets, fn _name -> nil end), toolchain: Keyword.get(options, :toolchain)] ++
+        Keyword.get(options, :app_options, []) ++ [secret_values: secret_values(options)]
 
     %__MODULE__{
       manifest: Keyword.fetch!(options, :manifest),
@@ -246,6 +249,14 @@ defmodule SymphonyElixir.Runner.UiTools do
       window_wait_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms),
       redraw_wait_ms: Keyword.get(options, :redraw_wait_ms, @redraw_wait_ms)
     }
+  end
+
+  # The values of every secret the manifest names, a product's or a check's.
+  defp secret_values(options) do
+    manifest = Keyword.fetch!(options, :manifest)
+    of_apps = for %{app: %{secrets: secrets}} <- manifest.products, name <- secrets, do: name
+    of_checks = manifest.toolchains |> Enum.map(& &1.raw) |> RepoManifest.secret_names()
+    SecretRedaction.values(Enum.uniq(of_apps ++ of_checks), Keyword.get(options, :secrets, fn _name -> nil end))
   end
 
   @doc """
@@ -1767,7 +1778,20 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
+  # Every file the pass keeps passes here, so no secret the run was given goes to the ticket in one.
+  defp keep(state, evidence), do: %{state | evidence: [without_secrets(evidence, Keyword.fetch!(state.app_options, :secret_values)) | state.evidence]}
+
+  defp without_secrets(evidence, []), do: evidence
+  defp without_secrets(%{bytes: bytes} = evidence, values), do: %{evidence | bytes: SecretRedaction.redact_file(bytes, values)}
+
+  defp without_secrets(%{kind: :report, path: path} = evidence, values) do
+    case File.read(path) do
+      {:ok, bytes} -> Map.put(evidence, :bytes, SecretRedaction.redact_file(bytes, values))
+      {:error, _told_as_it_is_kept} -> evidence
+    end
+  end
+
+  defp without_secrets(evidence, _values), do: evidence
 
   # A file the agent wrote, inside the evidence folder, the workspace or `$TMPDIR` and at most
   # `@kept_file_max_bytes`, kept as a picture (by its extension) or a report, labelled by its path in
@@ -1777,7 +1801,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {:ok, label, root} <- agent_file(state, path),
          {:ok, %{bytes: bytes}} <- WorkspaceFile.read(root, label, @kept_file_max_bytes, "path") do
       kind = if String.downcase(Path.extname(label)) in @picture_extensions, do: :picture, else: :report
-      {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: bytes})}
+      {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: bytes, source: Path.join(root, label), contents: :erlang.md5(bytes)})}
     else
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -1827,10 +1851,12 @@ defmodule SymphonyElixir.Runner.UiTools do
 
       [{environment, health, code} | _rest] ->
         adapter_reports = Map.get(status, "crash_reports", [])
-        report = Path.relative_to(health.log, state.evidence_directory)
+        report = Path.basename(health.log)
         status = Map.merge(status, %{"state" => "crashed", "detail" => "#{health.product} exited with status #{code}", "crash_reports" => adapter_reports ++ [report]})
         state = Enum.reduce(adapter_reports, state, &keep_file(&2, entry, :report, &1))
         app_log = AppEnvironment.log_contents(environment, health.product)
+        # The name the status gives is a file the agent can read and name as evidence.
+        File.write!(Path.join(state.evidence_directory, report), app_log)
         {{:ok, status}, keep(state, %{kind: :report, label: report, bytes: app_log})}
     end
   end

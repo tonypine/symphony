@@ -33,6 +33,14 @@ defmodule SymphonyElixir.Runner.QaEvidence do
   def fill_prompt(list, folder) when is_list(list), do: Enum.map(list, &fill_prompt(&1, folder))
   def fill_prompt(value, _folder), do: value
 
+  @doc """
+  Where the pass's app environment writes what the apps print, beside the evidence `folder` and gone
+  with it: an app may print its secrets, so its log as it is stays out of the folder whose files go to
+  the ticket.
+  """
+  @spec log_folder(Path.t()) :: Path.t()
+  def log_folder(folder), do: folder <> "-app-logs"
+
   @doc "Empties the folder, for a pass that starts."
   @spec clear(Path.t()) :: :ok
   def clear(folder) do
@@ -43,7 +51,7 @@ defmodule SymphonyElixir.Runner.QaEvidence do
   @doc "Removes the folder, once the pass ended and its files are on the ticket."
   @spec remove(Path.t()) :: :ok
   def remove(folder) do
-    with {:error, reason, path} <- File.rm_rf(folder) do
+    for folder <- [folder, log_folder(folder)], {:error, reason, path} <- [File.rm_rf(folder)] do
       Logger.warning("The QA evidence folder #{folder} could not be removed: #{path}: #{:file.format_error(reason)}")
     end
 
@@ -64,17 +72,17 @@ defmodule SymphonyElixir.Runner.QaEvidence do
     for entry <- entries, is_binary(entry), path = path_in(folder, entry), path != String.trim(entry) or File.regular?(Path.join(folder, path)), uniq: true, do: path
   end
 
-  @doc "A verdict's arguments with each `evidence` entry that names a file of the folder by its path there, as the ticket keeps it."
-  @spec name_evidence(term(), Path.t()) :: term()
-  def name_evidence(%{} = map, folder) do
+  @doc "A verdict's arguments with each `evidence` entry named as `name` names it."
+  @spec name_evidence(term(), (String.t() -> String.t())) :: term()
+  def name_evidence(%{} = map, name) do
     Map.new(map, fn
-      {"evidence", entries} -> {"evidence", entries |> List.wrap() |> Enum.map(&if(is_binary(&1), do: path_in(folder, &1), else: &1))}
-      {key, value} -> {key, name_evidence(value, folder)}
+      {"evidence", entries} -> {"evidence", entries |> List.wrap() |> Enum.map(&if(is_binary(&1), do: name.(&1), else: &1))}
+      {key, value} -> {key, name_evidence(value, name)}
     end)
   end
 
-  def name_evidence(list, folder) when is_list(list), do: Enum.map(list, &name_evidence(&1, folder))
-  def name_evidence(value, _folder), do: value
+  def name_evidence(list, name) when is_list(list), do: Enum.map(list, &name_evidence(&1, name))
+  def name_evidence(value, _name), do: value
 
   @doc "Every `evidence` entry in a verdict's arguments."
   @spec evidence_entries(term()) :: [term()]

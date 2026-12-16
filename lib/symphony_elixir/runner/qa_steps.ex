@@ -193,10 +193,14 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   defp close_base(context, base_sessions) do
     result = UiSessions.close(base_sessions, base_pass(context))
-    QaEvidence.remove(base_evidence_folder(context))
+    remove_base_evidence(context)
     send(context.walker, {Walk, :base_sessions, nil})
     result
   end
+
+  @doc "Removes the folder of the base's pictures, which nothing keeps once the base's sessions are closed, whoever closed them."
+  @spec remove_base_evidence(map()) :: :ok
+  def remove_base_evidence(context), do: context |> base_evidence_folder() |> QaEvidence.remove()
 
   # The base's pictures are compared, never the pass's evidence, so they have a folder of their own.
   defp base_evidence_folder(context), do: context.evidence_folder <> @base_suffix

@@ -569,6 +569,26 @@ defmodule SymphonyElixir.Runner.McpTest do
       assert [%{"id" => "event-1"}] = ReportBuffer.remembered(context.buffer)
     end
 
+    test "a file that carries a secret of the manifest travels without it; a picture travels as it is", context do
+      name = "RUNNER_MCP_ATTACHED_#{System.unique_integer([:positive])}"
+      System.put_env(name, "attached-secret")
+      on_exit(fn -> System.delete_env(name) end)
+      log = Path.join(context.sandbox_workspace, "copy.txt")
+      File.write!(log, "token=attached-secret\n")
+      picture = Path.join(context.sandbox_workspace, "shown.png")
+      png = <<0x89, "PNG\r\n", 0x1A, "\n", "attached-secret">>
+      File.write!(picture, png)
+
+      %{run_api: run_api} = start_client(context, tool_result(~s({"event":{"id":"event-1"}})))
+      spec = %{@spec_map | "manifest" => %{"version" => 5, "toolchain" => %{"secrets" => [name]}}}
+      forward = Mcp.session_options(spec, "code", run_api: run_api, report_buffer: context.buffer, workspace: context.sandbox_workspace)[:forward_tool]
+
+      assert %{"success" => true} = forward.("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => [log, picture]})
+      assert_receive {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"artifact_files" => [%{"bytes" => sent}, %{"bytes" => sent_picture}]}}
+      assert Base.decode64!(sent) == "token=[redacted]\n"
+      assert Base.decode64!(sent_picture) == png
+    end
+
     test "a file outside both folders is refused in the sandbox, naming them, and nothing is sent", context do
       {:ok, workspace} = SymphonyElixir.PathSafety.canonicalize(context.sandbox_workspace)
       {:ok, tmp_dir} = SymphonyElixir.PathSafety.canonicalize(context.sandbox_tmp)

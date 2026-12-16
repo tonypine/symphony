@@ -38,15 +38,16 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   output (`log_lines/2`, `log_contents/2`, error messages) has the secrets' values redacted.
 
   What the commands print goes to one log file per product in `log_directory`
-  (`app-<product>.log`), which `ui_logs` reads and `ui_app_status` names as a crash report when a
-  started app exits. `app.services` are the host's, started beside the sandbox
+  (`app-<product>.log`), as they print it, secrets included, so the directory is none a pass's files
+  are kept from (`SymphonyElixir.Runner.QaEvidence.log_folder/1`). `ui_logs` reads it redacted,
+  and `ui_app_status` names a redacted copy as a crash report when a started app exits. `app.services` are the host's, started beside the sandbox
   (`SymphonyElixir.Runner.AppServices`): this module starts none.
   """
 
   alias SymphonyElixir.AgentEnv
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
-  alias SymphonyElixir.Runner.{PortHolder, Prepare, ToolHomes}
+  alias SymphonyElixir.Runner.{PortHolder, Prepare, SecretRedaction, ToolHomes}
 
   require Logger
 
@@ -196,7 +197,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       secret_values = Map.new(secrets, &{&1, read_secret.(&1)})
       values = Map.merge(env, secret_values)
       variables = Enum.map(values, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)
-      {:ok, unset_variables(Map.keys(values)) ++ variables, secret_values |> Map.values() |> Enum.reject(&(&1 == ""))}
+      {:ok, unset_variables(Map.keys(values)) ++ variables, SecretRedaction.values(secrets, read_secret)}
     else
       {:error, {:missing_secrets, missing}}
     end
@@ -332,10 +333,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     end
   end
 
-  defp redacted_log(started), do: started.log |> read_log() |> redact(started.secret_values)
-  defp redacted_tail(started), do: started.log |> tail() |> redact(started.secret_values)
-
-  defp redact(text, secret_values), do: Enum.reduce(secret_values, text, &String.replace(&2, &1, "[redacted]"))
+  defp redacted_log(started), do: started.log |> read_log() |> SecretRedaction.redact(started.secret_values)
+  defp redacted_tail(started), do: started.log |> tail() |> SecretRedaction.redact(started.secret_values)
 
   @doc """
   Runs `step` (a manifest step: `run`, optional `dir` and `env`) once in the sandbox, with the
