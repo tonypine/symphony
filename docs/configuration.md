@@ -264,7 +264,7 @@ entry owns, a removed path a part still claims).
   `platforms`, the `paths` it owns, what it `uses`, `runs_in` and `ships_with` or its `delivery`,
   its `build`, its `app` (how its app environment is prepared, started and known to be up, with its
   `services`), its `ui` by platform (the UI adapter QA drives it with, its `app_id`, and the
-  `launch_settings` a pass may start it in) and its `catalog`. A catalog part (`catalogs`) is never
+  `launch_settings` a pass may start it in, and its named `places`: what opens each and what proves it) and its `catalog`. A catalog part (`catalogs`) is never
   QA's subject.
 - `connections`: which part talks to which (`from`, `to`, `protocol`); a client's app starts the
   apps it connects to first.
@@ -3953,12 +3953,16 @@ pass's product: `qa_build` is a `ui_start_app` in the product's default launch s
 builds the change once per tree) then `ui_stop_app`, `qa_launch_app` a `ui_start_app` with the
 launch settings the product declares (`environment`, `api_fixtures`, `appearance`, `page`,
 `ticket`), `qa_check_app` a `ui_app_status`, `qa_quit_app` a
-`ui_stop_app`, and `qa_gallery` a `ui_catalog_list`, with no app started when the gallery's own program
+`ui_stop_app`, `qa_open_place` a `ui_open` of one of the app's places, `qa_check_places` the check of
+the places the change reaches, and `qa_gallery` a `ui_catalog_list`, with no app started when the gallery's own program
 answers; the gallery's pictures are drawn with the
 product's catalog, on the change and on its base. The agent steps' prompts are the host's
 (`priv/qa_steps/<kind>_host/`):
 
 - `symphony:qa_pre_checks`: the steps a recorded test proves, proved as recorded (nothing is read from CI);
+- `symphony:qa_places`: the app's named places (the manifest's `places`) the change reaches, by a
+  place's own entry or the files of its screen, each opened from another one and proved, with no agent;
+  with none reached it passes at once, and a failed one names each place that failed and why;
 - `symphony:qa_build`: the app Symphony built for the commit (`qa_build`); a failed build fails
   the step;
 - `symphony:qa_launch`: `qa_launch_app` on the default fixtures, at the QA target's window size and in
@@ -4008,7 +4012,11 @@ second run's answer counts; where the first answered `fail`, the review judges b
 ticket: the first says it ran on an app that stayed open, the second that it ran again on a fresh launch. A step that passed, or that needs what the pass lacks
 (`unprovable`), does not run again. A walk step whose plan check has a `setting` (a group: its first
 step's) gets the app in it: `environment: live`, or `environment: fixture` with the fixture as
-`api_fixtures`, its `window` size, its `appearance`, and its `page`, where the walk starts. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
+`api_fixtures`, its `window` size, its `appearance`, and where the walk starts. That is its `place`
+when the app declares places (`{"name": "ticket", "params": {"id": "SHOP-410"}}`): Symphony opens it
+and reads its proof on screen before the session starts. An app another step drove that does not get
+there is started anew once; one that still does not ends the step as an environment fault with the
+place, what is shown and a picture, with no session. An app with no places starts on the check's `page`. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
 that page of the window (`qa_launch_app`'s `page`), `{"ticket": "SHOP-410"}` that ticket's page
 (`ticket`), and both the ticket's page over that page, so a check about a ticket's page starts on it
 with no navigation. Grooming writes it that way, and an answer that gives free text is refused with

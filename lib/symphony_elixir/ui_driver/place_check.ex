@@ -38,7 +38,7 @@ defmodule SymphonyElixir.UiDriver.PlaceCheck do
         destination = Places.example(places[name])
 
         case app.open.(destination, state) do
-          {{:ok, _shown}, state} -> read_others(destination, places, app, problems, state)
+          {{:ok, _shown}, state} -> read_others(destination, names, places, app, problems, state)
           {failed, state} -> {add(problems, name, describe(failed)), state}
         end
       end)
@@ -46,20 +46,34 @@ defmodule SymphonyElixir.UiDriver.PlaceCheck do
     {for(name <- names, do: %{place: name, problem: problems[name]}), state}
   end
 
-  # Somewhere else than `first`; the only place of an app is opened from wherever the app starts.
+  # Somewhere else than `first`, that starts the app in no other settings; with no such place the app
+  # is opened from wherever it starts.
   defp leave(first, places, app, state) do
-    case Enum.find(Enum.sort(places), fn {name, place} -> name != first and first not in PlaceOpening.under(name, places) and place.params == %{} end) do
+    needed = [%{}, places[first].launch_settings]
+    elsewhere? = fn {name, place} -> name != first and first not in PlaceOpening.under(name, places) and place.params == %{} and place.launch_settings in needed end
+
+    case Enum.find(Enum.sort(places), elsewhere?) do
       {_name, elsewhere} -> elsewhere |> Places.example() |> app.open.(state) |> elem(1)
       nil -> state
     end
   end
 
-  defp read_others(%{name: name} = destination, places, app, problems, state) do
+  # A proof that holds here and is another place's is that place's problem, or this one's when the other
+  # is not checked.
+  defp read_others(%{name: name} = destination, names, places, app, problems, state) do
     case app.holding.(destination, state) do
       {{:ok, held}, state} ->
         allowed = [name | PlaceOpening.under(name, places)]
         not_its_own = for {other, _values} <- held, other not in allowed, do: other
-        {Enum.reduce(not_its_own, problems, &add(&2, &1, "its proof also holds on `#{name}`, so it does not tell the place apart")), state}
+
+        told =
+          Enum.reduce(not_its_own, problems, fn other, problems ->
+            if other in names,
+              do: add(problems, other, "its proof also holds on `#{name}`, so it does not tell the place apart"),
+              else: add(problems, name, "the proof of `#{other}` also holds on it, so that one does not tell the two apart")
+          end)
+
+        {told, state}
 
       {failed, state} ->
         {add(problems, name, "the app was on it, and the other places' proofs could not be read: #{describe(failed)}"), state}

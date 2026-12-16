@@ -838,7 +838,7 @@ ci:
     job: web-playwright
     source: ".github/workflows/ui-adapters-ci.yml web-playwright"
   - name: "ui adapters (macos: appium)"
-    trigger: "paths: adapters/macos-appium/**, macos/UITests/QaFixture/**, macos/UITests/project.yml, scripts/ci/register-only-build*, test/ui_adapters/fixtures/macos/**, and the shared adapter paths"
+    trigger: "paths: adapters/macos-appium/**, macos/UITests/QaFixture/**, macos/UITests/project.yml, scripts/ci/register-only-build*, test/ui_adapters/fixtures/macos/**, and the shared adapter paths; the Mac app's places by their entries and files (mix ui_places.check --list)"
     boxes: [tests]
     parts: [ui-adapters]
     workflow: .github/workflows/ui-adapters-ci.yml

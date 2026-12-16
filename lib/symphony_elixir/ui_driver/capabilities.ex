@@ -23,7 +23,7 @@ defmodule SymphonyElixir.UiDriver.Capabilities do
   @external_resource @schema_path
   @schema @schema_path |> File.read!() |> Jason.decode!()
   @key {__MODULE__, :resolved}
-  @runner_tools ~w(ui_wait_for ui_measure ui_write_workspace_file ui_keep_file)
+  @runner_tools ~w(ui_places ui_wait_for ui_measure ui_write_workspace_file ui_keep_file)
 
   @enforce_keys [:adapter, :protocol]
   defstruct [:adapter, :protocol, tools: %{}, bounds: %{}, requires: %{}]

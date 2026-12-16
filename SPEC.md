@@ -2701,6 +2701,23 @@ The QA agent:
   that appearance, a small window or a specific size, or the change is to how the app adapts to
   them). `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
+- A part's `ui` MAY name the app's places (`places`): each with its params, the launch settings it
+  cannot open without, the test data that holds its params' examples, one way to open it (`url`,
+  `deep_link`, `request` or `steps`) and a proof. Opening one MUST be the same on every platform:
+  Symphony's shared code opens it through the adapter's methods and answers the place only once its
+  proof is read on screen (an app's own answer to a request is never the proof), else an error of the
+  closed list with what was expected and what is shown. It MUST NOT start the app again unless the place
+  names launch settings the app does not run in, and then it says so.
+- A plan's new check on a client that declares places MUST name one (`setting.place`), and a place, a
+  param or a fixture folder that does not exist (nor is added by the change) MUST be refused when
+  the plan is written, naming the ones there are.
+- In a stepped pass Symphony MUST put the app on a check's place, at its window size and in its
+  appearance, and read the proof, before the step's session starts. An app another step drove that does
+  not get there is started anew once; one that still does not ends the step as an environment fault with
+  what is shown and its picture, with no session and never as a finding about the change.
+- The stepped pass's `symphony:qa_places` step opens, with no agent, every place the change reaches (its
+  entry, or a file of its screen), each from another one, and proves it: a proof that also
+  holds elsewhere fails. It names each place that failed and why.
 - A plan's new check whose `setting` names no window size, for a client with a window of its own, or no
   appearance, for one that declares any, MUST be refused when the plan is written, naming the ones the
   client declares. A stored check that names no size runs at the app's `minimum`, when it
