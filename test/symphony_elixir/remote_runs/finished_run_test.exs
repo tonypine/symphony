@@ -8,6 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
   alias SymphonyElixir.AgentRunnerProgressSupport.ProgressGitHub
 
   alias SymphonyElixir.{
+    DirectorMoves,
     Handoff,
     IdlePark,
     Pauses,
@@ -36,6 +37,31 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     :memory_tracker_update_issue_state_result,
     :memory_tracker_create_comment_result
   ]
+
+  # What a Director's move asks of the orchestrator, GitHub and the workspaces.
+  defmodule MoveOrchestrator do
+    use GenServer
+
+    def start_link(_arg), do: GenServer.start_link(__MODULE__, nil)
+
+    @impl true
+    def init(state), do: {:ok, state}
+
+    @impl true
+    def handle_call({:stop_running, _issue_id, _opts}, _from, state), do: {:reply, {:error, :not_running}, state}
+
+    @impl true
+    def handle_cast(_message, state), do: {:noreply, state}
+  end
+
+  defmodule MoveGitHub do
+    def fetch_activity(_pr_url, _opts), do: {:ok, %{state: "CLOSED"}}
+    def close(_pr_url, _opts), do: :ok
+  end
+
+  defmodule MoveWorkspace do
+    def remove_issue_workspaces_checked(_issue), do: :ok
+  end
 
   setup do
     Application.put_env(:symphony_elixir, :progress_agent_recipient, self())
@@ -353,6 +379,73 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       end)
     end
 
+    # Each move as the control API makes it, so the events it writes are the real ones (SY-46).
+    for {move, input} <- [
+          {:move, %{to: "Code Review"}},
+          {:backlog, %{}},
+          {:cancel, %{}},
+          {:restart, %{reason: "The approach is wrong"}}
+        ] do
+      test "ends at a person's #{move}: neither the gate nor the bound holds the ticket where it went" do
+        finished = finish_awaiting!(runner_opts: [wait_bound_ms: 400])
+        assert {_reason, :host_run_awaiting} = HostRunHold.reason("issue-progress")
+
+        capture_log(fn -> assert {:ok, _moved} = DirectorMoves.move(unquote(move), "TP-337", unquote(Macro.escape(input)), move_opts()) end)
+
+        assert_over(finished)
+      end
+    end
+
+    for {type, payload, state} <- [
+          {"ticket.moved", %{from: "In Progress", to: "Code Review"}, "Code Review"},
+          {"person.action", %{action: "move", move: "backlog", from: "In Progress", to: "Backlog"}, "Backlog"},
+          {"phase.entered", %{signal: "decision returned", from: "In Progress", to: "Rework"}, "Rework"}
+        ] do
+      test "of a run whose ticket a person moved to #{state} while it worked never starts to hold it" do
+        run_id = "run-moved-under"
+        sent = %{run_id: run_id, host_id: "hst_1", kind: "implementation"}
+        {:ok, _event} = TicketEvents.record("default", "issue-progress", "run.dispatched", sent, run_id: run_id, phase: "In Progress")
+        actor = if unquote(type) == "phase.entered", do: :machine, else: %{kind: :person, name: "Director"}
+        record_event!(unquote(type), unquote(Macro.escape(payload)), actor)
+
+        # Its end is still decided, as the run worked to its end.
+        ended = [start_head: "sha-old", head: "sha-new", pr_url: nil, run_id: run_id, runner_opts: [wait_bound_ms: 200]]
+        assert finish_remote_run!(unquote(state), ended) == :awaiting
+
+        assert HostRunHold.reason("issue-progress") == nil
+        refute_receive {:memory_tracker_comment, "issue-progress", _note}, 600
+      end
+    end
+
+    test "goes on through an Unblock in its phase and the move that sent the run, recorded late: its handoff is made once GitHub reports" do
+      run_id = "run-unblocked"
+      sent = %{run_id: run_id, host_id: "hst_1", kind: "implementation"}
+      {:ok, _event} = TicketEvents.record("default", "issue-progress", "run.dispatched", sent, run_id: run_id, phase: "In Progress")
+      director = %{kind: :person, name: "Director"}
+      record_event!("person.action", %{action: "restart", from: "Rework", to: "In Progress"}, director)
+      record_event!("person.action", %{action: "unblock", from: "In Progress", to: "In Progress"}, director)
+
+      pr_head("sha-old")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", handoff: "sha-new", run_id: run_id) == :awaiting
+      :ok = Pauses.stop({:ticket, "default", "issue-progress"}, DateTime.utc_now())
+      capture_log(fn -> assert {:ok, %{moved: false}} = DirectorMoves.move(:unblock, "TP-337", %{}, move_opts()) end)
+      assert {_reason, :host_run_awaiting} = HostRunHold.reason("issue-progress")
+
+      pr_head("sha-new")
+      assert FinishedRun.redecide_reported(%{head: "sha-new", pr_urls: []}, github: ProgressGitHub) == :ok
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "ends when the ticket enters a phase by a rule, or a person starts its next run on this Mac" do
+      finish_awaiting!()
+      record_event!("phase.entered", %{from: "In Progress", to: "CI Fix"}, :machine)
+      assert FinishedRun.awaiting() == []
+
+      finish_awaiting!()
+      record_event!("run.started_by_person", %{by: "director"}, %{kind: :person, name: "Director"})
+      assert FinishedRun.awaiting() == []
+    end
+
     test "ends its bound when a newer run of the ticket took over" do
       finish_awaiting!(runner_opts: [wait_bound_ms: 200])
       newer_run!()
@@ -360,6 +453,17 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       refute_receive {:memory_tracker_comment, "issue-progress", _note}, 600
     end
   end
+
+  defp assert_over(finished) do
+    assert HostRunHold.reason("issue-progress") == nil
+    assert FinishedRun.decide(finished, github: ProgressGitHub, wait_bound_ms: 0) == :skipped
+    refute_receive {:memory_tracker_comment, "issue-progress", "Symphony paused" <> _note}, 700
+    refute Enum.any?(Questions.open({:ticket, "default", "issue-progress"}), &(&1.title =~ "waited on GitHub"))
+  end
+
+  defp move_opts, do: [server: start_supervised!({DirectorMoves, name: :finished_run_moves}), orchestrator: start_supervised!(MoveOrchestrator), github: MoveGitHub, workspace: MoveWorkspace]
+
+  defp record_event!(type, payload, actor), do: {:ok, _event} = TicketEvents.record("default", "issue-progress", type, payload, actor: actor)
 
   defp newer_run! do
     payload = %{run_id: "run-newer", host_id: "hst_1", kind: "implementation"}

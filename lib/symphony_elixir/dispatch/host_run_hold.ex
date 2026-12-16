@@ -13,7 +13,8 @@ defmodule SymphonyElixir.Dispatch.HostRunHold do
     * The run's end waits on GitHub while its newest `run.awaiting` is open
       (`SymphonyElixir.RemoteRuns.FinishedRun.awaiting_of/1`) and an outside event ends it (`ends_on`
       GitHub's report or Linear's reset): Symphony decides that run again then, or once its wait is
-      over its bound, rather than starting another run of the ticket (`:host_run_awaiting`). A wait
+      over its bound, rather than starting another run of the ticket (`:host_run_awaiting`). A move,
+      restart or Start of the ticket ends the wait too (`FinishedRun.taken_over?/2`). A wait
       only the ticket's next run ends (`next_run`: CI passed or failed on its head, its pull request
       closed, review comments to answer) holds nothing: the ticket's phase dispatches that run.
 

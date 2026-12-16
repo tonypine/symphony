@@ -1072,6 +1072,12 @@ made in a task the orchestrator does not wait for, and the event keeps the time 
 transcript the store refuses (over the size cap, not JSON lines, gone) leaves the event without
 one, logged once; the run still records exactly one `run.ended`.
 
+On a host a pass works in the ticket's own clone, which keeps `qa-evidence/` after it. That folder is
+Symphony's, never the ticket's work: every run MUST have the clone's git ignore it before its first
+step, so no commit or push takes it and no fact of the run's end counts it, and a pass
+of any kind MUST start with it cleared of all but the files the repository tracks there, so nothing of
+an earlier pass is its evidence; only a pass that resumes a lost runner's agent session keeps it.
+
 A QA pass keeps its files and records what it found. Before its worktree is removed, every regular
 file it wrote under `qa-evidence/` is copied into the artifact store (`screenshot` for PNG and JPEG,
 otherwise `log`, `report` or `file`; a symlink is never followed), with each file it uploaded with
@@ -5409,7 +5415,10 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
   ends (`ends_on` `next_run`: CI passed or failed on the head, the pull request closed, review
-  comments to answer) holds nothing: the ticket's phase dispatches that run.
+  comments to answer) holds nothing: the ticket's phase dispatches that run. A move, restart or
+  cancel of the ticket by a person or the Conductor, out of the run's phase while it works or any since, and any phase the
+  ticket enters or run a person starts while the run's end waits, MUST end that wait: it neither holds
+  the ticket nor parks it in the phase it moved to.
 - A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome
   `lost`, applied as a runner's own report is: the spec is forgotten, the gate lifts and the run
   fails as any failed run does.
