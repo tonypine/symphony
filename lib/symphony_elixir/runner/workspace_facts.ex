@@ -20,7 +20,8 @@ defmodule SymphonyElixir.Runner.WorkspaceFacts do
 
   A QA pass writes its evidence in the same clone (`qa-evidence/`), and a later run of the ticket
   finds it there. It is Symphony's, never the ticket's work: every run has the clone's git ignore it
-  before its first step (`ignore_evidence/1`), so no commit takes it and no fact counts it.
+  before its first step (`ignore_evidence/1`), so no commit takes it and no fact counts it, and a QA
+  run starts with it cleared (`clear_evidence/1`).
   """
 
   require Logger
@@ -57,6 +58,20 @@ defmodule SymphonyElixir.Runner.WorkspaceFacts do
       true -> :ok
       {:error, reason} -> Logger.warning("QA evidence in #{workspace} is not ignored by git, so a commit can take it: #{inspect(reason)}")
     end
+  end
+
+  @doc """
+  Clears the QA evidence an earlier pass left in `workspace`'s clone, which is not the next pass's:
+  all but files the repository tracks there, whose removal the next coding run would commit. A pass
+  that goes on after a restart puts its own back after this (`SymphonyElixir.QaAgent.Steps`).
+  """
+  @spec clear_evidence(Path.t()) :: :ok
+  def clear_evidence(workspace) do
+    with {:error, reason} <- Git.run(["clean", "-ffdxq", "--", "qa-evidence"], workspace, nil) do
+      Logger.warning("The evidence an earlier QA pass left in #{workspace} could not be cleared: #{inspect(reason)}")
+    end
+
+    :ok
   end
 
   defp lines(path) do

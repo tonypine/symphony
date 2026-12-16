@@ -23,8 +23,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   an hour from its first `run.awaiting`): a run still undecided then is parked, as a run that
   changed nothing is. The bound is read from the record, so a restart keeps it: startup parks a run
   whose wait passed its bound while Symphony was stopped. A newer run of the ticket ends the wait, and
-  so does a person's or the Conductor's move of the ticket, or a person's Start: what comes after the
-  run is decided then (`taken_over?/2`).
+  so does anything that decides what comes next without it: a move, restart or cancel of the ticket
+  by a person or the Conductor, made while the run worked or since, and a phase the ticket entered or
+  a run a person started while it waits (`taken_over?/2`).
   While a run waits, its ticket is not dispatched (`SymphonyElixir.Dispatch.HostRunHold`), and a
   decision tells the orchestrator, which dispatches the ticket's next run at once
   (`SymphonyElixir.Orchestrator.request_refresh/2`).
@@ -53,8 +54,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @qa_kinds [:qa, "qa"]
 
   defguardp ticket?(repo_key, issue_id) when is_binary(repo_key) and is_binary(issue_id)
-  @take_overs ~w(ticket.moved run.started_by_person)
-  @types ~w(run.dispatched run.finished run.awaiting run.decided) ++ @take_overs
+  @moves ~w(ticket.moved ticket.cancelled)
+  @starts ~w(phase.entered run.started_by_person)
+  @types ~w(run.dispatched run.finished run.awaiting run.decided person.action) ++ @moves ++ @starts
   # A Linear failure that names no reset is tried again after this long.
   @linear_retry_ms 60_000
 
@@ -246,7 +248,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @doc """
   The newest run of the ticket `issue_id` while it waits, with when its wait started (`since`) and
   on what (`reason`, `head`): its newest `run.awaiting` is open, no `run.decided` closed it, no newer
-  run started and no one moved or started the ticket since the run ended. nil when the ticket has none, and when its events cannot be read.
+  run started and nothing took its ticket over (`taken_over?/2`). nil when the ticket has none, and when its events cannot be read.
   """
   @spec awaiting_of(String.t()) :: finished() | nil
   def awaiting_of(issue_id) when is_binary(issue_id) do
@@ -418,7 +420,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     due = DateTime.add(waiting.since, bound_ms(opts), :millisecond)
     # The difference drops what is under a millisecond: one more keeps the wake past the bound.
     Process.sleep(max(DateTime.diff(due, now(opts), :millisecond), 0) + 1)
-    waiting.issue_id |> awaiting_of() |> redecide_if_same_run(waiting, opts)
+
+    # A wait that ended without a decision (a newer run, a move) leaves what the run's tools remembered.
+    answer = waiting.issue_id |> awaiting_of() |> redecide_if_same_run(waiting, opts)
+    if answer == :skipped, do: CommentRegistry.forget_run(waiting.run_id)
   end
 
   defp complete_pending_reviewer_comments(finished) do
@@ -438,7 +443,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
       |> Map.put(:owed_note, owed_note)
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
-    if Map.get(finished, :reason) == reason and Map.get(finished, :head) == Map.get(payload, :head) do
+    if Enum.all?([:reason, :head, :owed_note], &(Map.get(finished, &1) == Map.get(payload, &1))) do
       :ok = HostRun.notify_end(finished.run_id, host_run_end(:awaiting, payload))
       :awaiting
     else
@@ -472,14 +477,25 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   defp decided?(events, run_id), do: newest(events, "run.decided", run_id) != nil
 
-  # The ticket was moved, or its next run started by a person, after the run ended: that is the
-  # decision, so the run holds the ticket no longer and no bound parks it in the phase it moved to.
+  # What comes after a waiting run was decided without it: a person or the Conductor moved, restarted
+  # or cancelled its ticket since the run was sent, or, since it waits, the ticket entered a phase
+  # (whoever moved it, a rule included) or a person started its next run. The run then holds the
+  # ticket no longer, and no bound parks it. A run whose end is not decided yet is never taken over:
+  # a move it ended under is what its decision reads. A decision that moved the ticket and waits on
+  # Linear for the rest records that wait after the move, so it stands.
   defp taken_over?(events, run_id) do
-    case newest(events, "run.finished", run_id) do
-      nil -> false
-      finished -> Enum.any?(events, &(&1.type in @take_overs and &1.seq > finished.seq))
+    case newest(events, "run.awaiting", run_id) do
+      nil ->
+        false
+
+      waiting ->
+        sent = newest(events, "run.dispatched", run_id) || newest(events, "run.finished", run_id)
+        Enum.any?(events, &((moved_by_hand?(&1) and &1.seq > sent.seq) or (&1.type in @starts and &1.seq > waiting.seq)))
     end
   end
+
+  defp moved_by_hand?(%{type: "person.action", payload: payload}), do: field(payload, :action) in ~w(move restart unblock)
+  defp moved_by_hand?(%{type: type}), do: type in @moves
 
   defp newest(events, type, run_id), do: events |> Enum.filter(&(&1.type == type and field(&1.payload, :run_id) == run_id)) |> List.last()
 

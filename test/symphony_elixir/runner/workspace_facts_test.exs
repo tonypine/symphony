@@ -68,7 +68,15 @@ defmodule SymphonyElixir.Runner.WorkspaceFactsTest do
       assert %{clean: true, unpushed_commits: 0, head: ^start_head} = WorkspaceFacts.leave(clone, outcome, start_head)
     end
 
-    assert File.exists?(Path.join(workspace, "qa-evidence/page-1.png"))
+    # The next pass clears it, but for a file the repository tracks, whose removal a run would commit.
+    File.write!(Path.join(workspace, "qa-evidence/README.md"), "kept")
+    git!(workspace, ["add", "-f", "qa-evidence/README.md"])
+    git!(workspace, ["commit", "-qm", "a tracked file"])
+    assert WorkspaceFacts.clear_evidence(workspace) == :ok
+    assert File.ls!(Path.join(workspace, "qa-evidence")) == ["README.md"]
+    assert git!(workspace, ["status", "--porcelain"]) == ""
+    git!(workspace, ["reset", "-q", "--hard", start_head])
+
     File.rm_rf!(Path.join(workspace, ".git/info"))
     assert WorkspaceFacts.ignore_evidence(workspace) == :ok
     assert File.read!(exclude) == "/qa-evidence/\n"
@@ -78,6 +86,9 @@ defmodule SymphonyElixir.Runner.WorkspaceFactsTest do
     File.write!(Path.join(workspace, ".git/info"), "")
     log = ExUnit.CaptureLog.capture_log(fn -> assert WorkspaceFacts.ignore_evidence(workspace) == :ok end)
     assert log =~ "is not ignored by git" and log =~ ":enotdir"
+
+    log = ExUnit.CaptureLog.capture_log(fn -> assert WorkspaceFacts.clear_evidence(Path.dirname(workspace)) == :ok end)
+    assert log =~ "could not be cleared"
   end
 
   test "a stopped run's work is committed in the sandbox only", %{clone: clone, start_head: start_head, workspace: workspace} do

@@ -115,7 +115,8 @@ defmodule SymphonyElixir.Runner.Walk do
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
              :ok <- prepared(prepare.(spec, options)),
-             :ok <- WorkspaceFacts.ignore_evidence(context.workspace) do
+             :ok <- WorkspaceFacts.ignore_evidence(context.workspace),
+             :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
           context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions()
@@ -125,6 +126,9 @@ defmodule SymphonyElixir.Runner.Walk do
 
     supervise(task, @prepare_step, context)
   end
+
+  defp clear_evidence(%{kind: "qa", workspace: workspace}), do: WorkspaceFacts.clear_evidence(workspace)
+  defp clear_evidence(_context), do: :ok
 
   # A QA pass drives each client on the platform of its pass.
   defp driven_manifest(manifest, "qa", spec), do: QaSteps.drive_on_pass_platforms(manifest, QaSteps.passes(spec))
