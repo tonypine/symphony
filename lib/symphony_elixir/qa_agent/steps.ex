@@ -358,9 +358,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
       gallery: nil,
       launch: nil,
       session: nil,
-      # The start of the app the last session drove, and what of this step's answer runs again on a
-      # fresh launch (`runs_again/3`).
-      driven: nil,
+      # The start of the launch step's app until a session is given one, and what of this step's answer
+      # runs again on a fresh launch (`runs_again/3`).
+      undriven: nil,
       again: nil,
       sessions: %{},
       offsets: %{},
@@ -660,7 +660,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp machine_passed(state, step) do
     cond do
-      runs?(step, @launch) -> %{state | launch: {:launched, Process.get(@app_key)}}
+      runs?(step, @launch) -> %{state | launch: {:launched, Process.get(@app_key)}, undriven: Process.get(@app_key)["pid"]}
       runs?(step, @quit) -> forget_app(state)
       runs?(step, @gallery) -> %{state | gallery: Process.delete(@gallery_key)}
       true -> state
@@ -802,8 +802,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp session_app(state, step, launch \\ %{}) do
     if MapSet.member?(state.app_steps, step.id) and not command_line?(state, walk_brief(state, step)) do
       session = launch_session(state, session_setting(state, step), launch)
-      state = record_app_failure(state, step, session)
-      %{state | session: session, driven: with({:launched, %{pid: pid}} <- session, do: pid)}
+      %{record_app_failure(state, step, session) | session: session, undriven: nil}
     else
       %{state | session: nil}
     end
@@ -841,8 +840,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
          :ok <- Process.sleep(Keyword.get(state.opts, :qa_launch_settle_ms, @launch_settle_ms)),
          {:ok, health} <- tool(state, "qa_check_app", %{"pid" => pid, "page" => "launch"}),
          :ok <- running(state, pid, health) do
-      # One no session drove since its launch (the launch step's own) is where its launch put it.
-      reused? = launched["reused"] == true and state.driven == pid
+      # The launch step's own app, which no session was given yet, is where its launch put it. Any other
+      # that ran before this session was driven by one, whoever started it.
+      reused? = launched["reused"] == true and pid != state.undriven
 
       {:launched,
        %{

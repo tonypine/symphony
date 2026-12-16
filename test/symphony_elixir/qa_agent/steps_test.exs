@@ -1890,6 +1890,25 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert ended =~ "`walk_2_fresh`"
     end
 
+    test "an app a session started itself, Symphony's launch having failed, stayed open for the next step", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      launched = {:ok, %{"pid" => 4242, "root" => 1}}
+      failed_launch = {:error, {:qa_tool, "app_not_started", "port taken"}}
+      # The driver counts the start the agent made when it hands that app on.
+      agents = {:ok, %{"pid" => 4242, "root" => 1, "reused" => true}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, failed_launch, agents, launched]}))
+      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
+      walks = %{"walk_1" => [{:write, FakeAgent.pass_answer()}], "walk_2" => [{:write, failed}], "walk_2_fresh" => [{:write, FakeAgent.pass_answer()}]}
+      answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
+
+      assert {:ok, _result} = run(ctx)
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "walk_2", "walk_2_fresh", "design_check", "review"]
+      prompts = Map.new(turns, &{&1.id, &1.prompt})
+      assert prompts["walk_1"] =~ "Symphony could not start it for this session"
+      assert prompts["walk_2"] =~ "it stayed open from the step before"
+    end
+
     test "a step that fails on its own launch, or passes or lacks something on any, runs once", ctx do
       failed = Map.put(FakeAgent.pass_answer(), :status, "fail")
       answers(%{"plan" => [{:write, plan([1, 2])}], "walk" => [{:write, failed}], "review" => [{:verdict, @fail}]})
