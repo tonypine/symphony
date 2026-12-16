@@ -35,7 +35,7 @@ MIX ?= mix
 ERL ?= erl
 QA_SYMPHONY := $(BUILD_DIR)/qa-symphony
 
-.PHONY: all build app bundle qa-app install run test e2e e2e-harness-test release-pair gallery build-gallery gallery-resources clean
+.PHONY: all build app bundle qa-app install run test e2e e2e-harness-test release-pair gallery gallery-program build-gallery gallery-resources clean
 
 all: app
 
@@ -115,7 +115,7 @@ qa-app:
 		{ printf '#!%s/bin/escript\n' "$$root"; tail -n +2 ../bin/symphony; } > "$(QA_SYMPHONY)"
 	chmod 755 "$(QA_SYMPHONY)"
 	$(MAKE) bundle SYMPHONY_ESCRIPT="$(QA_SYMPHONY)"
-	$(MAKE) build-gallery
+	$(MAKE) gallery-program
 	mkdir -p "$(APP)/Contents/Helpers"
 	cp "$(GALLERY)" "$(APP)/Contents/Helpers/SymphonyGallery"
 	codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) "$(APP)/Contents/Helpers/SymphonyGallery"
@@ -169,7 +169,7 @@ release-pair:
 # puts the fixtures it reads beside it (`gallery-resources`), since a QA host has no checkout.
 # `-disable-sandbox` lets the SwiftUI macros' plugin server run inside an agent sandbox.
 GALLERY := $(BUILD_DIR)/SymphonyGallery
-build-gallery:
+gallery-program:
 	swift build $(SWIFT_FLAGS) --product SymphonyBarUI
 	mkdir -p $(BUILD_DIR)
 	@# The libraries' modules and objects: SwiftPM's native build system (Xcode 26) puts them in
@@ -181,7 +181,10 @@ build-gallery:
 		-I "$$modules" -o $(GALLERY) \
 		Gallery/*.swift $$(ls Sources/SymphonyBar/*.swift | grep -v '/main.swift$$') \
 		$$objects
-	@# The built gallery, copied out of the checkout with its fixtures, still reads every story (TP-1520).
+
+# The gallery and its check: copied out of the checkout with its fixtures, it still reads every story (TP-1520). CI
+# runs it for every change; `make qa-app` builds the program alone, since the check draws every entry twice.
+build-gallery: gallery-program
 	sh Tests/gallery-portable-test.sh "$(GALLERY)"
 
 # What a built gallery reads, copied in the checkout's layout to $(GALLERY_RESOURCES) (Gallery/Files.swift): the
