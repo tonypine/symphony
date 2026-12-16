@@ -586,6 +586,22 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert design.prompt =~ ~s("screen": "Home")
     end
 
+    test "with no base to compare with, every picture is judged, and the step, the plan and the design check say so", ctx do
+      why = "it has no .symphony/manifest.yml"
+      gallery({:ok, FakeDriver.gallery_changed(%{"changed" => [], "new" => ["button-1-dark.png"], "same" => [], "no_base" => why})})
+      listed = {:ok, %{"entries" => [%{"id" => "Button"}], "no_base" => why}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(Application.get_env(:symphony_elixir, @tools), "qa_gallery", listed))
+      answers(%{"plan" => [{:write, plan([1, 2], %{screens: []})}], "review" => [{:verdict, @pass}]})
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+      turns = turns()
+      assert hd(turns).prompt =~ "hands the design check every picture: there is no base to compare with (the base cannot be drawn: #{why})"
+      design = Enum.find(turns, &(&1.id == "design_check"))
+      assert design.prompt =~ "There was no base to compare with (the base cannot be drawn: #{why})"
+      assert design.prompt =~ "- qa-evidence/button-1-dark.png"
+      assert List.last(turns).prompt =~ "There was no base to compare with: the base (commit base12345678) cannot be drawn: #{why}."
+    end
+
     test "a comparison that failed fails the step with its reason, and never hands the design check every entry", ctx do
       gallery({:error, {:qa_tool, "qa_gallery_no_base", "The base's app (commit base123) has no build to draw its Component Gallery with: it failed to build (exit 2)."}})
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})

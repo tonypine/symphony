@@ -28,7 +28,8 @@ The Component Gallery (the app's own views drawn from made-up inputs, built with
 - Symphony drew every entry of the gallery from the change's app and from its base's, at the QA
   target, and compared the pictures. The ones that changed, or that only the change has, are
   already in `qa-evidence/`, named below: judge each of those files, and only those. Call
-  `ui_catalog_list` for none of them, and judge no entry whose picture did not change. A picture is
+  `ui_catalog_list` for none of them, and judge no entry whose picture did not change. When the base
+  could not be drawn, the text below says so and every picture of the change is there. A picture is
   named `<component>-<state>-<n>.png` in lower case with dashes, `n` counting the pictures of one
   draw (`button-button-primary-1.png`); an entry drawn in several appearances names each before the
   number (`button-button-primary-dark-1.png`).

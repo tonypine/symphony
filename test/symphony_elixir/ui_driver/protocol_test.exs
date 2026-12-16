@@ -33,14 +33,15 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  # Version 4 speaks layout px, density apart, and takes a target on every look; 3 speaks
-  # pixels and uploads to Downloads; 2 spoke points and had put_file; 1 had no find limit.
-  test "speaks version 4 and accepts it alone" do
-    assert Protocol.version() == 4
-    assert Protocol.oldest_version() == 4
-    assert Protocol.accepts?(4)
-    refute Protocol.accepts?(3)
-    refute Protocol.accepts?(5)
+  # Version 5 draws a list of catalog entries in one call, where 4 drew one; 4 speaks layout px,
+  # density apart, and takes a target on every look; 3 speaks pixels and uploads to
+  # Downloads; 2 spoke points and had put_file; 1 had no find limit.
+  test "speaks version 5 and accepts it alone" do
+    assert Protocol.version() == 5
+    assert Protocol.oldest_version() == 5
+    assert Protocol.accepts?(5)
+    refute Protocol.accepts?(4)
+    refute Protocol.accepts?(6)
     refute Protocol.accepts?("2")
   end
 

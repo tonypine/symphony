@@ -2,9 +2,9 @@ import AppKit
 
 // The fixture as a component gallery, the contract a Symphony gallery keeps (SymphonyGallery's
 // GalleryLaunch): `--entries` prints the entries as JSON and exits; `--open <component> --variation
-// <state> --appearance light|dark` opens one entry, which the conformance pad names, in that appearance; `--shot <component> --variation <state>
-// [--width <points>] [--appearance light|dark] --out <folder>` draws one entry with no window into
-// <folder>/<component>-<state>-<appearance>.png and exits, failing on an entry it does not have.
+// <state> --appearance light|dark` opens one entry, which the conformance pad names, in that appearance;
+// `--shot-list <file>` draws the entries the file lists with no window, each into its own folder's
+// <component>-<state>-<appearance>.png, answers a line of JSON for each, and exits.
 enum GalleryEntries {
     struct Opened {
         let component: String
@@ -25,36 +25,48 @@ enum GalleryEntries {
         exit(0)
     }
 
-    static func drawShot(_ arguments: [String] = CommandLine.arguments) -> Never {
-        func value(after flag: String) -> String? {
-            guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
-            return arguments[index + 1]
-        }
-        guard let component = value(after: "--shot"), let out = value(after: "--out") else { fail("--shot needs a component and --out") }
-        let state = value(after: "--variation") ?? "default"
-        guard let entry = entries.first(where: { $0["id"] as? String == component }), (entry["variations"] as? [String] ?? []).contains(state) else {
-            fail("no entry \(component) in \(state)")
-        }
-        let width = value(after: "--width").flatMap(Double.init) ?? 320
-        let appearanceName = value(after: "--appearance") ?? "light"
-        _ = NSApplication.shared
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 80))
-        view.appearance = NSAppearance(named: appearanceName == "dark" ? .darkAqua : .aqua)
-        view.wantsLayer = true
-        let label = NSTextField(labelWithString: "\(component) \(state)")
-        label.frame = NSRect(x: 16, y: 30, width: width - 32, height: 20)
-        view.addSubview(label)
-        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fail("no bitmap") }
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else { fail("no PNG") }
-        let file = URL(fileURLWithPath: out).appendingPathComponent("\(component)-\(state)-\(appearanceName).png")
+    private struct ListedPicture: Decodable {
+        let component, state, appearance, out: String
+        let width: Double
+    }
+
+    static func drawList(_ arguments: [String] = CommandLine.arguments) -> Never {
+        guard let flag = arguments.firstIndex(of: "--shot-list"), arguments.indices.contains(flag + 1) else { fail("--shot-list needs a file") }
+        let listed: [ListedPicture]
         do {
-            try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
-            try png.write(to: file)
+            listed = try JSONDecoder().decode([ListedPicture].self, from: Data(contentsOf: URL(fileURLWithPath: arguments[flag + 1])))
         } catch {
             fail("\(error)")
         }
+        _ = NSApplication.shared
+        for picture in listed {
+            let answer = (try? JSONSerialization.data(withJSONObject: draw(picture))) ?? Data()
+            FileHandle.standardOutput.write(answer + Data("\n".utf8))
+        }
         exit(0)
+    }
+
+    private static func draw(_ picture: ListedPicture) -> [String: Any] {
+        guard let entry = entries.first(where: { $0["id"] as? String == picture.component }),
+              (entry["variations"] as? [String] ?? []).contains(picture.state)
+        else { return ["not_found": "no entry \(picture.component) in \(picture.state)"] }
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: picture.width, height: 80))
+        view.appearance = NSAppearance(named: picture.appearance == "dark" ? .darkAqua : .aqua)
+        view.wantsLayer = true
+        let label = NSTextField(labelWithString: "\(picture.component) \(picture.state)")
+        label.frame = NSRect(x: 16, y: 30, width: picture.width - 32, height: 20)
+        view.addSubview(label)
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return ["error": "no bitmap"] }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return ["error": "no PNG"] }
+        let file = URL(fileURLWithPath: picture.out).appendingPathComponent("\(picture.component)-\(picture.state)-\(picture.appearance).png")
+        do {
+            try FileManager.default.createDirectory(atPath: picture.out, withIntermediateDirectories: true)
+            try png.write(to: file)
+        } catch {
+            return ["error": "\(error)"]
+        }
+        return ["pictures": [file.path]]
     }
 
     private static func fail(_ message: String) -> Never {

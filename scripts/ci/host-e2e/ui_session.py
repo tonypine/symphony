@@ -19,7 +19,7 @@ import socket
 import sys
 import urllib.parse
 
-PROTOCOL = 4
+PROTOCOL = 5
 RELAY_PATH = "/run/ui-session"
 EVIDENCE_PATH = "/run/ui-session/evidence"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"

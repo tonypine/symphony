@@ -1,6 +1,6 @@
 {
   "adapter": "platform-tool",
-  "protocol": 4,
+  "protocol": 5,
   "tools": {
     "ui_start_app": { "status": "supported" },
     "ui_stop_app": { "status": "supported" },

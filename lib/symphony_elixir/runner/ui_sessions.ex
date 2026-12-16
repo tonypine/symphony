@@ -75,6 +75,13 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def start_app(server, arguments), do: GenServer.call(server, {:start_app, arguments}, :infinity)
 
   @doc """
+  Symphony's own draw of catalog entries (`SymphonyElixir.Runner.UiTools.draw_entries/2`), kept as
+  evidence no more than `call_tool_unkept/3`'s are.
+  """
+  @spec draw_entries(GenServer.server(), map()) :: UiTools.tool_result()
+  def draw_entries(server, arguments), do: GenServer.call(server, {:draw_entries, arguments}, :infinity)
+
+  @doc """
   The `qa_verdict` the agent recorded since the last take, read as `SymphonyElixir.QaAgent.Verdict.from_map/1`
   reads it, and forgets it: a stepped pass takes the review's verdict after its turn, and a verdict
   any other turn recorded is not the pass's. Nil when none was recorded.
@@ -146,6 +153,12 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   def handle_call({:call_tool_unkept, name, arguments}, _from, state) do
     {result, tools} = UiTools.call(name, arguments, state.tools)
+    {_evidence, tools} = UiTools.take_evidence(tools)
+    {:reply, result, %{state | tools: tools}}
+  end
+
+  def handle_call({:draw_entries, arguments}, _from, state) do
+    {result, tools} = UiTools.draw_entries(arguments, state.tools)
     {_evidence, tools} = UiTools.take_evidence(tools)
     {:reply, result, %{state | tools: tools}}
   end

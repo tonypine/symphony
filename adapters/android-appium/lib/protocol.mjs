@@ -9,7 +9,7 @@
 import { createInterface } from "node:readline";
 import { AdapterError, errorObject } from "./errors.mjs";
 
-export const PROTOCOL = 4;
+export const PROTOCOL = 5;
 
 // The notification Symphony cancels a request with (protocol.schema.json, cancel): params {id}.
 export const CANCEL = "$/cancel";
