@@ -96,8 +96,10 @@ struct PullRequestPageView: View {
         case .loading, .page:
             ScrollView {
                 PullRequestPageBody(screen: screen, actions: actions, width: width)
+                    .pageScrollInset()
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .pageScrollContent()
         default:
             PullRequestPageBody(screen: screen, actions: actions, width: width)
         }
@@ -232,7 +234,7 @@ struct PullRequestPageBody: View {
                 .frame(maxWidth: sideBySide ? Self.sideColumnWidth : .infinity, alignment: .topLeading)
             }
         }
-        .padding(DesignTokens.Space.s5)
+        .padding(.vertical, DesignTokens.Space.s5)
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

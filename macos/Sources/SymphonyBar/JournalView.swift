@@ -237,7 +237,9 @@ struct JournalView: View {
                         list { id in
                             withAnimation(reduceMotion ? nil : .standard) { proxy.scrollTo(JournalSection<EmptyView>.rowID(id), anchor: .center) }
                         }
+                        .pageScrollInset()
                     }
+                    .pageScrollContent()
                 }
             } else {
                 list { _ in }
@@ -256,7 +258,6 @@ struct JournalView: View {
                 show: { id in reveal(id, scrollTo: scrollTo) }, hover: { highlighted = $0 }, openMention: openMention
             )
         }
-        .padding(.horizontal, DesignTokens.Space.s5)
         .padding(.bottom, DesignTokens.Space.s5)
         .frame(maxWidth: .infinity, alignment: .top)
     }

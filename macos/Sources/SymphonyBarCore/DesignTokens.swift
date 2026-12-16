@@ -547,6 +547,15 @@ public enum DesignTokens {
         public static let s10: Double = 40
     }
 
+    /// The page's one base padding (SY-46, the Director's decision of 16 December): everything left-aligned on a page
+    /// of the window (its control bar's panel, an inner menu's rows, its headings and content) starts `--space-8` from
+    /// the page column's leading edge, and so does the window bar's sidebar toggle glyph. The window draws every page in
+    /// the one page container (`PageContainer` in the design system), which alone owns this padding: no page pads its
+    /// own sides, and a page that centres a column of a maximum width centres it inside the container.
+    public enum Page {
+        public static let inset = Space.s8
+    }
+
     /// The reading measure (§3.4, `--measure` and `--measure-narrow`): no line of reading text runs past 68
     /// characters, 52 for help lines. A character is the width of the font's "0" (CSS `ch`); the app's
     /// `Measure.width(_:for:)` turns them into points.
@@ -1410,8 +1419,8 @@ public enum DesignTokens {
         public static let summaryInset = Space.s1
         /// Room left between what narrows and what acts.
         public static let sidesGap = Space.s3
-        /// The bar's distance from the page's sides and from the window bar above it.
-        public static let pageInset = Space.s6
+        /// The bar's distance from the window bar above it and the page under it; its sides are the page's padding
+        /// (`Page.inset`), from the page's wrapper.
         public static let pageGap = Space.s3
         public static let glass = Glass.glass
         public static let elevation = Elevation.level1
@@ -1423,21 +1432,26 @@ public enum DesignTokens {
         public static func summaryBeside(width: Double) -> Bool { width >= summaryBesideWidth }
     }
 
-    /// The window's own bar (`.win-bar`, TP-1496): glass over the page's top, a hairline under it.
+    /// The window's own bar (`.win-bar`, TP-1496, SY-46): transparent over the window's backdrop with a hairline under
+    /// it, above the page, which starts under the hairline.
     public enum WindowBar {
         /// `height: 44px`.
         public static let height: Double = 44
-        /// `padding: 0 var(--space-4) 0 var(--space-3)`.
-        public static let leadingPadding = Space.s3
+        /// `padding: 0 var(--space-4) 0 …`: the leading side puts the sidebar toggle's glyph at the page's padding.
         public static let trailingPadding = Space.s4
         /// The window's close, minimize and zoom buttons end 70 pt from its leading edge. With the sidebar hidden the
-        /// bar runs under them, so its first control starts `--space-2` after the zoom button instead.
+        /// bar runs under them, so its first control starts `--space-2` after the zoom button at the least.
         public static let windowButtonsEnd: Double = 70
+        /// The least leading padding beside the sidebar folded to its glyphs (TP-1498), narrower than the window's
+        /// buttons: clear of the zoom button by `--space-2`.
+        public static let foldedMinimum = windowButtonsEnd + Space.s2 - Sidebar.collapsedWidth
 
-        /// The bar's leading padding: the catalog's `--space-3` beside the sidebar; beside the sidebar folded to its glyphs
-        /// (TP-1498), which is narrower than the window's buttons, clear of the zoom button by `--space-2`.
-        public static func leading(sidebarShown: Bool) -> Double {
-            sidebarShown ? leadingPadding : max(leadingPadding, windowButtonsEnd + Space.s2 - Sidebar.collapsedWidth)
+        /// The bar's leading padding (SY-46): the sidebar toggle's glyph, `glyphInset` inside its button, starts at the
+        /// page's one padding (`Page.inset`) from the bar's leading edge, on every page and at every width: the bar
+        /// never follows a page's centred column. Beside the folded sidebar, clearing the window's buttons wins.
+        public static func leading(sidebarShown: Bool, glyphInset: Double) -> Double {
+            let aligned = max(0, Page.inset - glyphInset)
+            return sidebarShown ? aligned : max(aligned, foldedMinimum)
         }
         /// `gap: var(--space-2)` between its controls.
         public static let gap = Space.s2
@@ -1453,7 +1467,6 @@ public enum DesignTokens {
         /// `.with-count .count { top: -3px; right: -5px }`: the Inbox's count over its icon's corner.
         public static let countTop: Double = -3
         public static let countTrailing: Double = -5
-        public static let glass = Glass.glass
         public static let control = Control.medium
         public static let sidebarSymbol = "sidebar.left"
         public static let backSymbol = "chevron.left"
@@ -1606,7 +1619,6 @@ public enum DesignTokens {
     public enum RunsPage {
         public static let maxWidth: Double = 1320
         public static let top = Space.s6
-        public static let sides = Space.s8
         public static let bottom = Space.s10
         /// Between the Save bar and the panel.
         public static let gap = Space.s4
@@ -1655,7 +1667,6 @@ public enum DesignTokens {
         public static let columnGap = Space.s8
         public static let mainMaxWidth: Double = 1040
         public static let top = Space.s6
-        public static let sides = Space.s8
         public static let bottom = Space.s10
         public static let cardGap = Space.s2
         public static let groupGap = Space.s6
@@ -1682,7 +1693,6 @@ public enum DesignTokens {
         public static let listWidth: Double = 300
         public static let columnGap = Space.s8
         public static let top = Space.s6
-        public static let sides = Space.s8
         public static let bottom = Space.s10
         public static let cardGap = Space.s2
         /// Between the list and Add Repo… under it.
@@ -1801,8 +1811,6 @@ public enum DesignTokens {
         public static let slots = 1...6
 
         // The page (`.pq-top`, `.pq-queue`, `.pq-head`, `.pq-filters`, `.pq-mini` in page.css).
-        /// The page's gutter, both sides: the cards and the queue's rows share it.
-        public static let gutter = Space.s8
         public static let pageTop = Space.s6
         /// Above the Queue's head.
         public static let queueTop = Space.s8
@@ -2533,9 +2541,10 @@ public enum DesignTokens {
         /// A text field's width at a row's trailing end (a path, a name, a model), and a pair's (a variable's name
         /// and value) on a line of its own (TP-1576).
         public static let fieldWidth: Double = 280
-        /// A page of settings: its groups at most this wide, this far from the page's edges (TP-1576).
+        /// A page of settings: its groups at most this wide (TP-1576), the page's padding (`Page.inset`) from its sides.
         public static let pageMaxWidth: Double = 760
-        public static let pageInset = Space.s6
+        /// Above and under a page of settings's groups, and between them and the section list beside them.
+        public static let pageGap = Space.s6
         /// A preview inside a group (the step list as `symphony workflow preview` prints it): its least and most height.
         public static let previewMinHeight: Double = 80
         public static let previewMaxHeight: Double = 260
@@ -2745,8 +2754,11 @@ public enum DesignTokens {
     public enum Layout {
         /// The window opens at its minimum: a 1440 × 900 pt MacBook screen with room for Stage Manager beside it.
         public static let windowWidth: Double = 1440
-        /// Home's two lists are at most this wide, centred on a wide window (`.home`).
+        /// Home's two lists are at most this wide with the page's padding on their sides, centred on a wide window
+        /// (`.home`).
         public static let homeMaxWidth: Double = 1480
+        /// Home's content inside the page container: its column less the page's padding on each side.
+        public static let homeContentMaxWidth: Double = homeMaxWidth - 2 * Page.inset
         public static let windowHeight: Double = 900
         public static let minWindowWidth: Double = 1440
         public static let minWindowHeight: Double = 900

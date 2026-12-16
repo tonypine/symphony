@@ -1,6 +1,8 @@
 // The window's own bar and its breadcrumb (TP-1496), as the catalog's Window section draws them (`winToolbar` in
 // `docs/design/catalog/stories.js`): the bar on Home, on Work with either tab, and on a ticket's page, with Find a
 // ticket at rest and with the keyboard; the breadcrumb in each of its forms. The gallery draws each in light and dark.
+// The bar is transparent on the window's backdrop, its sidebar toggle's glyph at the page's one padding (SY-46), 32 pt
+// from the page column's edge on every page and at every width.
 import SwiftUI
 import SymphonyBarCore
 import SymphonyBarUI
@@ -19,7 +21,7 @@ let ticketNoEpicCrumbs = WindowBreadcrumb(place: .ticket("TP-1382"), shownFrom: 
 let pullRequestCrumbs = WindowBreadcrumb(place: .pullRequest(PullRequestPlace(repoKey: "symphony", number: 448)), shownFrom: .tickets)
 
 /// A bar story: the bar at `breadcrumb`, Work's switch on `workTab` when given, Find a ticket in `find`'s state, the
-/// Inbox's count in idle grey unless `countsCurrent` (a late Symphony's last answer, TP-1562).
+/// Inbox's count in idle grey unless `countsCurrent` (a late Symphony's last answer, TP-1562), on the window's backdrop.
 @MainActor
 func windowBarStory(
     _ breadcrumb: WindowBreadcrumb, workTab: SymphonyView? = nil, canGoBack: Bool = false, inboxShown: Bool = false,
@@ -37,8 +39,34 @@ func windowBarStory(
     return AnyView(
         WindowBar(controls, actions: WindowBarActions(), findText: .constant(""), findDrawnAs: find, workSwitch: workSwitch) { EmptyView() }
             .frame(width: windowBarStoryWidth)
+            .windowBackdrop()
     )
 }
+
+/// The window bar over a page in the page container (SY-46): the toggle's glyph, a control bar's panel and a heading
+/// start at the one page padding, the container's.
+@MainActor
+func pageContainerStory(sidebarShown: Bool = true) -> AnyView {
+    AnyView(
+        VStack(alignment: .leading, spacing: 0) {
+            WindowBar(
+                WindowBarControls(sidebarShown: sidebarShown, breadcrumb: homeCrumbs), actions: WindowBarActions(), findText: .constant("")
+            ) { EmptyView() }
+            PageContainer {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
+                    ControlBar("Page controls") { Text("All repos") }
+                    Text("Recently done").font(.title3.weight(.semibold))
+                    Text("A page's content starts where the toggle's glyph does.").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(width: windowBarStoryWidth, height: pageContainerStoryHeight, alignment: .topLeading)
+        .windowBackdrop()
+    )
+}
+
+/// The page container story's height: the bar, a control bar and two lines.
+let pageContainerStoryHeight: CGFloat = 180
 
 /// Every story of the two entries.
 @MainActor
@@ -66,6 +94,9 @@ let windowStories: [ComponentStory] = {
         bar("ticket-page-sidebar-hidden") { windowBarStory(ticketCrumbs, canGoBack: true, sidebarShown: false) },
         bar("ticket-page-symphony-late") { windowBarStory(ticketCrumbs, canGoBack: true, countsCurrent: false) },
         bar("work-tickets-symphony-late") { windowBarStory(workCrumbs, workTab: .tickets, canGoBack: true, countsCurrent: false) },
+        ComponentStory(
+            component: "window-bar", id: "page-container", title: "Window bar", width: windowBarStoryWidth, height: pageContainerStoryHeight
+        ) { pageContainerStory() },
         crumbs("destination", homeCrumbs),
         crumbs("ticket-page", ticketCrumbs),
         crumbs("ticket-page-link-hover", ticketCrumbs, hovered: 0),

@@ -93,8 +93,9 @@ inconclusive. Your job is to get this ticket a real QA result without the person
   `route`) and what the person already answered (`ticket.answers`).
 - If the same cause repeats, another identical pass is waste.
 - Choose `{"to": "rework", "finding": ...}` when a change to the pull request can make the step
-  provable: a test seam, a fixture, a stand-in, a flag QA can set, or a named automated test that
-  proves a step no QA tool can reach (then say the walkthrough step should name that test). Write
+  provable: a test seam, a fixture, a stand-in, a flag QA can set, or, for what the list
+  below names, an automated test that proves a step no QA tool can reach (then say the
+  walkthrough step should name that test). Write
   the finding as the concrete thing to build, and the instructions as how to build it.
 - When the newest pass says the plan does not say how to open the app, name what it lists: give each
   check its `setting` with the `window` and the `appearance` it is about, from what the app declares,

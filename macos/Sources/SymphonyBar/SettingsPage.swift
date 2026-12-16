@@ -39,6 +39,11 @@ final class SettingsPage: ObservableObject {
     /// Infrastructure page also show.
     var address: SymphonyAddressModel?
 
+    /// Reads the form: the app's own settings and secrets, or a test's.
+    var readForm: (SecretsReader, @escaping () -> Void) -> SettingsViewModel = { secrets, changed in
+        SettingsViewModel(secrets: secrets, onSecretsChanged: changed)
+    }
+
     /// The form shown, nil until the page is first shown in this window.
     @Published private(set) var model: SettingsViewModel?
     /// The section the page shows.
@@ -84,7 +89,7 @@ final class SettingsPage: ObservableObject {
     }
 
     private func load() {
-        let model = SettingsViewModel(secrets: secrets, onSecretsChanged: { [weak self] in self?.onSecretsChanged() })
+        let model = readForm(secrets) { [weak self] in self?.onSecretsChanged() }
         model.onSettingsSaved = { [weak self] settings in self?.onSettingsSaved(settings) }
         model.budget = budget
         model.updateBlocker = updateBlocker

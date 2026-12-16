@@ -47,7 +47,7 @@ final class ReposPageViewTests: XCTestCase {
         XCTAssertLessThanOrEqual(Double(size.width), width)
         XCTAssertGreaterThan(size.height, 0)
         let tokens = DesignTokens.ReposPage.self
-        let main = width - 2 * tokens.sides - tokens.listWidth - tokens.columnGap
+        let main = width - 2 * DesignTokens.Page.inset - tokens.listWidth - tokens.columnGap
         XCTAssertGreaterThan(main, DesignTokens.SectionList.width + 400, "the section menu and the groups fit beside the list")
     }
 

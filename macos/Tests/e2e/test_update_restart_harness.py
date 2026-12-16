@@ -5,6 +5,7 @@ Run from the repository root: python3 -m unittest discover -s macos/Tests/e2e -p
 
 import json
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -123,6 +124,21 @@ class ChecksTests(unittest.TestCase):
                          "Update rolled back: v0.0.1.2 (12 changes)")
         self.assertEqual(harness.pinned_line("0.0.1.2", "1 change.\n"), "Update rolled back: v0.0.1.2 (1 change)")
         self.assertEqual(harness.pinned_line("0.0.1.2", "Fixes.\n"), "Update rolled back: v0.0.1.2")
+
+    def test_a_process_that_only_runs_in_the_work_folder_is_a_leftover(self):
+        with tempfile.TemporaryDirectory() as folder:
+            instance = harness.Instance.__new__(harness.Instance)
+            instance.work = Path(folder).resolve() / "work"
+            beside = Path(folder).resolve() / "work-2"
+            instance.work.mkdir()
+            beside.mkdir()
+            left, other = (subprocess.Popen(["/bin/sleep", "60"], cwd=each) for each in (instance.work, beside))
+            try:
+                self.assertEqual(instance.leftovers(), [(left.pid, "/bin/sleep 60")])
+            finally:
+                for process in (left, other):
+                    process.kill()
+                    process.wait()
 
     def test_a_changed_live_app_fails(self):
         harness.compare_live({"apps": [1]}, {"apps": [1]})

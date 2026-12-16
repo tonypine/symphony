@@ -96,7 +96,7 @@ let galleryEntries: [GalleryEntry] = [
         id: "window-bar", title: "Window bar", kind: .component, prefixes: ["window-bar-"],
         files: [
             "SymphonyBarUI/DesignSystem/WindowBar.swift", "SymphonyBarUI/DesignSystem/Breadcrumb.swift", "SymphonyBar/WindowBarView.swift",
-            "SymphonyBarCore/WindowBar.swift",
+            "SymphonyBarCore/WindowBar.swift", "SymphonyBarUI/DesignSystem/PageContainer.swift",
         ]),
     GalleryEntry(
         id: "control-bar", title: "Control bar", kind: .component, prefixes: ["control-bar-"],

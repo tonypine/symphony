@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.PlaybookTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.Conductor
+  alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Playbook
   alias SymphonyElixir.Playbook.FileSystem
   alias SymphonyElixir.PromptBuilder
@@ -44,6 +46,25 @@ defmodule SymphonyElixir.PlaybookTest do
     end
   end
 
+  test "every prompt that plans, writes or reviews tests holds the list of what gets one exactly once" do
+    junctions = ~w(grooming message child_message sub_ticket_ended final_check during_run before_park) ++ ~w(after_coding after_qa_fail after_qa_blocked after_rework before_merge)
+    conductor = for junction <- junctions, do: {junction, Conductor.prompt(junction, %{})}
+
+    runs =
+      for kind <- ["implementation", "rework", "review_feedback", "ci_fix"] do
+        assert {:ok, prompt} = WorkflowPreview.render(file: @workflow_path, agent_kind: "claude", run_kind: kind)
+        {kind, prompt}
+      end
+
+    # Symphony puts it there itself, so a repo that renders none of the playbook has it too.
+    compact = PromptBuilder.build_compact_prompt(%Issue{identifier: "TP-1", title: "A ticket", state: "Todo"})
+
+    for {name, prompt} <- [{"compact", compact} | conductor ++ runs] do
+      assert length(String.split(prompt, Playbook.what_gets_tested())) == 2, name
+      refute prompt =~ "{{what_gets_tested}}", name
+    end
+  end
+
   describe "the one machine's partials" do
     test "status_map names the phases and holds, and none of the retired states" do
       assert {:ok, body} = Playbook.fetch("status_map")
@@ -78,7 +99,7 @@ defmodule SymphonyElixir.PlaybookTest do
       assert backlog =~ "A recorded test proof is complete: CI runs the test on the pull request and gates the merge"
       refute backlog =~ "proof_check"
       assert backlog =~ "Unit-level facts (keys, counters, error tuples) are acceptance criteria, not walkthrough steps."
-      assert backlog =~ "A step that needs an environment QA lacks (a signed build, a device, real credentials) needs an automated harness"
+      assert backlog =~ "A step that gets a test (`What gets an automated test, and how`) and needs an environment QA lacks (a signed build, a device, real credentials) needs an automated harness"
       assert backlog =~ "A judgment by sight of what the user sees ends with `Proved by: QA`"
       assert backlog =~ "One journey sits in one walkthrough."
 
@@ -237,7 +258,7 @@ defmodule SymphonyElixir.PlaybookTest do
 
     assert prompt =~ "\n## Decisions for a person, checks for the machine (required behavior)\n"
     assert flat =~ "A person only ever makes decisions. Never hand them a check to run or a runbook of steps."
-    assert flat =~ "When a manual check could be an automated test, write the test instead of asking anyone to check by hand."
+    assert flat =~ "When `What gets an automated test, and how` gives a manual check a test, write that test instead of asking anyone to check by hand."
 
     # TP-612: work already on main becomes a decision, never steps.
     assert flat =~ "hand over the call to close it as a decision; never as steps."
@@ -315,7 +336,7 @@ defmodule SymphonyElixir.PlaybookTest do
 
       {static, ticket} = PromptBuilder.split(prompt)
       assert ticket =~ ~r/Issue context:.*<\/linear_issue_body>\n\n## Ticket type: bug\n/s
-      assert ticket =~ ~r/as the regression test\.\n4\. Name the root cause[^\n]*\n\nViewports/
+      assert ticket =~ ~r/next to\n   the fix\.\n4\. Name the root cause[^\n]*\n\nViewports/
       refute static =~ "## Ticket type:"
 
       untyped = PromptBuilder.build_prompt(WorkflowPreview.sample_issue(), opts)
@@ -331,10 +352,10 @@ defmodule SymphonyElixir.PlaybookTest do
       assert prompt =~ "A section is missing when its heading is absent, or when it is empty or holds only the template's italic hint."
       assert prompt =~ "`Where` and `Evidence` help but are not required."
       assert_sends_back(prompt)
-      assert prompt =~ "First, write a test that reproduces the bug"
+      assert prompt =~ "First, reproduce the bug. When `What gets an automated test, and how` gives it a test, write that test"
       assert prompt =~ "fails on the current code the way `Observed` describes"
       assert prompt =~ "record the failing command and its output in a `note` with `ticket_record` as the reproduction signal, before changing the code under test"
-      assert prompt =~ "The same test now passes and stays in the PR"
+      assert prompt =~ "A test you wrote now passes and stays in the PR"
       refute prompt =~ "## Ticket type: feature"
       refute prompt =~ "## Ticket type: plan"
     end
@@ -349,7 +370,7 @@ defmodule SymphonyElixir.PlaybookTest do
       assert prompt =~ "One PR that meets every item under `Acceptance criteria`."
       assert prompt =~ "every step works end to end as written"
       flat = String.replace(prompt, ~r/\s+/, " ")
-      assert flat =~ "Cover every step code can drive with a test in this PR, and record it on the step with `linear_record_walkthrough_proofs`"
+      assert flat =~ "When a test in this PR covers a step, record it on the step with `linear_record_walkthrough_proofs`"
       assert flat =~ "QA walks a `Proved by: QA` step and a step no test covers."
       assert prompt =~ "Nothing listed under `Out of scope`."
       refute prompt =~ "## Ticket type: bug"

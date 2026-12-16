@@ -27,7 +27,7 @@ final class ProvidersPageViewTests: XCTestCase {
         let host = NSHostingView(rootView: ProvidersPageView(page: page, selection: nil, actions: .none, scrolls: false).frame(width: width))
         host.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(Double(host.fittingSize.width), width)
-        let main = width - 2 * DesignTokens.ProvidersPage.sides - DesignTokens.ProvidersPage.listWidth - DesignTokens.ProvidersPage.columnGap
+        let main = width - 2 * DesignTokens.Page.inset - DesignTokens.ProvidersPage.listWidth - DesignTokens.ProvidersPage.columnGap
         XCTAssertGreaterThan(main, 600, "the page beside the list keeps room for its meters")
     }
 

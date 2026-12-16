@@ -89,9 +89,9 @@ public struct RunsPageView: View {
             bar
                 .frame(maxWidth: tokens.maxWidth)
                 .padding(.top, tokens.top)
-                .padding(.horizontal, tokens.sides)
             if scrolls {
-                ScrollView { content }
+                ScrollView { content.pageScrollInset() }
+                    .pageScrollContent()
             } else {
                 content
             }
@@ -109,7 +109,6 @@ public struct RunsPageView: View {
             }
         }
             .frame(maxWidth: tokens.maxWidth)
-            .padding(.horizontal, tokens.sides)
             .padding(.bottom, tokens.bottom)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -29,5 +29,6 @@ struct StubFileChecker: FileChecker {
 func uniqueTemporaryDirectory(_ prefix: String) -> URL {
     let root = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
         ?? FileManager.default.temporaryDirectory
-    return root.appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+    // Resolved, as the code under test resolves the paths it reports: a TMPDIR under /tmp is /private/tmp.
+    return root.resolvingSymlinksInPath().appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
 }

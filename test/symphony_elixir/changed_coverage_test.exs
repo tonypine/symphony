@@ -2,6 +2,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.ChangedCoverage
+  alias SymphonyElixir.TestRunner.ExUnit, as: ExUnitResults
 
   @tests %{
     "test/symphony_elixir/foo_test.exs" => "defmodule FooTest do\nend\n",
@@ -234,6 +235,20 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     assert :ok = ChangedCoverage.run([], deps(%{git: git}))
     refute_received {:run_parts, _parts, _modules}
     assert infos() == ["no changed lib/ module to check\n0 tests, 0 failures"]
+  end
+
+  test "with nothing to run, says so in ExUnit's summary, which reads as zero tests run" do
+    git = fn
+      ["merge-base" | _] -> {:ok, "abc123\n"}
+      ["diff" | _] -> {:ok, "macos/Sources/App.swift\n"}
+      ["ls-files" | _] -> {:ok, ""}
+    end
+
+    assert :ok = ChangedCoverage.run([], deps(%{git: git}))
+    output = Enum.map_join(infos(), "\n", &("cover.changed: " <> &1))
+
+    read = ExUnitResults.read_results(%{output: output, exit_status: 0})
+    assert {:ok, {%{passed: 0, failed: 0}, [], _duration}} = read
   end
 
   test "with no module to check, runs the changed tests and the tests of the changed lib/ files without coverage" do

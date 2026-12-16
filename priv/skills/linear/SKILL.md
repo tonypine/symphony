@@ -72,7 +72,8 @@ arguments from prompts.
   to 4 options, each with what it does, exactly one recommended. A request
   without options is refused. Never ask a person to run a check: a check an agent
   can't run (launching the app, a host crash check, a check on a device) belongs
-  to CI or a QA playbook, and a manual check that could be a test becomes a test.
+  to CI or a QA playbook, and a manual check that `What gets an automated test, and
+  how` gives a test becomes that test.
   Write it in the Director's words (`docs/standards/decision-writing.md`): the
   question stands alone and names each ticket by identifier and a short name; no
   file names or paths, code identifiers, branch names, commit hashes, template

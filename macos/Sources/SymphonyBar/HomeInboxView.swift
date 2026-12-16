@@ -11,7 +11,7 @@ struct InboxDrawerPresenter: ViewModifier {
     @ObservedObject var model: SymphonyWindowModel
 
     func body(content: Content) -> some View {
-        content.inspector(isPresented: $model.inboxDrawerShown) {
+        content.pageInspector(isPresented: $model.inboxDrawerShown) {
             InboxDrawer(model: model)
                 .inspectorColumnWidth(
                     min: PeekPresentation.minInspectorWidth,

@@ -60,11 +60,9 @@ How to groom, in order:
 2. Work out how it will be done and how big it is. Trace the path. Before designing the change,
    follow the path it lives on: what feeds it, and what it feeds, through to where it runs and who
    sees the result. For each segment, note how it is tested today and look for gaps: something the
-   change breaks, or needs and doesn't have. Cover the gaps with automated tests: unit where the
-   logic is, integration where parts meet, and a few long end-to-end scenarios that walk a user
-   story through the real parts together. Prefer extending an existing end-to-end scenario to
-   adding a new one. Write down only the gaps, under `Tests:` (step 8); a gap becomes a check only
-   when the run must not end without its test.
+   change breaks, or needs and doesn't have. The list below, `What gets an automated test, and
+   how`, says which gaps get a test and of what kind. Write down only those, under `Tests:`
+   (step 8); a gap becomes a check only when the run must not end without its test.
    With a `map`, start from it: name the parts the change touches (`parts`), and follow their
    connections; read the code at each one for the detail.
    Follow the path past your own change, to the first moment the person gets what they asked for:
@@ -97,9 +95,10 @@ How to groom, in order:
    binding part of the plan: a later turn may correct anything else, never an outcome. So an
    outcome holds only what the ask requires.
 5. Give each check a `type`. The type says how the check is proved, inside the ticket's own runs:
-   - `test`: behaviour in code. An automated test of this pull request proves it. The usual type.
-   - `qa_step`: something a person judges at an interface of the product: an app's screen, a
-     site's page, a command's output. QA walks it on the built product (step 6).
+   - `test`: something `What gets an automated test, and how` names. An automated test of this pull
+     request proves it. A `test` check about appearance is wrong.
+   - `qa_step`: appearance, or something else a person judges at an interface of the product: an
+     app's screen, a site's page, a command's output. QA walks it on the built product (step 6).
    - `design_match`: a screen matches its design. QA compares the two; name the Gallery `story`
      when you know it. When no `qa_step` of the plan names the window and the appearance, give it a
      `setting` (step 6) that does: Symphony never picks them.
@@ -177,7 +176,7 @@ How to groom, in order:
 8. Write the plan `text`, for the agents that will do the work: short labelled sections in plain
    prose, and only the sections that have content.
    - `Approach:` how it will be done and where, naming the files or modules you found.
-   - `Tests:` each gap the trace found (step 2), with the test that covers it: the one to write,
+   - `Tests:` each gap the trace found that gets a test (step 2), with that test: the one to write,
      or the existing one to extend.
    - `Design references:` the designs, stories or documents the ask points at.
    - `State needed:` the app state or data needed to see or test the change, and whether a
@@ -186,6 +185,8 @@ How to groom, in order:
    - `Out of scope:` what a reader might expect that the ask does not ask for.
 9. Estimate the `size`: `runs`, how many agent runs you expect from the first coding run to the
    merge, and `tokens`, how many tokens they will spend together. A rough, honest number.
+
+{{what_gets_tested}}
 
 Keep to the ask:
 - Do not invent requirements the ask does not contain.

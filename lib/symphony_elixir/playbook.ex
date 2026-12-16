@@ -73,6 +73,10 @@ defmodule SymphonyElixir.Playbook do
 
   @names Enum.sort(@partial_names)
 
+  @what_gets_tested_path Path.join(@source_root, "what_gets_tested.md")
+  @external_resource @what_gets_tested_path
+  @what_gets_tested @what_gets_tested_path |> File.read!() |> String.trim()
+
   # The variables each partial's `{% comment %}` header lists under `vars:`.
   @vars (for {name, body} <- @partials, into: %{} do
            [_line, vars] = Regex.run(~r/^vars: \[(.*)\]$/m, body)
@@ -94,6 +98,14 @@ defmodule SymphonyElixir.Playbook do
   @doc "The variables a partial takes, from its header's `vars:` line; `[]` for an unknown name."
   @spec vars(String.t()) :: [String.t()]
   def vars(name) when is_binary(name), do: Map.get(@vars, name, [])
+
+  @doc """
+  The one list of what gets an automated test and how (`priv/playbook/what_gets_tested.md`). It is no
+  partial: Symphony puts it in the managed context of every coding run, whatever its repo's
+  `WORKFLOW.md` renders, and in the Conductor's (`{{what_gets_tested}}`) and the code reviewer's prompts.
+  """
+  @spec what_gets_tested() :: String.t()
+  def what_gets_tested, do: @what_gets_tested
 
   @doc "Fetch a partial body by name."
   @spec fetch(String.t()) :: {:ok, String.t()} | :error

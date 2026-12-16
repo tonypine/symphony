@@ -13,7 +13,7 @@
 // no more: it reads no page source unless it finds no area, when it keeps one as evidence. Handles are
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
-// XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
+// XPath finds it (boundQueryOf) and its element id is kept until the next look. The generation moves on whenever the
 // view is replaced (start, open, relaunch, a device or appearance change); a handle of an earlier
 // generation is stale, and so is one whose element UiAutomator2 no longer finds.
 //
@@ -147,9 +147,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     return `${generation}.${handles.length - 1}`;
   }
 
-  // A look's node's handle: one per node of the view, bound to its element at its first use.
+  // A look's node's handle: one per node of the view, bound to its element at its first use after
+  // the look: the app may have built the element again since an earlier one.
   function lookHandleOf(node) {
-    if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path }));
+    const entry = { query: boundQueryOf(node), path: node.path };
+    const handle = lookHandles.get(node.path);
+    if (handle) handles[parseHandle(handle)] = entry;
+    else lookHandles.set(node.path, handleFor(entry));
     return lookHandles.get(node.path);
   }
 

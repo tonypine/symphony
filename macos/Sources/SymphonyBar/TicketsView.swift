@@ -437,8 +437,7 @@ struct TicketsView: View {
                             .frame(width: DesignTokens.Tickets.detailsWidth)
                     }
                 }
-                .padding(.horizontal, DesignTokens.ControlBar.pageInset)
-                .padding(.bottom, DesignTokens.ControlBar.pageInset)
+                .padding(.bottom, DesignTokens.Space.s6)
             }
         }
     }

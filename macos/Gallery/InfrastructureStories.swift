@@ -60,6 +60,7 @@ func infrastructureScreen(
     _ page: InfrastructurePage, selection: String? = nil, notice: InfrastructureNotice? = nil, window: CGFloat
 ) -> some View {
     InfrastructurePageView(page: page, selection: selection, notice: notice, actions: .none, scrolls: false)
+        .inPageContainer()
         .environment(\.offscreenSnapshot, true)
         .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)

@@ -98,7 +98,6 @@ public struct InfrastructurePageView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .padding(.top, tokens.top)
-        .padding(.horizontal, tokens.sides)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 

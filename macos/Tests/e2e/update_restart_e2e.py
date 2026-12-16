@@ -125,6 +125,18 @@ def processes():
     return rows
 
 
+def working_folders():
+    """The folder each of this user's processes runs in, by pid. `lsof` exits 1 when one ended as it looked."""
+    output = run(["lsof", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fpn"], check=False).stdout
+    folders, pid = {}, None
+    for line in output.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n"):
+            folders[pid] = line[1:]
+    return folders
+
+
 def alive(pid):
     if not pid:
         return False
@@ -380,6 +392,8 @@ class Instance:
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
             "SYMPHONY_BAR_QA_ROOT": str(self.qa),
             "SYMPHONY_BAR_UPDATE_URL": feed.latest_url,
+            # This HOME has no login keychain: asked for the secret store's key, it opens a dialog.
+            "SYMPHONY_SECRETS_KEY_SOURCE": "file",
             # Symphony's release node name is fixed, so it gets its own epmd.
             "ERL_EPMD_PORT": str(self.epmd_port),
         }
@@ -543,6 +557,7 @@ class Instance:
     # -- teardown -----------------------------------------------------------
 
     def stop(self):
+        """Stops the app and its Symphony; returns what they left running, as `leftovers` does, which it ended."""
         if self.app_process and self.app_process.poll() is None:
             self.app_process.terminate()
             try:
@@ -561,14 +576,22 @@ class Instance:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and self.leftovers():
             time.sleep(0.5)
-        for pid, _ in self.leftovers():
+        ended = self.leftovers()
+        for pid, _ in ended:
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        return ended
 
     def leftovers(self):
-        return [(pid, cmd) for pid, cmd in processes() if str(self.work) in cmd and pid != os.getpid()]
+        """The processes of this instance: those that name its work folder, or run in it, as what Symphony starts does."""
+        folders = working_folders()
+        work = str(self.work)
+        return [
+            (pid, cmd) for pid, cmd in processes()
+            if pid != os.getpid() and (work in cmd or Path(folders.get(pid, "/")).is_relative_to(work))
+        ]
 
     def diagnostics(self):
         lines = ["--- diagnostics ---"]
@@ -948,7 +971,13 @@ def main():
             print(instance.diagnostics(), flush=True)
     finally:
         if instance:
-            instance.stop()
+            ended = instance.stop()
+            if ended:
+                log(f"ended the processes the app and its Symphony left: {ended}")
+            # One that asks for a key leaves its dialog on the desktop, over the next job's UI tests.
+            if any(Path(word).name == "security" for _, cmd in ended for word in cmd.split()):
+                log("FAILED: Symphony left a `security` process")
+                failed = True
             leftovers = instance.leftovers()
             if leftovers:
                 log(f"FAILED: processes left running: {leftovers}")

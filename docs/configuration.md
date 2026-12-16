@@ -3062,7 +3062,9 @@ so the dispatch-loop guard ignores it), and its tokens count toward the ticket u
 in. A dispatch pause stops it as it stops any run. Read on each dispatch, so a change applies without
 a restart. The prompt lives in `priv/conductor/prompt.md` (Grooming's in
 `priv/conductor/grooming_prompt.md`, its reviewer's in `priv/conductor/plan_trace_prompt.md` and
-`priv/conductor/earlier_gaps_prompt.md`).
+`priv/conductor/earlier_gaps_prompt.md`). What gets an automated test is one list, in
+`priv/playbook/what_gets_tested.md`: every prompt here that writes or traces a plan carries it, as
+the coding runs' and Code Review's do.
 
 **Grooming** (`grooming`). The Conductor's first turn on a ticket, before any run works on it: it
 reads what was asked and writes the ticket's plan. It is due when a ticket's first run is about to

@@ -168,6 +168,7 @@ defmodule SymphonyElixir.Conductor do
     DirectorMoves,
     Orchestrator,
     Pauses,
+    Playbook,
     PromptBuilder,
     PromptSafety,
     PrWatch,
@@ -1029,7 +1030,7 @@ defmodule SymphonyElixir.Conductor do
     facts = Facts.plan_trace(record(issue_id, opts), draft, events, Keyword.take(opts, [:map])) |> with_code(plan) |> Map.merge(surroundings(opts))
     first_gap = PlanTrace.next_gap(events)
 
-    with {:ok, traced, run_id} <- reviewed(@plan_trace_prompt, facts, &TraceRecord.parse(&1, first_gap: first_gap), plan, issue, opts),
+    with {:ok, traced, run_id} <- reviewed(with_what_gets_tested(@plan_trace_prompt), facts, &TraceRecord.parse(&1, first_gap: first_gap), plan, issue, opts),
          {:ok, earlier} <- earlier_gaps(PlanTrace.open_majors(events), traced, facts, plan, issue, opts),
          payload = Map.merge(traced, %{draft_id: draft.id, earlier: earlier}),
          {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "plan.traced", payload, run_id: run_id, idempotency: "plan.traced:#{run_id}") do
@@ -1416,11 +1417,15 @@ defmodule SymphonyElixir.Conductor do
     |> String.replace("{{junction_words}}", Map.get(@junction_words, junction, junction))
     |> String.replace("{{powers}}", @powers)
     |> String.replace("{{plan_form}}", @plan_form)
+    |> with_what_gets_tested()
     |> String.replace("{{sub_tickets_form}}", form(junction, facts))
     |> String.replace("{{waive_rule}}", Facts.waive_rule())
     |> String.replace("{{plan_rule}}", Facts.plan_rule())
     |> instructions_and_facts(Jason.encode!(facts, pretty: true), architecture)
   end
+
+  # The one list of what gets an automated test, which the coding runs' managed context carries too.
+  defp with_what_gets_tested(text), do: String.replace(text, "{{what_gets_tested}}", Playbook.what_gets_tested())
 
   # The prompt in two parts (`PromptBuilder.two_parts/2`): the instructions, the same for every
   # turn at a junction, and the paragraph that heads the facts with the facts, this turn's own. A

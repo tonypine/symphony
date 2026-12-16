@@ -79,8 +79,6 @@ struct DirectorWindowBar: View {
                 FindTicketResults(query: model.findQuery, tickets: model.allTickets, open: model.openFound)
             }
         }
-        // The list under Find a ticket is drawn over the page.
-        .zIndex(1)
     }
 
     private var workSwitch: SegmentedControl<SymphonyView> {

@@ -234,6 +234,9 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
             window.titlebarAppearsTransparent = true
             window.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
             window.toolbar = nil
+            // No line or band of the system's under the window's buttons (SY-46): the sidebar runs unbroken behind
+            // them, and the window bar's own hairline is the only line, at its 44 pt.
+            window.titlebarSeparatorStyle = .none
             window.setContentSize(NSSize(width: DesignTokens.Layout.windowWidth, height: DesignTokens.Layout.windowHeight))
             window.contentMinSize = NSSize(
                 width: DesignTokens.Layout.minWindowWidth,

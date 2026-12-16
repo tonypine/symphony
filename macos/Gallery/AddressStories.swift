@@ -178,8 +178,8 @@ let addressStates: [(name: String, block: SymphonyAddressBlock)] = {
 @MainActor
 func addressSettings(_ block: SymphonyAddressBlock) -> some View {
     SymphonyAddressBlockView(block: block, actions: .none)
-        .padding(DesignTokens.SettingsRow.pageInset)
-        .frame(width: CGFloat(DesignTokens.SettingsRow.pageMaxWidth + 2 * DesignTokens.SettingsRow.pageInset), alignment: .leading)
+        .padding(DesignTokens.Page.inset)
+        .frame(width: CGFloat(DesignTokens.SettingsRow.pageMaxWidth + 2 * DesignTokens.Page.inset), alignment: .leading)
         .background(DesignTokens.Surface.window.color)
 }
 
@@ -193,7 +193,7 @@ func addressConsumers() -> some View {
         }
         SettingsGroup { SymphonyAddressConsumerRow(SymphonyAddressBlock.hostsLabel, url: "https://symphony.tp.dev.br") }
     }
-    .padding(DesignTokens.SettingsRow.pageInset)
-    .frame(width: CGFloat(DesignTokens.SettingsRow.pageMaxWidth + 2 * DesignTokens.SettingsRow.pageInset), alignment: .leading)
+    .padding(DesignTokens.Page.inset)
+    .frame(width: CGFloat(DesignTokens.SettingsRow.pageMaxWidth + 2 * DesignTokens.Page.inset), alignment: .leading)
     .background(DesignTokens.Surface.window.color)
 }

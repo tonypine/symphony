@@ -34,6 +34,12 @@ defmodule SymphonyElixir.UiAdapterConformance do
   test id of a text reading `Motion: reduced` while the page is asked for reduced motion and
   `Motion: full` otherwise.
 
+  A fixture may name a `rebuilt` button, the test id of one the app builds again at each click,
+  named `Rebuilt 0`, then `Rebuilt 1` and so on; and what a click `opens`: a `menu` (the `button`
+  that opens it, and the `item` picked, which `status` then reads) and a `modal`
+  dialog that keeps the app to itself (the `button` that opens it, and the button that
+  `answers` it).
+
   Every fixture holds a crowd: a container (test id `crowd`) of more than 1,000 lines, flat or
   in a group of their own (macOS: XCTest keeps 1,000 children of one element), and a button
   Collapse crowd that reads Expand crowd once clicked. A fixture names `crowd_pad` when the
@@ -725,20 +731,90 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   @doc """
-  A call to a hung app ends within its bound as a `timeout`, and the session lives on. The adapter
-  process is closed after it: a native call may still wait on the hung app.
+  A button the app builds again at each click is clicked each time: by a new find, and by the
+  handle of the button it was, which may answer `stale` instead but never that it clicked.
+  """
+  def rebuilt_element(%{fixture: %{"rebuilt" => test_id}} = context) do
+    with_app(context, fn session ->
+      first = find!(session, %{"test_id" => test_id})
+
+      for times <- 1..2 do
+        call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => test_id}).handle}})
+        assert_rebuilt(session, test_id, times)
+      end
+
+      case Session.call(session, "click", %{"target" => %{"handle" => first.handle}}, @call_timeout_ms) do
+        {:ok, _clicked} -> assert_rebuilt(session, test_id, 3)
+        answer -> assert match?({:error, %{code: :stale}}, answer), "a click by the handle of a button built again answered #{inspect(answer)}"
+      end
+    end)
+  end
+
+  def rebuilt_element(_context), do: :ok
+
+  defp assert_rebuilt(session, test_id, times) do
+    settle!(
+      fn -> find!(session, %{"test_id" => test_id}).name == "Rebuilt #{times}" end,
+      "click #{times} answered and did not reach the button the app had built again"
+    )
+  end
+
+  @doc """
+  A click that opens a menu or a modal dialog answers while it is open, so the next call acts on it:
+  an adapter waits for a click's answer, and the platform must give one.
+  """
+  def click_opens(%{fixture: %{"opens" => %{"menu" => menu, "modal" => modal}}} = context) do
+    with_app(context, fn session ->
+      click_found!(session, %{"test_id" => menu["button"]})
+      click_found!(session, %{"role" => "menuitem", "name" => menu["item"]})
+      settle!(fn -> find!(session, %{"test_id" => "status"}).text == menu["item"] end, "the menu's #{menu["item"]} was not picked")
+
+      answer = %{"role" => "button", "name" => modal["answers"]}
+      click_found!(session, %{"test_id" => modal["button"]})
+      click_found!(session, answer)
+      settle!(fn -> found_one(session, answer) == nil end, "the modal dialog did not close")
+    end)
+  end
+
+  def click_opens(_context), do: :ok
+
+  defp click_found!(session, locator) do
+    found = settle_value!(fn -> found_one(session, locator) end, "nothing matched #{inspect(locator)}")
+    started = System.monotonic_time(:millisecond)
+    call!(session, "click", %{"target" => %{"handle" => found.handle}})
+    IO.puts("click_opens: a click on #{inspect(locator)} answered in #{System.monotonic_time(:millisecond) - started} ms")
+  end
+
+  @doc """
+  A call to a hung app ends within its bound as a `timeout`, and the session lives on. The call is
+  the click that hangs it, where the platform answers a click once the app is idle again (macOS), or
+  the one after. The adapter process is closed after it: a native call may still wait on the hung app.
   """
   def bounded_timeout(context) do
     with_app(context, fn session ->
-      call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => "hang"}).handle}})
-      Process.sleep(@hang_start_ms)
-      started = System.monotonic_time(:millisecond)
-      assert {:error, %{code: :timeout}} = Session.call(session, "look", %{"target" => "window"}, @bounded_timeout_ms)
-      assert System.monotonic_time(:millisecond) - started < @bounded_timeout_ms + 1_000, "the timeout was not bounded"
+      hang = %{"target" => %{"handle" => find!(session, %{"test_id" => "hang"}).handle}}
+
+      with {:ok, _clicked} <- timed_out_or_answered(session, "click", hang) do
+        Process.sleep(@hang_start_ms)
+        assert timed_out_or_answered(session, "look", %{"target" => "window"}) == :timeout, "a look at a hung app answered"
+      end
+
       assert Process.alive?(session), "the session ended at a timeout"
     end)
 
     discard(context)
+  end
+
+  defp timed_out_or_answered(session, method, params) do
+    started = System.monotonic_time(:millisecond)
+    answer = Session.call(session, method, params, @bounded_timeout_ms)
+    assert System.monotonic_time(:millisecond) - started < @bounded_timeout_ms + 1_000, "the timeout was not bounded"
+
+    case answer do
+      {:ok, _result} -> answer
+      {:error, %{code: :timeout}} -> :timeout
+      {:error, error} -> flunk("#{method} on a hung app failed: #{inspect(error)}")
+    end
   end
 
   @doc "Every tool the adapter declares unsupported answers `gap` with its reason."

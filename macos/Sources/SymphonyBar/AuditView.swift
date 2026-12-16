@@ -151,7 +151,9 @@ struct AuditView: View {
             AuditControlBar(audit: audit, filter: $filter, today: today, controls: controls)
             AuditHeader(audit: audit, exportError: exportError)
                 .layoutPriority(1)
+            // The hairline runs the page column's whole width.
             Divider()
+                .pageFullBleed()
             if let empty = audit.empty {
                 EmptyState(
                     title: empty.title,
@@ -166,7 +168,7 @@ struct AuditView: View {
         }
         // Fill the detail from the top, as the other views do; otherwise the split view centres it.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .inspector(isPresented: $inspectorShown) {
+        .pageInspector(isPresented: $inspectorShown) {
             AuditInspector(row: audit.rows.first { $0.id == selection }, openTicket: openTicket)
                 .inspectorColumnWidth(min: 260, ideal: 320, max: 480)
         }
@@ -190,7 +192,6 @@ struct AuditHeader: View {
                     .foregroundStyle(DesignTokens.Status.problem.tint)
             }
         }
-        .padding(.horizontal, DesignTokens.Space.s4)
         .padding(.bottom, DesignTokens.Space.s2)
         // No vertical fixedSize: the split view measures the detail at a near-zero width, where a fixed-height
         // header wraps a letter per line and grows the window's content taller than the window.
