@@ -35,7 +35,7 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPassesTest do
 
     host = report(host_id, [left("run-1")])
     assert [{"run-1", text}] = notes()
-    assert text == "An app of this ticket's QA pass still runs on host mac-vm, its runner gone: QA (pid 7) still running. The host's desktop is given to no one until it is gone."
+    assert text == "An app of this ticket's QA pass still runs on host mac-vm: QA (pid 7) still running. The host's desktop is given to no one until it is gone."
     assert Infrastructure.host_status(host) == "Desktop held: QA (pid 7) still running"
 
     # It starts again under another pid: the status is what it is now, the ticket was told. The run ended since.
@@ -64,14 +64,14 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPassesTest do
   test "what holds no desktop is told on its ticket and leaves its host's status alone", %{host_id: host_id} do
     :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id, kind: "qa", ticket: @ticket})
     host = report(host_id, [%{"pass_id" => "run-1", "state" => "still_running", "detail" => "com.example (pid 7)"}])
-    assert notes() == [{"run-1", "An app of this ticket's QA pass still runs on host mac-vm, its runner gone: com.example (pid 7)."}]
+    assert notes() == [{"run-1", "An app of this ticket's QA pass still runs on host mac-vm: com.example (pid 7)."}]
     assert Infrastructure.host_status(host) == nil
   end
 
   test "a pass no one could check is told on its ticket, and is no fault of its host", %{host_id: host_id} do
     :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id, kind: "qa", ticket: @ticket})
     host = report(host_id, [%{"pass_id" => "run-1.qa-base", "state" => "not_checked", "detail" => "a person's account"}])
-    assert notes() == [{"run-1", "Whether the app of this ticket's QA pass is closed on host mac-vm was not checked, its runner gone: a person's account"}]
+    assert notes() == [{"run-1", "Whether the app of this ticket's QA pass is closed on host mac-vm was not checked: a person's account"}]
     assert Infrastructure.host_status(host) == nil
   end
 

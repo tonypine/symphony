@@ -1,9 +1,10 @@
 defmodule SymphonyElixir.RemoteRuns.UnclosedPasses do
   @moduledoc """
-  The QA passes a host ended by itself, their runner gone (a run cancelled, a runner that died), as the
-  host's reports carry them (`unclosed_passes`: `pass_id`, `state`, `holds_desktop`, `programs` and
-  `detail`). The runner that would have said so on the ticket cannot, so Symphony does, by the pass's
-  `state`: a note on the ticket of its run when its app still runs (`still_running`), when no one could
+  The QA passes that left something on a host, as its reports carry them (`unclosed_passes`: `pass_id`,
+  `state`, `holds_desktop`, `programs` and `detail`): those it ended by itself, their runner gone (a run
+  cancelled, a runner that died), and the one whose app holds its desktop, which the host knows before it
+  knows whether the runner is gone. A runner that is gone cannot say so on the ticket, so Symphony does, by
+  the pass's `state`: a note on the ticket of its run when its app still runs (`still_running`), when no one could
   check (`not_checked`), and when what was said of it before is over (`gone`), each once. Gone is the
   host's to say: a report that names a pass no more says nothing of it. What holds the host's desktop
   stands in the host's own `status` too (`held_by/1`), whoever left it and whether its run is known or not.
@@ -89,11 +90,11 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPasses do
 
   defp told(%{"state" => "still_running", "detail" => detail} = pass, name) do
     held = if pass["holds_desktop"], do: " The host's desktop is given to no one until it is gone.", else: ""
-    "An app of this ticket's QA pass still runs on host #{name}, its runner gone: #{detail}.#{held}"
+    "An app of this ticket's QA pass still runs on host #{name}: #{detail}.#{held}"
   end
 
   defp told(%{"state" => "not_checked", "detail" => detail}, name),
-    do: "Whether the app of this ticket's QA pass is closed on host #{name} was not checked, its runner gone: #{detail}"
+    do: "Whether the app of this ticket's QA pass is closed on host #{name} was not checked: #{detail}"
 
   defp told(%{"state" => "gone"}, name), do: "Nothing this ticket's QA pass had left on host #{name} runs any more."
 

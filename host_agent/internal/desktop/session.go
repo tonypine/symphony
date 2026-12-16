@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -101,6 +102,8 @@ type passHold struct {
 // under mu: unswept why it did not look, err what it could not end, and release how to give the desktop
 // back, nil once it was.
 type passEnd struct {
+	// pass is the pass that ended, "" for a session that named none and for the agent's start.
+	pass      string
 	done      chan struct{}
 	keptAlive map[string]bool
 
@@ -143,12 +146,15 @@ func (s *Sessions) Start(ctx context.Context, session Session) (io.ReadWriteClos
 	return running, nil
 }
 
+// unnamed starts the name a session that names no pass holds the desktop under.
+const unnamed = "\x00"
+
 // hold joins pass's hold on the desktop lock, taking the lock for a pass that holds none (and
 // opening what open opens), and answers how to leave it: the last to leave closes it and gives the
 // lock back.
 func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), error)) (leave func(), err error) {
 	if pass == "" {
-		pass = "\x00" + strconv.FormatInt(s.unnamed.Add(1), 10)
+		pass = unnamed + strconv.FormatInt(s.unnamed.Add(1), 10)
 	}
 	s.mu.Lock()
 	if s.passes == nil {
@@ -222,6 +228,9 @@ func (s *Sessions) leave(pass string, held *passHold) {
 	var end *passEnd
 	if last && held.release != nil {
 		end = &passEnd{done: make(chan struct{}), keptAlive: held.keptAlive}
+		if !strings.HasPrefix(pass, unnamed) {
+			end.pass = pass
+		}
 		if s.ends == nil {
 			s.ends = map[string]*passEnd{}
 		}
@@ -273,7 +282,7 @@ func (s *Sessions) settle(end *passEnd) error {
 	}
 	_, end.unswept, end.err = s.sweep(end.keptAlive)
 	if end.err != nil {
-		s.Lock.Block(end.err)
+		s.Lock.Block(end.pass, end.err)
 		return end.err
 	}
 	s.forgetJobs()

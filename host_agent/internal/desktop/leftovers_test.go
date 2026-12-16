@@ -575,7 +575,9 @@ func started(t *testing.T, command *exec.Cmd) int {
 func TestAHeldDesktopIsSaidByProgramNotByPid(t *testing.T) {
 	changes := 0
 	lock := &Lock{Path: filepath.Join(t.TempDir(), "lock"), Changed: func() { changes++ }}
-	held := func(processes ...Process) { lock.Block(stillRunning(processes, describe(processes)+" still running")) }
+	held := func(processes ...Process) {
+		lock.Block("", stillRunning(processes, describe(processes)+" still running"))
+	}
 	for pid := 7; pid < 12; pid++ {
 		held(Process{PID: pid, Path: "/tmp/QA"})
 	}

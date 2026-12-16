@@ -2533,7 +2533,8 @@ unloaded at its end, and no other: one that was loaded then, or whose take is no
 app in an emulator, which stays, is ended and asked for on its device. The desktop's appearance a pass changed MUST be put back and
 checked at the pass's end and at the agent's start, and one that is not MUST be said and keep the desktop as an app does. A pass whose runner is gone before it asked (a
 cancelled run, a runner that crashed) MUST be ended and checked the same way by its host, of either kind, which reports what
-still runs, was not checked or is gone since (`unclosed_passes`), by the pass's name after its agent started again too: Symphony
+still runs, was not checked or is gone since (`unclosed_passes`), by the pass's name after its agent started again too. What holds the desktop MUST be reported with the pass that left it from
+the moment it holds it, before the host knows whether the runner is gone: Symphony
 notes each on the ticket of the pass's run, says gone only when the host does, and the host's `status` reads `Desktop held: …`
 while something holds its desktop. The host MUST
 look for what is left when its agent starts and whenever a pass or a desktop job takes the desktop. The evidence is found by the path the tool answered and by its artifact id, never by
