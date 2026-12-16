@@ -312,6 +312,11 @@ defmodule SymphonyElixir.TicketPlanTest do
                "the plan names no `parts`: name the parts of the repository's map it touches"
              ]
 
+      # What is wrong with its checks is said with it.
+      walked = %{@plan | checks: @plan.checks ++ [%{kind: "evidence", statement: "Seen.", type: "qa_step", proof: "qa", action: "Look", expect: "It"}]}
+      assert [_no_parts, "QA check c" <> rest | _opening] = refusal(TicketPlan.write(@repo_key, @issue_id, walked, map: map))
+      assert rest =~ "names no `part`"
+
       unknown = @plan |> Map.merge(%{began_at: "x", parts: ["server", "the-api"]})
       assert refusal(TicketPlan.draft(@repo_key, @issue_id, unknown, map: map)) == ["part the-api is not on the repository's map"]
       assert {:ok, %{payload: %{parts: ["server"]}}} = TicketPlan.draft(@repo_key, @issue_id, %{unknown | parts: ["server"]}, map: map)
@@ -524,7 +529,10 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert reasons == ["the plan holds no check c9, so it is a new one, c3: it says its `kind` and its `statement`", "QA check c3 has no action", "QA check c3 has no expect"]
       assert rewrite([clear, Map.delete(%{unknown | type: "test"}, :id)]) == {:error, {:invalid_plan, ["check c3 is new: it says its `kind` and its `statement`"]}}
       retyped = %{id: "c1", type: "removed", proof: "search", search: "Bar", kind: "outcome"}
-      assert rewrite([retyped]) == {:error, {:invalid_plan, ["check c1 is given another type: it says its `statement`"]}}
+      other_type = {:error, {:invalid_plan, ["check c1 is given another type: it says its `statement`"]}}
+      assert rewrite([retyped]) == other_type
+      # Said once, and not as an outcome dropped, when the plan gives no reason either.
+      assert TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [retyped]}) == other_type
       assert rewrite([%{id: "c2", type: "removed", proof: "search"}]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
     end
 
@@ -548,7 +556,7 @@ defmodule SymphonyElixir.TicketPlanTest do
     test "in a draft, is kept the same way, and a draft with no outcome or an unstated check is refused" do
       draft = fn checks -> TicketPlan.draft(@repo_key, @issue_id, Map.merge(@plan, %{checks: checks, began_at: "2026-12-16T00:00:00Z"}), []) end
       clear = %{kind: "outcome", statement: "The bar is clear.", type: "test", proof: "test"}
-      assert draft.([%{id: "c1", statement: "It works.", type: "test", proof: "test"}]) == {:error, {:invalid_plan, ["check c1 is given another type: it says its `kind`"]}}
+      assert draft.([%{id: "c1", statement: "It works.", type: "test", proof: "test"}]) == {:error, {:invalid_plan, ["check c1 is new: it says its `kind`"]}}
       {:ok, _first} = draft.([clear, %{clear | kind: "evidence", statement: "It builds."}])
       assert draft.([%{id: "c2", type: "test", proof: "test"}]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
       assert {:ok, _second} = draft.([%{id: "c1", type: "test", proof: "test"}])

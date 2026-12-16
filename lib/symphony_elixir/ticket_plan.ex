@@ -161,13 +161,13 @@ defmodule SymphonyElixir.TicketPlan do
 
     {map, opts} = Keyword.pop(opts, :map)
 
-    {payload, unstated} = stated(payload, plan)
+    {payload, unstated} = stated(payload, plan, earlier)
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.written", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
-         refused = unstated ++ unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
-         refused = changed_outcomes(valid, binding) ++ refused ++ unopened(valid, earlier, map),
+         refused = reasons(unstated) ++ unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
+         refused = changed_outcomes(valid, binding, unstated) ++ refused ++ unopened(valid, earlier, map),
          :ok <- coherent(valid, refused),
          {:ok, event} <- TicketEvents.record(repo_key, issue_id, "plan.written", valid, opts) do
       TicketProjection.changed(repo_key, issue_id)
@@ -191,12 +191,12 @@ defmodule SymphonyElixir.TicketPlan do
     earlier = for %Event{payload: payload} <- events(issue_id, "plan.drafted"), do: payload
     payload = versioned(plan, earlier, false)
     {map, opts} = Keyword.pop(opts, :map)
-    {payload, unstated} = stated(payload, plan)
+    {payload, unstated} = stated(payload, plan, earlier)
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
-         :ok <- coherent(valid, unstated ++ unmapped(valid, earlier, map) ++ unopened(valid, earlier, map)),
+         :ok <- coherent(valid, reasons(unstated) ++ unmapped(valid, earlier, map) ++ unopened(valid, earlier, map)),
          do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
   end
 
@@ -209,28 +209,36 @@ defmodule SymphonyElixir.TicketPlan do
 
   # Only a check kept by its id and its type takes its kind and statement from the stored one. What
   # another left out is stood in for, so the rest of the plan `given` is read too, and refused with it.
-  defp stated(plan, given) do
+  # The reasons are under the id of the check each is about, `:plan` for the plan's own.
+  defp stated(plan, given, earlier) do
+    used = used_ids(earlier)
     checks = checks_of(plan)
-    unstated = for {check, as_given} <- Enum.zip(checks, checks_of(given)), reason <- unstated(check, check_id(as_given)), do: reason
+    unstated = for {check, as_given} <- Enum.zip(checks, checks_of(given)), reason <- unstated(check, check_id(as_given), used), do: {check_id(check), reason}
     kinds_left_out? = Enum.any?(checks_of(given), &is_nil(field(&1, :kind)))
     outcome? = unstated != [] or not kinds_left_out? or Enum.any?(checks, &(field(&1, :kind) == "outcome"))
 
-    case unstated ++ if(outcome?, do: [], else: ["the plan holds no check of kind `outcome`"]) do
+    case unstated ++ if(outcome?, do: [], else: [plan: "the plan holds no check of kind `outcome`"]) do
       [] -> {plan, []}
-      reasons -> {put_field(plan, :checks, Enum.map(checks, &stood_in/1)), reasons}
+      unstated -> {put_field(plan, :checks, Enum.map(checks, &stood_in/1)), unstated}
     end
   end
 
-  defp unstated(check, given_id) do
+  defp reasons(unstated), do: Enum.map(unstated, &elem(&1, 1))
+
+  defp unstated(check, given_id, used) do
     case for(name <- [:kind, :statement], is_nil(field(check, name)), do: "`#{name}`") do
       [] -> []
-      missing -> ["#{unkept(check_id(check), given_id)}: it says its #{Enum.join(missing, " and its ")}"]
+      missing -> ["#{unkept(check_id(check), given_id, used)}: it says its #{Enum.join(missing, " and its ")}"]
     end
   end
 
-  defp unkept(id, id), do: "check #{id} is given another type"
-  defp unkept(id, nil), do: "check #{id} is new"
-  defp unkept(id, given_id), do: "the plan holds no check #{given_id}, so it is a new one, #{id}"
+  defp unkept(id, given_id, used) do
+    cond do
+      id in used -> "check #{id} is given another type"
+      given_id in [nil, id] -> "check #{id} is new"
+      true -> "the plan holds no check #{given_id}, so it is a new one, #{id}"
+    end
+  end
 
   defp stood_in(check), do: for({name, value} <- [kind: "evidence", statement: "(none)"], is_nil(field(check, name)), reduce: check, do: (check -> put_field(check, name, value)))
 
@@ -267,14 +275,15 @@ defmodule SymphonyElixir.TicketPlan do
 
   defp placed_parts(plan, earlier, map) do
     case Map.get(plan, :parts) || [] do
-      [] -> ["the plan names no `parts`: name the parts of the repository's map it touches"]
+      [] -> ["the plan names no `parts`: name the parts of the repository's map it touches" | mapped(plan, earlier, map, [])]
       parts -> mapped(plan, earlier, map, parts)
     end
   end
 
   defp mapped(plan, earlier, map, parts) do
     by_id = Map.new(map.parts, &{&1.id, &1})
-    reached = map |> Reach.trace_parts(parts) |> Map.fetch!(:parts)
+    # With no parts named, what they reach is not known: the rest of each check is still read.
+    reached = if parts == [], do: Enum.map(map.parts, & &1.id), else: map |> Reach.trace_parts(parts) |> Map.fetch!(:parts)
     kept = kept_ids(plan, earlier)
 
     unknown = for id <- parts, not Map.has_key?(by_id, id), do: "part #{id} is not on the repository's map"
@@ -296,12 +305,14 @@ defmodule SymphonyElixir.TicketPlan do
   defp client_driven(id, %Part{id: part, platforms: platforms}, platform, reached) do
     names = Enum.map(platforms, &Atom.to_string/1)
 
-    cond do
-      part not in reached -> ["QA check #{id} drives #{part}, which the plan's parts do not reach"]
-      names == [] and not is_nil(platform) -> ["QA check #{id} names platform #{platform}, and #{part} runs on none"]
-      names != [] and platform not in names -> ["QA check #{id} must name the `platform` it drives #{part} on: one of #{Enum.join(names, ", ")}"]
-      true -> []
-    end
+    unreached = if part in reached, do: [], else: ["QA check #{id} drives #{part}, which the plan's parts do not reach"]
+
+    unreached ++
+      cond do
+        names == [] and not is_nil(platform) -> ["QA check #{id} names platform #{platform}, and #{part} runs on none"]
+        names != [] and platform not in names -> ["QA check #{id} must name the `platform` it drives #{part} on: one of #{Enum.join(names, ", ")}"]
+        true -> []
+      end
   end
 
   # A plan a person can read: no more checks or sub-tickets than the limits.
@@ -430,12 +441,19 @@ defmodule SymphonyElixir.TicketPlan do
 
   # Outcomes bind: a version that drops an outcome check of the one before it, or rewords it, is
   # refused, unless the person asked for something since that version was written.
-  defp changed_outcomes(plan, history) do
+  # A check that says no kind or statement is refused for that, and not as an outcome changed.
+  defp changed_outcomes(plan, history, unstated) do
     {newer, older} = history |> Enum.reverse() |> Enum.split_while(&(&1.type != "plan.written"))
+    unstated = Enum.map(unstated, &elem(&1, 0))
 
     case older do
       [%Event{payload: previous} | _rest] when newer == [] ->
-        for %{} = check <- field(previous, :checks), field(check, :kind) == "outcome", CheckType.typed(check), change = outcome_change(check, plan.checks), do: change
+        for %{} = check <- field(previous, :checks),
+            field(check, :kind) == "outcome",
+            field(check, :id) not in unstated,
+            CheckType.typed(check),
+            change = outcome_change(check, plan.checks),
+            do: change
 
       _first_version_or_new_ask ->
         []

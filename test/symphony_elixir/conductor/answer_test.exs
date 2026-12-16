@@ -470,6 +470,11 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
         assert all =~ "`plan.#{field}` ", "#{field} is not named in: #{all}"
       end
 
+      # So is what is wrong outside the plan, and the sub-tickets of a plan with no shape.
+      epic = Map.merge(@plan, %{"shape" => "epic", "sub_tickets" => ["one"]})
+      assert {:error, all} = grooming(%{"plan" => epic, "move" => %{"stage" => "QA"}})
+      for field <- ~w(move plan.shape plan.sub_tickets[1]), do: assert(all =~ "`#{field}", "#{field} is not named in: #{all}")
+
       long = String.duplicate("a", 401)
       walked = Map.merge(Enum.at(@plan["checks"], 1), %{"action" => long, "expect" => long, "part" => String.duplicate("p", 200), "platform" => "tv"})
       assert {:error, all} = plan(%{"checks" => [%{check | "kind" => "evidence"}, walked], "shape" => "split"})

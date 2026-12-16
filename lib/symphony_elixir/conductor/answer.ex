@@ -374,29 +374,49 @@ defmodule SymphonyElixir.Conductor.Answer do
   """
   @spec parse(String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def parse(text, opts \\ []) when is_binary(text) do
-    message = Keyword.get(opts, :message, false)
-    plan_opt = Keyword.get(opts, :plan, false)
-
     with {:ok, %{} = answer} <- decode(text),
-         {:ok, instructions} <- instructions(Map.get(answer, "instructions")),
-         {:ok, update} <- update(Map.get(answer, "update"), message != false),
-         {:ok, refs} <- refs(Map.get(answer, "refs")),
-         {:ok, ask_person} <- ask_person(Map.get(answer, "ask_person")),
-         {:ok, steer} <- steer(Map.get(answer, "steer")),
-         {:ok, stop} <- stop(Map.get(answer, "stop")),
-         {:ok, route} <- route(Map.get(answer, "route"), Keyword.get(opts, :route, false)),
-         {:ok, move} <- move(Map.get(answer, "move")),
-         asks? = message == true and Map.get(answer, "ask") == true and is_nil(ask_person),
-         read_plan = {Keyword.get(opts, :sub_tickets, :required), Keyword.get(opts, :qa_setting, false)},
-         {:ok, gap_answers} <- if(Keyword.get(opts, :gap_answers, false), do: gap_answers(Map.get(answer, "answers")), else: {:ok, []}),
-         {:ok, items} <- if(Keyword.get(opts, :items, false), do: items(Map.get(answer, "items")), else: {:ok, []}),
-         {:ok, new_ticket} <- if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket")), else: {:ok, nil}),
-         {:ok, plan} <- plan(Map.get(answer, "plan"), plan_read(plan_opt, asks?, answer), ask_person, read_plan) do
-      read = %{instructions: instructions, update: update, refs: refs, ask_person: ask_person, steer: steer, stop: stop, blocks: blocks(Map.get(answer, "blocks"))}
-      resume? = message == true and Map.get(answer, "resume") == true and is_nil(ask_person)
-      read = read |> Map.merge(%{route: route, move: move, plan: plan, ask: asks?, resume: resume?, answers: gap_answers, items: items, new_ticket: new_ticket}) |> Map.merge(extras(answer, opts))
-      {:ok, read}
+         {:ok, read} <- answer |> reads(opts) |> all_read() do
+      unread = %{instructions: nil, update: nil, refs: [], ask_person: nil, steer: nil, stop: nil, route: nil, move: nil, plan: nil, new_ticket: nil}
+      message? = Keyword.get(opts, :message, false) == true and is_nil(Map.get(read, :ask_person))
+
+      flags = %{
+        ask: message? and Map.get(answer, "ask") == true,
+        resume: message? and Map.get(answer, "resume") == true,
+        blocks: blocks(Map.get(answer, "blocks"))
+      }
+
+      {:ok, unread |> Map.merge(read) |> Map.merge(flags) |> Map.merge(extras(answer, opts))}
     end
+  end
+
+  # Each field that can refuse the answer, read on its own, so a refusal names them all.
+  defp reads(answer, opts) do
+    message = Keyword.get(opts, :message, false)
+    asked = ask_person(Map.get(answer, "ask_person"))
+
+    [
+      instructions: instructions(Map.get(answer, "instructions")),
+      update: update(Map.get(answer, "update"), message != false),
+      refs: refs(Map.get(answer, "refs")),
+      ask_person: asked,
+      steer: steer(Map.get(answer, "steer")),
+      stop: stop(Map.get(answer, "stop")),
+      route: route(Map.get(answer, "route"), Keyword.get(opts, :route, false)),
+      move: move(Map.get(answer, "move")),
+      answers: if(Keyword.get(opts, :gap_answers, false), do: gap_answers(Map.get(answer, "answers")), else: {:ok, []}),
+      items: if(Keyword.get(opts, :items, false), do: items(Map.get(answer, "items")), else: {:ok, []}),
+      new_ticket: if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket")), else: {:ok, nil}),
+      plan: answered_plan(answer, asked, opts)
+    ]
+  end
+
+  # A question, one Symphony cannot read included, leaves the plan unread: the person answers first.
+  defp answered_plan(_answer, {:error, _why}, _opts), do: {:ok, nil}
+
+  defp answered_plan(answer, {:ok, ask_person}, opts) do
+    asks? = Keyword.get(opts, :message, false) == true and Map.get(answer, "ask") == true and is_nil(ask_person)
+    read_plan = {Keyword.get(opts, :sub_tickets, :required), Keyword.get(opts, :qa_setting, false)}
+    plan(Map.get(answer, "plan"), plan_read(Keyword.get(opts, :plan, false), asks?, answer), ask_person, read_plan)
   end
 
   # What only some turns' answers are read for: the tree, the waivers, the hold.
@@ -421,18 +441,18 @@ defmodule SymphonyElixir.Conductor.Answer do
     do: {:error, "`answers` lists #{length(answers)} entries, and an answer holds at most #{@max_gap_answers}"}
 
   defp gap_answers(answers) when is_list(answers) do
-    Enum.reduce_while(answers, {:ok, []}, fn answer, {:ok, read} ->
-      with %{} <- answer,
-           {:ok, %{gap: gap, answer: text}} <- whole_texts(answer, [gap: @id_max, answer: @gap_answer_max], "answers") do
-        {:cont, {:ok, read ++ [%{gap: gap, answer: text}]}}
-      else
-        {:error, _why} = refused -> {:halt, refused}
-        _malformed -> {:cont, {:ok, read}}
-      end
-    end)
+    all_listed(for %{} = answer <- answers, do: gap_answer(answer))
   end
 
   defp gap_answers(_none), do: {:ok, []}
+
+  defp gap_answer(answer) do
+    case whole_texts(answer, [gap: @id_max, answer: @gap_answer_max], "answers") do
+      {:ok, %{gap: _gap, answer: _text}} = read -> read
+      {:ok, _malformed} -> {:ok, nil}
+      {:error, _why} = refused -> refused
+    end
+  end
 
   # The points a later run must answer (`SymphonyElixir.TicketItems`), each for one run kind. One
   # that names no run kind it may be for, or no text, is dropped; a text over its limit refuses the
@@ -443,13 +463,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp items(items) when is_list(items) do
     items
     |> Enum.with_index(1)
-    |> Enum.reduce_while({:ok, []}, fn {item, place}, {:ok, read} ->
-      case item(item, "items[#{place}]") do
-        {:ok, item} -> {:cont, {:ok, read ++ [item]}}
-        {:error, _why} = refused -> {:halt, refused}
-        nil -> {:cont, {:ok, read ++ kept(nil, "items[#{place}]")}}
-      end
-    end)
+    |> Enum.map(fn {item, place} -> item(item, "items[#{place}]") || {:ok, List.first(kept(nil, "items[#{place}]"))} end)
+    |> all_listed()
   end
 
   defp items(_none), do: {:ok, []}
@@ -681,7 +696,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       limits: limits(Map.get(plan, "limits")),
       outcome: with_outcome(Map.get(plan, "checks")),
       parts: plan_parts(Map.get(plan, "parts")),
-      sub_tickets: if(plan["shape"] in @plan_shapes, do: sub_tickets(Map.get(plan, "sub_tickets"), plan["shape"], mode), else: {:ok, nil})
+      sub_tickets: sub_tickets(Map.get(plan, "sub_tickets"), plan_shape(plan), mode)
     ]
 
     with {:ok, read} <- all_read(reads) do
@@ -733,6 +748,11 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp limit(_limit, where), do: {:error, "`#{where}` must be an object with its `statement` and `because`"}
+
+  # The shape the sub-tickets are read by: the plan's, or what listing them says when it names none.
+  defp plan_shape(%{"shape" => shape}) when shape in @plan_shapes, do: shape
+  defp plan_shape(%{"sub_tickets" => [_ | _]}), do: "split"
+  defp plan_shape(_plan), do: "single"
 
   # A check kept by its `id` may leave out its kind: `SymphonyElixir.TicketPlan.write/4` then knows it.
   defp with_outcome([_ | _] = checks) do
@@ -1050,12 +1070,17 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp entries([_ | _] = entries, _where, _max, read) do
     entries
     |> Enum.with_index(1)
-    |> Enum.map(fn {entry, place} -> {place, read.(entry, place)} end)
-    |> all_read()
-    |> then(fn read -> with {:ok, entries} <- read, do: {:ok, entries |> Enum.sort() |> Enum.map(&elem(&1, 1))} end)
+    |> Enum.map(fn {entry, place} -> read.(entry, place) end)
+    |> all_listed()
   end
 
   defp entries(_entries, where, _max, _read), do: {:error, "`#{where}` must list at least one entry"}
+
+  # What each read of a list gave, in order, without the ones that gave nothing, or every reason one was refused.
+  defp all_listed(reads) do
+    with {:ok, read} <- reads |> Enum.with_index(fn read, place -> {place, read} end) |> all_read(),
+         do: {:ok, read |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1))}
+  end
 
   # What each read gave, under its name, without the ones that gave nothing; or every reason one
   # was refused, each once, in the order read.

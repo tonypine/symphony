@@ -1205,6 +1205,20 @@ defmodule SymphonyElixir.ConductorTest do
       assert [%{statement: "It builds."}] = SymphonyElixir.TicketPlan.current(ctx.issue_id).checks
     end
 
+    test "a waiver of an outcome in a later answer is given back too, and left out of the one after", ctx do
+      outcome = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}]
+      groomed = %{shape: "single", summary: "s", text: "t", checks: outcome, size: %{tokens: 1, runs: 1}, reason: "The ask changed", by: "grooming"}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, groomed)
+      waiving = answer(%{"update" => "I waived c1.", "waive" => [%{"check_id" => "c1", "reason" => "Only CI shows it."}]})
+      {:ok, answers} = Agent.start_link(fn -> ["not an answer", waiving, waiving] end)
+      turn = fn _plan, _issue, _run_id, _prompt -> {:ok, [Agent.get_and_update(answers, &{hd(&1), tl(&1)})], 10} end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn) == :ok end)
+      assert Agent.get(answers, & &1) == []
+      assert [%{payload: %{text: "Symphony did not waive check c1:" <> _rest}}] = events(ctx.issue_id, "conductor.update")
+      assert [%{id: "c1", state: :open}, _c2] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+    end
+
     test "an answer refused twice ends the turn on why the second was refused; one that never came, on why the first was", ctx do
       check = %{kind: "outcome", statement: "It builds.", type: "test"}
       plan = %{shape: "single", summary: "s", text: "t", checks: [check], size: %{tokens: 1, runs: 1}}

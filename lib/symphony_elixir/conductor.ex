@@ -1501,11 +1501,13 @@ defmodule SymphonyElixir.Conductor do
 
     plan
     |> timed_turn(issue, run_id, prompt, turn)
-    |> person_waivers(plan)
     |> accepted(@given_back, {plan, issue, run_id, prompt, turn, deadline, opts})
   end
 
   defp accepted(asked, kinds, {plan, issue, run_id, _prompt, _turn, _deadline, opts} = asking) do
+    # A waiver refused again is left out, and the rest of the answer is carried out (`waive/4`).
+    asked = if :waiver_refused in kinds, do: person_waivers(asked, plan), else: asked
+
     case with_plan(asked, plan, issue, run_id, opts) do
       {:error, refusal, tokens} = refused when elem(refusal, 0) in @given_back ->
         if elem(refusal, 0) in kinds,
