@@ -68,7 +68,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   """
   @spec start(String.t(), String.t() | nil, String.t(), DateTime.t(), pos_integer() | nil) ::
           {:ok, connection() | carried()} | {:error, term()}
-  def start(wanted, command, person, %DateTime{} = now, time_limit_seconds \\ nil) when is_binary(wanted) and is_binary(person) do
+  def start(wanted, command, person, %DateTime{} = now, time_limit_seconds) when is_binary(wanted) and is_binary(person) do
     with :ok <- recordable("command", command || @interactive, @command_max),
          :ok <- recordable("person", person, @person_max) do
       if linux?(wanted),
@@ -84,14 +84,8 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   defp start_carried(wanted, command, person, now, time_limit_seconds) do
     with {:ok, time_limit_seconds} <- time_limit(time_limit_seconds),
          {:ok, carried, _events} <- Store.write(fn -> record_carried(wanted, command, person, time_limit_seconds, now) end) do
-      case HostCommand.start(%{session_id: carried.session_id, host_id: carried.host_id, command: command, time_limit_seconds: time_limit_seconds}) do
-        :ok ->
-          {:ok, carried}
-
-        {:error, reason} ->
-          _recorded = finish(carried.session_id, 255, now, "Symphony could not start the command.")
-          {:error, reason}
-      end
+      :ok = HostCommand.start(%{session_id: carried.session_id, host_id: carried.host_id, command: command, time_limit_seconds: time_limit_seconds})
+      {:ok, carried}
     end
   end
 
@@ -124,15 +118,12 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
         refuse("#{name}'s agent is older than host commands: update the agent. It updates itself once the host has no run going.")
 
       not CommandStream.connected?(host.id) ->
-        refuse("#{name}'s agent is not connected to Symphony#{last_heard(host)}: try again once it is.")
+        refuse("#{name}'s agent is not connected to Symphony (it last reported at #{host.last_reported_at}): try again once it is.")
 
       true ->
         :ok
     end
   end
-
-  defp last_heard(%{last_reported_at: reported_at}) when is_binary(reported_at), do: " (it last reported at #{reported_at})"
-  defp last_heard(_host), do: ""
 
   defp start_ssh(_wanted, _command, _person, _now, time_limit_seconds) when time_limit_seconds != nil,
     do: refuse("Only a command on a Linux host takes a time limit.")
@@ -304,7 +295,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   end
 
   defp mac_host_vm(%{agent_arch: arch}, name, _hosts) when is_binary(arch) and arch != "darwin-arm64",
-    do: refuse("#{name} is not a Mac's host VM: Symphony opens sessions on those only.")
+    do: refuse("#{name} is neither a Mac's host VM nor a Linux host: Symphony opens sessions on those only.")
 
   defp mac_host_vm(_host, _name, _hosts), do: :ok
 

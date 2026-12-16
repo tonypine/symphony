@@ -57,7 +57,7 @@ defmodule SymphonyElixir.HostCommandStreamsTest do
     end
 
     read = fn -> Agent.get_and_update(left, fn [next | rest] -> {next, rest} end) end
-    read_output = fn "ssh_1", _number -> if Agent.get(left, &(&1 == [])) and Process.sleep(50), do: output([], %{exit_status: 0, cause: nil}), else: output([]) end
+    read_output = fn "ssh_1", _number -> if Agent.get(left, &(&1 == [])) and Process.sleep(80), do: output([], %{exit_status: 0, cause: nil}), else: output([]) end
     assert HostCommandStreams.carry("ssh_1", deps([], %{read: read, put_input: put_input, read_output: read_output})) == {:ended, 0}
 
     messages = flush()
@@ -68,7 +68,7 @@ defmodule SymphonyElixir.HostCommandStreamsTest do
              %{offset: 5, data: "", last: true}
            ]
 
-    assert :kept_alive in messages
+    assert Enum.count(messages, &(&1 == :kept_alive)) > 1
   end
 
   test "an end that is not the command's own says why; a lost Symphony says what is known" do
@@ -87,10 +87,28 @@ defmodule SymphonyElixir.HostCommandStreamsTest do
     assert HostCommandStreams.carry("ssh_1", deps([output([{1, "stdout", "x"}])], %{write: fn _stream, _data -> :closed end})) == {:ended, 141}
   end
 
+  test "streams read a file to its end and write to their ports, until one is closed" do
+    path = Path.join(System.tmp_dir!(), "host-command-input-#{System.unique_integer([:positive])}")
+    File.write!(path, <<0, 255>>)
+    on_exit(fn -> File.rm(path) end)
+    port = Port.open({:spawn_executable, "/bin/cat"}, [:binary])
+    streams = HostCommandStreams.streams(path, %{"stdout" => port})
+    assert {:ok, <<0, 255>>} = streams.read.()
+    assert :eof = streams.read.()
+    assert :ok = streams.write.("stdout", <<255, 1>>)
+    assert_receive {^port, {:data, <<255, 1>>}}, 5_000
+    Port.close(port)
+    assert :closed = streams.write.("stdout", "x")
+
+    none = HostCommandStreams.streams(path <> ".none", %{})
+    assert Task.await(Task.async(fn -> none.read.() end)) == :eof
+  end
+
   # The real descriptors, in a BEAM of its own as the launcher starts it: every byte, both ways.
   test "the process's own streams carry any bytes, and a closed or empty input ends nothing but itself" do
     script = """
-    streams = SymphonyElixir.HostCommandStreams.standard_streams()
+    ports = Map.new([{"stdout", 1}, {"stderr", 2}], fn {name, descriptor} -> {name, Port.open({:fd, descriptor, descriptor}, [:out, :binary])} end)
+    streams = SymphonyElixir.HostCommandStreams.streams("/dev/stdin", ports)
     copy = fn copy -> case streams.read.() do {:ok, data} -> :ok = streams.write.("stdout", data); copy.(copy); :eof -> :eof end end
     :eof = copy.(copy)
     :ok = streams.write.("stderr", <<254, 10>>)

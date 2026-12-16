@@ -114,13 +114,14 @@ defmodule SymphonyElixirWeb.HostCommandTest do
         assert agent(host, :post, id <> "/output", piece(4, "late")) |> json_response(422)
         assert %{"stop" => false} = agent(host, :get, id <> "/stop") |> json_response(200)
         assert cli(:post, "/#{id}/keep_alive") |> json_response(200)
-        assert agent(host, :post, id <> "/end", %{exit_status: 7}) |> json_response(200)
+        assert agent(host, :post, id <> "/output", %{number: 3, stream: "stdout", data: nil}) |> json_response(200)
+        for status <- [7, 9], do: assert(agent(host, :post, id <> "/end", %{exit_status: status}) |> json_response(200))
       end)
 
-    assert %{"pieces" => [%{"number" => 1, "stream" => "stdout"}, %{"number" => 2, "stream" => "stderr"}], "ending" => %{"exit_status" => 7, "cause" => nil}} =
+    assert %{"pieces" => [%{"number" => 1, "stream" => "stdout"}, %{"number" => 2, "stream" => "stderr"}, _empty], "ending" => %{"exit_status" => 7, "cause" => nil}} =
              cli(:get, "/#{id}/output?after=0") |> json_response(200)
 
-    assert %{"pieces" => [], "ending" => %{"exit_status" => 7}} = cli(:get, "/#{id}/output?after=2") |> json_response(200)
+    assert %{"pieces" => [], "ending" => %{"exit_status" => 7}} = cli(:get, "/#{id}/output?after=3") |> json_response(200)
     assert %{exit_status: 7, end_recorded: true, cause: nil} = session(id)
     # The launcher's word of the end changes nothing; more input has nowhere to go.
     assert cli(:post, "/#{id}/end", %{exit_status: 7}) |> json_response(200)
@@ -207,6 +208,8 @@ defmodule SymphonyElixirWeb.HostCommandTest do
     assert ask_for.(away, %{}) =~ ~r/^away-linux's agent is not connected to Symphony \(it last reported at .+\): try again/
     mac = host!("mac", %{agent_arch: "darwin-arm64", host_commands: nil})
     assert ask_for.(mac, %{time_limit_seconds: 5}) == "Only a command on a Linux host takes a time limit."
+    windows = host!("windows", %{agent_arch: "windows-amd64", host_commands: nil})
+    assert ask_for.(windows, %{}) == "windows is neither a Mac's host VM nor a Linux host: Symphony opens sessions on those only."
     assert Infrastructure.list_operator_sessions() == []
   end
 
@@ -233,6 +236,10 @@ defmodule SymphonyElixirWeb.HostCommandTest do
     {id, _sent} = start!(host, "sleep 900")
     agent(host, :post, id <> "/claim", %{claim: "c1"}) |> json_response(200)
     until(fn -> HostCommand.stop_asked(id, host.id) == {:ok, true} end)
+
+    {waiting, _sent} = start!(host, "id")
+    until(fn -> session(waiting).end_recorded end)
+    assert %{exit_status: 130} = session(waiting)
   end
 
   @tag timings: [check_ms: 10, claim_ms: 60, agent_silent_ms: 60, keep_ended_ms: 100]

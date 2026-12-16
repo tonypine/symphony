@@ -127,7 +127,8 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
   # A process that ended between two requests is one Symphony knows no more. An exit of the call is
   # never let out: it would carry the request, and with it the person's bytes, into a log.
   defp ask(session_id, request) do
-    GenServer.call(Carriers.name(session_id), request)
+    # No time limit of its own: an answer that is slow is not a command that is gone, which its agent ends.
+    GenServer.call(Carriers.name(session_id), request, :infinity)
   catch
     :exit, _reason -> :not_found
   end

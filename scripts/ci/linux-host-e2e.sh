@@ -213,11 +213,16 @@ from stdin" ] && [ "$(cat "$errors")" = "to stderr" ] || failed "got status $sta
   [ "$status" = 124 ] && [ "$(cat "$work/output.bin")" = started ] && grep -q "stopped at its time limit of 3s" "$errors" || failed "the time limit: status $status"
   ! pgrep -fx 'sleep 4242' >/dev/null || failed "the time limit left a process"
 
-  setsid sh -c 'echo $$ >"$1"; shift; exec "$@"' sh "$work/host-command.pid" env SYMPHONY_CONTROL_URL="$engine" \
-    SYMPHONY_CONTROL_TOKEN="$(cat "$work/state/control_token")" "$release/bin/symphony-app" host ssh "$host" -- 'sleep 4343' </dev/null >/dev/null 2>"$errors" &
+  # In a session of its own, as a terminal's foreground group: a shell's background job ignores Ctrl-C.
+  SYMPHONY_CONTROL_URL="$engine" SYMPHONY_CONTROL_TOKEN="$(cat "$work/state/control_token")" python3 -I -c '
+import os, signal, sys
+os.setsid()
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+open(sys.argv[1], "w").write(str(os.getpid()))
+os.execv(sys.argv[2], sys.argv[2:])' "$work/host-command.pid" "$release/bin/symphony-app" host ssh "$host" -- 'sleep 4343' </dev/null >/dev/null 2>"$errors" &
   for _ in $(seq 60); do pgrep -fx 'sleep 4343' >/dev/null && break; sleep 0.5; done
   pgrep -fx 'sleep 4343' >/dev/null || failed "the command to interrupt never ran"
-  kill -INT -- "-$(cat "$work/host-command.pid")"
+  kill -s INT -- "-$(cat "$work/host-command.pid")"
   for _ in $(seq 60); do pgrep -fx 'sleep 4343' >/dev/null || break; sleep 0.5; done
   ! pgrep -fx 'sleep 4343' >/dev/null || failed "Ctrl-C left the command running"
   rm -f "$work/host-command.pid"

@@ -21,7 +21,6 @@ defmodule SymphonyElixir.HostCommandStreams do
   @closed_status 141
   @give_up_ms 15_000
   @retry_ms 500
-  @keep_alive_ms 3_000
 
   @typedoc "How the streams are reached: read and write them, and ask Symphony (`SymphonyElixir.ControlClient`)."
   @type deps :: %{
@@ -37,13 +36,18 @@ defmodule SymphonyElixir.HostCommandStreams do
   def carry(session_id, deps) do
     beside = [spawn_link(fn -> keep_alive(session_id, deps) end), spawn_link(fn -> send_input(session_id, deps, 0) end)]
     ended = carry_output(session_id, deps, 0)
-    for pid <- beside, do: Process.unlink(pid) && Process.exit(pid, :kill)
+
+    Enum.each(beside, fn pid ->
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end)
+
     ended
   end
 
   defp keep_alive(session_id, deps) do
     _answer = deps.keep_alive.(session_id)
-    Process.sleep(@keep_alive_ms)
+    Process.sleep(div(give_up_ms(), 5))
     keep_alive(session_id, deps)
   end
 
@@ -117,24 +121,22 @@ defmodule SymphonyElixir.HostCommandStreams do
 
   defp give_up_ms, do: Application.get_env(:symphony_elixir, :host_command_give_up_ms, @give_up_ms)
 
-  @doc "The process's own streams, for `carry/2`: `/dev/stdin`, and descriptors 1 and 2."
-  @spec standard_streams() :: %{read: (-> {:ok, binary()} | :eof), write: (String.t(), binary() -> :ok | :closed)}
-  def standard_streams do
-    # A port whose reader went away ends: the next write says so, not this process's death.
-    Process.flag(:trap_exit, true)
-    ports = for {name, descriptor} <- [{"stdout", 1}, {"stderr", 2}], into: %{}, do: {name, Port.open({:fd, descriptor, descriptor}, [:out, :binary])}
-
-    %{
-      read: fn -> read(Process.get(:standard_input) || open_input()) end,
-      # A full pipe holds the write until it is read.
-      write: fn stream, data -> write(ports[stream], data) end
-    }
+  @doc """
+  The streams of `carry/2`: the input read from the file at `input_path` (the CLI's is `/dev/stdin`; one
+  that can't be opened, as a closed standard input, has ended) and the output written to `ports` by
+  stream, `stdout` and `stderr`. A full port holds the write until it is read; one whose reader went away
+  is `:closed`.
+  """
+  @spec streams(Path.t(), %{String.t() => port()}) :: %{read: (-> {:ok, binary()} | :eof), write: (String.t(), binary() -> :ok | :closed)}
+  def streams(input_path, ports) do
+    # Opened by the process that reads it, which a raw file belongs to.
+    read = fn -> read(Process.get(:command_input) || open_input(input_path)) end
+    %{read: read, write: fn stream, data -> write(ports[stream], data) end}
   end
 
-  # A standard input that is closed has ended.
-  defp open_input do
-    input = with {:error, _reason} <- :file.open(~c"/dev/stdin", [:read, :raw, :binary]), do: {:ok, :closed}
-    Process.put(:standard_input, elem(input, 1))
+  defp open_input(path) do
+    input = with {:error, _reason} <- :file.open(path, [:read, :raw, :binary]), do: {:ok, :closed}
+    Process.put(:command_input, elem(input, 1))
     elem(input, 1)
   end
 

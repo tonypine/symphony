@@ -418,10 +418,15 @@ defmodule SymphonyElixir.CLI do
     end
   end
 
+  # The person's own streams, past the BEAM's terminal handling, which recodes text. A port whose reader
+  # went away (`| head`) ends, and the next write says so: not this process's death.
   defp carry_host_command(session_id) do
+    Process.flag(:trap_exit, true)
+    ports = Map.new([{"stdout", 1}, {"stderr", 2}], fn {name, descriptor} -> {name, Port.open({:fd, descriptor, descriptor}, [:out, :binary])} end)
+
     HostCommandStreams.carry(
       session_id,
-      Map.merge(HostCommandStreams.standard_streams(), %{
+      Map.merge(HostCommandStreams.streams("/dev/stdin", ports), %{
         put_input: &ControlClient.put_host_command_input/2,
         read_output: &ControlClient.host_command_output/2,
         keep_alive: &ControlClient.keep_host_command_alive/1
