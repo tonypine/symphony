@@ -45,7 +45,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   @ledger_tool "ticket_record"
   @verdict_tool "qa_verdict"
   # The largest artifact Symphony keeps by default (`ledger.artifact_max_bytes`); Symphony checks its own limit again.
-  @artifact_max_bytes 26_214_400
+  @artifact_max_bytes 52_428_800
 
   @typedoc "The result `SymphonyElixir.McpServer` takes from a tool: its text `output` and whether it `success`ed."
   @type tool_result :: %{String.t() => term()}

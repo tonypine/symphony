@@ -462,7 +462,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       File.ln_s!(Path.join(context.sandbox, "home/runner/.ssh/key"), Path.join(context.sandbox_workspace, "link.txt"))
       File.write!(Path.join(context.sandbox_tmp, "big.bin"), "")
       {:ok, big} = :file.open(Path.join(context.sandbox_tmp, "big.bin"), [:write])
-      {:ok, _position} = :file.position(big, 26_214_401)
+      {:ok, _position} = :file.position(big, 52_428_801)
       :ok = :file.truncate(big)
       :ok = :file.close(big)
 

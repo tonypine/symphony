@@ -303,6 +303,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("open", %{"back" => true}, %{history: [previous | earlier]} = state), do: {{:result, %{}}, %{next_view(state, previous) | history: earlier}}
   defp answer("open", %{"component" => component, "state" => entry}, state), do: {{:result, %{}}, next_view(state, "catalog #{component} #{entry}")}
 
+  # Every other tool waits for the dialog's answer; the look stands for them.
+  defp answer("look", _params, %{dialog_open: open} = state) when open != false,
+    do: {{:error, :invalid_params, "a dialog is open: answer it with dialog first"}, state}
+
   defp answer("look", params, state) do
     with {:ok, tree} <- subtree(params, state) do
       frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
@@ -396,7 +400,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer(method, params, state) when method in ~w(scroll hover context_menu) do
     targets = for key <- ~w(target from to), Map.has_key?(params, key), do: params[key]
 
-    case Enum.find(Enum.map(targets, &target_key(&1, state)), &match?({:error, _code, _detail}, &1)) do
+    keys = Enum.map(targets, &target_key(&1, state))
+
+    case Enum.find(keys, &match?({:error, _code, _detail}, &1)) do
+      nil when method == "context_menu" and keys == [{:ok, "items"}] -> {{:error, :not_found, "the right click opened no menu"}, state}
       nil when method == "context_menu" -> {{:result, %{"items" => [menu_item(state)]}}, %{state | menu_open: true}}
       nil -> {{:result, %{}}, state}
       error -> {error, state}

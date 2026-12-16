@@ -17,6 +17,7 @@ defmodule SymphonyElixir.UiAdapters.FakeToolsExerciseTest do
     product: "web",
     settings: %{},
     element: %{"test_id" => "save"},
+    menu: %{target: %{"test_id" => "save"}, item: "Copy"},
     other: %{"test_id" => "status"},
     row: %{"test_id" => "items"},
     drag: {%{"test_id" => "save"}, %{"test_id" => "items"}},
@@ -25,7 +26,7 @@ defmodule SymphonyElixir.UiAdapters.FakeToolsExerciseTest do
     catalog: %{component: "Button", state: "default"},
     builds: %{build: "pair", feed: "feed"},
     routes: ["/", "/other"],
-    upload: %{"test_id" => "attach"},
+    uploads: [%{"test_id" => "attach"}],
     dialog: %{"test_id" => "delete"},
     select: %{target: %{"test_id" => "size"}, option: "Large"}
   }
@@ -63,6 +64,8 @@ defmodule SymphonyElixir.UiAdapters.FakeToolsExerciseTest do
         open_session: open_session,
         capabilities: loaded,
         skip: skip,
+        # The fake app acts out no drag, scroll, size or colour.
+        check_effects: false,
         head_tree: fn _workspace -> {:ok, "tree"} end
       })
     end)

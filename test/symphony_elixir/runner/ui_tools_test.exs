@@ -295,6 +295,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     # The same settings answer the running app's status; other settings are refused until it stops.
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
     {%{"error" => %{"code" => "app_running"}}, false, state} = call!(state, "ui_start_app")
+
+    # The launch setting wins over the system's appearance: the other mode starts the app again in it.
+    {%{"mode" => "dark"} = same, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+    refute Map.has_key?(same, "restarted")
+    {%{"mode" => "light", "restarted" => restarted}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
+    assert restarted =~ "started again with the launch setting appearance light"
+    assert [{"appearance", _dark}, {"stop", _}, {"start", %{"target" => light}}, {"appearance", %{"mode" => "light"}}] = fake |> FakeAdapter.calls() |> Enum.take(-4)
+    assert light == %{target | "launch_arguments" => ["--appearance", "light"]}
+    picks = %{picks | "appearance" => "light"}
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_appearance", %{"mode" => "sepia"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark", "look" => "page"})
     {_stopped, true, state} = call!(state, "ui_stop_app")
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => %{"environment" => "fixture"}})
     assert {"start", %{"target" => %{"environment" => %{"API_FIXTURES" => "base"}} = plain}} = fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "start")) |> List.last()
@@ -483,9 +495,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     File.write!(Path.join(context.workspace, "screen.png"), :binary.copy("x", 16_144_091))
     {%{"kept" => "screen.png", "kind" => "picture"}, true, state} = call!(state, "ui_keep_file", %{"path" => "screen.png"})
     {_kept, state} = UiTools.take_evidence(state)
-    File.write!(Path.join(context.workspace, "big.log"), :binary.copy("x", 26_214_401))
+    File.write!(Path.join(context.workspace, "big.log"), :binary.copy("x", 52_428_801))
     {%{"error" => %{"detail" => big}}, false, state} = call!(state, "ui_keep_file", %{"path" => "big.log"})
-    assert big =~ "is 26214401 bytes, more than the 26214400 a file may be"
+    assert big =~ "is 52428801 bytes, more than the 52428800 a file may be"
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_keep_file", %{})
   end
 

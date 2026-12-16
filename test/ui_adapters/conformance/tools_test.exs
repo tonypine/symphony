@@ -17,7 +17,8 @@ defmodule SymphonyElixir.UiAdapters.ToolsTest do
   test "every QA tool answers an agent as it must" do
     adapter = UiAdapterConformance.context_from_environment()
     workspace = File.cwd!()
-    {:ok, manifest} = workspace |> Path.join(".symphony/manifest.yml") |> File.read!() |> RepoManifest.parse()
+    product = System.fetch_env!("UI_PRODUCT")
+    manifest = manifest(product, workspace)
     server = :"ui_tools_exercise_#{System.unique_integer([:positive])}"
     start_supervised!({McpServer, name: server})
 
@@ -33,8 +34,7 @@ defmodule SymphonyElixir.UiAdapters.ToolsTest do
       end
 
     result =
-      "UI_PRODUCT"
-      |> System.fetch_env!()
+      product
       |> UiToolsExercise.subject()
       |> UiToolsExercise.run(%{
         server: server,
@@ -47,5 +47,12 @@ defmodule SymphonyElixir.UiAdapters.ToolsTest do
       })
 
     assert result == %{failed: [], uncovered: []}
+  end
+
+  defp manifest("fixture", _workspace), do: UiToolsExercise.fixture_manifest()
+
+  defp manifest(_product, workspace) do
+    {:ok, manifest} = workspace |> Path.join(".symphony/manifest.yml") |> File.read!() |> RepoManifest.parse()
+    manifest
   end
 end

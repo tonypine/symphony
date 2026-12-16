@@ -71,6 +71,15 @@
         item.draggable = true;
         items.append(item);
       }
+      // Items dragged onto another go before it.
+      let dragged = null;
+      items.addEventListener("dragstart", (event) => (dragged = event.target));
+      items.addEventListener("dragover", (event) => event.preventDefault());
+      items.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const onto = event.target.closest("li");
+        if (dragged && onto && onto !== dragged) onto.before(dragged);
+      });
 
       const crowd = document.getElementById("crowd");
       for (let index = 1; index <= 1800; index++) {

@@ -581,7 +581,7 @@ defmodule SymphonyElixir.Config do
 
   @doc """
   The largest file `SymphonyElixir.Artifacts.ingest/3` takes in, in bytes: symphony.yml's
-  `ledger.artifact_max_bytes`, read on each call, else 25 MB.
+  `ledger.artifact_max_bytes`, read on each call, else 50 MB.
   """
   @spec artifact_max_bytes() :: pos_integer()
   def artifact_max_bytes, do: ledger_setting(:artifact_max_bytes)

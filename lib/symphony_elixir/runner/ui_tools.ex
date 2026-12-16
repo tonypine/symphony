@@ -91,9 +91,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
   @max_side_pixels 16_384
   # The largest file Symphony keeps by default (`ledger.artifact_max_bytes`): a picture of a whole
-  # 5120 by 2880 screen is 14 to 16 MB. What the ledger's own limit refuses is set aside with its
+  # 5120 by 2880 screen is 14 to 19 MB. What the ledger's own limit refuses is set aside with its
   # reason (`SymphonyElixir.PhaseSteps.RemoteSink`).
-  @kept_file_max_bytes 26_214_400
+  @kept_file_max_bytes 52_428_800
   @picture_extensions ~w(.png .jpg .jpeg .gif)
   @call_timeout_ms 30_000
   # An install copies and registers an app (and may start a feed); a followed relaunch waits for
@@ -316,6 +316,22 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   ## The tools
 
+  # The mode asked for is the one the app shows: an app started with an `appearance` launch setting
+  # keeps it whatever the system's is, so it is started again in the mode, its other settings kept.
+  defp run("ui_appearance", arguments, state) do
+    action = Map.drop(arguments, ~w(look crop))
+
+    case UiPictureTarget.read("ui_appearance", "look", arguments) do
+      {:ok, picture} ->
+        on_current(state, "ui_appearance", Protocol.asked_variants("appearance", action), fn entry, state ->
+          set_appearance(state, entry, action, picture)
+        end)
+
+      {:error, detail} ->
+        {{:error, "invalid_params", detail}, state}
+    end
+  end
+
   defp run(tool, arguments, state) when tool in @acting_tools do
     action = Map.drop(arguments, ~w(look crop))
 
@@ -511,6 +527,27 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp scroll_way_problem(["to"], %{"to" => edge}) when edge not in ["top", "bottom"], do: "`to` is #{Jason.encode!(edge)}, not top or bottom."
   defp scroll_way_problem(_way, %{"target" => _target}), do: nil
   defp scroll_way_problem(_way, _arguments), do: "`target` is missing: it is where to scroll."
+
+  defp set_appearance(state, %{product: product} = entry, action, picture) do
+    mode = action["mode"]
+
+    with %{"appearance" => started_in} = settings when started_in != mode <- state.launched[product.name],
+         picks = Map.put(settings, "appearance", mode),
+         {:ok, launch} <- LaunchSettings.resolve(product, picks, state.workspace) do
+      case start_again(state, entry, {picks, launch}) do
+        {:ok, _entry, _started, state} -> state |> act(entry, "appearance", action, picture) |> with_restart(mode)
+        {:halt, body, state} -> {body, state}
+      end
+    else
+      _shown_already_or_not_a_mode -> act(state, entry, "appearance", action, picture)
+    end
+  end
+
+  defp with_restart({{:ok, result}, state}, mode) do
+    {{:ok, Map.put(result, "restarted", "the app was started again with the launch setting appearance #{mode}: it is on its first page, at its first size, and earlier handles are stale")}, state}
+  end
+
+  defp with_restart(failed, _mode), do: failed
 
   defp locator_usage(tool) do
     "#{tool} takes at least one of `role`, `name`, `test_id` and `text` (an element matches all of those given)" <>
@@ -752,11 +789,26 @@ defmodule SymphonyElixir.Runner.UiTools do
         with {:ok, state} <- start_environment(state, product),
              {:ok, app_path, state} <- dropping_environment(target_build(state, product), product, fresh?),
              {:ok, entry, state} <- dropping_environment(open_entry(state, product), product, fresh?) do
-          target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
-          state = %{state | launched: Map.put(state.launched, product.name, picks)}
-          state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
+          start_app(state, entry, catalog, app_path, {picks, launch})
         end
     end
+  end
+
+  # The app of a live session stopped and started in other launch settings, its environment kept.
+  defp start_again(state, %{product: product} = entry, launch) do
+    with {:ok, app_path, state} <- target_build(state, product),
+         {{:ok, _stopped}, state} <- request(state, entry, "stop", %{}) do
+      start_app(state, entry, own_catalog(product), app_path, launch)
+    else
+      {:halt, _body, _state} = failed -> failed
+      {body, state} -> {:halt, body, state}
+    end
+  end
+
+  defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch}) do
+    target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
+    state = %{state | launched: Map.put(state.launched, product.name, picks)}
+    state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
   end
 
   defp drop_ended_session(state, product) do
@@ -1575,7 +1627,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_appearance",
-        "Light or dark, forced on the app whatever the system's appearance; on a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
+        "Light or dark, forced on the app whatever the system's appearance; on a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does. An app started with the launch setting appearance in the other mode is started again (restarted in the answer).",
         %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}, "reduced_motion" => %{"type" => "boolean"}},
         ["mode"]
       )

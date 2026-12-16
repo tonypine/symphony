@@ -147,7 +147,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
     body = %{"protocol" => 1, "reports" => [Map.put(report(1), "artifact", big)]}
 
     assert post_reports(body, token) |> json_response(200) == %{"applied_through" => 1}
-    assert RawBodyReader.reports_max_bytes() == div(26_214_400 * 4, 3) + 4 + 2_000_000
+    assert RawBodyReader.reports_max_bytes() == div(52_428_800 * 4, 3) + 4 + 2_000_000
     # Never past what one request through Cloudflare carries.
     assert RawBodyReader.reports_max_bytes() <= TransferLimits.body_max_bytes()
 
