@@ -1158,12 +1158,12 @@ func (p *scriptedPowerShell) all() string {
 	return strings.Join(p.scripts, "\n---\n")
 }
 
-// The live case, through Hyper-V's scripts: a machine paired with a new Symphony finds a running VM
-// an earlier test left under the same name, with no notes. Its agent enrols the host VM and
+// Through Hyper-V's scripts: a machine finds a VM under the same name that was never finished, off and
+// with no notes. Its agent enrols the host VM and
 // recreates the VM, writing this enrolment into the new VM's notes.
 func TestALeftoverHyperVVMIsRecreatedForThisEnrolment(t *testing.T) {
 	fake := &symphony{}
-	run := &scriptedPowerShell{vm: `{"exists":true,"state":"Running","heartbeat":"OkApplicationsUnknown","guest_reachable":false,"cpu_cores":4,"memory_gb":8,"disk_gb":60,"notes":""}`}
+	run := &scriptedPowerShell{vm: `{"exists":true,"state":"Off","heartbeat":"","guest_reachable":false,"cpu_cores":4,"memory_gb":8,"disk_gb":60,"notes":""}`}
 	vm := hyperv.New(t.TempDir(), run)
 	vm.Fetch = func(_ context.Context, _ hyperv.Image, path string) error {
 		return os.WriteFile(path, []byte("qcow2"), 0o600)

@@ -236,7 +236,7 @@ defmodule SymphonyElixir.DirectorMoves do
   what the Recreate erases beside the host's runs.
   """
   @spec recover_host(String.t(), :restart | :recreate, keyword()) :: {:ok, map()} | {:error, term()}
-  def recover_host(host_id, step, opts \\ []) when is_binary(host_id) and step in [:restart, :recreate] do
+  def recover_host(host_id, step, opts) when is_binary(host_id) and step in [:restart, :recreate] do
     move = "#{step}_host"
     {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
     {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: move, host_id: host_id}, actor: @director)

@@ -57,7 +57,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   require Logger
 
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Environment, Host, HostContents, HostVmSettings, OperatorSession, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Environment, Host, HostContents, HostVmSettings}
+  alias SymphonyElixir.Infrastructure.{OperatorSession, Secret, Store}
   alias SymphonyElixir.RemoteRuns.{Placement, Report, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -183,18 +184,19 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   def status(%{kind: "machine"} = machine, _machine, now), do: if(reporting?(machine, now), do: nil, else: "Machine offline")
 
   def status(host, %{} = machine, now) do
-    cond do
-      not reporting?(machine, now) and not reporting?(host, now) -> "Machine offline"
-      match?(%{"kept" => _contents}, Map.get(host, :recovery)) -> "Silent after restart"
-      match?(%{"step" => "restart", "failed" => _error}, Map.get(host, :recovery)) -> "Restart failed"
-      match?(%{"step" => "recreate", "failed" => _error}, Map.get(host, :recovery)) -> "Recreate failed"
-      match?(%{"step" => "restart"}, Map.get(host, :recovery)) -> "Restarting host"
-      match?(%{"step" => "recreate"}, Map.get(host, :recovery)) -> "Recreating host"
-      true -> settings_status(Map.get(machine, :vm_settings_change), host) || desktop_status(host, now)
-    end
+    if not reporting?(machine, now) and not reporting?(host, now),
+      do: "Machine offline",
+      else: recovery_status(Map.get(host, :recovery)) || settings_status(Map.get(machine, :vm_settings_change), host) || desktop_status(host, now)
   end
 
   def status(host, nil, now), do: desktop_status(host, now)
+
+  defp recovery_status(%{"kept" => _contents}), do: "Silent after restart"
+  defp recovery_status(%{"step" => "restart", "failed" => _error}), do: "Restart failed"
+  defp recovery_status(%{"step" => "recreate", "failed" => _error}), do: "Recreate failed"
+  defp recovery_status(%{"step" => "restart"}), do: "Restarting host"
+  defp recovery_status(%{"step" => "recreate"}), do: "Recreating host"
+  defp recovery_status(_recovery), do: nil
 
   # What a silent host last said of its desktop is not told as current.
   defp desktop_status(host, now) do
