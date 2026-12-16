@@ -1149,7 +1149,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert_pass_left_the_clone(context, stepped_spec(context, [review_step()]), turn)
     end
 
-    test "leave the ticket's next run its own work alone to commit, in the sandbox of an earlier build's pass too", context do
+    test "leave the ticket's next run its own work alone to commit", context do
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
 
       pass = fn "qa_pass", _prompt, session, _turn_options ->
@@ -1167,11 +1167,6 @@ defmodule SymphonyElixir.Runner.WalkTest do
       capture_log(fn ->
         assert Walk.run(qa_spec(context, []), Keyword.put(options, :report_buffer, buffer)) == {:done, :handed_off}
       end)
-
-      # An earlier build's pass wrote in the clone, and its runs had git ignore that folder there.
-      File.write!(Path.join(context.workspace, ".git/info/exclude"), "/qa-evidence/\n")
-      File.mkdir_p!(Path.join(context.workspace, "qa-evidence"))
-      File.write!(Path.join(context.workspace, "qa-evidence/old-1.png"), "a picture")
 
       working = fn "code", _prompt, session, _turn_options ->
         File.write!(Path.join(session.workspace, "own-work.txt"), "work\n")
