@@ -182,7 +182,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"test_id" => "save", "absent" => true, "timeout_ms" => 100})
     # Item 20 is in the tree but not visible.
     {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"test_id" => "item-20", "timeout_ms" => 100})
-    {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_wait_for", %{"timeout_ms" => "soon"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_wait_for", %{"timeout_ms" => "soon"})
+    {%{"element" => %{"test_id" => "save"}}, true, _state} = call!(state, "ui_wait_for", %{"test_id" => "save", "timeout_ms" => "soon"})
+
+    replies = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"find", {:error, :app_crashed, "it quit"}}]
+    phone = %Product{name: "phone", kind: :client, platform: :android, ui: %Ui{target: %{app_package: "dev.phone"}}}
+    {_started, true, state} = call!(new_state(context, [phone], %{"phone" => FakeAdapter.scripted(replies)}), "ui_start_app")
+    {%{"error" => %{"code" => "app_crashed"}}, false, _state} = call!(state, "ui_wait_for", %{"test_id" => "save"})
   end
 
   test "ui_wait_for counts a match still in the tree but hidden as gone", context do
@@ -400,6 +406,41 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {started, true, _state} = call!(new_state(context, [phone], %{"phone" => fake}), "ui_start_app")
       refute Map.has_key?(started, "window")
       refute "resize" in methods(fake)
+    end
+
+    test "is the app's again when another appearance starts it again, and a step of that which fails is said", context do
+      values = Map.new(~w(dark light), &{&1, %{env: %{}, arguments: ["--appearance", &1], route: nil}})
+      appearance = %{description: "Looks", values: values, pattern: nil, directory: nil, effect: nil}
+      app = sized_app(launch_settings: %{"appearance" => appearance})
+      running = {:result, %{"state" => "running"}}
+      minimum = {:result, %{"width" => 1440, "height" => 900}}
+
+      switched = fn replies ->
+        opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", running}, {"resize", minimum}]
+        state = new_state(context, [app], %{"app" => FakeAdapter.scripted(opening ++ replies)})
+        {_started, true, state} = call!(state, "ui_start_app", %{"window" => "minimum", "settings" => %{"appearance" => "dark"}})
+        {answer, _success, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
+        answer
+      end
+
+      stopped = {"stop", {:result, %{"state" => "stopped"}}}
+      crashed = {:error, :app_crashed, "it quit"}
+      assert %{"restarted" => _note} = switched.([stopped, {"start", running}, {"resize", minimum}, {"appearance", {:result, %{"mode" => "light"}}}])
+      assert %{"error" => %{"code" => "app_crashed"}} = switched.([{"stop", crashed}])
+      assert %{"error" => %{"detail" => "app started, and its window could not be made 1440x900 px: it quit"}} = switched.([stopped, {"start", running}, {"resize", crashed}])
+      assert %{"error" => %{"detail" => "it quit"}} = switched.([stopped, {"start", running}, {"resize", minimum}, {"appearance", crashed}])
+      assert %{"error" => _failed} = switched.([stopped, {"start", crashed}])
+
+      # The build it would start from cannot be made again: the app is left as it runs.
+      {:ok, trees} = Agent.start_link(fn -> [{:ok, "tree"}, {:error, "the workspace is gone"}] end)
+      next_tree = fn _workspace -> Agent.get_and_update(trees, fn [tree | rest] -> {tree, rest} end) end
+      built = %{app | app: %App{builds: [%{name: "app", run: "true", artifact: "app.app"}]}, ui: %{app.ui | target: Map.put(app.ui.target, :build, "app")}}
+      File.mkdir_p!(Path.join(context.workspace, "app.app"))
+      opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", running}, {"resize", minimum}]
+      state = new_state(context, [built], %{"app" => FakeAdapter.scripted(opening)}, head_tree: next_tree)
+      {_started, true, state} = call!(state, "ui_start_app", %{"window" => "minimum", "settings" => %{"appearance" => "dark"}})
+      assert {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
+      assert detail =~ "the workspace is gone"
     end
 
     test "is said as it is when the window could not take it, or cannot be sized", context do

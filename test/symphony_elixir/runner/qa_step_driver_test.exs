@@ -167,6 +167,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       driver = driver(ctx, %{"ui_start_app" => {:fault, %{"detail" => "no desktop session"}}})
 
       assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:error, {:qa_tool, "environment_fault", "no desktop session"}}
+      gap = driver(ctx, %{"ui_start_app" => {:gap, %{"gap" => "ui_start_app", "reason" => "no desktop"}}})
+      assert QaStepDriver.call_tool(gap, "qa_launch_app", %{}) == {:error, {:qa_tool, "gap", "ui_start_app: no desktop"}}
       # A fault that names no detail is said whole.
       other = driver(ctx, %{"ui_start_app" => {:fault, %{"code" => "no_display"}}})
       assert QaStepDriver.call_tool(other, "qa_launch_app", %{}) == {:error, {:qa_tool, "environment_fault", ~s({"code":"no_display"})}}

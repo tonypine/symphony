@@ -1729,7 +1729,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "a stored plan's free-text page opens the ticket it names, and a setting with no page opens the first page (TP-1695)", ctx do
       old = %{source: "fixture", fixture: "running", page: "SHOP-410's page", window: %{width: 1440, height: 900}, appearance: "dark"}
-      bare = Map.delete(old, :page)
+      # A phone's check, with no window to size and no appearance its app declares.
+      bare = Map.drop(old, [:page, :window, :appearance])
       [one, two] = walkthrough([1, 2])
       steps = [Map.merge(one, %{check_id: "c1", setting: old}), Map.merge(two, %{check_id: "c2", setting: bare})]
       File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app/running"))
@@ -1740,13 +1741,13 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert session_launches(tool_calls()) == [
                %{},
                %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "ticket" => "SHOP-410", "window" => %{"width" => 1440, "height" => 900}},
-               %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "window" => %{"width" => 1440, "height" => 900}},
+               %{"environment" => "fixture", "api_fixtures" => "running"},
                %{}
              ]
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       assert turns["plan"] =~ "page: SHOP-410's page; window"
-      assert turns["plan"] =~ "page: none named; window"
+      assert turns["plan"] =~ ~r/page: none named$/m
       assert turns["walk_1"] =~ "open on SHOP-410's page, dark appearance"
       assert turns["walk_2"] =~ "on its first page: the setting names no page to open at launch, so navigate there yourself"
     end
