@@ -690,6 +690,9 @@ struct TicketPageView: View {
                 }
             }
         }
+        // The scroll view and the pinned column run the page column's whole width, which the page's layout is measured
+        // on; the page's content keeps the page container's padding inside the scroll view.
+        .pageFullBleed()
         // The page glides into its shape without the Question: the main column takes the column's room, the decisions
         // line fades to its quiet form.
         .animation(.motion(.sheet, reduceMotion: reduceMotion), value: waiting)
@@ -778,7 +781,9 @@ private struct TicketPageScroller<Content: View>: View {
     var body: some View {
         ScrollView(.vertical) {
             content.environment(\.timelineGrowth, growth)
+                .pageScrollInset()
         }
+        .pageScrollContent()
         .scrollPosition($position)
         .onScrollGeometryChange(for: Geometry.self) { geometry in
             Geometry(insets: geometry.contentInsets, height: geometry.contentSize.height, offset: geometry.contentOffset.y)
@@ -910,7 +915,7 @@ struct TicketPageBody: View {
         // At most as wide as the columns need, never wider than the scroll view gives: a scroller beside the page
         // narrows the page instead of pushing it sideways.
         .frame(maxWidth: arrangement.desktop ? arrangement.contentWidth : nil, alignment: .topLeading)
-        .padding(gap)
+        .padding(.vertical, gap)
         .frame(maxWidth: .infinity, alignment: arrangement.desktop ? .top : .topLeading)
         .environment(\.openMention, OpenMentionAction(handler: actions.openMention))
         // A Conductor message's Question block is the Inbox's, answered through the same picks and Send as the decisions column.

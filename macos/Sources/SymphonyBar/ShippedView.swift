@@ -117,7 +117,9 @@ struct ShippedView: View {
         } else {
             ScrollView {
                 ShippedCards(shipped: shipped, openTicket: openTicket, openURL: openURL)
+                    .pageScrollInset()
             }
+            .pageScrollContent()
         }
     }
 }
@@ -158,7 +160,7 @@ struct ShippedCards: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s6)
+        .padding(.vertical, DesignTokens.Space.s6)
     }
 }
 
@@ -202,7 +204,9 @@ struct LearningsView: View {
         } else {
             ScrollView {
                 LearningsCards(learnings: learnings, openTicket: openTicket, openURL: openURL)
+                    .pageScrollInset()
             }
+            .pageScrollContent()
         }
     }
 }
@@ -266,7 +270,7 @@ struct LearningsCards: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s6)
+        .padding(.vertical, DesignTokens.Space.s6)
     }
 }
 

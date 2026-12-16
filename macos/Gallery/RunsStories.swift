@@ -54,6 +54,7 @@ func runsPageState(_ change: (inout RunsPage) -> Void = { _ in }) -> RunsPage {
 @MainActor
 func runsScreen(_ page: RunsPage, drawn: RunsPageDrawn? = nil, window: CGFloat) -> some View {
     RunsPageView(page: page, actions: .none, drawn: drawn, scrolls: false)
+        .inPageContainer()
         .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .background(DesignTokens.Surface.window.color)

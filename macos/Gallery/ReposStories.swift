@@ -34,6 +34,7 @@ func galleryReposPage() -> ReposPage {
 @MainActor
 func reposScreen(_ page: ReposPage, selection: String?, section: RepoSection = .first, window: CGFloat) -> some View {
     ReposPageView(page: page, selection: selection, section: section, actions: .none, scrolls: false)
+        .inPageContainer()
         .environment(\.offscreenSnapshot, true)
         .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)

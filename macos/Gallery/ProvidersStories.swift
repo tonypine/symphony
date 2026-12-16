@@ -87,6 +87,7 @@ func providersScreen(
         ),
         selection: selection, actions: .none, scrolls: false
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
     .fixedSize(horizontal: false, vertical: true)
     .background(DesignTokens.Surface.window.color)

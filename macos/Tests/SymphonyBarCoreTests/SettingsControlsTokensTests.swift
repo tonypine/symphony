@@ -275,7 +275,7 @@ final class SettingsControlsTokensTests: XCTestCase {
 
     func testTheSettingsPagesMeasures() {
         let row = DesignTokens.SettingsRow.self
-        XCTAssertEqual(row.pageInset, DesignTokens.Space.s6)
+        XCTAssertEqual(row.pageGap, DesignTokens.Space.s6)
         XCTAssertGreaterThan(row.pageMaxWidth, row.toggleWidth)
         XCTAssertLessThan(row.fieldWidth, row.pageMaxWidth / 2)
         XCTAssertLessThan(row.previewMinHeight, row.previewMaxHeight)

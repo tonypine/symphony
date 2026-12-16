@@ -1117,17 +1117,41 @@ struct SymphonyWindowView: View {
     @State private var windowWidth: Double = DesignTokens.Layout.windowWidth
 
     var body: some View {
+        SymphonyWindowContent(model: model, client: client)
+            // One backdrop, with its glow, behind the sidebar and the page.
+            .windowBackdrop()
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { width in
+                windowWidth = width
+                model.fitDrawer(windowWidth: width)
+            }
+            .onChange(of: model.inboxDrawerShown) { model.fitDrawer(windowWidth: windowWidth) }
+            .onChange(of: model.presentsInboxDrawer) { model.fitDrawer(windowWidth: windowWidth) }
+            // QA mode's element report says which page and ticket show (TP-1677); nothing outside QA mode.
+            .onChange(of: "\(model.selection.rawValue) \(model.shownTicket ?? "")", initial: true) {
+                QAElementRecorder.current?.setPage(model.selection, ticket: model.shownTicket)
+            }
+    }
+}
+
+/// What the window draws on its backdrop: the sidebar flush with the window's leading edge, and beside it the page
+/// column, the window bar over the page in the one page container (SY-46), over the status line.
+struct SymphonyWindowContent: View {
+    @ObservedObject var model: SymphonyWindowModel
+    @ObservedObject var client: LiveAPIClient
+
+    var body: some View {
         HStack(spacing: 0) {
             SymphonySidebar(model: model, client: client)
             // The status line under the page, in the layout rather than an inset, so nothing on the page (the decision
-            // banner, the drawer) is drawn under it. The window bar over the page's top, which scrolls under its glass
-            // (TP-1496), from the window's top edge: the system draws no toolbar there.
+            // banner, the drawer) is drawn under it. The window bar above the page (TP-1496, SY-46), transparent from the
+            // window's top edge: the system draws no toolbar there, and the page starts under its hairline.
             VStack(spacing: 0) {
-                SymphonyDetail(model: model, client: client)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        DirectorWindowBar(model: model, sidebarShown: !model.sidebarCollapsed, toggleSidebar: model.toggleSidebar)
-                    }
+                WindowBarPage {
+                    DirectorWindowBar(model: model, sidebarShown: !model.sidebarCollapsed, toggleSidebar: model.toggleSidebar)
+                } page: {
+                    // Every page in the one page container, which alone owns its side padding (SY-46).
+                    PageContainer { SymphonyDetail(model: model, client: client) }
+                }
                 WindowStatusBar(model: model, client: client)
             }
             .modifier(StopRunSheetPresenter(model: model))
@@ -1136,18 +1160,6 @@ struct SymphonyWindowView: View {
             .modifier(DispatchSheetsPresenter(model: model))
         }
         .ignoresSafeArea(.container, edges: .top)
-        // One backdrop, with its glow, behind the sidebar and the page.
-        .windowBackdrop()
-        .onGeometryChange(for: Double.self) { $0.size.width } action: { width in
-            windowWidth = width
-            model.fitDrawer(windowWidth: width)
-        }
-        .onChange(of: model.inboxDrawerShown) { model.fitDrawer(windowWidth: windowWidth) }
-        .onChange(of: model.presentsInboxDrawer) { model.fitDrawer(windowWidth: windowWidth) }
-        // QA mode's element report says which page and ticket show (TP-1677); nothing outside QA mode.
-        .onChange(of: "\(model.selection.rawValue) \(model.shownTicket ?? "")", initial: true) {
-            QAElementRecorder.current?.setPage(model.selection, ticket: model.shownTicket)
-        }
     }
 }
 
@@ -1433,7 +1445,9 @@ struct DiagnosticsView: View {
     var body: some View {
         ScrollView {
             DiagnosticsCards(report: report, actions: actions)
+                .pageScrollInset()
         }
+        .pageScrollContent()
     }
 }
 
@@ -1462,7 +1476,7 @@ struct DiagnosticsCards: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s5)
+        .padding(.vertical, DesignTokens.Space.s5)
     }
 }
 

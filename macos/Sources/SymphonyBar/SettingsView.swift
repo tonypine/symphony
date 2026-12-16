@@ -73,10 +73,13 @@ struct SettingsView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
+            // The section list's current row starts at the page container's padding, as everything left-aligned on a page
+            // does (SY-46).
             SectionList(Self.entries(failing: Self.failing(model)), current: section, select: select)
             if section == .infrastructure {
                 if let infrastructure {
                     InfrastructureContent(settings: infrastructure, address: address)
+                        .padding(.leading, DesignTokens.SettingsRow.pageGap)
                 } else {
                     Color.clear
                 }
@@ -99,9 +102,12 @@ struct SettingsView: View {
                     ForEach(section.blocks, id: \.self) { block in self.block(block) }
                 }
                 .frame(maxWidth: DesignTokens.SettingsRow.pageMaxWidth, alignment: .leading)
-                .padding(DesignTokens.SettingsRow.pageInset)
+                .padding([.top, .bottom, .leading], DesignTokens.SettingsRow.pageGap)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .pageScrollInset()
             }
+            // The scroller at the page column's trailing edge; the blocks keep the page's padding on that side.
+            .pageScrollContent(.trailing)
             // Another section opens at its top.
             .id(section)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -171,7 +177,7 @@ struct SettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, DesignTokens.SettingsRow.pageInset)
+        .padding(.leading, DesignTokens.SettingsRow.pageGap)
     }
 
     /// The Save bar: the count of settings that differ from the saved values, Revert, which puts back the saved values (the page has no window to
@@ -182,7 +188,7 @@ struct SettingsView: View {
             changes: model.changeCount, state: model.isSaving ? .saving : saved ? .saved : .editing,
             saveDisabledReason: stopTimeoutError ?? restartTimeoutError ?? model.saveBlockedReason, onRevert: revert, onSave: save
         )
-        .padding(DesignTokens.SettingsRow.pageInset)
+        .padding([.top, .bottom, .leading], DesignTokens.SettingsRow.pageGap)
     }
 
     @ViewBuilder private func block(_ block: SettingsBlock) -> some View {
