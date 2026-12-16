@@ -23,6 +23,12 @@ defmodule SymphonyElixir.TestRunner.Jest do
   def tests_in(file, source), do: {:ok, %{select: [file], tests: JavaScriptTests.read(source)}}
 
   @impl true
+  def pick(entry, file, picked), do: JavaScriptTests.pick(entry, file, picked.tests)
+
+  @impl true
+  def failed_test(failure, _file, tests), do: JavaScriptTests.failed_test(failure, tests)
+
+  @impl true
   def read_results(%{report_path: report_path, project_dir: project_dir}) do
     with {:ok, text} <- File.read(report_path),
          {:ok, %{} = report} <- Jason.decode(text) do

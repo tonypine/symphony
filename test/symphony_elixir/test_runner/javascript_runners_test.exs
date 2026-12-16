@@ -96,4 +96,24 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
 
     assert Jest.parse(%{"testResults" => []}, admin) == {%{passed: 0, failed: 0, skipped: 0, excluded: 0}, [], nil}
   end
+
+  test "some tests of a file are one name pattern, whatever their describes; a computed title has none" do
+    picked = %{select: [], tests: [%{name: "adds (1+1) a/b", line: 1}, %{name: "ends", line: 2}]}
+    pattern = "--testNamePattern=(?:^| )(?:adds \\(1\\+1\\) a\\/b|ends)$"
+
+    for adapter <- [Vitest, Jest] do
+      assert {:ok, %{files: ["a.test.ts"], names: :none, arguments: [^pattern]}} = adapter.pick(%{"run" => "x {files}"}, "a.test.ts", picked)
+      assert {:ok, %{arguments: ["a.test.ts", ^pattern]}} = adapter.pick(%{"run" => "x"}, "a.test.ts", picked)
+      assert {:error, why} = adapter.pick(%{"run" => "x {files}"}, "a.test.ts", %{picked | tests: [%{name: "adds %i", line: 1, computed: true}]})
+      assert why == ~s(the title of "adds %i" is made as the tests run)
+
+      failed = fn name, tests -> adapter.failed_test(%{test: name, location: nil, lines: []}, "a.test.ts", tests) end
+      assert %{name: "ends"} = failed.("a.test.ts.math > ends", picked.tests)
+      assert %{name: "ends"} = failed.("math ends", picked.tests)
+      assert failed.("math bends", picked.tests) == nil
+      # Two titles end the name, or a computed one may: which failed is not told.
+      assert failed.("math it ends", [%{name: "it ends", line: 3} | picked.tests]) == nil
+      assert failed.("math ends", [%{name: "%s ends", line: 3, computed: true} | picked.tests]) == nil
+    end
+  end
 end

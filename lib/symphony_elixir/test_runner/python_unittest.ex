@@ -1,0 +1,110 @@
+defmodule SymphonyElixir.TestRunner.PythonUnittest do
+  @moduledoc """
+  The `SymphonyElixir.TestRunner.Adapter` of Python's `unittest` (`tool: unittest`): a reader of the
+  text it prints, since it writes no report. A failure is the block after `FAIL: ` or `ERROR: `, kept
+  to its last #{20} lines; a subtest's is its test's. The counts are the `Ran N tests` line's and
+  the ones of the `OK` or `FAILED` line after it; what failed in a `setUpClass` or an import is a
+  failure with no test of its own.
+
+  Some tests of a file run with `-p <file name> -k "*.<class>.<method>"` after the manifest's command,
+  which must be a `unittest discover`: each option given last is the one that counts.
+  """
+
+  @behaviour SymphonyElixir.TestRunner.Adapter
+
+  alias SymphonyElixir.TestRunner.PythonTests
+
+  @failure_line_limit 20
+  @header ~r/^(?:FAIL|ERROR): (?<test>.+)$/
+  @ran ~r/^Ran (\d+) tests? in ([\d.]+)s$/m
+  @ended ~r/^(?:OK|FAILED|NO TESTS RAN)(?: \((.*)\))?$/m
+  @location ~r/^\s*File "(?<file>[^"]+)", line (?<line>\d+)/
+
+  @impl true
+  def name, do: "unittest"
+
+  @impl true
+  def test_commands, do: ["python3 -m unittest", "python -m unittest"]
+
+  @impl true
+  def tests_in(file, source), do: PythonTests.read(file, source)
+
+  @impl true
+  def pick(%{"run" => run}, file, %{tests: tests}) do
+    if Regex.match?(~r/\bunittest\s+discover\b/, run) do
+      patterns = Enum.flat_map(tests, &["-k", "*." <> &1.name])
+      {:ok, %{template: run, files: [file], names: :none, arguments: ["-p", Path.basename(file) | patterns]}}
+    else
+      {:error, "its command is no `unittest discover`, the one form that takes a file and some of its tests"}
+    end
+  end
+
+  # `test_a (test_x.ATests.test_a) (i=1)`; before Python 3.11, `test_a (test_x.ATests)`. `discover` runs
+  # every file, so the module must be this one's.
+  @impl true
+  def failed_test(%{test: failed}, file, tests) do
+    with [method, path] <- Regex.run(~r/^(\w+) \(([\w.]+)\)/, failed, capture: :all_but_first) do
+      path = if String.ends_with?(path, "." <> method), do: path, else: "#{path}.#{method}"
+      module = Path.basename(file, ".py")
+      Enum.find(tests, &String.ends_with?("." <> path, ".#{module}.#{&1.name}"))
+    end
+  end
+
+  @impl true
+  def read_results(%{output: output, project_dir: project_dir}) do
+    case Regex.run(@ran, output, capture: :all_but_first) do
+      nil -> :none
+      [ran, seconds] -> {:ok, results(String.to_integer(ran), seconds, output, project_dir)}
+    end
+  end
+
+  defp results(ran, seconds, output, project_dir) do
+    failures = failures(output, project_dir)
+    skipped = ended_count(output, "skipped")
+    # A failed `setUpClass` is no test that ran, and a test fails once however many of its subtests do.
+    failed = failures |> Enum.uniq_by(& &1.test) |> length()
+    never_ran = failures |> Enum.uniq_by(& &1.test) |> Enum.count(&Regex.match?(~r/^(?:setUp|tearDown)\w+ /, &1.test))
+    passed = max(ran - skipped - (failed - never_ran), 0)
+    {seconds, _rest} = Float.parse(seconds)
+    {%{passed: passed, failed: failed, skipped: skipped, excluded: 0}, failures, round(seconds * 1000)}
+  end
+
+  defp ended_count(output, word) do
+    with [said] <- Regex.run(@ended, output, capture: :all_but_first),
+         [count] <- Regex.run(~r/\b#{word}=(\d+)/, said, capture: :all_but_first) do
+      String.to_integer(count)
+    else
+      _none -> 0
+    end
+  end
+
+  # Each block runs from its header, after a line of `=`, to the next such line or the summary.
+  defp failures(output, project_dir) do
+    output
+    |> String.split(~r/^={70}$/m)
+    |> Enum.drop(1)
+    |> Enum.map(&(&1 |> String.split(~r/^-{70}\nRan \d+ tests? in/m) |> hd() |> String.split("\n", trim: true)))
+    |> Enum.flat_map(fn [header | body] ->
+      case Regex.named_captures(@header, header) do
+        %{"test" => test} ->
+          [%{test: subtests_test(test), location: location(body, project_dir), lines: reason_lines(body)}]
+
+        nil ->
+          []
+      end
+    end)
+  end
+
+  defp subtests_test(test), do: Regex.replace(~r/^(\w+ \([\w.]+\)).*$/, test, "\\1")
+
+  # The last frame is the one that failed.
+  defp location(body, project_dir) do
+    body
+    |> Enum.reverse()
+    |> Enum.find_value(fn line ->
+      with %{"file" => file, "line" => number} <- Regex.named_captures(@location, line), do: "#{Path.relative_to(file, project_dir)}:#{number}"
+    end)
+  end
+
+  defp reason_lines(body), do: body |> Enum.reject(&Regex.match?(~r/^-{70}$/, &1)) |> Enum.take(-@failure_line_limit)
+end

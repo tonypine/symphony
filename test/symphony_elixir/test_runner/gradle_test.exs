@@ -77,7 +77,10 @@ defmodule SymphonyElixir.TestRunner.GradleTest do
               }}
 
     # Any class that extends another may have its tests from it.
-    assert Gradle.tests_in("src/test/kotlin/Shifts.kt", kotlin) == :unknown
+    assert {:ok, %{select: ["com.tonypine.cycle.ShiftTest", "com.tonypine.cycle.MoreShifts", "com.tonypine.cycle.FakeClock"], tests: [_adds, _subtracts, _every], left_out: [left_out]}} =
+             Gradle.tests_in("src/test/kotlin/Shifts.kt", kotlin)
+
+    assert left_out == "any tests FakeClock inherits from what it extends or implements"
 
     java = "class RootTest {\n  @Test\n  public void adds() { int[] a = {1}; }\n}\n"
     assert Gradle.tests_in("src/test/java/RootTest.java", java) == {:ok, %{select: ["RootTest"], tests: [%{name: "RootTest.adds", line: 3}]}}
@@ -85,11 +88,27 @@ defmodule SymphonyElixir.TestRunner.GradleTest do
     assert Gradle.tests_in("src/test/kotlin/Doubles.kt", "package a\n\nobject Doubles {\n  fun clock() = 1\n}\n") == {:ok, %{select: [], tests: []}}
   end
 
-  test "a file whose tests cannot all be read is unknown" do
+  test "a class that extends another keeps its own tests listed; a file of such classes alone has no sure filter" do
+    for source <- ["class ATest : BaseTest() { @Test fun a() {} }", "class ATest extends Base { @Test void a() {} }", "class ATest implements Base { @Test void a() {} }"],
+        do:
+          assert({:ok, %{select: ["ATest"], tests: [%{name: "ATest.a"}], left_out: ["any tests ATest inherits from what it extends or implements"]}} = Gradle.tests_in("src/test/kotlin/A.kt", source))
+
+    assert {:ok, %{select: :unknown, tests: []}} = Gradle.tests_in("src/test/kotlin/ATest.kt", "class ATest : BaseTest()\n")
+  end
+
+  test "some tests of a file are a --tests each by their class's full name, and a failure is one of them" do
+    picked = %{select: ["com.a.ATest", "com.a.BTest"], tests: [%{name: "BTest.adds two", line: 1}]}
+    assert {:ok, %{names: ["com.a.BTest.adds two"], arguments: []}} = Gradle.pick(%{"run" => "./gradlew test {test_names:--tests %}"}, "src/A.kt", picked)
+    assert {:ok, %{names: :none, arguments: ["--tests", "com.a.BTest.adds two"]}} = Gradle.pick(%{"run" => "./gradlew test"}, "src/A.kt", picked)
+
+    for name <- ["com.a.BTest.adds two", "com.a.BTest.adds two()", "com.a.BTest.adds two(int)[1]"],
+        do: assert(%{name: "BTest.adds two"} = Gradle.failed_test(%{test: name, location: nil, lines: []}, "src/A.kt", picked.tests))
+
+    assert Gradle.failed_test(%{test: "com.a.CTest.adds two", location: nil, lines: []}, "src/A.kt", picked.tests) == nil
+  end
+
+  test "a file whose tests cannot be read is unknown" do
     for {why, source} <- [
-          inherits: "class ATest : BaseTest() { @Test fun a() {} }",
-          java_extends: "class ATest extends Base { @Test void a() {} }",
-          implements: "class ATest implements Base { @Test void a() {} }",
           nested: "class ATest { @Nested inner class BTest { @Test fun a() {} } }",
           outside: "@Test fun a() {}",
           another_kind: "class ATest { @Test fun a() {}\n @TestFactory Stream<Test> b() {} }",

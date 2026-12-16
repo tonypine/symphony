@@ -36,20 +36,46 @@ defmodule SymphonyElixir.TestRunner.SwiftPackageTest do
     assert %{line: 38} = Enum.find(tests, &(&1.name == "OnLinux/works"))
   end
 
-  test "a file of helpers holds no test; one whose tests cannot all be read is unknown" do
+  test "what cannot be told for certain is left out and said, the rest listed, and the file still runs whole" do
+    one_test = "class ATests: XCTestCase { func testA() {} }\n"
+
+    for {source, names, left_out, select} <- [
+          {one_test <> "class Fake: Scheduler {}\n", ["ATests/testA"], "any tests Fake inherits from Scheduler", ["^\\w+\\.ATests/", "^\\w+\\.(?:.+[./])?Fake/"]},
+          {one_test <> "class More: ATests {}\n", ["ATests/testA"], "any tests More inherits from ATests", ["^\\w+\\.ATests/", "^\\w+\\.(?:.+[./])?More/"]},
+          {"class Shifts: Base { func testB() {} }\n", [], "any tests Shifts inherits from Base", ["^\\w+\\.(?:.+[./])?Shifts/"]},
+          {"extension ATests { func testB() {} }\n", [], "the tests of the extension of ATests", ["^\\w+\\.(?:.+[./])?ATests/"]},
+          {"extension A.B { @Test func a() {} }\n", [], "the tests of the extension of A.B", ["^\\w+\\.(?:.+[./])?A\\.B/"]},
+          {"struct Outer { class ATests: XCTestCase { func testA() {} } }\n", [], "the tests of ATests, a class inside another type", ["^\\w+\\.(?:.+[./])?ATests/"]},
+          # No type's name finds these, or helpers alone look the same: the command runs without a filter.
+          {one_test <> "func a() { if true { @Test func b() {} } }\n", ["ATests/testA"], "a test whose name is in backticks, or which is inside a function", :unknown},
+          {"@Test func `adds two`() {}\n", [], "a test whose name is in backticks, or which is inside a function", :unknown},
+          {"class Fake: Scheduler {}\n", [], "any tests Fake inherits from Scheduler", :unknown}
+        ] do
+      assert {:ok, %{select: ^select, tests: tests, left_out: [^left_out | _more]}} = read(source)
+      assert Enum.map(tests, & &1.name) == names
+    end
+  end
+
+  test "some tests of a file are a filter each, in the command's own place for them or after it, and a failure is one of them" do
+    tests = [%{name: "ATests/testA", line: 1}, %{name: "Outer/Inner/adds", line: 2}]
+    filters = ["^\\w+\\.ATests/testA(?:\\(|$)", "^\\w+\\.Outer/Inner/adds(?:\\(|$)"]
+    picked = %{select: [], tests: tests}
+    assert {:ok, %{names: ^filters, arguments: []}} = SwiftPackage.pick(%{"run" => "swift test {test_names:--filter %}"}, "Tests/Core/A.swift", picked)
+    [first, second] = filters
+    assert {:ok, %{names: :none, arguments: ["--filter", ^first, "--filter", ^second]}} = SwiftPackage.pick(%{"run" => "swift test"}, "Tests/Core/A.swift", picked)
+
+    failed = fn name -> SwiftPackage.failed_test(%{test: name, location: nil, lines: []}, "Tests/Core/A.swift", tests) end
+    assert %{name: "ATests/testA"} = failed.("Core.ATests.testA")
+    assert %{name: "Outer/Inner/adds"} = failed.("Core.Outer.Inner.adds(n:)")
+    assert failed.("Core.ATests.testAB") == nil
+  end
+
+  test "a file of helpers holds no test; one that cannot be read is unknown" do
     assert read(File.read!(Path.join(@package, "Tests/CoreTests/Doubles.swift"))) == {:ok, %{select: [], tests: []}}
     # A function named as a test, in a type XCTest runs no test of.
     assert read("struct Clock { func testTick() {} }\n") == {:ok, %{select: [], tests: []}}
 
     for {why, source} <- [
-          inherited: "class BaseTests: XCTestCase { func testA() {} }\nclass MoreTests: BaseTests {}\n",
-          inherited_of_any_name: "class Checks: BaseCase {}\nclass MoreTests: XCTestCase { func testA() {} }\n",
-          inherits_with_tests: "class Shifts: Base { func testA() {} }\n",
-          extension: "class ATests: XCTestCase {}\nextension ATests { func testA() {} }\n",
-          extension_testing: "extension A { @Test func a() {} }\n",
-          nested: "struct Outer { class ATests: XCTestCase { func testA() {} } }\n",
-          in_a_function: "func a() { if true { @Test func b() {} } }\n",
-          quoted_name: "@Test func `adds two`() {}\n",
           no_test_of_its_own: "class ATests: XCTestCase {}\n",
           empty_suite: "@Suite struct A {}\n",
           unclosed: "class ATests: XCTestCase { func testA() {}\n",
@@ -99,8 +125,7 @@ defmodule SymphonyElixir.TestRunner.SwiftPackageTest do
     for source <- [
           "#if canImport(UIKit)\n#{a_test}\n#endif\n",
           "#if DEBUG\nlet a = 1\n#else\n#{a_test}\n#endif\n",
-          "#if DEBUG\nlet a = 1\n#elseif os(Linux)\n#{a_test}\n#endif\n",
-          "#if DEBUG\nlet a = 1\n#endif\nclass ATests: BaseTests {}\n"
+          "#if DEBUG\nlet a = 1\n#elseif os(Linux)\n#{a_test}\n#endif\n"
         ],
         do: assert(built.(source) == :unknown, source)
 

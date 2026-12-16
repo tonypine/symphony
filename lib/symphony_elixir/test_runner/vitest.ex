@@ -21,5 +21,11 @@ defmodule SymphonyElixir.TestRunner.Vitest do
   def tests_in(file, source), do: {:ok, %{select: [file], tests: JavaScriptTests.read(source)}}
 
   @impl true
+  def pick(entry, file, picked), do: JavaScriptTests.pick(entry, file, picked.tests)
+
+  @impl true
+  def failed_test(failure, _file, tests), do: JavaScriptTests.failed_test(failure, tests)
+
+  @impl true
   def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path])
 end

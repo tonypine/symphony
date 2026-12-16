@@ -14,7 +14,7 @@ defmodule SymphonyElixir.TestRunner.Gradle do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.{JUnitReport, JvmTests}
+  alias SymphonyElixir.TestRunner.{Adapter, JUnitReport, JvmTests}
 
   @build_files ["build.gradle.kts", "build.gradle"]
 
@@ -26,6 +26,23 @@ defmodule SymphonyElixir.TestRunner.Gradle do
 
   @impl true
   def tests_in(file, source), do: JvmTests.read(file, source)
+
+  @impl true
+  def pick(entry, file, %{select: classes, tests: tests}) do
+    filters =
+      for %{name: name} <- tests, [class, test] = String.split(name, ".", parts: 2) do
+        Enum.find(classes, &(List.last(String.split(&1, ".")) == class)) <> "." <> test
+      end
+
+    {:ok, Adapter.pick_by_filter(entry, file, filters, Enum.flat_map(filters, &["--tests", &1]))}
+  end
+
+  # `<package>.<class>.<test>`, with `()` or a run's `[1]` after it.
+  @impl true
+  def failed_test(%{test: failed}, _file, tests) do
+    named = failed |> String.replace(~r/(?:\([^()]*\))?(?:\[[^\[\]]*\])?$/, "") |> String.split(".") |> Enum.take(-2) |> Enum.join(".")
+    Enum.find(tests, &(&1.name == named))
+  end
 
   @impl true
   def read_results(%{project_dir: project_dir, files: files, started_at: started_at}) do

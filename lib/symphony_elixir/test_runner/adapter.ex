@@ -8,15 +8,18 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   An adapter whose reader needs a report the tool does not write by default names the arguments
   that ask for it (`c:report_arguments/1`): Symphony adds them to the manifest's command. One that
   can list the tests a test file declares (`c:tests_in/2`) gives the `list_tests` tool its answer
-  and the manifest's `{test_names}` placeholder its value.
+  and the manifest's `{test_names}` placeholder its value; one that can also run some of them
+  (`c:pick/3`) says which of them a failure is (`c:failed_test/3`), for `run_tests`' `tests`.
 
   The adapters are siblings: `SymphonyElixir.TestRunner.ExUnit`, `SymphonyElixir.TestRunner.Gradle`,
   `SymphonyElixir.TestRunner.SwiftPackage`, `SymphonyElixir.TestRunner.GoTest`,
-  `SymphonyElixir.TestRunner.Vitest`, `SymphonyElixir.TestRunner.Jest` and
-  `SymphonyElixir.TestRunner.ExitStatus`. Gradle, Swift and Vitest write a JUnit XML report
+  `SymphonyElixir.TestRunner.Vitest`, `SymphonyElixir.TestRunner.Jest`,
+  `SymphonyElixir.TestRunner.PythonUnittest` and `SymphonyElixir.TestRunner.ExitStatus`. Gradle, Swift and Vitest write a JUnit XML report
   (`SymphonyElixir.TestRunner.JUnitReport`); ExUnit's text, `go test -json` and Jest's JSON have
   readers of their own.
   """
+
+  alias SymphonyElixir.ProjectFiles
 
   @typedoc "How many tests passed, failed (an error counts as a failure), were skipped, and were excluded by a filter."
   @type counts :: %{
@@ -41,11 +44,23 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @type test :: %{required(:name) => String.t(), required(:line) => pos_integer(), optional(:computed) => true}
 
   @typedoc """
-  The tests of a file: all of them in order (`tests`), and what the framework runs the file by
-  (`select`): its path, or the names it filters by, one anchored filter for each (a Swift suite, a
-  Go test function, a JUnit class). Both empty for a helper, a file of the tests' that holds none.
+  The tests of a file: the ones that can be told for certain, in order (`tests`), and what the
+  framework runs the file by (`select`): its path, or the names it filters by, one anchored filter for
+  each (a Swift suite, a Go test function, a JUnit class), or `:unknown` when no filter is sure to
+  name all of its tests. Both empty for a helper, a file of the tests' that holds none. `left_out`
+  says, in words, which tests of the file are not among `tests`: never there when all of them are.
   """
-  @type tests :: %{select: [String.t()], tests: [test()]}
+  @type tests :: %{
+          required(:select) => [String.t()] | :unknown,
+          required(:tests) => [test()],
+          optional(:left_out) => [String.t()]
+        }
+
+  @typedoc """
+  The command that runs some tests of one file: its `template`, what `{files}` and `{test_names}` are
+  bound to (`SymphonyElixir.RepoManifest.Command`), and the `arguments` added after it.
+  """
+  @type pick :: %{template: String.t(), files: [String.t()], names: [String.t()] | :none, arguments: [String.t()]}
 
   @typedoc "The machine the tests run on, its system and architecture as Go names them (`darwin`, `arm64`)."
   @type machine :: %{os: String.t(), architecture: String.t()}
@@ -88,9 +103,20 @@ defmodule SymphonyElixir.TestRunner.Adapter do
 
   @doc """
   The tests the test file `file` (relative to the project directory) declares, read from its
-  `source` with no test run; `:unknown` when the reader cannot be sure to list all of them.
+  `source` with no test run; `:unknown` when the file could not be read at all (it does not parse).
+  A reader that cannot list all of them lists the certain ones and says what it left out.
   """
   @callback tests_in(file :: String.t(), source :: String.t()) :: {:ok, tests()} | :unknown
+
+  @doc """
+  How the runner `entry` of the manifest runs only some tests of the test file `file` (relative to
+  the project directory), or why it cannot: `picked` is the file's `t:tests/0` with only those tests.
+  An adapter without it runs whole files only.
+  """
+  @callback pick(entry :: map(), file :: String.t(), picked :: tests()) :: {:ok, pick()} | {:error, String.t()}
+
+  @doc "The one of the `tests` of `file` (relative to the workspace) that `failure` is, or nil when the results do not say for certain."
+  @callback failed_test(failure(), file :: String.t(), [test()]) :: test() | nil
 
   @doc """
   The `source` of the test file `file` (relative to the project directory) as `machine` builds it, its lines kept: without what a
@@ -123,6 +149,17 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   """
   @callback test_commands() :: [String.t()]
 
-  @optional_callbacks test_commands: 0
+  @optional_callbacks test_commands: 0, pick: 3, failed_test: 3
   @optional_callbacks report_arguments: 1, tests_in: 2, built_source: 3, tests_not_run: 1, failures_in_output: 1
+
+  @doc """
+  How a runner that filters by name runs the tests `filters` name: in place of its `{test_names}`,
+  else as `arguments` after its command.
+  """
+  @spec pick_by_filter(map(), String.t(), [String.t()], [String.t()]) :: pick()
+  def pick_by_filter(%{"run" => run}, file, filters, arguments) do
+    if ProjectFiles.uses?(run, :test_names),
+      do: %{template: run, files: [file], names: filters, arguments: []},
+      else: %{template: run, files: [file], names: :none, arguments: arguments}
+  end
 end

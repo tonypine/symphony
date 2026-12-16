@@ -21,6 +21,9 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
       "test/a_test.exs" => ~S(test "adds", do: :ok) <> "\n" <> ~S(test "adds #{n}", do: :ok),
       "test/a.sh" => "exit 0",
       "lib/a.ex" => "",
+      "test/broken_test.exs" => "defmodule (",
+      # A helper's base another file declares, the cause SY-46 met: the file's own tests are listed all the same.
+      "macos/Tests/Core/CTests.swift" => "final class Fake: Scheduler {}\nclass CTests: XCTestCase { func testC() {} }",
       "macos/Tests/Core/Doubles.swift" => "struct FakeClock {}",
       "macos/Tests/Core/ATests.swift" => "class ATests: XCTestCase { func testA() {} }"
     }
@@ -39,7 +42,17 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
   end
 
   test "it lists each file's tests, whatever its language and the hosts its runner runs on", %{session: session} do
-    files = ["test/a_test.exs", "macos/Tests/Core/ATests.swift", "macos/Tests/Core/Doubles.swift", "test/a.sh", "lib/a.ex", "test/gone_test.exs", "../a_test.exs"]
+    files = [
+      "test/a_test.exs",
+      "macos/Tests/Core/ATests.swift",
+      "macos/Tests/Core/Doubles.swift",
+      "test/a.sh",
+      "macos/Tests/Core/CTests.swift",
+      "test/broken_test.exs",
+      "lib/a.ex",
+      "test/gone_test.exs",
+      "../a_test.exs"
+    ]
 
     assert {true, %{"files" => listed}} = call(%{"files" => files ++ files}, session)
 
@@ -50,7 +63,9 @@ defmodule SymphonyElixir.AgentTools.ListTestsTest do
              },
              %{"file" => "macos/Tests/Core/ATests.swift", "tests" => [%{"name" => "ATests/testA", "line" => 1}]},
              %{"file" => "macos/Tests/Core/Doubles.swift", "tests" => []},
-             %{"file" => "test/a.sh", "unknown" => "its tests cannot all be read without running them"},
+             %{"file" => "test/a.sh", "whole_file" => "it has no tests by name: its runner runs the whole file, so give it to run_tests in `files`"},
+             %{"file" => "macos/Tests/Core/CTests.swift", "tests" => [%{"name" => "CTests/testC", "line" => 2}], "left_out" => ["any tests Fake inherits from Scheduler"]},
+             %{"file" => "test/broken_test.exs", "unknown" => "Symphony could not read its tests: give the file to run_tests in `files`"},
              %{"file" => "lib/a.ex", "unknown" => "not a test file of any test runner in the repository's manifest"},
              %{"file" => "test/gone_test.exs", "unknown" => "not a file in the workspace"},
              %{"file" => "../a_test.exs", "unknown" => "not a file in the workspace"}

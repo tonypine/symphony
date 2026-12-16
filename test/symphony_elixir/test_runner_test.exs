@@ -438,7 +438,7 @@ defmodule SymphonyElixir.TestRunnerTest do
 
     assert TestRunner.tests_in(chain, tests, ctx.workspace) == {:ok, %{select: [tests], tests: [%{name: "adds", line: 1}]}}
     assert {:ok, %{select: ["^\\w+\\.ShiftTests/"]}} = TestRunner.tests_in(chain, "macos/Tests/Core/ShiftTests.swift", ctx.workspace)
-    assert TestRunner.tests_in(chain, "scripts/apt-test.sh", ctx.workspace) == :unknown
+    assert TestRunner.tests_in(chain, "scripts/apt-test.sh", ctx.workspace) == :whole_file
     assert TestRunner.tests_in(chain, "lib/app.ex", ctx.workspace) == :not_a_test_file
     assert TestRunner.tests_in(chain, "test/gone_test.exs", ctx.workspace) == {:error, :enoent}
     unreadable_dir = toolchain(tests: [Map.put(@exunit, "dir", "{module_dir}")])

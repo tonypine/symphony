@@ -15,7 +15,7 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.{JUnitReport, SwiftTests}
+  alias SymphonyElixir.TestRunner.{Adapter, JUnitReport, SwiftTests}
 
   @impl true
   def name, do: "swift"
@@ -28,6 +28,19 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
 
   @impl true
   def tests_in(file, source), do: SwiftTests.read(file, source)
+
+  @impl true
+  def pick(entry, file, %{tests: tests}) do
+    filters = Enum.map(tests, &SwiftTests.test_filter(&1.name))
+    {:ok, Adapter.pick_by_filter(entry, file, filters, Enum.flat_map(filters, &["--filter", &1]))}
+  end
+
+  # `<target>.<type>.<test>`, a Swift Testing one's with its parameters after it.
+  @impl true
+  def failed_test(%{test: failed}, _file, tests) do
+    named = failed |> String.replace(~r/\(.*$/s, "") |> String.split(".") |> Enum.drop(1) |> Enum.join("/")
+    Enum.find(tests, &(&1.name == named))
+  end
 
   @impl true
   def built_source(file, source, machine), do: SwiftTests.built_source(file, source, machine.os)

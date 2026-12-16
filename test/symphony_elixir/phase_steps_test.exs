@@ -664,26 +664,19 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     test "Symphony's own Swift files run every class they hold, whatever the files are named", _ctx do
       {:ok, manifest} = ".symphony/manifest.yml" |> File.read!() |> RepoManifest.parse()
-      # A class of one of these has a base the file does not declare: the run is of every test.
-      doubtful = ~w(EventStreamTests GitHubUpdatesSetupTests TicketPageTests)
-      read = for {file, _classes} = several <- @several_classes, Path.basename(file) not in doubtful, do: several
-      files = for {file, _classes} <- read, do: "macos/Tests/#{file}.swift"
+      # Some hold a helper whose base another file declares: it is a filter too, never a run of every test.
+      files = for {file, _classes} <- @several_classes, do: "macos/Tests/#{file}.swift"
 
       assert run_tests_step(%{workspace: File.cwd!()}, "tests_changed", files, hd(manifest.toolchains).tests, &swift_passes/1, %{host: :macos}) == :passed
       assert [command] = for({command, _env} <- ran_commands([]), command =~ "--filter", do: command)
 
-      for {file, classes} <- read, own = Path.basename(file), class <- classes do
+      for {file, classes} <- @several_classes, own = Path.basename(file), class <- classes do
         assert command =~ "--filter '^\\w+\\.#{class}/'", class
         if class != own and File.read!("macos/Tests/#{file}.swift") =~ "class #{own}:", do: assert(command =~ "--filter '^\\w+\\.#{own}/'")
       end
 
       assert %{outcome: "passed", test_files: ran} = last_step()
       assert Enum.sort(ran) == Enum.sort(files)
-
-      every = for {file, _classes} <- @several_classes, do: "macos/Tests/#{file}.swift"
-      assert run_tests_step(%{workspace: File.cwd!()}, "tests_changed", every, hd(manifest.toolchains).tests, &swift_passes/1, %{host: :macos}) == :passed
-      refute Enum.any?(ran_commands([]), fn {command, _env} -> command =~ "--filter" end)
-      assert Enum.sort(last_step().test_files) == Enum.sort(every)
     end
 
     test "this repository's manifest: a change to Symphony.app's window tests alone runs no related test, even in the first round", ctx do

@@ -18,6 +18,7 @@ defmodule SymphonyElixir.TestRunner.SourceCode do
   @patterns %{
     swift: [~S{//[^\n]*+}, @nested_comment, ~S{(?<hashes>#++)""".*?"""\k<hashes>}, ~S{(?<more>##++)"[^\n]*?"\k<more>}, @swift_raw_string, @text_block, @swift_string],
     go: [~S{//[^\n]*+}, ~S{/\*.*?\*/}, ~S{"(?:\\.|[^"\\\n])*+"}, ~S{`[^`]*+`}, @character],
+    python: [~S{#[^\n]*+}, ~S{"""(?:\\.|(?!""").)*+"""}, ~S{'''(?:\\.|(?!''').)*+'''}, ~S{"(?:\\.|[^"\\\n])*+"}, ~S{'(?:\\.|[^'\\\n])*+'}],
     jvm: [~S{//[^\n]*+}, @nested_comment, @text_block, @kotlin_string, @character]
   }
 
@@ -25,7 +26,7 @@ defmodule SymphonyElixir.TestRunner.SourceCode do
   `source` with its comments and strings blanked, or `:error` when what is left does not hold
   together (a quote no string closes, braces that do not pair), so the file was not read right.
   """
-  @spec blank_text(String.t(), :swift | :go | :jvm) :: {:ok, String.t()} | :error
+  @spec blank_text(String.t(), :swift | :go | :jvm | :python) :: {:ok, String.t()} | :error
   def blank_text(source, language) do
     code = Regex.replace(pattern(language), source, &blank/1)
     if String.contains?(code, ["\"", "/*"]) or not paired?(code), do: :error, else: {:ok, code}
@@ -48,4 +49,9 @@ defmodule SymphonyElixir.TestRunner.SourceCode do
   @doc "The line (from 1) of the byte `offset` of `source`."
   @spec line(String.t(), non_neg_integer()) :: pos_integer()
   def line(source, offset), do: source |> binary_part(0, offset) |> String.split("\n") |> length()
+
+  @doc "What a reader found in a file (`t:SymphonyElixir.TestRunner.Adapter.tests/0`): `left_out` only when something is."
+  @spec listed([String.t()] | :unknown, [SymphonyElixir.TestRunner.Adapter.test()], [String.t()]) :: SymphonyElixir.TestRunner.Adapter.tests()
+  def listed(select, tests, []), do: %{select: select, tests: tests}
+  def listed(select, tests, left_out), do: %{select: select, tests: tests, left_out: left_out}
 end

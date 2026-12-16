@@ -2,9 +2,13 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
   @moduledoc """
   Lists the tests a Swift test file declares, for `SymphonyElixir.TestRunner.SwiftPackage`: XCTest's
   `func test…()` in a class of `XCTestCase`, and Swift Testing's `@Test func` in a type or on its own.
-  A file it cannot be sure to list whole is `:unknown` (`c:SymphonyElixir.TestRunner.Adapter.tests_in/2`):
-  a test in an extension, in a class of another base than XCTest's or in a class inside another
-  type, a suite with no test of its own, and a file that does not parse.
+  What it cannot be sure of it leaves out and says (`c:SymphonyElixir.TestRunner.Adapter.tests_in/2`):
+  a test in an extension, in a class of another base than XCTest's or in a class inside another type,
+  and the tests a class may inherit from a base the file does not declare. The types they would be in
+  are among `select`, which names no test when a type has none (a helper class), so the file still runs
+  whole. A test no type's name finds (`@Test` in a function, or with a name in backticks) leaves
+  `select` unknown. A file that looks like one of tests and in which none is read, and one that does not
+  parse, are `:unknown`.
   """
 
   alias SymphonyElixir.TestRunner.{Adapter, BuildCondition, SourceCode}
@@ -31,10 +35,13 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
   def read(file, source) do
     with ["Tests", _target, _name | _rest] <- Path.split(file),
          {:ok, code} <- SourceCode.blank_text(source, :swift),
-         %{tests: tests, unsure: false} <- scan(code, Path.basename(file, ".swift")) do
-      tests = Enum.reverse(tests)
-      select = tests |> Enum.map(&filter(&1.path)) |> Enum.uniq()
-      {:ok, %{select: select, tests: Enum.map(tests, &%{name: Enum.join(&1.path, "/"), line: SourceCode.line(code, &1.offset)})}}
+         %{unread: false} = found <- scan(code, Path.basename(file, ".swift")) do
+      tests = Enum.reverse(found.tests)
+      select = tests |> Enum.map(&filter(&1.path)) |> Enum.concat(found.doubtful_types |> Enum.reverse() |> Enum.map(&type_filter/1)) |> Enum.uniq()
+      tests = Enum.map(tests, &%{name: Enum.join(&1.path, "/"), line: SourceCode.line(code, &1.offset)})
+      # Helper classes alone look the same as classes that inherit their tests: no filter is sure to name one.
+      select = if found.unfiltered or (found.doubtful_types != [] and not found.found_test), do: :unknown, else: select
+      {:ok, SourceCode.listed(select, tests, found.left_out |> Enum.reverse() |> Enum.uniq())}
     else
       _unread -> :unknown
     end
@@ -44,13 +51,21 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
   defp filter([test]), do: "^\\w+\\.#{test}\\("
   defp filter([type | _rest]), do: "^\\w+\\.#{type}/"
 
+  # A type that may hold tests, inside another or not.
+  defp type_filter(type), do: "^\\w+\\.(?:.+[./])?#{String.replace(type, ".", "\\.")}/"
+
+  @doc "The anchored `swift test --filter` of the one test `name`, as `read/2` names it."
+  @spec test_filter(String.t()) :: String.t()
+  def test_filter(name), do: "^\\w+\\.#{name}(?:\\(|$)"
+
   defp scan(code, file_name) do
     matches = Regex.scan(@token, code, return: :index, capture: :first)
-    start = %{scopes: [], tests: [], doubtful: false, unsure: false}
+    none = %{scopes: [], tests: [], doubtful_types: [], left_out: []}
+    start = Map.merge(none, %{doubtful: false, found_test: false, unfiltered: false})
     found = Enum.reduce(matches, start, fn [{offset, length}], state -> token(binary_part(code, offset, length), offset, state) end)
     # No test read in a file that looks like one of tests: it is not a helper's.
-    unsure = found.unsure or (found.tests == [] and (found.doubtful or Regex.match?(@test_type, file_name)))
-    %{found | unsure: unsure}
+    none? = found.tests == [] and found.left_out == []
+    Map.put(found, :unread, none? and (found.doubtful or Regex.match?(@test_type, file_name)))
   end
 
   defp token("{", _offset, state), do: %{state | scopes: [:other | state.scopes]}
@@ -73,10 +88,12 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
     [kind | _rest] = String.split(text)
     base = base(head)
     xctest? = kind == "class" and base == "XCTestCase"
-    # Its tests may be its base's, which is a class of tests or not, or a protocol: the file cannot say.
-    inherits? = kind == "class" and base not in [nil, "XCTestCase", "NSObject"]
     scope = %{kind: if(xctest?, do: "XCTestCase", else: kind), name: name, base: base}
-    %{state | scopes: [scope | state.scopes], doubtful: state.doubtful or xctest?, unsure: state.unsure or inherits?}
+    state = %{state | scopes: [scope | state.scopes], doubtful: state.doubtful or xctest?}
+    # Its base may be a class of tests, a class of none or a protocol: the file cannot say.
+    if kind == "class" and base not in [nil, "XCTestCase", "NSObject"],
+      do: leave_out_of(state, name, "any tests #{name} inherits from #{base}"),
+      else: state
   end
 
   # The first type a declaration's head names after its colon: a class's base, if it has one.
@@ -91,18 +108,28 @@ defmodule SymphonyElixir.TestRunner.SwiftTests do
   defp testing(name, offset, state) do
     types = Enum.reverse(state.scopes)
 
-    if name == "`" or Enum.any?(types, &(&1 == :other or &1.kind == "extension" or String.contains?(&1.name, "."))),
-      do: %{state | unsure: true},
-      else: add(Enum.map(types, & &1.name) ++ [name], offset, state)
+    cond do
+      name == "`" or :other in types -> %{state | unfiltered: true, left_out: ["a test whose name is in backticks, or which is inside a function" | state.left_out]}
+      type = Enum.find(types, &(&1.kind == "extension" or String.contains?(&1.name, "."))) -> leave_out(state, type.name, "the tests of the extension of #{type.name}")
+      true -> add(Enum.map(types, & &1.name) ++ [name], offset, state)
+    end
   end
 
   defp xctest(name, offset, %{scopes: [%{kind: "XCTestCase", name: class}]} = state), do: add([class, name], offset, state)
-  defp xctest(_name, _offset, %{scopes: [%{kind: "XCTestCase"} | _outer]} = state), do: %{state | unsure: true}
-  defp xctest(_name, _offset, %{scopes: [%{kind: "extension"} | _outer]} = state), do: %{state | unsure: true}
-  defp xctest(_name, _offset, %{scopes: [%{kind: "class", base: base} | _outer]} = state) when base != nil, do: %{state | unsure: true}
+  defp xctest(_name, _offset, %{scopes: [%{kind: "XCTestCase", name: class} | _outer]} = state), do: leave_out(state, class, "the tests of #{class}, a class inside another type")
+  defp xctest(_name, _offset, %{scopes: [%{kind: "extension", name: type} | _outer]} = state), do: leave_out(state, type, "the tests of the extension of #{type}")
+
+  defp xctest(_name, _offset, %{scopes: [%{kind: "class", name: class, base: base} | _outer]} = state) when base != nil,
+    do: leave_out(state, class, "the tests of #{class}, which may be no class of tests (its base is #{base})")
+
   defp xctest(_name, _offset, state), do: state
 
-  defp add(path, offset, state), do: %{state | tests: [%{path: path, offset: offset} | state.tests]}
+  # `found_test`: a test was read, listed or not.
+  defp leave_out(state, type, what), do: leave_out_of(%{state | found_test: true}, type, what)
+
+  defp leave_out_of(state, type, what), do: %{state | doubtful_types: [type | state.doubtful_types], left_out: [what | state.left_out]}
+
+  defp add(path, offset, state), do: %{state | found_test: true, tests: [%{path: path, offset: offset} | state.tests]}
 
   @doc """
   The `source` of the test file at `file` without the parts an `#if os(…)` leaves out on `os`

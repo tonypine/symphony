@@ -48,6 +48,23 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
     end
   end
 
+  # By line, as ExUnit does. A runner's own command that is not `mix test` (a coverage wrapper such as
+  # `mix cover.changed`) checks more than the picked tests: they run with ExUnit's own.
+  @impl true
+  def pick(%{"run" => run}, file, %{tests: tests}) do
+    template = if Regex.match?(~r/^(?:\S+=\S*\s+)*mix test\b(?!.*--cover\b).*\{files\}/, run), do: run, else: "mix test {files}"
+    lines = tests |> Enum.map(& &1.line) |> Enum.uniq() |> Enum.join(":")
+    {:ok, %{template: template, files: ["#{file}:#{lines}"], names: :none, arguments: []}}
+  end
+
+  @impl true
+  def failed_test(%{test: failed, location: location}, _file, tests) do
+    line = location && location |> String.split(":") |> List.last()
+    Enum.find(tests, &(Integer.to_string(&1.line) == line and not doctest?(&1))) || Enum.find(tests, &String.starts_with?(failed, "test #{&1.name} ("))
+  end
+
+  defp doctest?(test), do: String.ends_with?(test.name, "doctest") and test[:computed] == true
+
   @not_run ~r/^not run: (?<file>[^\s:]+)(?::(?<line>\d+): (?<name>.+))?$/m
 
   @impl true

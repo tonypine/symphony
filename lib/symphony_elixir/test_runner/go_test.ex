@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TestRunner.GoTest do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.GoTests
+  alias SymphonyElixir.TestRunner.{Adapter, GoTests}
 
   @failure_line_limit 20
   @marker ~r/^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)|--- (?:FAIL|PASS|SKIP)|FAIL|PASS|ok\s)/
@@ -29,6 +29,25 @@ defmodule SymphonyElixir.TestRunner.GoTest do
 
   @impl true
   def tests_in(_file, source), do: GoTests.read(source)
+
+  @impl true
+  def pick(entry, file, %{tests: tests}) do
+    case Enum.reject(tests, &String.starts_with?(&1.name, ["Test", "Fuzz", "Example"])) do
+      [] -> {:ok, Adapter.pick_by_filter(entry, file, names(tests), ["-run", "^(#{Enum.join(names(tests), "|")})$"])}
+      [benchmark | _rest] -> {:error, "`go test -run` runs no benchmark (#{benchmark.name})"}
+    end
+  end
+
+  defp names(tests), do: Enum.map(tests, & &1.name)
+
+  # `<package>.<test>`: a package's path has dots, a test's name none, and it ends with the file's folder.
+  @impl true
+  def failed_test(%{test: failed}, file, tests) do
+    test = failed |> String.split(".") |> List.last()
+    package = String.replace_suffix(failed, "." <> test, "")
+    folder = file |> Path.dirname() |> Path.basename()
+    if folder == "." or Path.basename(package) == folder, do: Enum.find(tests, &(&1.name == test))
+  end
 
   @impl true
   def built_source(file, source, machine) do

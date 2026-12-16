@@ -54,8 +54,21 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
     assert {:ok, %{select: [], tests: [_benchmark, _example]}} = GoTest.tests_in("c_test.go", "func BenchmarkC(b *testing.B) {}\nfunc ExampleD() {}\n")
     assert GoTest.tests_in("helper_test.go", "package foo\n\nfunc helper() {}\n") == {:ok, %{select: [], tests: []}}
     # A suite's methods are run by a function of another file; a file that does not parse may hold anything.
-    assert GoTest.tests_in("suite_test.go", "func (s *Suite) TestA() {}\n") == :unknown
+    assert {:ok, %{select: :unknown, tests: [%{name: "TestSuite"}], left_out: [left_out]}} = GoTest.tests_in("suite_test.go", "func (s *Suite) TestA() {}\nfunc TestSuite(t *testing.T) {}\n")
+    assert left_out =~ "the test methods of its suite"
     assert GoTest.tests_in("broken_test.go", "func TestA(t *testing.T) {\n") == :unknown
+  end
+
+  test "some tests of a file are one -run, never a benchmark, and a failure is one of them by its package's folder" do
+    picked = %{select: [], tests: [%{name: "TestA", line: 1}, %{name: "FuzzB", line: 2}]}
+    assert {:ok, %{names: ["TestA", "FuzzB"], arguments: []}} = GoTest.pick(%{"run" => "go test ./... -run ^({test_names/|})$"}, "x/a_test.go", picked)
+    assert {:ok, %{names: :none, arguments: ["-run", "^(TestA|FuzzB)$"]}} = GoTest.pick(%{"run" => "go test ./..."}, "x/a_test.go", picked)
+    assert {:error, "`go test -run` runs no benchmark (BenchmarkC)"} = GoTest.pick(%{"run" => "go test"}, "a_test.go", %{select: [], tests: [%{name: "BenchmarkC", line: 1}]})
+
+    failed = fn name, file -> GoTest.failed_test(%{test: name, location: nil, lines: []}, file, picked.tests) end
+    assert %{name: "TestA"} = failed.("example.com/m/x.TestA", "x/a_test.go")
+    assert %{name: "TestA"} = failed.("example.com/m.TestA", "a_test.go")
+    assert failed.("example.com/m/y.TestA", "x/a_test.go") == nil
   end
 
   test "a file Go does not build on the machine, by its name or its build line, has no source there" do
