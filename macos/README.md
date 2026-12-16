@@ -216,10 +216,7 @@ under the form whichever section is shown; a section holding a refused value car
   with no state change, new PR head or decision, Symphony starts no more and puts it on a Blocked hold whose
   reason says why; the Inbox lists it with **Unblock…**, and **Restart…** under ⋯. Save runs `symphony check`
   first and writes only the changed lines.
-- **macOS app QA** sets the `macos_app` QA playbook (`auto_review.playbooks.macos_app`) and the project's own
-  server. **QA target window width** and **height in points** are `window_width` and `window_height` (2560 × 1440),
-  and **QA target appearance** (Light or Dark) is `appearance` (dark): the one window size and appearance QA
-  launches the app in and judges it at. The **Project server** group is the project's own server,
+- **Project server** is the project's own server,
   `verification.dev_server`, described once, run on Symphony's host:
   **Build command** `build_cmd` (none), **Start command** `start_cmd`, **Health check URL** `health_check_url`,
   **Health check timeout** `health_timeout_ms` (30000), **Stop signal** `stop_signal` (TERM, INT, QUIT, HUP or

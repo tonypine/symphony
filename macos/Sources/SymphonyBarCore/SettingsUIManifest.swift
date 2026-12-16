@@ -8,7 +8,7 @@ import Foundation
 /// nor in `config/settings_ui_exempt.yml`, so a new setting ships with a control. `SettingsUIManifestTests`
 /// checks that every key the line editors (`RepositoriesConfig`, `RunProfilesConfig`, `MaxConcurrentAgents`,
 /// `TokenLimits`, `OperationTimeouts`, `GitHubUpdates`, `DispatchLoopLimits`, `DispatchSettings`, `LedgerSettings`,
-/// `LinearWebhookSettings`, `ReportSettings`, `BuiltInTicketPatterns`, `RiskRuleSettings`, `QAHostTools`, `MacAppQAPlaybook`, `PhaseSettings`,
+/// `LinearWebhookSettings`, `ReportSettings`, `BuiltInTicketPatterns`, `RiskRuleSettings`, `QAHostTools`, `ProjectServerSettings`, `PhaseSettings`,
 /// `ConductorSettings`, `ProviderReserve`) write is here, and that the rest are `writtenBySymphony`. Keep one string literal per line, sorted.
 public enum SettingsUIManifest {
     public static let keyPaths: [String] = [
@@ -20,9 +20,6 @@ public enum SettingsUIManifest {
         "auto_review.acceptance_gate.escalate.size_counts",
         "auto_review.acceptance_gate.escalate.ticket_patterns_builtin",
         "auto_review.acceptance_gate.mode",
-        "auto_review.playbooks.macos_app.appearance",
-        "auto_review.playbooks.macos_app.window_height",
-        "auto_review.playbooks.macos_app.window_width",
         "conductor.enabled",
         "conductor.file_tickets",
         "conductor.final_check_rounds",

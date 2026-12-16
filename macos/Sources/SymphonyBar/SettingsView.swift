@@ -130,7 +130,7 @@ struct SettingsView: View {
             (model.workflowStatesError, .boardStates), (model.dispatchError, .dispatch),
             (model.dispatchLoopError, .dispatchLoops), (model.gitHubUpdatesError, .gitHubUpdates),
             (model.linearWebhooksError, .linearWebhooks), (model.ticketPatternsBuiltInError, .codeReview),
-            (model.riskRulesError, .riskRules), (model.phasesError, .phases), (model.macAppQAError, .macAppQA),
+            (model.riskRulesError, .riskRules), (model.phasesError, .phases), (model.projectServerError, .projectServer),
             (model.ledgerError, .ledger), (model.reportsError, .reports),
         ]
         for (error, block) in errors where error != nil { failing.insert(block) }
@@ -150,7 +150,7 @@ struct SettingsView: View {
             (model.ledgerError, "symphony check rejected the ledger settings; see \(SettingsBlock.ledger.pointer)."),
             (model.reportsError, "symphony check rejected the report settings; see \(SettingsBlock.reports.pointer)."),
             (model.conductorError, "symphony check rejected the Conductor settings; see \(SettingsBlock.conductor.pointer)."),
-            (model.macAppQAError, "symphony check rejected the macOS app QA settings; see \(SettingsBlock.macAppQA.pointer)."),
+            (model.projectServerError, "symphony check rejected the project server's settings; see \(SettingsBlock.projectServer.pointer)."),
             (model.ticketPrioritiesError, "symphony check rejected the ticket priorities; see \(SettingsBlock.tickets.pointer)."),
         ]
         lines += [model.secretsError, model.configFileError, model.tokenLimitsError].compactMap { $0 }
@@ -206,7 +206,7 @@ struct SettingsView: View {
         case .ledger: ledgerBlock
         case .reports: reportsBlock
         case .conductor: conductorBlock
-        case .macAppQA: macAppQABlock
+        case .projectServer: projectServerBlock
         case .environment: environmentBlock
         }
     }
@@ -587,8 +587,8 @@ struct SettingsView: View {
         ConductorSection(settings: $model.conductor, error: model.conductorError, editable: model.canEditConductor)
     }
 
-    private var macAppQABlock: some View {
-        MacAppQASection(model: model)
+    private var projectServerBlock: some View {
+        ProjectServerSection(model: model)
     }
 
     private var environmentBlock: some View {
@@ -656,53 +656,15 @@ private struct RiskRulesSection: View {
     }
 }
 
-/// The `macos_app` QA playbook: the QA target it judges the app at, the window size and appearance
-/// (`auto_review.playbooks.macos_app.window_width`, `window_height` and `appearance`), and the project's own server
-/// (`verification.dev_server`), a group of its own.
-private struct MacAppQASection: View {
+/// The project's own server (`verification.dev_server`).
+private struct ProjectServerSection: View {
     @ObservedObject var model: SettingsViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            SettingsGroup(
-                "macOS app QA (saved in symphony.yml)",
-                footer: "auto_review.playbooks.macos_app.window_width and window_height (default 2560 × 1440), appearance "
-                    + "(default dark). A repository's WORKFLOW.md can set them too, and wins. "
-                    + "Save checks symphony.yml with symphony check first; the next QA pass uses them."
-            ) {
-                qaTargetControls
-            }
-            .disabledReason(model.canEditMacAppQA ? nil : SettingsView.waits)
-            SettingsGroup("Project server") {
-                projectServerControls
-            }
-            .disabledReason(model.canEditMacAppQA ? nil : SettingsView.waits)
+        SettingsGroup("Project server") {
+            projectServerControls
         }
-    }
-
-    /// The QA target: the window size and the appearance QA launches the app in.
-    @ViewBuilder private var qaTargetControls: some View {
-        sizeField("QA target window width in points", key: "window_width", value: \.windowWidth)
-        sizeField("QA target window height in points", key: "window_height", value: \.windowHeight)
-        SettingsRow("QA target appearance") {
-            SegmentedControl(
-                "QA target appearance",
-                selection: $model.macAppQA.appearance,
-                segments: [Segment("light", "Light"), Segment("dark", "Dark")]
-            )
-            .help("auto_review.playbooks.macos_app.appearance")
-        }
-    }
-
-    /// A whole-number field for one of the QA target window's sizes.
-    private func sizeField(_ label: String, key: String, value: WritableKeyPath<MacAppQAPlaybook, Int>) -> some View {
-        SettingsRow(label) {
-            NumberField(
-                value: Binding(get: { model.macAppQA[keyPath: value] }, set: { model.macAppQA[keyPath: value] = $0 }),
-                in: 1...Int.max, accepts: SettingsView.anyWholeNumber
-            )
-            .help("auto_review.playbooks.macos_app.\(key)")
-        }
+        .disabledReason(model.canEditProjectServer ? nil : SettingsView.waits)
     }
 
     /// The project's own server, `verification.dev_server`: one row for each of its settings, and the block's save
@@ -712,8 +674,8 @@ private struct MacAppQASection: View {
             DirectorTextField(
                 nil,
                 text: Binding(
-                    get: { model.macAppQA.projectServer.buildCmd ?? "" },
-                    set: { model.macAppQA.projectServer.buildCmd = $0.isEmpty ? nil : $0 }
+                    get: { model.projectServer.buildCmd ?? "" },
+                    set: { model.projectServer.buildCmd = $0.isEmpty ? nil : $0 }
                 ),
                 placeholder: "None", mono: true
             )
@@ -721,37 +683,37 @@ private struct MacAppQASection: View {
             .help("verification.dev_server.build_cmd")
         }
         SettingsRow("Start command") {
-            DirectorTextField(nil, text: $model.macAppQA.projectServer.startCmd, mono: true)
+            DirectorTextField(nil, text: $model.projectServer.startCmd, mono: true)
                 .frame(width: DesignTokens.SettingsRow.fieldWidth)
                 .help("verification.dev_server.start_cmd")
         }
         SettingsRow("Health check URL") {
-            DirectorTextField(nil, text: $model.macAppQA.projectServer.healthCheckURL, mono: true)
+            DirectorTextField(nil, text: $model.projectServer.healthCheckURL, mono: true)
                 .frame(width: DesignTokens.SettingsRow.fieldWidth)
                 .help("verification.dev_server.health_check_url")
         }
         SettingsRow("Health check timeout") {
             NumberField(
-                value: $model.macAppQA.projectServer.healthTimeoutMs, in: 1...Int.max, accepts: SettingsView.anyWholeNumber,
+                value: $model.projectServer.healthTimeoutMs, in: 1...Int.max, accepts: SettingsView.anyWholeNumber,
                 step: 1_000, unit: "ms"
             )
             .help("verification.dev_server.health_timeout_ms")
         }
         SettingsRow("Stop signal") {
             PopUp(
-                nil, selection: $model.macAppQA.projectServer.stopSignal,
+                nil, selection: $model.projectServer.stopSignal,
                 choices: ProjectServerStopSignal.allCases.map { PopUpChoice($0, $0.rawValue) },
                 help: "verification.dev_server.stop_signal", accessibilityLabel: "Stop signal"
             )
         }
         SettingsRow("Stop timeout") {
             NumberField(
-                value: $model.macAppQA.projectServer.stopTimeoutMs, in: 0...Int.max, accepts: SettingsView.anyWholeNumber,
+                value: $model.projectServer.stopTimeoutMs, in: 0...Int.max, accepts: SettingsView.anyWholeNumber,
                 step: 1_000, unit: "ms"
             )
             .help("verification.dev_server.stop_timeout_ms")
         }
-        if let error = model.macAppQAError {
+        if let error = model.projectServerError {
             SettingsLine(error, error: true)
         }
     }

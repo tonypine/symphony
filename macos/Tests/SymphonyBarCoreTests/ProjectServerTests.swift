@@ -61,15 +61,14 @@ final class ProjectServerTests: XCTestCase {
 
     func testRefusesValuesItCannotRead() {
         for (yaml, expected) in [
-            ("verification:\n  dev_server:\n    stop_signal: TERMINATE\n", MacAppQAPlaybookError.unreadable(key: "dev_server.stop_signal", value: "TERMINATE")),
+            ("verification:\n  dev_server:\n    stop_signal: TERMINATE\n", SettingsYAMLError.unreadable(key: "dev_server.stop_signal", value: "TERMINATE")),
             ("verification:\n  dev_server:\n    health_timeout_ms: 0\n", .unreadable(key: "dev_server.health_timeout_ms", value: "0")),
             ("verification:\n  dev_server:\n    stop_timeout_ms: -1\n", .unreadable(key: "dev_server.stop_timeout_ms", value: "-1")),
             ("verification:\n  dev_server: {start_cmd: x}\n", .notABlock("dev_server")),
         ] {
             XCTAssertThrowsError(try ProjectServerSettings.values(in: yaml), yaml) { error in
-                XCTAssertEqual(error as? MacAppQAPlaybookError, expected, yaml)
+                XCTAssertEqual(error as? SettingsYAMLError, expected, yaml)
             }
-            XCTAssertThrowsError(try MacAppQAPlaybook.values(in: yaml), yaml)
         }
     }
 
@@ -127,7 +126,7 @@ final class ProjectServerTests: XCTestCase {
             XCTAssertEqual(try ProjectServerSettings.values(in: updated), new, updated)
         }
         XCTAssertThrowsError(try ProjectServerSettings.updating("verification: {enabled: true}\n", from: ProjectServerSettings(), to: new)) { error in
-            XCTAssertEqual(error as? MacAppQAPlaybookError, .notABlock("verification"))
+            XCTAssertEqual(error as? SettingsYAMLError, .notABlock("verification"))
         }
     }
 
@@ -136,31 +135,59 @@ final class ProjectServerTests: XCTestCase {
         XCTAssertEqual(server.trimmed(), ProjectServerSettings(buildCmd: nil, startCmd: "make serve", healthCheckURL: "http://x/"))
     }
 
-    // MARK: Through the macOS app QA settings
+    // MARK: File
 
-    func testTheMacOSAppQASettingsReadAndWriteTheProjectServer() throws {
-        XCTAssertEqual(try MacAppQAPlaybook.values(in: config).projectServer, configServer)
-        let old = try MacAppQAPlaybook.values(in: config)
-        var new = old
-        new.projectServer.stopTimeoutMs = 1_000
-        new.appearance = "light"
-        let updated = try MacAppQAPlaybook.updating(config, from: old, to: new)
-        XCTAssertTrue(updated.contains("    stop_timeout_ms: 1000  # stops at once\n"), updated)
-        XCTAssertTrue(updated.contains("macos_app:\n      appearance: light\n"), updated)
-        XCTAssertEqual(try MacAppQAPlaybook.values(in: updated), new)
+    func testWritesTheFileOnlyWhenTheCheckPasses() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("symphony.yml").path
+        try config.write(toFile: path, atomically: true, encoding: .utf8)
+        let file = SymphonyConfigFile(path: path)
+
+        XCTAssertEqual(try file.readProjectServer(), configServer)
+        var new = configServer
+        new.startCmd = "bin/server"
+
+        let failed = try await file.writeProjectServer(new, from: configServer) { _ in .failed("nope") }
+        XCTAssertEqual(failed, .failed("nope"))
+        XCTAssertEqual(try file.readProjectServer(), configServer)
+
+        let passed = try await file.writeProjectServer(new, from: configServer) { _ in .passed }
+        XCTAssertEqual(passed, .passed)
+        XCTAssertEqual(try file.readProjectServer(), new)
+    }
+
+    func testReadsEscapedDoubleQuotedValues() throws {
+        XCTAssertEqual(try SettingsYAML.scalar("\"say \\\"hi\\\"\\\\ \\/ \\n\\t\"", key: "a"), "say \"hi\"\\ / \n\t")
+        for value in ["\"open", "\"\\q\""] {
+            XCTAssertThrowsError(try SettingsYAML.scalar(value, key: "a")) { error in
+                XCTAssertEqual(error as? SettingsYAMLError, .unreadable(key: "a", value: value))
+            }
+        }
+    }
+
+    func testAnErrorSaysWhatToChangeByHand() {
+        XCTAssertEqual(
+            SettingsYAMLError.notABlock("verification").errorDescription,
+            "`verification:` in symphony.yml is not an indented block. Change its settings by hand."
+        )
+        XCTAssertEqual(
+            SettingsYAMLError.unreadable(key: "stop_timeout_ms", value: "soon").errorDescription,
+            "`stop_timeout_ms: soon` in symphony.yml can't be read here. Change it by hand."
+        )
     }
 
     /// The Settings page's QA fixture holds the project's server, run on Symphony's host.
     func testTheSettingsQAFixtureHoldsTheProjectServer() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Fixtures/director-app/settings-project-server/config/symphony.yml")
-        let playbook = try MacAppQAPlaybook.values(in: String(contentsOf: url, encoding: .utf8))
-        XCTAssertEqual(playbook.projectServer, ProjectServerSettings(
+        let server = try ProjectServerSettings.values(in: String(contentsOf: url, encoding: .utf8))
+        XCTAssertEqual(server, ProjectServerSettings(
             buildCmd: "scripts/qa-server-build.sh",
             startCmd: "scripts/qa-server-start.sh",
             healthCheckURL: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state",
             healthTimeoutMs: 600_000
         ))
-        XCTAssertEqual(playbook.appearance, "light")
     }
 }

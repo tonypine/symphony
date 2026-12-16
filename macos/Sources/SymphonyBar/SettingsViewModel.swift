@@ -141,11 +141,11 @@ final class SettingsViewModel: ObservableObject {
     @Published var conductor = ConductorSettings()
     /// Why `symphony check` rejected the changed Conductor settings, shown in their section.
     @Published private(set) var conductorError: String?
-    /// The `auto_review.playbooks.macos_app` QA target, with the project's own server (`verification.dev_server`), in
-    /// the configured symphony.yml: how that server is built, started, checked and stopped.
-    @Published var macAppQA = MacAppQAPlaybook()
-    /// Why `symphony check` rejected the changed macOS app QA settings, shown in their section.
-    @Published private(set) var macAppQAError: String?
+    /// The project's own server (`verification.dev_server`) in the
+    /// configured symphony.yml: how that server is built, started, checked and stopped.
+    @Published var projectServer = ProjectServerSettings()
+    /// Why `symphony check` rejected the changed project server's settings, shown in their section.
+    @Published private(set) var projectServerError: String?
     /// True while Save waits for `symphony check`.
     @Published private(set) var isSaving = false
 
@@ -174,7 +174,7 @@ final class SettingsViewModel: ObservableObject {
             edit($linearWebhookSecretLiteral),
             edit($artifactMaxMegabytes), edit($promptBriefEnabled), edit($promptBriefMaxTokens),
             edit($reportModel), edit($reportCadence), edit($reportTriggers),
-            edit($conductor), edit($macAppQA),
+            edit($conductor), edit($projectServer),
         ]
         return Publishers.MergeMany(values)
             .filter { [weak self] in self?.isFillingSecrets == false }
@@ -201,7 +201,7 @@ final class SettingsViewModel: ObservableObject {
             ("linearWebhookSecretName", linearWebhookSecretName), ("linearWebhookSecretLiteral", linearWebhookSecretLiteral),
             ("artifactMaxMegabytes", artifactMaxMegabytes), ("promptBriefEnabled", promptBriefEnabled),
             ("promptBriefMaxTokens", promptBriefMaxTokens), ("reportModel", reportModel), ("reportCadence", reportCadence),
-            ("reportTriggers", reportTriggers), ("conductor", conductor), ("macAppQA", macAppQA),
+            ("reportTriggers", reportTriggers), ("conductor", conductor), ("projectServer", projectServer),
         ]
         return FormValues(fields + secretValues)
     }
@@ -256,9 +256,9 @@ final class SettingsViewModel: ObservableObject {
     /// written.
     private var loadedConductor: ConductorSettings?
 
-    /// The macOS app QA settings read from symphony.yml, or nil when they couldn't be read. Only a setting that
+    /// The project server's settings read from symphony.yml, or nil when they couldn't be read. Only a setting that
     /// changed is written.
-    private var loadedMacAppQA: MacAppQAPlaybook?
+    private var loadedProjectServer: ProjectServerSettings?
 
     /// The allowed ticket priorities read from symphony.yml, or nil when they couldn't be read. Only
     /// a change from these is written.
@@ -332,7 +332,7 @@ final class SettingsViewModel: ObservableObject {
         loadLedgerSettings()
         loadReportSettings()
         loadConductor()
-        loadMacAppQA()
+        loadProjectServer()
         readValues = formValues
         // Off the main thread, so a Keychain prompt can't freeze the app while Settings opens.
         self.secrets.read { [weak self] result in self?.showSecrets(result) }
@@ -645,18 +645,18 @@ final class SettingsViewModel: ObservableObject {
         }
     }
 
-    /// The macOS app QA controls are off until a symphony.yml has been read, and while Save checks it.
-    var canEditMacAppQA: Bool { loadedMacAppQA != nil && !isSaving }
+    /// The project server's controls are off until a symphony.yml has been read, and while Save checks it.
+    var canEditProjectServer: Bool { loadedProjectServer != nil && !isSaving }
 
-    private func loadMacAppQA() {
+    private func loadProjectServer() {
         let path = settings.trimmed().configPath
         guard !path.isEmpty else { return }
         do {
-            let playbook = try SymphonyConfigFile(path: path).readMacAppQAPlaybook()
-            macAppQA = playbook
-            loadedMacAppQA = playbook
+            let server = try SymphonyConfigFile(path: path).readProjectServer()
+            projectServer = server
+            loadedProjectServer = server
         } catch {
-            configFileError = "Could not read the macOS app QA settings from symphony.yml: \(error.localizedDescription)"
+            configFileError = "Could not read the project server's settings from symphony.yml: \(error.localizedDescription)"
         }
     }
 
@@ -705,7 +705,7 @@ final class SettingsViewModel: ObservableObject {
     /// written only after `symphony check` passes on them; until then the rest isn't saved, and a failure shows in
     /// `tokenLimitsError`, `timeoutsError`, `gitHubUpdatesError`,
     /// `linearWebhooksError`, `dispatchLoopError`, `dispatchError`, `ledgerError`, `reportsError`, `conductorError` or
-    /// `macAppQAError`.
+    /// `projectServerError`.
     func save(onSaved: @escaping () -> Void) {
         guard canSave else { return }
         let settings = settings.trimmed()
@@ -772,9 +772,9 @@ final class SettingsViewModel: ObservableObject {
         conductorError = nil
         let conductor = self.conductor
         let oldConductor = loadedConductor.flatMap { $0 != conductor ? $0 : nil }
-        macAppQAError = nil
-        let qaPlaybook = macAppQA.trimmed()
-        let oldQAPlaybook = loadedMacAppQA.flatMap { $0 != qaPlaybook ? $0 : nil }
+        projectServerError = nil
+        let server = projectServer.trimmed()
+        let oldServer = loadedProjectServer.flatMap { $0 != server ? $0 : nil }
         ticketPrioritiesError = nil
         let priorities = ticketPriorities
         let loadedPriorities = loadedTicketPriorities.flatMap { $0 != priorities ? $0 : nil }
@@ -807,7 +807,7 @@ final class SettingsViewModel: ObservableObject {
         }
 
         guard loadedLimits != nil || oldTimeouts != nil || oldUpdates != nil || oldWebhooks != nil
-            || oldLoopLimits != nil || oldDispatch != nil || oldLedger != nil || oldReports != nil || oldConductor != nil || oldQAPlaybook != nil
+            || oldLoopLimits != nil || oldDispatch != nil || oldLedger != nil || oldReports != nil || oldConductor != nil || oldServer != nil
             || loadedPriorities != nil || loadedStates != nil
             || builtInPatternsChanged || loadedRules != nil || oldPhases != nil else {
             if saveRest(settings, secrets) { onSaved() }
@@ -843,8 +843,8 @@ final class SettingsViewModel: ObservableObject {
             if saved, let oldConductor {
                 saved = await saveConductor(conductor, from: oldConductor, settings: settings, secrets: secrets)
             }
-            if saved, let oldQAPlaybook {
-                saved = await saveMacAppQA(qaPlaybook, from: oldQAPlaybook, settings: settings, secrets: secrets)
+            if saved, let oldServer {
+                saved = await saveProjectServer(server, from: oldServer, settings: settings, secrets: secrets)
             }
             if saved, let loadedPriorities {
                 saved = await saveTicketPriorities(priorities, from: loadedPriorities, settings: settings, secrets: secrets)
@@ -1134,30 +1134,30 @@ final class SettingsViewModel: ObservableObject {
         return true
     }
 
-    /// Writes the macOS app QA settings that changed to symphony.yml once `symphony check` passes on the result.
-    private func saveMacAppQA(
-        _ playbook: MacAppQAPlaybook,
-        from loaded: MacAppQAPlaybook,
+    /// Writes the project server's settings that changed to symphony.yml once `symphony check` passes on the result.
+    private func saveProjectServer(
+        _ server: ProjectServerSettings,
+        from loaded: ProjectServerSettings,
         settings: AppSettings,
         secrets: SecretSettings
     ) async -> Bool {
         let check = configCheck
         let result: ConfigCheckResult
         do {
-            result = try await SymphonyConfigFile(path: settings.configPath).writeMacAppQAPlaybook(playbook, from: loaded) { path in
+            result = try await SymphonyConfigFile(path: settings.configPath).writeProjectServer(server, from: loaded) { path in
                 await check(path, settings, secrets)
             }
         } catch {
-            configFileError = "Could not save the macOS app QA settings to symphony.yml: \(error.localizedDescription)"
+            configFileError = "Could not save the project server's settings to symphony.yml: \(error.localizedDescription)"
             return false
         }
         if case .failed(let message) = result {
-            macAppQAError = "symphony check rejected these macOS app QA settings, so nothing was saved: \(ConfigCheck.reasonFirst(message))"
+            projectServerError = "symphony check rejected these project server settings, so nothing was saved: \(ConfigCheck.reasonFirst(message))"
             return false
         }
         configFileError = nil
-        macAppQA = playbook
-        loadedMacAppQA = playbook
+        projectServer = server
+        loadedProjectServer = server
         return true
     }
 
