@@ -344,6 +344,27 @@ func TestWhatACommandLeavesInTheBackgroundStaysAndHoldsNothing(t *testing.T) {
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
+// A process that left the group and goes on writing does not hold the session past its limit.
+func TestADetachedWriterDoesNotOutliveTheLimit(t *testing.T) {
+	s := newSymphony(t)
+	held := s.open("ssh_1", nil)
+	file := filepath.Join(t.TempDir(), "pid")
+	detach := "import os,time\nif os.fork()==0:\n os.setsid()\n open(%q,'w').write(str(os.getpid()))\n while True:\n  os.write(1,b'x'); time.sleep(0.02)\n"
+	start(t, newRunner(s), "ssh_1", "python3 -c \""+strings.ReplaceAll(fmt.Sprintf(detach, file), "\"", "'")+"\"; echo first", 1)
+	select {
+	case <-held.ended:
+	case <-time.After(6 * time.Second):
+		t.Error("the detached process held the session")
+	}
+	if data, err := os.ReadFile(file); err == nil {
+		pid, _ := strconv.Atoi(string(data))
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if got := ending(t, held); got.ExitStatus != StatusTimeLimit || !strings.Contains(held.stdout.String(), "x") {
+		t.Fatalf("end = %+v, stdout %q", got, held.stdout.String())
+	}
+}
+
 func TestTwoCommandsRunAtOnceAndAnUpdateWaitsForThem(t *testing.T) {
 	s := newSymphony(t)
 	one, two := s.open("ssh_1", []byte("x")), s.open("ssh_2", nil)
@@ -388,4 +409,102 @@ func TestTheLogHoldsNothingOfTheCommand(t *testing.T) {
 	if !strings.Contains(logged.String(), "ssh_1 ended status=0") || strings.Contains(logged.String(), "a-secret") {
 		t.Fatalf("log: %s", logged.String())
 	}
+}
+
+// fakeScopes are scopes whose systemd-run and systemctl note how they were called; systemd-run becomes
+// the command, as the real one does, and refuses the flags in refused.
+func fakeScopes(t *testing.T, refused string) (*Scopes, func() string) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	script := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho \""+name+" $*\" >> "+calls+"\n"+text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	return &Scopes{
+			Dir:        filepath.Join(dir, "running"),
+			SystemdRun: script("systemd-run", "while [ \"$1\" != -- ]; do case \"$1\" in "+refused+") exit 1;; esac; shift; done; shift; exec \"$@\"\n"),
+			Systemctl:  script("systemctl", ""),
+		}, func() string {
+			data, _ := os.ReadFile(calls)
+			return string(data)
+		}
+}
+
+func TestACommandRunsInAScopeOfItsOwn(t *testing.T) {
+	for _, systemd := range []struct{ refused, flags string }{
+		{"none", "--scope --quiet --collect --expand-environment=no --unit=symphony-host-command-ssh_1.scope -- "},
+		{"--expand-environment=no", "--scope --quiet --collect --unit=symphony-host-command-ssh_1.scope -- "},
+	} {
+		s := newSymphony(t)
+		held := s.open("ssh_1", []byte("in"))
+		held.inputOpen = true
+		r := newRunner(s)
+		scopes, calls := fakeScopes(t, systemd.refused)
+		r.Scopes = scopes
+		start(t, r, "ssh_1", "cat; echo $$ >&2; exit 7", 60)
+		kept := filepath.Join(scopes.Dir, "ssh_1")
+		for tries := 0; ; tries++ {
+			if _, err := os.Stat(kept); err == nil {
+				break
+			} else if tries > 500 {
+				t.Fatal("the running command is not kept")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		s.change(func() { held.inputOpen = false })
+		if got := ending(t, held); got.ExitStatus != 7 || held.stdout.String() != "in" {
+			t.Fatalf("end = %+v, stdout %q", got, held.stdout.String())
+		}
+		r.Wait()
+		if !strings.Contains(calls(), "systemd-run "+systemd.flags) {
+			t.Fatalf("calls: %s", calls())
+		}
+		if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("an ended command is still kept as running")
+		}
+	}
+}
+
+func TestTheGroupInAScopeEndsAsAnyOther(t *testing.T) {
+	s := newSymphony(t)
+	held := s.open("ssh_1", nil)
+	r := newRunner(s)
+	r.Scopes, _ = fakeScopes(t, "none")
+	text, pids := group(t)
+	start(t, r, "ssh_1", text, 60)
+	running := pids()
+	s.change(func() { held.stop = true })
+	if got := ending(t, held); got.ExitStatus != StatusInterrupted {
+		t.Fatalf("end = %+v", got)
+	}
+	gone(t, running)
+}
+
+func TestWithNoScopeToBeHadACommandIsTheAgentsOwnChild(t *testing.T) {
+	s := newSymphony(t)
+	held := s.open("ssh_1", nil)
+	r := newRunner(s)
+	r.Scopes, _ = fakeScopes(t, "--scope")
+	start(t, r, "ssh_1", "echo ran", 60)
+	if got := ending(t, held); got.ExitStatus != 0 || held.stdout.String() != "ran\n" {
+		t.Fatalf("end = %+v, stdout %q", got, held.stdout.String())
+	}
+}
+
+func TestACommandRunningWhenTheAgentDiedIsEndedAtItsNextStart(t *testing.T) {
+	scopes, calls := fakeScopes(t, "none")
+	if _, err := scopes.keep("ssh_1"); err != nil {
+		t.Fatal(err)
+	}
+	scopes.EndLeftovers(context.Background(), log.New(io.Discard, "", 0))
+	if calls() != "systemctl kill --signal=SIGKILL symphony-host-command-ssh_1.scope\n" {
+		t.Fatalf("calls: %s", calls())
+	}
+	if entries, _ := os.ReadDir(scopes.Dir); len(entries) != 0 {
+		t.Fatalf("%d still kept", len(entries))
+	}
+	(*Scopes)(nil).EndLeftovers(context.Background(), nil)
 }

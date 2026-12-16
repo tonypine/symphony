@@ -228,6 +228,8 @@ func (a *Agent) Start(ctx context.Context) error {
 		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
 	}
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
+	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
+	a.hostCommands.Scopes.EndLeftovers(ctx, a.Log)
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
 	return nil

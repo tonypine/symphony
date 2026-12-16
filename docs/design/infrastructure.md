@@ -316,13 +316,16 @@ no such user: recreate it.
 `symphony host ssh <host> [--timeout 45m] -- <command>`. The host sits behind its machine's NAT and takes no
 connection, so nothing is opened to it: the command goes down the agent's own command stream (`host.command`) and its
 standard input, output and errors go over the agent channel, through Symphony, to the person's terminal, with the
-command's exit status as the CLI's (`HostCommand`, `host_agent/internal/hostcommand`). Only the control token starts
+command's exit status as the CLI's (`HostCommand`, `host_agent/internal/hostcommand`; the terminal's end is the agent's
+`carry-host-command`, `host_agent/internal/hostcommandcli`, which the launcher runs). Only the control token starts
 one; no run, tool or Conductor has a way to. Requests are short and can be sent again, so a dropped connection loses and repeats nothing,
 and each side waits for the other to have room. A command is claimed once by the agent, so it never runs twice. Its
 process group is ended (SIGTERM, SIGKILL 5 s later) at its time limit (30 minutes unless given, a day at most), when the
 CLI is interrupted or not heard for 15 s, when the agent can't reach Symphony for a minute, and when the agent stops; the
-person then reads why, and that part of the work may be done. What a command leaves in the background goes on until the agent restarts (it is in
-the agent's service), so what must stay up is a container or a unit of its own. An update of the agent waits for the
+person then reads why, and that part of the work may be done. On a host with systemd each command runs in a
+scope of its own, beside the agent's service: one the kernel kills for memory leaves the agent up, and what a command left in the
+background outlives the agent's restarts (not the host's: what must survive that is a container or a unit). An agent that died with a
+command running ends it when it starts. An update of the agent waits for the
 commands going. The ledger holds who, when, the command's text, its exit status and why it was ended, and nothing of its input or
 output: a secret goes in on standard input, never in the command. There is no shell: asking for one is refused, as is an agent from before this.
 

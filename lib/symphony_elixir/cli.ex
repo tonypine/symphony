@@ -7,7 +7,6 @@ defmodule SymphonyElixir.CLI do
     BuildInfo,
     Config,
     ControlClient,
-    HostCommandStreams,
     HostSsh,
     HttpServer,
     LogFile,
@@ -85,7 +84,6 @@ defmodule SymphonyElixir.CLI do
           person: (-> String.t()),
           start_operator_session: (String.t(), String.t() | nil, String.t(), pos_integer() | nil ->
                                      ControlClient.control_result()),
-          carry_host_command: (String.t() -> {:ended, non_neg_integer()} | {:failed, String.t(), non_neg_integer()}),
           finish_operator_session: (String.t(), non_neg_integer() -> ControlClient.control_result())
         }
 
@@ -364,7 +362,8 @@ defmodule SymphonyElixir.CLI do
 
   # A person's session on a host (`SymphonyElixir.HostSsh`): Symphony records its start and answers how
   # to reach a Mac's host VM, then the launcher runs ssh; or it carries the command to a Linux host,
-  # and the launcher runs `ssh-carry` with the person's streams. `ssh-ended` is the launcher's, once
+  # and the launcher runs the agent's `carry-host-command` with the person's streams.
+  # `ssh-ended` is the launcher's, once
   # either ended.
   defp evaluate_host(["ssh", host], deps) when host != "--help", do: open_host_ssh(host, nil, deps)
 
@@ -374,13 +373,6 @@ defmodule SymphonyElixir.CLI do
     case time_limit_seconds(timeout) do
       nil -> {:error, "#{timeout} is no time limit: give seconds, or a number with s, m or h, such as 45m"}
       seconds -> open_host_ssh(host, Enum.join(words, " "), deps, nil, seconds)
-    end
-  end
-
-  defp evaluate_host(["ssh-carry", session_id], deps) do
-    case deps.carry_host_command.(session_id) do
-      {:ended, exit_status} -> {:halt, exit_status}
-      {:failed, why, exit_status} -> {:error, why, exit_status}
     end
   end
 
@@ -418,22 +410,6 @@ defmodule SymphonyElixir.CLI do
     end
   end
 
-  # The person's own streams, past the BEAM's terminal handling, which recodes text. A port whose reader
-  # went away (`| head`) ends, and the next write says so: not this process's death.
-  defp carry_host_command(session_id) do
-    Process.flag(:trap_exit, true)
-    ports = Map.new([{"stdout", 1}, {"stderr", 2}], fn {name, descriptor} -> {name, Port.open({:fd, descriptor, descriptor}, [:out, :binary])} end)
-
-    HostCommandStreams.carry(
-      session_id,
-      Map.merge(HostCommandStreams.streams("/dev/stdin", ports), %{
-        put_input: &ControlClient.put_host_command_input/2,
-        read_output: &ControlClient.host_command_output/2,
-        keep_alive: &ControlClient.keep_host_command_alive/1
-      })
-    )
-  end
-
   defp open_host_ssh(host, command, deps, output_file \\ nil, time_limit_seconds \\ nil) do
     case deps.host_ssh_handoff_folder.() do
       nil ->
@@ -442,7 +418,7 @@ defmodule SymphonyElixir.CLI do
       folder ->
         case deps.start_operator_session.(host, command, deps.person.(), time_limit_seconds) do
           {:ok, %{carried: true} = carried} ->
-            handed_off(HostSsh.hand_off_carried(folder, carried.session_id), carried, deps)
+            handed_off(HostSsh.hand_off_carried(folder, carried.session_id, deps.control_url.()), carried, deps)
 
           {:ok, connection} ->
             handed_off(HostSsh.hand_off(folder, connection, command, output_file), connection, deps)
@@ -794,7 +770,6 @@ defmodule SymphonyElixir.CLI do
       host_ssh_handoff_folder: &HostSsh.handoff_folder/0,
       person: &person/0,
       start_operator_session: &ControlClient.start_operator_session/4,
-      carry_host_command: &carry_host_command/1,
       finish_operator_session: &ControlClient.finish_operator_session/2,
       start_openrouter_stub: &start_openrouter_stub/1
     }

@@ -10,7 +10,8 @@
 // A command runs in a process group of its own. The group is ended, SIGTERM then SIGKILL, when
 // Symphony asks (the person's CLI is gone), at the command's time limit, when Symphony no longer
 // knows the command or has not answered for LostAfter, and when the agent stops. What a command
-// leaves running in the background after it ends by itself stays, as after an SSH session.
+// leaves running in the background after it ends by itself stays, as after an SSH session: on a host
+// with systemd past the agent's own restarts too, since a command runs in a scope of its own (Scopes).
 //
 // Only the session id is logged: never the command, its input or its output.
 package hostcommand
@@ -58,6 +59,8 @@ type Symphony interface {
 type Runner struct {
 	Symphony Symphony
 	Log      *log.Logger
+	// Scopes runs each command in a systemd scope of its own; nil on a host without systemd.
+	Scopes *Scopes
 	// LostAfter is how long Symphony may not answer before the command is ended (a minute when zero).
 	LostAfter time.Duration
 	// KillAfter is how long an ended command has between SIGTERM and SIGKILL (5 s when zero).
@@ -162,7 +165,16 @@ func (r *Runner) run(ctx context.Context, asked request) {
 // carry runs the command with its streams carried to and from Symphony until it ended and its
 // output was taken.
 func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
-	command := exec.Command(shell(), "-c", asked.Command)
+	command := r.Scopes.command(ctx, asked.SessionID, shell(), asked.Command)
+	if command == nil {
+		command = exec.Command(shell(), "-c", asked.Command)
+	} else {
+		over, err := r.Scopes.keep(asked.SessionID)
+		if err != nil {
+			return end{StatusNotStarted, "The command did not start: " + err.Error()}
+		}
+		defer over()
+	}
 	command.Dir, command.Env = homeAndEnvironment()
 	inItsOwnGroup(command)
 	streams, err := pipesOf(command)
@@ -230,7 +242,15 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 			// Ended, its output still carried: the person reads how far it came.
 			overLimit = nil
 			limited = &end{StatusTimeLimit, fmt.Sprintf("The command was stopped at its time limit of %s.", time.Duration(asked.TimeLimitSeconds)*time.Second)}
-			go r.endGroup(command, ended)
+			go func() {
+				r.endGroup(command, ended)
+				// What is left holding its output open left the group: the person does not wait for it.
+				time.Sleep(orDefault(r.DrainFor, 2*time.Second))
+				_ = streams.stdout.Close()
+				_ = streams.stderr.Close()
+				reading.Wait()
+				output.close()
+			}()
 		case <-ctx.Done():
 			stop(end{StatusLost, "The host's agent stopped while the command ran, and ended it."})
 			return r.stopped(command, ended, output, <-stopping)

@@ -17,6 +17,7 @@ defmodule SymphonyElixirWeb.HostCommandAnswer do
     claimed: {409, "The command was already taken to run."},
     ended: {409, "The command has ended."},
     gap: {422, "The request leaves out bytes that came before it."},
+    busy: {503, "Symphony is busy: send it again."},
     full: {503, "The other side has not read what came before: send it again."},
     invalid: {422, "The request isn't valid."}
   }

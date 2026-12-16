@@ -23,9 +23,14 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
   **Ends.** With the command, at its time limit (the agent's), or: when the CLI has not been heard for
   15 seconds or ended the session (the agent is told to stop the command); when the agent has not been
   heard for a minute (recorded as lost: the agent ends a command when it can't reach Symphony for as
-  long). The end goes on the infrastructure ledger once, then the process stays a minute for the CLI to
-  read it. It is in memory only: a restart of Symphony ends the command, whose agent is answered that
-  Symphony knows none.
+  long). The end goes on the infrastructure ledger once, written beside this process, which a slow ledger
+  never holds up; then the process stays for as long as the CLI is heard, however slowly the person reads
+  what is left (a pager), and a minute after. It is in memory only: a restart of Symphony ends the
+  command, whose agent is answered that Symphony knows none.
+
+  **Busy is not gone.** A process that does not answer in 5 seconds, or crashes under a request, is
+  `:busy`, which both sides ask again; `:not_found` is only for a command there is no process for, since it
+  makes the agent end a command that runs as root.
 
   Input and output are never logged nor recorded: `format_status/1` keeps them out of a crash's report
   too.
@@ -43,7 +48,14 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
   @room_bytes 4 * 1024 * 1024
   @lost_status 255
   @interrupted_status 130
-  @timings %{check_ms: 1_000, claim_ms: 60_000, cli_silent_ms: 15_000, agent_silent_ms: 60_000, keep_ended_ms: 60_000}
+  @timings %{
+    check_ms: 1_000,
+    answer_ms: 5_000,
+    claim_ms: 60_000,
+    cli_silent_ms: 15_000,
+    agent_silent_ms: 60_000,
+    keep_ended_ms: 60_000
+  }
 
   @typedoc "What a command is started with: its recorded session, its host, its text and its time limit."
   @type request :: %{
@@ -79,42 +91,44 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
   Puts `data` at `offset` of the command's standard input, its end after it when `last?`. What was
   already taken is skipped. `:full` with no room for it yet; `:ended` once the command ended.
   """
-  @spec put_input(String.t(), non_neg_integer(), binary(), boolean()) :: :ok | :full | :ended | :not_found | :gap
+  @spec put_input(String.t(), non_neg_integer(), binary(), boolean()) ::
+          :ok | :full | :ended | :busy | :not_found | :gap
   def put_input(session_id, offset, data, last?), do: ask(session_id, {:put_input, offset, data, last?})
 
   @doc "The output after piece `number` (which the CLI took, with those before it), and the command's end once there is no more."
-  @spec read_output(String.t(), non_neg_integer()) :: {:ok, %{pieces: [piece()], ending: ending() | nil}} | :not_found
+  @spec read_output(String.t(), non_neg_integer()) ::
+          {:ok, %{pieces: [piece()], ending: ending() | nil}} | :busy | :not_found
   def read_output(session_id, number), do: ask(session_id, {:read_output, number})
 
   @doc "Says the CLI is still there."
-  @spec keep_alive(String.t()) :: :ok | :not_found
+  @spec keep_alive(String.t()) :: :ok | :busy | :not_found
   def keep_alive(session_id), do: ask(session_id, :keep_alive)
 
   @doc "The CLI is gone: a command still going is stopped. `:not_found` for a session this process does not carry."
-  @spec interrupt(String.t()) :: :ok | :not_found
+  @spec interrupt(String.t()) :: :ok | :busy | :not_found
   def interrupt(session_id), do: ask(session_id, :interrupt)
 
   # The agent's side: `host_id` is the host its credential is of.
 
   @doc "Gives the command to the agent with `claim`, once; the same claim again is taken."
-  @spec claim(String.t(), String.t(), String.t()) :: :ok | :claimed | :not_found
+  @spec claim(String.t(), String.t(), String.t()) :: :ok | :claimed | :busy | :not_found
   def claim(session_id, host_id, claim), do: ask(session_id, {:agent, host_id, {:claim, claim}})
 
   @doc "The input from `offset` (what is before it was taken), and whether its end comes right after."
   @spec read_input(String.t(), String.t(), non_neg_integer()) ::
-          {:ok, %{data: binary(), last?: boolean()}} | :not_found | :gap
+          {:ok, %{data: binary(), last?: boolean()}} | :busy | :not_found | :gap
   def read_input(session_id, host_id, offset), do: ask(session_id, {:agent, host_id, {:read_input, offset}})
 
   @doc "Puts one piece of output, kept once by its number. `:full` with no room for it yet."
-  @spec put_output(String.t(), String.t(), piece()) :: :ok | :full | :not_found | :gap
+  @spec put_output(String.t(), String.t(), piece()) :: :ok | :full | :busy | :not_found | :gap
   def put_output(session_id, host_id, piece), do: ask(session_id, {:agent, host_id, {:put_output, piece}})
 
   @doc "Whether the agent is to stop the command."
-  @spec stop_asked(String.t(), String.t()) :: {:ok, boolean()} | :not_found
+  @spec stop_asked(String.t(), String.t()) :: {:ok, boolean()} | :busy | :not_found
   def stop_asked(session_id, host_id), do: ask(session_id, {:agent, host_id, :stop_asked})
 
   @doc "The command ended as `ending` says; the first end counts."
-  @spec finish(String.t(), String.t(), ending()) :: :ok | :not_found
+  @spec finish(String.t(), String.t(), ending()) :: :ok | :busy | :not_found
   def finish(session_id, host_id, ending), do: ask(session_id, {:agent, host_id, {:finish, ending}})
 
   @doc "The host's agent declined the command, saying `why`: it never ran."
@@ -124,13 +138,13 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
     :ok
   end
 
-  # A process that ended between two requests is one Symphony knows no more. An exit of the call is
-  # never let out: it would carry the request, and with it the person's bytes, into a log.
+  # An exit of the call is never let out: it would carry the request, and with it the person's bytes,
+  # into a log. A request that was not answered in time is still taken, so it may be sent again.
   defp ask(session_id, request) do
-    # No time limit of its own: an answer that is slow is not a command that is gone, which its agent ends.
-    GenServer.call(Carriers.name(session_id), request, :infinity)
+    GenServer.call(Carriers.name(session_id), request, timings().answer_ms)
   catch
-    :exit, _reason -> :not_found
+    :exit, {reason, _call} when reason in [:noproc, :normal] -> :not_found
+    :exit, _slow_or_crashed -> :busy
   end
 
   @impl true
@@ -229,7 +243,7 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
     %{timings: timings} = state
 
     cond do
-      state.ending && now - state.ended_at > timings.keep_ended_ms -> {:stop, :normal, state}
+      state.ending && now - max(state.ended_at, state.cli_heard_at) > timings.keep_ended_ms -> {:stop, :normal, state}
       state.ending -> {:noreply, schedule_check(state)}
       true -> {:noreply, state |> check_cli(now, timings) |> check_agent(now, timings) |> schedule_check()}
     end
@@ -281,12 +295,16 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
     # Not acked yet (its agent is away): it is not sent again.
     _forgotten = CommandStream.ack(request.host_id, state.command_id)
 
-    case OperatorSession.finish(request.session_id, ending.exit_status, DateTime.utc_now(), ending.cause) do
+    write = fn -> record(request, ending, DateTime.utc_now()) end
+    {:ok, _writing} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, write)
+    %{state | ending: ending, ended_at: now(), input: %{state.input | data: ""}}
+  end
+
+  defp record(request, ending, ended_at) do
+    case OperatorSession.finish(request.session_id, ending.exit_status, ended_at, ending.cause) do
       :ok -> :ok
       {:error, reason} -> Logger.warning("The end of host command #{request.session_id} was not recorded host_id=#{request.host_id} reason=#{inspect(reason)}")
     end
-
-    %{state | ending: ending, ended_at: now(), input: %{state.input | data: ""}}
   end
 
   defp keep(output, piece), do: %{output | pieces: output.pieces ++ [piece], bytes: output.bytes + byte_size(piece.data), next: piece.number + 1}

@@ -399,7 +399,11 @@ defmodule SymphonyElixir.Infrastructure do
   """
   @spec finish_operator_session(String.t(), non_neg_integer()) :: :ok | error()
   def finish_operator_session(session_id, exit_status) do
-    with :not_found <- HostCommand.interrupt(session_id), do: OperatorSession.finish(session_id, exit_status, now())
+    case HostCommand.interrupt(session_id) do
+      :not_found -> OperatorSession.finish(session_id, exit_status, now())
+      # Busy: taken as soon as it can be.
+      _carried -> :ok
+    end
   end
 
   @doc "Every SSH session a person opened on a host VM, the latest first."

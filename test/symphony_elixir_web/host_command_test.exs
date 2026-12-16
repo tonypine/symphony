@@ -122,7 +122,8 @@ defmodule SymphonyElixirWeb.HostCommandTest do
              cli(:get, "/#{id}/output?after=0") |> json_response(200)
 
     assert %{"pieces" => [], "ending" => %{"exit_status" => 7}} = cli(:get, "/#{id}/output?after=3") |> json_response(200)
-    assert %{exit_status: 7, end_recorded: true, cause: nil} = session(id)
+    until(fn -> session(id).end_recorded end)
+    assert %{exit_status: 7, cause: nil} = session(id)
     # The launcher's word of the end changes nothing; more input has nowhere to go.
     assert cli(:post, "/#{id}/end", %{exit_status: 7}) |> json_response(200)
     assert cli(:post, "/#{id}/input", input("x", 8)) |> json_response(409)
@@ -221,11 +222,13 @@ defmodule SymphonyElixirWeb.HostCommandTest do
     assert %{"stop" => true} = agent(host, :get, id <> "/stop") |> json_response(200)
     assert agent(host, :post, id <> "/output", piece(1, "more")) |> json_response(200)
     assert agent(host, :post, id <> "/end", %{exit_status: 130, cause: "The command was interrupted, and ended on the host."}) |> json_response(200)
+    until(fn -> session(id).end_recorded end)
     assert %{exit_status: 130, cause: "The command was interrupted, and ended on the host."} = session(id)
 
     # One no agent took is over at once, and can't be taken any more.
     {waiting, _sent} = start!(host, "id")
     assert cli(:post, "/#{waiting}/end", %{exit_status: 130}) |> json_response(200)
+    until(fn -> session(waiting).end_recorded end)
     assert %{exit_status: 130, cause: "The command was interrupted before the host's agent took it" <> _rest} = session(waiting)
     assert agent(host, :post, waiting <> "/claim", %{claim: "c1"}) |> json_response(404)
     assert {:ok, []} = CommandStream.connect(host.id, nil)
@@ -255,8 +258,75 @@ defmodule SymphonyElixirWeb.HostCommandTest do
     assert rest =~ "may have done part of its work. It is not run again."
     assert agent(host, :get, lost <> "/stop") |> json_response(404)
     # Its process goes once the CLI had time to read the end; its session then reads as ended.
-    until(fn -> HostCommand.keep_alive(lost) == :not_found end)
+    until(fn -> GenServer.whereis(HostCommand.Carriers.name(lost)) == nil end)
     assert cli(:post, "/#{lost}/end", %{exit_status: 255}) |> json_response(422)
+  end
+
+  @tag timings: [check_ms: 10, cli_silent_ms: 5_000, keep_ended_ms: 150]
+  test "output not read yet stays after the command ended, for as long as its CLI is there", host do
+    {id, _sent} = start!(host, "seq 10")
+    agent(host, :post, id <> "/claim", %{claim: "c1"}) |> json_response(200)
+    agent(host, :post, id <> "/output", piece(1, "the end of it")) |> json_response(200)
+    agent(host, :post, id <> "/end", %{exit_status: 0}) |> json_response(200)
+
+    # A pager: nothing read for three times as long as an ended command is kept, only a word that it is there.
+    for _beat <- 1..15 do
+      Process.sleep(30)
+      assert cli(:post, "/#{id}/keep_alive") |> json_response(200)
+    end
+
+    assert %{"pieces" => [%{"number" => 1}], "ending" => %{"exit_status" => 0}} = cli(:get, "/#{id}/output?after=0") |> json_response(200)
+    until(fn -> GenServer.whereis(HostCommand.Carriers.name(id)) == nil end)
+  end
+
+  @tag timings: [answer_ms: 50]
+  test "a Symphony that is slow to answer is asked again: only a command that is gone is not found", host do
+    {id, _sent} = start!(host, "id")
+    agent(host, :post, id <> "/claim", %{claim: "c1"}) |> json_response(200)
+    process = GenServer.whereis(HostCommand.Carriers.name(id))
+    :sys.suspend(process)
+
+    for conn <- [agent(host, :get, id <> "/stop"), agent(host, :get, id <> "/input?offset=0"), cli(:get, "/#{id}/output?after=0"), cli(:post, "/#{id}/keep_alive")] do
+      assert %{"error" => %{"code" => "busy"}} = json_response(conn, 503)
+    end
+
+    # The person's end is gone: taken as soon as it can be.
+    assert cli(:post, "/#{id}/end", %{exit_status: 130}) |> json_response(200)
+    :sys.resume(process)
+    assert %{"stop" => true} = agent(host, :get, id <> "/stop") |> json_response(200)
+
+    # One that crashes under a request is asked again, and then is not there.
+    :sys.suspend(process)
+    asked = Task.async(fn -> HostCommand.keep_alive(id) end)
+    Process.sleep(10)
+    Process.exit(process, :kill)
+    assert Task.await(asked) == :busy
+    until(fn -> HostCommand.keep_alive(id) == :not_found end)
+  end
+
+  @tag timings: [answer_ms: 200]
+  test "a ledger that is slow to write holds up no one", host do
+    {id, _sent} = start!(host, "id")
+    agent(host, :post, id <> "/claim", %{claim: "c1"}) |> json_response(200)
+    test = self()
+
+    # A transaction that holds the ledger's lock.
+    writer =
+      Task.async(fn ->
+        Infrastructure.Store.write(fn ->
+          :mnesia.write_lock_table(:symphony_run_store_ticket_events)
+          send(test, :held)
+          receive do: (:go_on -> {:ok, :ok, []})
+        end)
+      end)
+
+    assert_receive :held, 2_000
+    assert agent(host, :post, id <> "/end", %{exit_status: 0}) |> json_response(200)
+    assert %{"ending" => %{"exit_status" => 0}} = cli(:get, "/#{id}/output?after=0") |> json_response(200)
+    assert cli(:post, "/#{id}/end", %{exit_status: 0}) |> json_response(200)
+    send(writer.pid, :go_on)
+    Task.await(writer)
+    until(fn -> session(id).end_recorded end)
   end
 
   test "an agent that declines it ends it, saying it did not run", host do
@@ -273,7 +343,7 @@ defmodule SymphonyElixirWeb.HostCommandTest do
     {id, _sent} = start!(host, "id")
     agent(host, :post, id <> "/claim", %{claim: "c1"}) |> json_response(200)
     :ok = Infrastructure.OperatorSession.finish(id, 0, DateTime.utc_now())
-    log = capture_log(fn -> agent(host, :post, id <> "/end", %{exit_status: 3}) |> json_response(200) end)
+    log = capture_log(fn -> agent(host, :post, id <> "/end", %{exit_status: 3}) |> json_response(200) && Process.sleep(200) end)
     assert log =~ "The end of host command #{id} was not recorded"
     assert %{"ending" => %{"exit_status" => 3}} = cli(:get, "/#{id}/output?after=0") |> json_response(200)
   end

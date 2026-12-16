@@ -74,24 +74,6 @@ defmodule SymphonyElixir.ControlClient do
   def finish_operator_session(session_id, exit_status, opts \\ []),
     do: remote_post(session_path(session_id, "end"), %{exit_status: exit_status}, opts)
 
-  @doc "Gives a carried session's command the next of its input (`SymphonyElixirWeb.HostCommandController`). Always goes over HTTP."
-  @spec put_host_command_input(String.t(), map(), keyword()) :: control_result()
-  def put_host_command_input(session_id, input, opts \\ []), do: remote_post(session_path(session_id, "input"), input, opts)
-
-  @doc "A carried session's output after piece `number`, and its command's end. Always goes over HTTP."
-  @spec host_command_output(String.t(), non_neg_integer(), keyword()) :: control_result()
-  def host_command_output(session_id, number, opts \\ []) do
-    with {:ok, token} <- resolve_token(opts) do
-      getter = Keyword.get(opts, :http_get, &get_host_command_output/2)
-      answer = getter.(control_url(opts) <> @control_path <> session_path(session_id, "output") <> "?after=#{number}", token)
-      control_result(answer)
-    end
-  end
-
-  @doc "Says a carried session's CLI is still there. Always goes over HTTP."
-  @spec keep_host_command_alive(String.t(), keyword()) :: control_result()
-  def keep_host_command_alive(session_id, opts \\ []), do: remote_post(session_path(session_id, "keep_alive"), %{}, opts)
-
   defp session_path(session_id, part), do: "infrastructure/hosts/ssh_sessions/#{URI.encode(session_id, &URI.char_unreserved?/1)}/#{part}"
 
   @doc """
@@ -225,16 +207,6 @@ defmodule SymphonyElixir.ControlClient do
       {:ok, %Req.Response{status: status, body: payload}} -> {:ok, status, payload}
       {:error, reason} -> {:error, reason}
     end
-  end
-
-  # The answer waits for output a few seconds; `SymphonyElixir.HostCommandStreams` asks again itself.
-  defp get_host_command_output(url, token) do
-    {:ok, _started} = Application.ensure_all_started(:req)
-    headers = [{"authorization", "Bearer " <> token}]
-
-    with {:ok, %Req.Response{status: status, body: payload}} <-
-           Req.get(url, headers: headers, retry: false, connect_options: [timeout: 5_000], receive_timeout: 20_000),
-         do: {:ok, status, payload}
   end
 
   # No retries: the dashboard polls again a second later anyway.

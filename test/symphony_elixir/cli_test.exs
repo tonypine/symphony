@@ -4,7 +4,8 @@ defmodule SymphonyElixir.CLITest do
   import ExUnit.CaptureIO
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.CLI
+  alias SymphonyElixir.{CLI, Paths}
+  alias SymphonyElixir.Infrastructure.Cloudflared
 
   @ack_flag "--i-understand-that-this-will-be-running-without-the-usual-guardrails"
 
@@ -429,11 +430,31 @@ defmodule SymphonyElixir.CLITest do
 
     @tag answer: {:ok, %{carried: true, session_id: "ssh_2", host_id: "hst_1", name: "pc", time_limit_seconds: 1_800}}
     test "a Linux host's command is handed to the launcher to carry, with the time limit given", %{folder: folder, deps: deps} do
+      platform = Cloudflared.platform()
+      binary = Path.join(folder, "symphony-agent-#{platform}")
+      configured = Application.get_env(:symphony_elixir, :host_agent)
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(configured || [], :binary_dir, folder))
+
+      on_exit(fn ->
+        if configured,
+          do: Application.put_env(:symphony_elixir, :host_agent, configured),
+          else: Application.delete_env(:symphony_elixir, :host_agent)
+      end)
+
+      # A build without the agent ends the session it started, saying what is missing.
+      assert {:error, missing, 255} = CLI.evaluate(["host", "ssh", "pc", "--", "id"], deps)
+      assert missing =~ "holds no host agent for #{platform}"
+      assert_received {:ended, "ssh_2", 255}
+      assert_received {:started, "pc", "id", "tony"}
+      File.write!(binary, "")
+
       assert {:halt, 0} = CLI.evaluate(["host", "ssh", "pc", "--timeout", "45m", "--", "docker", "ps"], deps)
       assert_received {:started, "pc", "docker ps", "tony"}
       assert_received {:time_limit, 2_700}
       assert File.read!(Path.join(folder, "session")) == "ssh_2\n"
-      assert File.read!(Path.join(folder, "ssh.sh")) == ~s(ERL_AFLAGS="-noinput +Bd ${ERL_AFLAGS:-}" exec "$SYMPHONY_RELEASE_ROOT/bin/symphony-app" host ssh-carry 'ssh_2'\n)
+      assert File.read!(Path.join(folder, "ssh.sh")) == "exec '#{binary}' 'carry-host-command' '#{folder}/session.json'\n"
+      assert %{"control_url" => "http://127.0.0.1:4000", "session_id" => "ssh_2", "token_file" => token_file} = folder |> Path.join("session.json") |> File.read!() |> Jason.decode!()
+      assert token_file == Paths.control_token_file()
 
       for {text, seconds} <- [{"90", 90}, {"90s", 90}, {"2h", 7_200}] do
         assert {:halt, 0} = CLI.evaluate(["host", "ssh", "pc", "--timeout", text, "--", "id"], deps)
@@ -444,11 +465,6 @@ defmodule SymphonyElixir.CLITest do
         assert {:error, refusal} = CLI.evaluate(["host", "ssh", "pc", "--timeout", text, "--", "id"], deps)
         assert refusal =~ "#{text} is no time limit"
       end
-    end
-
-    test "carrying it exits with the command's status, and says why when it did not end by itself", %{deps: deps} do
-      assert {:halt, 7} = CLI.evaluate(["host", "ssh-carry", "ssh_2"], Map.put(deps, :carry_host_command, fn "ssh_2" -> {:ended, 7} end))
-      assert {:error, "lost", 255} = CLI.evaluate(["host", "ssh-carry", "ssh_2"], Map.put(deps, :carry_host_command, fn "ssh_2" -> {:failed, "lost", 255} end))
     end
 
     test "a refusal is Symphony's sentence, and nothing is handed to the launcher", %{folder: folder, deps: deps} do

@@ -27,7 +27,8 @@
 #      download trusting that authority) as root, wait for its enrolment and capacity;
 #      then, as a person would, run commands on it (bin/symphony-app host ssh <host> -- …): input of
 #      20 MB back byte for byte, both outputs, the exit status, root, a time limit that ends the
-#      process group, and no command without the control token;
+#      process group, Ctrl-C, a process left running that outlives a restart of the agent, and no
+#      command without the control token;
 #   5. file a ticket and follow it from the control API through each stage: dispatched to the host,
 #      setup steps; the agent's edit of a protected path (.github/workflows/greet.yml) refused, its
 #      question to the Director (whose option unlocks that path) and the step paused on it; the
@@ -179,9 +180,12 @@ off_cloudflare() {
   log "cloudflared holds loopback sockets only"
 }
 
-# The host agent, as root, on /etc/symphony-agent.
+# The host agent, as root, on /etc/symphony-agent, as a systemd service: what cloud-init makes of it.
 start_agent() {
-  sudo sh -c "/usr/local/bin/symphony-agent -config-dir /etc/symphony-agent -max-slots 1 >>/var/log/symphony-agent.log 2>&1 & echo \$! >'$work/agent.pid'"
+  for _ in $(seq 50); do systemctl is-active --quiet symphony-agent-e2e || break; sleep 0.2; done
+  sudo systemd-run --quiet --collect --unit=symphony-agent-e2e \
+    sh -c 'exec /usr/local/bin/symphony-agent -config-dir /etc/symphony-agent -max-slots 1 >>/var/log/symphony-agent.log 2>&1'
+  systemctl show -p MainPID --value symphony-agent-e2e >"$work/agent.pid"
 }
 
 # A person's command on the host, through the packaged CLI, as they run it.
@@ -226,6 +230,15 @@ os.execv(sys.argv[2], sys.argv[2:])' "$work/host-command.pid" "$release/bin/symp
   for _ in $(seq 60); do pgrep -fx 'sleep 4343' >/dev/null || break; sleep 0.5; done
   ! pgrep -fx 'sleep 4343' >/dev/null || failed "Ctrl-C left the command running"
   rm -f "$work/host-command.pid"
+
+  # What a command left running outlives a restart of the agent's service: it is in a scope of its own.
+  host_ssh "$host" -- 'nohup sleep 4444 >/dev/null 2>&1 &' </dev/null 2>"$errors" || failed "a command that leaves a process"
+  left="$(pgrep -fx 'sleep 4444')" || failed "what a command left running is gone"
+  grep -q symphony-host-command "/proc/$left/cgroup" || failed "a command ran in the agent's service: $(cat "/proc/$left/cgroup")"
+  sudo kill "$(cat "$work/agent.pid")"
+  start_agent
+  for _ in $(seq 30); do host_ssh "$host" -- true </dev/null >/dev/null 2>"$errors" && break; sleep 1; done
+  [ "$(host_ssh "$host" -- "kill -0 $left && kill $left && echo it runs" </dev/null 2>"$errors")" = "it runs" ] || failed "the agent's restart ended what a command left running"
 
   refused="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' "$engine/api/v1/control/infrastructure/hosts/ssh_sessions" \
     -d "{\"host\":\"$host\",\"command\":\"touch /run/e2e-no-token\",\"person\":\"nobody\"}")"
