@@ -250,11 +250,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function elementIdOf(handle) {
     const entry = entryOf(handle);
     if (!entry.elementId) {
-      const found = await bounded(running().findElement("xpath", entry.query)).catch((error) => {
-        if (error.code === "not_found") return null;
-        throw error;
-      });
-      const id = idOfFound(found);
+      const findAt = async (query) =>
+        idOfFound(
+          await bounded(running().findElement("xpath", query)).catch((error) => {
+            if (error.code === "not_found") return null;
+            throw error;
+          }),
+        );
+      const id = (await findAt(entry.query)) ?? (entry.identifier ? await findAt(boundQueryOf(nodeOf(handle, await source()))) : null);
       if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
       entry.elementId = id;
     }
@@ -267,11 +270,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   // The node of a handle's element in a page source: the node at its path, while it has the
-  // identifier it had.
+  // identifier it had, else the only node with that identifier (the view changed around it).
   function nodeOf(handle, root) {
     const entry = entryOf(handle);
-    const node = nodeAt(root, entry.path);
-    if (!node || (node.attributes.identifier ?? null) !== entry.identifier) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
+    let node = nodeAt(root, entry.path);
+    if (node && (node.attributes.identifier ?? null) !== entry.identifier) node = null;
+    if (!node && entry.identifier) {
+      const named = flatten(root).filter((each) => each.attributes.identifier === entry.identifier);
+      if (named.length === 1) [node] = named;
+    }
+    if (!node) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
     return node;
   }
 
@@ -605,10 +613,17 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   // The elements of the types given that have a size, as one page source shows them: an open
   // menu's items, the menu bar's.
-  async function visibleOfTypes(types) {
+  async function visibleOfTypes(types, holds = () => true) {
     return flatten(await source())
-      .filter((node) => types.has(node.type) && frameOf(node).width > 0 && frameOf(node).height > 0)
+      .filter((node) => types.has(node.type) && frameOf(node).width > 0 && frameOf(node).height > 0 && holds(node))
       .map((node) => toWire(node, 1));
+  }
+
+  function contextMenuItems() {
+    return visibleOfTypes(MENU_TYPES, (node) => {
+      for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) if (MENU_BAR_TYPES.has(ancestor.type)) return false;
+      return true;
+    });
   }
 
   return {
@@ -798,12 +813,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return {};
     },
 
-    // The menu's items as soon as a page source shows them, within MENU_WAIT_MS of the click.
+    // The menu's items as soon as a page source shows them, within MENU_WAIT_MS of the click. The
+    // menu bar's own menus, which a page source holds while they are shut, are none of them.
     async context_menu({ target: menuTarget }) {
       await execute("macos: rightClick", await located(menuTarget));
       const until = Date.now() + MENU_WAIT_MS;
-      let items = await visibleOfTypes(MENU_TYPES);
-      while (items.length === 0 && Date.now() < until) items = await visibleOfTypes(MENU_TYPES);
+      let items = await contextMenuItems();
+      while (items.length === 0 && Date.now() < until) items = await contextMenuItems();
+      if (items.length === 0) throw new AdapterError("not_found", `the right click opened no menu within ${MENU_WAIT_MS} ms: this element has no context menu`);
       return { items };
     },
 
@@ -812,9 +829,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     async resize({ width, height }) {
-      const adjusted = await execute("macos: adjustWindow", { width, height });
-      const rect = adjusted?.rect ?? { width, height };
-      return { width: Math.round(rect.width), height: Math.round(rect.height) };
+      const sizeOf = (adjusted) => ({ width: Math.round((adjusted?.rect ?? { width }).width), height: Math.round((adjusted?.rect ?? { height }).height) });
+      const reached = sizeOf(await execute("macos: adjustWindow", { width, height }));
+      if (reached.width >= width && reached.height >= height) return reached;
+      // macOS cuts a window at the screen's edge: from the top left corner it has the whole screen.
+      await execute("macos: adjustWindow", { x: 0, y: 0 });
+      return sizeOf(await execute("macos: adjustWindow", { width, height }));
     },
 
     // The app follows the desktop user's appearance, which the adapter sets (system_appearance.mjs)

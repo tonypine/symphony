@@ -849,3 +849,26 @@ test("sample keeps the report under the evidence directory; close stops the serv
   await driver.close();
   assert.equal(world.stopped, 1);
 });
+
+test("a resize the screen's edge cut is made again from the top left corner", async () => {
+  const { world, driver } = await fixture();
+  await driver.start({ target });
+  let moved = false;
+  world.answers["macos: adjustWindow"] = (args) => {
+    if (args.x === 0) moved = true;
+    return { rect: { x: 0, y: 0, width: moved ? args.width : 400, height: moved ? args.height : 300 } };
+  };
+  assert.deepEqual(await driver.resize({ width: 900, height: 700 }), { width: 900, height: 700 });
+});
+
+test("a right click that opens no menu says so: the menu bar's own menus are none of it", async () => {
+  const { world, driver } = await fixture();
+  const item = '<XCUIElementTypeMenuItem title="Pause" x="0" y="700" width="90" height="20" enabled="true"/>';
+  const before = world.source;
+  const withItem = (wrapped) => before.replace(/<\/XCUIElementTypeApplication>/, `${wrapped}</XCUIElementTypeApplication>`);
+  await driver.start({ target });
+  world.source = withItem(`<XCUIElementTypeStatusItem x="0" y="0" width="20" height="20"><XCUIElementTypeMenu x="0" y="700" width="90" height="20">${item}</XCUIElementTypeMenu></XCUIElementTypeStatusItem>`);
+  await assert.rejects(driver.context_menu({ target: { point: { x: 5, y: 6 } } }), (error) => error.code === "not_found" && /opened no menu/.test(error.message));
+  world.source = withItem(`<XCUIElementTypeMenu x="0" y="700" width="90" height="20">${item}</XCUIElementTypeMenu>`);
+  assert.equal((await driver.context_menu({ target: { point: { x: 5, y: 6 } } })).items.length, 1);
+});
