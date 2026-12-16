@@ -381,6 +381,14 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert {%{"opened" => %{"place" => "nowhere"}}, state} = open.("nowhere", fixed)
       assert UiTools.faults(state) == []
 
+      # One record's page that opens says nothing of another's.
+      row = %{"description" => "A row", "params" => %{"id" => %{"pattern" => ".+", "example" => "1"}}, "open" => %{"url" => "/"}, "proof" => %{"test_id" => "{id}"}}
+      {_fake, rows, _app} = placed(context, %{}, placed_app(%{"row" => row}))
+      open_row = fn id, state -> elem(UiTools.open_place(%{"place" => "row", "params" => %{"id" => id}}, state), 1) end
+      rows = open_row.("save", open_row.("none-such", rows))
+      assert [%{kind: "place", detail: none_such}] = UiTools.faults(rows)
+      assert none_such =~ "none-such"
+
       # With no app to take a picture of, the failure stands without one.
       stopped = new_state(context, [placed_app()], %{})
       assert {%{"failed" => %{"code" => "no_session"} = failed}, _state} = open.("home", stopped)

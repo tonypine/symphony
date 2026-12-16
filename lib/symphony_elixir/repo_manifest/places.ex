@@ -129,6 +129,23 @@ defmodule SymphonyElixir.RepoManifest.Places do
   @spec settings(place()) :: %{optional(String.t()) => String.t()}
   def settings(place), do: Map.merge(place.test_data, place.launch_settings)
 
+  @doc """
+  Why a check set on `setting` cannot start from `place`: the place opens only in launch settings that
+  are other data than the check's own. nil when they agree. `folders` are the ones the app's fixtures are in.
+  """
+  @spec setting_conflict(place(), map(), [String.t()]) :: String.t() | nil
+  def setting_conflict(%{name: name, launch_settings: needed}, setting, folders) do
+    source = Map.get(setting, :source)
+    fixture = setting |> Map.get(:fixture) |> then(&if(is_binary(&1), do: String.trim_trailing(&1, "/")))
+    data = needed["api_fixtures"]
+
+    cond do
+      needed["environment"] not in [nil, source] and source != nil -> "`#{name}` opens only in environment #{needed["environment"]}, and the check is set on #{source}"
+      data == nil or fixture == nil or fixture in [data | Enum.map(folders, &Path.join(&1, data))] -> nil
+      true -> "`#{name}` opens only in api_fixtures #{data}, and the check is set on #{fixture}"
+    end
+  end
+
   defp describe(%{params: params} = place) when params == %{}, do: "`#{place.name}`: #{place.description}"
   defp describe(place), do: "`#{place.name}`: #{place.description} (params #{describe_params(place)})"
 
@@ -160,7 +177,7 @@ defmodule SymphonyElixir.RepoManifest.Places do
 
   defp value_problem(name, _param, value), do: "`#{name}` is #{inspect(value)}, not a text."
 
-  defp whole_match?(pattern, value), do: Regex.match?(Regex.compile!("^(?:" <> pattern <> ")$"), value)
+  defp whole_match?(pattern, value), do: Regex.match?(Regex.compile!("\\A(?:" <> pattern <> ")\\z"), value)
 
   defp fill(place, values) do
     values = Map.new(values, fn {name, value} -> {name, to_string(value)} end)
@@ -178,16 +195,22 @@ defmodule SymphonyElixir.RepoManifest.Places do
   The places of `product` a change reaches, by name, for the check to open: one the change declares or
   declares otherwise than `base_places` (the base's, nil when they could not be read: every place then),
   and one whose screen is made of a file among `changed_files`: its `files`, the paths of its `parts`,
-  else those of the part that declares it.
+  else those of the part that declares it. A change to the code that opens them (`ui.places_opened_by`)
+  reaches every place.
   """
   @spec reached(RepoManifest.t(), Product.t(), %{optional(String.t()) => place()} | nil, [String.t()]) :: [String.t()]
   def reached(%RepoManifest{parts: parts}, %Product{} = product, base_places, changed_files) do
     paths_by_part = Map.new(parts, &{&1.id, &1.paths})
+    changed? = fn paths -> Enum.any?(paths, fn path -> Enum.any?(changed_files, &Ownership.matches?(path, &1)) end) end
+    every? = base_places == nil or changed?.(opened_by(product))
 
     for {name, place} <- Enum.sort(declared(product)),
-        base_places == nil or base_places[name] != place or Enum.any?(screen_paths(place, product, paths_by_part), fn path -> Enum.any?(changed_files, &Ownership.matches?(path, &1)) end),
+        every? or base_places[name] != place or changed?.(screen_paths(place, product, paths_by_part)),
         do: name
   end
+
+  defp opened_by(%Product{ui: %Product.Ui{places_opened_by: paths}}), do: paths
+  defp opened_by(%Product{}), do: []
 
   defp screen_paths(%{files: [], parts: []}, product, paths_by_part), do: Map.get(paths_by_part, product.name, [])
   defp screen_paths(place, _product, paths_by_part), do: place.files ++ Enum.flat_map(place.parts, &Map.get(paths_by_part, &1, []))
@@ -211,7 +234,7 @@ defmodule SymphonyElixir.RepoManifest.Places do
 
   defp place_problems(name, place, ui, platform, part_ids) do
     way_problems(place, ui, platform) ++
-      param_problems(place) ++
+      param_problems(name, place) ++
       step_problems(name, ui["places"]) ++
       setting_problems(place, ui) ++
       over_problems(name, place, ui["places"]) ++
@@ -230,14 +253,17 @@ defmodule SymphonyElixir.RepoManifest.Places do
     end
   end
 
-  defp param_problems(place) do
+  defp param_problems(name, place) do
     params = place["params"] || %{}
     opened_with = params_in(place["open"])
 
     undeclared = for name <- Enum.uniq(opened_with ++ params_in(place["proof"])), name not in Map.keys(params), do: "open: {#{name}} is none of its params"
     unused = for name <- Enum.sort(Map.keys(params)), name not in opened_with, do: "params/#{name}: open never uses {#{name}}"
+    proved_by = params_in(place["proof"])
+    # The check opens the example alone, so it could not tell.
+    unproved = for param <- Enum.sort(Map.keys(params)), param not in proved_by, do: "params/#{param}: proof never uses {#{param}}, so another `#{name}` would pass for the one asked"
     wrong = for {name, param} <- Enum.sort(params), problem = example_problem(param), do: "params/#{name}: #{problem}"
-    undeclared ++ unused ++ wrong
+    undeclared ++ unused ++ unproved ++ wrong
   end
 
   defp params_in(term), do: for([_whole, name] <- Regex.scan(@param, term |> texts_in() |> Enum.join("\n")), uniq: true, do: name)
@@ -337,19 +363,23 @@ defmodule SymphonyElixir.RepoManifest.Places do
   """
   @spec tree_problems(map(), [String.t()]) :: [String.t()]
   def tree_problems(document, files) do
-    for {at, ui, _platform} <- uis(document), {name, place} <- Enum.sort(ui["places"]) do
-      stale = for glob <- place["files"] || [], not Enum.any?(files, &Ownership.matches?(glob, &1)), do: "#{at}/#{name}/files: #{glob} matches no file of the repository"
+    stale = fn globs, at -> for glob <- globs || [], not Enum.any?(files, &Ownership.matches?(glob, &1)), do: "#{at}: #{glob} matches no file of the repository" end
 
-      gone =
-        for key <- ["launch_settings", "test_data"],
-            {setting, value} <- Enum.sort(place[key] || %{}),
-            %{"directory" => directory} <- [(ui["launch_settings"] || %{})[setting]],
-            folder = Path.join(directory, value),
-            not Enum.any?(files, &String.starts_with?(&1, folder <> "/")),
-            do: "#{at}/#{name}/#{key}/#{setting}: the repository has no #{folder}"
-
-      stale ++ gone
+    for {at, ui, _platform} <- uis(document) do
+      stale.(ui["places_opened_by"], "#{at}_opened_by") ++
+        for {name, place} <- Enum.sort(ui["places"]) do
+          stale.(place["files"], "#{at}/#{name}/files") ++ gone_folders(place, ui, files, "#{at}/#{name}")
+        end
     end
     |> List.flatten()
+  end
+
+  defp gone_folders(place, ui, files, at) do
+    for key <- ["launch_settings", "test_data"],
+        {setting, value} <- Enum.sort(place[key] || %{}),
+        %{"directory" => directory} <- [(ui["launch_settings"] || %{})[setting]],
+        folder = Path.join(directory, value),
+        not Enum.any?(files, &String.starts_with?(&1, folder <> "/")),
+        do: "#{at}/#{key}/#{setting}: the repository has no #{folder}"
   end
 end

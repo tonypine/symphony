@@ -377,7 +377,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc "What the pass's host could not give its products (`t:fault/0`), by product name, every kind each met."
   @spec faults(t()) :: [fault()]
   def faults(%__MODULE__{faults: faults, app_failures: app_failures, places: %{failures: unopened}}) do
-    unopened = Enum.group_by(unopened, fn {{product, _place}, _fault} -> product end, &elem(&1, 1))
+    unopened = Enum.group_by(unopened, fn {{product, _place, _params}, _fault} -> product end, &elem(&1, 1))
     products = [faults, app_failures, unopened] |> Enum.flat_map(&Map.keys/1) |> Enum.uniq() |> Enum.sort()
 
     for product <- products, fault <- Map.get(faults, product, []) ++ List.wrap(app_failures[product]) ++ Map.get(unopened, product, []) do
@@ -577,7 +577,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run(:open_place, arguments, state) do
-    asked = {pass_name(state), arguments["place"]}
+    asked = {pass_name(state), arguments["place"], arguments["params"] || %{}}
 
     case run("ui_open", Map.take(arguments, ~w(place params)), state) do
       {{:ok, opened}, state} ->

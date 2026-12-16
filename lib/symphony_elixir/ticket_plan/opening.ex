@@ -66,7 +66,7 @@ defmodule SymphonyElixir.TicketPlan.Opening do
 
   defp unknown_place(check, %{place: %{name: name} = place}, product, _kept_ids) do
     case Places.resolve(product, name, Map.get(place, :params)) do
-      {:ok, _destination} -> []
+      {:ok, %{place: place}} -> for(why <- [Places.setting_conflict(place, check.setting, LaunchSettings.directories(product))], why, do: "check #{check.id}'s `setting`: #{why}")
       {:error, reason} -> ["check #{check.id}'s `setting.place`: #{reason}"]
     end
   end

@@ -233,7 +233,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
                         "{{health}}{{relaunch}}",
                     placed:
                       "The app: Symphony put it on the place your step starts from (start {{pid}}), and checked that it shows, running now, {{where}} " <>
-                        "Start your step there. To go to another place, call `ui_open` with its name.",
+                        "Start your step there. To go to another place, call `ui_open` with its name. {{used}}{{health}}{{relaunch}}",
+                    used: "It stayed open from the step before, so what that step typed, saved or deleted is still there. ",
                     driven: "You drive {{product}} on {{platform}}, through the `ui_*` tools, which its {{adapter}} adapter answers.",
                     places:
                       "Its places. `ui_open` with a place's name (`place`, and its `params`) takes the app there and answers once it shows. " <>
@@ -262,7 +263,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
                   fn {key, text} ->
                     {key,
                      PromptTerms.build!("lib/symphony_elixir/qa_agent/steps.ex: the #{key} text", text, PromptTerms.terms(statuses: @statuses),
-                       keep: [QaEvidence.marker_name() | ~w(pid where health relaunch why path product platform adapter places)]
+                       keep: [QaEvidence.marker_name() | ~w(pid where used health relaunch why path product platform adapter places)]
                      )}
                   end
                 )
@@ -850,6 +851,19 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp launch_session(state, setting, launch) do
+    case place_conflict(state, setting) do
+      nil -> launch_in(state, setting, launch)
+      why -> {:unplaced, %{"detail" => why}}
+    end
+  end
+
+  # A check whose data is not the place's own starts on neither: each would be the other's override.
+  defp place_conflict(%{job: %{app: %{places: places}} = job}, %{place: %{name: name}} = setting) when is_map_key(places, name),
+    do: Places.setting_conflict(places[name], setting, fixture_folders(job))
+
+  defp place_conflict(_state, _setting), do: nil
+
+  defp launch_in(state, setting, launch) do
     {args, page} = launch_args(state, setting)
     args = Map.merge(args, launch)
 
@@ -921,7 +935,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # The launch settings the step's place cannot open without: the app starts in them, so opening it
-  # starts nothing again. The setting's own data wins.
+  # starts nothing again. They are no other data than the setting's (`place_conflict/2`).
   defp place_settings(%{job: job}, %{place: %{name: name}}), do: get_in(job, [:app, :places, name, Access.key(:launch_settings)]) || %{}
 
   defp place_settings(_state, _setting), do: %{}
@@ -1034,7 +1048,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     PhaseSteps.record_turn_started(step, state.context)
     PhaseSteps.record_turn_completed(step, state.context, Map.merge(%{outcome: "failed", returns_to: returns_to(state, step)}, reason), 0)
     unplaced = for check <- walked, do: %{target: check.target, why: why, evidence: evidence}
-    state = %{state | answers: state.answers ++ answers, unplaced: state.unplaced ++ unplaced, again: nil, session: nil}
+    before = Enum.reject(state.unplaced, &walks?(state, step, &1.target))
+    state = %{state | answers: state.answers ++ answers, unplaced: before ++ unplaced, again: nil, session: nil}
     {add_result(state, step, "failed", why), :passed}
   end
 
@@ -1975,7 +1990,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp removed_pictures(_changes), do: ""
 
   defp app_line(%{session: {:launched, %{pid: pid} = app}} = state) do
-    fills = [pid: to_string(pid), where: where_text(state, app), health: health_text(state, app.health), relaunch: relaunch_text(state, app)]
+    used = if app.reused?, do: around_text(state, :used, []), else: ""
+    fills = [pid: to_string(pid), where: where_text(state, app), used: used, health: health_text(state, app.health), relaunch: relaunch_text(state, app)]
     around_text(state, app_text(app), fills)
   end
 
@@ -2226,7 +2242,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # A step whose place did not show is in the verdict as Symphony ended it, blocked with the cause,
   # whatever the review wrote for it: nobody judged it, so it is no finding and no pass. A pass that
-  # found nothing wrong elsewhere is blocked on it.
+  # found something wrong elsewhere, a failed step or a finding, stays a fail; any other is blocked on it.
   defp with_unplaced(result, []), do: result
 
   defp with_unplaced(result, unplaced) do
@@ -2237,11 +2253,21 @@ defmodule SymphonyElixir.QaAgent.Steps do
       for %{target: target, why: why, evidence: evidence} <- unplaced,
           do: %{name: PlanCheck.step_name(target), status: @blocked, details: why, evidence: evidence}
 
-    result = Map.put(result, :steps, review_steps ++ steps)
+    result = result |> Map.put(:steps, review_steps ++ steps) |> without_findings_on(targets)
 
-    if result.verdict == :fail and Enum.any?(review_steps, &(&1.status == "fail")),
+    if result.verdict == :fail and (result.findings != [] or Enum.any?(review_steps, &(&1.status == "fail"))),
       do: result,
       else: Map.merge(result, %{verdict: :blocked, reason: hd(unplaced).why})
+  end
+
+  defp without_findings_on(result, targets) do
+    lines = Map.get(result, :findings, [])
+    details = Map.get(result, :finding_details) || []
+
+    case Enum.filter(details, &marked_name?(Map.get(&1, :step), targets)) do
+      [] -> Map.put(result, :findings, lines)
+      on_unplaced -> Map.merge(result, %{findings: lines -- Enum.map(on_unplaced, & &1.line), finding_details: details -- on_unplaced})
+    end
   end
 
   defp marked_name?(name, targets), do: Enum.any?(targets, &PlanCheck.names_step?(name, &1))

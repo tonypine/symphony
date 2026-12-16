@@ -113,6 +113,42 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     assert none =~ ~s(expected the element {"test_id":"home"}. The app is on none of its places.)
   end
 
+  test "a page's path is compared decoded, as the browser and the manifest may write it otherwise" do
+    page = %{
+      "description" => "A user",
+      "params" => %{"mail" => %{"pattern" => "[^/]+", "example" => "a@b.c"}},
+      "open" => %{"url" => "/users/{mail}"},
+      "proof" => %{"report" => %{"path" => "/users/{mail}"}}
+    }
+
+    places = %{"user" => Places.from_document("user", page)}
+    at = fn path -> session(fn method, _params, _calls -> if method == "status", do: {:ok, %{"report" => %{"path" => path}}} end, %{places: places}) end
+
+    for path <- ["/users/a%40b.c", "/users/a@b.c"] do
+      assert {{:ok, %{"place" => "user"}}, calls} = PlaceOpening.open(Places.example(places["user"]), at.(path), [])
+      assert {"open", %{"location" => "/users/a%40b.c"}} in calls
+      assert {{:ok, [%{"params" => %{"mail" => "a@b.c"}}]}, _calls} = PlaceOpening.showing(at.(path), [])
+    end
+
+    assert {{:error, "place_not_shown", _detail}, _calls} = PlaceOpening.open(Places.example(places["user"]), at.("/users/%zz"), [])
+  end
+
+  test "a param a report says twice is read once, and the two must agree; a value ends where its text does" do
+    twice = %{
+      "description" => "x",
+      "params" => %{"id" => %{"pattern" => "[0-9]+", "example" => "7"}},
+      "open" => %{"url" => "/{id}"},
+      "proof" => %{"report" => %{"title" => "{id} of {id}", "path" => "/{id}"}}
+    }
+
+    places = %{"twice" => Places.from_document("twice", twice)}
+    showing = fn report -> PlaceOpening.showing(session(fn method, _params, _calls -> if method == "status", do: {:ok, %{"report" => report}} end, %{places: places}), []) |> elem(0) end
+    assert showing.(%{"title" => "7 of 7", "path" => "/7"}) == {:ok, [%{"place" => "twice", "params" => %{"id" => "7"}}]}
+    assert showing.(%{"title" => "7 of 8", "path" => "/7"}) == {:ok, []}
+    assert showing.(%{"title" => "7 of 7", "path" => "/8"}) == {:ok, []}
+    assert showing.(%{"title" => "7 of 7", "path" => "/7\n"}) == {:ok, []}
+  end
+
   test "what shows cannot always be read" do
     broken = fn method, _params, calls -> if method == "status" and length(calls) > 1, do: {:error, "app_crashed", "gone"} end
     assert {{:error, "app_crashed", _detail}, _calls} = open("ticket", %{}, broken)

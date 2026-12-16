@@ -22,6 +22,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   @locator_fields ~w(role name test_id text)
   @shown_within_ms 15_000
   @poll_ms 250
+  @path "path"
   @param ~r/\{([a-z][a-z0-9_]*)\}/
 
   @typedoc "An adapter's answer, or what the caller makes of one it answers itself (a gap, a fault)."
@@ -133,7 +134,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
 
   defp report_holds(wanted, session, state) do
     case read_report(session, state) do
-      {{:ok, report}, state} -> {Enum.all?(wanted, fn {field, value} -> said(report[field]) == value end), state}
+      {{:ok, report}, state} -> {Enum.all?(wanted, fn {field, value} -> said(field, report[field]) == said(field, value) end), state}
       failed -> failed
     end
   end
@@ -149,9 +150,17 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
     with {{:ok, status}, state} <- session.request.("status", %{}, state), do: {{:ok, status["report"] || %{}}, state}
   end
 
-  # A report may say a number where the manifest, whose params are texts, says its digits.
-  defp said(nil), do: nil
-  defp said(value), do: to_string(value)
+  # A report may say a number where the manifest, whose params are texts, says its digits. A page's path
+  # is read decoded: the address a param went into is encoded, and the browser may write it either way.
+  defp said(_field, nil), do: nil
+
+  defp said(@path, value) do
+    URI.decode(value)
+  rescue
+    ArgumentError -> value
+  end
+
+  defp said(_field, value), do: to_string(value)
 
   defp deadline(session), do: System.monotonic_time(:millisecond) + Map.get(session, :shown_within_ms, @shown_within_ms)
 
@@ -217,9 +226,11 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   # The params a report's fields give, when every field the proof names is as it says.
   defp match_report(%{proof: %{"report" => wanted}, params: params}, report) do
     Enum.reduce_while(wanted, {:ok, %{}}, fn {field, template}, {:ok, values} ->
-      case match_field(template, said(report[field]), params) do
-        {:ok, found} -> {:cont, {:ok, Map.merge(values, found)}}
-        :error -> {:halt, :error}
+      with {:ok, found} <- match_field(said(field, template), said(field, report[field]), params),
+           true <- Enum.all?(found, fn {name, value} -> Map.get(values, name, value) == value end) do
+        {:cont, {:ok, Map.merge(values, found)}}
+      else
+        _other -> {:halt, :error}
       end
     end)
   end
@@ -230,17 +241,18 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   defp match_field(template, value, _params) when is_nil(template) or is_nil(value), do: :error
 
   defp match_field(template, value, params) do
-    pattern =
+    {parts, _read} =
       @param
       |> Regex.split(template, include_captures: true)
-      |> Enum.map_join(fn text ->
+      |> Enum.map_reduce([], fn text, read ->
         case Regex.run(@param, text) do
-          [_whole, name] when is_map_key(params, name) -> "(?<#{name}>#{params[name]["pattern"]})"
-          _literal -> Regex.escape(text)
+          # The same value again.
+          [_whole, name] when is_map_key(params, name) -> {if(name in read, do: "\\k<#{name}>", else: "(?<#{name}>#{params[name]["pattern"]})"), [name | read]}
+          _literal -> {Regex.escape(text), read}
         end
       end)
 
-    case Regex.named_captures(Regex.compile!("^(?:" <> pattern <> ")$"), value) do
+    case Regex.named_captures(Regex.compile!("\\A(?:" <> Enum.join(parts) <> ")\\z"), value) do
       nil -> :error
       found -> {:ok, found}
     end

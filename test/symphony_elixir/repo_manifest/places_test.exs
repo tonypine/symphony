@@ -52,6 +52,7 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
           {"tickets", nil, ["\"tickets\" is not a place of app", "`home`: The home page", "`ticket`: A ticket's page (params `id`: the ticket, such as `SHOP-410`)"]},
           {"ticket", nil, ["`id` is missing", "`ticket` takes `id`"]},
           {"ticket", %{"id" => "410"}, ["matching `[A-Z]+-[0-9]+`, not `410`"]},
+          {"ticket", %{"id" => "SHOP-1\n"}, ["takes a value matching"]},
           {"ticket", %{"id" => ["SHOP-1"]}, ["not a text"]},
           {"ticket", %{"id" => "SHOP-1", "tab" => "x"}, ["\"tab\" is not a param of `ticket`"]},
           {"home", %{"id" => "x"}, ["`home` takes no params"]},
@@ -94,6 +95,7 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
           {%{"home" => Map.put(@home, "open", %{"url" => "/"})}, "open: only a web app is opened by url, not a macos one"},
           {%{"ticket" => Map.put(@ticket, "params", %{})}, "open: {id} is none of its params"},
           {%{"ticket" => Map.put(@ticket, "open", %{"request" => %{}})}, "params/id: open never uses {id}"},
+          {%{"ticket" => Map.put(@ticket, "proof", %{"test_id" => "ticket"})}, "places/ticket/params/id: proof never uses {id}, so another `ticket` would pass for the one asked"},
           {%{"ticket" => put_in(@ticket, ["params", "id", "example"], "410")}, "params/id: the example \"410\" does not match"},
           {%{"ticket" => put_in(@ticket, ["params", "id", "pattern"], "(")}, "params/id: pattern \"(\" is not a regular expression"},
           {%{"a" => steps.("gone", %{})}, "a/open/steps: gone is no place of the app"},
@@ -145,5 +147,23 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
     assert reached.(app.ui.places, ["core/a.swift"]) == ["board"]
     assert reached.(Map.delete(app.ui.places, "home"), []) == ["home"]
     assert reached.(nil, []) == ["board", "home", "ticket"]
+
+    # What opens the places is every place's.
+    opened_by = put_in(app.ui.places_opened_by, ["macos/Open*.swift"])
+    assert Places.reached(manifest, opened_by, app.ui.places, ["macos/OpenRequest.swift"]) == ["board", "home", "ticket"]
+    assert Places.reached(manifest, opened_by, app.ui.places, ["docs/a.md"]) == []
+    document = document(%{"home" => @home}, %{"places_opened_by" => ["macos/Open*.swift"]})
+    assert Places.tree_problems(document, ["macos/Home.swift"]) == ["#/parts/1/ui/macos/places_opened_by: macos/Open*.swift matches no file of the repository"]
+  end
+
+  test "a check's data that is not the place's own is a conflict, in words" do
+    {_name, ticket} = place("ticket", Map.put(@ticket, "launch_settings", %{"environment" => "fixture", "api_fixtures" => "shop"}))
+    conflict = &Places.setting_conflict(ticket, &1, ["fixtures"])
+    assert conflict.(%{source: "fixture", fixture: "fixtures/shop/"}) == nil
+    assert conflict.(%{source: "fixture", fixture: "shop"}) == nil
+    assert conflict.(%{source: "live"}) == "`ticket` opens only in environment fixture, and the check is set on live"
+    assert conflict.(%{source: "fixture", fixture: "fixtures/other"}) == "`ticket` opens only in api_fixtures shop, and the check is set on fixtures/other"
+    {_name, home} = place("home", @home)
+    assert Places.setting_conflict(home, %{source: "live"}, []) == nil
   end
 end

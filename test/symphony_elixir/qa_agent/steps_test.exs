@@ -1915,7 +1915,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     # Where one step of a pass starts, as its plan's check names it; the app declares the places it names.
-    defp placed_pass(ctx, opened, numbers \\ [1], placed \\ 1) do
+    defp placed_pass(ctx, opened, numbers \\ [1], placed \\ 1, of_setting \\ %{}) do
       tools = Application.get_env(:symphony_elixir, @tools)
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_open_place", opened))
       File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app"))
@@ -1928,6 +1928,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         appearance: "dark"
       }
 
+      setting = Map.merge(setting, of_setting)
+
       document = %{
         "description" => "A ticket",
         "params" => %{"id" => %{"pattern" => ".+", "example" => "SHOP-1"}},
@@ -1939,7 +1941,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       place = Places.from_document("ticket", document)
       steps = for step <- walkthrough(numbers), do: if(step.number == placed, do: Map.merge(step, %{check_id: "c1", setting: setting}), else: step)
       app = %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"ticket" => place}}
-      run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, app: app})
+      run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, app: app, playbooks: [%{kind: "macos_app", live: true, prompt: "Intro."}]})
     end
 
     @not_shown %{"failed" => %{"code" => "place_not_shown", "detail" => "The app is on `home`.", "picture" => "look-9.png"}}
@@ -1990,6 +1992,50 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       review = Enum.find(turns, &(&1.id == "review")).prompt
       assert review =~ "Symphony to put the app on the place"
       assert review =~ "look-9.png"
+    end
+
+    test "a fail with a finding stays a fail beside a step that was not put on its place; a finding about that step alone is none", ctx do
+      fail = fn step -> %{"verdict" => "fail", "summary" => "Broken.", "findings" => [%{"summary" => "The row is cut", "step" => step}], "steps" => [%{"name" => "Step 2", "status" => "pass"}]} end
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, fail.("Step 2")}]})
+      assert {:ok, %{result: %{verdict: :fail, findings: [finding], steps: steps}}} = placed_pass(ctx, {:ok, @not_shown}, [1, 2])
+      assert finding =~ "The row is cut"
+      assert Enum.any?(steps, &(&1.status == "blocked" and &1.details =~ "environment fault"))
+
+      :ok = RunStore.clear()
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, fail.("Step 1")}]})
+      assert {:ok, %{result: %{verdict: :blocked, findings: []}}} = placed_pass(ctx, {:ok, @not_shown}, [1, 2])
+    end
+
+    test "a placed step is told of an app found unhealthy, and of one the step before used", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      check = {:seq, [{:ok, %{"healthy" => true}}, {:ok, %{"healthy" => false, "problems" => ["not responding"]}}]}
+      launched = {:ok, %{"pid" => 4242, "root" => 1}}
+      reused = {:ok, %{"pid" => 5001, "root" => 1, "reused" => true}}
+      Application.put_env(:symphony_elixir, :qa_steps_test_running, [4242, 5001])
+      Application.put_env(:symphony_elixir, @tools, Map.merge(tools, %{"qa_check_app" => check, "qa_launch_app" => {:seq, [launched, reused]}}))
+      answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = placed_pass(ctx, {:ok, %{"opened" => %{}}})
+      walk = Enum.find(turns(), &(&1.id == "walk_1")).prompt
+      assert walk =~ "Symphony put it on the place"
+      assert walk =~ ~s|found it unhealthy at start: {"healthy":false,"problems":["not responding"]}|
+      assert walk =~ "It stayed open from the step before, so what that step typed, saved or deleted is still there."
+      assert walk =~ "Use it as it is: do not stop and restart it to reach this setting."
+    end
+
+    test "a check set on other data than its place opens in is not started on either", ctx do
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      live = %{source: "live", fixture: nil}
+      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = placed_pass(ctx, {:ok, %{"opened" => %{}}}, [1, 2], 1, live)
+      assert reason =~ "`ticket` opens only in environment fixture, and the check is set on live"
+      refute Enum.any?(tool_calls(), &match?({"qa_open_place", _arguments}, &1))
+    end
+
+    test "a step not put on its place that its recheck is not either is in the verdict once", ctx do
+      [brief] = plan([1]).walk
+      recheck = {:write, %{recheck: [brief]}}
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [recheck, {:verdict, @pass}]})
+      assert {:ok, %{result: %{verdict: :blocked, steps: steps}}} = placed_pass(ctx, {:ok, @not_shown}, [1, 2])
+      assert [_once] = Enum.filter(steps, &(&1.status == "blocked"))
     end
 
     test "a step run once more on a fresh launch that does not get to its place then is an environment fault too", ctx do

@@ -1050,7 +1050,7 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "The launch settings whose data holds the params' examples (a fixture set, say): the check, and a walk whose check names no fixture of its own, start the app in them. Opening the place never starts the app again for them."
+          "description": "The launch settings whose data holds the params' examples (a fixture set, say): the check of the places starts the app in them. A walk starts in its own check's setting, never in these, and opening the place never starts the app again for them."
         },
         "open": {
           "type": "object",
@@ -1483,6 +1483,15 @@
           "additionalProperties": {
             "$ref": "#/$defs/place"
           }
+        },
+        "places_opened_by": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Globs of the files of the code that opens the places (what reads the app's request, its router): a change to one reaches every place, so the check opens them all. One that matches no file is refused."
         },
         "app_id": {
           "type": "string",

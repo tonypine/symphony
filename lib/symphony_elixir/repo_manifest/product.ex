@@ -77,12 +77,12 @@ defmodule SymphonyElixir.RepoManifest.Product do
     default), the adapter's pinned version, what it opens (`target`) and the settings a QA pass may
     start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`)
     and the sizes its window is made for (`window_sizes`, `{width, height}` in px by name;
-    `SymphonyElixir.RepoManifest.WindowSizes`) and its named `places` (`SymphonyElixir.RepoManifest.Places`).
+    `SymphonyElixir.RepoManifest.WindowSizes`) and its named `places` (`SymphonyElixir.RepoManifest.Places`), with the files of the code that opens them (`places_opened_by`).
     """
 
     alias SymphonyElixir.RepoManifest.Places
 
-    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}, window_sizes: %{}, places: %{}
+    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}, window_sizes: %{}, places: %{}, places_opened_by: []
 
     @typedoc """
     What the adapter opens: a web app's URL, an app's bundle id or package, the Android activity
@@ -134,7 +134,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
             target: target(),
             launch_settings: %{optional(String.t()) => launch_setting()},
             window_sizes: %{optional(String.t()) => {pos_integer(), pos_integer()}},
-            places: %{optional(String.t()) => Places.place()}
+            places: %{optional(String.t()) => Places.place()},
+            places_opened_by: [String.t()]
           }
   end
 
@@ -298,7 +299,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
       target: with_test_id_attribute(target, platform),
       launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end),
       window_sizes: Map.new(ui["window_sizes"] || %{}, fn {name, %{"width" => width, "height" => height}} -> {name, {width, height}} end),
-      places: Map.new(ui["places"] || %{}, fn {name, place} -> {name, Places.from_document(name, place)} end)
+      places: Map.new(ui["places"] || %{}, fn {name, place} -> {name, Places.from_document(name, place)} end),
+      places_opened_by: ui["places_opened_by"] || []
     }
   end
 
