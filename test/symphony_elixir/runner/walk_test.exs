@@ -1391,7 +1391,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         |> Keyword.merge(
           manifest: manifest,
           workspace: context.root,
-          evidence_directory: Path.join(context.root, "base-evidence"),
+          evidence_directory: base_folder(context),
           owner: task.pid,
           announce: &send(task.pid, {Walk, :base_sessions, &1}),
           end_pass: fn ->
@@ -1404,6 +1404,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         )
         |> UiSessions.start()
 
+      assert File.dir?(base_folder(context))
       assert %{"success" => true} = UiSessions.call_tool(base, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
 
       capture_log(fn ->
@@ -1413,7 +1414,22 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       assert_received {:asked_of_the_base, false}, "the walk closed the base's sessions, and before it told the run's end"
       refute Process.alive?(base)
+      refute File.exists?(base_folder(context))
       assert %{"outcome" => "stopped"} = assert_gate(context)
+    end
+
+    # Where the stepped pass draws the base's Gallery (`QaSteps.driver_options/3`).
+    defp base_folder(context), do: QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"]) <> ".qa-base"
+
+    test "a walk that crashed as it drew the base's Gallery leaves none of its pictures", context do
+      script = fn "code", _prompt, _session, _turn_options ->
+        File.mkdir_p!(base_folder(context))
+        File.write!(Path.join(base_folder(context), "button-1-dark.png"), "png")
+        exit(:drawing_broke)
+      end
+
+      capture_log(fn -> assert catch_exit(Walk.run(gate_spec(context), gate_options(context, script))) == :drawing_broke end)
+      refute File.exists?(base_folder(context))
     end
 
     test "a pass stopped as it starts its sessions closes them, told to the walk after the stop", context do
