@@ -103,7 +103,7 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000, changeWaitMs = 5 } = {}) {
+async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000, changeWaitMs = 5, edgeRestMs = 5 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
@@ -138,7 +138,10 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
       return world.toolAnswers?.[file]?.(args, options) ?? "";
     },
     executablePath: async () => world.executable ?? "/Applications/QaFixture.app/Contents/MacOS/QaFixture",
-    screenWidthPoints: async () => world.screenPoints ?? 1440,
+    screenWidthPoints: async () => {
+      if (world.screenFails) throw new AdapterError("environment_fault", "the screen's width could not be read: no window server");
+      return world.screenPoints ?? 1440;
+    },
     grants: async () => recordedGrants,
     checkScreenCapture,
   };
@@ -152,7 +155,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     return fakeSession(world);
   };
   const stages = [];
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, changeWaitMs, previousAppearanceFile, crashReports });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports });
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
@@ -612,7 +615,7 @@ test("a scroll and a drag answer once the app has drawn them, and a heading that
 
 // On the QA VM, the Home queue of 1,246 rows: scrolling 3 pages at a time ran out of time at row 669.
 test("an edge scroll drags the scroll bar's knob until the bar reads its end, past what the area loads as it is reached", async () => {
-  const { driver, world } = await fixture({ changeWaitMs: 50 });
+  const { driver, world } = await fixture({ changeWaitMs: 50, edgeRestMs: 200 });
   await driver.start({ target });
   let value = 0;
   let loads = 1;
@@ -636,6 +639,16 @@ test("an edge scroll drags the scroll bar's knob until the bar reads its end, pa
   const top = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "top" });
   assert.deepEqual([top.at_edge, top.rounds, drags.at(-1)], [true, 1, [[313, 308], [313, 220]]]);
   assert.ok(!world.executed.some(([method]) => method === "macos: scroll"), "nothing was scrolled step by step");
+
+  // A page that comes after the list rested at its end for a moment is gone past too.
+  loads = 0;
+  world.answers.actions = () => {
+    value = 1;
+    render();
+    if (drags.push("down") === 4) setTimeout(() => ((value = 0.5), render()), 120);
+  };
+  const late = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  assert.deepEqual([late.at_edge, late.rounds], [true, 2]);
 });
 
 // On ci-macos an edge scroll of a 200-row List ran 13 rounds past the suite's 30 s call bound.
@@ -658,6 +671,16 @@ test("an edge scroll whose content never stops answers what it reached once the 
   assert.ok(answer.rounds >= 1);
   assert.ok(Date.now() - started < 500, "it stopped at the budget");
   assert.ok(!world.executed.some(([method, args]) => method === "macos: scroll" && Math.abs(args.deltaY) < 300), "a round scrolls several pages of the area");
+});
+
+test("a screen whose width cannot be read is a fault with its cause, at the start too, and is read again after it", async () => {
+  const { driver, world } = await fixture();
+  world.screenFails = true;
+  const fault = (error) => error.code === "environment_fault" && error.message.includes("no window server");
+  await assert.rejects(driver.start({ target }), fault);
+  await assert.rejects(driver.look({ target: "screen", depth: 1 }), fault);
+  world.screenFails = false;
+  assert.equal((await driver.look({ target: "screen", depth: 1 })).pixel_density, 2);
 });
 
 test("a drag to a point off the app's windows is refused and sends nothing", async () => {

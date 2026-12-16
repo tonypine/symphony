@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appInstances, appPidsUnder, endOwnRunner, findOwnRunner, killServersNow, listeningPid, startServers, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
+import { appInstances, appPidsUnder, endOwnRunner, findOwnRunner, killServersNow, listeningPid, startServers, appiumArguments, appPid, prepareAppiumHome, appPids, checkAutomationMode, checkScreenCapture, freePort, grants, processName, run, screenWidthPoints, stageLog, startedEarly, testRunOnPort, xctestrun } from "../lib/host.mjs";
 
 const answering = (text) => async () => text;
 const failing = (stdout) => async () => {
@@ -404,4 +404,10 @@ test("a session's Appium home that fails partway was already handed over for rem
 
   assert.equal(made.length, 1);
   assert.ok(existsSync(made[0]) && dirname(made[0]) === parent);
+});
+
+test("the screen's width is osascript's, and a failure or an answer that is no width is a fault with what it said", async () => {
+  assert.equal(await screenWidthPoints(async () => "2560\n"), 2560);
+  await assert.rejects(screenWidthPoints(async () => Promise.reject(new Error("not authorized"))), (error) => error.code === "environment_fault" && error.message.includes("not authorized"));
+  await assert.rejects(screenWidthPoints(async () => "undefined\n"), (error) => error.code === "environment_fault" && error.message.includes('"undefined"'));
 });

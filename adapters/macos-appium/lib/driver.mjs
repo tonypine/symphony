@@ -86,6 +86,9 @@ const MOVE_GAP = { type: "pause", duration: 1 };
 // however long the content is, so an area with a bar has its knob dragged to the end instead.
 const EDGE_PAGES = 3;
 const EDGE_STILL = 2;
+// How long the content rests at its end before that end counts: a list that loads more as its end is
+// reached grows within it, and is scrolled on.
+const EDGE_REST_MS = 1_000;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 2_000;
 const LINE_POINTS = 16;
@@ -132,7 +135,7 @@ export async function prepareQaRootFolder(target) {
   return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, edgeRestMs = EDGE_REST_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
   // What host lookups say of themselves (a Launch Services listing that failed), each distinct line
@@ -324,7 +327,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // points; only a picture is in pixels. The screen keeps its density, so one screenshot's width
   // tells it for the adapter's life.
   async function densityOfScreen(pictureWidth) {
-    screenDensity ??= await host.screenWidthPoints().then((points) => (points ? pictureWidth / points : 1));
+    screenDensity ??= pictureWidth / (await host.screenWidthPoints());
     return screenDensity;
   }
 
@@ -591,9 +594,18 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     const end = edge === "bottom" ? 1 : 0;
     let still = 0;
     let rounds = 0;
-    const atEdge = () => (look.bar ? look.bar.value === end : still >= EDGE_STILL);
+    let rested = false;
+    const atEnd = () => look.bar?.value === end;
+    const atEdge = () => (look.bar ? atEnd() && rested : still >= EDGE_STILL);
     while (!atEdge() && Date.now() < deadline) {
       const before = look;
+      if (atEnd()) {
+        await pause(edgeRestMs);
+        look = await areaNow(where, before.path);
+        rested = signature(look) === signature(before);
+        continue;
+      }
+      rested = false;
       if (look.bar) await dragKnob(look.bar, edge);
       else await scrollBy(where, look, 0, Math.max(look.frame.height, 50) * EDGE_PAGES * (edge === "bottom" ? 1 : -1));
       rounds += 1;
@@ -754,7 +766,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await checkAccessibility();
       const [window] = flatten(await source()).filter((node) => node.type === "Window");
       // An app with no window yet, or one that cannot move, starts as it is.
-      if (window) await centerWindow(frameOf(window)).catch((error) => stage(`start ${target.bundle_id}: its window stays where it opened: ${error.message}`));
+      if (window) await centerWindow(frameOf(window)).catch((error) => {
+          if (error.code === "environment_fault") throw error;
+          stage(`start ${target.bundle_id}: its window stays where it opened: ${error.message}`);
+        });
       newView();
       const launched = (await host.appInstances(target.bundle_id, { stage: sayOnce })).find((instance) => instance.pid === pid);
       stage(`start ${target.bundle_id}: running as pid ${pid} from ${launched?.path ?? "an unknown path"}`);
