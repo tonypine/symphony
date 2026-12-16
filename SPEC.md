@@ -2707,16 +2707,22 @@ The QA agent:
   Symphony's shared code opens it through the adapter's methods and answers the place only once its
   proof is read on screen (an app's own answer to a request is never the proof), else an error of the
   closed list with what was expected and what is shown. It MUST NOT start the app again unless the place
-  names launch settings the app does not run in, and then it says so.
+  names launch settings the app does not run in, and then it says so. A place's proof MUST use each of its
+  params, so one record's page never passes for another's. An app that takes requests opens what one asks
+  for as its first launch would (no filter, search, selection or sheet of before), and takes each once.
+- An action's answer MUST say the screen changed, or did not, only where the adapter knows it, and
+  otherwise leave it out.
 - A plan's new check on a client that declares places MUST name one (`setting.place`), and a place, a
   param or a fixture folder that does not exist (nor is added by the change) MUST be refused when
-  the plan is written, naming the ones there are.
+  the plan is written, naming the ones there are; so MUST a check set on other data than the launch
+  settings its place opens in, and neither silently wins over the other.
 - In a stepped pass Symphony MUST put the app on a check's place, at its window size and in its
   appearance, and read the proof, before the step's session starts. An app another step drove that does
   not get there is started anew once; one that still does not ends the step as an environment fault with
   what is shown and its picture, with no session and never as a finding about the change.
 - The stepped pass's `symphony:qa_places` step opens, with no agent, every place the change reaches (its
-  entry, or a file of its screen), each from another one, and proves it: a proof that also
+  entry, or a file of its screen; every place, for a change to the code that opens them,
+  `places_opened_by`), each from another one, and proves it: a proof that also
   holds elsewhere fails. It names each place that failed and why.
 - A plan's new check whose `setting` names no window size, for a client with a window of its own, or no
   appearance, for one that declares any, MUST be refused when the plan is written, naming the ones the
@@ -3609,7 +3615,7 @@ An agent step MAY set what its turn runs with (`model`, `effort`), the session i
 A QA pass walks a step list instead of being one agent session when `phases.qa.stepped` is on and
 the pass (not an epic review) runs one playbook with a list, alone or beside the `cli` playbook, whose
 walkthrough steps the plan MAY give to the command line (`surface: "cli"`) (`phases.qa.playbooks.<kind>.steps`, or
-the `macos_app` default: pre-checks, build, plan, launch, one walk per walkthrough step, design
+the one default of the app kinds `macos_app`, `web` and `android_app`: pre-checks, build, plan, launch, one walk per walkthrough step, design
 check, quit, attach, review; a list that still names the retired `wide_pass` step with no prompt of
 its own loads without it). Off, it MUST run as one agent session as before
 (`SymphonyElixir.QaAgent.Steps`, `docs/configuration.md#stepped-qa-passes`). Every step MUST be

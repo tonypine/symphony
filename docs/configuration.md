@@ -4084,10 +4084,11 @@ The mechanical rules are the pass's as before: each turn's timeout (`auto_review
 `execution.limits.tokens_per_issue` (counted across every turn of the pass). A stepped pass does not
 count its turns against `auto_review.max_turns`: its list bounds them.
 
-The default `macos_app` list, used when `stepped` is on and the file doesn't set
-`phases.qa.playbooks.macos_app` (its prompts are `priv/qa_steps/macos_app/*.md`, each replaced on a host by its
-`priv/qa_steps/macos_app_host/` counterpart, each with only the
-playbook rules its step needs; the plan alone reads the playbook's screen rules). Those prompts and
+The default list of an app's playbook (`macos_app`, `web` and `android_app` share one), used when
+`stepped` is on and the file doesn't set `phases.qa.playbooks.<kind>` (its prompts are
+`priv/qa_steps/app/*.md`, each with only the playbook rules its step needs; the plan alone reads the
+playbook's screen rules). An app with no catalog of components skips the Gallery step. So each step
+that names a place is put there by code before its session, on every platform alike. Those prompts and
 the built-in `macos_app` playbook are built when Symphony compiles: their step statuses and the QA
 tools they list come from one definition each, and a prompt that names a QA tool the driver does not
 serve, a status outside the list or a window size by hand does not compile. The window size a session

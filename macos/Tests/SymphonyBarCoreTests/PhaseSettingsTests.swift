@@ -758,7 +758,7 @@ final class PhaseSettingsTests: XCTestCase {
 
     // MARK: QA's playbook lists and stepped passes
 
-    func testTheMacOSAppPlaybooksDefaultListIsSymphonysAndTheOthersHaveNone() {
+    func testEveryAppPlaybooksDefaultListIsTheSameOneSymphonysAndTheOthersHaveNone() {
         let steps = PhaseDefaults.qaSteps(for: .macosApp)
         XCTAssertEqual(
             steps.map(\.stepID),
@@ -792,7 +792,8 @@ final class PhaseSettingsTests: XCTestCase {
         XCTAssertEqual(PhaseValidation.check(steps).reason(for: steps[0]), "Runs `symphony:qa_pre_checks`, which only a QA playbook's list runs.")
         XCTAssertEqual(PhaseValidation.check(steps).reason(for: steps[3]), "An orchestrated step needs a prompt.")
 
-        for playbook in [QAPlaybookKind.cli, .web, .androidApp, QAPlaybookKind("tv_app")] {
+        for playbook in [QAPlaybookKind.web, .androidApp] { XCTAssertEqual(PhaseDefaults.qaSteps(for: playbook), steps) }
+        for playbook in [QAPlaybookKind.cli, QAPlaybookKind("tv_app")] {
             XCTAssertEqual(PhaseSteps.defaults(for: .qaPlaybook(playbook)), PhaseSteps(steps: [], isDefault: true))
         }
         XCTAssertEqual(PhaseSettings()[.qaPlaybook(.macosApp)], PhaseSteps(steps: steps, isDefault: true))

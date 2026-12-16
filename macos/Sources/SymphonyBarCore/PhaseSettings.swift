@@ -440,10 +440,10 @@ public enum PhaseDefaults {
         "symphony:qa_pre_checks", "symphony:qa_build", "symphony:qa_places", "symphony:qa_launch", "symphony:qa_gallery", "symphony:qa_quit", "symphony:qa_attach",
     ]
 
-    /// A QA playbook's default list, as `Config.Schema.Phases.default_qa_steps/1` gives it: only `macos_app` has one.
-    /// Its orchestrated steps leave the prompt to Symphony (`priv/qa_steps/macos_app/<id>.md`).
+    /// A QA playbook's default list, as `Config.Schema.Phases.default_qa_steps/1` gives it: one list for the apps of every
+    /// platform, none for the others. Its orchestrated steps leave the prompt to Symphony (`priv/qa_steps/app/<id>.md`).
     public static func qaSteps(for playbook: QAPlaybookKind) -> [PhaseStep] {
-        guard playbook == .macosApp else { return [] }
+        guard [.macosApp, .web, .androidApp].contains(playbook) else { return [] }
         let judged = [
             AnswerField(name: "status"), AnswerField(name: "expected"), AnswerField(name: "actual"), AnswerField(name: "details"),
             AnswerField(name: "evidence", type: .list),
