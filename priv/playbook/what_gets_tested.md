@@ -5,4 +5,6 @@
 - **A user's story that only the real parts together prove**: a step in an existing end-to-end scenario. Add a new scenario only when none fits.
 - **A bug in one of the above**: the same kind of test, failing without the fix.
 
-Nothing else gets one. Appearance is checked by QA only, once, on the ticket that changes it.
+Use judgement for anything else. Appearance is checked by QA only, once, on the ticket that changes it.
+
+**While you work on a feature**, ask whether the part of the app it touches has an end-to-end or integration test of its behaviour, logic and rules. If it doesn't, consider adding one for what you touch. This is a recommendation, not a strict rule: a ticket doesn't have to go out of its way to cover other areas.
