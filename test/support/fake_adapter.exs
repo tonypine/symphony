@@ -160,7 +160,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   Home also holds a button (`rebuild`) it builds again at each click, reading how many times it did
   (Rebuilt 0); and a button (`ask`) that opens a modal dialog, answered with OK, and one (`options`)
-  that opens a menu of Large, whose pick it then holds as its value.
+  that opens a menu of Large, whose pick the status then reads.
 
   Options: `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
@@ -245,7 +245,6 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       crowd_folded: false,
       rebuilds: 0,
       opened: nil,
-      option: "Small",
       view: "home",
       status_text: "Ready",
       name_value: "",
@@ -586,7 +585,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp clicked("other-tab", state), do: %{state | tabs: state.tabs ++ ["/other"]}
   defp clicked("rebuild", state), do: rebuild(state)
   defp clicked("options", state), do: %{state | opened: :menu}
-  defp clicked("large", state), do: %{state | opened: nil, option: "Large"}
+  defp clicked("large", state), do: %{state | opened: nil, status_text: "Large"}
   defp clicked("ask", state), do: %{state | opened: :modal}
   defp clicked("ok", state), do: %{state | opened: nil}
   defp clicked("crowd-button", state), do: %{state | crowd_folded: not state.crowd_folded}
@@ -672,7 +671,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       element(state, "other-tab", "link", "Other in a new tab"),
       element(state, "motion", "text", nil, text: state.motion_text),
       element(state, "rebuild", "button", "Rebuilt #{state.rebuilds}"),
-      element(state, "options", "button", nil, value: state.option),
+      element(state, "options", "button", "Options"),
       element(state, "ask", "button", "Ask"),
       crowd(state)
     ] ++ opened_elements(state) ++ updater_elements(state)
