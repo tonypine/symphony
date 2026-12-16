@@ -1508,7 +1508,9 @@ defmodule SymphonyElixir.Conductor do
   defp accepted(asked, kinds, {plan, issue, run_id, _prompt, _turn, _deadline, opts} = asking) do
     case with_plan(asked, plan, issue, run_id, opts) do
       {:error, refusal, tokens} = refused when elem(refusal, 0) in @given_back ->
-        if elem(refusal, 0) in kinds, do: refusal |> asked_again(kinds, asking) |> next_answer(refused, tokens), else: refused
+        if elem(refusal, 0) in kinds,
+          do: refusal |> asked_again(kinds, asking) |> next_answer(refused, tokens),
+          else: refused
 
       outcome ->
         outcome
