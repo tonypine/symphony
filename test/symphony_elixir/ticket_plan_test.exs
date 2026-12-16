@@ -205,7 +205,7 @@ defmodule SymphonyElixir.TicketPlanTest do
   end
 
   describe "a QA check's setting and walked-on state (TP-1673)" do
-    @setting %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Tickets", window: %{width_pixels: 5120, height_pixels: 2880}, appearance: "dark"}
+    @setting %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Tickets", window: %{width: 2560, height: 1440}, appearance: "dark"}
     @walked_on [%{path: "priv/qa_seed/symphony/seed.json", holds: "present"}, %{path: "macos/Tests/Fixtures/director-app/filtered", holds: "added"}]
     @qa %{kind: "qa", statement: "The list is filtered.", proof: "qa", action: "Reload", expect: "Filtered"}
 
@@ -216,7 +216,7 @@ defmodule SymphonyElixir.TicketPlanTest do
 
       answered =
         Map.merge(answered, %{
-          "setting" => %{"source" => "live", "page" => %{"ticket" => "SHOP-410"}, "window" => %{"width_pixels" => 2880, "height_pixels" => 1800}, "appearance" => "light"},
+          "setting" => %{"source" => "live", "page" => %{"ticket" => "SHOP-410"}, "window" => %{"width" => 1440, "height" => 900}, "appearance" => "light"},
           "walked_on" => [%{"path" => "priv/qa_seed/symphony/issues.json", "holds" => "present"}]
         })
 
@@ -226,10 +226,9 @@ defmodule SymphonyElixir.TicketPlanTest do
 
       assert [_outcome, %{id: "c2", setting: setting, walked_on: walked_on}] = TicketPlan.current(@issue_id).checks
       # A check about a ticket's page carries the ticket as data (TP-1695).
-      window = %{width_pixels: 2880, height_pixels: 1800}
-      assert setting == %{source: "live", page: %{ticket: "SHOP-410"}, window: window, appearance: "light"}
+      assert setting == %{source: "live", page: %{ticket: "SHOP-410"}, window: %{width: 1440, height: 900}, appearance: "light"}
       assert walked_on == [%{path: "priv/qa_seed/symphony/issues.json", holds: "present"}]
-      assert [_c1, %{id: "c2", setting: %{window: %{width_pixels: 2880}}, walked_on: [%{holds: "present"}]}] = SymphonyElixir.TicketChecks.list(@issue_id)
+      assert [_c1, %{id: "c2", setting: %{window: %{width: 1440}}, walked_on: [%{holds: "present"}]}] = SymphonyElixir.TicketChecks.list(@issue_id)
     end
 
     test "a later version that keeps a QA check's id without them keeps the stored ones; one that gives new ones replaces them" do
@@ -404,9 +403,7 @@ defmodule SymphonyElixir.TicketPlanTest do
     end
 
     test "a design check kept by its id keeps where it is drawn, as a walked check does" do
-      window = %{width_pixels: 2880, height_pixels: 1800}
-      fixture = "macos/Tests/Fixtures/director-app"
-      setting = %{source: "fixture", fixture: fixture, page: %{view: "tickets"}, window: window, appearance: "light"}
+      setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "light"}
       design = %{kind: "evidence", statement: "The list matches its design.", type: "design_match", proof: "design"}
       assert {:ok, _first} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, Map.put(design, :setting, setting)]})
       assert {:ok, _second} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, Map.put(design, :id, "c2")]}, qa_setting: true)

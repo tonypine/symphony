@@ -491,7 +491,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
     whole = call!(session, "look", %{"target" => "window"})
     cropped = ok!("ui_look.crop", exercise(session, context, "ui_look.crop"))
     assert_file(context, cropped["picture"])
-    assert cropped["width"] < whole["width"] and cropped["height"] < whole["height"], "the crop is as large as the window: #{inspect(cropped)}"
+    {crop_size, whole_size} = {cropped["picture_size"], whole["picture_size"]}
+    assert crop_size["width"] < whole_size["width"] and crop_size["height"] < whole_size["height"], "the crop is as large as the window: #{inspect(cropped)}"
     assert cropped["frame"] == %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}, "the crop shows another region than asked: #{inspect(cropped["frame"])}"
   end
 
@@ -518,7 +519,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert_picture_of_frame(context, screen)
     assert %{"x" => 0, "y" => 0} = screen["frame"]
     window = call!(session, "look", %{"target" => "window", "depth" => 1})
-    assert window["width"] <= screen["width"] and window["height"] <= screen["height"], "the window's picture is larger than the screen's"
+    {window_size, screen_size} = {window["picture_size"], screen["picture_size"]}
+    assert window_size["width"] <= screen_size["width"] and window_size["height"] <= screen_size["height"], "the window's picture is larger than the screen's"
   end
 
   # An adapter that takes files only to the device's Downloads (limited) refuses a target.
@@ -647,8 +649,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp assert_picture_of_frame(context, look) do
     assert_file(context, look["picture"])
-    %{"width" => width, "height" => height} = look["frame"]
-    assert abs(look["width"] - width) <= 1 and abs(look["height"] - height) <= 1, "the picture is #{look["width"]}x#{look["height"]}, not its frame's #{width}x#{height} pixels"
+    %{"frame" => %{"width" => width, "height" => height}, "picture_size" => size, "pixel_density" => density} = look
+
+    assert abs(size["width"] - width * density) <= 1 and abs(size["height"] - height * density) <= 1,
+           "the picture is #{inspect(size)}, not its frame's #{width}x#{height} px at a density of #{density}"
   end
 
   defp holds?(outer, inner) do
@@ -659,9 +663,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   defp tree_nodes(node), do: [node | Enum.flat_map(Map.get(node, "children", []), &tree_nodes/1)]
 
   @doc """
-  Pixels only: an element's frame is where it shows on the screen. It lies within the frame the
+  Layout px only: an element's frame is where it shows on the screen. It lies within the frame the
   window's picture shows; cut out of the screen (look's crop, where supported), it gives a picture of
-  the frame's own size; and a click at its centre, a point in the same pixels, reaches it.
+  the frame's own size at the screen's density; and a click at its centre, a point in the same px, reaches it.
   """
   def pixels(context) do
     with_app(context, fn session ->
@@ -675,8 +679,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
       if supported?(context, "ui_look.crop") do
         cut = call!(session, "look", %{"target" => "crop", "depth" => 1, "crop" => %{"x" => x, "y" => y, "width" => width, "height" => height}})
 
-        assert abs(cut["width"] - width) <= 2 and abs(cut["height"] - height) <= 2,
-               "Save's frame cut out of the picture is #{cut["width"]}x#{cut["height"]}, not its #{width}x#{height}"
+        %{"picture_size" => %{"width" => cut_width, "height" => cut_height}, "pixel_density" => density} = cut
+
+        assert abs(cut_width / density - width) <= 2 and abs(cut_height / density - height) <= 2,
+               "Save's frame cut out of the picture is #{cut_width}x#{cut_height} at a density of #{density}, not its #{width}x#{height}"
       end
 
       status = find!(session, %{"test_id" => "status"})
@@ -953,7 +959,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       case Session.call(session, "look", %{"target" => "window"}, @call_timeout_ms) do
         {:ok, look} ->
           under = look["tree"] |> element!() |> elements_at(center(save.frame)) |> Enum.map_join(", ", &"#{&1.role} #{&1.test_id || &1.name} #{inspect(&1.frame)}")
-          "the window's picture #{look["width"]}x#{look["height"]}, #{Path.join(context.evidence_directory, look["picture"])}, at Save's center: #{under}"
+          "the window's picture, #{inspect(look["frame"])}, #{Path.join(context.evidence_directory, look["picture"])}, at Save's center: #{under}"
 
         error ->
           "look failed: #{inspect(error)}"

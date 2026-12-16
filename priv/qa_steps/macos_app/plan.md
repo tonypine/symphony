@@ -23,7 +23,7 @@ in the code. Then answer:
   the window size and the appearance its ticket's plan walks it in. Use that setting as given and
   never work it out: the brief's `where` opens on that page, and its `launch` names that source
   (`environment: live`, or `environment: fixture` with that directory as `api_fixtures`), that
-  appearance and that window size, in pixels, even when they differ from the QA target. Only a step
+  appearance and that window size, even when they differ from the QA target. Only a step
   whose facts say it has no setting is worked out as below, on fixtures. Each brief is an object:
   - `step`: the walkthrough step's number;
   - `where`: the window, page or menu, and how to reach it from launch;
@@ -47,13 +47,12 @@ in the code. Then answer:
     size, a gap or an alignment between two with `ui_measure`, from the frames the app reports. The
     page shown, a selection or a focus is read from the app's `app_state`. Other positions and order
     come from `ui_look`'s frames; a picture judges how a thing looks, of the window, or of a crop
-    for a close look. Every size and distance you write is in pixels of the screen: a design's
-    points times the pixels per point the QA target gives below;
+    for a close look. Every size and distance you write is in px, as the design gives it;
   - `design`: the design reference to compare with (a Screens HTML file or image named below, or
     "the design system alone");
   - `screenshots`: the names to save each judgment under (lowercase, hyphens, no extension);
   - `also` (only for the exception below): the other appearance or window size the step is judged
-    in too, such as `light` or a `width` and `height` in pixels;
+    in too, such as `light` or a `width` and `height`;
   - `group` (optional): a short name, the same on every brief walked in one session;
   - `needs` (optional): what the step needs that a pass may lack, as a list of objects, each in one
     of three shapes: `{"kind": "tool", "name": "<tool name>"}` for a QA tool the step cannot be

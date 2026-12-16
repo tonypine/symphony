@@ -22,6 +22,8 @@ defmodule SymphonyElixir.UiAdapters.FakeToolsExerciseTest do
     row: %{"test_id" => "items"},
     drag: {%{"test_id" => "save"}, %{"test_id" => "items"}},
     field: %{"test_id" => "name"},
+    opens_at: {%{"width" => 1280, "height" => 800}, {1280, 800}},
+    sizes: "web declares no sizes",
     window: {1280, 800},
     catalog: %{component: "Button", state: "default"},
     builds: %{build: "pair", feed: "feed"},

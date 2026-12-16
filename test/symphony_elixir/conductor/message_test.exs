@@ -214,7 +214,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
         source: "fixture",
         fixture: "macos/Tests/Fixtures/director-app",
         page: %{view: "tickets"},
-        window: %{width_pixels: 5120, height_pixels: 2880},
+        window: %{width: 2560, height: 1440},
         appearance: "dark"
       }
 

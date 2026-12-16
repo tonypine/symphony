@@ -23,7 +23,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   alias SymphonyElixir.{PlaybookSettings, RepoManifest}
   alias SymphonyElixir.QaAgent.{PassServices, Selection, Steps}
   alias SymphonyElixir.RemoteRuns.SteppedQa
-  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, Reach}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, Reach, WindowSizes}
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaStepDriver, UiSessions, UiTools, Walk}
 
   @step_id "qa"
@@ -139,11 +139,13 @@ defmodule SymphonyElixir.Runner.QaSteps do
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
   def driver_options(context, job, product) do
     playbook = Enum.find(job.playbooks, %{}, &(Map.get(&1, :kind) not in [nil, "cli"]))
+    driven = Enum.find(context.manifest.products, &(&1.name == product))
 
     [
       ui_sessions: context.ui_sessions,
       product: product,
-      target: PlaybookSettings.window_size(playbook),
+      launch_settings: if(driven, do: driven |> LaunchSettings.settings() |> Map.keys(), else: []),
+      target: if(driven && WindowSizes.window?(driven), do: PlaybookSettings.window_size(playbook)),
       appearance: PlaybookSettings.appearance(playbook),
       workspace: context.workspace,
       base_branch: context.base_branch,

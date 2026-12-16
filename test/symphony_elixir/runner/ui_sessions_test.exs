@@ -113,7 +113,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}
     assert_received {:session_request, %{body: %{"target" => %{"bundle_id" => "dev.symphony.app"}, "pass_id" => "run-9"}}}
 
-    assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:ok, %{"pid" => 1, "root" => 1}}
+    assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:ok, %{"pid" => 1, "root" => 1, "window" => %{"width" => 2560, "height" => 1440}}}
     assert_receive {:session_request, %{body: %{"target" => %{"bundle_id" => "dev.symphony.app"}}}}
     assert %{"success" => true, "output" => output} = UiSessions.call_tool(sessions, "ui_app_status", %{})
     assert %{"state" => "running"} = Jason.decode!(output)
@@ -268,7 +268,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
       )
 
     assert "ui_look" in Enum.map(UiSessions.tools(pass), & &1["name"])
-    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
     refute_received {:evidence, _evidence}
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
     assert_received {:evidence, [%{kind: :picture}, %{kind: :tree}]}
@@ -280,7 +280,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     # Without keep_evidence the evidence is dropped.
     {:ok, pass} = UiSessions.start_link(manifest: manifest, workspace: context.root, evidence_directory: context.evidence, open_session: open_session)
     assert %{"success" => false} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
-    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
     GenServer.stop(pass)
   end
@@ -309,7 +309,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{"error" => %{"code" => "invalid_verdict", "detail" => "The verdict was not recorded: " <> _why}} = Jason.decode!(refused)
     assert %{"success" => false} = UiSessions.call_tool(pass, "qa_verdict", nil)
 
-    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
 
     verdict = %{"verdict" => "pass", "summary" => "It works.", "steps" => [%{"name" => "Open", "status" => "pass"}]}
@@ -337,7 +337,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
 
     {:ok, pass} = UiSessions.start_link(manifest: %RepoManifest{version: 6, products: [web_app()]}, workspace: context.root, evidence_directory: context.evidence, open_session: open_session)
 
-    assert %{"success" => true, "output" => output} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{"success" => true, "output" => output} = UiSessions.call_tool(pass, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
     assert %{"gap" => "ui_start_app"} = Jason.decode!(output)
     assert %{app_started: false, gaps: [%{tool: "ui_start_app", adapter: "web-fake"}]} = UiSessions.pass_result(pass)
     GenServer.stop(pass)
@@ -348,7 +348,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     open_session = fn _product -> {:error, {:environment_fault, %{detail: "no desktop", grant: "accessibility"}}} end
     {:ok, pass} = UiSessions.start_link(manifest: manifest, workspace: context.root, evidence_directory: context.evidence, open_session: open_session)
 
-    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{})
+    assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
     assert %{app_started: false} = UiSessions.pass_result(pass)
     GenServer.stop(pass)
   end

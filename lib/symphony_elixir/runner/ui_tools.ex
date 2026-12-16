@@ -62,7 +62,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   """
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
   alias SymphonyElixir.Runner.{AppEnvironment, UiPictureTarget}
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
@@ -85,11 +85,12 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The ways ui_scroll scrolls, one a call, each with the fields that ask for it.
   @scroll_ways [["x", "y"], ["lines"], ["to"], ["reveal"]]
   @scroll_usage "Give `target` (a locator, a handle or a point) with one of: `lines`, a mouse wheel's steps, down when positive; " <>
-                  "`x` or `y` or both, in pixels of the screen; `to`, top or bottom. Or `reveal` alone, a handle to bring into view. " <>
+                  "`x` or `y` or both, in px; `to`, top or bottom. Or `reveal` alone, a handle to bring into view. " <>
                   ~s|For example ui_scroll {"target":{"test_id":"items"},"lines":5}, or ui_scroll {"target":{"test_id":"items"},"to":"bottom"}.|
+  @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
   # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
-  @max_side_pixels 16_384
+  @max_side 16_384
   # The largest file Symphony keeps by default (`ledger.artifact_max_bytes`): a picture of a whole
   # 5120 by 2880 screen is 14 to 19 MB. What the ledger's own limit refuses is set aside with its
   # reason (`SymphonyElixir.PhaseSteps.RemoteSink`).
@@ -112,6 +113,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   @wait_default_ms 10_000
   @wait_max_ms 60_000
   @wait_poll_ms 250
+  # How long a started app has to show the window it is sized by.
+  @window_wait_ms 15_000
   @log_lines 200
 
   @typedoc "What the MCP server takes from a tool: its JSON `output` and whether it `success`ed."
@@ -166,7 +169,9 @@ defmodule SymphonyElixir.Runner.UiTools do
             head_tree: nil,
             call_timeout_ms: @call_timeout_ms,
             wait_poll_ms: @wait_poll_ms,
+            window_wait_ms: @window_wait_ms,
             sessions: %{},
+            windows: %{},
             current: nil,
             primary: nil,
             environments: %{},
@@ -184,7 +189,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `call_timeout_ms`, `wait_poll_ms`, `app_options` (more options for
+  default), `call_timeout_ms`, `wait_poll_ms`, `window_wait_ms`, `app_options` (more options for
   `AppEnvironment.start/2`), `services_fault` (why the host could not start the run's
   `app.services`, nil when it did or there were none) and `subjects` (the products the change
   reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none: any the manifest
@@ -210,7 +215,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       services_fault: Keyword.get(options, :services_fault),
       head_tree: Keyword.get(options, :head_tree, &read_head_tree/1),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
-      wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms)
+      wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
+      window_wait_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms)
     }
   end
 
@@ -364,8 +370,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_start_app", arguments, state) do
     with {:ok, product} <- primary_product(arguments, state),
          {:ok, picks, launch} <- launch_settings(state, product, arguments),
-         {:ok, _entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch}) do
-      {{:ok, result}, %{state | primary: product.name, current: product.name}}
+         {:ok, window} <- opening(product, arguments, picks),
+         {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch}) do
+      open_at(%{state | primary: product.name, current: product.name}, entry, result, window)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:halt, body, state} -> {body, state}
@@ -528,6 +535,89 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp scroll_way_problem(_way, %{"target" => _target}), do: nil
   defp scroll_way_problem(_way, _arguments), do: "`target` is missing: it is where to scroll."
 
+  # How whoever starts the app opens it: the size of its window, when it has one of its own, and the
+  # appearance, when it declares one. Neither has a default, so a call without is refused before
+  # anything starts, with what to choose from.
+  defp opening(product, arguments, picks) do
+    window = opening_window(product, arguments)
+    unnamed_appearance = Map.has_key?(LaunchSettings.settings(product), "appearance") and not Map.has_key?(picks, "appearance")
+
+    case {window, unnamed_appearance} do
+      {{:ok, _size}, false} -> window
+      {{:ok, _size}, true} -> {:error, "invalid_params", refused_opening(product, arguments, [@appearance_missing])}
+      {{:error, problem}, true} -> {:error, "invalid_params", refused_opening(product, arguments, [problem, @appearance_missing])}
+      {{:error, problem}, false} -> {:error, "invalid_params", refused_opening(product, arguments, [problem])}
+    end
+  end
+
+  defp opening_window(product, arguments) do
+    cond do
+      WindowSizes.window?(product) -> WindowSizes.resolve(product, arguments["window"])
+      is_nil(arguments["window"]) -> {:ok, nil}
+      true -> {:error, "#{product.name} has no window of its own to size, so it takes no `window`."}
+    end
+  end
+
+  defp refused_opening(product, arguments, problems) do
+    sizes = if WindowSizes.window?(product) and problems != [@appearance_missing], do: [WindowSizes.choices(product)], else: []
+    settings = if @appearance_missing in problems, do: ["Its launch settings: #{product |> LaunchSettings.describe() |> Enum.join("; ")}."], else: []
+    Enum.join(problems ++ ["Nothing was started."] ++ sizes ++ settings ++ ["For example ui_start_app #{Jason.encode!(opening_example(product, arguments))}."], " ")
+  end
+
+  # The call as it was made, with what it lacked or had wrong.
+  defp opening_example(product, arguments) do
+    window =
+      case {WindowSizes.window?(product), opening_window(product, arguments)} do
+        {false, _size} -> nil
+        {true, {:ok, _size}} -> arguments["window"]
+        {true, _wrong} -> WindowSizes.example(product)
+      end
+
+    settings =
+      if Map.has_key?(LaunchSettings.settings(product), "appearance"),
+        do: Map.put_new(Map.get(arguments, "settings", %{}), "appearance", "light"),
+        else: Map.get(arguments, "settings")
+
+    %{"product" => product.name} |> put_present("window", window) |> put_present("settings", settings)
+  end
+
+  # The app at the size asked, before the start answers: the answer's `window` is the size it really
+  # has, beside the size asked when the app or the screen did not give it. An app may answer before it
+  # shows its window, so one that cannot be sized yet is asked again.
+  defp open_at(state, _entry, result, nil), do: {{:ok, result}, state}
+
+  defp open_at(state, entry, result, size) do
+    case Capabilities.status(entry.capabilities, "ui_resize") do
+      {:unsupported, reason} -> {{:ok, Map.put(result, "window_note", "the window has the size the app opens at: #{reason}")}, state}
+      _sizes -> open_at(state, entry, result, size, System.monotonic_time(:millisecond) + state.window_wait_ms)
+    end
+  end
+
+  defp open_at(state, entry, result, {width, height} = size, deadline) do
+    case request(state, entry, "resize", %{"width" => width, "height" => height}) do
+      {{:ok, %{"width" => ^width, "height" => ^height} = window}, state} ->
+        {{:ok, Map.put(result, "window", window)}, sized(state, entry, window)}
+
+      {{:ok, window}, state} ->
+        asked = %{"width" => width, "height" => height}
+        note = "the window could not take the size asked, #{width}x#{height} px: it is #{window["width"]}x#{window["height"]}"
+        {{:ok, Map.merge(result, %{"window" => window, "window_asked" => asked, "window_note" => note})}, sized(state, entry, window)}
+
+      {{:error, code, detail}, state} ->
+        if code != "app_crashed" and System.monotonic_time(:millisecond) < deadline do
+          Process.sleep(state.wait_poll_ms)
+          open_at(state, entry, result, size, deadline)
+        else
+          {{:error, code, "#{entry.product.name} started, and its window could not be made #{width}x#{height} px: #{detail}"}, state}
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp sized(state, entry, %{"width" => width, "height" => height}), do: %{state | windows: Map.put(state.windows, entry.product.name, {width, height})}
+
   defp set_appearance(state, %{product: product} = entry, action, picture) do
     mode = action["mode"]
 
@@ -535,7 +625,7 @@ defmodule SymphonyElixir.Runner.UiTools do
          picks = Map.put(settings, "appearance", mode),
          {:ok, launch} <- LaunchSettings.resolve(product, picks, state.workspace) do
       case start_again(state, entry, {picks, launch}) do
-        {:ok, _entry, _started, state} -> state |> act(entry, "appearance", action, picture) |> with_restart(mode)
+        {:ok, _entry, started, state} -> state |> open_at(entry, started, state.windows[product.name]) |> then_appearance(entry, action, picture)
         {:halt, body, state} -> {body, state}
       end
     else
@@ -543,8 +633,11 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
+  defp then_appearance({{:ok, _started}, state}, entry, action, picture), do: state |> act(entry, "appearance", action, picture) |> with_restart(action["mode"])
+  defp then_appearance(failed, _entry, _action, _picture), do: failed
+
   defp with_restart({{:ok, result}, state}, mode) do
-    {{:ok, Map.put(result, "restarted", "the app was started again with the launch setting appearance #{mode}: it is on its first page, at its first size, and earlier handles are stale")}, state}
+    {{:ok, Map.put(result, "restarted", "the app was started again with the launch setting appearance #{mode}: it is on its first page, and earlier handles are stale")}, state}
   end
 
   defp with_restart(failed, _mode), do: failed
@@ -573,8 +666,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         {{:ok, _result}, _state} = answer <- state |> request(entry, method, params) |> keep_report(entry) do
-      if picture, do: with_view(answer, entry, picture), else: answer
+         {{:ok, result}, state} <- state |> request(entry, method, params) |> keep_report(entry) do
+      state = if method == "resize", do: sized(state, entry, result), else: state
+      if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
       {:answer, body, state} -> {body, state}
       failed -> failed
@@ -1468,7 +1562,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @target %{
     "type" => "object",
     "description" =>
-      "{handle}, {point: {x, y}} in pixels of the screen, as elements' frames are (a pixel of ui_look's picture is at its frame's x and y plus the pixel's own), or a locator as ui_find takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
+      "{handle}, {point: {x, y}} in px, as elements' frames are, or a locator as ui_find takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
     "properties" => %{
       "handle" => @handle,
       "point" => @point,
@@ -1481,7 +1575,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   }
   @frame %{
     "type" => "object",
-    "description" => "The region to show when the picture's target is crop, in pixels of the screen, as elements' frames are. Only with crop.",
+    "description" => "The region to show when the picture's target is crop, in px, as elements' frames are. Only with crop.",
     "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
     "required" => ["x", "y", "width", "height"]
   }
@@ -1501,9 +1595,20 @@ defmodule SymphonyElixir.Runner.UiTools do
       spec(
         "ui_start_app",
         "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target. " <>
-          "settings picks the launch settings the product declares (ui.launch_settings), and no others; an app already running in other settings is stopped first with ui_stop_app.",
+          "window is the size the app opens at, set before this answers; the answer's window is the size it has. There is no default: choose one the app declares, or a size. " <>
+          "settings picks the launch settings the product declares (ui.launch_settings), and no others, with appearance always named when it declares one; " <>
+          "an app already running in other settings is stopped first with ui_stop_app.",
         %{
           "product" => %{"type" => "string", "description" => "The product's name; needed when the manifest has more than one."},
+          "window" => %{
+            "description" =>
+              "The window's size: the name of one the product declares (ui.window_sizes, as the pass's prompt lists them), or {width, height} in px. " <>
+                "Required for a macOS or web app; a phone or a server has no window of its own to size, and takes none.",
+            "anyOf" => [
+              %{"type" => "string"},
+              %{"type" => "object", "required" => ["width", "height"], "properties" => %{"width" => %{"type" => "integer"}, "height" => %{"type" => "integer"}}}
+            ]
+          },
           "settings" => %{
             "type" => "object",
             "additionalProperties" => %{"type" => "string"},
@@ -1534,8 +1639,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       spec(
         "ui_look",
         "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree is cut to a few levels unless full is true. " <>
-          "Answers the picture's size, the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out) and pixels_per_unit, " <>
-          "the pixels of one unit designs are written in (a Mac point, a CSS pixel): a length a design gives, times it, is the length in pixels.",
+          "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. " <>
+          "Take coordinates from frames, never by measuring the picture file.",
         %{
           "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
           "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as ui_find's within. With the target window, the window that holds it."},
@@ -1576,7 +1681,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_scroll",
-        "Scroll at a target by x and y, in pixels, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+        "Scroll at a target by x and y, in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
           "or until the element `reveal` names is shown.",
         %{
@@ -1618,8 +1723,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_resize",
-        "Set the window's or viewport's size, in pixels of the screen, as frames are; answers the size it took, which the app's own limits and the screen may hold back.",
-        %{"width" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side_pixels}, "height" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side_pixels}},
+        "Set the window's or viewport's size, in px, as frames are; answers the size it took, which the app's own limits and the screen may hold back.",
+        %{"width" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side}, "height" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side}},
         ["width", "height"]
       )
 
@@ -1638,12 +1743,12 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_catalog_draw",
-        "Draw one catalog entry with no window, at a width (in pixels) and appearance, into pictures: paths relative to the evidence directory.",
+        "Draw one catalog entry with no window, at a width (in px) and appearance, into pictures: paths relative to the evidence directory.",
         %{
           "component" => %{"type" => "string"},
           "state" => %{"type" => "string"},
           "catalog" => @catalog_argument,
-          "width" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side_pixels},
+          "width" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side},
           "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
         },
         ["component", "state"]

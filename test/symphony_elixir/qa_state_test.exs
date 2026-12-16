@@ -15,7 +15,7 @@ defmodule SymphonyElixir.QaStateTest do
     "macos/Tests/Fixtures/demo/state/state.json" => ~s({"running": true})
   }
 
-  @live %{source: "live", page: "Home", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "dark"}
+  @live %{source: "live", page: "Home", window: %{width: 1440, height: 900}, appearance: "dark"}
 
   setup do
     :ok = RunStore.clear()
@@ -47,7 +47,7 @@ defmodule SymphonyElixir.QaStateTest do
   end
 
   defp walked(path, holds), do: %{path: path, holds: holds}
-  defp fixture(dir), do: %{source: "fixture", fixture: dir, page: "Home", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "light"}
+  defp fixture(dir), do: %{source: "fixture", fixture: dir, page: "Home", window: %{width: 1440, height: 900}, appearance: "light"}
 
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", ["-c", "user.email=t@example.com", "-c", "user.name=t" | args], cd: dir, stderr_to_stdout: true)

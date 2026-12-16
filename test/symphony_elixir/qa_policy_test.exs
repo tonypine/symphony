@@ -37,14 +37,8 @@ defmodule SymphonyElixir.QaPolicyTest do
 
   defp decide(issue, settings, opts), do: QaPolicy.decide(issue, settings, Keyword.put_new(opts, :read_manifest, fn _workspace, _sha -> {:ok, QaMap.manifest()} end))
 
-  @live_setting %{source: "live", page: "Home", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "light"}
-  @fixture_setting %{
-    source: "fixture",
-    fixture: "macos/Tests/Fixtures/director-app",
-    page: "Inbox",
-    window: %{width_pixels: 5120, height_pixels: 2880},
-    appearance: "dark"
-  }
+  @live_setting %{source: "live", page: "Home", window: %{width: 1440, height: 900}, appearance: "light"}
+  @fixture_setting %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Inbox", window: %{width: 2560, height: 1440}, appearance: "dark"}
 
   defp qa_check(id, statement, setting) do
     check = %{id: id, kind: "qa", statement: statement, proof: "qa", action: "Open it", expect: "It shows"}

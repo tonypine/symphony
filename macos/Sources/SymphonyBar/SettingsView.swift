@@ -657,7 +657,7 @@ private struct RiskRulesSection: View {
 }
 
 /// The `macos_app` QA playbook: the QA target it judges the app at, the window size and appearance
-/// (`auto_review.playbooks.macos_app.window_width_pixels`, `window_height_pixels` and `appearance`), and the project's own server
+/// (`auto_review.playbooks.macos_app.window_width`, `window_height` and `appearance`), and the project's own server
 /// (`verification.dev_server`), a group of its own.
 private struct MacAppQASection: View {
     @ObservedObject var model: SettingsViewModel
@@ -666,8 +666,8 @@ private struct MacAppQASection: View {
         VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
             SettingsGroup(
                 "macOS app QA (saved in symphony.yml)",
-                footer: "auto_review.playbooks.macos_app.window_width_pixels and window_height_pixels (default 5120 × 2880, "
-                    + "2 pixels for each point), appearance (default dark). A repository's WORKFLOW.md can set them too, and wins. "
+                footer: "auto_review.playbooks.macos_app.window_width and window_height (default 2560 × 1440), appearance "
+                    + "(default dark). A repository's WORKFLOW.md can set them too, and wins. "
                     + "Save checks symphony.yml with symphony check first; the next QA pass uses them."
             ) {
                 qaTargetControls
@@ -682,8 +682,8 @@ private struct MacAppQASection: View {
 
     /// The QA target: the window size and the appearance QA launches the app in.
     @ViewBuilder private var qaTargetControls: some View {
-        sizeField("QA target window width in pixels", key: "window_width_pixels", value: \.windowWidthInPixels)
-        sizeField("QA target window height in pixels", key: "window_height_pixels", value: \.windowHeightInPixels)
+        sizeField("QA target window width in points", key: "window_width", value: \.windowWidth)
+        sizeField("QA target window height in points", key: "window_height", value: \.windowHeight)
         SettingsRow("QA target appearance") {
             SegmentedControl(
                 "QA target appearance",

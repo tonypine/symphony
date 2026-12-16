@@ -5,8 +5,7 @@ defmodule SymphonyElixir.Config.Migration do
   release changed, the sibling it became (or `nil` when it is simply gone), the ticket that changed
   it and the release that first shipped the change. A row with `move_to` moves the key's value to
   another section's key (`execution.providers.anthropic.reserve`): the old line goes, as for a
-  removal, and the new key is written where it belongs (`LineEditor`), unless it is already set. A renamed row with
-  `times` changes unit too: its whole number is written times that. A key that moved in a way the table can't say
+  removal, and the new key is written where it belongs (`LineEditor`), unless it is already set. A key that moved in a way the table can't say
   stays in `SystemSchema`'s removed keys and is refused.
 
   A rewrite touches only the lines of the keys it moves, so comments and ordering stay, leaves a
@@ -28,11 +27,10 @@ defmodule SymphonyElixir.Config.Migration do
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.Config.{LineEditor, SystemSchema}
   alias SymphonyElixir.Config.Migration.{DevServerMove, Lines, RunsMove, RunsRewrite}
-  alias SymphonyElixir.PlaybookSettings
 
   @type error :: {:not_migrated, [{String.t(), pos_integer() | nil}]} | {:runs_not_moved, String.t()} | File.posix()
 
-  @rename_defaults %{drop_children: [], why: nil, move_to: nil, times: 1}
+  @rename_defaults %{drop_children: [], why: nil, move_to: nil}
   @migrations [
     Map.merge(@rename_defaults, %{
       key: "pre_push_review",
@@ -114,14 +112,14 @@ defmodule SymphonyElixir.Config.Migration do
       to: nil,
       ticket: "TP-1595",
       release: "0.0.1.1111",
-      why: "QA checks the app at its target window (window_width_pixels and window_height_pixels), with no separate wide pass"
+      why: "QA checks the app at its target window (window_width and window_height), with no separate wide pass"
     }),
     Map.merge(@rename_defaults, %{
       key: "auto_review.playbooks.macos_app.wide_pass_height",
       to: nil,
       ticket: "TP-1595",
       release: "0.0.1.1111",
-      why: "QA checks the app at its target window (window_width_pixels and window_height_pixels), with no separate wide pass"
+      why: "QA checks the app at its target window (window_width and window_height), with no separate wide pass"
     }),
     Map.merge(@rename_defaults, %{
       key: "issues.states.plan_review",
@@ -262,22 +260,6 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "feat/symphony-address",
       release: "0.0.1.1256",
       why: "Symphony's address in Settings › Symphony decides where GitHub delivers"
-    }),
-    Map.merge(@rename_defaults, %{
-      key: "auto_review.playbooks.macos_app.window_width",
-      to: "window_width_pixels",
-      ticket: "fix/qa-picture-target",
-      release: "0.0.1.1276",
-      times: PlaybookSettings.pixels_per_point(),
-      why: "QA sizes are in pixels of its screen, 2 for each point, so the window stays the size it was"
-    }),
-    Map.merge(@rename_defaults, %{
-      key: "auto_review.playbooks.macos_app.window_height",
-      to: "window_height_pixels",
-      ticket: "fix/qa-picture-target",
-      release: "0.0.1.1276",
-      times: PlaybookSettings.pixels_per_point(),
-      why: "QA sizes are in pixels of its screen, 2 for each point, so the window stays the size it was"
     })
   ]
 
@@ -512,7 +494,7 @@ defmodule SymphonyElixir.Config.Migration do
     if migration.to == nil or target_set?(migration, entry, entries) do
       [{entry.index, Lines.block_length(lines, entry), [comment]}]
     else
-      renamed = String.replace(Enum.at(lines, entry.index), entry.name <> ":", migration.to <> ":", global: false) |> multiplied_line(migration.times)
+      renamed = String.replace(Enum.at(lines, entry.index), entry.name <> ":", migration.to <> ":", global: false)
       children = Enum.filter(entries, &(&1.parent == entry.index))
       {dropped, kept} = Enum.split_with(children, &(&1.name in migration.drop_children))
       renamed = if dropped != [] and kept == [], do: empty_map_line(renamed, migration.to), else: renamed
@@ -520,16 +502,6 @@ defmodule SymphonyElixir.Config.Migration do
       [{entry.index, 1, [comment, renamed]} | Enum.map(dropped, &{&1.index, Lines.block_length(lines, &1), []})]
     end
   end
-
-  # The line's whole number, when it holds one, times `times`; its comment and any other value stay.
-  defp multiplied_line(line, 1), do: line
-
-  defp multiplied_line(line, times) do
-    Regex.replace(~r/\A(\s*[^:#]+:\s+)(\d+)(?=\s|\z)/, line, fn _whole, key, number -> key <> Integer.to_string(String.to_integer(number) * times) end)
-  end
-
-  defp multiplied(value, times) when is_integer(value), do: value * times
-  defp multiplied(value, _times), do: value
 
   # A block whose every key the table removes is left as `{}`, so it still reads as the empty map the
   # table makes of it and not as nothing.
@@ -577,7 +549,7 @@ defmodule SymphonyElixir.Config.Migration do
   end
 
   defp note(migration, false) do
-    "v#{migration.release} renamed `#{migration.key}` to `#{migration.to}` in your settings" <> if(migration.why, do: ": #{migration.why}", else: "")
+    "v#{migration.release} renamed `#{migration.key}` to `#{migration.to}` in your settings"
   end
 
   defp target_set?(%{move_to: to}, _entry, entries) when is_binary(to), do: Enum.any?(entries, &(&1.path == to))
@@ -620,7 +592,7 @@ defmodule SymphonyElixir.Config.Migration do
       {:missing, _document} -> document
       {_value, rest} when migration.to == nil -> rest
       {_value, rest} when is_map_key(rest, migration.to) -> rest
-      {value, rest} -> Map.put(rest, migration.to, value |> drop_children(migration.drop_children) |> multiplied(migration.times))
+      {value, rest} -> Map.put(rest, migration.to, drop_children(value, migration.drop_children))
     end
   end
 

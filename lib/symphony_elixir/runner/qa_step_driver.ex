@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   pass's machine steps call the `qa_*` tools of Symphony's retired Mac driver, and this answers
   them with the runner's `ui_*` tools (`SymphonyElixir.Runner.UiSessions`) on the pass's product.
 
-    * `qa_build`: `ui_start_app` in the product's default launch settings, which builds the change
+    * `qa_build`: `ui_start_app` at the QA target, which builds the change
       once per tree, then `ui_stop_app`; a start that fails is the build's failure, its answer the
       output, and is stopped too (`ui_stop_app`), so nothing it started outlives the step.
     * `qa_launch_app`: `ui_stop_app`, whoever started what runs, then `ui_start_app` with the
@@ -12,7 +12,6 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is
       left out. Its `pid` is the driver's count of the starts, so a session is told which start it
       drives, and `root` is always 1.
-    * `qa_resize_window`: `ui_resize` to the size asked, or to the QA target's (`target`).
     * `qa_check_app`: `ui_app_status`, healthy when the app's state is `running`, its `detail`
       and crash reports as the problems.
     * `qa_quit_app`: `ui_stop_app`.
@@ -21,7 +20,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   A pass's agents start and stop the app themselves with the `ui_*` tools, so what they leave is
   never known here: no session at all, or an app in any settings. Whatever reads the catalog
-  therefore stops what runs, starts the product in its default launch settings and stops it once
+  therefore stops what runs, starts the product at the QA target and stops it once
   it is done; no app runs after it.
 
   `gallery_changes/1` compares the catalog of the change with its base's, as the Mac driver does:
@@ -36,7 +35,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
-  (`{width, height}`), `appearance`, `workspace`, `base_branch`, `open_base` (a function of the
+  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
   default).
@@ -99,7 +98,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   @spec gallery_changes(t()) :: {:ok, map()} | {:error, {:qa_tool, String.t(), String.t()}}
   def gallery_changes(driver) do
     state = Agent.get(driver, & &1)
-    {width, _height} = state.target
+    width = with {width, _height} <- state.target, do: width
 
     with {:ok, base} <- merge_base(state),
          {:ok, head} <- head_pictures(driver, state, width),
@@ -124,7 +123,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   # -- the tools ------------------------------------------------------------------
 
   defp tool("qa_build", _arguments, state) do
-    case ui(state, "ui_start_app", product_arguments(state)) do
+    case ui(state, "ui_start_app", start_arguments(state)) do
       {:ok, _started} ->
         _stopped = ui(state, "ui_stop_app", %{})
         {{:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}, %{state | running: nil}}
@@ -140,20 +139,14 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     state = stop_running(state)
     settings = arguments |> Map.take(state.launch_settings) |> Map.reject(fn {_name, value} -> value in [nil, ""] end)
 
-    case ui(state, "ui_start_app", Map.put(product_arguments(state), "settings", settings)) do
-      {:ok, _started} ->
+    case ui(state, "ui_start_app", start_arguments(state, settings, arguments["window"])) do
+      {:ok, started} ->
         start = state.starts + 1
-        {{:ok, Map.merge(%{"pid" => start, "root" => 1}, Map.take(settings, ["environment"]))}, %{state | starts: start, running: start}}
+        {{:ok, %{"pid" => start, "root" => 1} |> Map.merge(Map.take(settings, ["environment"])) |> Map.merge(Map.take(started, ["window", "window_note"]))}, %{state | starts: start, running: start}}
 
       {:error, _error} = error ->
         {error, state}
     end
-  end
-
-  defp tool("qa_resize_window", arguments, state) do
-    {width, height} = state.target
-    size = %{"width" => Map.get(arguments, "width", width), "height" => Map.get(arguments, "height", height)}
-    {ui(state, "ui_resize", size), state}
   end
 
   defp tool("qa_check_app", _arguments, state) do
@@ -196,6 +189,18 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp healthy?({:ok, %{"state" => "running"}}), do: true
   defp healthy?(_status), do: false
 
+  # A start names its window's size and its appearance, as `ui_start_app` requires of a product that
+  # has them: what the step asks for, else the QA target's.
+  defp start_arguments(state, settings \\ %{}, window \\ nil) do
+    window = window || with({width, height} <- state.target, do: %{"width" => width, "height" => height})
+    appearance = if "appearance" in state.launch_settings, do: %{"appearance" => state.appearance}, else: %{}
+
+    state
+    |> product_arguments()
+    |> Map.merge(%{"window" => window, "settings" => Map.merge(appearance, settings)})
+    |> Map.reject(fn {_name, value} -> value == nil end)
+  end
+
   defp product_arguments(%{product: nil}), do: %{}
   defp product_arguments(%{product: product}), do: %{"product" => product}
 
@@ -219,12 +224,12 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # -- the catalog ----------------------------------------------------------------
 
-  # Runs `read` with the product's app just started in its default settings, and stops it after.
+  # Runs `read` with the product's app just started at the QA target, and stops it after.
   defp with_fresh_app(state, read) do
     _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
 
     try do
-      started = UiSessions.call_tool_unkept(state.ui_sessions, "ui_start_app", product_arguments(state))
+      started = UiSessions.call_tool_unkept(state.ui_sessions, "ui_start_app", start_arguments(state))
       with {:ok, _started} <- answer(started), do: read.()
     after
       _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
@@ -265,7 +270,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp draw(sessions, {component, entry_state}, width, appearance) do
-    arguments = %{"component" => component, "state" => entry_state, "width" => width, "appearance" => appearance}
+    arguments = %{"component" => component, "state" => entry_state, "width" => width, "appearance" => appearance} |> Map.reject(fn {_name, value} -> value == nil end)
 
     with {:ok, drawn} <- answer(UiSessions.call_tool_unkept(sessions, "ui_catalog_draw", arguments)) do
       {:ok, List.wrap(drawn["pictures"])}
@@ -303,7 +308,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     case state.open_base.(checkout) do
       {:ok, sessions} ->
         try do
-          with {:ok, _started} <- answer(UiSessions.call_tool_unkept(sessions, "ui_start_app", product_arguments(state))),
+          with {:ok, _started} <- answer(UiSessions.call_tool_unkept(sessions, "ui_start_app", start_arguments(state))),
                {:ok, entries} <- catalog(sessions, product_arguments(state)),
                {:ok, drawn} <- draw_all(sessions, entries, width, state.appearance) do
             {:ok, read_all(drawn)}

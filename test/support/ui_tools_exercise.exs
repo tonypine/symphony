@@ -26,6 +26,9 @@ defmodule SymphonyElixir.UiToolsExercise do
   alias SymphonyElixir.UiDriver.Capabilities
 
   @answer_characters 220
+  # How long the app has to show what a call did, and how often it is asked.
+  @settle_ms 5_000
+  @settle_poll_ms 250
   @png_signature <<137, 80, 78, 71, 13, 10, 26, 10>>
   # The pass's folder in the workspace, removed at the end.
   @folder "ui-tools-exercise"
@@ -33,9 +36,10 @@ defmodule SymphonyElixir.UiToolsExercise do
   @typedoc """
   What the exercise acts on. Locators (`ui_find`'s fields): `element` and `other`, two elements the
   app shows once started; `row`, one inside a scroll area longer than it shows, with no context menu;
-  `drag`, two elements of a list, the first dropped on the second's top edge, before it; `menu`, an
+  `drag`, two elements of a list, the first dropped on the second's top edge, before it, and `dropped`, what the first's name then starts with, when it says its place; `menu`, an
   element with a context menu, an `item` of it, and the launch `settings` that show it when not the first ones; `field`, a text field, on the view `field_page` opens
-  when clicked. `window` is a size in pixels; `catalog` an entry; `builds` the build to install and
+  when clicked. `opens_at` is what the first start names as its `window` and the size that is, in px, `sizes` the
+  sizes a refusal must list, and `window` the size the rest runs at; `catalog` an entry; `builds` the build to install and
   its feed. Only for an app that has them: `routes` (the home view first), `uploads` (a file input, a
   drop zone), `dialog` (what opens a confirm that, accepted, opens an alert), `select`, `tab_link` (what
   opens a second tab), `reveal` (an element out of view) and `hover` (what looks different under the
@@ -50,9 +54,12 @@ defmodule SymphonyElixir.UiToolsExercise do
           required(:drag) => {map(), map()},
           required(:field) => map(),
           required(:menu) => %{required(:target) => map(), required(:item) => String.t(), optional(:settings) => map()},
+          required(:opens_at) => {String.t() | map(), {pos_integer(), pos_integer()}},
+          required(:sizes) => String.t(),
           required(:window) => {pos_integer(), pos_integer()},
           required(:catalog) => %{component: String.t(), state: String.t()},
           required(:builds) => %{build: String.t(), feed: String.t()},
+          optional(:dropped) => String.t(),
           optional(:field_page) => map(),
           optional(:routes) => [String.t()],
           optional(:uploads) => [map()],
@@ -87,6 +94,8 @@ defmodule SymphonyElixir.UiToolsExercise do
       other: %{"test_id" => "sidebar-journal"},
       row: %{"test_id" => "queue-row-TP-1590"},
       drag: {%{"test_id" => "queue-row-TP-1605"}, %{"test_id" => "queue-row-TP-1592"}},
+      # Its place in the queue, as its row says it: 4 before the drop.
+      dropped: "Number 2, TP-1605",
       field: %{"role" => "textbox"},
       field_page: %{"test_id" => "sidebar-settings"},
       menu: %{
@@ -94,8 +103,10 @@ defmodule SymphonyElixir.UiToolsExercise do
         target: %{"test_id" => "tickets-row-TP-1590"},
         item: "Open Ticket"
       },
-      # The whole 5120 by 2880 screen does not fit a window: the menu bar takes its top.
-      window: {4800, 2700},
+      opens_at: {"minimum", {1440, 900}},
+      sizes: "`minimum` (1440x900 px)",
+      # The whole 2560 by 1440 screen does not fit a window: the menu bar takes its top.
+      window: {2400, 1350},
       catalog: %{component: "button", state: "button-primary"},
       builds: %{build: "release pair", feed: "update feed"}
     }
@@ -113,7 +124,9 @@ defmodule SymphonyElixir.UiToolsExercise do
       hover: %{"test_id" => "hang"},
       drag: {%{"test_id" => "item-1"}, %{"test_id" => "item-4"}},
       field: %{"test_id" => "name"},
-      # Not the adapter's own first size, so a resize that does nothing shows.
+      # Neither is the adapter's own first size, so a start or a resize that does nothing shows.
+      opens_at: {"minimum", {1200, 700}},
+      sizes: "`minimum` (1200x700 px)",
       window: {1440, 900},
       catalog: %{component: "button", state: "default"},
       builds: %{build: "release pair", feed: "update feed"},
@@ -153,7 +166,7 @@ defmodule SymphonyElixir.UiToolsExercise do
               - {name: release pair, run: "true", artifact: build/pair, source: "none: a web app has no builds"}
               - {name: update feed, run: "true", artifact: build/feed, source: "none: a web app has no builds"}
           ui:
-            web: {adapter: web-playwright, app_id: "http://127.0.0.1:4174", target: {test_id_attribute: data-cy}}
+            web: {adapter: web-playwright, app_id: "http://127.0.0.1:4174", target: {test_id_attribute: data-cy}, window_sizes: {minimum: {width: 1200, height: 700}}}
       """)
 
     manifest
@@ -229,12 +242,22 @@ defmodule SymphonyElixir.UiToolsExercise do
 
   defp start(subject) do
     {width, height} = subject.window
+    {opens_at, opened} = subject.opens_at
+    opening = %{"product" => subject.product, "window" => opens_at, "settings" => subject.settings}
 
     [
+      call("ui_start_app", Map.delete(opening, "window"), {:refused, ["`window` is missing", "Nothing was started", subject.sizes, "For example ui_start_app"]}),
+      call("ui_start_app", %{opening | "window" => "no-such-size"}, {:refused, ["no-such-size", "Nothing was started", subject.sizes]}),
+      call("ui_start_app", %{opening | "window" => %{"width" => 10}}, {:refused, ["not a size", "Nothing was started"]}),
+      if(subject.settings["appearance"],
+        do: call("ui_start_app", %{opening | "settings" => Map.delete(subject.settings, "appearance")}, {:refused, ["names no `appearance`", "Nothing was started", "light"]}),
+        else: []
+      ),
       call("ui_start_app", %{"product" => "no-such-product"}, {:refused, ["no-such-product"]}),
       call("ui_start_app", %{"product" => subject.product, "settings" => "dark"}, {:refused, ["settings is an object"]}),
-      call("ui_start_app", %{"product" => subject.product, "settings" => subject.settings}),
+      call("ui_start_app", opening, :answer, effect: {:opened, opened}),
       call("ui_wait_for", Map.put(subject.element, "timeout_ms", 60_000)),
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window", effect: {:picture_size, opened}),
       call("ui_app_status", %{}),
       call("ui_resize", %{"width" => width, "height" => height}, :answer, effect: {:size, subject.window}),
       call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window", effect: {:picture_size, subject.window}),
@@ -303,7 +326,7 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_hover", %{"target" => Map.get(subject, :hover, subject.row), "hold_ms" => 300, "look" => "window"}, :answer, effect: :picture_changed),
       call("ui_context_menu", %{"target" => subject.row}, {:refused, ["opened no menu"]}),
       call("ui_find", to, :answer, find: :drop),
-      call("ui_drag", &Map.merge(slow_drag, %{"from" => from, "to" => top_edge(&1.drop["frame"])}), :answer, effect: {:moved, from}),
+      call("ui_drag", &Map.merge(slow_drag, %{"from" => from, "to" => top_edge(&1.drop["frame"])}), :answer, effect: if(says = subject[:dropped], do: {:says, from, says}, else: {:moved, from})),
       call("ui_drag", %{"from" => from}, {:refused, ["to"]}),
       call("ui_find", subject.row, :answer, find: :row)
     ]
@@ -312,7 +335,8 @@ defmodule SymphonyElixir.UiToolsExercise do
   # The element's menu, on the page that shows it: the app is started on it, and back after.
   defp menu(%{menu: menu} = subject) do
     restart = fn settings ->
-      [call("ui_stop_app", %{}), call("ui_start_app", %{"product" => subject.product, "settings" => settings})]
+      opening = %{"product" => subject.product, "window" => size(subject.window), "settings" => settings}
+      [call("ui_stop_app", %{}), call("ui_start_app", opening, :answer, effect: {:opened, subject.window})]
     end
 
     shown = &call("ui_wait_for", Map.put(&1, "timeout_ms", 60_000))
@@ -327,10 +351,10 @@ defmodule SymphonyElixir.UiToolsExercise do
     at = fn found, arguments -> Map.put(arguments, "target", %{"point" => center(found.row["frame"])}) end
 
     [
-      call("ui_scroll", &at.(&1, %{"lines" => 3}), :answer, covers: "ui_scroll.lines", effect: {:moved, subject.row}),
-      call("ui_scroll", &at.(&1, %{"x" => 0, "y" => 200, "look" => "window"}), :answer, effect: {:moved, subject.row}),
-      call("ui_scroll", &at.(&1, %{"to" => "bottom"}), :answer, covers: "ui_scroll.edge", effect: {:moved, subject.row}),
-      call("ui_scroll", &at.(&1, %{"to" => "top"}), :answer, covers: "ui_scroll.edge", effect: {:moved, subject.row}),
+      call("ui_scroll", &at.(&1, %{"lines" => 3}), :answer, covers: "ui_scroll.lines", effect: {:scrolled, subject.row}),
+      call("ui_scroll", &at.(&1, %{"x" => 0, "y" => 200, "look" => "window"}), :answer, effect: {:scrolled, subject.row}),
+      call("ui_scroll", &at.(&1, %{"to" => "bottom"}), :answer, covers: "ui_scroll.edge", effect: :at_edge),
+      call("ui_scroll", &at.(&1, %{"to" => "top"}), :answer, covers: "ui_scroll.edge", effect: :at_edge),
       call("ui_scroll", &at.(&1, %{"to" => "middle"}), {:refused, ["`to` is \"middle\"", "For example ui_scroll"]}),
       call("ui_scroll", &at.(&1, %{"edge" => "bottom"}), {:refused, ["takes no `edge`", "For example ui_scroll"]}),
       call("ui_scroll", &at.(&1, %{}), {:refused, ["not told how far", "For example ui_scroll"]})
@@ -429,6 +453,8 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_appearance", %{"mode" => "light", "look" => "window"}, :answer, keep: :light),
       call("ui_appearance", %{"mode" => "light", "reduced_motion" => true, "look" => "window"}, :answer, covers: "ui_appearance.reduced_motion"),
       call("ui_appearance", %{"mode" => "dark", "look" => "window"}, :answer, effect: {:darker_than, :light}),
+      # An app started again in the other appearance has the size it had.
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window", effect: {:picture_size, subject.window}),
       call("ui_appearance", %{"mode" => "sepia"}, {:refused, ["mode"]}),
       call("ui_wait_for", Map.put(subject.element, "timeout_ms", 30_000)),
       call("ui_device", %{"rotation" => "portrait"}),
@@ -459,7 +485,7 @@ defmodule SymphonyElixir.UiToolsExercise do
   defp updates(%{builds: %{build: build, feed: feed}} = subject) do
     [
       call("ui_stop_app", %{}),
-      call("ui_start_app", %{"product" => subject.product, "settings" => subject.settings}),
+      call("ui_start_app", %{"product" => subject.product, "window" => size(subject.window), "settings" => subject.settings}, :answer, effect: {:opened, subject.window}),
       call("ui_install", %{"build" => "no-such-build"}, {:refused, ["no-such-build"]}),
       call("ui_install", %{"build" => build, "feed" => feed}, :answer, covers: "ui_install.feed"),
       call("ui_update_feed", %{}),
@@ -468,6 +494,8 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_relaunch", %{"follow_update" => true, "wait_seconds" => 2}, {:refused, []}, covers: "ui_relaunch.follow_update")
     ]
   end
+
+  defp size({width, height}), do: %{"width" => width, "height" => height}
 
   defp center(%{"x" => x, "y" => y, "width" => width, "height" => height}), do: %{"x" => x + width / 2, "y" => y + height / 2}
 
@@ -523,7 +551,7 @@ defmodule SymphonyElixir.UiToolsExercise do
   ## What a call must have done
 
   # What the app shows before the call, for an effect told by the difference.
-  defp before({:moved, locator}, run), do: frame_of(run, locator)
+  defp before({way, locator}, run) when way in [:moved, :scrolled], do: frame_of(run, locator)
 
   defp before(:picture_changed, run) do
     {false, text} = request!(run.socket, "before", "ui_look", %{"target" => "window"})
@@ -538,13 +566,45 @@ defmodule SymphonyElixir.UiToolsExercise do
     if {answer["width"], answer["height"]} == {width, height}, do: [], else: ["asked #{width}x#{height}, and it is #{answer["width"]}x#{answer["height"]}"]
   end
 
-  defp effect({:picture_size, {width, height} = size}, %{pictures: [%{size: shown}]}),
-    do: if(shown == size, do: [], else: ["the window was made #{width}x#{height}, and its picture is #{inspect(shown)}"])
+  defp effect({:opened, {width, height}}, %{answer: %{"window" => window}}) do
+    if window == %{"width" => width, "height" => height}, do: [], else: ["it opens at #{width}x#{height}, and its window is #{inspect(window)}"]
+  end
+
+  defp effect({:picture_size, {width, height} = size}, %{pictures: [%{shows: shown}]}),
+    do: if(shown == size, do: [], else: ["the window was made #{width}x#{height}, and its picture shows #{inspect(shown)}"])
 
   defp effect(:picture_changed, %{pictures: [%{bytes: bytes}], before: before}), do: if(bytes == before, do: ["nothing in the window changed"], else: [])
 
   defp effect({:moved, locator}, %{before: before, run: run}) do
-    if frame_of(run, locator) == before, do: ["#{Jason.encode!(locator)} did not move: #{inspect(before)}"], else: []
+    seen = settled(run, locator, &(&1["frame"] != before))
+
+    cond do
+      before == nil -> ["#{Jason.encode!(locator)} was not found before the call"]
+      seen == %{} -> ["#{Jason.encode!(locator)} was not found after the call"]
+      seen["frame"] == before -> ["#{Jason.encode!(locator)} did not move: #{inspect(before)}"]
+      true -> []
+    end
+  end
+
+  # What the scroll says it moved is what its row moved.
+  defp effect({:scrolled, locator}, %{before: before, answer: %{"moved" => %{"y" => told}}, run: run} = call) do
+    with [] <- effect({:moved, locator}, call) do
+      moved = before["y"] - frame_of(run, locator)["y"]
+      if abs(moved - told) <= 2, do: [], else: ["it says the content moved #{told} px, and #{Jason.encode!(locator)} moved #{moved}"]
+    end
+  end
+
+  defp effect(:at_edge, %{answer: %{"at_edge" => at_edge} = answer}), do: if(at_edge, do: [], else: ["it stopped before the edge: #{inspect(answer)}"])
+
+  defp effect({:says, locator, start}, %{run: run}) do
+    says = &to_string(&1["name"] || &1["text"])
+    seen = settled(run, locator, &String.starts_with?(says.(&1), start))
+
+    cond do
+      seen == %{} -> ["#{Jason.encode!(locator)} was not found after the call"]
+      String.starts_with?(says.(seen), start) -> []
+      true -> ["#{Jason.encode!(locator)} says #{inspect(says.(seen))}, not #{inspect(start)}"]
+    end
   end
 
   defp effect({:value, locator, text}, %{run: run}) do
@@ -571,6 +631,18 @@ defmodule SymphonyElixir.UiToolsExercise do
   defp effect(effect, _call), do: ["no picture or answer to see #{inspect(effect)} in"]
 
   defp frame_of(run, locator), do: element_of(run, locator)["frame"]
+
+  # The element once it is as due, for the app may settle after a call answers, or as it is at the end.
+  defp settled(run, locator, due?, waited \\ 0) do
+    seen = element_of(run, locator)
+
+    if (seen != %{} and due?.(seen)) or waited >= @settle_ms do
+      seen
+    else
+      Process.sleep(@settle_poll_ms)
+      settled(run, locator, due?, waited + @settle_poll_ms)
+    end
+  end
 
   # The element as the app shows it now; an empty map when it shows none.
   defp element_of(run, locator) do
@@ -646,10 +718,8 @@ defmodule SymphonyElixir.UiToolsExercise do
   defp picture(%{"picture" => path} = answered, target, directory) do
     case File.read(Path.join(directory, path)) do
       {:ok, <<@png_signature, _length::32, "IHDR", width::32, height::32, _rest::binary>> = bytes} ->
-        stated = {Map.get(answered, "width", width), Map.get(answered, "height", height)}
-        mismatch = if stated == {width, height}, do: [], else: ["the picture is #{width}x#{height} pixels, and its answer says #{inspect(stated)}"]
         left_out = if answered["not_shown"] in [nil, []], do: "", else: ", leaving out #{Enum.map_join(answered["not_shown"], ", ", &"#{&1["role"]} #{&1["name"]}")}"
-        %{line: "#{target}, #{width}x#{height} pixels, #{byte_size(bytes)} bytes, #{path}#{left_out}", problems: mismatch, size: {width, height}, bytes: bytes}
+        %{line: "#{target}, #{width}x#{height} pixels, #{byte_size(bytes)} bytes, #{path}#{left_out}", problems: size_problems(answered, {width, height}), shows: shows(answered), bytes: bytes}
 
       {:ok, _bytes} ->
         %{line: "#{target}, #{path}", problems: ["#{path} is no PNG"]}
@@ -660,6 +730,24 @@ defmodule SymphonyElixir.UiToolsExercise do
   end
 
   defp picture(answered, target, _directory), do: %{line: "#{target}", problems: ["no picture: #{answered |> Jason.encode!() |> first_line()}"]}
+
+  # The size, in px, of the region a look's picture shows.
+  defp shows(%{"frame" => %{"width" => width, "height" => height}}), do: {round(width), round(height)}
+  defp shows(_answered), do: nil
+
+  # A look's file holds what its frame and the screen's density say, and its answer says that size.
+  defp size_problems(%{"frame" => frame, "pixel_density" => density} = answered, {width, height}) do
+    stated = answered["picture_size"]
+    due = {frame["width"] * density, frame["height"] * density}
+    fits? = abs(elem(due, 0) - width) <= 1 and abs(elem(due, 1) - height) <= 1
+
+    if(stated == size({width, height}), do: [], else: ["the file is #{width}x#{height} pixels, and its answer says #{inspect(stated)}"]) ++
+      if fits?, do: [], else: ["the file is #{width}x#{height} pixels, not its frame times the density, #{inspect(due)}"]
+  end
+
+  # A catalog entry's picture is drawn with no screen, and says no size.
+  defp size_problems(%{"tree" => _tree}, _size), do: ["the look says no frame or no pixel_density"]
+  defp size_problems(_drawn, _size), do: []
 
   # Each picture the call kept must be one Symphony takes onto the ticket: within the ledger's size
   # and a picture's type, as `SymphonyElixir.PhaseSteps.RemoteSink` checks it.

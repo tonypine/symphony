@@ -39,8 +39,8 @@ defmodule SymphonyElixir.QaAgent.SelectionTest do
     :ok
   end
 
-  @live %{source: "live", page: "Home", window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "light"}
-  @fixture %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Inbox", window: %{width_pixels: 5120, height_pixels: 2880}, appearance: "dark"}
+  @live %{source: "live", page: "Home", window: %{width: 1440, height: 900}, appearance: "light"}
+  @fixture %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Inbox", window: %{width: 2560, height: 1440}, appearance: "dark"}
   @outcome %{id: "c1", kind: "outcome", statement: "The decision is stored.", proof: "test"}
 
   defp qa_check(id, statement, setting) do

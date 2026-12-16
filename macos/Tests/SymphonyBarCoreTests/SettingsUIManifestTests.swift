@@ -147,8 +147,8 @@ final class SettingsUIManifestTests: XCTestCase {
                 buildCmd: "make build", startCmd: "make serve", healthCheckURL: "http://127.0.0.1:8091/health",
                 healthTimeoutMs: 60_000, stopSignal: .int, stopTimeoutMs: 5_000
             ),
-            windowWidthInPixels: 1440,
-            windowHeightInPixels: 900,
+            windowWidth: 1440,
+            windowHeight: 900,
             appearance: "light"
         )
         yaml = try record("setting the macOS app QA settings and the project server", {

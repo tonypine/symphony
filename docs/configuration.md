@@ -2104,9 +2104,16 @@ sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_a
 `ui_catalog_draw` when the product declares a `catalog`. A tool the adapter does not offer answers
 `gap`, reported with the pass and never a finding.
 
-Every size, frame and distance the tools take or answer is in pixels of the screen; only the adapter
-knows the platform's own unit. `ui_look` answers `pixels_per_unit`, the pixels one of the units
-designs are written in takes (a Mac point, a CSS pixel), so a design's value is compared in pixels.
+Every size, frame and distance the tools take or answer is in px, the unit the app is laid out in (a
+Mac's point, a browser's CSS px, Android's dp), so a design's value is compared as it is. Density is
+apart: a picture keeps the screen's full resolution, its `frame` is in px, and `pixel_density` and
+`picture_size` say what the file holds (a 1440×900 window on a screen of density 2 is a 2880×1800 file).
+
+Whoever starts the app says at what size: `ui_start_app` requires `window`, the name of a size the
+product declares (`ui.<platform>.window_sizes`) or `{width, height}` in px, for a macOS or web app, and
+`settings.appearance` when the product declares one. There is no default: a call without is refused
+before anything starts, with the declared sizes. The answer's `window` is the size the window has, and
+`window_asked` and `window_note` say so when it could not take the one asked.
 
 A picture says what it shows, and there is no default: `ui_look` takes it in `target`, and an action
 that answers the view it left in `look`. `window` is the app as a user sees it, `crop` one region

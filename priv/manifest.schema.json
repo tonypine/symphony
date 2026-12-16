@@ -1074,6 +1074,34 @@
             "$ref": "#/$defs/launch_setting"
           }
         },
+        "window_sizes": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "macos and web: the sizes the app's window is made for, by name, in the px the app is laid out in (a browser's CSS px), whatever the screen's density. `minimum` is the size it opens at and the least it takes. Whoever opens the app in a QA pass names one, or gives a size (ui_start_app's window): no tool has a size of its own.",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "width",
+              "height"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "width": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 16384
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 16384
+              }
+            }
+          }
+        },
         "app_id": {
           "type": "string",
           "minLength": 1,

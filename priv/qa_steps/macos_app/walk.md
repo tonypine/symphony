@@ -15,8 +15,8 @@ How to drive the app:
 - Relaunch only for what a setting cannot state, an appearance or size the brief's `also` names,
   and for a step with no setting, what its brief's `launch` names. Then quit the app with `ui_stop_app` and call
   `ui_start_app` with those as its `settings` and the step's page as `page` (or a ticket's page as
-  `ticket`), leaving out `appearance` unless the brief names one, then `ui_resize` with the setting's
-  `width` and `height`, or the target's, in pixels. At most three launched apps run at once.
+  `ticket`), always with a `window` and an `appearance`: the brief's, else the setting's, or the
+  target's. At most three launched apps run at once.
 - Judge and screenshot every step at the size the app is in, and name it in the step's `viewport`.
   Only when the brief's `also` names another appearance or size, judge the step there too.
 - Take element names from `ui_find` (the app's own report: each named element, its frame and its
@@ -30,7 +30,7 @@ How to drive the app:
   `ui_scroll` (`to: "bottom"`). Type into fields with `ui_type`, with made-up values, never real
   credentials. Open the status-bar menu only with `ui_menu_bar`, never by pressing its item.
 - Drag and drop with `ui_drag`: `from` and `to` are each a locator, a `handle` or a `point` (`x`,
-  `y`, in pixels of the screen); it presses, moves and releases as a mouse does. Then read the new
+  `y`); it presses, moves and releases as a mouse does. Then read the new
   order or position in a `ui_look`.
 - Wait only with `ui_wait_for`: a locator (`role`, `name`, `test_id` or `text`) and the `state` it
   should reach, or `absent: true` for one that must go, for at most `timeout_ms`. Wherever a brief
@@ -62,8 +62,8 @@ How to judge:
   it, with its open sheets and menus, and is the one for evidence; `target: "crop"` with `crop`
   (`x`, `y`, `width`, `height`) is one region, for a detail; `target: "screen"` is only for what is
   outside the window (the menu bar, another app).
-- Every size, frame and distance is in pixels of the screen. A design's value in points is that many
-  times `ui_look`'s `pixels_per_unit` in pixels: convert it before you compare, and report pixels.
+- Every size, frame and distance is in px, as a design's values are: compare them as they are. Take
+  coordinates from frames, never by measuring the picture file.
 - Judge from the tree, not the window frame alone: the controls the step describes are there, with
   sensible titles and values, and content areas have a real size. An empty or collapsed window, a
   missing control or a control that does nothing is a {{status:fail}}.
@@ -97,7 +97,7 @@ Answer with:
 - `evidence`: the screenshot paths under `qa-evidence/` (with any `ui_look` picture and `ui_sample`
   report).
 - `measures` (only when you measured something, such as a size from `ui_measure`): one object per
-  measured value, `{"name": what you measured, "value": the number, "unit": `pixels` for a length,
+  measured value, `{"name": what you measured, "value": the number, "unit": `px` for a length,
   "expected": the number the brief expects, when it gives one}`.
 
 When you walk several steps in one session:

@@ -11,14 +11,13 @@ The running app:
   walk session with no setting: on the default fixtures, in the target's appearance, with its window
   at the target size. Use it as it is for the screens those fixtures show. When the plan's briefs
   name `api_fixtures` for a screen you judge, `ui_stop_app` it and `ui_start_app` with them and the
-  screen's page as `page`, leaving out `appearance`, then call `ui_resize` with the target's `width`
-  and `height`. Open each changed window, let it settle (`ui_wait_for` with an element it must show,
+  screen's page as `page`, at the target's `window` and in its `appearance`. Open each changed window, let it settle (`ui_wait_for` with an element it must show,
   never a sleep in your shell; change focus once) and `ui_look` it with `target: "window"`. The
   status-bar menu: `ui_menu_bar`, `ui_look` with `target: "screen"` (it hangs from the menu bar,
   outside the window) or a `crop` of it, then `ui_key` `escape`.
 - Judge one appearance and one size: the target's. Only when a brief's `also` names another
   appearance, quit and `ui_start_app` once more with that `appearance` and judge the same screens
-  there; only when it names another size, resize to it (`width` and `height`, in pixels) and judge
+  there; only when it names another size, resize to it (`ui_resize`, `width` and `height`) and judge
   them there too. Name each screenshot with its appearance (`overview-dark`).
 - When a screenshot is in the wrong appearance and the app's output (from `ui_stop_app`) lacks the
   line `symphony-qa-appearance: dark` (or `light`), the build refuses injected libraries: answer
@@ -43,9 +42,8 @@ at full resolution. `target: "window"` is the usual picture and the evidence; `t
 only for what is outside the window. There is no default. For an alignment or a spacing the design
 states, measure it from the app where it names the elements: `ui_measure` gives the sizes of
 elements and the gaps between them (`ui_find` lists them), and `ui_look`'s frames give other
-positions and sizes. They are in pixels of the screen, and a design states points: multiply its
-value by `ui_look`'s `pixels_per_unit` ("within 1 pt" is within 2 pixels at 2) before you compare. A
-picture is for how a thing looks. Never write image code or call `sips`.
+positions and sizes. They are in px, as a design's values are: compare them as they are, and
+take them from frames, never by measuring the picture file. A picture is for how a thing looks. Never write image code or call `sips`.
 
 Judge each picture side by side with the design the plan names (the ticket's or the parent's
 Screens, else `docs/design/design-system.md`): layout, spacing, alignment, truncation, contrast,

@@ -75,10 +75,12 @@ defmodule SymphonyElixir.RepoManifest.Product do
     @moduledoc """
     How the QA tools drive a product (its part's `ui` for its platform): its UI adapter (nil: the platform's
     default), the adapter's pinned version, what it opens (`target`) and the settings a QA pass may
-    start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`).
+    start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`)
+    and the sizes its window is made for (`window_sizes`, `{width, height}` in px by name;
+    `SymphonyElixir.RepoManifest.WindowSizes`).
     """
 
-    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}
+    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}, window_sizes: %{}
 
     @typedoc """
     What the adapter opens: a web app's URL, an app's bundle id or package, a web app's test id
@@ -127,7 +129,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
             adapter: String.t() | nil,
             version: String.t() | nil,
             target: target(),
-            launch_settings: %{optional(String.t()) => launch_setting()}
+            launch_settings: %{optional(String.t()) => launch_setting()},
+            window_sizes: %{optional(String.t()) => {pos_integer(), pos_integer()}}
           }
   end
 
@@ -280,7 +283,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
       adapter: ui["adapter"],
       version: ui["version"],
       target: with_test_id_attribute(target, platform),
-      launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end)
+      launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end),
+      window_sizes: Map.new(ui["window_sizes"] || %{}, fn {name, %{"width" => width, "height" => height}} -> {name, {width, height}} end)
     }
   end
 

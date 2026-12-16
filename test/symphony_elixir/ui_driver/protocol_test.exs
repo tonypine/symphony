@@ -33,8 +33,8 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  # Version 4 takes a target on every look; 3 speaks pixels and uploads to Downloads; 2 spoke points
-  # and had put_file; 1 had no find limit.
+  # Version 4 speaks layout px, density apart, and takes a target on every look; 3 speaks
+  # pixels and uploads to Downloads; 2 spoke points and had put_file; 1 had no find limit.
   test "speaks version 4 and accepts it alone" do
     assert Protocol.version() == 4
     assert Protocol.oldest_version() == 4
@@ -127,14 +127,22 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       assert :ok = Protocol.validate_params("click", %{"target" => %{"handle" => "h1"}})
       assert :ok = Protocol.validate_params("hello", %{"protocol" => 1})
       assert :ok = Protocol.validate_result("find", %{"elements" => [@element]})
-      assert :ok = Protocol.validate_result("look", %{"picture" => "looks/1.png", "width" => 10, "height" => 10, "frame" => @element["frame"], "tree" => @element})
+
+      assert :ok =
+               Protocol.validate_result("look", %{
+                 "picture" => "looks/1.png",
+                 "picture_size" => %{"width" => 20, "height" => 20},
+                 "pixel_density" => 2,
+                 "frame" => @element["frame"],
+                 "tree" => @element
+               })
     end
 
     test "refuses a vendor field, a platform role, an empty find and a picture outside the evidence folder" do
       assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [Map.put(@element, "appium_id", "x")]})
       assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => [Map.put(@element, "role", "AXButton")]})
       assert {:error, [_ | _]} = Protocol.validate_result("find", %{"elements" => []})
-      look = %{"width" => 10, "height" => 10, "frame" => @element["frame"], "tree" => @element}
+      look = %{"picture_size" => %{"width" => 20, "height" => 20}, "pixel_density" => 2, "frame" => @element["frame"], "tree" => @element}
       assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "/tmp/1.png"))
       assert {:error, [_ | _]} = Protocol.validate_result("look", Map.put(look, "picture", "../1.png"))
     end

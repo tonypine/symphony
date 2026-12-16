@@ -19,7 +19,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   """
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.{Product, WindowSizes}
   alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Registry}
 
   # The tool each part of a product's QA root serves (priv/ui_driver/protocol.schema.json, app_target.qa_root).
@@ -83,8 +83,15 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   defp product_entry(%Product{name: name} = product) do
     case adapter_name(product) do
       nil -> "- **#{name}**: no UI adapter drives it; start it with `ui_start_app` and use it as its other products do.\n"
-      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> gap_lines(product_gaps(gaps(adapter), product)) <> catalog_lines(product.catalogs)
+      adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> driven_lines(product, product_gaps(gaps(adapter), product))
     end
+  end
+
+  defp driven_lines(product, gaps), do: window_line(product) <> gap_lines(gaps) <> catalog_lines(product.catalogs)
+
+  # What `ui_start_app`'s `window` may be, for a product with a window of its own.
+  defp window_line(product) do
+    if WindowSizes.window?(product), do: "  - `window`, the size it opens at, always named: #{WindowSizes.choices(product)}\n", else: ""
   end
 
   defp gap_lines([]), do: "  - Gaps: none.\n"

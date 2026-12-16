@@ -73,9 +73,6 @@ defmodule SymphonyElixir.QaPagesTest do
       assert QaPages.started(%{source: "live", page: %{view: "tickets"}}) == %{source: "live", page: %{view: "tickets"}}
       assert QaPages.started(%{source: "live", page: "Ticket page"}) == %{source: "live", page: "Ticket page"}
       assert QaPages.started(nil) == nil
-
-      # A window stored in points, from before plans gave pixels, is the same real size in pixels.
-      assert QaPages.started(%{"window" => %{"width" => 1440, "height" => 900}}) == %{"window" => %{width_pixels: 2880, height_pixels: 1800}}
     end
 
     test "says a start place as a person reads it" do

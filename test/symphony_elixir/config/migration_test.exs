@@ -10,8 +10,6 @@ defmodule SymphonyElixir.Config.MigrationTest do
   @android_note "v0.0.1.1223 removed `auto_review.android` from your settings: Android QA runs on a host's emulator, which the repo manifest's product names"
   @qa_host_tools_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.requires` from your settings: QA runs on a host, whose tools the repo manifest's toolchain names"
   @relay_note "v0.0.1.1256 removed `github.webhooks.relay` from your settings: Symphony's address in Settings › Symphony decides where GitHub delivers"
-  @window_width_note "v0.0.1.1276 renamed `auto_review.playbooks.macos_app.window_width` to `window_width_pixels` in your settings: " <>
-                       "QA sizes are in pixels of its screen, 2 for each point, so the window stays the size it was"
   @build_timeout_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.build_timeout_ms` from your settings: QA runs on a host, which builds the app from the repo manifest's product"
   @server_port_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.dev_server_port` from your settings: QA runs on a host, where the repo manifest's product names the server's port"
   @launch_env_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.launch_env` from your settings: QA runs on a host, which starts the app with the repo manifest's `app.env` and launch settings"
@@ -151,29 +149,12 @@ defmodule SymphonyElixir.Config.MigrationTest do
         "auto_review:\n  playbooks:\n    macos_app:\n      build: make app\n      wide_pass_width: 3008\n" <>
           "      wide_pass_height: 1692\n      window_width: 1440\n"
 
-      assert {:ok, migrated, [width_note, height_note, @window_width_note]} = Migration.plan(text, @backup)
+      assert {:ok, migrated, [width_note, height_note]} = Migration.plan(text, @backup)
       assert width_note =~ "removed `auto_review.playbooks.macos_app.wide_pass_width` from your settings: QA checks the app at its target window"
       assert height_note =~ "`auto_review.playbooks.macos_app.wide_pass_height`"
 
       assert {:ok, %{"auto_review" => %{"playbooks" => %{"macos_app" => playbook}}}} = YamlElixir.read_from_string(migrated)
-      assert playbook == %{"build" => "make app", "window_width_pixels" => 2880}
-    end
-
-    test "a QA size in points becomes the same real size in pixels, keeping its comment; a pixel key already set wins" do
-      text =
-        "auto_review:\n  playbooks:\n    macos_app:\n      window_width: 1440  # a laptop's 1440\n" <>
-          "      window_height: 900\n      window_height_pixels: 2000\n"
-
-      assert {:ok, migrated, [@window_width_note, height_note]} = Migration.plan(text, @backup)
-      assert height_note =~ "window_height_pixels"
-      assert migrated =~ "      window_width_pixels: 2880  # a laptop's 1440\n"
-      assert {:ok, %{"auto_review" => %{"playbooks" => %{"macos_app" => playbook}}}} = YamlElixir.read_from_string(migrated)
-      assert playbook == %{"window_width_pixels" => 2880, "window_height_pixels" => 2000}
-      assert {:ok, ^migrated, []} = Migration.plan(migrated, @backup)
-
-      # A value that is no size is left for the config check to name.
-      assert {:ok, migrated, [@window_width_note]} = Migration.plan("auto_review:\n  playbooks:\n    macos_app:\n      window_width: wide\n", @backup)
-      assert migrated =~ "window_width_pixels: wide\n"
+      assert playbook == %{"build" => "make app", "window_width" => 1440}
     end
 
     test "a block whose only key is removed stays as an empty map, its comment kept" do
@@ -327,8 +308,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert {:error, {:invalid_symphony_config, _refused}} = text |> YamlElixir.read_from_string!() |> SystemSchema.parse()
 
       assert {:ok, migrated, notes} = Migration.plan(text, @backup)
-      assert length(notes) == 10
-      assert @window_width_note in notes
+      assert length(notes) == 8
       assert @relay_note in notes
       assert @active_states_note in notes
       assert @qa_machine_note in notes
@@ -341,7 +321,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       refute Map.has_key?(document["auto_review"], "android")
       assert Map.has_key?(document["auto_review"]["playbooks"], "macos_app")
       refute Map.has_key?(document["auto_review"]["playbooks"]["macos_app"], "build_timeout_ms")
-      assert %{"window_width_pixels" => 2880, "window_height_pixels" => 1800} = document["auto_review"]["playbooks"]["macos_app"]
+      assert document["auto_review"]["playbooks"]["macos_app"]["window_width"] == 1440
       assert document["github"]["webhooks"] == %{"secret" => "REDACTED", "enabled" => true}
       assert {:ok, _config} = SystemSchema.parse(document)
     end
@@ -763,7 +743,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       """)
 
       assert {:ok, notes, backup} = Migration.migrate_file(path)
-      assert notes == [@qa_host_tools_note, @build_timeout_note, @window_width_note]
+      assert notes == [@qa_host_tools_note, @build_timeout_note]
       assert File.read!(backup) =~ "requires: [go, pg_ctl]"
       assert File.read!(backup) =~ "build_timeout_ms: 1200000"
 
@@ -772,7 +752,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert document["auto_review"]["playbooks"]["macos_app"] == %{
                "build" => "make -C macos qa-app",
                "app" => "macos/build/Symphony.app",
-               "window_width_pixels" => 2880
+               "window_width" => 1440
              }
 
       assert {:ok, _config} = SystemSchema.parse(document)
@@ -807,7 +787,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       """)
 
       assert {:ok, notes, backup} = Migration.migrate_file(path)
-      assert notes == [@server_port_note, @launch_env_note, @window_width_note]
+      assert notes == [@server_port_note, @launch_env_note]
       assert File.read!(backup) =~ "dev_server_port: 8091"
       assert File.read!(backup) =~ "HUB_API_URL"
 
@@ -816,7 +796,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert document["auto_review"]["playbooks"]["macos_app"] == %{
                "build" => "make -C macos qa-app",
                "app" => "macos/build/Symphony.app",
-               "window_width_pixels" => 2880
+               "window_width" => 1440
              }
 
       assert {:ok, _config} = SystemSchema.parse(document)

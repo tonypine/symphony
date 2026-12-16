@@ -156,8 +156,8 @@ defmodule SymphonyElixir.Config.SystemSchema do
   # have a control in the app too (`SymphonyElixir.PlaybookSettings` checks them).
   @playbook_key_paths ~w(
     auto_review.playbooks.macos_app.appearance
-    auto_review.playbooks.macos_app.window_height_pixels
-    auto_review.playbooks.macos_app.window_width_pixels
+    auto_review.playbooks.macos_app.window_height
+    auto_review.playbooks.macos_app.window_width
   )
 
   # The sections passed to their `Config.Schema` embed as they are: their keys are its fields.

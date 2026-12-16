@@ -198,13 +198,13 @@ defmodule SymphonyElixir.TicketJourneyTest do
     end
 
     test "a QA check's setting rides on its step, and the live ones QA still walks are what ask for the server" do
-      live = %{source: "live", page: %{view: "overview"}, window: %{width_pixels: 2880, height_pixels: 1800}, appearance: "light"}
+      live = %{source: "live", page: %{view: "overview"}, window: %{width: 1440, height: 900}, appearance: "light"}
 
       fixture = %{
         source: "fixture",
         fixture: "macos/Tests/Fixtures/director-app",
         page: %{ticket: "SHOP-410", view: "tickets"},
-        window: %{width_pixels: 5120, height_pixels: 2880},
+        window: %{width: 2560, height: 1440},
         appearance: "dark"
       }
 
@@ -223,7 +223,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
     end
 
     test "a stored plan's free-text page is read once into where the walk starts, and nothing is refused (TP-1695)" do
-      setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app/ticket-steps", window: %{width_pixels: 5120, height_pixels: 2880}, appearance: "dark"}
+      setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app/ticket-steps", window: %{width: 2560, height: 1440}, appearance: "dark"}
       at = &Map.put(setting, :page, &1)
 
       plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, at.("SHOP-410's page")), @attached, Map.put(@design, :setting, at.("the Home page"))]})
@@ -234,10 +234,6 @@ defmodule SymphonyElixir.TicketJourneyTest do
       plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, at.("Ticket page")), @attached, @design]})
       assert [%{check_id: "c2", setting: walked}, %{check_id: "c4"}] = TicketJourney.steps(issue())
       assert walked == at.("Ticket page")
-
-      # A stored plan's window in points reads as the same real size in pixels.
-      plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, %{at.("SHOP-410's page") | window: %{width: 2560, height: 1440}}), @attached, @design]})
-      assert [%{check_id: "c2", setting: %{window: %{width_pixels: 5120, height_pixels: 2880}}}, _c4] = TicketJourney.steps(issue())
     end
 
     test "the checks QA still walks carry the state they are walked on, as the plan holds them" do

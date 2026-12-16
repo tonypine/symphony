@@ -65,9 +65,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
   defp fixture(context, options \\ []), do: FixtureApp.start([evidence_directory: context.evidence] ++ options)
 
+  # A start names its window's size, unless the test says it does not (`"window" => nil`).
   defp call!(state, name, arguments \\ %{}) do
+    arguments = if name == "ui_start_app", do: opened_at(state, arguments), else: arguments
     {%{"output" => output, "success" => success}, state} = UiTools.call(name, arguments, state)
     {Jason.decode!(output), success, state}
+  end
+
+  defp opened_at(_state, %{"window" => nil} = arguments), do: Map.delete(arguments, "window")
+
+  defp opened_at(state, arguments) do
+    product = Enum.find(state.manifest.products, List.first(state.manifest.products), &(&1.name == arguments["product"]))
+    if product.platform in [:web, :macos], do: Map.put_new(arguments, "window", %{"width" => 1280, "height" => 800}), else: arguments
   end
 
   defp started(context, product \\ web("Web"), options \\ []) do
@@ -121,6 +130,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       FakeAdapter.scripted([
         {"hello", {:result, FakeAdapter.hello()}},
         {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
         {"menu_bar", {:error, :gap, "web has no menu bar"}}
       ])
 
@@ -142,6 +152,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       FakeAdapter.scripted([
         {"hello", {:result, FakeAdapter.hello(capabilities)}},
         {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
         {"appearance", {:error, :gap, "this browser cannot reduce motion"}},
         {"appearance", {:error, :gap, "the app cannot be dark"}}
       ])
@@ -200,6 +211,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       FakeAdapter.scripted([
         {"hello", {:result, FakeAdapter.hello()}},
         {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
         {"find", {:result, %{"elements" => List.duplicate(hidden, Protocol.find_limit()), "more" => true}}}
       ])
 
@@ -215,6 +227,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         fn
           "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
           "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "resize", size, state -> {{:result, size}, state}
           "find", _params, 0 -> {{:error, :timeout, "busy"}, 1}
           "find", _params, 1 -> {{:result, %{"elements" => [element("1:ready")]}}, 2}
         end,
@@ -235,7 +248,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = new_state(context, [app, gallery], %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake})
 
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
-    assert [{"hello", _}, {"start", %{"target" => %{"bundle_id" => "dev.symphony.Symphony.app", "environment" => %{"SYMPHONY_FIXTURE" => "1"}}}}] = FakeAdapter.calls(app_fake)
+    assert [{"hello", _}, {"start", %{"target" => %{"bundle_id" => "dev.symphony.Symphony.app", "environment" => %{"SYMPHONY_FIXTURE" => "1"}}}}, {"resize", _}] = FakeAdapter.calls(app_fake)
 
     {%{}, true, state} = call!(state, "ui_open", %{"component" => "QueueRow", "state" => "dragging"})
     assert [{"hello", _}, {"start", %{"target" => gallery_target}}, {"open", %{"component" => "QueueRow", "state" => "dragging"}}] = FakeAdapter.calls(gallery_fake)
@@ -285,7 +298,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     picks = %{"environment" => "live", "api_fixtures" => "busy", "appearance" => "dark"}
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
 
-    assert [{"hello", _}, {"start", %{"target" => target}}] = FakeAdapter.calls(fake)
+    assert [{"hello", _}, {"start", %{"target" => target}}, {"resize", %{"width" => 1280, "height" => 800}}] = FakeAdapter.calls(fake)
     # The folder a directory setting names rides as an absolute path, as app.env's do; the
     # settings' variables override app.env's.
     assert target["environment"] == %{"API_FIXTURES" => Path.join(context.workspace, "fixtures/director/busy"), "CONTROL_URL" => "http://127.0.0.1:8090"}
@@ -294,29 +307,120 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     # The same settings answer the running app's status; other settings are refused until it stops.
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
-    {%{"error" => %{"code" => "app_running"}}, false, state} = call!(state, "ui_start_app")
+    {%{"error" => %{"code" => "app_running"}}, false, state} = call!(state, "ui_start_app", %{"settings" => %{"appearance" => "dark"}})
 
     # The launch setting wins over the system's appearance: the other mode starts the app again in it.
     {%{"mode" => "dark"} = same, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
     refute Map.has_key?(same, "restarted")
     {%{"mode" => "light", "restarted" => restarted}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
     assert restarted =~ "started again with the launch setting appearance light"
-    assert [{"appearance", _dark}, {"stop", _}, {"start", %{"target" => light}}, {"appearance", %{"mode" => "light"}}] = fake |> FakeAdapter.calls() |> Enum.take(-4)
+    assert [{"appearance", _dark}, {"stop", _}, {"start", %{"target" => light}}, {"resize", size}, {"appearance", %{"mode" => "light"}}] = fake |> FakeAdapter.calls() |> Enum.take(-5)
+    assert size == %{"width" => 1280, "height" => 800}, "started again, it keeps the size it had"
     assert light == %{target | "launch_arguments" => ["--appearance", "light"]}
     picks = %{picks | "appearance" => "light"}
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_appearance", %{"mode" => "sepia"})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark", "look" => "page"})
     {_stopped, true, state} = call!(state, "ui_stop_app")
-    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => %{"environment" => "fixture"}})
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => %{"environment" => "fixture", "appearance" => "dark"}})
     assert {"start", %{"target" => %{"environment" => %{"API_FIXTURES" => "base"}} = plain}} = fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "start")) |> List.last()
-    refute Map.has_key?(plain, "launch_arguments")
+    assert plain["launch_arguments"] == ["--appearance", "dark"]
 
     {%{"error" => %{"code" => "invalid_params", "detail" => "speed is not a launch setting of Symphony.app: it takes `api_fixtures`, `appearance`, `environment`"}}, false, state} =
       call!(state, "ui_start_app", %{"settings" => %{"speed" => "fast"}})
 
     {%{"error" => %{"code" => "invalid_params", "detail" => "settings is an object of launch settings by name"}}, false, _state} =
       call!(state, "ui_start_app", %{"settings" => ["live"]})
+  end
+
+  describe "the size an app opens at" do
+    @sizes %{"minimum" => {1440, 900}, "desktop" => {2460, 1360}}
+
+    defp sized_app(extra \\ []), do: desktop("app", ui: struct!(%Ui{target: %{bundle_id: "dev.symphony.app"}, window_sizes: @sizes}, extra))
+
+    defp refusal!(state, arguments) do
+      {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_start_app", arguments)
+      detail
+    end
+
+    test "is named by whoever starts it: a size it declares or one in px, set before the start answers", context do
+      fake = fixture(context)
+      state = new_state(context, [sized_app()], %{"app" => fake})
+      {%{"state" => "running", "window" => window} = started, true, state} = call!(state, "ui_start_app", %{"window" => "desktop"})
+      assert window == %{"width" => 2460, "height" => 1360}
+      refute Map.has_key?(started, "window_note")
+      {%{"window" => window}, true, _state} = call!(state, "ui_start_app", %{"window" => %{"width" => 1600, "height" => 1000}})
+      assert window == %{"width" => 1600, "height" => 1000}
+    end
+
+    test "missing or unknown is refused with the app's sizes and a call that works, and nothing starts", context do
+      state = new_state(context, [sized_app()], %{})
+      sizes = "app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or give {width, height} in px."
+
+      assert refusal!(state, %{"window" => nil}) ==
+               "`window` is missing: whoever opens the app says at what size, and there is no default. Nothing was started. #{sizes} " <>
+                 ~s|For example ui_start_app {"product":"app","window":"minimum"}.|
+
+      assert refusal!(state, %{"window" => "huge"}) =~ "`window` is \"huge\", which is not a size app declares. Nothing was started. #{sizes}"
+
+      for wrong <- [%{"width" => 1440}, %{"width" => 10, "height" => 900}, %{"width" => 1440.5, "height" => 900}, 1440] do
+        assert refusal!(state, %{"window" => wrong}) =~ "not a size: {width, height}, two whole numbers of px from 100 to 16384."
+      end
+
+      only = desktop("app", ui: %Ui{window_sizes: %{"wide" => {2000, 1000}}})
+      assert refusal!(new_state(context, [only], %{}), %{"window" => nil}) =~ ~s|{"product":"app","window":"wide"}|
+      plain = refusal!(new_state(context, [web("Web")], %{}), %{"window" => "minimum"})
+      assert plain =~ "Web declares no sizes (ui.window_sizes in .symphony/manifest.yml): give {width, height} in px."
+      assert plain =~ ~s|"window":{"height":900,"width":1440}|
+      refute_received {:opened, _product}
+    end
+
+    test "and the appearance, for an app that declares it, are refused together", context do
+      appearance = %{description: "Light or dark", values: nil, pattern: "light|dark", directory: nil, effect: nil}
+      app = sized_app(launch_settings: %{"appearance" => appearance})
+      detail = refusal!(new_state(context, [app], %{}), %{"window" => nil})
+      assert detail =~ "`window` is missing"
+      assert detail =~ "`settings` names no `appearance`: the app declares it, and there is no default."
+      assert detail =~ "Its launch settings: `appearance`: Light or dark"
+      assert detail =~ ~s|{"product":"app","settings":{"appearance":"light"},"window":"minimum"}|
+
+      named = refusal!(new_state(context, [app], %{}), %{"window" => "desktop"})
+      refute named =~ "declares `desktop`"
+      assert named =~ ~s|"window":"desktop"|
+      web_dark = web("Web", ui: %Ui{launch_settings: %{"appearance" => appearance}})
+      assert refusal!(new_state(context, [web_dark], %{}), %{}) =~ "names no `appearance`"
+    end
+
+    test "is not a phone's to take", context do
+      ui = %Ui{target: %{app_package: "dev.phone", app_activity: ".Home"}}
+      phone = %Product{name: "phone", kind: :client, platform: :android, ui: ui}
+      fake = fixture(context)
+      detail = refusal!(new_state(context, [phone], %{}), %{"window" => "minimum"})
+      assert detail == "phone has no window of its own to size, so it takes no `window`. Nothing was started. For example ui_start_app {\"product\":\"phone\"}."
+      {started, true, _state} = call!(new_state(context, [phone], %{"phone" => fake}), "ui_start_app")
+      refute Map.has_key?(started, "window")
+      refute "resize" in methods(fake)
+    end
+
+    test "is said as it is when the window could not take it, or cannot be sized", context do
+      opened = fn resizes ->
+        replies = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}} | Enum.map(resizes, &{"resize", &1})]
+        state = new_state(context, [sized_app()], %{"app" => FakeAdapter.scripted(replies)}, window_wait_ms: 60)
+        call!(state, "ui_start_app", %{"window" => "desktop"})
+      end
+
+      no_window = {:error, :not_found, "no window yet"}
+      # An app may answer before it shows its window: it is asked again.
+      {started, true, _state} = opened.([no_window, {:result, %{"width" => 2460, "height" => 1300}}])
+      assert started["window"] == %{"width" => 2460, "height" => 1300}
+      assert started["window_asked"] == %{"width" => 2460, "height" => 1360}
+      assert started["window_note"] == "the window could not take the size asked, 2460x1360 px: it is 2460x1300"
+
+      {%{"error" => %{"code" => "app_crashed", "detail" => detail}}, false, _state} = opened.([{:error, :app_crashed, "it quit"}])
+      assert detail == "app started, and its window could not be made 2460x1360 px: it quit"
+      {%{"error" => %{"code" => "not_found"}}, false, _state} = opened.(List.duplicate(no_window, 10))
+      {%{"gap" => "ui_resize"}, true, _state} = opened.([{:error, :gap, "a fixed window"}])
+    end
   end
 
   test "a web app starts on the route a launch setting picks", context do
@@ -327,7 +431,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = new_state(context, [product], %{"Web" => fake})
 
     {%{"state" => "running"}, true, _state} = call!(state, "ui_start_app", %{"settings" => %{"page" => "new"}})
-    assert [{"hello", _}, {"start", %{"target" => %{"start_route" => "/surveys/new", "base_url" => "http://fixture.test"}}}] = FakeAdapter.calls(fake)
+    assert [{"hello", _}, {"start", %{"target" => %{"start_route" => "/surveys/new", "base_url" => "http://fixture.test"}}}, {"resize", _}] = FakeAdapter.calls(fake)
   end
 
   test "a catalog on another host is refused cross_host; a catalog the product draws opens on it; no catalog is a gap", context do
@@ -388,7 +492,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = new_state(context, [product], %{"Web" => fake}, head_tree: fn _workspace -> {:ok, Agent.get(tree, & &1)} end)
     {_status, true, state} = call!(state, "ui_start_app")
     # The adapter is told where each build's artifact is, in the workspace.
-    assert [{"hello", _}, {"start", %{"target" => %{"builds" => builds}}}] = FakeAdapter.calls(fake)
+    assert [{"hello", _}, {"start", %{"target" => %{"builds" => builds}}}, {"resize", _}] = FakeAdapter.calls(fake)
     assert builds == %{"release-pair" => Path.join(context.workspace, "build/release-pair")}
 
     {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_install", %{"build" => "anything"})
@@ -439,7 +543,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = new_state(context, [product], %{"Gallery" => fake}, head_tree: fn _workspace -> {:ok, "tree"} end)
     {_status, true, _state} = call!(state, "ui_start_app")
 
-    assert [{"hello", _}, {"start", %{"target" => target}}] = FakeAdapter.calls(fake)
+    assert [{"hello", _}, {"start", %{"target" => target}}, {"resize", %{"width" => 1280, "height" => 800}}] = FakeAdapter.calls(fake)
     assert target["app_path"] == Path.join(context.workspace, "build/App.app")
     refute Map.has_key?(target, "build")
     # A value naming a workspace path is made absolute; the build outside the workspace is not offered.
@@ -539,6 +643,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         fn
           "hello", _params, state -> {{:result, FakeAdapter.hello(capabilities)}, state}
           "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "resize", size, state -> {{:result, size}, state}
           "find", _params, state -> {{:later, 200, {:result, %{"elements" => [element("1.1")]}}}, state}
           "read", _params, state -> {{:later, 200, {:result, %{"element" => %{}}}}, state}
         end,
@@ -557,6 +662,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         fn
           "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
           "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "resize", size, state -> {{:result, size}, state}
           "catalog_draw", _params, state -> {{:later, 300, {:error, :not_found, "drawn late: no such entry"}}, state}
           "catalog_list", _params, state -> {{:later, 300, {:result, %{"entries" => []}}}, state}
         end,
@@ -806,7 +912,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     {result, true, state} = call!(state, "ui_key", %{"key" => "Tab", "look" => false})
     refute Map.has_key?(result, "view")
-    {%{"view" => %{"width" => 30, "height" => 40}}, true, _state} = call!(state, "ui_key", %{"key" => "Tab", "look" => "crop", "crop" => region})
+    {%{"view" => %{"picture_size" => %{"width" => 30, "height" => 40}}}, true, _state} = call!(state, "ui_key", %{"key" => "Tab", "look" => "crop", "crop" => region})
     assert [{"key", %{"key" => "Tab"}}, {"look", %{"target" => "crop", "crop" => ^region, "depth" => 4}}] = fake |> FakeAdapter.calls() |> Enum.take(-2)
   end
 
@@ -862,6 +968,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       FakeAdapter.scripted([
         {"hello", {:result, FakeAdapter.hello()}},
         {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
         {"status", {:error, :environment_fault, "the desktop session is locked", "desktop-session"}}
       ])
 
@@ -872,7 +979,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {^fault, true, state} = call!(state, "ui_app_status")
     {^fault, true, state} = call!(state, "ui_app_status")
     {^fault, true, state} = call!(state, "ui_click", %{"target" => %{"point" => %{"x" => 1, "y" => 1}}})
-    assert methods(fake) == ["hello", "start", "status"]
+    assert methods(fake) == ["hello", "start", "resize", "status"]
     assert UiTools.faults(state) == [%{kind: "grant", product: "Web", detail: "the desktop session is locked", grant: "desktop-session"}]
 
     {[%{kind: :fault, label: "Web: the desktop session is locked (missing desktop-session)"}], _state} = UiTools.take_evidence(state)
@@ -923,7 +1030,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "One"})
     {%{"error" => %{"code" => "primary_target_set"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Two"})
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
-    assert methods(fakes["One"]) == ["hello", "start", "status"]
+    assert methods(fakes["One"]) == ["hello", "start", "resize", "status", "resize"]
 
     {%{"state" => "stopped"}, true, state} = call!(state, "ui_stop_app")
     {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_find", %{"test_id" => "save"})
@@ -955,7 +1062,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
     # The target of a web app carries no environment.
-    assert [{"hello", _}, {"start", %{"target" => %{"base_url" => "http://fixture.test", "test_id_attribute" => "data-cy"}}}] = FakeAdapter.calls(fake)
+    assert [{"hello", _}, {"start", %{"target" => %{"base_url" => "http://fixture.test", "test_id_attribute" => "data-cy"}}}, {"resize", _}] = FakeAdapter.calls(fake)
     {%{"state" => "running"}, true, state} = call!(state, "ui_app_status")
 
     {%{"entries" => entries}, true, state} = call!(state, "ui_logs")
@@ -1024,7 +1131,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     gallery_fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:error, :app_crashed, "the gallery quit"}}])
     app = desktop("Symphony.app", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"})
-    app_fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"logs", {:error, :adapter_fault, "no log stream"}}])
+
+    app_fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+        {"logs", {:error, :adapter_fault, "no log stream"}}
+      ])
+
     state = new_state(context, [app, desktop("SymphonyGallery", [])], %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake})
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
     {%{"error" => %{"code" => "app_crashed"}}, false, state} = call!(state, "ui_open", %{"component" => "QueueRow", "state" => "dragging"})
@@ -1155,6 +1270,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         fn
           "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
           "start", _params, state -> {{:result, %{"state" => "running"}}, state}
+          "resize", size, state -> {{:result, size}, state}
           "read", %{"handle" => "a"}, state -> {{:result, %{"element" => frame("a", 0, 0, 100, 20)}}, state}
           "read", %{"handle" => "b"}, state -> {{:result, %{"element" => frame("b", 0, 30, 100, 20)}}, state}
           "read", %{"handle" => _other}, state -> {{:error, :stale, "the view changed"}, state}

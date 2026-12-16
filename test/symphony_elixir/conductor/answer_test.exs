@@ -889,13 +889,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
   describe "a QA check's setting and walked-on state (TP-1673)" do
     @outcome %{"kind" => "outcome", "statement" => "The filter is kept after a reload.", "type" => "test"}
-    @setting %{
-      "source" => "fixture",
-      "fixture" => "macos/Tests/Fixtures/director-app",
-      "page" => %{"view" => "Tickets"},
-      "window" => %{"width_pixels" => 2880, "height_pixels" => 1800},
-      "appearance" => "light"
-    }
+    @setting %{"source" => "fixture", "fixture" => "macos/Tests/Fixtures/director-app", "page" => %{"view" => "Tickets"}, "window" => %{"width" => 1440, "height" => 900}, "appearance" => "light"}
     @walked_on [%{"path" => "priv/qa_seed/symphony/seed.json", "holds" => "present"}, %{"path" => "macos/Tests/Fixtures/director-app/filtered", "holds" => "added"}]
     @qa %{"kind" => "evidence", "statement" => "The list is filtered.", "type" => "qa_step", "action" => "Reload", "expect" => "Filtered", "setting" => @setting, "walked_on" => @walked_on}
 
@@ -906,14 +900,14 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
     defp in_setting(attrs), do: Map.put(@qa, "setting", Map.merge(@setting, attrs))
 
-    test "Grooming's QA check holds both as data: closed values, pixels and repo-relative paths" do
+    test "Grooming's QA check holds both as data: closed values, px and repo-relative paths" do
       assert {:ok, %{plan: %{checks: [_outcome, qa]}}} = placed_plan(@qa)
 
       assert qa.setting == %{
                source: "fixture",
                fixture: "macos/Tests/Fixtures/director-app",
                page: %{view: "tickets"},
-               window: %{width_pixels: 2880, height_pixels: 1800},
+               window: %{width: 1440, height: 900},
                appearance: "light"
              }
 
@@ -921,8 +915,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
       live = @setting |> Map.delete("fixture") |> Map.merge(%{"source" => "live", "page" => %{"view" => " home "}, "unknown" => 1})
       assert {:ok, %{plan: %{checks: [_outcome, %{setting: setting}]}}} = placed_plan(Map.put(@qa, "setting", live))
-      window = %{width_pixels: 2880, height_pixels: 1800}
-      assert setting == %{source: "live", page: %{view: "overview"}, window: window, appearance: "light"}
+      assert setting == %{source: "live", page: %{view: "overview"}, window: %{width: 1440, height: 900}, appearance: "light"}
     end
 
     test "a QA check about a ticket's page names the ticket as data, alone or over a page of the window (TP-1695)" do
@@ -965,11 +958,11 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
             {in_setting(%{"fixture" => " "}), "`plan.checks[2].setting.fixture` must be the repo-relative path"},
             {in_setting(%{"source" => "live"}), "`plan.checks[2].setting.fixture` must be left out: the `source` is \"live\""},
             {in_setting(%{"page" => " "}), "`plan.checks[2].setting.page` must name where the walk starts"},
-            {in_setting(%{"window" => nil}), "`plan.checks[2].setting.window` must be an object holding the window's `width_pixels` and `height_pixels`"},
-            {in_setting(%{"window" => %{"width" => 1440, "height" => 900}}), "`plan.checks[2].setting.window` must be an object holding the window's `width_pixels` and `height_pixels`"},
-            {in_setting(%{"window" => %{"width_pixels" => 200, "height_pixels" => 1800}}), "`plan.checks[2].setting.window.width_pixels` must be a whole number of pixels from 640 to #{max}"},
-            {in_setting(%{"window" => %{"width_pixels" => 2880, "height_pixels" => max + 1}}), "`plan.checks[2].setting.window.height_pixels` must be a whole number of pixels"},
-            {in_setting(%{"window" => %{"width_pixels" => 2880.5, "height_pixels" => 1800}}), "`plan.checks[2].setting.window.width_pixels` must be a whole number of pixels"},
+            {in_setting(%{"window" => nil}), "`plan.checks[2].setting.window` must be an object holding the `width` and the `height`, in px"},
+            {in_setting(%{"window" => %{"width" => 1440}}), "`plan.checks[2].setting.window` must be an object holding the `width` and the `height`"},
+            {in_setting(%{"window" => %{"width" => 100, "height" => 900}}), "`plan.checks[2].setting.window.width` must be a whole number of px from 320 to #{max}"},
+            {in_setting(%{"window" => %{"width" => 1440, "height" => max + 1}}), "`plan.checks[2].setting.window.height` must be a whole number of px"},
+            {in_setting(%{"window" => %{"width" => 1440.5, "height" => 900}}), "`plan.checks[2].setting.window.width` must be a whole number of px"},
             {in_setting(%{"appearance" => "sepia"}), "`plan.checks[2].setting.appearance` must be one of light, dark"}
           ] do
         assert {:error, refused} = placed_plan(qa)

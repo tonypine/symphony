@@ -90,11 +90,12 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
   end
 
   describe "the Mac driver's tools" do
-    test "a build starts the app in its default settings once, then stops it; a start that fails is the build's failure", ctx do
+    test "a build starts the app at the QA target once, then stops it; a start that fails is the build's failure", ctx do
       driver = driver(ctx, %{"ui_start_app" => [{:ok, %{"state" => "running"}}, {:error, "app_not_started", "the build failed: exit 65"}]}, product: "Symphony.app")
 
       assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}
-      assert [{:head, true, "ui_start_app", %{"product" => "Symphony.app"}}, {:head, true, "ui_stop_app", %{}}] = calls()
+      at_target = %{"product" => "Symphony.app", "window" => %{"width" => 1400, "height" => 900}, "settings" => %{"appearance" => "dark"}}
+      assert [{:head, true, "ui_start_app", ^at_target}, {:head, true, "ui_stop_app", %{}}] = calls()
       assert QaStepDriver.launched_pids(driver) == []
 
       assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 1, "output" => "app_not_started: the build failed: exit 65"}}
@@ -126,7 +127,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       no_base = fn _checkout -> {:error, :no_base} end
       options = [ui_sessions: sessions, target: {1400, 900}, appearance: "dark", workspace: ctx.workspace]
-      options = Keyword.put(options, :open_base, no_base)
+      options = Keyword.merge(options, launch_settings: [], open_base: no_base)
       {:ok, driver} = QaStepDriver.start_link(options)
 
       assert {:ok, %{"exit_status" => 1, "output" => "adapter_fault: " <> _detail}} = QaStepDriver.call_tool(driver, "qa_build", %{})
@@ -141,12 +142,25 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       arguments = %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "appearance" => "light", "page" => "inbox", "ticket" => ""}
       assert QaStepDriver.call_tool(driver, "qa_launch_app", arguments) == {:ok, %{"pid" => 1, "root" => 1, "environment" => "fixture"}}
-      assert [{:head, true, "ui_stop_app", %{}}, {:head, true, "ui_start_app", %{"settings" => %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "page" => "inbox"}}}] = calls()
+
+      assert [
+               {:head, true, "ui_stop_app", %{}},
+               {:head, true, "ui_start_app",
+                %{"settings" => %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "page" => "inbox"}, "window" => %{"width" => 1400, "height" => 900}}}
+             ] = calls()
+
       assert QaStepDriver.launched_pids(driver) == [1]
       assert QaStepDriver.running_pids(driver) == [1]
 
-      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:ok, %{"pid" => 2, "root" => 1}}
-      assert [{:head, true, "ui_app_status", _}, {:head, true, "ui_stop_app", %{}}, {:head, true, "ui_start_app", %{"settings" => %{}}}] = calls()
+      setting = %{"width" => 800, "height" => 600}
+      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{"window" => setting}) == {:ok, %{"pid" => 2, "root" => 1}}
+      assert [{:head, true, "ui_app_status", _}, {:head, true, "ui_stop_app", %{}}, {:head, true, "ui_start_app", %{"settings" => %{}, "window" => ^setting}}] = calls()
+
+      # An app with no window of its own is started with none, and its catalog drawn at no width.
+      phone = driver(ctx, %{}, target: nil)
+      assert {:ok, %{"pid" => 1}} = QaStepDriver.call_tool(phone, "qa_launch_app", %{})
+      assert [{:head, true, "ui_stop_app", %{}}, {:head, true, "ui_start_app", started}] = calls()
+      refute Map.has_key?(started, "window")
     end
 
     test "a launch that fails answers the tool's error, with no app running", ctx do
@@ -158,15 +172,6 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert QaStepDriver.call_tool(other, "qa_launch_app", %{}) == {:error, {:qa_tool, "environment_fault", ~s({"code":"no_display"})}}
       assert QaStepDriver.launched_pids(driver) == []
       assert QaStepDriver.running_pids(driver) == []
-    end
-
-    test "a resize sets the size asked, or the QA target's", ctx do
-      driver = driver(ctx, %{"ui_resize" => [{:ok, %{"width" => 1400}}, {:gap, %{"gap" => "ui_resize", "reason" => "fixed size"}}]})
-
-      assert QaStepDriver.call_tool(driver, "qa_resize_window", %{"pid" => 1}) == {:ok, %{"width" => 1400}}
-      assert [{:head, true, "ui_resize", %{"width" => 1400, "height" => 900}}] = calls()
-      assert QaStepDriver.call_tool(driver, "qa_resize_window", %{"width" => 800, "height" => 600}) == {:error, {:qa_tool, "gap", "ui_resize: fixed size"}}
-      assert [{:head, true, "ui_resize", %{"width" => 800, "height" => 600}}] = calls()
     end
 
     test "a check is healthy while the app runs; else its detail and crash reports are the problems", ctx do
@@ -222,7 +227,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       assert {:ok, %{"exit_status" => 0}} = QaStepDriver.call_tool(driver, "qa_build", %{})
       assert [{:head, true, "ui_start_app", %{"product" => "Symphony.app"} = build}, {:head, true, "ui_stop_app", %{}}] = calls()
-      assert map_size(build) == 1
+      assert build["settings"] == %{}
 
       assert {:ok, %{"pid" => 1}} = QaStepDriver.call_tool(driver, "qa_launch_app", %{"page" => "home"})
       assert [{:head, true, "ui_stop_app", %{}}, {:head, true, "ui_start_app", %{"product" => "Symphony.app", "settings" => %{"page" => "home"}}}] = calls()
@@ -308,7 +313,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       # Nothing Symphony drew is kept as the pass's evidence.
       assert Enum.all?(recorded, fn {_label, kept?, _name, _arguments} -> not kept? end)
       assert {:head, false, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 1400, "appearance" => "dark"}} in recorded
-      assert {:base, false, "ui_start_app", %{"product" => "Symphony.app"}} in recorded
+      at_target = %{"product" => "Symphony.app", "window" => %{"width" => 1400, "height" => 900}, "settings" => %{"appearance" => "dark"}}
+      assert {:base, false, "ui_start_app", at_target} in recorded
       # Both catalogs are listed on the pass's product, the change's and the base's.
       assert {:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
       assert {:base, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded

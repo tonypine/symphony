@@ -180,7 +180,7 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
 
     try do
-      assert {false, _started} = answer.(1, "ui_start_app", %{})
+      assert {false, _started} = answer.(1, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
       assert {true, text} = answer.(2, "ui_look", %{})
       assert Jason.decode!(text)["error"]["detail"] =~ "`target` is missing: every picture says what it shows."
       assert {true, text} = answer.(3, "ui_click", %{"target" => %{"test_id" => "save"}, "look" => true})

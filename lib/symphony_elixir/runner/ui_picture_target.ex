@@ -14,7 +14,7 @@ defmodule SymphonyElixir.Runner.UiPictureTarget do
   @sides ~w(x y width height)
 
   @guide "`window`: the app as a user sees it, with its open sheets and menus; the usual choice, and QA evidence. " <>
-           "`crop`: one detail at full resolution, with its region in `crop`: {x, y, width, height}, in pixels of the screen as elements' frames are. " <>
+           "`crop`: one detail at full resolution, with its region in `crop`: {x, y, width, height}, in px as elements' frames are. " <>
            "`screen`: everything on the screen, only when what is outside the app's window matters."
 
   @doc "The targets, the usual one first."

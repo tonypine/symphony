@@ -26,7 +26,7 @@ defmodule SymphonyElixir.RepoManifest do
 
   alias SymphonyElixir.{Config, GitConfigCommands, RunKind}
   alias SymphonyElixir.RemoteRuns.RepoClone
-  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade}
+  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade, WindowSizes}
 
   @manifest_path ".symphony/manifest.yml"
   @coding_kinds RunKind.coding_kinds()
@@ -278,6 +278,7 @@ defmodule SymphonyElixir.RepoManifest do
     with :ok <- test_id_attributes(document),
          :ok <- validate(document, 7),
          :ok <- launch_settings(document),
+         :ok <- window_sizes(document),
          :ok <- map_rules(document),
          do: {:ok, build(document)}
   end
@@ -307,6 +308,18 @@ defmodule SymphonyElixir.RepoManifest do
   end
 
   defp launch_settings(_document), do: :ok
+
+  defp window_sizes(document) do
+    windowed = Enum.map(WindowSizes.platforms(), &Atom.to_string/1)
+
+    problems =
+      for {part, index} <- Enum.with_index(document["parts"] || []),
+          {platform, %{"window_sizes" => _sizes}} <- Enum.sort(part["ui"] || %{}),
+          platform not in windowed,
+          do: "#/parts/#{index}/ui/#{platform}/window_sizes: only a #{Enum.join(windowed, " or ")} app has a window of its own to size"
+
+    if problems == [], do: :ok, else: {:error, {:invalid, problems}}
+  end
 
   defp launch_setting_problems(setting, platform) do
     effects = [setting["effect"] | Map.values(setting["values"] || %{})]

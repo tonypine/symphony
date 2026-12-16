@@ -2655,8 +2655,11 @@ The QA agent:
   that appearance, a small window or a specific size, or the change is to how the app adapts to
   them). `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
-- Sizes, frames and distances MUST reach and leave an agent in pixels of the screen; only a UI adapter
-  converts them from its platform's unit, and a look answers how many pixels that unit takes.
+- Sizes, frames and distances MUST reach and leave an agent in the px the app is laid out in, on every
+  platform; a picture keeps the screen's full resolution and MUST state its density and size apart.
+- `ui_start_app` MUST be told the window's size, for a product with a window of its own, and the
+  appearance, for one that declares it. It MUST refuse a call that names none before anything
+  starts, naming the sizes the product declares, and MUST answer the size the window has.
 - A picture MUST name what it shows: the app's `window`, a `crop` or the whole `screen`. A call that
   names none MUST be refused before anything is done, in words that name the choices; a window's
   picture MUST say what the app has open that it leaves out.

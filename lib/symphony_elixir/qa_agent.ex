@@ -169,7 +169,7 @@ defmodule SymphonyElixir.QaAgent do
                      "findings": [
                        {
                          "step": "<the step it was found on>",
-                         "viewport": "<the window size it shows at, in pixels, when it is about layout>",
+                         "viewport": "<the window size it shows at, in px, when it is about layout>",
                          "expected": "<what the ticket says should happen>",
                          "actual": "<what happened instead>",
                          "evidence": ["{{evidence_entry}}"]
@@ -330,24 +330,24 @@ defmodule SymphonyElixir.QaAgent do
                   "lib/symphony_elixir/qa_agent.ex: the QA target",
                   """
 
-                  The QA target: {{appearance}} appearance, a window of {{target}} pixels.
-                  - `ui_start_app` draws the app {{appearance}} when you name no `appearance`; its launch
-                    settings open a page of its window. After each start, once the window shows and before the
-                    first step, call `ui_resize` with `width` {{target_width}} and `height` {{target_height}}, and
-                    read the size it answers. Every step, picture and design check runs there; name the
-                    size in each step's `viewport`, and the report names it.
-                  - Every size, frame and distance the tools take and answer is in pixels of the screen. The QA
-                    screen shows {{pixels_per_point}} pixels per point, the unit a Mac app and its design documents are
-                    written in: multiply a value a design gives in points by {{pixels_per_point}} before you
-                    compare it with a frame or `ui_measure`, and report pixels.
+                  The QA target: {{appearance}} appearance, a window of {{target}} px.
+                  - Start the app at it, every time: `ui_start_app` with `window` {"width": {{target_width}},
+                    "height": {{target_height}}} and `appearance` "{{appearance}}" in its `settings`. Neither has a
+                    default; a start that names none is refused. Its answer's `window` is the size the window
+                    has. Every step, picture and design check runs there; name the size in each step's
+                    `viewport`, and the report names it.
+                  - Every size, frame and distance the tools take and answer is in px, the unit the app is laid
+                    out in and its designs are written in: compare a design's value as it is. Take coordinates
+                    from frames, never by measuring the picture file, which keeps the screen's full resolution
+                    (`pixel_density` of its pixels to a px).
                   - Judge nothing else unless the ticket is about it: only when its ask or plan names
                     {{other_appearance}} mode, a small window or a specific size, or the change is to
                     how the app adapts to its appearance or window size, launch in that appearance too
-                    (`appearance`) or resize to that size too (`width` and `height`), and say so in the step.
+                    (`appearance`) or at that size too (`window`), and say so in the step.
                   {{page_checks}}
                   """,
                   PromptTerms.terms(),
-                  keep: ~w(appearance target target_width target_height pixels_per_point other_appearance page_checks)
+                  keep: ~w(appearance target target_width target_height other_appearance page_checks)
                 )
 
   # The rules a session judges every page by, at the target or in its step's setting.
@@ -382,7 +382,6 @@ defmodule SymphonyElixir.QaAgent do
         |> String.replace("{{target}}", "#{ww}×#{wh}")
         |> String.replace("{{target_width}}", to_string(ww))
         |> String.replace("{{target_height}}", to_string(wh))
-        |> String.replace("{{pixels_per_point}}", to_string(PlaybookSettings.pixels_per_point()))
         |> String.replace("{{other_appearance}}", other_appearance(appearance))
         |> String.replace("{{page_checks}}\n", @page_checks)
     end

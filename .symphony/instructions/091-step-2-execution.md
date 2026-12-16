@@ -78,7 +78,7 @@ In this repository, a Director state fixture (a directory under `macos/Tests/Fix
 
 Apply this whenever a ticket adds or changes a screen or pane.
 
-- Viewports are inputs to any layout change; the repo's `WORKFLOW.md` names them with a goal each: `functional` (every control reachable; scroll and collapse allowed; nothing clipped) or `optimize` (use the space). Where a repo names none, the macOS app's QA target window (5120×2880 pixels by default) is the functional viewport. Sizes are in pixels of the QA screen, which shows 2 pixels per point, the unit SwiftUI and the design documents use.
+- Viewports are inputs to any layout change; the repo's `WORKFLOW.md` names them with a goal each: `functional` (every control reachable; scroll and collapse allowed; nothing clipped) or `optimize` (use the space). Where a repo names none, the macOS app's QA target window (2560×1440 px by default) is the functional viewport.
 - Design before code, recorded in a `note` with `ticket_record`:
   1. Layout: the top-level sections and, per viewport, what shows, what collapses, what scrolls, what hides. Persistent chrome (navigation, side panels, detail panes) is part of the budget: when one opens, content gives way by a mechanism, never by being pushed off-screen or truncated to unreadability.
   2. Each section designed on its own, then reviewed together.

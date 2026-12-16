@@ -142,7 +142,7 @@ Write your answer as one JSON object and nothing else:
       {"id": "<as above>", "kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step",
        "state": "<the app state it needs>", "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
-                   "window": {"width_pixels": <whole pixels, 640 to 16384>, "height_pixels": <whole pixels, 640 to 16384>}, "appearance": "light" or "dark"},
+                   "window": {"width": <whole px, 320 to 8192>, "height": <whole px, 320 to 8192>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
        "part": "<the client of the repository's map it drives>", "platform": "<one of that client's platforms>"}
     ],

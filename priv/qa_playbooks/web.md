@@ -16,7 +16,8 @@ QA does three things, in this order: (a) the walkthrough steps marked `Proved by
 drive them), steps 1 to 4 below; (b) the `Design check` of every UI deliverable, by sight, in light
 and dark (step 5); (c) the console check (step 6).
 
-1. Run `ui_start_app`, then `ui_open` with the route the step needs (`route: "/"` for the home
+1. Run `ui_start_app` with `window`, the size the page opens at: one the product declares, or
+   `{"width": ..., "height": ...}` in px, the design's when it names one; there is no default. Then `ui_open` with the route the step needs (`route: "/"` for the home
    page). A page that does not load (connection refused, a 500, a blank body) is a failing step;
    quote what `ui_look` or `ui_logs` shows.
 2. Follow the ticket's `## User walkthrough` step by step. When there is no walkthrough, open each
@@ -37,13 +38,13 @@ and dark (step 5); (c) the console check (step 6).
    step's `evidence`. A picture says what it shows; there is no default: `target: "window"` is the
    page in the browser's viewport, `target: "crop"` with `crop` (`x`, `y`, `width`, `height`) one
    region for a detail. The browser runs with no screen around it, so `screen` is not offered. Every
-   size and frame is in pixels of the picture; `pixels_per_unit` is how many a CSS pixel takes, so
-   multiply a length the design gives in CSS pixels by it before you compare.
+   size and frame is in CSS px, as the design's are: compare them as they are. Take coordinates from
+   frames, never by measuring the picture file (`pixel_density` of its pixels to a px).
 5. **Design check.** For every page, dialog or panel the change adds or changes, judge it by sight
    in light and in dark against its design: the ticket's or the parent's Screens (named under
    "Design" above), then `docs/design/design-system.md` alone when no Screens cover it.
    - Size: when the design names a viewport size, set it with `ui_resize` (`width`, `height`, in
-     pixels: the design's CSS pixels times `pixels_per_unit`) before the pictures.
+     px) before the pictures.
    - Appearance: the browser starts light. Switch to dark with the page's own theme control when it
      has one; otherwise `ui_appearance` with `mode: "dark"`, and `mode: "light"` to go back. When
      the page has no dark appearance (no theme control, and nothing changes in dark), dark is not

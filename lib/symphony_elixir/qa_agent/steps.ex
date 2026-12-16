@@ -24,8 +24,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     proved as recorded, with nothing read from CI;
   - `symphony:qa_build`: `qa_build`, the app Symphony built for the commit; a build that failed
     fails the step;
-  - `symphony:qa_launch`: `qa_launch_app` on the default fixtures, in the QA target's appearance,
-    and `qa_resize_window` to its window size, then `qa_check_app` once the app had a moment to
+  - `symphony:qa_launch`: `qa_launch_app` on the default fixtures, at the QA target's window
+    size and in its appearance, then `qa_check_app` once the app had a moment to
     start; an app that is not healthy fails the step, and the agent steps between it
     and the quit step are skipped. It is the pass's health check of the app: each session that
     drives the app gets its own launch (below). It always runs: a pass with nothing on screen to
@@ -90,7 +90,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   (`SymphonyElixir.QaPages.start/1`: a page of the window as `page`, a ticket as `ticket`,
   both for a ticket's page over a page), opened at launch, and a plan's free text from before it
   read into it, else said not opened;
-  then `qa_resize_window` to its window size. Any other session gets the default launch at the QA
+  and its window size (`window`). Any other session gets the default launch at the QA
   target, and its prompt says to relaunch with its brief's `launch` when that names another state. Then `qa_check_app`, and the session's prompt names the app's PID only when the driver
   reports it running at that moment, with the setting it is in; a launch
   that failed, or an app that is not running, is said with why, and no PID is given. A session in
@@ -204,16 +204,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
                         "{{health}}{{relaunch}}",
                     launch_failed:
                       "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
-                        "Start it with `ui_start_app` in the step's launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
+                        "Start it with `ui_start_app` at the step's window size (`window`) and in its launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
                     not_launched: "The app: Symphony has not started it for this step; start it with `ui_start_app` when the step needs it.",
                     relaunch_by_brief:
                       "When your brief's `launch` (in the design check, the briefs' fixtures) names another state " <>
                         "(`api_fixtures`, `environment`, a page, an appearance or a window size), stop it with `ui_stop_app` and call " <>
-                        "`ui_start_app` with those launch settings, then `ui_resize` to the brief's size when it names one. " <>
+                        "`ui_start_app` with those launch settings, the window size (`window`) and the appearance named: the brief's, or the QA target's. " <>
                         "Otherwise use it as it is and open the page the step needs.",
                     relaunch_in_setting:
                       "Use it as it is: do not stop and restart it to reach this setting. Restart it only for what the setting does not state " <>
-                        "(another appearance or size in `also`), with `ui_stop_app` and then `ui_start_app` with the step's launch settings.",
+                        "(another appearance or size in `also`), with `ui_stop_app` and then `ui_start_app` with the step's launch settings, its `window` and its `appearance`.",
                     unhealthy: "`ui_app_status` found it unhealthy at start: {{health}}. ",
                     review_answer: "Write a recheck, or the verdict when `qa_verdict` is not available, to `{{path}}`.",
                     no_verdict: "no verdict was recorded with `qa_verdict`, and {{why}}"
@@ -693,15 +693,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  # The app the walk's steps drive, on the default fixtures, in the QA target's appearance (the
-  # driver's default) and sized to its window, checked once it had a moment to start.
+  # The app the walk's steps drive, on the default fixtures, at the QA target's size and in its
+  # appearance (the driver names both), checked once it had a moment to start.
   defp launch(state) do
     with {:ok, %{"pid" => pid} = launched} <- tool(state, "qa_launch_app", %{}),
          :ok <- Process.sleep(Keyword.get(state.opts, :qa_launch_settle_ms, @launch_settle_ms)),
-         {:ok, resized} <- tool(state, "qa_resize_window", %{"pid" => pid}),
          {:ok, health} <- tool(state, "qa_check_app", %{"pid" => pid, "page" => "launch"}) do
       Process.put(@app_key, Map.take(launched, ["pid", "root", "environment"]))
-      output = "Launched: #{Jason.encode!(launched)}\nqa_resize_window: #{Jason.encode!(resized)}\nqa_check_app: #{Jason.encode!(health)}\n"
+      output = "Launched: #{Jason.encode!(launched)}\nqa_check_app: #{Jason.encode!(health)}\n"
       {:ok, {output, if(health["healthy"] == true, do: 0, else: 1)}}
     else
       {:error, error} -> {:ok, {tool_error(error), 1}}
@@ -739,7 +738,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     names = fn key -> Map.get(changes, key, []) end
 
     "Compared the Component Gallery of this change with its base's (commit #{String.slice(to_string(changes["base"]), 0, 12)}), " <>
-      "drawn at the QA target (#{changes["appearance"]}, #{changes["width"]} pixels wide): #{length(names.("changed"))} changed, " <>
+      "drawn at the QA target (#{changes["appearance"]}, #{changes["width"]} px wide): #{length(names.("changed"))} changed, " <>
       "#{length(names.("new"))} new, #{length(names.("removed"))} removed, #{length(names.("same"))} the same.\n" <>
       Enum.map_join(names.("files"), "", &"- #{&1}\n") <>
       if(names.("removed") == [], do: "", else: "Removed, not judged:\n" <> Enum.map_join(names.("removed"), "", &"- #{&1}\n"))
@@ -790,7 +789,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     with {:ok, %{"pid" => pid} = launched} <- tool(state, "qa_launch_app", args),
          :ok <- Process.sleep(Keyword.get(state.opts, :qa_launch_settle_ms, @launch_settle_ms)),
-         {:ok, _resized} <- tool(state, "qa_resize_window", resize_args(pid, setting)),
          {:ok, health} <- tool(state, "qa_check_app", %{"pid" => pid, "page" => "launch"}),
          :ok <- running(state, pid, health) do
       {:launched, %{pid: pid, root: Map.get(launched, "root", 1), setting: setting, page: start_phrase(state, page), health: health}}
@@ -817,6 +815,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         %{source: "fixture", fixture: fixture} -> %{"environment" => "fixture", "api_fixtures" => fixture}
       end
       |> Map.put("appearance", setting.appearance)
+      |> Map.merge(window_args(setting.window))
       |> Map.merge(page_args(page))
 
     {args, page}
@@ -833,8 +832,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp page_args(nil), do: %{}
 
-  defp resize_args(pid, %{window: %{width_pixels: width, height_pixels: height}}), do: %{"pid" => pid, "width" => width, "height" => height}
-  defp resize_args(pid, nil), do: %{"pid" => pid}
+  defp window_args(%{width: width, height: height}), do: %{"window" => %{"width" => width, "height" => height}}
 
   # Only an app the driver reports running at this moment is handed to the session.
   defp running(state, pid, health) do
@@ -1689,9 +1687,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "so Symphony launched it as it launches by default."
   end
 
-  defp where_text(%{setting: %{window: %{width_pixels: width, height_pixels: height}} = setting, page: page}) do
+  defp where_text(%{setting: %{window: %{width: width, height: height}} = setting, page: page}) do
     "in this step's setting: #{source_text(setting)}, #{page_text(page, Map.get(setting, :page))}, #{setting.appearance} appearance, " <>
-      "its window at #{width}×#{height} pixels."
+      "its window at #{width}×#{height} px."
   end
 
   # A session with no setting from the plan reaches its state from its brief, as before; a session
@@ -1774,11 +1772,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # Where the plan walks a step (its check's `setting`, in the fixed shape the Conductor's answer
   # validates), given as facts the plan's briefs use as they are.
-  defp setting_fact(state, %{setting: %{source: _source, window: %{width_pixels: width, height_pixels: height}, appearance: appearance} = setting}) do
+  defp setting_fact(state, %{setting: %{source: _source, window: %{width: width, height: height}, appearance: appearance} = setting}) do
     page = Map.get(setting, :page)
 
     "Setting (from the plan; use it as given): " <>
-      Enum.join([source_fact(setting), "page: #{page_fact(state, page)}", "window: #{width}×#{height} pixels", "appearance: #{appearance}"], "; ")
+      Enum.join([source_fact(setting), "page: #{page_fact(state, page)}", "window: #{width}×#{height} px", "appearance: #{appearance}"], "; ")
   end
 
   defp setting_fact(_state, _step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."

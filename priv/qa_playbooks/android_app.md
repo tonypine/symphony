@@ -44,8 +44,8 @@ and dark (step 6); (c) the device checks: back, the keyboard action and rotation
 5. Take a `ui_look` of every step you judge; an action that changes the UI answers the view it
    left when given `look: "window"`. A picture says what it shows; there is no default. An app fills
    the device's screen, so `target: "window"` and `target: "screen"` both show all of it, system bars
-   included; `target: "crop"` with `crop` (`x`, `y`, `width`, `height`, in pixels) shows one region
-   for a detail. Every size and frame is in pixels.
+   included; `crop` is not offered. Every size and frame is in px, the unit the app is laid out in.
+   Take coordinates from frames, never by measuring the picture file.
 6. **Design check.** For every screen, dialog or sheet the change adds or changes, judge it by
    sight in light and in dark against its design: the ticket's or the parent's Screens (named
    under "Design" above), then `docs/design/design-system.md` alone when no Screens cover it.

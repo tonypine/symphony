@@ -18,8 +18,6 @@ defmodule SymphonyElixir.QaPages do
   `:unknown`, no start place: that walk opens the app on its first page.
   """
 
-  alias SymphonyElixir.PlaybookSettings
-
   @pages [
     {"inbox", "Inbox"},
     {"overview", "Home"},
@@ -125,28 +123,21 @@ defmodule SymphonyElixir.QaPages do
   def start(_page), do: nil
 
   @doc """
-  A plan check's `setting` as plans write it now: its `page` read into a start place (`start/1`),
-  since a stored setting's may be free text, and its `window` in pixels, since a stored one's may be
-  in points (`SymphonyElixir.PlaybookSettings.window_pixels/1`). A page that names nowhere, and
-  anything not a setting, is left as it is.
+  A plan check's `setting` with its `page` read into a start place (`start/1`): a stored setting
+  whose page is free text gives the data. A page that names nowhere, and anything not a setting,
+  is left as it is.
   """
   @spec started(term()) :: term()
   def started(%{} = setting) do
-    setting
-    |> read_field(:page, &start/1)
-    |> read_field(:window, &PlaybookSettings.window_pixels/1)
+    key = if Map.has_key?(setting, "page"), do: "page", else: :page
+
+    case start(Map.get(setting, key)) do
+      nil -> setting
+      start -> Map.put(setting, key, start)
+    end
   end
 
   def started(setting), do: setting
-
-  defp read_field(setting, field, read) do
-    key = if Map.has_key?(setting, Atom.to_string(field)), do: Atom.to_string(field), else: field
-
-    case read.(Map.get(setting, key)) do
-      nil -> setting
-      value -> Map.put(setting, key, value)
-    end
-  end
 
   @doc "How a start place reads to a person: `Tickets`, `SHOP-410's page`, `SHOP-410's page over Tickets`."
   @spec start_text(start()) :: String.t()

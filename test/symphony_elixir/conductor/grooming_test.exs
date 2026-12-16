@@ -97,7 +97,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
               "source" => "fixture",
               "fixture" => "macos/Tests/Fixtures/director-app",
               "page" => %{"view" => "tickets"},
-              "window" => %{"width_pixels" => 5120, "height_pixels" => 2880},
+              "window" => %{"width" => 2560, "height" => 1440},
               "appearance" => "dark"
             },
             "walked_on" => [%{"path" => "macos/Tests/Fixtures/director-app", "holds" => "present"}]
@@ -261,7 +261,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
                source: "fixture",
                fixture: "macos/Tests/Fixtures/director-app",
                page: %{view: "tickets"},
-               window: %{width_pixels: 5120, height_pixels: 2880},
+               window: %{width: 2560, height: 1440},
                appearance: "dark"
              }
 

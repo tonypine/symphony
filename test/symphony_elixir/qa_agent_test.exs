@@ -704,11 +704,11 @@ defmodule SymphonyElixir.QaAgentTest do
       end
 
       prompt = macos_app.(%{})
-      assert prompt =~ "The QA target: dark appearance, a window of 5120×2880 pixels."
-      assert prompt =~ "`ui_start_app` draws the app dark when you name no `appearance`; its launch settings open a page of its window."
-      assert prompt =~ "call `ui_resize` with `width` 5120 and `height` 2880, and read the size it answers."
-      # A design states points: the scale is said once, where the target is.
-      assert prompt =~ "The QA screen shows 2 pixels per point, the unit a Mac app and its design documents are written in: multiply a value a design gives in points by 2"
+      assert prompt =~ "The QA target: dark appearance, a window of 2560×1440 px."
+      assert prompt =~ ~s|`ui_start_app` with `window` {"width": 2560, "height": 1440} and `appearance` "dark" in its `settings`. Neither has a default|
+      # A design states px, the unit the tools take, and the density of the screen is apart.
+      assert prompt =~ "is in px, the unit the app is laid out in and its designs are written in: compare a design's value as it is"
+      refute prompt =~ ~r/\bpt\b/
       assert prompt =~ "only when its ask or plan names light mode, a small window or a specific size"
       assert prompt =~ "On every page the walkthrough visits, call `ui_app_status`"
       assert prompt =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never sleep in your shell."
@@ -721,12 +721,12 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "sizes, gaps and alignments of elements with `ui_measure`"
       refute prompt =~ "Wide pass"
 
-      prompt = macos_app.(%{"window_width_pixels" => 2880, "window_height_pixels" => 1800, "appearance" => "light"})
-      assert prompt =~ "The QA target: light appearance, a window of 2880×1800 pixels."
+      prompt = macos_app.(%{"window_width" => 1440, "window_height" => 900, "appearance" => "light"})
+      assert prompt =~ "The QA target: light appearance, a window of 1440×900 px."
       assert prompt =~ "only when its ask or plan names dark mode"
 
       # A playbook built without the target takes the defaults; a pass with no macos_app names none.
-      assert QaAgent.prompt(job(%{playbooks: [%{kind: "macos_app", paths: [], prompt: "Drive the app."}]}), nil) =~ "dark appearance, a window of 5120×2880 pixels"
+      assert QaAgent.prompt(job(%{playbooks: [%{kind: "macos_app", paths: [], prompt: "Drive the app."}]}), nil) =~ "dark appearance, a window of 2560×1440 px"
       refute QaAgent.prompt(job(), nil) =~ "The QA target:"
     end
 
