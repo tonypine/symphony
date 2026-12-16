@@ -890,18 +890,27 @@ defmodule SymphonyElixir.QaAgent.Steps do
     written = evidence_files(state.evidence_folder)
     entries = for {_step, answer} <- state.answers, entry <- List.wrap(Map.get(answer, "evidence")), is_binary(entry), do: entry
     %{kept: kept, refused: refused} = keep_files(state, entries)
-    named = for entry <- entries, entry not in kept, uniq: true, do: QaEvidence.path_in(state.evidence_folder, entry)
-    missing = Enum.reject(named, &(&1 in written or String.starts_with?(&1, "http")))
+    named = for entry <- entries, uniq: true, do: {entry, QaEvidence.path_in(state.evidence_folder, entry)}
+    there? = fn {entry, path} -> entry in kept or path in written or String.starts_with?(path, "http") end
+    missing = for name <- named, not there?.(name), uniq: true, do: elem(name, 1)
     refused = Enum.reject(refused, fn {file, _why} -> file in missing end)
 
-    output =
-      "Evidence under #{state.evidence_folder}/ (#{length(written)} files):\n" <>
-        Enum.map_join(written, "", &"- #{&1}\n") <>
-        if(missing == [], do: "", else: "Named as evidence but not written:\n" <> Enum.map_join(missing, "", &"- #{&1}\n")) <>
-        if(refused == [], do: "", else: "Could not be kept on the ticket's history:\n" <> refused_lines(refused))
-
-    {:ok, {output, 0}}
+    # A draw of the whole catalog, to compare: the ones to judge are in `gallery/`.
+    {drawn, listed} = Enum.split_with(written, &(String.starts_with?(&1, "catalog-") and not List.keymember?(named, &1, 1)))
+    {:ok, {attached_text(state.evidence_folder, missing, refused, {listed, length(drawn)}), 0}}
   end
+
+  # What is missing comes first: the review reads a long output's start and end.
+  defp attached_text(folder, missing, refused, {listed, drawn_count}) do
+    compared = if drawn_count == 0, do: "", else: ", and #{drawn_count} of the Gallery's drawn only to compare"
+
+    listed_under("Named as evidence but not written:", missing) <>
+      if(refused == [], do: "", else: "Could not be kept on the ticket's history:\n" <> refused_lines(refused)) <>
+      "Evidence under #{folder}/ (#{length(listed)} files#{compared}):\n" <> Enum.map_join(listed, "", &"- #{&1}\n")
+  end
+
+  defp listed_under(_title, []), do: ""
+  defp listed_under(title, files), do: title <> "\n" <> Enum.map_join(files, "", &"- #{&1}\n")
 
   # The adapters' logs are theirs, no step's evidence.
   defp evidence_files(folder) do
@@ -1984,7 +1993,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp result_line(%{step: step, outcome: outcome, detail: nil}), do: "- `#{step.id}` (#{step.title}): #{outcome}"
-  defp result_line(%{step: step, outcome: outcome, detail: detail}), do: "- `#{step.id}` (#{step.title}): #{outcome}: #{String.slice(detail, 0, 1_500)}"
+  defp result_line(%{step: step, outcome: outcome, detail: detail}), do: "- `#{step.id}` (#{step.title}): #{outcome}: #{with_cut_told(detail)}"
+
+  # A long one keeps its start and its end, and says how much between them is left out.
+  defp with_cut_told(detail) do
+    case String.length(detail) - 1_500 do
+      over when over > 0 -> "#{String.slice(detail, 0, 1_000)}\n… #{over} characters left out …\n#{String.slice(detail, -500, 500)}"
+      _short -> detail
+    end
+  end
 
   defp json(value) do
     text = Jason.encode!(value, pretty: true)

@@ -970,7 +970,29 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert review.prompt =~ "- `walk_1_2_3` (Walk a step 1, 2, 3): passed: walkthrough step 1: pass; walkthrough step 2: fail; walkthrough step 3: pass"
 
       # The evidence step reads each check's evidence.
-      assert review.prompt =~ "- row-1.png\nNamed as evidence but not written:\n- row-2.png\n- row-3.png\n"
+      assert review.prompt =~ "(Attach the evidence): passed: Named as evidence but not written:\n- row-2.png\n- row-3.png\n"
+    end
+
+    test "the review reads what is missing first, no picture drawn only to compare, and how much of a long list is left out", ctx do
+      drawn = for number <- 1..60, do: "catalog-button-#{number}-dark.png"
+      looks = for number <- 1..99, do: "look-of-the-queue-#{number}.png"
+      written = {:write, %{results: [result(1, "pass", %{evidence: ["gone.png", "catalog-button-7-dark.png"]}), result(2, "pass")]}}
+
+      answers(%{
+        "plan" => [{:write, group_plan([{1, "a"}, {2, "a"}])}],
+        "walk_1_2" => [Enum.reduce(drawn ++ looks, written, &{:writes, &1, &2})],
+        "review" => [{:verdict, @pass}]
+      })
+
+      assert {:ok, _result} = run(ctx, journey([1, 2]))
+      [_before, told] = String.split(List.last(turns()).prompt, "(Attach the evidence): passed: ")
+
+      assert told =~
+               ~r/\ANamed as evidence but not written:\n- gone.png\n(- [a-z]+(-\d)?.png\n)*Evidence under [^\n]* \(101 files, and 59 of the Gallery's drawn only to compare\):\n- catalog-button-7-dark.png\n/
+
+      refute told =~ "catalog-button-8-dark.png"
+      assert told =~ ~r/\n… \d+ characters left out …\n/
+      assert told =~ "- look-of-the-queue-99.png\n"
     end
 
     test "a file the ticket has is never told as not written, wherever it was kept from", ctx do
