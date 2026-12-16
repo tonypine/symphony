@@ -310,7 +310,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         FakeSessions.start(:base, base_answers, base_dir)
       end
 
-      driver = driver(ctx, head_answers, base_branch: "dev", command: command, open_base: open_base, product: "Symphony.app")
+      options = [base_branch: "dev", command: command, open_base: open_base, product: "Symphony.app"]
+      driver = driver(ctx, head_answers, [catalog_draw_args: ["--shot-list", "{list}"]] ++ options)
 
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
 
@@ -399,6 +400,14 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       {:ok, _launched} = QaStepDriver.call_tool(running, "qa_launch_app", %{"page" => "inbox"})
       assert {:ok, %{"same" => []}} = QaStepDriver.gallery_changes(running)
       assert QaStepDriver.launched_pids(running) == [], "the comparison leaves no app running"
+    end
+
+    test "a branch whose manifest draws one entry a run is told to merge its base branch, before anything starts", ctx do
+      one_a_run = ["--shot", "{component}", "--out", "{out}"]
+      older = driver(ctx, %{}, base_branch: "dev", catalog_draw_args: one_a_run)
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(older)
+      assert detail =~ "could not be compared: this branch is out of date. Merge dev into it and push"
+      assert calls() == []
     end
 
     test "with no width to name, nothing is drawn and the step says why", ctx do

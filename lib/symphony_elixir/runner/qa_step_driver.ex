@@ -36,7 +36,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
-  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `workspace`, `base_branch`, `open_base` (a function of the
+  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `catalog_draw_args` (its catalog's `draw_args`), `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
   default).
@@ -65,6 +65,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         target: Keyword.fetch!(options, :target),
         appearance: Keyword.fetch!(options, :appearance),
         left_to_app: Keyword.get(options, :left_to_app, []),
+        catalog_draw_args: Keyword.get(options, :catalog_draw_args, []),
         catalog_appearances: Keyword.get_lazy(options, :catalog_appearances, fn -> List.wrap(options[:appearance]) end),
         workspace: Keyword.fetch!(options, :workspace),
         base_branch: Keyword.get(options, :base_branch, "main"),
@@ -104,7 +105,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     state = Agent.get(driver, & &1)
     width = with {width, _height} <- state.target, do: width
 
-    with :ok <- drawable(width),
+    with :ok <- draws_in_one_run(state),
+         :ok <- drawable(width),
          {:ok, base} <- merge_base(state),
          {:ok, head} <- head_pictures(driver, state, width),
          {:ok, base_drawn} <- base_pictures(state, base, width) do
@@ -285,6 +287,19 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp states(%{"states" => [_ | _] = states}), do: Enum.filter(states, &is_binary/1)
   defp states(_entry), do: ["default"]
+
+  # A branch made before catalogs drew a list of entries in one run still names the arguments that drew
+  # one. Both its gallery and its manifest come with the base branch, so it is told to merge it before
+  # anything is built.
+  defp draws_in_one_run(%{catalog_draw_args: draw_args, base_branch: base_branch}) do
+    if draw_args == [] or Enum.any?(draw_args, &String.contains?(&1, "{list}")),
+      do: :ok,
+      else:
+        gallery_failed(
+          "this branch is out of date. Merge #{base_branch} into it and push: the next QA pass then draws the Gallery. " <>
+            "(Symphony draws all its pictures in one run, and this branch's .symphony/manifest.yml still draws one a run: its catalog's draw_args have no {list})"
+        )
+  end
 
   # No width is ever picked for the pictures: it is the QA target's, named by a check or the app's `minimum`.
   defp drawable(nil), do: gallery_failed("no check of the plan names a window size and the app declares no `minimum`, so there is no width to draw its entries at")

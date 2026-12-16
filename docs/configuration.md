@@ -3969,7 +3969,7 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
   and not judged. The pictures to judge are copied into `qa-evidence/`, put on the ticket's history
   as one `evidence` event, and named in the design check's prompt, which calls `qa_gallery` for
-  none of them. A step that could not draw or compare (no width to name, no build of the base, a base gallery
+  none of them. A step that could not draw or compare (a branch older than the gallery's one-run draw, told to merge its base branch, no width to name, no build of the base, a base gallery
   that does not take the arguments, an entry that was not drawn, each named with its own reason, a gallery that
   ended early, naming the entry it was on) fails with its reason and never hands the design check
   every entry. It is skipped when the plan found nothing on screen to judge. When no picture changed

@@ -93,6 +93,10 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       context = Map.merge(context, %{run_id: "run", agent_socket: nil})
       assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:product] == "mac-app"
       assert QaSteps.pages(two, "mac-app") == ["home", "inbox"]
+
+      assert {:ok, own} = RepoManifest.parse(File.read!(Path.expand("../../../.symphony/manifest.yml", __DIR__)))
+      options = QaSteps.driver_options(%{context | manifest: own}, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")
+      assert options[:catalog_draw_args] == ["--shot-list", "{list}"]
       assert QaSteps.pages(two, "gallery") == ["story"]
       assert QaSteps.pages(two, nil) == []
     end

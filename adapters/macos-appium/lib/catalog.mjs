@@ -78,7 +78,7 @@ export async function listEntries({ executable, environment, runTool }) {
 export async function drawEntries({ catalog, executable, environment, runTool, evidenceDirectory, width, entries }) {
   if (!catalog.draw_arguments) throw new AdapterError("not_found", "the catalog gives no draw_arguments: its gallery draws no entry without a window");
   if (!catalog.draw_arguments.some((argument) => argument.includes("{list}"))) {
-    throw new AdapterError("invalid_params", "the catalog's draw_args hold no {list}: its gallery must draw a list of entries in one run (.symphony/manifest.yml)");
+    throw new AdapterError("invalid_params", "the catalog's draw_args hold no {list}: it draws one entry a run, and Symphony now draws a list in one. If the base branch's .symphony/manifest.yml has {list}, merge the base branch into this one");
   }
   const folder = await mkdtemp(join(evidenceDirectory, "catalog-"));
   const list = join(folder, "list.json");

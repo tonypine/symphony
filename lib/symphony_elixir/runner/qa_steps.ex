@@ -155,6 +155,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       target: window && {window.width, window.height},
       appearance: appearance,
       left_to_app: Opening.left_to_app(target, driven),
+      catalog_draw_args: if(driven, do: Enum.flat_map(driven.catalogs, & &1.draw_args), else: []),
       catalog_appearances: catalog_appearances(appearance, driven),
       workspace: context.workspace,
       base_branch: context.base_branch,

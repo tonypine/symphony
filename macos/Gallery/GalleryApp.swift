@@ -157,6 +157,7 @@ func runGallery() {
         guard let out = value(after: "--out") else { refuse("\(flag) needs --out <dir>") }
         return URL(fileURLWithPath: out)
     }
+    if arguments.contains(where: { $0.hasPrefix("--shot") }) { drawWithFinalShadersOnly() }
     if arguments.contains("--shot-list") {
         guard let file = value(after: "--shot-list") else { refuse("--shot-list needs a file") }
         drawList(at: URL(fileURLWithPath: file))
@@ -298,6 +299,12 @@ func shortName(_ variation: GalleryVariation, in entry: GalleryEntry) -> String 
     return rest.isEmpty ? variation.id.replacingOccurrences(of: "-", with: " ") : rest
 }
 
+/// Has every picture drawn with its final shaders. SwiftUI's renderer (RenderBox) draws with a general shader while it
+/// compiles the final ones in the background, and the two round some colours a level apart: a picture would depend on how
+/// many were drawn before it, and how fast. With this it waits for the final ones. RenderBox reads it at its first draw;
+/// `drawList` checks that it still holds. A value the caller set is kept.
+func drawWithFinalShadersOnly() { setenv("RB_UBER_SHADER", "0", 0) }
+
 /// The most pixels a picture may have on a side. A story whose picture grows past it (a screen laid out at its whole
 /// content's height, say) is reported by name, before ImageIO fails to write it.
 let galleryPictureLimit = 16_384
@@ -314,15 +321,10 @@ struct GalleryPictureFailure: Error, CustomStringConvertible {
 @MainActor
 func png(_ view: some View, scheme: ColorScheme, scale: CGFloat, name: String) -> Result<Data, GalleryPictureFailure> {
     autoreleasepool {
-        @MainActor func draw() -> CGImage? {
-            let renderer = ImageRenderer(content: view.background(DesignTokens.Surface.window.color).environment(\.colorScheme, scheme).environment(\.offscreenSnapshot, true))
-            renderer.scale = scale
-            return renderer.cgImage
-        }
-        // macOS draws some shapes a shade apart the first times a process draws them, so in a run of many a picture would
-        // depend on the ones before it, and a new story would change another's. Two draws thrown away first settle them.
-        for _ in 0..<2 { autoreleasepool { _ = draw() } }
-        guard let image = draw() else { return .failure(GalleryPictureFailure(name: name, reason: "the view drew no image")) }
+        let shown = view.background(DesignTokens.Surface.window.color).environment(\.colorScheme, scheme).environment(\.offscreenSnapshot, true)
+        let renderer = ImageRenderer(content: shown)
+        renderer.scale = scale
+        guard let image = renderer.cgImage else { return .failure(GalleryPictureFailure(name: name, reason: "the view drew no image")) }
         let size = "\(image.width)×\(image.height) pixels"
         guard image.width <= galleryPictureLimit, image.height <= galleryPictureLimit else {
             return .failure(GalleryPictureFailure(
