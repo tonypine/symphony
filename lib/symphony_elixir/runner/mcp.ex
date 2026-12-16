@@ -33,7 +33,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       read: the runner checks each path here, where the workspace and the temp folder are (a regular
       file under the run's workspace, the sandbox's `$TMPDIR`, `System.tmp_dir/0`, or a QA pass's evidence folder, at most
       #{@artifact_max_mb} MB), reads it, and sends its name and bytes in place of the path (`artifact_files`,
-      `SymphonyElixir.RemoteRuns.ForwardedTools`). A path it refuses is the tool's own
+      `SymphonyElixir.RemoteRuns.ForwardedTools`), the values of the run's secrets taken out of it
+      (`SymphonyElixir.Runner.SecretRedaction`). A path it refuses is the tool's own
       `invalid_artifact` refusal, naming the folders, and nothing is sent.
   """
 
@@ -43,7 +44,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace}
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.RemoteRuns.TransferLimits
-  alias SymphonyElixir.Runner.{Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes, UiSessions}
+  alias SymphonyElixir.Runner.{Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes, SecretRedaction, UiSessions}
 
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -56,7 +57,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   @typedoc """
   Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the
   `report_buffer`, the folders a file may be attached from (the run's `workspace`, the
-  sandbox's `tmp_dir` and a QA pass's `evidence_folder`), and `on_question`, told the id of each question the agent asked and the
+  sandbox's `tmp_dir` and a QA pass's `evidence_folder`), the `secret_values` no attached file may carry, and `on_question`, told the id of each question the agent asked and the
   answer it already has (nil for none): the step pauses on it.
   """
   @type forwarding :: %{
@@ -66,6 +67,7 @@ defmodule SymphonyElixir.Runner.Mcp do
           optional(:workspace) => Path.t() | nil,
           optional(:tmp_dir) => Path.t() | nil,
           optional(:evidence_folder) => Path.t() | nil,
+          optional(:secret_values) => [String.t()],
           optional(:on_question) => (String.t(), map() | nil -> term()) | nil
         }
 
@@ -104,6 +106,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       workspace: Keyword.get(options, :workspace),
       tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir(),
       evidence_folder: Keyword.get(options, :evidence_folder),
+      secret_values: SecretRedaction.values(RepoManifest.secret_names(spec["manifest"]), secret_reader(spec)),
       on_question: Keyword.get(options, :on_question)
     }
 
@@ -299,7 +302,7 @@ defmodule SymphonyElixir.Runner.Mcp do
     roots = roots([workspace, Map.get(forwarding, :tmp_dir), Map.get(forwarding, :evidence_folder)])
 
     Enum.reduce_while(paths, {:ok, []}, fn path, {:ok, files} ->
-      case artifact_file(path, workspace, roots) do
+      case artifact_file(path, workspace, roots, Map.get(forwarding, :secret_values, [])) do
         {:ok, file} -> {:cont, {:ok, files ++ [file]}}
         {:error, why} -> {:halt, {:error, path, why}}
       end
@@ -318,14 +321,14 @@ defmodule SymphonyElixir.Runner.Mcp do
       else: {:error, paths, "together they are #{div(encoded, 1_000_000)} MB as sent, more than the #{div(most, 1_000_000)} MB one call carries; attach them over several calls"}
   end
 
-  defp artifact_file(path, workspace, roots) when is_binary(path) and path != "" do
+  defp artifact_file(path, workspace, roots, secret_values) when is_binary(path) and path != "" do
     expanded = if is_binary(workspace), do: Path.expand(path, workspace), else: Path.expand(path)
 
     with {:ok, canonical} <- PathSafety.canonicalize(expanded),
          true <- Enum.any?(roots, &under?(canonical, &1)) || {:error, "it is outside the workspace and $TMPDIR (#{Enum.join(roots, ", ")})"},
          {:ok, %File.Stat{type: :regular, size: size}} when size <= @artifact_max_bytes <- File.lstat(expanded),
          {:ok, bytes} <- File.read(expanded) do
-      {:ok, %{"name" => Path.basename(expanded), "bytes" => Base.encode64(bytes)}}
+      {:ok, %{"name" => Path.basename(expanded), "bytes" => bytes |> SecretRedaction.redact_file(secret_values) |> Base.encode64()}}
     else
       {:ok, %File.Stat{type: :regular}} -> {:error, "it is larger than #{@artifact_max_mb} MB"}
       {:ok, %File.Stat{}} -> {:error, "it is not a regular file"}
@@ -334,7 +337,7 @@ defmodule SymphonyElixir.Runner.Mcp do
     end
   end
 
-  defp artifact_file(_path, _workspace, _roots), do: {:error, "it is not a path"}
+  defp artifact_file(_path, _workspace, _roots, _secret_values), do: {:error, "it is not a path"}
 
   defp roots(folders) do
     for folder <- folders, is_binary(folder) and folder != "", {:ok, canonical} <- [PathSafety.canonicalize(Path.expand(folder))], do: canonical

@@ -380,8 +380,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
   end
 
   # An adapter writes each file once, under a name of its own; an agent's may be written again after it was kept.
-  defp contents(%{bytes: bytes}), do: :erlang.md5(bytes)
+  defp contents(%{contents: contents}), do: contents
   defp contents(%{path: _path}), do: :written_once
+  defp contents(%{bytes: bytes}), do: :erlang.md5(bytes)
 
   defp keep_named_files(state, entries) do
     state.tools.evidence_directory

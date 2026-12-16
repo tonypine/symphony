@@ -15,10 +15,11 @@ defmodule SymphonyElixir.Runner.QaEvidenceTest do
     assert Path.dirname(folder) == root
     File.mkdir_p!(Path.join(folder, "gallery"))
     File.write!(Path.join(folder, "gallery/old-1.png"), "png")
+    File.mkdir_p!(QaEvidence.log_folder(folder))
     assert QaEvidence.clear(folder) == :ok
     assert File.ls!(folder) == []
     assert QaEvidence.remove(folder) == :ok
-    refute File.exists?(folder)
+    assert File.ls!(root) == []
   end
 
   test "a prompt names the folder by its marker, filled wherever it stands", %{folder: folder} do
