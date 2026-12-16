@@ -48,6 +48,7 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
   @room_bytes 4 * 1024 * 1024
   @lost_status 255
   @interrupted_status 130
+  @not_started "Symphony could not start the command, so it did not run: try again."
   @timings %{
     check_ms: 1_000,
     answer_ms: 5_000,
@@ -71,10 +72,27 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
   @typedoc "How a command ended: its exit status, and why when it did not end by itself."
   @type ending :: %{exit_status: non_neg_integer(), cause: String.t() | nil}
 
-  @doc "Starts `request`'s command: its process, then the command down its host's stream."
-  @spec start(request()) :: :ok | {:error, term()}
+  @doc """
+  Starts `request`'s command: its process, then the command down its host's stream. One that can't be
+  started did not run: its end is recorded, and the error says so.
+  """
+  @spec start(request()) :: :ok | {:error, String.t()}
   def start(%{session_id: session_id} = request) when is_binary(session_id) do
-    with {:ok, _pid} <- Carriers.start_child({__MODULE__, request}), do: :ok
+    case start_process(request) do
+      {:ok, _pid} ->
+        :ok
+
+      {:error, _reason} ->
+        record(request, lost(@not_started), DateTime.utc_now())
+        {:error, @not_started}
+    end
+  end
+
+  # An exit is never let out: it would carry the command's text into a log.
+  defp start_process(request) do
+    Carriers.start_child({__MODULE__, request})
+  catch
+    :exit, _carriers_down -> {:error, :down}
   end
 
   @doc false
@@ -168,8 +186,18 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
     }
 
     command = request |> Map.take([:session_id, :host_id, :command, :time_limit_seconds]) |> Map.put(:type, @command_type)
-    {:ok, command_id} = CommandStream.send(request.host_id, command)
-    {:ok, schedule_check(%{state | command_id: command_id})}
+
+    case send_down(request.host_id, command) do
+      {:ok, command_id} -> {:ok, schedule_check(%{state | command_id: command_id})}
+      {:error, reason} -> {:stop, {:shutdown, reason}}
+    end
+  end
+
+  # A stream that does not answer may still send it: with this process gone, no agent can claim it.
+  defp send_down(host_id, command) do
+    CommandStream.send(host_id, command)
+  catch
+    :exit, _stream_down -> {:error, :stream_down}
   end
 
   @impl true

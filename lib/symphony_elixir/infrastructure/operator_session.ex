@@ -84,8 +84,12 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   defp start_carried(wanted, command, person, now, time_limit_seconds) do
     with {:ok, time_limit_seconds} <- time_limit(time_limit_seconds),
          {:ok, carried, _events} <- Store.write(fn -> record_carried(wanted, command, person, time_limit_seconds, now) end) do
-      :ok = HostCommand.start(%{session_id: carried.session_id, host_id: carried.host_id, command: command, time_limit_seconds: time_limit_seconds})
-      {:ok, carried}
+      request = %{session_id: carried.session_id, host_id: carried.host_id, command: command, time_limit_seconds: time_limit_seconds}
+
+      case HostCommand.start(request) do
+        :ok -> {:ok, carried}
+        {:error, cause} -> refuse(cause)
+      end
     end
   end
 
