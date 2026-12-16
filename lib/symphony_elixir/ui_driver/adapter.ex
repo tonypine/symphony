@@ -8,6 +8,8 @@ defmodule SymphonyElixir.UiDriver.Adapter do
 
   - `bin/adapter`, an executable that speaks the protocol on its stdin and stdout, one JSON
     object per line, and writes its pictures under `$UI_EVIDENCE_DIR`;
+  - `bin/end-app`, only when the adapter's app outlives its processes: the host agent ends it with this
+    once the session has ended (`adapters/README.md`);
   - `capabilities.json` (`SymphonyElixir.UiDriver.Capabilities`);
   - `conformance.json`, its fixture hookup: `{"fixtures": {"<name>": fixture}}`, where a fixture
     is the `target` its app starts from (the protocol's `app_target`), the `views` the

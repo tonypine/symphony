@@ -2504,9 +2504,15 @@ product met. A pass MUST close its apps and ask its host whether what they left 
 result is sent, however it ended (its result, a stop in the middle of a tool call, a crash), its base's apps
 with it, and MUST say one of three things, as they are then: closed and checked; still running, naming the app, a fault
 beside the verdict, which it does not change; or not checked, with why (a host agent that restarted or is older, a
-desktop account that is a person's, an emulator that stays), a note on the ticket that is no fault and no block's cause. It MUST NOT
+desktop account that is a person's, an Android device that does not answer), a note on the ticket that is no fault and no block's cause. It MUST NOT
 say an app is closed when no one looked. An app still running MUST keep the host's desktop from the next pass and from a desktop
-job until it is gone, one that starts again under another pid each time it is ended included; the host MUST
+job until it is gone, one that starts again under another pid each time it is ended included; meanwhile the host MUST NOT
+offer its desktop to placement. A launchd job of the desktop user that was not loaded when the pass took the desktop MUST be
+unloaded at its end. What an adapter started MUST be found by a mark of its session in its environment, never by its name; an
+app in an emulator, which stays, is ended and asked for on its device. A pass whose runner is gone before it asked (a
+cancelled run) MUST be ended and checked the same way by its host, which reports what still runs or was not checked
+(`unclosed_passes`): Symphony notes it on the ticket of the pass's run, and the host's `status` reads `Desktop held: …` while
+something runs. The host MUST
 look for what is left when its agent starts and whenever a pass or a desktop job takes the desktop. The evidence is found by the path the tool answered and by its artifact id, never by
 a file name alone. Symphony applies it: pass, fail, blocked and inconclusive move the ticket; a run that ended without a verdict is a block naming why. A
 `build` fault MUST fail the pass to `Rework` with the build's command, status and output, whatever verdict the agent recorded (a `fail` keeps its own
@@ -5465,7 +5471,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `infrastructure.host_silent` (`host_id`, `last_reported_at`), recorded once (the host's
   `silent_at`); at the first report after that, `infrastructure.host_heard_again` (`host_id`,
   `silent_at`), which clears it; and at a report whose host VM state differs from the last one,
-  `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`).
+  `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`). A report that says
+  something else than the last one of what holds the host's desktop records
+  `infrastructure.host_desktop_changed` (`host_id`, and `held_by` while something does).
 - A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
   stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
   `person`, `command`, which is `interactive` for a shell), and once it ends,

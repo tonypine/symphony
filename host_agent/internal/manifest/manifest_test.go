@@ -60,7 +60,11 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 				Error: "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503 Service Unavailable",
 			},
 		},
-		Runs:         []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true, RunnerEnd: &RunnerEnd{Status: "exit status 1", Output: "symphony_runner: the runner's processes failed (:shutdown)"}}},
+		Runs: []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true, RunnerEnd: &RunnerEnd{Status: "exit status 1", Output: "symphony_runner: the runner's processes failed (:shutdown)"}}},
+		UnclosedPasses: []UnclosedPass{
+			{PassID: "run-gone", StillRunning: true, Detail: "QA (pid 7, /Users/symphony-sbx-sy-1/QA.app/QA) still running 5s after SIGKILL"},
+			{PassID: "run-unchecked.qa-base", Detail: "the Android device did not say whether the app is gone"},
+		},
 		AgentVersion: "0.1.0",
 		AgentDigest:  "5f2b000000000000000000000000000000000000000000000000000000000000",
 		AgentArch:    "amd64",

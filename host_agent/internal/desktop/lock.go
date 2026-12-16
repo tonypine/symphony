@@ -32,6 +32,9 @@ type Lock struct {
 	// Holder names who takes the lock, as the file says it while held.
 	Holder string
 
+	// Changed, when set, is told each time the desktop starts or stops being blocked, or by something else.
+	Changed func()
+
 	mu      sync.Mutex
 	blocked error
 }
@@ -40,14 +43,26 @@ type Lock struct {
 // is not a job that ends by itself.
 func (l *Lock) Block(reason error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	before := l.blocked
 	l.blocked = reason
+	l.mu.Unlock()
+	if changed := describeError(before) != describeError(reason); changed && l.Changed != nil {
+		l.Changed()
+	}
+}
+
+func describeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // Unblock has Take wait for the lock again.
 func (l *Lock) Unblock() { l.Block(nil) }
 
-func (l *Lock) blockedBy() error {
+// BlockedBy is what the desktop is blocked by (Block), nil when nothing.
+func (l *Lock) BlockedBy() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.blocked
@@ -80,7 +95,7 @@ func (l *Lock) Take(ctx context.Context) (release func(), err error) {
 		return nil, fmt.Errorf("the desktop lock: %w", err)
 	}
 	for {
-		if reason := l.blockedBy(); reason != nil {
+		if reason := l.BlockedBy(); reason != nil {
 			file.Close()
 			return nil, fmt.Errorf("the desktop is still held: %w", reason)
 		}

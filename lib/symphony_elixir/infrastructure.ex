@@ -59,7 +59,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
-  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SetupSteps}
+  alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SetupSteps, UnclosedPasses}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -433,7 +433,10 @@ defmodule SymphonyElixir.Infrastructure do
   its run.start is still `starting`, and for each sandbox's latest started run whether its
   `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
   `status` and the end of its `output`), which ends a run whose runner is gone, or that the host
-  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`).
+  does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`). It also
+  reports the QA passes it ended for a runner that is gone and whose app still runs or was not checked
+  (`unclosed_passes`), told on their tickets and in the host's status
+  (`SymphonyElixir.RemoteRuns.UnclosedPasses`).
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
   services and the status, what Settings › Infrastructure shows, the capacity a valid one
@@ -459,9 +462,12 @@ defmodule SymphonyElixir.Infrastructure do
   def report_host(host_id, report, credential_id \\ nil) when is_binary(host_id) and is_map(report) do
     now = now()
 
+    previous = Store.read(fn -> Store.get(Host, host_id) end)
+
     with {:ok, report} <- read_report(report),
          {:ok, host} <- fn -> record_report(host_id, report, credential_id, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
+      UnclosedPasses.tell(host, Map.get(previous, :last_report))
       RunnerLoss.after_host_report(host, report.runs, now)
       :ok = notify_setup_steps(report.runs)
       :ok = AgentUpdate.after_report(host.id, now)
@@ -1694,7 +1700,8 @@ defmodule SymphonyElixir.Infrastructure do
          host_vm: HostVm.read_report(attr(report, :host_vm)),
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
          host_vm_command: HostVm.read_command(attr(report, :host_vm)),
-         runs: runs(attr(report, :runs))
+         runs: runs(attr(report, :runs)),
+         unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes))
        }}
     else
       {:error, :invalid_report}
@@ -1718,6 +1725,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("host_vm", report.host_vm)
           |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))
           |> put_present("runs", report.runs)
+          |> put_present("unclosed_passes", report.unclosed_passes)
           |> put_present("agent_started_at", report.agent_started_at)
 
         agent_version = report.agent_version || host.agent_version
@@ -1725,7 +1733,7 @@ defmodule SymphonyElixir.Infrastructure do
         {recovered, recovery_events} = HostVm.end_recovery(host, report.agent_started_at, now)
         build = %{agent_version: agent_version, agent_digest: report.agent_digest, agent_arch: report.agent_arch}
         heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, silent_at: nil}, build) |> Map.merge(recovered)
-        vm_events = host_vm_state_events(host, report.host_vm, now)
+        vm_events = host_vm_state_events(host, report.host_vm, now) ++ desktop_events(host, last_report, now)
         host_silent_at = Map.get(host, :silent_at)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
         heard_again = heard_again_events(host_id, host_silent_at, now)
@@ -1749,6 +1757,15 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   defp host_vm_state_events(_machine, _host_vm, _now), do: []
+
+  # A host whose desktop is held, or free again, since its last report: an event, so a client showing the
+  # host reads its status again.
+  defp desktop_events(host, last_report, now) do
+    case {UnclosedPasses.held_by(Map.get(host, :last_report)), UnclosedPasses.held_by(last_report)} do
+      {same, same} -> []
+      {_previous, held_by} -> [event("infrastructure.host_desktop_changed", put_present(%{host_id: host.id}, :held_by, held_by), now)]
+    end
+  end
 
   # A row and an event only when the report says something the last one did not.
   defp report_events(host_id, report, now) do

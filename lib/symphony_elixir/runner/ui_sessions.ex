@@ -20,19 +20,15 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   `open_session/2` opens the session of one product's adapter, the one its manifest names
   (`ui.adapter`) or its platform's default (`SymphonyElixir.UiDriver.Registry`), at the tree the
-  run spec carries (`adapters`). Both ways give the same `SymphonyElixir.UiDriver.Session`:
-
-    * **local**: a target the sandbox drives itself, whose adapter folder is in the sandbox
-      (`<adapters_root>/<adapter>-<tree>`, the host's read-only adapter cache): the adapter is
-      started here (`SymphonyElixir.UiDriver.Adapter.connect/2`);
-    * **relayed**: a target the sandbox cannot drive (a desktop app, run by `symphony-desktop` in
-      the host's desktop session), or an adapter the sandbox does not hold: the host agent fetches
-      and starts it, `POST /run/ui-session {adapter, tree, target, evidence_dir, pass_id}` on its socket
-      (`agent_socket_path/1`), and relays its stdio over that connection once it answers `101`. The
-      adapter speaks only once asked (`hello`), so nothing of its stream comes with the `101`. An
-      adapter the host runs outside the sandbox (a desktop app's) writes its evidence on the host:
-      the session's entry carries `fetch_evidence`, which reads a picture or report back through the
-      agent (`fetch_evidence/3`) when it is not in the sandbox's evidence directory.
+  run spec carries (`adapters`). The host agent runs every adapter, so one place ends what a session
+  started and looks for what it left, whichever the product: it fetches the adapter and starts it (as
+  `symphony-desktop` in the host's desktop session for a desktop app, else in the run's sandbox),
+  `POST /run/ui-session {adapter, tree, target, evidence_dir, pass_id}` on its socket
+  (`agent_socket_path/1`), and relays its stdio over that connection once it answers `101`. The adapter
+  speaks only once asked (`hello`), so nothing of its stream comes with the `101`. An adapter the host
+  runs outside the sandbox (a desktop app's) writes its evidence on the host: the session's entry carries
+  `fetch_evidence`, which reads a picture or report back through the agent (`fetch_evidence/3`) when it
+  is not in the sandbox's evidence directory.
 
   The host lacking what the adapter needs is an `environment_fault` naming it, never a failure:
   the run carrying no tree of the adapter, the relay refusing to start it, or the adapter's
@@ -43,12 +39,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.RepoManifest.Product
-  alias SymphonyElixir.Runner.{AgentSocket, AppEnvironment, UiTools}
-  alias SymphonyElixir.UiDriver.{Adapter, Registry, Session}
+  alias SymphonyElixir.Runner.{AgentSocket, UiTools}
+  alias SymphonyElixir.UiDriver.{Registry, Session}
 
   @agent_socket "agent.sock"
   @desktop_socket "desktop.sock"
-  @adapters_root "/opt/symphony/adapters"
   @relay_path "/run/ui-session"
   @evidence_path "/run/ui-session/evidence"
   @end_path "/run/ui-session/end"
@@ -63,7 +58,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @doc """
   Starts the pass's sessions. Options: `UiTools.new/1`'s (`manifest`, `workspace`,
   `evidence_directory`, `secrets`, `toolchain`, ...), `keep_evidence` (called with each call's
-  evidence; the artifact ids it answers are the pass's evidence), `name`, and for `open_session/2`: `adapters` (the run spec's), `adapters_root`,
+  evidence; the artifact ids it answers are the pass's evidence), `name`, and for `open_session/2`: `adapters` (the run spec's),
   `agent_socket` and `pass_id` (the QA pass every relayed session request names, so the host can
   tell one pass's sessions from another's). `open_session` replaces `open_session/2`, and `end_pass`
   (`(-> UiTools.host_end())`) `end_pass/2` (tests).
@@ -408,8 +403,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
   end
 
   @doc """
-  Opens a session on `product`'s adapter (see the moduledoc). Options: `adapters`, `adapters_root`
-  (`/opt/symphony/adapters` by default), `agent_socket`, `evidence_directory`, `pass_id` (the QA
+  Opens a session on `product`'s adapter (see the moduledoc). Options: `adapters`, `agent_socket`, `evidence_directory`, `pass_id` (the QA
   pass a relayed session request names, so the host can tell one pass's sessions from another's)
   and `hello_timeout_ms`.
   """
@@ -445,27 +439,20 @@ defmodule SymphonyElixir.Runner.UiSessions do
   end
 
   defp connect(product, adapter, tree, options) do
-    folder = Path.join(Keyword.get(options, :adapters_root, @adapters_root), "#{adapter}-#{tree}")
-    evidence_directory = Keyword.fetch!(options, :evidence_directory)
+    socket = Keyword.get(options, :agent_socket)
+    pass_id = Keyword.get(options, :pass_id)
 
-    if not AppEnvironment.desktop_app?(product) and File.dir?(folder) do
-      {Adapter.connect(folder, evidence_directory), %{}}
-    else
-      socket = Keyword.get(options, :agent_socket)
-      pass_id = Keyword.get(options, :pass_id)
+    request = %{
+      adapter: adapter,
+      tree: tree,
+      target: relayed_target(product),
+      evidence_dir: Keyword.fetch!(options, :evidence_directory),
+      pass_id: pass_id
+    }
 
-      request = %{
-        adapter: adapter,
-        tree: tree,
-        target: relayed_target(product),
-        evidence_dir: evidence_directory,
-        pass_id: pass_id
-      }
-
-      # A closer that ends this process before the session is open still asks the host for the pass.
-      tell(%{relaying?: true})
-      {relay_connect(socket, request), relayed_evidence(socket, pass_id)}
-    end
+    # A closer that ends this process before the session is open still asks the host for the pass.
+    tell(%{relaying?: true})
+    {relay_connect(socket, request), relayed_evidence(socket, pass_id)}
   end
 
   defp relayed_evidence(socket, pass_id) when is_binary(socket) and is_binary(pass_id), do: %{fetch_evidence: &fetch_evidence(socket, pass_id, &1)}

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -245,14 +246,40 @@ func TestAnAndroidUISessionRunsTheSameAdapterArtifactAsTheSandboxUserOffTheDeskt
 			t.Fatalf("env lacks %s:\n%s", want, env)
 		}
 	}
+	if !strings.Contains(string(env), uisession.SessionMark+"=") {
+		t.Fatalf("what the adapter starts carries no mark of its session:\n%s", env)
+	}
 	if strings.Contains(string(env), "PROXY") {
 		t.Fatalf("the adapter got the sandbox's proxy:\n%s", env)
 	}
 	if !marked(f, ticket) {
 		t.Fatal("the live session's sandbox is not marked")
 	}
+	// What the adapter started detached is ended with the session, by the mark it inherited.
+	var sessionMark string
+	for _, line := range strings.Split(string(env), "\n") {
+		if strings.HasPrefix(line, uisession.SessionMark+"=") {
+			sessionMark = line
+		}
+	}
+	listing, killed := filepath.Join(f.state, "ps"), make(chan int, 10)
+	f.driver.Signal = func(pid int, _ syscall.Signal) error {
+		killed <- pid
+		return os.Remove(listing)
+	}
+	if err := os.WriteFile(listing, []byte("71 1 S /tmp/detached "+sessionMark+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// The relay ends with the connection: the session's emulator stops and the mark goes.
 	connection.Close()
+	select {
+	case pid := <-killed:
+		if pid != 71 {
+			t.Fatalf("killed %d", pid)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("what the adapter started detached still runs")
+	}
 	for deadline := time.Now().Add(10 * time.Second); marked(f, ticket); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the mark outlived the relay")

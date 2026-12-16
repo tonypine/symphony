@@ -26,6 +26,10 @@ const LOCK_STALE_MS = BOOT_TIMEOUT_MS + 60_000;
 const FIRST_CONSOLE_PORT = 5554;
 const LAST_CONSOLE_PORT = 5584;
 
+// What the host marks a session's processes with (adapters/README.md): Appium's server is one of them.
+const SESSION_MARK = "SYMPHONY_UI_SESSION";
+export const sessionMark = (env = process.env) => (env[SESSION_MARK] ? { [SESSION_MARK]: env[SESSION_MARK] } : {});
+
 export const stateFolder = (home = homedir()) => join(home, ".symphony-android");
 
 export function run(file, args, { timeout = 30_000, env = process.env } = {}) {
@@ -141,6 +145,8 @@ export function alive(pid) {
 export function androidEnvironment(sdk, adbServerPort, home = homedir()) {
   const env = { ...process.env, ANDROID_HOME: sdk.root, ANDROID_SDK_ROOT: sdk.root, ANDROID_AVD_HOME: join(stateFolder(home), "avd"), ANDROID_ADB_SERVER_PORT: String(adbServerPort) };
   if (sdk.javaHome) env.JAVA_HOME = sdk.javaHome;
+  // The emulator and its adb server outlive the session, whose processes the host ends by this mark.
+  delete env[SESSION_MARK];
   return env;
 }
 
@@ -283,7 +289,7 @@ export async function startServers({ folder, logsDirectory = null, timeoutMs = S
   const emulator = await warmEmulator();
   const appiumPort = await freePort();
   const appiumHome = await prepareAppiumHome(folder);
-  const appium = spawnWithLog(process.execPath, appiumArguments({ folder, appiumPort }), { env: { ...emulator.env, APPIUM_HOME: appiumHome } }, logsDirectory && join(logsDirectory, "appium.log"));
+  const appium = spawnWithLog(process.execPath, appiumArguments({ folder, appiumPort }), { env: { ...emulator.env, ...sessionMark(), APPIUM_HOME: appiumHome } }, logsDirectory && join(logsDirectory, "appium.log"));
   const stop = () => {
     if (appium.exitCode === null) appium.kill("SIGKILL");
     rmSync(appiumHome, { recursive: true, force: true });
@@ -299,11 +305,51 @@ export async function startServers({ folder, logsDirectory = null, timeoutMs = S
   return { appiumPort, emulator, stop };
 }
 
-// The pid of the app's process on the emulator; null when it does not run.
+// The app's processes on the emulator, its package's own first: that one, and each it names `<package>:name`
+// (a service of its own). A device that is not there and one that runs none look the same in an empty answer:
+// the device says it was asked, and one that does not is an error (timeout), never an app that is gone.
+export async function appProcesses(emulator, appPackage, adbTool = adb) {
+  let failure = "it answered nothing";
+  const answer = await adbTool(emulator, ["shell", "ps -A -o PID,NAME && echo asked"], { timeout: 5_000 }).catch((error) => {
+    failure = String(error?.stderr || error?.message || error).trim();
+    return "";
+  });
+  const lines = answer.trim().split(/\r?\n/);
+  if (lines.at(-1) !== "asked") throw new AdapterError("timeout", `the device did not say whether ${appPackage} runs: ${failure}`);
+  return lines
+    .map((line) => /^\s*(\d+)\s+(\S+)/.exec(line))
+    .filter((line) => line && (line[2] === appPackage || line[2].startsWith(`${appPackage}:`)))
+    .map(([, pid, name]) => ({ pid: Number(pid), name }))
+    .sort((one, other) => one.name.length - other.name.length);
+}
+
+// The pid of the app's own process on the emulator; null when it does not run.
 export async function appPid(emulator, appPackage, adbTool = adb) {
-  const answer = await adbTool(emulator, ["shell", "pidof", appPackage], { timeout: 5_000 }).catch(() => "");
-  const pid = Number(answer.trim().split(/\s+/)[0]);
-  return Number.isInteger(pid) && pid > 0 ? pid : null;
+  const main = (await appProcesses(emulator, appPackage, adbTool)).find(({ name }) => name === appPackage);
+  return main?.pid ?? null;
+}
+
+// Stops the app and asks the device until none of its processes is left: an adapter_fault when it still has
+// one after `withinMs`, a timeout when the device does not say.
+export async function endApp(emulator, appPackage, { withinMs, pollMs, adbTool = adb }) {
+  const stopFailure = await forceStop(emulator, appPackage, adbTool).then(() => null, (error) => error);
+  const deadline = Date.now() + withinMs;
+  for (let left = await appProcesses(emulator, appPackage, adbTool); left.length > 0; left = await appProcesses(emulator, appPackage, adbTool)) {
+    if (Date.now() >= deadline) {
+      const why = stopFailure ? ` (stopping it failed: ${stopFailure.message ?? stopFailure})` : "";
+      throw new AdapterError("adapter_fault", `${left.map(({ pid, name }) => `${name} (pid ${pid})`).join(", ")} still running ${withinMs / 1000} s after ${appPackage} was stopped${why}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+// The sandbox's emulator as the last session left it, never booted here; null when none runs, and then
+// no app does.
+export async function emulatorLeft({ home = homedir(), path = process.env.PATH ?? "" } = {}) {
+  const known = await readState(join(stateFolder(home), "emulator.json"));
+  if (!known || !alive(known.pid)) return null;
+  const sdk = androidSdk(path);
+  return { sdk, serial: `emulator-${known.consolePort}`, env: androidEnvironment(sdk, known.adbServerPort, home), pid: known.pid, adbServerPort: known.adbServerPort };
 }
 
 export async function forceStop(emulator, appPackage, adbTool = adb) {

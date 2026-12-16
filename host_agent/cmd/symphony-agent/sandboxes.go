@@ -178,6 +178,34 @@ func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context
 	return state, err
 }
 
+// startingDriver is what the agent's start clears and makes on a macOS host (macuser.Driver).
+type startingDriver interface {
+	CloseHomes(ctx context.Context)
+	SweepAndroidMarks(ctx context.Context)
+	DesktopUserName() string
+	EnsureDesktopUser(ctx context.Context) (macuser.DesktopState, error)
+	SweepDesktop(ctx context.Context)
+}
+
+// desktopFreeWithin is how long the start waits for a desktop lock another program holds: a pass or a
+// job that still lives keeps it, and is left alone.
+const desktopFreeWithin = time.Second
+
+// clearWhatAgentsLeft clears, before this agent serves anything, what the agent before it left. Startup
+// is a trigger: a home a desktop job had open when the agent stopped is closed now, and an Android mark no
+// session holds (none lives yet) is cleared before the first report. The desktop user desktop jobs and UI
+// sessions run as is made, and logged in automatically at boot: a person may have changed either since the
+// last start. Then, the user known to be the agent's or not, what a pass left on its desktop is ended
+// before anyone is given it.
+func clearWhatAgentsLeft(ctx context.Context, driver startingDriver, logger *log.Logger) {
+	driver.CloseHomes(ctx)
+	driver.SweepAndroidMarks(ctx)
+	_, _ = logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
+	sweepCtx, cancel := context.WithTimeout(context.Background(), desktopFreeWithin)
+	defer cancel()
+	driver.SweepDesktop(sweepCtx)
+}
+
 // sandboxes is the sandbox driver of the host's kind, with the runner cache it starts runners from:
 // Docker on Linux, a user per sandbox on macOS, none elsewhere.
 func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) (sandbox.Driver, *runnerrelease.Cache) {
@@ -203,20 +231,9 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) 
 		if options.DesktopUser != "" {
 			driver.UseExistingDesktopUser(options.DesktopUser)
 		}
-		// Startup is a trigger: a home a desktop job had open when the agent stopped is closed now,
-		// and an Android mark no session holds (none lives yet) is cleared before the first report.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		driver.CloseHomes(ctx)
-		driver.SweepAndroidMarks(ctx)
-		// The desktop user desktop jobs and UI sessions run as, made and logged in automatically
-		// at boot: a person may have changed either since the last start.
-		_, _ = logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
-		// What a pass left on the desktop when the agent before this one died is ended before anyone
-		// is given the desktop. A lock another program holds is not waited for.
-		sweepCtx, cancelSweep := context.WithTimeout(context.Background(), time.Second)
-		defer cancelSweep()
-		driver.SweepDesktop(sweepCtx)
+		clearWhatAgentsLeft(ctx, driver, logger)
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	}
 	return nil, nil

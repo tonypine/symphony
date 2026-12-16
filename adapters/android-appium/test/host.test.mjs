@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, readlink, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { fstatSync, readFileSync } from "node:fs";
-import { androidEnvironment, androidSdk, appPid, appiumArguments, avdFiles, forceStop, freeConsolePort, keepDeviceLog, launcherActivity, onPath, prepareAppiumHome, spawnWithLog, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
+import { androidEnvironment, androidSdk, appPid, appiumArguments, avdFiles, endApp, forceStop, freeConsolePort, keepDeviceLog, launcherActivity, onPath, prepareAppiumHome, sessionMark, spawnWithLog, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
 
 // An SDK the way the run's image lays it out: platform-tools/adb (linked from a bin folder on
 // PATH), emulator/emulator and one system image.
@@ -71,6 +72,17 @@ test("adb, the emulator and Appium share the sandbox's own adb server and AVD fo
   assert.equal(androidEnvironment({ root: "/s", javaHome: null }, 1, "/h").JAVA_HOME, process.env.JAVA_HOME);
 });
 
+test("the emulator and its adb server are no process of the session's, Appium's server is", () => {
+  process.env.SYMPHONY_UI_SESSION = "mark-1";
+  try {
+    assert.equal("SYMPHONY_UI_SESSION" in androidEnvironment({ root: "/s", javaHome: null }, 1, "/h"), false);
+    assert.deepEqual(sessionMark(), { SYMPHONY_UI_SESSION: "mark-1" });
+  } finally {
+    delete process.env.SYMPHONY_UI_SESSION;
+  }
+  assert.deepEqual(sessionMark(), {});
+});
+
 test("the app's process, stopping it and starting its activity go through adb on the emulator", async () => {
   const calls = [];
   const emulator = { serial: "emulator-5554" };
@@ -79,15 +91,66 @@ test("the app's process, stopping it and starting its activity go through adb on
     if (answer instanceof Error) throw answer;
     return answer;
   };
-  assert.equal(await appPid(emulator, "com.example", tool("4242\n")), 4242);
-  assert.equal(await appPid(emulator, "com.example", tool("")), null);
-  assert.equal(await appPid(emulator, "com.example", tool(new Error("device offline"))), null);
+  assert.equal(await appPid(emulator, "com.example", tool("  PID NAME\n 41 com.example:sync\n 42 com.example.other\n4242 com.example\nasked\n")), 4242);
+  assert.equal(await appPid(emulator, "com.example", tool("  PID NAME\n 41 com.example:sync\nasked\n")), null);
+  assert.equal(await appPid(emulator, "com.example", tool("  PID NAME\r\nasked\r\n")), null);
+  const unanswered = (why) => (error) => error.code === "timeout" && error.detail === `the device did not say whether com.example runs: ${why}`;
+  await assert.rejects(appPid(emulator, "com.example", tool(new Error("device offline"))), unanswered("device offline"));
+  await assert.rejects(appPid(emulator, "com.example", tool("")), unanswered("it answered nothing"));
   await assert.rejects(forceStop(emulator, "com.example", tool(new Error("device offline"))), /device offline/);
   await startActivity(emulator, "com.example", ".Home", tool(""));
   assert.deepEqual(calls.slice(-2), [
     ["shell", "am", "force-stop", "com.example"],
     ["shell", "am", "start", "-W", "-n", "com.example/.Home"],
   ]);
+});
+
+// A device whose app answers each of `pids` in turn (the last from then on), null for none; an Error is no answer.
+function device(pids, stopFailure = null) {
+  let asked = 0;
+  return async (_emulator, args) => {
+    if (args.includes("force-stop")) {
+      if (stopFailure) throw stopFailure;
+      return "";
+    }
+    const pid = pids[Math.min(asked++, pids.length - 1)];
+    if (pid instanceof Error) throw pid;
+    return `  PID NAME\n${pid ? `${pid} com.example:sync\n` : ""}asked\n`;
+  };
+}
+
+test("an app is ended once the device says it has no process; one that stays is named, a device that does not answer is no answer", async () => {
+  const end = (adbTool) => endApp({}, "com.example", { withinMs: 20, pollMs: 1, adbTool });
+  await end(device([7, 7, null]));
+  await end(device([null], new Error("refused")));
+  await assert.rejects(end(device([7], new Error("refused"))), (error) => error.code === "adapter_fault" && error.detail === "com.example:sync (pid 7) still running 0.02 s after com.example was stopped (stopping it failed: refused)");
+  await assert.rejects(end(device([new Error("device offline")])), (error) => error.code === "timeout");
+});
+
+// bin/end-app as the host runs it: a real process, with the sandbox's HOME and PATH, and an adb that answers `adb`.
+async function runEndApp(adb, pid) {
+  const root = await mkdtemp(join(tmpdir(), "android-end-app-"));
+  const sdk = join(root, "sdk");
+  await mkdir(join(sdk, "platform-tools"), { recursive: true });
+  await mkdir(join(sdk, "emulator"), { recursive: true });
+  await writeFile(join(sdk, "platform-tools", "adb"), `#!/bin/sh\n${adb}\n`, { mode: 0o755 });
+  await writeFile(join(sdk, "emulator", "emulator"), "#!/bin/sh\n", { mode: 0o755 });
+  if (pid) {
+    await mkdir(join(root, ".symphony-android"), { recursive: true });
+    await writeFile(join(root, ".symphony-android", "emulator.json"), JSON.stringify({ pid, consolePort: 5554, adbServerPort: 41234 }));
+  }
+  const script = fileURLToPath(new URL("../bin/end-app", import.meta.url));
+  const env = { HOME: root, PATH: `${join(sdk, "platform-tools")}:${process.env.PATH}` };
+  return new Promise((resolve) => execFile(script, ['{"app_package":"com.example"}'], { env }, (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr })));
+}
+
+test("bin/end-app says what the device says: ended, or not answered; with no emulator left nothing runs", async () => {
+  const closed = { status: 0, stdout: '{"closed":true}\n', stderr: "" };
+  assert.deepEqual(await runEndApp('case "$*" in *"ps -A"*) echo asked ;; esac', process.pid), closed);
+  assert.deepEqual(await runEndApp("exit 1", null), closed);
+  const offline = await runEndApp('echo "error: device offline" >&2; exit 1', process.pid);
+  assert.equal(offline.status, 1);
+  assert.equal(offline.stderr, "android-appium: the device did not say whether com.example runs: error: device offline\n");
 });
 
 test("a session's Appium home links the adapter's packages, never the manifest its build wrote", async () => {

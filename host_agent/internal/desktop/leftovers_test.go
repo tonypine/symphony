@@ -426,24 +426,46 @@ func TestWhatADeadAgentLeftIsSweptAtTheStartAndByADesktopJob(t *testing.T) {
 		t.Fatalf("start %v", err)
 	}
 	stuck.set(nil)
-	for deadline := time.Now().Add(5 * time.Second); sessions.Lock.blockedBy() != nil; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); sessions.Lock.BlockedBy() != nil; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the desktop was not given back once nothing held it")
 		}
 	}
-	// A lock another program holds is left to it.
-	busy := newSessions(t, "symphony-desktop")
-	release, err := (&Lock{Path: busy.Lock.Path, Holder: "ci"}).Take(context.Background())
+}
+
+// A pass still alive as another agent starts (the agent before it, not gone yet; a QA pass or a CI job of
+// another program) holds the desktop lock, so nothing of it is ended: the sweep looks only once it is gone.
+func TestAnAgentsStartEndsNothingOfAPassThatStillLives(t *testing.T) {
+	processes := &desktopProcesses{}
+	before := newSessions(t, "symphony-desktop")
+	before.Processes, before.Signal = processes.list, processes.signal
+	session, err := before.Start(context.Background(), echoing("pass-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	processes.mu.Lock()
+	processes.running = map[int]string{7: "/tmp/App"}
+	processes.mu.Unlock()
+
+	after := newSessions(t, "symphony-desktop")
+	after.Lock = &Lock{Path: before.Lock.Path, Holder: "the agent started again"}
+	after.Processes, after.Signal = processes.list, processes.signal
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	busy.SweepAtStart(ctx)
-	if busy.Lock.blockedBy() != nil {
-		t.Fatal("a desktop another program holds was blocked")
+	after.SweepAtStart(ctx)
+	processes.mu.Lock()
+	signals := slices.Clone(processes.signals)
+	processes.mu.Unlock()
+	if len(signals) != 0 || after.Lock.BlockedBy() != nil {
+		t.Fatalf("a live pass's app was signalled %v, blocked by %v", signals, after.Lock.BlockedBy())
 	}
+
+	_ = session.Close()
+	release, err := after.Lock.Take(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
 }
 
 // Processes that cannot be listed cannot be said to be gone: the pass is refused, naming why.

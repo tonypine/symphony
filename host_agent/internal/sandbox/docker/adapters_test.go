@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -87,7 +89,7 @@ func TestASandboxsAgentSocketRunsTheAdapterAsItsUserAndRemoveClosesIt(t *testing
 	// A dropped connection kills the adapter's whole session in the container.
 	connection.Close()
 	deadline := time.Now().Add(5 * time.Second)
-	for len(f.linesStarting(t, "exec symphony-sbx-formbricks-SY-1 sh -c ")) == 0 {
+	for len(f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c ")) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("the adapter's session was not killed: %v", f.commandLines(t))
 		}
@@ -102,40 +104,84 @@ func TestASandboxsAgentSocketRunsTheAdapterAsItsUserAndRemoveClosesIt(t *testing
 	}
 }
 
-// How an adapter of a Linux sandbox ended reaches the agent's log, and a pass's end says that no one
-// looked for an app inside the emulator, where ending the adapter's processes ends none.
-func TestASandboxsSessionEndsAreLoggedAndAnEmulatorsAppIsSaidUnchecked(t *testing.T) {
-	f := setup(t)
-	var logged lockedBuffer
-	f.driver.Log = log.New(&logged, "", 0)
-	t.Setenv("FAKE_ADAPTER", artifact(t, true))
-	box, err := f.driver.Create(context.Background(), parsedSpec(t))
-	if err != nil {
+// How an adapter of a Linux sandbox ended reaches the agent's log. The app inside the emulator, where
+// ending the adapter's processes ends none, is ended and looked for by the adapter's bin/end-app: only a
+// device that does not answer, or an adapter without one, leaves it unchecked.
+func TestASandboxsPassEndAsksTheDeviceWhetherTheAppIsGone(t *testing.T) {
+	const unanswered = `{"checked":false,"closed":true,"detail":"the Android device did not say whether the app is gone: `
+	for name, test := range map[string]struct {
+		adapter string
+		without bool
+		says    string
+		want    string
+	}{
+		"web":           {adapter: "web-playwright", without: true, want: `{"checked":true,"closed":true}`},
+		"gone":          {adapter: "android-appium", says: `{"closed":true}`, want: `{"checked":true,"closed":true}`},
+		"still running": {adapter: "android-appium", says: `{"closed":false,"detail":"com.example is still running 5 s after it was stopped (pid 7)"}`, want: `{"checked":false,"closed":false,"detail":"in the sandbox's Android emulator, com.example is still running 5 s after it was stopped (pid 7)"}`},
+		"no answer":     {adapter: "android-appium", want: unanswered},
+		"not an answer": {adapter: "android-appium", says: "asked", want: unanswered},
+		"not asked":     {adapter: "android-appium", without: true, want: `{"checked":false,"closed":true,"detail":"its adapter has no bin/end-app`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			var logged lockedBuffer
+			f.driver.Log = log.New(&logged, "", 0)
+			folder := artifact(t, true)
+			if !test.without {
+				if err := os.WriteFile(filepath.Join(folder, "bin", "end-app"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.says != "" {
+				if err := os.WriteFile(filepath.Join(f.state, "end-app"), []byte(test.says), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("FAKE_ADAPTER", folder)
+			box, err := f.driver.Create(context.Background(), parsedSpec(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = f.driver.Remove(context.Background(), box) })
+			socket := filepath.Join(f.control, box.Key, "agent.sock")
+			connection, _ := openSession(t, socket, `{"adapter":"`+test.adapter+`","tree":"`+adapterTree+`","target":{"app_package":"com.example"},"pass_id":"run-1"}`)
+			connection.Close()
+			client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			}}}
+			response, err := client.Post("http://agent"+uisession.EndPath, "application/json", strings.NewReader(`{"pass_id":"run-1"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			if !strings.HasPrefix(string(body), test.want) {
+				t.Fatalf("%s", body)
+			}
+			if !strings.Contains(logged.String(), "ui session: adapter "+test.adapter+" at "+adapterTree+" for pass run-1 ended after ") {
+				t.Fatalf("logged %q", logged.String())
+			}
+			asked := slices.DeleteFunc(f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c "), func(line string) bool { return !strings.Contains(line, " end-app ") })
+			if test.without != (len(asked) == 0) {
+				t.Fatalf("asked %v", asked)
+			}
+			if !test.without && !strings.HasSuffix(asked[0], ` end-app /opt/symphony/adapters/android-appium-`+adapterTree+`/bin/end-app {"app_package":"com.example"}`) {
+				t.Fatalf("asked %v", asked)
+			}
+		})
+	}
+}
+
+// The adapter's bin/end-app gets the session's target and only the allow-listed variables.
+func TestAnAdaptersEndAppGetsTheAdaptersEnvironment(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "end-app")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$1 $HOME ${SECRET:-none}\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = f.driver.Remove(context.Background(), box) })
-	socket := filepath.Join(f.control, box.Key, "agent.sock")
-	for adapter, want := range map[string]string{
-		"web-playwright": `{"checked":true,"closed":true}`,
-		"android-appium": `{"checked":false,"closed":true,"detail":"its app runs in the sandbox's Android emulator, which stays, and the host does not look inside it"}`,
-	} {
-		connection, _ := openSession(t, socket, `{"adapter":"`+adapter+`","tree":"`+adapterTree+`","target":{},"pass_id":"`+adapter+`"}`)
-		connection.Close()
-		client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		}}}
-		response, err := client.Post("http://agent"+uisession.EndPath, "application/json", strings.NewReader(`{"pass_id":"`+adapter+`"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(response.Body)
-		response.Body.Close()
-		if strings.TrimSpace(string(body)) != want {
-			t.Fatalf("%s: %s", adapter, body)
-		}
-		if !strings.Contains(logged.String(), "ui session: adapter "+adapter+" at "+adapterTree+" for pass "+adapter+" ended after ") {
-			t.Fatalf("%s: logged %q", adapter, logged.String())
-		}
+	command := exec.Command("sh", "-c", endAppScript, "end-app", script, `{"app_package":"a b"}`)
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/runner", "SECRET=leak"}
+	if out, err := command.CombinedOutput(); err != nil || string(out) != "{\"app_package\":\"a b\"} /home/runner none\n" {
+		t.Fatalf("%q %v", out, err)
 	}
 }
 
@@ -248,7 +294,7 @@ func TestTheAdapterGetsOnlyTheAllowListedEnvironment(t *testing.T) {
 	delete(names, "PWD") // the shell's own
 	delete(names, "SHLVL")
 	delete(names, "_")
-	want := map[string]bool{"PATH": true, "HOME": true, "LC_ALL": true, "UI_EVIDENCE_DIR": true}
+	want := map[string]bool{"PATH": true, "HOME": true, "LC_ALL": true, "UI_EVIDENCE_DIR": true, uisession.SessionMark: true}
 	if fmt.Sprint(names) != fmt.Sprint(want) {
 		t.Fatalf("the adapter's environment is %v, want %v", names, want)
 	}
@@ -321,5 +367,58 @@ func TestKVMIsOfferedOnlyWhenTheSandboxsUserCanOpenItAndTheImageHasTheEmulator(t
 	f.driver.Arch = ""
 	if got := f.driver.Capabilities()["android-emulator"]; (got == "kvm") != ImageArchesWithEmulator[runtime.GOARCH] {
 		t.Fatalf("the host's own architecture %s offers %q", runtime.GOARCH, got)
+	}
+}
+
+// What would not end is named, and looked for again at the pass's end: it is closed only once it is gone.
+func TestWhatASessionLeftIsLookedForAgainAtThePassesEnd(t *testing.T) {
+	f := setup(t)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	box, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.driver.Remove(context.Background(), box) })
+	left := filepath.Join(f.state, "adapter-left")
+	if err := os.WriteFile(left, []byte("D 71 /opt/chromium --headless\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(f.control, box.Key, "agent.sock")
+	connection, _ := openSession(t, socket, `{"adapter":"web-playwright","tree":"`+adapterTree+`","pass_id":"run-1"}`)
+	connection.Close()
+	end := func() string {
+		client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}}}
+		response, err := client.Post("http://agent"+uisession.EndPath, "application/json", strings.NewReader(`{"pass_id":"run-1"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		return strings.TrimSpace(string(body))
+	}
+	if body := end(); !strings.Contains(body, `"closed":false`) || !strings.Contains(body, "71 /opt/chromium --headless") {
+		t.Fatal(body)
+	}
+	stops := f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c ")
+	marks := map[string]bool{}
+	for _, line := range stops {
+		marks[line[strings.LastIndex(line, " ")+1:]] = true
+	}
+	launch := f.linesStarting(t, "exec -i -u runner -w ")
+	if len(stops) < 2 || len(marks) != 1 {
+		t.Fatalf("looked for %v in %d looks", marks, len(stops))
+	}
+	for mark := range marks {
+		if value, ok := strings.CutPrefix(mark, uisession.SessionMark+"="); !ok || value == "" || !strings.Contains(launch[0], " "+value+" ") {
+			t.Fatalf("looked for %q, launched %v", mark, launch)
+		}
+	}
+	if err := os.Remove(left); err != nil {
+		t.Fatal(err)
+	}
+	if body := end(); body != `{"checked":true,"closed":true}` {
+		t.Fatal(body)
 	}
 }

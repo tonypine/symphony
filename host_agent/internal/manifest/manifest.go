@@ -60,8 +60,20 @@ type Report struct {
 	// runner is gone. Symphony ends a run whose runner is gone, and a run of the host it does not
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
 	// says nothing of its runs.
-	Runs  []Run  `json:"runs"`
-	Error string `json:"error,omitempty"`
+	Runs []Run `json:"runs"`
+	// UnclosedPasses are the QA passes whose apps are not known to be closed and whose runner was not
+	// told (it is gone), and what holds the host's desktop now. Symphony tells each on its run's ticket,
+	// and what still runs on the host.
+	UnclosedPasses []UnclosedPass `json:"unclosed_passes,omitempty"`
+	Error          string         `json:"error,omitempty"`
+}
+
+// UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) whose
+// app still runs on the host (StillRunning), Detail naming it, or that no one could check, Detail saying why.
+type UnclosedPass struct {
+	PassID       string `json:"pass_id,omitempty"`
+	StillRunning bool   `json:"still_running"`
+	Detail       string `json:"detail"`
 }
 
 // OperatorAccess is the SSH access the host's provisioning gave a person: the public key it lets in

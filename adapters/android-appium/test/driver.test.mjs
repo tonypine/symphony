@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
-import { apksOf, installApks, packageOfLine, pushDownload, startedEarly } from "../lib/host.mjs";
+import { apksOf, endApp, installApks, packageOfLine, pushDownload, startedEarly } from "../lib/host.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
 import { NATIVE_ATTRIBUTES, flatten, frameOf, parseSource, xpathOf } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
@@ -125,6 +125,12 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
       world.stopped.push(appPackage);
       if (!world.unstoppable) world.running = false;
     },
+    endApp: (_emulator, appPackage, limits) =>
+      endApp(_emulator, appPackage, { ...limits, adbTool: async (_device, args) => {
+        if (args.includes("force-stop")) return host.forceStop(_device, appPackage);
+        if (world.forceStopFails) throw new Error("device offline");
+        return `${world.running ? `4242 ${appPackage}\n` : ""}asked\n`;
+      } }),
     launcherActivity: async () => ".LauncherActivity",
     startActivity: async (_emulator, appPackage, appActivity) => {
       world.started.push(`${appPackage}/${appActivity}`);
@@ -652,7 +658,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
       throw new Error("Could not find a connected Android device");
     },
     evidenceDirectory: tmpdir(),
-    host: { appPid, forceStop: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
+    host: { appPid, endApp: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(refused.start({ target }), (error) => error.code === "environment_fault" && /Could not find a connected Android device/.test(error.detail));
 
@@ -660,7 +666,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
     servers: startedEarly(async () => ({ appiumPort: 1, emulator: {}, stop: () => {} })),
     remote: async () => ({ deleteSession: async () => {} }),
     evidenceDirectory: tmpdir(),
-    host: { appPid, forceStop: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
+    host: { appPid, endApp: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(silent.start({ target }), (error) => error.code === "app_crashed");
 });
@@ -720,13 +726,13 @@ test("a stop that leaves the app running, or that the device refuses, is an erro
   const { driver, world } = await fixture();
   await driver.start({ target });
   world.unstoppable = true;
-  await assert.rejects(driver.stop(), (error) => error.code === "adapter_fault" && error.detail === `${target.app_package} is still running 0.05 s after it was stopped (pid 4242)`);
+  await assert.rejects(driver.stop(), (error) => error.code === "adapter_fault" && error.detail === `${target.app_package} (pid 4242) still running 0.05 s after ${target.app_package} was stopped`);
   assert.equal(world.ended.length, 1);
   world.forceStopFails = true;
-  await assert.rejects(driver.stop(), (error) => error.detail === `${target.app_package} could not be stopped: device offline`);
+  await assert.rejects(driver.stop(), (error) => error.detail === `the device did not say whether ${target.app_package} runs: device offline`);
   await driver.close();
   assert.equal(world.serversStopped, 1, "close goes on");
-  assert.deepEqual(world.stages, [`close: ${target.app_package} could not be stopped: device offline`]);
+  assert.deepEqual(world.stages, [`close: the device did not say whether ${target.app_package} runs: device offline`]);
 });
 
 test("start installs the target's app_path once, and close uninstalls it", async () => {

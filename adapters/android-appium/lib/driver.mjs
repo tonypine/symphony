@@ -366,16 +366,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   async function endApp() {
     pid = null;
     if (!emulator || !target) return;
-    try {
-      await host.forceStop(emulator, target.app_package);
-    } catch (error) {
-      throw new AdapterError("adapter_fault", `${target.app_package} could not be stopped: ${error?.message ?? error}`);
-    }
-    const deadline = Date.now() + appEndMs;
-    for (let left = await host.appPid(emulator, target.app_package); left !== null; left = await host.appPid(emulator, target.app_package)) {
-      if (Date.now() >= deadline) throw new AdapterError("adapter_fault", `${target.app_package} is still running ${appEndMs / 1000} s after it was stopped (pid ${left})`);
-      await pause(APP_END_POLL_MS);
-    }
+    await host.endApp(emulator, target.app_package, { withinMs: appEndMs, pollMs: APP_END_POLL_MS });
   }
 
   // The device as every session starts it: upright, the default font scale, light.

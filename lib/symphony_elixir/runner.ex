@@ -149,17 +149,24 @@ defmodule SymphonyElixir.Runner do
   defp walk_to_the_end(supervisor, {owner, reference}, run_id, walk, options) do
     walker = spawn_link(fn -> send(owner, {reference, {:walked, walk.()}}) end)
 
-    longest_stop_ms = UiSessions.longest_close_ms() + @stop_wait_past_close_ms
-    stop_ms = Keyword.get(options, :stop_wait_ms, longest_stop_ms)
+    waits = options |> waits() |> Map.put(:close_apps, Keyword.get(options, :close_apps, &AppEnvironment.close_owned/0))
+    await_end(supervisor, reference, walker, waits, run_id)
+  end
 
-    waits = %{
+  @doc """
+  How long the runner waits, in ms, `options` over the defaults (`run/2`): for a stopped walk to end
+  (`stop_ms`, longer than all it closes may take), then for its last reports (`stop_delivery_ms`), and for
+  an ended walk's (`delivery_ms`).
+  """
+  @spec waits(keyword()) :: %{stop_ms: timeout(), stop_delivery_ms: timeout(), delivery_ms: timeout()}
+  def waits(options) do
+    stop_ms = Keyword.get(options, :stop_wait_ms, UiSessions.longest_close_ms() + @stop_wait_past_close_ms)
+
+    %{
       stop_ms: stop_ms,
       stop_delivery_ms: Keyword.get(options, :stop_delivery_wait_ms, min(stop_ms, @stop_delivery_wait_ms)),
-      delivery_ms: Keyword.get(options, :delivery_wait_ms, @delivery_wait_ms),
-      close_apps: Keyword.get(options, :close_apps, &AppEnvironment.close_owned/0)
+      delivery_ms: Keyword.get(options, :delivery_wait_ms, @delivery_wait_ms)
     }
-
-    await_end(supervisor, reference, walker, waits, run_id)
   end
 
   defp await_end(supervisor, reference, walker, waits, run_id) do

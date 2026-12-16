@@ -1241,7 +1241,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
           owner: task.pid,
           announce: &send(task.pid, {Walk, :base_sessions, &1}),
           end_pass: fn ->
-            send(test, :asked_of_the_base)
+            # Slow enough that a result sent before the base's end would be in the journal by now.
+            Process.sleep(300)
+            finished? = Enum.any?(ReportBuffer.journal(context.names.buffer), &(&1["type"] == "run.finished"))
+            send(test, {:asked_of_the_base, finished?})
             :closed
           end
         )
@@ -1254,7 +1257,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         assert Task.await(task, 10_000) == {:stopped, "code"}
       end)
 
-      assert_received :asked_of_the_base
+      assert_received {:asked_of_the_base, false}, "the walk closed the base's sessions, and before it told the run's end"
       refute Process.alive?(base)
       assert %{"outcome" => "stopped"} = assert_gate(context)
     end

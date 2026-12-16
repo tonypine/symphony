@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -26,6 +28,7 @@ func (p leaving) Stop() error {
 	*p.stopped++
 	return p.stops[at]
 }
+func (p leaving) PassHold() string                             { return "what it holds" }
 func (p leaving) AwaitPassEnd(context.Context) (string, error) { return p.unchecked, p.held }
 
 // launching is a launcher of one adapter.
@@ -115,6 +118,77 @@ func TestAPassNoOneLookedAtIsSaidUncheckedWithWhy(t *testing.T) {
 		if status, _ := endPass(server, refused.method, refused.body); status != refused.status {
 			t.Fatalf("%+v answered %d", refused, status)
 		}
+	}
+}
+
+// holding is an adapter of a pass that holds hold, which takes takes to look at.
+type holding struct {
+	leaving
+	hold   string
+	takes  time.Duration
+	looked *atomic.Int32
+}
+
+func (p holding) PassHold() string { return p.hold }
+func (p holding) AwaitPassEnd(context.Context) (string, error) {
+	p.looked.Add(1)
+	time.Sleep(p.takes)
+	return "", p.held
+}
+
+// A pass that started its app many times holds the desktop once: it is looked at once, and the limit answers
+// with the name of what is known to run and of what was still being looked at.
+func TestAPassOfManySessionsIsLookedAtOnceAndAnsweredByTheLimitWithWhatIsKnown(t *testing.T) {
+	within := endWithin
+	endWithin = 400 * time.Millisecond
+	t.Cleanup(func() { endWithin = within })
+	var looked atomic.Int32
+	desktop := holding{hold: "the desktop", takes: 100 * time.Millisecond, looked: &looked, leaving: leaving{held: errors.New("QA (pid 7) still running"), stops: []error{nil}}}
+	server := &Server{}
+	for range 6 {
+		server.startOfSession("run-1")(desktop, nil)
+	}
+	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); body != `{"checked":false,"closed":false,"detail":"QA (pid 7) still running"}` || looked.Load() != 1 {
+		t.Fatalf("looked %d times: %s", looked.Load(), body)
+	}
+
+	server.startOfSession("run-1")(holding{hold: "the emulator", takes: 600 * time.Millisecond, looked: new(atomic.Int32)}, nil)
+	started := time.Now()
+	_, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`)
+	if want := `QA (pid 7) still running\nthe host was still looking at the emulator: context deadline exceeded`; !strings.Contains(body, want) || !strings.Contains(body, `"closed":false`) {
+		t.Fatalf("%s", body)
+	}
+	if took := time.Since(started); took > 590*time.Millisecond {
+		t.Fatalf("answered after %s", took)
+	}
+}
+
+// A runner that is gone asks nothing: the host ends its passes, and tells each until nothing is left. One
+// the runner was answered about is told by the runner.
+func TestAPassNoRunnerAskedAboutIsEndedAndToldByTheHost(t *testing.T) {
+	for name, test := range map[string]struct {
+		process leaving
+		asked   bool
+		want    []UntoldEnd
+	}{
+		"closed":        {process: leaving{stops: []error{nil}}, want: []UntoldEnd{{Pass: "run-1"}}},
+		"not checked":   {process: leaving{stops: []error{nil}, unchecked: "no one looked"}, want: []UntoldEnd{{Pass: "run-1", Unchecked: "no one looked"}}},
+		"ends later":    {process: leaving{stops: []error{errors.New("pid 7 runs"), nil}}, want: []UntoldEnd{{Pass: "run-1"}}},
+		"ends at last":  {process: leaving{stops: []error{errors.New("a"), errors.New("pid 7 runs"), nil}}, want: []UntoldEnd{{Pass: "run-1", Left: errors.New("pid 7 runs")}, {Pass: "run-1"}}},
+		"told a runner": {process: leaving{stops: []error{nil}, unchecked: "no one looked"}, asked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := endedPass(t, test.process)
+			if test.asked {
+				endPass(server, http.MethodPost, `{"pass_id":"run-1"}`)
+			}
+			var told []UntoldEnd
+			server.EndUntold(time.Millisecond, func(end UntoldEnd) { told = append(told, end) })
+			server.EndUntold(time.Millisecond, func(UntoldEnd) { t.Error("a pass was told twice") })
+			if !reflect.DeepEqual(told, test.want) {
+				t.Fatalf("told %+v", told)
+			}
+		})
 	}
 }
 

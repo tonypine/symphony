@@ -62,6 +62,9 @@ type Sessions struct {
 	Signal        func(pid int, signal syscall.Signal) error
 	LeftoverGrace time.Duration
 	RunFolders    []string
+	// Launchd, when set, is User's launchd, whose jobs a sweep unloads when what held the desktop loaded
+	// them (launchdjobs.go).
+	Launchd Launchd
 	// Log, when set, says why the desktop stays held after a pass, and when it is given back.
 	Log *log.Logger
 
@@ -169,6 +172,9 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 			for _, process := range comeBack {
 				held.keptAlive[process.Path] = true
 			}
+			if err == nil {
+				s.rememberJobs()
+			}
 		}
 		var closed func()
 		if err == nil && open != nil {
@@ -265,6 +271,7 @@ func (s *Sessions) settle(end *passEnd) error {
 		s.Lock.Block(end.err)
 		return end.err
 	}
+	s.forgetJobs()
 	end.release()
 	end.release = nil
 	s.Lock.Unblock()

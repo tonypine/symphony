@@ -145,6 +145,13 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert [%{"last_report" => %{"capacity" => %{"platform" => "linux-amd64", "run_images" => ["ghcr.io/tonypine/symphony-run:" <> _tree]}}}] = hosts["hosts"]
       assert [%{"last_report" => %{"vm_platform" => "hyperv", "capacity" => %{"capabilities" => %{"android-emulator" => "kvm"}}}}] = hosts["hosts"]
 
+      assert [
+               %{
+                 "last_report" => %{"unclosed_passes" => [%{"pass_id" => "run-gone", "still_running" => true}, %{"pass_id" => "run-unchecked.qa-base"}]},
+                 "status" => "Desktop held: QA (pid 7, " <> _path
+               }
+             ] = hosts["hosts"]
+
       odd_platform = put_in(report, ["machine", "vm_platform"], "virtualbox")
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_platform, credential) |> json_response(200)
       refute Map.has_key?(Store.read(fn -> Store.get(Host, host_id) end).last_report, "vm_platform")

@@ -22,7 +22,6 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     Keyword.merge(
       [
         adapters: [%{"name" => "macos-appium", "tree" => "aaa"}, %{"name" => "web-playwright", "tree" => "bbb"}],
-        adapters_root: context.root,
         agent_socket: context.socket,
         evidence_directory: context.evidence
       ],
@@ -174,7 +173,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter closed its stream"}} = UiSessions.open_session(desktop_app(), options(context))
   end
 
-  test "an adapter the sandbox does not hold is relayed too; a product with no ui sends no target", context do
+  test "every adapter is the host's to run, a web one too, so the host ends what it leaves; a product with no ui sends no target", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
 
     assert {:ok, %{adapter: "web-playwright"}} = UiSessions.open_session(web_app(nil), options(context))
@@ -245,16 +244,6 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     no_default = %{desktop_app() | ui: %Ui{target: %{}}}
     assert {:error, {:environment_fault, %{detail: ^detail}}} = UiSessions.open_session(no_default, no_adapters)
     assert {:error, {"no_adapter", "Symphony.app names no ui.adapter and its platform (none) has no default adapter"}} = UiSessions.open_session(%{no_default | platform: nil}, options(context))
-  end
-
-  test "an adapter the sandbox holds starts here, not through the agent", context do
-    folder = Path.join(context.root, "web-playwright-bbb")
-    File.mkdir_p!(Path.join(folder, "bin"))
-    File.write!(Path.join(folder, "bin/adapter"), "#!/bin/sh\nexit 3\n")
-    File.chmod!(Path.join(folder, "bin/adapter"), 0o755)
-
-    local = options(context, agent_socket: nil, hello_timeout_ms: 2_000)
-    assert {:error, {"adapter_fault", "the adapter ended before it answered hello: the adapter exited with status 3 (its stderr is not read here)"}} = UiSessions.open_session(web_app(), local)
   end
 
   test "the pass runs each tool call, hands its evidence over, and stops its apps when it ends", context do
@@ -473,6 +462,14 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
         assert length(result.faults) == if(elem(told, 0) == :fault, do: 1, else: 0)
         assert kept() == [told]
       end
+    end
+
+    test "a tool call in progress holds the pass's close for 5 seconds, not for as long as the call may take", context do
+      {pass, options, fake} = started_pass(context, %{"status" => :no_answer}, [])
+      spawn(fn -> UiSessions.call_tool(pass, "ui_app_status", %{}) end)
+      wait_for(fn -> List.last(FakeAdapter.calls(fake)) == {"status", %{}} end)
+      {took_us, _result} = :timer.tc(fn -> UiSessions.close(pass, Keyword.delete(options, :close_waits_ms)) end)
+      assert_in_delta took_us / 1_000_000, 5, 3
     end
 
     test "a tool call that ends in time is let end, and the app is stopped", context do

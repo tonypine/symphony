@@ -5,6 +5,7 @@ package macuser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -244,10 +245,11 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 	argv := append([]string{"asuser", user.uid}, d.AsUser...)
 	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
 	home := d.home(l.ticket)
+	mark := uisession.SessionMark + "=" + uisession.NewSessionMark()
 	// Not tied to ctx: the adapter lives as long as its session, past the request that opened it.
 	command := exec.Command(d.Tools.Launchctl, argv...)
 	command.Dir = folder
-	command.Env = append(d.adapterEnvironment(home, session.EvidenceDir, d.androidSDKPath()...), temporaryEnv(filepath.Join(home, ".tmp"))...)
+	command.Env = append(d.adapterEnvironment(home, session.EvidenceDir, d.androidSDKPath()...), append(temporaryEnv(filepath.Join(home, ".tmp")), mark)...)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
@@ -269,13 +271,15 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 		return nil, err
 	}
 	process := &userProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, done: make(chan struct{}), started: make(chan struct{})}
+	process.endMarked = func() error { return d.endMarkedProcesses(user, mark) }
 	go func() {
 		err := command.Wait()
 		stdout.Ended()
 		// onExit is set, if at all, before started closes.
 		<-process.started
+		process.leftError = process.endMarked()
 		if process.onExit != nil {
-			process.leftError = process.onExit()
+			process.leftError = errors.Join(process.leftError, process.onExit())
 		}
 		process.waitErr = err
 		close(process.done)
@@ -306,6 +310,8 @@ type userProcess struct {
 	// leftError is what onExit could not end, and endAgain how Stop, called again, tries it once more.
 	leftError error
 	endAgain  func() error
+	// endMarked ends what the adapter started wherever it put itself: a browser, detached.
+	endMarked func() error
 }
 
 func (p *userProcess) Stdin() io.WriteCloser { return p.stdin }
@@ -320,7 +326,10 @@ func (p *userProcess) Stop() error {
 	select {
 	case <-p.done:
 		if p.leftError != nil {
-			p.leftError = p.endAgain()
+			p.leftError = p.endMarked()
+			if p.endAgain != nil {
+				p.leftError = errors.Join(p.leftError, p.endAgain())
+			}
 		}
 		return p.leftError
 	default:

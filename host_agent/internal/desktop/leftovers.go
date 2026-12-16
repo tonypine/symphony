@@ -152,7 +152,7 @@ func (s *Sessions) sweep(keptAlive map[string]bool) (comeBack []Process, unswept
 	if grace == 0 {
 		grace = leftoverStopGrace
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), grace+2*killedWithin+5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), launchdWithin+grace+2*killedWithin+5*time.Second)
 	defer cancel()
 	list := func() ([]Process, error) {
 		processes, err := s.Processes(ctx)
@@ -169,6 +169,8 @@ func (s *Sessions) sweep(keptAlive map[string]bool) (comeBack []Process, unswept
 	if err != nil {
 		return nil, "", s.notListable(err)
 	}
+	// First what would start them again.
+	s.unloadJobs()
 	for _, process := range left {
 		// A refused TERM is the KILL's to repeat, and its error is then said.
 		_ = signal(process.PID, syscall.SIGTERM)
@@ -219,6 +221,7 @@ func (s *Sessions) SweepForJob() error {
 	if _, _, err := s.sweep(nil); err != nil {
 		return fmt.Errorf("the desktop is still held: %w", err)
 	}
+	s.rememberJobs()
 	return nil
 }
 

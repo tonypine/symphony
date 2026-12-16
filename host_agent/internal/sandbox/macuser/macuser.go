@@ -57,6 +57,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
 	"github.com/tonypine/symphony/host_agent/internal/status"
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // Tools are the system's tools the driver runs, by absolute path.
@@ -198,6 +199,8 @@ type Driver struct {
 	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes):
 	// only for a desktop user the agent made, never an existing one (desktopuser.go).
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
+	// Signal sends a process a signal; syscall.Kill when unset.
+	Signal func(pid int, signal syscall.Signal) error
 	// LoginWindowPreferences is loginwindow's preferences domain, whose autoLoginUser is the user
 	// macOS logs in at boot, and KcpasswordFile the password file that auto-login reads
 	// (desktopuser.go).
@@ -214,6 +217,13 @@ type Driver struct {
 	desktops map[string]*http.Server
 	// runnerEnds is how each ticket's last runner ended (RunnerEnd), until its next one starts.
 	runnerEnds map[string]sandbox.RunnerEnd
+	// uiSessions is each ticket's server of UI sessions, as long as its desktop socket (serveDesktop).
+	uiSessions map[string]*uisession.Server
+	// passesChanged tells the agent to report (RunStart.Ended, as the last start gave it); nil, the next
+	// heartbeat says it. unclosed are the passes ended for a gone runner that are not closed or not checked (unclosed.go).
+	passesChanged func()
+	unclosedMu    sync.Mutex
+	unclosed      []unclosedPass
 	// runnerCleanups is closed once a ticket's runner that ended has had its user's processes
 	// stopped: the ticket's next StartRunner waits for it.
 	runnerCleanups map[string]chan struct{}
@@ -793,6 +803,7 @@ func (d *Driver) stopDesktop(ticket string) {
 	if server := d.desktops[ticket]; server != nil {
 		server.Close()
 		delete(d.desktops, ticket)
+		delete(d.uiSessions, ticket)
 	}
 }
 
@@ -1186,6 +1197,10 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		return fmt.Errorf("starting the runner: %w", err)
 	}
 	cleaned := d.startCleanup(ticket)
+	d.mu.Lock()
+	sessions := d.uiSessions[ticket]
+	d.passesChanged = start.Ended
+	d.mu.Unlock()
 	go func() {
 		err := command.Wait()
 		output.Close()
@@ -1212,6 +1227,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		if start.Ended != nil {
 			start.Ended()
 		}
+		d.endPassesOfGoneRunner(sessions)
 	}()
 	return nil
 }
@@ -1454,6 +1470,9 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	if connection, err := d.dialControl(ctx, ticket); err == nil {
 		_ = write(connection, sandbox.ControlMessage{Type: sandbox.ControlCancel})
 	}
+	d.mu.Lock()
+	sessions := d.uiSessions[ticket]
+	d.mu.Unlock()
 	d.stopDesktop(ticket)
 	if port := d.proxyPort(ticket); port > 0 {
 		d.Proxy.CloseListener("127.0.0.1:" + strconv.Itoa(port))
@@ -1467,6 +1486,9 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid); err != nil && exitCode(err) != 1 {
 			return err
 		}
+		// Its sessions' connections went with it. The runner's own end does the same, for one this agent
+		// started; an agent started since ends them here.
+		go d.endPassesOfGoneRunner(sessions)
 		if err := d.deleteUser(ctx, user.name); err != nil {
 			return err
 		}
