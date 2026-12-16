@@ -13,13 +13,15 @@ import { decodePng } from "./png.mjs";
 
 // Longer than a caret stays lit or dark.
 const STILL_MS = 650;
+// When it gives up, however slowly the pictures come: a call has its own bound.
+const GIVE_UP_MS = 6_000;
 // A channel's difference an eye does not see, as a scaled or blended edge has.
 const TOLERANCE = 8;
 
 // `picture` answers a PNG of what shows, or null when there is none in time; `said` what the app says of
 // itself as one text, or null; `sure` whether something no picture holds changed (another tab). `within`
 // is how long a change has to begin to show; `strip` how many pixels from the top are the system's.
-export async function changedBy(action, { picture, said = async () => null, sure = () => false, within, strip = 0, every = 50 }) {
+export async function changedBy(action, { picture, said = async () => null, sure = () => false, within, strip = 0, every = 50, giveUp = GIVE_UP_MS }) {
   const before = { picture: await picture(), said: await said() };
   const answer = await action();
   const started = Date.now();
@@ -41,7 +43,8 @@ export async function changedBy(action, { picture, said = async () => null, sure
     while (spans(1)) shots = shots.slice(1);
     if (spans(0) && differs(before.picture, shots.map((shot) => shot.picture), strip, decoded)) return { answer, changed: true };
     // Pictures that come slowly still get to be compared.
-    if (at - started >= within + 2 * STILL_MS && shots.length >= 3) return { answer };
+    const waited = Date.now() - started;
+    if (waited >= giveUp || (waited >= within + 2 * STILL_MS && shots.length >= 3)) return { answer };
     await pause(every);
   }
 }

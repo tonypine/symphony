@@ -50,6 +50,13 @@ test("a caret every picture after shows lit, and the one before dark, is not tak
   assert.equal(await told((at) => (at === null ? drawn() : drawn(CARET))), undefined);
 });
 
+test("a screen pictured slowly is given up in time", async () => {
+  const started = Date.now();
+  let turn = 0;
+  assert.equal(await told((at) => (at === null ? drawn() : drawn([10 + (turn += 3), 20, 3, 3])), { slow: 400, giveUp: 500 }), undefined);
+  assert.ok(Date.now() - started < 2_000);
+});
+
 test("what never stands still, and the system's strip, leave it unsaid", async () => {
   let turn = 0;
   const spinner = () => drawn([10 + ((turn += 1) % 12), 20, 3, 3]);
