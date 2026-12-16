@@ -516,6 +516,98 @@ defmodule SymphonyElixir.TestRunnerTest do
       assert {:ok, %{ran: [], failed_files: [], counts: %{failed: 1}}} = TestRunner.run(toolchain([]), :related, ["lib/app.ex"], opts)
     end
 
+    test "a failure inside a helper of another test file is the failed test's own file's, in every framework", ctx do
+      fails = fn at -> ~s(<failure message="no">at #{at}</failure>) end
+      report = fn text -> fn report -> [{Path.relative_to(report, ctx.workspace), text}] end end
+
+      js = fn name -> write!(ctx.workspace, name, "test('#{name}', () => {})\n") end
+      scripts = [js.("a.test.js"), js.("b.test.js")]
+      cases = junit([{"a.test.js", "a.test.js", fails.("b.test.js:9:3")}, {"b.test.js", "b.test.js", ""}])
+      assert %{failed_files: ["a.test.js"]} = vitest = ended(ctx, "vitest", "vitest run {files}", scripts, {"", 1}, report.(cases))
+      assert passed(vitest) == ["b.test.js"]
+
+      result = fn name, status, said -> %{name: Path.join(ctx.workspace, name), assertionResults: [%{status: status, fullName: name, failureMessages: said}]} end
+      results = [result.("a.test.js", "failed", ["at b.test.js:9"]), result.("b.test.js", "passed", [])]
+      json = Jason.encode!(%{numPassedTests: 1, numFailedTests: 1, testResults: results})
+      assert passed(ended(ctx, "jest", "jest {files}", scripts, {"", 1}, report.(json))) == ["b.test.js"]
+
+      swift = fn name -> write!(ctx.workspace, "Tests/AppTests/#{name}.swift", "import XCTest\nclass #{name}: XCTestCase { func testA() {} }\n") end
+      [one, two] = suites = [swift.("OneTests"), swift.("TwoTests")]
+      swift_cases = &junit([{"AppTests.OneTests", &1, fails.("#{two}:9")}, {"AppTests.TwoTests", "testA", ""}])
+      assert passed(ended(ctx, "swift", "swift test", suites, {"", 1}, report.(swift_cases.("testA")))) == [two]
+      # A test no file is known to declare, which failed in one of them, may be of any.
+      assert %{failed_files: [^one, ^two]} = ended(ctx, "swift", "swift test", suites, {"", 1}, report.(swift_cases.("testMade")))
+
+      # A class that inherits its failed test, and its place, from the other file's.
+      write!(ctx.workspace, "build.gradle", "")
+      base = write!(ctx.workspace, "src/test/BaseTest.kt", "package a\nopen class BaseTest {\n  @Test fun adds() {}\n}\n")
+      heir = write!(ctx.workspace, "src/test/HeirTest.kt", "package a\nclass HeirTest : BaseTest() {\n  @Test fun ends() {}\n}\n")
+      of_heir = junit([{"a.HeirTest", "adds", fails.("BaseTest.kt:3")}, {"a.HeirTest", "ends", ""}, {"a.BaseTest", "adds", ""}])
+      gradle = ended(ctx, "gradle", "./gradlew test", [base, heir], {"", 1}, fn _report -> [{"build/test-results/test/a.xml", of_heir}] end)
+      assert %{failed_files: [^heir]} = gradle
+      assert passed(gradle) == [base]
+
+      # The same folder, and the helper's `b_test.go:9` is all Go says of the place.
+      write!(ctx.workspace, "go.mod", "module x.dev/m\n")
+      [a, b] = for name <- ["A", "B"], do: write!(ctx.workspace, "util/#{String.downcase(name)}_test.go", "package util\nfunc Test#{name}(t *testing.T) {}\n")
+      event = fn action, test, output -> Jason.encode!(%{Action: action, Package: "x.dev/m/util", Test: test, Output: output}) <> "\n" end
+      output = event.("output", "TestA", "    b_test.go:9: no\n") <> event.("fail", "TestA", "") <> event.("pass", "TestB", "")
+      assert passed(ended(ctx, "go", "go test ./...", [a, b], {output, 1})) == [b]
+      # A package that did not build ran none of its files; another's ran.
+      far = write!(ctx.workspace, "far/c_test.go", "package far\nfunc TestC(t *testing.T) {}\n")
+      output = ~s({"Action":"fail","Package":"x.dev/m/util"}\n{"Action":"pass","Package":"x.dev/m/far","Test":"TestC"}\n)
+      assert passed(ended(ctx, "go", "go test ./...", [a, b, far], {output, 1})) == [far]
+
+      # ExUnit gives the place of the test itself; a failed `setup_all`'s is its module's own line.
+      exunit = ["test/a_test.exs", "test/b_test.exs"]
+      for file <- exunit, do: write!(ctx.workspace, file, ~s(test "adds", do: :ok\n))
+      output = "  1) test adds (ATest)\n     test/a_test.exs:1\n     no\n     stacktrace:\n       test/b_test.exs:9: BTest.help/0\n\n2 tests, 1 failure\n"
+      assert passed(ended(ctx, "exunit", "mix test {files}", exunit, {output, 2})) == ["test/b_test.exs"]
+
+      output =
+        "  1) ATest: failure on setup_all callback, all tests have been invalidated\n     ** (RuntimeError) no\n     stacktrace:\n" <>
+          "       test/b_test.exs:9: BTest.help/0\n       test/a_test.exs:3: ATest.__ex_unit_setup_all_0/1\n\n2 tests, 0 failures, 1 invalid\n"
+
+      assert %{failed_files: ["test/a_test.exs"], failures: [%{location: "test/a_test.exs:3"}]} = ended(ctx, "exunit", "mix test {files}", exunit, {output, 2})
+    end
+
+    test "unittest itself: a helper of another test file, inherited tests, files that fail before their tests, one not asked for", ctx do
+      base = "import unittest\ndef check(case, value):\n    case.assertEqual(value, 1)\nclass BaseTests(unittest.TestCase):\n    def test_base(self): pass\n"
+      write!(ctx.workspace, "tests/test_base.py", base)
+      write!(ctx.workspace, "tests/test_a.py", "import unittest, test_base\nclass ATests(unittest.TestCase):\n    def test_a(self): test_base.check(self, 2)\n")
+      globs = ["tests/*.py"]
+      entry = %{"name" => "py", "tool" => "unittest", "run" => "python3 -m unittest discover -s tests -p 'test_*.py'", "test_files" => globs}
+
+      run = fn files ->
+        {:ok, outcome} = TestRunner.run(toolchain(tests: [entry]), :changed, files, host: :linux, workspace: ctx.workspace)
+        outcome
+      end
+
+      both = ["tests/test_a.py", "tests/test_base.py"]
+      assert %{failed_files: ["tests/test_a.py"], failures: [%{location: "tests/test_base.py:3"} = failure]} = outcome = run.(both)
+      assert passed(outcome) == ["tests/test_base.py"]
+      assert {"tests/test_a.py", %{name: "ATests.test_a"}} = TestRunner.failed_test(toolchain(tests: [entry]), failure, both, ctx.workspace)
+      # Only the helper's file was asked for: the failure is the other's, which joins what ran.
+      assert %{failed_files: ["tests/test_a.py"], ran: ["tests/test_base.py", "tests/test_a.py"]} = run.(["tests/test_base.py"])
+
+      # Its own file shows in no line of a test it inherits: its module names it.
+      write!(
+        ctx.workspace,
+        "tests/test_base.py",
+        "import unittest\nclass Holder:\n    class Shared(unittest.TestCase):\n        def test_shared(self): self.fail('no')\nclass Own(unittest.TestCase):\n    def test_own(self): pass\n"
+      )
+
+      write!(ctx.workspace, "tests/test_a.py", "import test_base\nclass ATests(test_base.Holder.Shared): pass\n")
+      assert passed(run.(both)) == ["tests/test_base.py"]
+      # Not asked for, it cannot be told whose it is: the asked file does not pass.
+      assert %{failed_files: ["tests/test_base.py"]} = run.(["tests/test_base.py"])
+
+      for source <- ["import gone\n", "def (\n", "import unittest\ndef setUpModule(): raise OSError('no')\nclass ATests(unittest.TestCase):\n    def test_a(self): pass\n"] do
+        write!(ctx.workspace, "tests/test_a.py", source)
+        assert passed(run.(both)) == ["tests/test_base.py"], source
+      end
+    end
+
     test "unittest: by its one `Ran` line, unless it stops at the first failure", ctx do
       for file <- ["t/test_a.py", "t/test_b.py"], do: write!(ctx.workspace, file, "import unittest\nclass A(unittest.TestCase):\n    def test_#{Path.basename(file, ".py")}(self): pass\n")
       bar = String.duplicate("=", 70)

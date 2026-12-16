@@ -21,12 +21,15 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
   @library_frame ~r/^at (?:app\/\/|java\.base\/)?(?:org\.junit|org\.opentest4j|org\.gradle|org\.robolectric|androidx\.test|java\.|jdk\.|sun\.|kotlin\.|kotlinx\.|worker\.)/
   @ansi ~r/\e\[[0-9;]*[A-Za-z]/
 
-  @doc "The results of the report files at `paths`, merged; `:none` when no file holds a readable report."
-  @spec read_files([Path.t()]) :: {:ok, Adapter.results()} | :none
-  def read_files(paths) do
+  @doc """
+  The results of the report files at `paths`, merged; `:none` when no file holds a readable report.
+  `opts`: `:class_is_file` when the runner writes each test's file as its class.
+  """
+  @spec read_files([Path.t()], keyword()) :: {:ok, Adapter.results()} | :none
+  def read_files(paths, opts \\ []) do
     paths
     |> Enum.flat_map(fn path ->
-      with {:ok, xml} <- File.read(path), {:ok, results} <- parse(xml), do: [results], else: (_unreadable -> [])
+      with {:ok, xml} <- File.read(path), {:ok, results} <- parse(xml, opts), do: [results], else: (_unreadable -> [])
     end)
     |> TestRunner.merge_results()
   end
@@ -47,9 +50,9 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
     for path <- paths, {:ok, xml} <- [File.read(path)], {:ok, cases} <- [cases(xml)], %{name: name} <- cases, do: name
   end
 
-  @doc "The results of one JUnit XML report, or `:error` when it is not one."
-  @spec parse(String.t()) :: {:ok, Adapter.results()} | :error
-  def parse(xml) when is_binary(xml), do: with({:ok, cases} <- cases(xml), do: {:ok, results(cases)})
+  @doc "The results of one JUnit XML report, or `:error` when it is not one. `opts` as `read_files/2`'s."
+  @spec parse(String.t(), keyword()) :: {:ok, Adapter.results()} | :error
+  def parse(xml, opts \\ []) when is_binary(xml), do: with({:ok, cases} <- cases(xml), do: {:ok, results(cases, opts)})
 
   defp cases(xml) do
     state = %{cases: [], case: nil, detail: nil}
@@ -64,6 +67,7 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
     attributes = attribute_map(attributes)
 
     test_case = %{
+      class: Map.get(attributes, "classname"),
       name: [Map.get(attributes, "classname"), Map.get(attributes, "name")] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join("."),
       time: seconds(Map.get(attributes, "time")),
       location: attribute_location(attributes),
@@ -106,17 +110,18 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
     end
   end
 
-  defp results(cases) do
+  defp results(cases, opts) do
     by_outcome = Enum.frequencies_by(cases, & &1.outcome)
     counts = %{passed: Map.get(by_outcome, :passed, 0), failed: Map.get(by_outcome, :failed, 0), skipped: Map.get(by_outcome, :skipped, 0), excluded: 0}
     times = cases |> Enum.map(& &1.time) |> Enum.reject(&is_nil/1)
 
-    {counts, for(%{outcome: :failed} = test_case <- cases, do: failure(test_case)), if(times == [], do: nil, else: Enum.sum(times))}
+    {counts, for(%{outcome: :failed} = test_case <- cases, do: failure(test_case, opts)), if(times == [], do: nil, else: Enum.sum(times))}
   end
 
-  defp failure(test_case) do
+  defp failure(test_case, opts) do
     lines = test_case.detail |> Enum.join("\n") |> failure_lines()
-    %{test: test_case.name, location: test_case.location || source_location(lines), lines: lines}
+    failure = %{test: test_case.name, location: test_case.location || source_location(lines), lines: lines}
+    Adapter.in_file(failure, if(opts[:class_is_file], do: test_case.class))
   end
 
   @doc """

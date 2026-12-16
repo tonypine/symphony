@@ -18,7 +18,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.ElixirTests
+  alias SymphonyElixir.TestRunner.{Adapter, ElixirTests}
 
   @failure_line_limit 20
   @ansi ~r/\e\[[0-9;]*[A-Za-z]/
@@ -100,6 +100,11 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
     Enum.find(tests, &(Integer.to_string(&1.line) == line and not doctest?(&1))) || Enum.find(tests, &String.starts_with?(failed, "test #{&1.name} ("))
   end
 
+  # ExUnit places each failure where its test is declared: only one with no place is told by its name.
+  @impl true
+  def test_of?(%{location: nil} = failure, file, %{tests: tests}), do: failed_test(failure, file, tests) != nil
+  def test_of?(_failure, _file, _read), do: false
+
   defp doctest?(test), do: String.ends_with?(test.name, "doctest") and test[:computed] == true
 
   @not_run ~r/^not run: (?<file>[^\s:]+)(?::(?<line>\d+): (?<name>.+))?$/m
@@ -115,7 +120,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   end
 
   @doc "The line that names a test that did not run, as `tests_not_run/1` reads it."
-  @spec not_run_line(SymphonyElixir.TestRunner.Adapter.test_not_run()) :: String.t()
+  @spec not_run_line(Adapter.test_not_run()) :: String.t()
   def not_run_line(%{file: file, line: line, name: name}), do: "not run: #{file}:#{line}: #{String.replace(name, "\n", " ")}"
   def not_run_line(%{file: file}), do: "not run: #{file}"
 
@@ -124,7 +129,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   after a compile error or a crash), every numbered failure, and the `Finished in` time in
   milliseconds (nil when it printed none).
   """
-  @spec parse(String.t()) :: {SymphonyElixir.TestRunner.Adapter.counts() | nil, [SymphonyElixir.TestRunner.Adapter.failure()], non_neg_integer() | nil}
+  @spec parse(String.t()) :: {Adapter.counts() | nil, [Adapter.failure()], non_neg_integer() | nil}
   def parse(output) when is_binary(output) do
     lines = output |> String.replace(@ansi, "") |> String.split(["\r\n", "\n"])
     {counts(lines), failures(lines), duration_ms(lines)}
@@ -196,15 +201,17 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
     [test] = Regex.run(@failure_header, header, capture: :all_but_first)
     body = Enum.drop_while(body, &(String.trim(&1) == ""))
     {location, body} = split_location(body)
+    location = location || setup_all_location(test, body)
 
-    %{test: test, location: location || stack_location(body), lines: reason_lines(body)}
+    Adapter.in_file(%{test: test, location: location, lines: reason_lines(body)}, location && location |> String.split(":") |> hd())
   end
 
-  # A failed `setup_all` names its module alone: its file is the stack's.
-  defp stack_location(body) do
-    Enum.find_value(body, fn line ->
-      with [place] <- Regex.run(~r/^\s+(test\/\S+_test\.exs:\d+): /, line, capture: :all_but_first), do: place
-    end)
+  # A failed `setup_all` names its module alone: its place is the module's own line of the stack.
+  defp setup_all_location(test, body) do
+    with [module] <- Regex.run(~r/^(\S+): failure on setup_all callback/, test, capture: :all_but_first) do
+      own_line = ~r/^\s+(?:\(\S+ \S+\) )?(\S+\.exs:\d+): #{Regex.escape(module)}\./
+      Enum.find_value(body, &with([place] <- Regex.run(own_line, &1, capture: :all_but_first), do: place))
+    end
   end
 
   defp split_location([first | rest] = body) do

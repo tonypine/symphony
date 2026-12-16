@@ -41,6 +41,7 @@ defmodule SymphonyElixir.TestRunner.ExUnitTest do
 
     assert shift == %{
              test: "test parses a shift (Cycle.ShiftTest)",
+             file: "test/cycle/shift_test.exs",
              location: "test/cycle/shift_test.exs:12",
              lines: [
                "Assertion with == failed",

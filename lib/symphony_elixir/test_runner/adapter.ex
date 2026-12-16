@@ -29,12 +29,17 @@ defmodule SymphonyElixir.TestRunner.Adapter do
           excluded: non_neg_integer()
         }
 
-  @typedoc "One failed test: its name, its `file:line` (nil when the results name none), the lines that say why, and `unsteady` when its command still passed."
+  @typedoc """
+  One failed test: its name, its `file:line` (nil when the results name none; it may be a helper's, in another
+  file), the lines that say why, `unsteady` when its command still passed, and `file`, the test file it is of
+  (relative to the project directory), when the results say it for certain.
+  """
   @type failure :: %{
           required(:test) => String.t(),
           required(:location) => String.t() | nil,
           required(:lines) => [String.t()],
-          optional(:unsteady) => true
+          optional(:unsteady) => true,
+          optional(:file) => String.t()
         }
 
   @typedoc "What a run's results say: the counts, every failure in order, and how long the tests took in milliseconds (nil when they don't say)."
@@ -127,6 +132,13 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @callback failed_test(failure(), file :: String.t(), [test()]) :: test() | nil
 
   @doc """
+  Whether the `failure`'s name says it is of the test file `file` (relative to the workspace), whose tests are
+  `read`: asked when its results give no `file`. Without it, a failure is of the files that declare its test
+  (`c:failed_test/3`).
+  """
+  @callback test_of?(failure(), file :: String.t(), read :: tests()) :: boolean()
+
+  @doc """
   The `source` of the test file `file` (relative to the project directory) as `machine` builds it, its lines kept: without what a
   condition on the system leaves out; nil when that is all of it, `:unknown` when tests of it are
   behind a condition Symphony cannot tell (a build tag, `canImport(X)`).
@@ -170,8 +182,13 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   """
   @callback reached(finished_command(), file :: String.t()) :: reached()
 
-  @optional_callbacks test_commands: 0, pick: 3, failed_test: 3, tests_run: 1, reached: 2
+  @optional_callbacks test_commands: 0, pick: 3, failed_test: 3, test_of?: 3, tests_run: 1, reached: 2
   @optional_callbacks report_arguments: 1, tests_in: 2, built_source: 3, tests_not_run: 1, failures_in_output: 1
+
+  @doc "`failure` with the test file its results say it is of; as it is when they say none (nil)."
+  @spec in_file(failure(), String.t() | nil) :: failure()
+  def in_file(failure, nil), do: failure
+  def in_file(failure, file), do: Map.put(failure, :file, file)
 
   @doc """
   How a runner that filters by name runs the tests `filters` name: in place of its `{test_names}`,

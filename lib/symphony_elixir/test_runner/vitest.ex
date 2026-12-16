@@ -27,7 +27,7 @@ defmodule SymphonyElixir.TestRunner.Vitest do
   def failed_test(failure, _file, tests), do: JavaScriptTests.failed_test(failure, tests)
 
   @impl true
-  def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path])
+  def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path], class_is_file: true)
 
   @impl true
   def tests_run(%{report_path: report_path}), do: JUnitReport.tests_run(report_path)

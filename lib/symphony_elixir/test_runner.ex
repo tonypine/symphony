@@ -291,26 +291,11 @@ defmodule SymphonyElixir.TestRunner do
   """
   @spec failed_test(Toolchain.t(), Adapter.failure(), [String.t()], Path.t()) :: {String.t(), Adapter.test()} | nil
   def failed_test(%Toolchain{} = toolchain, failure, files, workspace) do
-    named = Enum.filter(files, &names_file?(failure.location, &1))
-    files = if named == [], do: files, else: named
-
-    files
-    |> Enum.map(&{&1, adapter(runner_of(toolchain, &1)["tool"]), read_for_failures(toolchain, &1, workspace)})
-    |> named_test(failure)
-  end
-
-  defp read_for_failures(toolchain, file, workspace) do
-    case tests_in(toolchain, file, workspace) do
-      {:ok, %{tests: tests}} -> tests
-      _unread -> []
-    end
-  end
-
-  defp named_test(read, failure) do
     found =
-      for {file, adapter, tests} <- read,
+      for file <- files_of_failure(failure, files, toolchain, workspace),
+          adapter = adapter(runner_of(toolchain, file)["tool"]),
           exports?(adapter, :failed_test, 3),
-          test = adapter.failed_test(failure, file, tests),
+          test = adapter.failed_test(failure, file, read_for_failures(toolchain, file, workspace).tests),
           do: {file, test}
 
     case found do
@@ -319,49 +304,66 @@ defmodule SymphonyElixir.TestRunner do
     end
   end
 
-  # The test file a failure names that the command was not given: a command may run more than it is asked to
-  # (`mix cover.changed` runs the tests of every change). It is that file's, and no other's.
-  defp other_file(_failure, %{tests: []}, _finished), do: nil
-  defp other_file(%{location: nil}, _command, _finished), do: nil
-
-  defp other_file(%{location: location} = failure, command, finished) do
-    path = location |> String.split(":") |> hd()
-    file = finished.project_dir |> Path.join(path) |> Path.relative_to(finished.workspace)
-
-    if String.contains?(path, "/") and places(failure, command.tests) == [] and matches?(file, command.entry["test_files"]) and
-         File.regular?(Path.join(finished.workspace, file)),
-       do: file
+  defp read_for_failures(toolchain, file, workspace) do
+    case tests_in(toolchain, file, workspace) do
+      {:ok, read} -> read
+      _unread -> %{select: :unknown, tests: []}
+    end
   end
 
-  # The files of `command` its failures are of: the one a failure's `file:line` or its test's name
-  # tells, else all of them, since one of them failed.
-  defp failed_files([], _command, _toolchain, _workspace), do: []
-  defp failed_files(_failures, %{tests: [only]}, _toolchain, _workspace), do: [only]
+  # The ones of `files` a failed test is of: the file its results say, else every one its name says. Never by where
+  # it failed, which may be a helper in another test file. `[]` when neither tells.
+  defp files_of_failure(failure, files, toolchain, workspace) do
+    case said_files(failure[:file], files, toolchain) do
+      [] -> Enum.filter(files, &test_of?(failure, &1, toolchain, workspace))
+      said -> said
+    end
+  end
 
-  defp failed_files(failures, command, toolchain, workspace) do
-    {placed, unplaced} = failures |> Enum.map(&{&1, places(&1, command.tests)}) |> Enum.split_with(fn {_failure, files} -> files != [] end)
-    read = if unplaced != [], do: for(file <- command.tests, do: {file, command.adapter, read_for_failures(toolchain, file, workspace)})
+  defp said_files(nil, _files, _toolchain), do: []
 
-    by_name =
-      Enum.flat_map(unplaced, fn {failure, []} ->
-        case named_test(read, failure) do
-          {file, _test} -> [file]
-          nil -> command.tests
-        end
+  defp said_files(said, files, toolchain) do
+    case Enum.filter(files, &(path_in_dir(runner_of(toolchain, &1), &1) == said)) do
+      [] -> Enum.filter(files, &(String.ends_with?(&1, "/" <> said) or String.ends_with?(said, "/" <> &1)))
+      exact -> exact
+    end
+  end
+
+  defp test_of?(failure, file, toolchain, workspace) do
+    adapter = adapter(runner_of(toolchain, file)["tool"])
+    read = read_for_failures(toolchain, file, workspace)
+
+    if exports?(adapter, :test_of?, 3),
+      do: adapter.test_of?(failure, file, read),
+      else: exports?(adapter, :failed_test, 3) and adapter.failed_test(failure, file, read.tests) != nil
+  end
+
+  # The files the failures of `command` are of: the ones among those it was given, and the others. A command may
+  # run more than it is asked to (`mix cover.changed` runs the tests of every change, `unittest discover` every
+  # file): a failure is another test file's only when it is told to be, and of none of the given ones. One that
+  # cannot be told may be any of the given files': they all failed.
+  defp failed_files(failures, %{tests: given} = command, finished, toolchain) do
+    found =
+      Enum.flat_map(failures, fn failure ->
+        with [] <- files_of_failure(failure, given, toolchain, finished.workspace),
+             [] <- other_file(failure, command, finished, toolchain),
+             do: given
       end)
 
-    failed = MapSet.new(Enum.flat_map(placed, &elem(&1, 1)) ++ by_name)
-    Enum.filter(command.tests, &(&1 in failed))
+    {Enum.filter(given, &(&1 in found)), Enum.uniq(found -- given) -- given}
   end
 
-  # A file that failed to load is named in its test's place.
-  defp places(failure, files), do: Enum.filter(files, &(names_file?(failure.location, &1) or failure.test == &1))
+  defp other_file(_failure, %{tests: []}, _finished, _toolchain), do: []
 
-  defp names_file?(nil, _file), do: false
+  defp other_file(failure, command, %{workspace: workspace} = finished, toolchain) do
+    told? = failure[:file] != nil
+    path = failure[:file] || (failure.location || "") |> String.split(":") |> hd()
+    file = path |> Path.expand(finished.project_dir) |> Path.relative_to(workspace)
 
-  defp names_file?(location, file) do
-    path = location |> String.split(":") |> hd()
-    path != "" and (String.ends_with?(file, "/" <> path) or String.ends_with?(path, "/" <> file) or path == file)
+    if matches?(file, command.entry["test_files"]) and File.regular?(Path.join(workspace, file)) and
+         (told? or test_of?(failure, file, toolchain, workspace)),
+       do: [file],
+       else: []
   end
 
   @doc """
@@ -562,14 +564,12 @@ defmodule SymphonyElixir.TestRunner do
         elapsed_ms = System.monotonic_time(:millisecond) - started_ms
         finished = Map.merge(setup, %{runner: command.name, command: command_line, started_at: started_at})
         outcome = command_outcome(result, command, finished, elapsed_ms, Keyword.get(opts, :timeout_ms, @timeout_ms))
-        {of_others, failures} = outcome |> outcome_failures() |> Enum.split_with(&other_file(&1, command, finished))
-        others = of_others |> Enum.map(&other_file(&1, command, finished)) |> Enum.uniq()
-        failed = failed_files(failures, command, toolchain, workspace) ++ others
+        {failed, others} = outcome |> outcome_failures() |> failed_files(command, finished, toolchain)
 
         outcome = %{
           outcome
           | ran: outcome.ran ++ others,
-            failed_files: failed ++ outcome.broken,
+            failed_files: failed ++ others ++ outcome.broken,
             tests_run: tests_run(outcome, command.adapter, finished)
         }
 

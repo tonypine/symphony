@@ -49,6 +49,15 @@ defmodule SymphonyElixir.TestRunner.GoTest do
     if folder == "." or Path.basename(package) == folder, do: Enum.find(tests, &(&1.name == test))
   end
 
+  # A package that did not build ran none of its files.
+  @impl true
+  def test_of?(%{test: failed} = failure, file, %{tests: tests}) do
+    case String.split(failed, " (did not build)") do
+      [package, ""] -> Path.basename(package) == file |> Path.dirname() |> Path.basename()
+      [_test] -> failed_test(failure, file, tests) != nil
+    end
+  end
+
   @impl true
   def built_source(file, source, machine) do
     case GoTests.built_on?(file, source, machine) do

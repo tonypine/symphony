@@ -82,11 +82,11 @@ defmodule SymphonyElixir.TestRunner.Jest do
 
   defp file_failures(file, broken, path) do
     if file in broken do
-      [%{test: path, location: nil, lines: JUnitReport.failure_lines(Map.get(file, "message", ""))}]
+      [%{test: path, location: nil, file: path, lines: JUnitReport.failure_lines(Map.get(file, "message", ""))}]
     else
       for %{"status" => "failed"} = test <- Map.get(file, "assertionResults", []) do
         lines = test |> Map.get("failureMessages", []) |> Enum.join("\n") |> JUnitReport.failure_lines()
-        %{test: Map.get(test, "fullName"), location: location(path, Map.get(test, "location")) || JUnitReport.source_location(lines), lines: lines}
+        %{test: Map.get(test, "fullName"), location: location(path, Map.get(test, "location")) || JUnitReport.source_location(lines), file: path, lines: lines}
       end
     end
   end

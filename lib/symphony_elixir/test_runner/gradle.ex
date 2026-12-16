@@ -44,6 +44,11 @@ defmodule SymphonyElixir.TestRunner.Gradle do
     Enum.find(tests, &(&1.name == named))
   end
 
+  # By its class: one may inherit its tests from a class of another test file.
+  @impl true
+  def test_of?(%{test: failed}, _file, %{select: [_ | _] = classes}), do: Enum.any?(classes, &String.starts_with?(failed, [&1 <> ".", &1 <> "$"]))
+  def test_of?(_failure, _file, _unread), do: false
+
   @impl true
   def read_results(%{project_dir: project_dir, files: files, started_at: started_at}) do
     files

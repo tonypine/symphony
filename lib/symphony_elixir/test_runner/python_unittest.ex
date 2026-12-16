@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TestRunner.PythonUnittest do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.PythonTests
+  alias SymphonyElixir.TestRunner.{Adapter, PythonTests}
 
   @failure_line_limit 20
   @header ~r/^(?:FAIL|ERROR): (?<test>.+)$/
@@ -50,6 +50,33 @@ defmodule SymphonyElixir.TestRunner.PythonUnittest do
       Enum.find(tests, &String.ends_with?("." <> path, ".#{module}.#{&1.name}"))
     end
   end
+
+  # The module of the test's class: a class may inherit its tests from one of another test file.
+  @impl true
+  def test_of?(%{test: failed}, file, _read), do: of_module?(file, failed)
+
+  # `test_a (pkg.test_x.ATests.test_a)`, `setUpClass (pkg.test_x.ATests)`, and a file that did not load,
+  # `pkg.test_x (unittest.loader._FailedTest.pkg.test_x)`. A module is named from the folder `discover` starts in.
+  defp of_module?(file, failed) do
+    case Regex.run(~r/^([\w.]+) \(([\w.]+)\)/, failed, capture: :all_but_first) do
+      [name, path] ->
+        named = if String.contains?(path, "._FailedTest"), do: name, else: path
+        named |> String.split(".") |> starts_with_module?(file |> Path.rootname() |> Path.split())
+
+      nil ->
+        false
+    end
+  end
+
+  # What follows the module is the class and the test.
+  defp starts_with_module?(named, module) do
+    Enum.any?(1..length(named), fn length ->
+      prefix = Enum.take(named, length)
+      List.last(prefix) == List.last(module) and (ends_with?(module, prefix) or ends_with?(prefix, module))
+    end)
+  end
+
+  defp ends_with?(list, ending), do: Enum.take(list, -length(ending)) == ending
 
   @impl true
   def read_results(%{output: output, project_dir: project_dir}) do
@@ -95,24 +122,32 @@ defmodule SymphonyElixir.TestRunner.PythonUnittest do
     |> Enum.map(&(&1 |> String.split(~r/^-{70}\nRan \d+ tests? in/m) |> hd() |> String.split("\n", trim: true)))
     |> Enum.flat_map(fn [header | body] ->
       case Regex.named_captures(@header, header) do
-        %{"test" => test} ->
-          [%{test: subtests_test(test), location: location(body, project_dir), lines: reason_lines(body)}]
-
-        nil ->
-          []
+        %{"test" => test} -> [failure(test, body, project_dir)]
+        nil -> []
       end
     end)
   end
 
+  # The last frame is the one that failed; the failed test's own file is the one of its module.
+  defp failure(test, body, project_dir) do
+    frames = frames(body, project_dir)
+    location = with {file, line} <- List.last(frames), do: "#{file}:#{line}"
+    failure = %{test: subtests_test(test), location: location, lines: reason_lines(body)}
+    Adapter.in_file(failure, Enum.find_value(frames, fn {file, _line} -> if of_module?(file, test), do: file end))
+  end
+
   defp subtests_test(test), do: Regex.replace(~r/^(\w+ \([\w.]+\)).*$/, test, "\\1")
 
-  # The last frame is the one that failed.
-  defp location(body, project_dir) do
-    body
-    |> Enum.reverse()
-    |> Enum.find_value(fn line ->
-      with %{"file" => file, "line" => number} <- Regex.named_captures(@location, line), do: "#{Path.relative_to(file, project_dir)}:#{number}"
-    end)
+  defp frames(body, project_dir) do
+    for line <- body, %{"file" => file, "line" => number} <- [Regex.named_captures(@location, line)] do
+      {in_project(file, project_dir), number}
+    end
+  end
+
+  # Python names the real path, which on a Mac puts /private before a temporary folder's.
+  defp in_project(file, project_dir) do
+    real_dir = "/private" <> project_dir
+    Path.relative_to(file, if(String.starts_with?(file, real_dir), do: real_dir, else: project_dir))
   end
 
   defp reason_lines(body), do: body |> Enum.reject(&Regex.match?(~r/^-{70}$/, &1)) |> Enum.take(-@failure_line_limit)

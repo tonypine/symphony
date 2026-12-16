@@ -90,9 +90,9 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
 
     assert {:ok, {counts, [fails, other, broken], 250}} = Jest.read_results(%{report_path: report, project_dir: admin})
     assert counts == %{passed: 1, failed: 3, skipped: 1, excluded: 0}
-    assert fails == %{test: "sum fails", location: "src/sum.test.ts:5", lines: ["Error: expect(received).toBe(expected)", "Expected: 4", "Received: 3"]}
+    assert fails == %{test: "sum fails", file: "src/sum.test.ts", location: "src/sum.test.ts:5", lines: ["Error: expect(received).toBe(expected)", "Expected: 4", "Received: 3"]}
     assert other.location == "src/other.test.ts:9"
-    assert broken == %{test: "src/broken.test.ts", location: nil, lines: ["SyntaxError: Unexpected token"]}
+    assert broken == %{test: "src/broken.test.ts", file: "src/broken.test.ts", location: nil, lines: ["SyntaxError: Unexpected token"]}
 
     assert Jest.parse(%{"testResults" => []}, admin) == {%{passed: 0, failed: 0, skipped: 0, excluded: 0}, [], nil}
   end
