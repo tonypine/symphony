@@ -59,7 +59,11 @@ final class QAOpenRequestTests: XCTestCase {
         try Data(#"{"id": 3, "page": "audit", "pull_request": null}"#.utf8).write(to: file, options: .atomic)
         for _ in 0 ..< 100 where requests.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(requests, [QAOpenRequest(id: 3, page: "audit")])
+        // Taken: neither it nor a follower after it (the app started again) finds it.
         follower.read()
+        let later = QAOpenRequestFollower(file: file) { requests.append($0) }
+        try later.start()
+        later.stop()
         XCTAssertEqual(requests.count, 1)
 
         let shown = URL(fileURLWithPath: file.path + ".shown")

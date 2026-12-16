@@ -629,6 +629,13 @@ public final class InfrastructureSettings: ObservableObject {
         self.copy = copy
     }
 
+    /// What was picked, opened or refused is gone: the page as it first shows.
+    public func forgetChoices() {
+        selection = nil
+        sheet = nil
+        notice = nil
+    }
+
     /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read. A read that
     /// answers after one started later changes nothing.
     public func read() async {

@@ -148,6 +148,16 @@ final class ReposPageHost {
         closeSheets()
     }
 
+    /// The page as a first launch opens it: on its first repo's first section.
+    func forgetChoices() {
+        AppStores.current.defaults.set(nil, forKey: Self.selectionKey)
+        model.selection = nil
+        model.section = .first
+        model.banner = nil
+        model.stopFailures = [:]
+        infrastructure.cancel()
+    }
+
     func closeSheets() {
         model.addRepo = nil
         model.disconnect = nil

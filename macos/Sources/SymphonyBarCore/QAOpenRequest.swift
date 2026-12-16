@@ -162,8 +162,8 @@ public struct QAOpenAnswer: Encodable, Equatable, Sendable {
     }
 }
 
-/// Follows the request file: hands each request over once, when the file is replaced, the one there at the start
-/// included, and writes its answer beside it.
+/// Follows the request file: takes each request, which leaves the file gone, hands it over and writes its answer beside
+/// it. So no request is taken twice, by a window opened again or by the app started again.
 @MainActor
 public final class QAOpenRequestFollower {
     private let file: URL
@@ -195,10 +195,15 @@ public final class QAOpenRequestFollower {
         changes = nil
     }
 
-    /// The file's request, unless it was handed over already.
+    /// Takes the file's request, when one is there. Moved away before it is read, so one that replaces it meanwhile is
+    /// not lost.
     func read() {
-        guard let data = try? Data(contentsOf: file), let request = try? JSONDecoder().decode(QAOpenRequest.self, from: data), request.id != last
-        else { return }
+        let taken = file.path + ".taken"
+        guard rename(file.path, taken) == 0 else { return }
+        guard let data = FileManager.default.contents(atPath: taken), let request = try? JSONDecoder().decode(QAOpenRequest.self, from: data) else {
+            NSLog("QA's open request in \(taken) can't be read")
+            return
+        }
         last = request.id
         open(request)
     }

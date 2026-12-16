@@ -38,13 +38,15 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
     var claudeConnection: ClaudeConnectionModel?
 
     private var window: NSWindow?
-    private var model: SymphonyWindowModel?
+    private(set) var model: SymphonyWindowModel?
+    /// Draws a model in the window, in place of the one before.
+    private var showContent: (SymphonyWindowModel) -> Void = { _ in }
     /// The session readers (D4, TP-1452), which stay open after the main window closes.
     private lazy var readers = SessionReaderWindows(client: client)
     /// The image viewer, one window for every screenshot.
     private let imageViewer = ImageViewerWindow()
     /// QA mode only: opens what a QA session asks for, and reports what the window shows.
-    private var qaPlaces: QAWindowPlaces?
+    private(set) var qaPlaces: QAWindowPlaces?
     private var state = WindowState.stopped
     private var paused = false
     private var updateHold: UpdateHold?
@@ -139,121 +141,7 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
     }
 
     func show() {
-        if window == nil {
-            let saved = AppStores.current.defaults.object(forKey: Self.viewKey) as? String
-            let eventStream = EventStream(
-                base: { [weak self] in self.flatMap { StateRoot.controlURL(in: $0.stateRoot(), fallback: AppStores.current.apiFallback) } },
-                connect: AppStores.current.apiStreamTransport
-            )
-            let model = SymphonyWindowModel(client: client, eventStream: eventStream, selection: SidebarRows().restoredView(saved: saved))
-            model.state = state
-            model.paused = paused
-            model.updateHold = updateHold
-            model.appVersion = appVersion
-            model.apiURL = { [weak self] in self.flatMap { StateRoot.controlURL(in: $0.stateRoot(), fallback: AppStores.current.apiFallback) } }
-            model.canOpenLogs = { [weak self] in self?.canOpenLogs() ?? false }
-            model.onSelect = { view in AppStores.current.defaults.set(view.rawValue, forKey: Self.viewKey) }
-            model.onAction = { [weak self] action in self?.onAction(action) }
-            model.onOpenRepos = { [weak self] key in self?.openRepos(key) }
-            model.settingsPage = settingsPage
-            // Settings › Infrastructure reads again on Symphony's notices of infrastructure writes while it shows.
-            settingsPage?.infrastructure?.listen(to: eventStream)
-            // So does the address, each step of a switch among them.
-            settingsPage?.address?.listen(to: eventStream)
-            model.reposPage = reposPage
-            if let claudeConnection { model.claudeConnection = claudeConnection }
-            model.scope = OverviewScope.load(from: AppStores.current.defaults)
-            model.onScopeChange = { scope in scope.save(to: AppStores.current.defaults) }
-            model.insightsSlice = InsightsSlice.load(from: AppStores.current.defaults)
-            model.onInsightsSliceChange = { slice in slice.save(to: AppStores.current.defaults) }
-            model.onControl = { [weak self] action in
-                guard let self else { return .done }
-                let result = await AppStores.current.sendControl(action, stateRoot: stateRoot())
-                afterControl()
-                return result
-            }
-            model.onCheckNow = { [weak self] identifier in
-                guard let self else { return .failed("") }
-                return await WatchCheck.send(
-                    identifier, stateRoot: stateRoot(), fallback: AppStores.current.apiFallback, transport: AppStores.current.apiTransport
-                )
-            }
-            model.onOpenURL = { url in URLOpener.open(url) }
-            model.appBuild = appBuild
-            model.configPath = { AppStores.current.settingsStore().loadSettings().configPath }
-            model.onSetupRequest = { [weak self] fix in
-                guard let self else { return .failed("") }
-                let result = await SetupAPI.send(
-                    fix: fix, stateRoot: stateRoot(), fallback: AppStores.current.apiFallback, transport: AppStores.current.apiTransport
-                )
-                afterControl()
-                return result
-            }
-            model.onGitHubUpdatesRequest = { [weak self] action, params in
-                guard let self else { return .failed("") }
-                let result = await GitHubUpdatesAPI.send(
-                    action, params: params, stateRoot: stateRoot(), fallback: AppStores.current.apiFallback, transport: AppStores.current.apiTransport
-                )
-                afterControl()
-                return result
-            }
-            model.onGitHubUpdatesRead = { [weak self] in
-                guard let self else { return .failed("") }
-                return await GitHubUpdatesAPI.read(stateRoot: stateRoot(), fallback: AppStores.current.apiFallback, transport: AppStores.current.apiTransport)
-            }
-            model.onMoveWebhookSecret = { [weak self] in
-                guard let self else { return .nothingHandedOff }
-                let stores = AppStores.current
-                return stores.settingsStore().moveWebhookSecret(handedOffAt: stores.webhookSecretHandOff(stateRoot: stateRoot()))
-            }
-            model.onWebhookSecretStored = { AppStores.current.settingsStore().hasWebhookSecret }
-            model.onOpenGitHubTerminal = { arguments in Self.openGitHubTerminal(arguments) }
-            model.onRestartSymphony = { [weak self] in self?.restartSymphony() }
-            model.onCheckConfig = { [weak self] path in
-                guard let secrets = self?.secrets else { return .failed("The app's secrets aren't available to run symphony check.") }
-                return await ReposPageHost.configCheck(path, secrets: secrets)
-            }
-            model.onOpenImageViewer = { [weak self] set, current, images in
-                self?.imageViewer.open(set, current: current, images: images)
-            }
-            model.onReadSession = { [weak self] identifier, run, follow in
-                self?.readers.open(identifier: identifier, run: run, follow: follow)
-            }
-            self.model = model
-            model.loadProviderKeys(with: secrets)
-
-            let hostingController = NSHostingController(
-                rootView: SymphonyWindowView(model: model).environment(\.openURL, URLOpener.action).pointerButtons()
-            )
-            // The Director draws its own bar (TP-1496): nothing of SwiftUI's goes in a system toolbar, the window has
-            // none, and its title is not drawn; the window buttons stay over the sidebar's top.
-            hostingController.sceneBridgingOptions = []
-            // The window keeps the size the user set: the content's minimum never widens it, `contentMinSize` bounds it.
-            hostingController.sizingOptions = []
-            let window = NSWindow(contentViewController: hostingController)
-            window.title = Self.windowTitle
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
-            window.toolbar = nil
-            // No line or band of the system's under the window's buttons (SY-46): the sidebar runs unbroken behind
-            // them, and the window bar's own hairline is the only line, at its 44 pt.
-            window.titlebarSeparatorStyle = .none
-            window.setContentSize(NSSize(width: DesignTokens.Layout.windowWidth, height: DesignTokens.Layout.windowHeight))
-            window.contentMinSize = NSSize(
-                width: DesignTokens.Layout.minWindowWidth,
-                height: DesignTokens.Layout.minWindowHeight
-            )
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            window.restoreFrame(from: frame)
-            self.window = window
-            if let qaMode = AppStores.current.qaMode {
-                let places = QAWindowPlaces(model: model, window: window)
-                places.follow(qaMode.openRequestFile)
-                qaPlaces = places
-            }
-        }
+        if window == nil { makeWindow() }
 
         NSApp.setActivationPolicy(.regular)
         showDockBadge()
@@ -262,6 +150,167 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
         // Puts the window in front even if the system still declined to activate the app.
         window?.orderFrontRegardless()
         client.isVisible = true
+    }
+
+    /// The window, not yet in front, on the content a launch opens.
+    func makeWindow() {
+        let model = newModel()
+        self.model = model
+        let hostingController = NSHostingController(rootView: Self.content(of: model))
+        showContent = { [weak hostingController] in hostingController?.rootView = Self.content(of: $0) }
+        // The Director draws its own bar (TP-1496): nothing of SwiftUI's goes in a system toolbar, the window has
+        // none, and its title is not drawn; the window buttons stay over the sidebar's top.
+        hostingController.sceneBridgingOptions = []
+        // The window keeps the size the user set: the content's minimum never widens it, `contentMinSize` bounds it.
+        hostingController.sizingOptions = []
+        let window = NSWindow(contentViewController: hostingController)
+        window.title = Self.windowTitle
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
+        window.toolbar = nil
+        // No line or band of the system's under the window's buttons (SY-46): the sidebar runs unbroken behind
+        // them, and the window bar's own hairline is the only line, at its 44 pt.
+        window.titlebarSeparatorStyle = .none
+        window.setContentSize(NSSize(width: DesignTokens.Layout.windowWidth, height: DesignTokens.Layout.windowHeight))
+        window.contentMinSize = NSSize(
+            width: DesignTokens.Layout.minWindowWidth,
+            height: DesignTokens.Layout.minWindowHeight
+        )
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.restoreFrame(from: frame)
+        self.window = window
+        if let qaMode = AppStores.current.qaMode {
+            let places = QAWindowPlaces(model: model, window: window) { [weak self] in self?.startContentAnew() }
+            places.follow(qaMode.openRequestFile)
+            qaPlaces = places
+        }
+    }
+
+    /// What the window draws. Another model is another tree: nothing a view kept for itself (a sort, an unfolded row)
+    /// goes with it.
+    private static func content(of model: SymphonyWindowModel) -> some View {
+        SymphonyWindowView(model: model).id(ObjectIdentifier(model)).environment(\.openURL, URLOpener.action).pointerButtons()
+    }
+
+    /// QA mode only: the window's content as a first launch opens it, in the window that shows. The content before it is
+    /// left as a close leaves it, and what it remembered (the scope, a page's slice, the repo picked) is forgotten;
+    /// what was saved, sent or deleted stays.
+    @discardableResult
+    func startContentAnew() -> SymphonyWindowModel {
+        leaveContent()
+        settingsPage?.forgetChoices()
+        reposPage?.forgetChoices()
+        let defaults = AppStores.current.defaults
+        OverviewScope.all.save(to: defaults)
+        InsightsSlice().save(to: defaults)
+        RecentlyDoneChoices().save(to: defaults)
+        let model = newModel()
+        self.model = model
+        showContent(model)
+        // Its pages read with the next poll: this one.
+        client.refresh()
+        return model
+    }
+
+    /// The content's end, at the window's close and before new content.
+    private func leaveContent() {
+        // An Inbox answer held for Undo goes now: its banner closes with the window.
+        model?.sendHeldNow()
+        // The ticket page shown is left: its look goes now.
+        model?.leaveTicketPage()
+        // The live channel closes with the window; the next window opens its own.
+        model?.eventStream.stop()
+        // The Settings page's unsaved edits close with the window, as the old Settings window's did.
+        settingsPage?.leave()
+        // The Repos page's sheets close with the window, as they closed with the old Repos window.
+        reposPage?.windowClosed()
+    }
+
+    /// What the window shows, as the app stands now.
+    private func newModel() -> SymphonyWindowModel {
+        let saved = AppStores.current.defaults.object(forKey: Self.viewKey) as? String
+        let eventStream = EventStream(
+            base: { [weak self] in self.flatMap { StateRoot.controlURL(in: $0.stateRoot(), fallback: AppStores.current.apiFallback) } },
+            connect: AppStores.current.apiStreamTransport
+        )
+        let model = SymphonyWindowModel(client: client, eventStream: eventStream, selection: SidebarRows().restoredView(saved: saved))
+        model.state = state
+        model.paused = paused
+        model.updateHold = updateHold
+        model.appVersion = appVersion
+        model.apiURL = { [weak self] in self.flatMap { StateRoot.controlURL(in: $0.stateRoot(), fallback: AppStores.current.apiFallback) } }
+        model.canOpenLogs = { [weak self] in self?.canOpenLogs() ?? false }
+        model.onSelect = { view in AppStores.current.defaults.set(view.rawValue, forKey: Self.viewKey) }
+        model.onAction = { [weak self] action in self?.onAction(action) }
+        model.onOpenRepos = { [weak self] key in self?.openRepos(key) }
+        model.settingsPage = settingsPage
+        // Settings › Infrastructure reads again on Symphony's notices of infrastructure writes while it shows.
+        settingsPage?.infrastructure?.listen(to: eventStream)
+        // So does the address, each step of a switch among them.
+        settingsPage?.address?.listen(to: eventStream)
+        model.reposPage = reposPage
+        if let claudeConnection { model.claudeConnection = claudeConnection }
+        model.scope = OverviewScope.load(from: AppStores.current.defaults)
+        model.onScopeChange = { scope in scope.save(to: AppStores.current.defaults) }
+        model.insightsSlice = InsightsSlice.load(from: AppStores.current.defaults)
+        model.onInsightsSliceChange = { slice in slice.save(to: AppStores.current.defaults) }
+        model.onControl = { [weak self] action in
+            guard let self else { return .done }
+            let result = await AppStores.current.sendControl(action, stateRoot: stateRoot())
+            afterControl()
+            return result
+        }
+        model.onCheckNow = { [weak self] identifier in
+            guard let self else { return .failed("") }
+            return await WatchCheck.send(
+                identifier, stateRoot: stateRoot(), fallback: AppStores.current.apiFallback, transport: AppStores.current.apiTransport
+            )
+        }
+        model.onOpenURL = { url in URLOpener.open(url) }
+        model.appBuild = appBuild
+        model.configPath = { AppStores.current.settingsStore().loadSettings().configPath }
+        model.onSetupRequest = { [weak self] fix in
+            guard let self else { return .failed("") }
+            let result = await SetupAPI.send(
+                fix: fix, stateRoot: stateRoot(), fallback: AppStores.current.apiFallback, transport: AppStores.current.apiTransport
+            )
+            afterControl()
+            return result
+        }
+        model.onGitHubUpdatesRequest = { [weak self] action, params in
+            guard let self else { return .failed("") }
+            let result = await GitHubUpdatesAPI.send(
+                action, params: params, stateRoot: stateRoot(), fallback: AppStores.current.apiFallback, transport: AppStores.current.apiTransport
+            )
+            afterControl()
+            return result
+        }
+        model.onGitHubUpdatesRead = { [weak self] in
+            guard let self else { return .failed("") }
+            return await GitHubUpdatesAPI.read(stateRoot: stateRoot(), fallback: AppStores.current.apiFallback, transport: AppStores.current.apiTransport)
+        }
+        model.onMoveWebhookSecret = { [weak self] in
+            guard let self else { return .nothingHandedOff }
+            let stores = AppStores.current
+            return stores.settingsStore().moveWebhookSecret(handedOffAt: stores.webhookSecretHandOff(stateRoot: stateRoot()))
+        }
+        model.onWebhookSecretStored = { AppStores.current.settingsStore().hasWebhookSecret }
+        model.onOpenGitHubTerminal = { arguments in Self.openGitHubTerminal(arguments) }
+        model.onRestartSymphony = { [weak self] in self?.restartSymphony() }
+        model.onCheckConfig = { [weak self] path in
+            guard let secrets = self?.secrets else { return .failed("The app's secrets aren't available to run symphony check.") }
+            return await ReposPageHost.configCheck(path, secrets: secrets)
+        }
+        model.onOpenImageViewer = { [weak self] set, current, images in
+            self?.imageViewer.open(set, current: current, images: images)
+        }
+        model.onReadSession = { [weak self] identifier, run, follow in
+            self?.readers.open(identifier: identifier, run: run, follow: follow)
+        }
+        model.loadProviderKeys(with: secrets)
+        return model
     }
 
     /// Called after each status poll and child process event. `lag` says why the status's state isn't current: the
@@ -429,16 +478,7 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
 
     func windowWillClose(_ notification: Notification) {
         window?.saveFrame(to: frame, after: notification)
-        // An Inbox answer held for Undo goes now: its banner closes with the window.
-        model?.sendHeldNow()
-        // The ticket page shown is left: its look goes now.
-        model?.leaveTicketPage()
-        // The live channel closes with the window; the next window opens its own.
-        model?.eventStream.stop()
-        // The Settings page's unsaved edits close with the window, as the old Settings window's did.
-        settingsPage?.leave()
-        // The Repos page's sheets close with the window, as they closed with the old Repos window.
-        reposPage?.windowClosed()
+        leaveContent()
         qaPlaces?.stop()
         qaPlaces = nil
         window = nil
