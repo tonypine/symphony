@@ -43,7 +43,7 @@ defmodule SymphonyElixir.Runner.Application do
         [
           Answers,
           Steers,
-          {ReportBuffer, directory: directory, on_append: &RunApiClient.flush/0, secret_values: Keyword.get(options, :secret_values, fn -> [] end)},
+          {ReportBuffer, directory: directory, on_append: &RunApiClient.flush/0, secret_values: Keyword.fetch!(options, :secret_values)},
           {RunApiClient,
            api_url: Keyword.fetch!(options, :api_url),
            run_token: Keyword.fetch!(options, :run_token),

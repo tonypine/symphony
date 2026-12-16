@@ -14,6 +14,8 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
     assert SecretRedaction.redact(in_file, values) == ~s({"key":"[redacted]"})
     assert SecretRedaction.redact(Jason.encode!(%{"read" => in_file}), values) == Jason.encode!(%{"read" => ~s({"key":"[redacted]"})})
     assert SecretRedaction.redact("nothing", values(%{})) == "nothing"
+    # A value JSON cannot write is looked for as it is.
+    assert SecretRedaction.redact("key=" <> <<255>> <> "tok-123456", values(%{"BYTES" => <<255>> <> "tok-123456"})) == "key=[redacted]"
   end
 
   test "a value that ends with a line break is taken out where it is printed without it" do
