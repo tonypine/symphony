@@ -42,7 +42,8 @@ defmodule SymphonyElixir.TicketPlan.OpeningTest do
 
   test "a check set on other data than its place opens in is refused" do
     of_place = put_in(app().ui.places["home"].launch_settings, %{"environment" => "fixture"})
-    unknown = Opening.unknown_starts([%{id: "c1", setting: %{place: %{name: "home"}, source: "live"}}], [], fn _check -> [of_place] end, fn _ -> nil end)
+    checks = [%{id: "c1", setting: %{place: %{name: "home"}, source: "live"}}]
+    unknown = Opening.unknown_starts(checks, [], fn _check -> [of_place] end, fn _directory -> nil end)
     assert unknown == ["check c1's `setting`: `home` opens only in environment fixture, and the check is set on live"]
   end
 

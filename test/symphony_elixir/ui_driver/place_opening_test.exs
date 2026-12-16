@@ -59,6 +59,9 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     PlaceOpening.open(destination, session(answer), [])
   end
 
+  # An app whose report is `report`.
+  defp says(report), do: fn method, _params, _calls -> if method == "status", do: {:ok, %{"report" => report}} end
+
   test "recorded steps are replayed in order, an element that went stale looked up again" do
     stale_once = fn
       "click", _params, calls -> if not List.keymember?(calls, "click", 0), do: {:error, "stale", "gone"}
@@ -122,7 +125,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     }
 
     places = %{"user" => Places.from_document("user", page)}
-    at = fn path -> session(fn method, _params, _calls -> if method == "status", do: {:ok, %{"report" => %{"path" => path}}} end, %{places: places}) end
+    at = fn path -> session(says(%{"path" => path}), %{places: places}) end
 
     for path <- ["/users/a%40b.c", "/users/a@b.c"] do
       assert {{:ok, %{"place" => "user"}}, calls} = PlaceOpening.open(Places.example(places["user"]), at.(path), [])
@@ -142,7 +145,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     }
 
     places = %{"twice" => Places.from_document("twice", twice)}
-    showing = fn report -> PlaceOpening.showing(session(fn method, _params, _calls -> if method == "status", do: {:ok, %{"report" => report}} end, %{places: places}), []) |> elem(0) end
+    showing = fn report -> report |> says() |> session(%{places: places}) |> PlaceOpening.showing([]) |> elem(0) end
     assert showing.(%{"title" => "7 of 7", "path" => "/7"}) == {:ok, [%{"place" => "twice", "params" => %{"id" => "7"}}]}
     assert showing.(%{"title" => "7 of 8", "path" => "/7"}) == {:ok, []}
     assert showing.(%{"title" => "7 of 7", "path" => "/8"}) == {:ok, []}

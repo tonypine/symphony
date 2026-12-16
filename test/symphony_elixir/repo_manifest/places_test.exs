@@ -152,6 +152,7 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
     opened_by = put_in(app.ui.places_opened_by, ["macos/Open*.swift"])
     assert Places.reached(manifest, opened_by, app.ui.places, ["macos/OpenRequest.swift"]) == ["board", "home", "ticket"]
     assert Places.reached(manifest, opened_by, app.ui.places, ["docs/a.md"]) == []
+    assert Places.reached(manifest, %{app | ui: nil}, %{}, ["docs/a.md"]) == []
     document = document(%{"home" => @home}, %{"places_opened_by" => ["macos/Open*.swift"]})
     assert Places.tree_problems(document, ["macos/Home.swift"]) == ["#/parts/1/ui/macos/places_opened_by: macos/Open*.swift matches no file of the repository"]
   end

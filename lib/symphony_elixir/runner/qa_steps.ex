@@ -66,7 +66,15 @@ defmodule SymphonyElixir.Runner.QaSteps do
   it, its places, whether a catalog shows its components, and the folders its fixtures are in; nil for no app.
   """
   @spec driven_app(Product.t() | nil) ::
-          %{product: String.t(), platform: atom(), adapter: String.t(), places: map(), catalog?: boolean(), fixture_folders: [String.t()]} | nil
+          %{
+            product: String.t(),
+            platform: atom(),
+            adapter: String.t(),
+            places: map(),
+            catalog?: boolean(),
+            fixture_folders: [String.t()]
+          }
+          | nil
   def driven_app(%Product{ui: %Product.Ui{}} = product) do
     %{
       product: product.name,

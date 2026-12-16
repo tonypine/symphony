@@ -772,7 +772,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       journey = %{source: "the plan", text: "", steps: [%{number: 1, text: "Open it.", proof: %{by: :qa}, check_id: "c1", setting: live}]}
       answers(%{"plan" => [{:write, plan([1], %{screens: []})}], "review" => [{:verdict, @pass}]})
 
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{app: app, journey: journey, playbooks: [%{kind: "web", prompt: "Read the console."}]})
+      playbooks = [%{kind: "web", prompt: "Read the console."}]
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{app: app, journey: journey, playbooks: playbooks})
       turns = turns()
       assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "review"]
       [plan, walk, _review] = Enum.map(turns, & &1.prompt)
@@ -1941,7 +1942,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       place = Places.from_document("ticket", document)
       steps = for step <- walkthrough(numbers), do: if(step.number == placed, do: Map.merge(step, %{check_id: "c1", setting: setting}), else: step)
       app = %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"ticket" => place}}
-      run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, app: app, playbooks: [%{kind: "macos_app", live: true, prompt: "Intro."}]})
+      playbooks = [%{kind: "macos_app", live: true, prompt: "Intro."}]
+      run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, app: app, playbooks: playbooks})
     end
 
     @not_shown %{"failed" => %{"code" => "place_not_shown", "detail" => "The app is on `home`.", "picture" => "look-9.png"}}
@@ -1997,7 +1999,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     test "a fail with a finding stays a fail beside a step that was not put on its place; a finding about that step alone is none", ctx do
       fail = fn step -> %{"verdict" => "fail", "summary" => "Broken.", "findings" => [%{"summary" => "The row is cut", "step" => step}], "steps" => [%{"name" => "Step 2", "status" => "pass"}]} end
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, fail.("Step 2")}]})
-      assert {:ok, %{result: %{verdict: :fail, findings: [finding], steps: steps}}} = placed_pass(ctx, {:ok, @not_shown}, [1, 2])
+      assert {:ok, %{result: %{verdict: :fail} = result}} = placed_pass(ctx, {:ok, @not_shown}, [1, 2])
+      assert %{findings: [finding], steps: steps} = result
       assert finding =~ "The row is cut"
       assert Enum.any?(steps, &(&1.status == "blocked" and &1.details =~ "environment fault"))
 
@@ -2018,14 +2021,15 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       walk = Enum.find(turns(), &(&1.id == "walk_1")).prompt
       assert walk =~ "Symphony put it on the place"
       assert walk =~ ~s|found it unhealthy at start: {"healthy":false,"problems":["not responding"]}|
-      assert walk =~ "It stayed open from the step before, so what that step typed, saved or deleted is still there."
+      assert walk =~ "It stayed open from the step before, so what that step saved, sent or deleted stays so."
       assert walk =~ "Use it as it is: do not stop and restart it to reach this setting."
     end
 
     test "a check set on other data than its place opens in is not started on either", ctx do
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
       live = %{source: "live", fixture: nil}
-      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = placed_pass(ctx, {:ok, %{"opened" => %{}}}, [1, 2], 1, live)
+      opened = {:ok, %{"opened" => %{}}}
+      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = placed_pass(ctx, opened, [1, 2], 1, live)
       assert reason =~ "`ticket` opens only in environment fixture, and the check is set on live"
       refute Enum.any?(tool_calls(), &match?({"qa_open_place", _arguments}, &1))
     end

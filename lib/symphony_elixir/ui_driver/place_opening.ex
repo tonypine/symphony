@@ -154,12 +154,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   # is read decoded: the address a param went into is encoded, and the browser may write it either way.
   defp said(_field, nil), do: nil
 
-  defp said(@path, value) do
-    URI.decode(value)
-  rescue
-    ArgumentError -> value
-  end
-
+  defp said(@path, value), do: URI.decode(value)
   defp said(_field, value), do: to_string(value)
 
   defp deadline(session), do: System.monotonic_time(:millisecond) + Map.get(session, :shown_within_ms, @shown_within_ms)
@@ -225,17 +220,17 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
 
   # The params a report's fields give, when every field the proof names is as it says.
   defp match_report(%{proof: %{"report" => wanted}, params: params}, report) do
-    Enum.reduce_while(wanted, {:ok, %{}}, fn {field, template}, {:ok, values} ->
-      with {:ok, found} <- match_field(said(field, template), said(field, report[field]), params),
-           true <- Enum.all?(found, fn {name, value} -> Map.get(values, name, value) == value end) do
-        {:cont, {:ok, Map.merge(values, found)}}
-      else
-        _other -> {:halt, :error}
-      end
-    end)
+    matches = Enum.map(wanted, fn {name, template} -> match_field(said(name, template), said(name, report[name]), params) end)
+    if :error in matches, do: :error, else: one_value_each(for {:ok, found} <- matches, do: found)
   end
 
   defp match_report(_place, _report), do: {:ok, %{}}
+
+  # A param two fields say is the same in both.
+  defp one_value_each(found) do
+    values = Enum.reduce(found, %{}, &Map.merge(&2, &1))
+    if Enum.all?(found, &(Map.take(values, Map.keys(&1)) == &1)), do: {:ok, values}, else: :error
+  end
 
   defp match_field(nil, nil, _params), do: {:ok, %{}}
   defp match_field(template, value, _params) when is_nil(template) or is_nil(value), do: :error
@@ -244,17 +239,22 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
     {parts, _read} =
       @param
       |> Regex.split(template, include_captures: true)
-      |> Enum.map_reduce([], fn text, read ->
-        case Regex.run(@param, text) do
-          # The same value again.
-          [_whole, name] when is_map_key(params, name) -> {if(name in read, do: "\\k<#{name}>", else: "(?<#{name}>#{params[name]["pattern"]})"), [name | read]}
-          _literal -> {Regex.escape(text), read}
-        end
-      end)
+      |> Enum.map_reduce([], &field_pattern(&1, &2, params))
 
     case Regex.named_captures(Regex.compile!("\\A(?:" <> Enum.join(parts) <> ")\\z"), value) do
       nil -> :error
       found -> {:ok, found}
+    end
+  end
+
+  # A param read before is the same value again.
+  defp field_pattern(text, read, params) do
+    case Regex.run(@param, text) do
+      [_whole, name] when is_map_key(params, name) ->
+        if name in read, do: {"\\k<#{name}>", read}, else: {"(?<#{name}>#{params[name]["pattern"]})", [name | read]}
+
+      _literal ->
+        {Regex.escape(text), read}
     end
   end
 

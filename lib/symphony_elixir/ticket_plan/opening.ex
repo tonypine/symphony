@@ -66,7 +66,7 @@ defmodule SymphonyElixir.TicketPlan.Opening do
 
   defp unknown_place(check, %{place: %{name: name} = place}, product, _kept_ids) do
     case Places.resolve(product, name, Map.get(place, :params)) do
-      {:ok, %{place: place}} -> for(why <- [Places.setting_conflict(place, check.setting, LaunchSettings.directories(product))], why, do: "check #{check.id}'s `setting`: #{why}")
+      {:ok, %{place: place}} -> conflict(check, place, product)
       {:error, reason} -> ["check #{check.id}'s `setting.place`: #{reason}"]
     end
   end
@@ -207,4 +207,9 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   defp choices(:window, product), do: ", the size its app opens at: #{WindowSizes.choices(product)}"
   defp choices(:appearance, {:unknown, _platform}), do: ": `light` or `dark`"
   defp choices(:appearance, product), do: ": #{LaunchSettings.appearance_choices(product)}"
+
+  defp conflict(check, place, product) do
+    why = Places.setting_conflict(place, check.setting, LaunchSettings.directories(product))
+    if why, do: ["check #{check.id}'s `setting`: #{why}"], else: []
+  end
 end

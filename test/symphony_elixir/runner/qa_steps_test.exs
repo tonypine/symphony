@@ -123,8 +123,9 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
 
       mac = Enum.find(own.products, &(&1.name == "mac-app"))
 
-      assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}, catalog?: true, fixture_folders: ["macos/Tests/Fixtures/director-app"]} =
-               QaSteps.driven_app(mac)
+      driven = QaSteps.driven_app(mac)
+      assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}} = driven
+      assert %{catalog?: true, fixture_folders: ["macos/Tests/Fixtures/director-app"]} = driven
 
       assert QaSteps.driven_app(nil) == nil
 

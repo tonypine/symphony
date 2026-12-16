@@ -234,7 +234,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
                     placed:
                       "The app: Symphony put it on the place your step starts from (start {{pid}}), and checked that it shows, running now, {{where}} " <>
                         "Start your step there. To go to another place, call `ui_open` with its name. {{used}}{{health}}{{relaunch}}",
-                    used: "It stayed open from the step before, so what that step typed, saved or deleted is still there. ",
+                    used: "It stayed open from the step before, so what that step saved, sent or deleted stays so. ",
                     driven: "You drive {{product}} on {{platform}}, through the `ui_*` tools, which its {{adapter}} adapter answers.",
                     places:
                       "Its places. `ui_open` with a place's name (`place`, and its `params`) takes the app there and answers once it shows. " <>
@@ -853,7 +853,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp launch_session(state, setting, launch) do
     case place_conflict(state, setting) do
       nil -> launch_in(state, setting, launch)
-      why -> {:unplaced, %{"detail" => why}}
+      why -> {:unplaced, %{"code" => "invalid_params", "detail" => why}}
     end
   end
 

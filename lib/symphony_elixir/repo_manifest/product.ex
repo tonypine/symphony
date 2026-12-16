@@ -82,7 +82,13 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
     alias SymphonyElixir.RepoManifest.Places
 
-    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}, window_sizes: %{}, places: %{}, places_opened_by: []
+    defstruct adapter: nil,
+              version: nil,
+              target: %{},
+              launch_settings: %{},
+              window_sizes: %{},
+              places: %{},
+              places_opened_by: []
 
     @typedoc """
     What the adapter opens: a web app's URL, an app's bundle id or package, the Android activity
