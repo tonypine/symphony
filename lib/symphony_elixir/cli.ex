@@ -82,7 +82,8 @@ defmodule SymphonyElixir.CLI do
           start_report: (DateTime.t(), DateTime.t() -> ControlClient.control_result()),
           host_ssh_handoff_folder: (-> Path.t() | nil),
           person: (-> String.t()),
-          start_operator_session: (String.t(), String.t() | nil, String.t() -> ControlClient.control_result()),
+          start_operator_session: (String.t(), String.t() | nil, String.t(), pos_integer() | nil ->
+                                     ControlClient.control_result()),
           finish_operator_session: (String.t(), non_neg_integer() -> ControlClient.control_result())
         }
 
@@ -359,12 +360,21 @@ defmodule SymphonyElixir.CLI do
 
   defp control_error_message(reason, _deps, action), do: "Could not #{action}: #{inspect(reason)}"
 
-  # A person's SSH session on a Mac's host VM (`SymphonyElixir.HostSsh`): Symphony records its start and
-  # answers how to reach the VM, then the launcher runs ssh. `ssh-ended` is the launcher's, once ssh
-  # ended.
+  # A person's session on a host (`SymphonyElixir.HostSsh`): Symphony records its start and answers how
+  # to reach a Mac's host VM, then the launcher runs ssh; or it carries the command to a Linux host,
+  # and the launcher runs the agent's `carry-host-command` with the person's streams.
+  # `ssh-ended` is the launcher's, once
+  # either ended.
   defp evaluate_host(["ssh", host], deps) when host != "--help", do: open_host_ssh(host, nil, deps)
 
   defp evaluate_host(["ssh", host, "--" | [_word | _words] = words], deps), do: open_host_ssh(host, Enum.join(words, " "), deps)
+
+  defp evaluate_host(["ssh", host, "--timeout", timeout, "--" | [_word | _words] = words], deps) do
+    case time_limit_seconds(timeout) do
+      nil -> {:error, "#{timeout} is no time limit: give seconds, or a number with s, m or h, such as 45m"}
+      seconds -> open_host_ssh(host, Enum.join(words, " "), deps, nil, seconds)
+    end
+  end
 
   # A picture of the host's desktop: the agent's own command over the same SSH session, its output kept
   # in a file here.
@@ -391,13 +401,25 @@ defmodule SymphonyElixir.CLI do
   defp host_ssh_ended({:ok, _recorded}, _deps), do: {:halt, 0}
   defp host_ssh_ended(failed, deps), do: {:error, "The end of this session was not recorded. " <> host_ssh_error(failed, deps)}
 
-  defp open_host_ssh(host, command, deps, output_file \\ nil) do
+  defp time_limit_seconds(text) do
+    case Integer.parse(text) do
+      {count, unit} when count > 0 and unit in ["", "s"] -> count
+      {count, "m"} when count > 0 -> count * 60
+      {count, "h"} when count > 0 -> count * 3_600
+      _other -> nil
+    end
+  end
+
+  defp open_host_ssh(host, command, deps, output_file \\ nil, time_limit_seconds \\ nil) do
     case deps.host_ssh_handoff_folder.() do
       nil ->
         {:error, "symphony host ssh runs from the packaged symphony (Symphony.app's, or a release's bin/symphony-app): its launcher gives ssh the terminal, which this build can't"}
 
       folder ->
-        case deps.start_operator_session.(host, command, deps.person.()) do
+        case deps.start_operator_session.(host, command, deps.person.(), time_limit_seconds) do
+          {:ok, %{carried: true} = carried} ->
+            handed_off(HostSsh.hand_off_carried(folder, carried.session_id, deps.control_url.()), carried, deps)
+
           {:ok, connection} ->
             handed_off(HostSsh.hand_off(folder, connection, command, output_file), connection, deps)
 
@@ -422,10 +444,12 @@ defmodule SymphonyElixir.CLI do
 
   defp host_usage_message do
     """
-    Usage: symphony host ssh <host name or id> [-- command...]
+    Usage: symphony host ssh <host name or id> [--timeout 45m] [-- command...]
            symphony host screenshot <host name or id> [file.png]
     Opens an SSH session on a Mac's host VM, or runs the command there, as a user whose sudo asks for no password.
-    It is for diagnosing the VM. Who opened it, when and the command's text are recorded: put no secret in the command.
+    On a Linux host it runs the command as root, through the host's agent, with this terminal's input and output:
+    one command at a time, no shell, ended after 30 minutes or the --timeout given (a day at most).
+    Who opened it, when and the command's text are recorded: put no secret in the command.
     screenshot keeps a picture of the VM's desktop in the file (a new one in this folder by default) and prints its path.\
     """
   end
@@ -692,7 +716,7 @@ defmodule SymphonyElixir.CLI do
       "       symphony openrouter-stub [--port <port>]\n" <>
       "       symphony [--config <path-to-symphony.yml>] [--state-root <path>] [--logs-root <path>] [--host <host>|unix:<socket>] [--port <port>] [--qa-seed <dir>]\n" <>
       "       symphony pr <url-or-number> [--intent \"address review comments\"]\n" <>
-      "       symphony host ssh <host name or id> [-- command...]\n" <>
+      "       symphony host ssh <host name or id> [--timeout 45m] [-- command...]\n" <>
       "       symphony host screenshot <host name or id> [file.png]\n" <>
       "       symphony report --from <time> [--to <time>]\n" <>
       "       symphony run <issue-identifier> [--config <path-to-symphony.yml>] [--timeout <duration>] [--no-retry] [--state-root <path>] [--logs-root <path>]\n" <>
@@ -745,7 +769,7 @@ defmodule SymphonyElixir.CLI do
       start_report: &ControlClient.start_report/2,
       host_ssh_handoff_folder: &HostSsh.handoff_folder/0,
       person: &person/0,
-      start_operator_session: &ControlClient.start_operator_session/3,
+      start_operator_session: &ControlClient.start_operator_session/4,
       finish_operator_session: &ControlClient.finish_operator_session/2,
       start_openrouter_stub: &start_openrouter_stub/1
     }

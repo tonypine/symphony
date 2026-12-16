@@ -19,6 +19,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
@@ -79,6 +80,52 @@ func sandboxOf(t *testing.T, runs *Runs, key string) {
 	if err := os.MkdirAll(filepath.Join(runs.Dir, "tickets", key), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A person's command going on the host is not cut by an update: it is declined, and the host's runs
+// are not held.
+func TestAPersonsCommandHoldsTheUpdate(t *testing.T) {
+	a := &Agent{Log: log.New(io.Discard, "", 0)}
+	a.runs = &Runs{Dir: t.TempDir(), Log: a.Log}
+	if err := a.holdForUpdate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if command := (commands.Command{Type: "host.command", Data: []byte(`{"session_id":"ssh_1","command":"true","time_limit_seconds":1}`)}); a.hostCommands.Start(context.Background(), command) == nil {
+		t.Fatal("a command started while the agent updates itself")
+	}
+	a.releaseUpdateHold()
+	blocked := make(chan struct{})
+	a.hostCommands.Symphony, a.hostCommands.Log = claimWaits{blocked: blocked}, a.Log
+	if err := a.hostCommands.Start(context.Background(), commands.Command{Data: []byte(`{"session_id":"ssh_1","command":"true","time_limit_seconds":1}`)}); err != nil {
+		t.Fatal(err)
+	}
+	var declined *commands.Declined
+	if err := a.holdForUpdate(context.Background()); !errors.As(err, &declined) || a.runs.updating {
+		t.Fatalf("hold = %v, runs held %v", err, a.runs.updating)
+	}
+	close(blocked)
+	a.hostCommands.Wait()
+	// A run that holds the update gives the commands back.
+	a.runs.mu.Lock()
+	err := a.holdForUpdate(context.Background())
+	a.runs.mu.Unlock()
+	if !errors.As(err, &declined) {
+		t.Fatalf("hold = %v", err)
+	}
+	if err := a.hostCommands.HoldForUpdate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// claimWaits is Symphony not answering a claim until blocked closes, then refusing it.
+type claimWaits struct {
+	hostcommand.Symphony
+	blocked chan struct{}
+}
+
+func (c claimWaits) ClaimHostCommand(context.Context, string, string) error {
+	<-c.blocked
+	return &channel.RefusedError{Status: http.StatusNotFound, Code: "not_found"}
 }
 
 func TestAnIdleAgentSwapsItsProgramAndExitsOnceSymphonyHasTheAck(t *testing.T) {

@@ -42,6 +42,7 @@ defmodule SymphonyElixir.Infrastructure do
     Environment,
     EnvironmentRevision,
     Host,
+    HostCommand,
     HostManifest,
     HostReport,
     HostsListener,
@@ -382,17 +383,28 @@ defmodule SymphonyElixir.Infrastructure do
   defp host_name_with_machine(_host), do: nil
 
   @doc """
-  Records that `person` opens an SSH session on the macOS host VM named `host` to run `command` (nil:
-  an interactive one), and answers how to reach it (`SymphonyElixir.Infrastructure.OperatorSession`);
-  `{:operator_session_refused, sentence}` when it can't be.
+  Records that `person` opens a session on the host named `host` to run `command` (nil: an interactive
+  one). On a macOS host VM it answers how to reach it over SSH; on a Linux host the command starts, for
+  `time_limit_seconds` at most (nil: the usual limit), and its streams go through Symphony
+  (`SymphonyElixir.Infrastructure.OperatorSession`). `{:operator_session_refused, sentence}` when it can't be.
   """
-  @spec start_operator_session(String.t(), String.t() | nil, String.t()) ::
-          {:ok, OperatorSession.connection()} | error()
-  def start_operator_session(host, command, person), do: OperatorSession.start(host, command, person, now())
+  @spec start_operator_session(String.t(), String.t() | nil, String.t(), pos_integer() | nil) ::
+          {:ok, OperatorSession.connection() | OperatorSession.carried()} | error()
+  def start_operator_session(host, command, person, time_limit_seconds \\ nil),
+    do: OperatorSession.start(host, command, person, now(), time_limit_seconds)
 
-  @doc "Records that a session ended, with its command's exit status."
+  @doc """
+  Says the person's end of a session ended, with the exit status it saw: recorded as the session's end,
+  unless Symphony carries the command, whose own end is recorded (a command still going is stopped).
+  """
   @spec finish_operator_session(String.t(), non_neg_integer()) :: :ok | error()
-  def finish_operator_session(session_id, exit_status), do: OperatorSession.finish(session_id, exit_status, now())
+  def finish_operator_session(session_id, exit_status) do
+    case HostCommand.interrupt(session_id) do
+      :not_found -> OperatorSession.finish(session_id, exit_status, now())
+      # Busy: taken as soon as it can be.
+      _carried -> :ok
+    end
+  end
 
   @doc "Every SSH session a person opened on a host VM, the latest first."
   @spec list_operator_sessions() :: [OperatorSession.session()]
@@ -1697,6 +1709,7 @@ defmodule SymphonyElixir.Infrastructure do
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
          host_vm: HostVm.read_report(attr(report, :host_vm)),
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
+         host_commands: if(attr(report, :host_commands) == true, do: true),
          host_vm_command: HostVm.read_command(attr(report, :host_vm)),
          runs: runs(attr(report, :runs)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes))
@@ -1722,6 +1735,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
           |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))
+          |> put_present("host_commands", report.host_commands)
           |> put_present("runs", report.runs)
           |> put_present("unclosed_passes", report.unclosed_passes)
           |> put_present("agent_started_at", report.agent_started_at)

@@ -112,7 +112,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     assert refusal("symphony-host") ==
              ~s|More than one host is named "symphony-host": use the id of one of symphony-host (tony-mac) [#{id}], symphony-host (tony-pc) [#{linux.id}].|
 
-    assert refusal("symphony-host (tony-pc)") == "symphony-host (tony-pc) is not a Mac's host VM: Symphony opens sessions on those only."
+    assert refusal("symphony-host (tony-pc)") =~ "symphony-host (tony-pc) is a Linux host, which takes one command at a time, not a shell"
 
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: lab}} = Infrastructure.enrol_host(token, %{name: "lab"})

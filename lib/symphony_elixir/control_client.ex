@@ -57,18 +57,24 @@ defmodule SymphonyElixir.ControlClient do
   end
 
   @doc """
-  Asks the running Symphony for an SSH session on host `host` (its name or id) for `person`, to run
-  `command` (nil: an interactive one): recorded as started and answered with how to reach it
+  Asks the running Symphony for a session on host `host` (its name or id) for `person`, to run
+  `command` (nil: an interactive one), for `time_limit_seconds` at most on a Linux host (nil: the usual
+  limit): recorded as started and answered with how to reach it
   (`SymphonyElixir.Infrastructure.OperatorSession`). Always goes over HTTP.
   """
-  @spec start_operator_session(String.t(), String.t() | nil, String.t(), keyword()) :: control_result()
-  def start_operator_session(host, command, person, opts \\ []),
-    do: remote_post("infrastructure/hosts/ssh_sessions", %{host: host, command: command, person: person}, opts)
+  @spec start_operator_session(String.t(), String.t() | nil, String.t(), pos_integer() | nil, keyword()) ::
+          control_result()
+  def start_operator_session(host, command, person, time_limit_seconds \\ nil, opts \\ []) do
+    body = %{host: host, command: command, person: person, time_limit_seconds: time_limit_seconds}
+    remote_post("infrastructure/hosts/ssh_sessions", body, opts)
+  end
 
   @doc "Tells the running Symphony that SSH session `session_id` ended with `exit_status`. Always goes over HTTP."
   @spec finish_operator_session(String.t(), non_neg_integer(), keyword()) :: control_result()
   def finish_operator_session(session_id, exit_status, opts \\ []),
-    do: remote_post("infrastructure/hosts/ssh_sessions/#{URI.encode(session_id, &URI.char_unreserved?/1)}/end", %{exit_status: exit_status}, opts)
+    do: remote_post(session_path(session_id, "end"), %{exit_status: exit_status}, opts)
+
+  defp session_path(session_id, part), do: "infrastructure/hosts/ssh_sessions/#{URI.encode(session_id, &URI.char_unreserved?/1)}/#{part}"
 
   @doc """
   Fetches the running Symphony's terminal dashboard, rendered for `columns`
@@ -151,16 +157,16 @@ defmodule SymphonyElixir.ControlClient do
       url = control_url(opts) <> @control_path <> path_suffix
       poster = Keyword.get(opts, :http_post, &default_post/3)
 
-      case poster.(url, body, token) do
-        {:ok, 200, payload} -> {:ok, atomize_keys(payload)}
-        {:ok, 401, payload} -> {:error, {:unauthorized, payload}}
-        {:ok, 422, payload} -> {:error, {:invalid_request, payload}}
-        {:ok, 503, _payload} -> :unavailable
-        {:ok, status, payload} -> {:error, {:http_status, status, payload}}
-        {:error, reason} -> {:error, {:connection_failed, reason}}
-      end
+      control_result(poster.(url, body, token))
     end
   end
+
+  defp control_result({:ok, 200, payload}), do: {:ok, atomize_keys(payload)}
+  defp control_result({:ok, 401, payload}), do: {:error, {:unauthorized, payload}}
+  defp control_result({:ok, 422, payload}), do: {:error, {:invalid_request, payload}}
+  defp control_result({:ok, 503, _payload}), do: :unavailable
+  defp control_result({:ok, status, payload}), do: {:error, {:http_status, status, payload}}
+  defp control_result({:error, reason}), do: {:error, {:connection_failed, reason}}
 
   defp resolve_token(opts) do
     case Keyword.get(opts, :control_token) ||
