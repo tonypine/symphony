@@ -86,9 +86,11 @@ const MOVE_GAP = { type: "pause", duration: 1 };
 // however long the content is, so an area with a bar has its knob dragged to the end instead.
 const EDGE_PAGES = 3;
 const EDGE_STILL = 2;
-// How long the content rests at its end before that end counts: a list that loads more as its end is
-// reached grows within it, and is scrolled on.
+// The bar's end counts as the content's when a nudge of the wheel past it, and a rest for a page that
+// comes late, leave the bar where it is. The nudge tells the bar what grew while its knob was held:
+// AppKit moves no knob under the mouse, and after the release the bar goes on reading its end.
 const EDGE_REST_MS = 1_000;
+const EDGE_NUDGE = 48;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 2_000;
 const LINE_POINTS = 16;
@@ -600,6 +602,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     while (!atEdge() && Date.now() < deadline) {
       const before = look;
       if (atEnd()) {
+        await scrollBy(where, look, 0, edge === "bottom" ? EDGE_NUDGE : -EDGE_NUDGE);
         await pause(edgeRestMs);
         look = await areaNow(where, before.path);
         // The bar tells it, not the texts: a list at its end may show a running clock.

@@ -638,7 +638,20 @@ test("an edge scroll drags the scroll bar's knob until the bar reads its end, pa
   assert.deepEqual(drags, [[[313, 232], [313, 320]], [[313, 270], [313, 320]]]);
   const top = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "top" });
   assert.deepEqual([top.at_edge, top.rounds, drags.at(-1)], [true, 1, [[313, 308], [313, 220]]]);
-  assert.ok(!world.executed.some(([method]) => method === "macos: scroll"), "nothing was scrolled step by step");
+
+  // The page came while the knob was held: the bar reads its end until the wheel turns.
+  let stale = true;
+  world.answers.actions = () => ((value = 1), render());
+  world.answers["macos: scroll"] = () => {
+    if (stale) value = 0.5;
+    stale = false;
+    render();
+  };
+  const held = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  assert.deepEqual([held.at_edge, held.rounds], [true, 2]);
+  delete world.answers["macos: scroll"];
+  value = 0;
+  render();
 
   // A page that comes after the list rested at its end for a moment is gone past too.
   loads = 0;
