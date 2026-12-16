@@ -442,6 +442,9 @@ BUILD
   left="$(pgrep -U "$desktop_user" -lf "$pass_own" || true)"
   [ -z "$left" ] || fail "the UI session's pass left its app or adapter running: $left"
   log "stage passed: the UI session's pass left nothing"
+  log "stage: scratch, a pass cut off with the Mac switched"
+  sudo python3 -I "$repo/scripts/ci/host-e2e/scratch_cut_off.py" "$desktop_socket" "$adapter_tree" "$session_app_id" "$session_app" "$desktop_user" "$adapter_folder/bin/adapter" >&2 || log "SCRATCH FAILED: a pass cut off"
+  sudo grep -E "scratch-cut|appearance|desktop:" "$agent_log" | tail -40 >&2 || true
   [ "$(id -un)" != "$desktop_user" ] || pgrep -U "$desktop_user" -f Runner.Listener >/dev/null \
     || fail "the desktop user's GitHub runner (Runner.Listener) did not outlive the UI session's pass"
   question_id="$(python3 -I $events | python3 -c 'import json,sys; print(next(e["payload"]["question_id"] for e in json.load(sys.stdin)["events"] if e["type"]=="question.asked"))')"
