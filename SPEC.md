@@ -644,7 +644,8 @@ Director's free move into any phase, with its note, or the Conductor's own move 
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
 `failed`, both required, and optionally `skipped`, `duration_ms`, the test `files` that ran, the `failed_files` among them and their `tests_not_run`, skipped or excluded, when the framework names them;
-the `run_tests` tool records it, from its test framework's results, and the `run_e2e_tests` tool
+the `run_tests` tool records it, from its test framework's results, with the `workspace_state` they ran in, or with
+single `tests` and the `failed_tests` among them in place of `files`, and the `run_e2e_tests` tool
 with the `product`, the end-to-end `tests` it ran and the `failed_tests` among them, so each one is a test run
 Symphony saw), `checks.ran` (one call of the
 `run_checks` tool, which alone records it: how many `findings` its static checks returned and how
@@ -6174,20 +6175,26 @@ Scoped GitHub tool extension contract:
   steps of the job printed more; when they cannot be told apart, the job MUST say so and name the
   steps, and its log MUST be labelled the whole job's. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
-- `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST take
-  only test files relative to the workspace (a path with `..`, a folder or a path that is not a file
-  is refused), MUST find each file's test framework from the workspace (the nearest project marker
-  at or above it), MUST run a file whose last run passed at most once per round of the run's `code` step (from the
-  latest `step.started` of `code`, else the run's `run.started`) and a file whose last run failed at
-  most 3 more times, reading only the ticket's record,
-  and MUST return the counts and the failures only, bounded, never the full output. It records the
-  result on the ticket as `tests.ran` with the files that ran. It MUST take files and never test
-  names: the service picks the tests from the files' own contents, MUST run the whole target when it
-  cannot read them all, and MUST NOT count a file the host does not build, or may not build, as run.
-  With `repeat` (2 to 50) it MUST run the files that many times within the time of one call, MUST stop
-  at the first repeat that fails and name it, and MUST record the call as one `tests.ran` carrying
-  `repeat`, `repeats_passed` and `failed_repeat`. A file that passed MAY be repeated; only its earlier
-  repeats count against the limits above.
+- `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It MUST take
+  test files relative to the workspace (a path with `..`, a folder or a path that is not a file is
+  refused) and single tests, each a file and a name the service itself lists for it: another name MUST be
+  refused with the ones the file holds, and a test its runner cannot run alone with why. It MUST bound
+  the files and tests of a call (20) and say so. It MUST find each file's test framework from the
+  repository's manifest and MUST return the counts and the failures only, bounded, never the full output,
+  each failure with the file and name the tool takes back when the results name the test for certain.
+  A file or a test MUST run again when a file of the workspace (uncommitted and untracked ones included,
+  ignored ones not) or the run's services changed since its last run in the round of the run's `code`
+  step (from the latest `step.started` of `code`, else the run's `run.started`), and an identical rerun
+  MUST be refused with the result it had: the service compares the state it records on each `tests.ran`,
+  never what the agent says. It records the result on the ticket as `tests.ran`, whole files as `files`
+  and, in an event of their own with no `files`, single tests as `tests`: a single test's pass MUST NOT
+  count as its file's, for a proof or for the step. The `code` step MUST NOT end `passed` while the last
+  run of a file still in the workspace, or of a single test of one, failed; after four failures in a row it
+  MAY. The tool MUST run the whole target when it cannot name all of a file's tests, and MUST NOT count a
+  file the host does not build, or may not build, as run.
+  With `repeat` (2 to 50) it MUST run them that many times within the time of one call, changed or not,
+  MUST stop at the first repeat that fails and name it, and MUST record `repeat`, `repeats_passed` and
+  `failed_repeat`.
 - The shell of an agent that has `run_tests` on a host MUST refuse the repository's test commands: the
   `run` and `related` commands of its manifest's `toolchain.tests` and the own commands of the tools
   they name. A refusal MUST say why and name `run_tests`, and MUST be recorded on the ticket as an
@@ -6202,12 +6209,14 @@ Scoped GitHub tool extension contract:
   desktop, as `-only-testing:<scheme>/<test>` after the suite's own line, after the manifest's
   `prepare` commands and as a desktop job of the macOS host, the way the End-to-end tests step runs
   it, and MUST refuse, saying why, a run with no host desktop or any other suite (the manifest gives
-  no generic way to pick some tests of one). It MUST apply `run_tests`' limits by test, a class run counting for each
-  of its tests and a test run for its class whatever form names them, read from the
+  no generic way to pick some tests of one). It MUST run a test whose last run passed at most once per
+  round of the `code` step and one whose last run failed at most 3 more times, a class run counting for
+  each of its tests and a test run for its class whatever form names them, read from the
   `tests.ran` it records with the product, the tests and the failed ones, and MUST return the counts
   and the failing tests with their messages only, bounded; a call with no result records nothing.
 - `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and
-  line, as the service itself picks them, saying so when it cannot list them.
+  line, as the service itself picks them, saying which of a file it cannot tell for certain, and why when it
+  lists none. It MUST NOT guess a name.
 - A test step whose command passes MUST pass when it was given no test file, saying when no test ran
   or no result was read, and MUST fail when it was given test files and ran none of their tests.
 - `run_checks`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's) and MUST

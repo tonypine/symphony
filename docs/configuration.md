@@ -4268,25 +4268,44 @@ Every run kind, the reviewer and QA included, gets these tools on the current ti
 
 ### The `run_tests` tool
 
-A coding run (not the reviewer, not QA) runs test files with `run_tests`, which takes `files`, the
-paths of test files relative to the workspace, and runs them on Symphony's host in the run's workspace
-(a workspace on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
-`excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why,
-plus `more_failures`) and, for a runner whose tests reached no result (a build error, a timeout), its
+A coding run (not the reviewer, not QA) runs tests with `run_tests`, which takes `files`, the paths of
+test files relative to the workspace, and `tests`, single tests, each a `file` and the `name`
+`list_tests` gives it: at most 20 of both a call (`too_many_files`), since the full suite is the step
+list's and CI's. They run in the run's workspace (one on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
+`excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why, and, when
+the results name the test for certain, the `file` and `name` that `tests` takes back; plus
+`more_failures`) and, for a runner whose tests reached no result (a build error, a timeout), its
 last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
-A file whose last run passed runs once per round of the run's `code` step: a round starts at the latest
-`step.started` of the step `code` the run recorded, else at its `run.started`, and a file a `tests.ran`
-of the run named since then is refused. A file whose last run in the round failed (it has a failure of
-its own, named in the `tests.ran` `failed_files`) may run again, at most 3 more times. A file must be a file in the workspace, with no `..`.
+A file or a test runs again whenever something its result rests on changed since its last run, with
+no count: any file of the workspace git does not ignore, uncommitted and untracked ones included, or a
+service the run started. A commit changes no file. With nothing changed it is refused
+(`nothing_changed`) with the result it had; a test is too when its whole file passed in that state. A
+call with something left to run runs it and names the rest in `not_run`. The state is kept on the
+`tests.ran` as `workspace_state`, and runs are compared within a round of the run's `code` step, which
+starts at the latest `step.started` of the step `code` the run recorded, else at its `run.started`. A
+workspace git cannot read never refuses a rerun.
 
-`repeat` (2 to 50) runs the files that many times, one after the other, to prove a flaky test fixed.
+A new test file runs like any other before it is tracked. A file must be a file in the workspace, with
+no `..`. A name the file does not hold is refused with the ones it does (`unknown_test`). A single test
+runs with its framework's own filter: `mix test <file>:<line>` (also for a runner whose `run` is a
+coverage wrapper such as `mix cover.changed`), `swift test --filter`, `go test -run`, Gradle's
+`--tests`, `--testNamePattern` of Vitest and Jest, `-p` and `-k` of Python's `unittest discover`. One
+its runner cannot run alone (a shell script, a Go benchmark, a title Vitest or Jest makes as it runs)
+is refused with why (`no_single_tests`), and its whole file is the way.
+
+Single tests are a `tests.ran` of their own, with `tests` and `failed_tests` (`<file>: <name>`) and no
+`files`: a test that passes alone is never its file's pass, neither for a check's proof nor for the
+step. The `code` step does not end `passed` while the last whole run of a file failed or left a coverage
+gap, or the last run of a single test failed with no pass of its file since. A file that is gone from the
+workspace holds nothing, and one that failed four times in a row no longer does: the step list runs it.
+
+`repeat` (2 to 50) runs the files and tests that many times, one after the other, to prove a flaky test fixed.
 The repeats share the 10 minutes of one call, and the call stops at the first that fails. The answer
 adds `repeat`, `repeats_passed` and, when one failed, `failed_repeat` (its number, from 1); when a
 repeat reached no result (the time ran out), `repeats_message` says how far the call came. The call is
-one `tests.ran` with the same three fields. A file that passed may be repeated, one that passed as many
-repeats in the round is not repeated again, and one whose repeat failed may be, at most 3 more times.
+one `tests.ran` with the same three fields. It runs whatever it is given, changed or not.
 
 The agent's own shell refuses the repository's test commands, so its tests run where the ticket
 records them. Refused are each `tests` entry's `run` and `related` commands, up to the words that make
@@ -4315,17 +4334,19 @@ entry's `tool`, and adds the arguments its reader needs (a report file) after th
 | `go` | the JSON event stream; `{test_names}` are the files' test functions, fuzz tests and checked examples | `-json` |
 | `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
 | `jest` | the JSON report | `--json --outputFile=<report>`, and `--runTestsByPath` when it is given test files |
+| `unittest` | the text output; no test by name in `{test_names}` | nothing |
 | any other | the exit status: one passed or one failed test named after the runner | nothing |
 
-Symphony picks the tests of the files it is given; nobody passes it a name. A runner whose command
+Symphony picks the tests of the files it is given. A runner whose command
 names `{files}` runs them by path. For one whose command names `{test_names}`, it reads the names in
 the files themselves, whatever the files are called, with comments and strings left out:
 
 - a file that is gone from the workspace is left out;
 - a file with no test (a helper) is left to the runner's `related` command, or, for a runner with
   none, makes the command run without names;
-- a file whose tests cannot all be read (a class that may inherit tests, a name made as it runs)
-  makes the command run without names: every word of it that holds `{test_names}` is dropped, with
+- a class that may inherit tests is named too, so its file runs whole; a file no name is sure to
+  cover (a test inside a function, a Go suite's methods, classes that only inherit their tests) makes
+  the command run without names: every word of it that holds `{test_names}` is dropped, with
   the option before it, so the whole target runs;
 - a file this machine does not build (a `_windows_test.go`, a `//go:build` line, a Swift file wholly
   inside `#if os(Linux)`) is not run on this host: its step says so, it is no failure, and it is not
@@ -4345,9 +4366,12 @@ the command runs it again alone fails nothing.
 
 A coding run lists the tests of test files with `list_tests`, which takes `files` (at most 50) and
 runs nothing. For each file it answers its `tests`, each with its `name`, its `line` and `computed`
-when the name is made as the tests run (given then as the file writes it); or why it cannot list them (`unknown`). It reads every language a runner
-above has names for, and Elixir, Vitest and Jest, on any host. It is where a proof's test name comes
-from.
+when the name is made as the tests run (given then as the file writes it), and `left_out`, the tests it
+cannot tell for certain (the ones a class may inherit, a test inside a condition), never a guessed name.
+A file with no list says why: `whole_file` when its runner has no tests by name (a shell script),
+`unknown` when it could not be read. It reads every language a runner above has names for, and Elixir,
+Vitest, Jest and Python's `unittest`, on any host. It is where the name of a test to run alone, or of a
+proof, comes from.
 
 ### The `run_e2e_tests` tool
 
@@ -4368,7 +4392,7 @@ messages (at most 20, plus `more_failures`) and `failed_tests`, the given tests 
 never the full output, and records the result on the ticket as `tests.ran`, with the `scenario`, the
 `tests` it ran and the `failed_tests`. A call that reached no result (a prepare or build that failed,
 no test of those names, a timeout) answers its last 40 lines and records nothing. Its limits are
-`run_tests`', by test: a test whose last run passed runs once per round of the `code` step
+by test, a count since each run holds the host's one desktop: a test whose last run passed runs once per round of the `code` step
 (`passed_before`), and a failed one at most 3 more times (`not_run`, then refused). A run of a class
 counts for every test of it, and a run of a test for its class, so the limit holds whichever form
 names it; a class counts as passed only when it ran whole and passed.
