@@ -219,7 +219,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
                         "{{health}}{{relaunch}}",
                     fresh_again:
                       "This is the step's second run. The first drove an app that stayed open from the step before it and did not pass, so Symphony " <>
-                        "launched the app anew for this one, and this run's answer is the one that counts. Judge it from the start, and end the name of " <>
+                        "launched the app anew for this one. Judge it from the start, and end the name of " <>
                         "every file you write under `{{evidence_folder}}/` with `-fresh`, so the first run's files are kept.",
                     launch_failed:
                       "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
