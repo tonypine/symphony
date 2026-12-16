@@ -8,6 +8,11 @@
         "builds": { "main": "/tmp/symphony-qa-fixture/qa-fixture.apk" }
       },
       "views": { "home": "qa-fixture://home", "other": "qa-fixture://other" },
+      "places": {
+        "home": {"description": "The home view", "open": {"deep_link": "qa-fixture://home"}, "proof": {"test_id": "save"}},
+        "other": {"description": "The other view", "open": {"deep_link": "qa-fixture://other"}, "proof": {"test_id": "other"}},
+        "saved": {"description": "The home view, saved", "open": {"steps": [{"open": "home"}, {"click": {"test_id": "save"}}]}, "over": "home", "proof": {"test_id": "status", "text": "Saved"}}
+      },
       "build": "main"
     }
   }

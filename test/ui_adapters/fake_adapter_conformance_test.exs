@@ -146,6 +146,23 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     Cases.bounded_timeout(context)
   end
 
+  test "the fixture app's places open and prove themselves, and an action says whether the screen changed" do
+    context = context()
+    assert :ok = Cases.places(context)
+    assert :ok = Cases.place_not_shown(context)
+    assert :ok = Cases.nearest_names(context)
+    assert :ok = Cases.tells_changes(context)
+  end
+
+  test "an adapter that does not say whether an action changed the screen fails" do
+    assert_raise ExUnit.AssertionError, fn -> Cases.tells_changes(context(tells_changes: false)) end
+  end
+
+  test "an adapter that does not tell which place shows fails the places case" do
+    fixture = put_in(FixtureApp.fixture(), ["places", "other", "proof"], %{"test_id" => "title", "report" => %{"path" => "/elsewhere"}})
+    assert_raise ExUnit.AssertionError, fn -> Cases.places(Map.put(context(), :fixture, fixture)) end
+  end
+
   test "an adapter that answers a click it did not do on a button built again fails the rebuilt element case" do
     assert_raise ExUnit.AssertionError, ~r/click 2 answered and did not reach/, fn -> Cases.rebuilt_element(context(clicks_rebuilt: false)) end
   end

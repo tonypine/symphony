@@ -40,6 +40,11 @@ defmodule SymphonyElixir.UiAdapterConformance do
   dialog that keeps the app to itself (the `button` that opens it, and the button that
   `answers` it).
 
+  Every fixture names `places`, as a product's manifest does (`ui.<platform>.places`): `home`, `other`
+  proved by what only it shows, and `saved`, recorded steps that open `home` and click Save. A fixture
+  whose app reads its requests from a file (`target.qa_root.open_request`) names two it knows: an
+  `open_request` that shows the `other` view and a `missing_request` it refuses.
+
   Every fixture holds a crowd: a container (test id `crowd`) of more than 1,000 lines, flat or
   in a group of their own (macOS: XCTest keeps 1,000 children of one element), and a button
   Collapse crowd that reads Expand crowd once clicked. A fixture names `crowd_pad` when the
@@ -50,7 +55,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   import ExUnit.Assertions
 
-  alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Element, Protocol, Session}
+  alias SymphonyElixir.RepoManifest.Places
+  alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Element, NearestNames, PlaceCheck, PlaceOpening, Protocol, Session}
 
   @call_timeout_ms 30_000
   @bounded_timeout_ms 2_000
@@ -255,6 +261,98 @@ defmodule SymphonyElixir.UiAdapterConformance do
     end)
   end
 
+  @doc """
+  Every place of the fixture opens by name, from another one, and its proof is its own: by a location,
+  a request or recorded steps, the answer is the place's name once it shows, and `showing` tells which
+  one is open.
+  """
+  def places(context) do
+    with_app(context, fn session ->
+      places = fixture_places(context)
+      app = %{open: &PlaceOpening.open(&1, driven(session, places), &2), holding: fn destination, state -> PlaceOpening.holding(driven(session, places, destination), state) end}
+      {outcomes, nil} = PlaceCheck.run(~w(home other saved), places, app, nil)
+      assert outcomes == for(name <- ~w(home other saved), do: %{place: name, problem: nil})
+
+      for name <- ~w(other home) do
+        destination = Places.example(places[name])
+        assert {{:ok, %{"place" => ^name}}, nil} = PlaceOpening.open(destination, driven(session, places), nil)
+      end
+
+      assert {{:ok, %{"place" => "other"}}, nil} = PlaceOpening.open(Places.example(places["other"]), driven(session, places), nil)
+      assert {{:ok, [%{"place" => "other"}]}, nil} = PlaceOpening.showing(driven(session, places), nil)
+    end)
+
+    :ok
+  end
+
+  @doc """
+  A place whose way worked and whose proof never shows is `place_not_shown`, naming what was expected
+  and the place that shows; one whose steps click what is not there fails as that step did.
+  """
+  def place_not_shown(context) do
+    with_app(context, fn session ->
+      places = fixture_places(context)
+      proof = %{"test_id" => "nowhere"}
+      nowhere = %{places["other"] | name: "nowhere", proof: proof}
+      places = Map.put(places, "nowhere", nowhere)
+
+      assert {{:error, "place_not_shown", detail}, nil} = PlaceOpening.open(Places.example(nowhere), driven(session, places, nil, 1_000), nil)
+      assert detail =~ ~s(expected the element {"test_id":"nowhere"}) and detail =~ "The app is on `other`", "the failure does not say what was expected and what shows: #{detail}"
+
+      unreachable = %{places["saved"] | name: "unreachable", open: %{"steps" => [%{"open" => "other"}, %{"click" => proof}]}}
+      assert {{:error, "not_found", detail}, nil} = PlaceOpening.open(Places.example(unreachable), driven(session, places, nil, 1_000), nil)
+      assert detail =~ "step 2" and detail =~ "nowhere", "the failure does not name its step: #{detail}"
+    end)
+
+    :ok
+  end
+
+  @doc """
+  A name nothing matches is answered with the names on the screen most like it, from the tree `look`
+  gives: the fixture's Save for a name one letter off, with its role and its test id.
+  """
+  def nearest_names(context) do
+    with_app(context, fn session ->
+      tree = call!(session, "look", %{"target" => "window"})["tree"]
+      nearest = NearestNames.nearest(%{"name" => "Savee"}, tree)
+      assert %{"role" => "button", "name" => "Save", "test_id" => "save"} in nearest, "Save is not among the names nearest to Savee: #{inspect(nearest)}"
+      assert length(nearest) <= 5
+      assert NearestNames.describe(%{"name" => "other"}, tree, fixture_places(context)) =~ "It names the place `other`"
+    end)
+
+    :ok
+  end
+
+  @doc """
+  An action says whether what the app shows changed after it: a click on Save, which sets the status,
+  and the same click again, which sets it to what it was.
+  """
+  def tells_changes(context) do
+    with_app(context, fn session ->
+      save = %{"target" => %{"handle" => find!(session, %{"test_id" => "save"}).handle}}
+      assert call!(session, "click", save) == %{"changed" => true}
+      # What the click set goes on being drawn a moment.
+      settle!(fn -> call!(session, "click", save) == %{"changed" => false} end, "a click that changes nothing never answered that nothing changed")
+      name = find!(session, %{"test_id" => "name"})
+      assert call!(session, "type", %{"target" => %{"handle" => name.handle}, "text" => "Ada"}) == %{"changed" => true}
+    end)
+
+    :ok
+  end
+
+  defp fixture_places(context), do: Map.new(context.fixture["places"], fn {name, place} -> {name, Places.from_document(name, place)} end)
+
+  defp driven(session, places, known \\ nil, shown_within_ms \\ 15_000) do
+    request = fn method, params, state ->
+      case Session.call(session, method, params, @call_timeout_ms) do
+        {:ok, result} -> {{:ok, result}, state}
+        {:error, error} -> {{:error, Atom.to_string(error.code), error.detail}, state}
+      end
+    end
+
+    %{places: places, request: request, known: known, shown_within_ms: shown_within_ms}
+  end
+
   @doc "The groups after core, in the order the suite runs them."
   def groups, do: Protocol.groups() -- ["core"]
 
@@ -389,7 +487,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   @doc "The tools whose adapters answer them since the QA tools of the old drivers retired: each has its own case."
   def tool_cases do
-    ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_look.window ui_look.screen ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag
+    ~w(ui_install ui_update_feed ui_requests ui_catalog_list ui_catalog_draw ui_open.catalog ui_open.request ui_look.window ui_look.screen ui_look.crop ui_scroll.edge ui_scroll.lines ui_drag
        ui_upload ui_upload.downloads ui_dialog ui_select ui_tabs ui_open.back ui_appearance.reduced_motion)
   end
 
@@ -592,6 +690,13 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert [%{"index" => 0, "current" => true}] = call!(session, "tabs", %{"action" => "close"})["tabs"]
     assert find!(session, %{"test_id" => "save"}).name == "Save", "closing the second tab did not come back to the first"
     assert {:error, %{code: :invalid_params}} = Session.call(session, "tabs", %{"action" => "close"}, @call_timeout_ms), "the last tab was closed"
+  end
+
+  defp tool_works(session, context, "ui_open.request") do
+    assert ok!("ui_open.request", exercise(session, context, "ui_open.request")) == %{}
+    settle!(fn -> found_one(session, %{"test_id" => "save"}) == nil end, "the app answered it showed the other view and shows home")
+    missing = Session.call(session, "open", %{"request" => context.fixture["missing_request"]}, @call_timeout_ms)
+    assert match?({:error, %{code: :not_found}}, missing), "a request the app does not know answered #{inspect(missing)}"
   end
 
   defp tool_works(session, context, "ui_open.back") do
@@ -870,6 +975,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp request(_session, _context, "ui_dialog"), do: {"dialog", %{}}
   defp request(_session, _context, "ui_tabs"), do: {"tabs", %{}}
+  defp request(_session, context, "ui_open.request"), do: {"open", %{"request" => Map.get(context.fixture, "open_request", %{"view" => "other"})}}
   defp request(_session, _context, "ui_open.back"), do: {"open", %{"back" => true}}
   defp request(_session, _context, "ui_appearance.reduced_motion"), do: {"appearance", %{"mode" => "light", "reduced_motion" => true}}
 

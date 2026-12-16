@@ -31,6 +31,10 @@ defmodule SymphonyElixir.UiAdapters.ConformanceTest do
   end
 
   test("pixels: an element's frame is where it shows in the screenshot", %{context: context}, do: Cases.pixels(context))
+  test("places: each opens by name and its proof is its own", %{context: context}, do: Cases.places(context))
+  test("places: one that does not show says what was expected and what shows", %{context: context}, do: Cases.place_not_shown(context))
+  test("a name nothing matches is answered with the nearest on the screen", %{context: context}, do: Cases.nearest_names(context))
+  test("an action says whether the screen changed", %{context: context}, do: Cases.tells_changes(context))
   test("an element the app builds again is acted on as it is now", %{context: context}, do: Cases.rebuilt_element(context))
   test("a click that opens a menu or a modal dialog answers", %{context: context}, do: Cases.click_opens(context))
   test("error semantics: a stale handle after a view change", %{context: context}, do: Cases.stale_handle(context))

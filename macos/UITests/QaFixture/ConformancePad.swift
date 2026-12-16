@@ -16,6 +16,9 @@ import AppKit
 // the global domain, past any argument), with the app's process, and is written again when the effective one changes as
 // the app runs. A text (`version`) reads the bundle's version and build, a button
 // (`check-update`) runs the fixture's updater (FixtureUpdater) and a text (`update-status`) reads what it did.
+// The report's state says the view open (`page`) and the status text. With the same folder set the app also opens the view
+// `<root>/open.json` names ({id, view}), each time the file is replaced, and answers in `open.json.shown` once its
+// report says so, as a QA-mode Symphony app does (target.qa_root.open_request).
 // A text (`catalog-entry`) names the gallery entry last asked for (`--follow <file>`, GalleryEntries), or none.
 final class ConformancePad: NSObject {
     let window: NSWindow
@@ -38,6 +41,9 @@ final class ConformancePad: NSObject {
     var other: NSView!
     var statusItem: NSStatusItem?
     var reportTimer: Timer?
+    var reportFile: URL?
+    var openRequests: DispatchSourceFileSystemObject?
+    var answeredRequest: Int?
     var appearanceChanges: NSKeyValueObservation?
 
     override init() {
@@ -195,11 +201,42 @@ final class ConformancePad: NSObject {
     // `qa-fixture://<view>`, the views an adapter opens with ui_open.
     @objc func openURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: text) else { return }
-        switch url.host {
-        case "other": window.contentView = other
-        default: window.contentView = home
-        }
+        show(url.host == "other" ? other : home)
+    }
+
+    private func show(_ view: NSView) {
+        window.contentView = view
         window.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - The open requests
+
+    private struct OpenRequest: Decodable { let id: Int; let view: String? }
+
+    private func followOpenRequests() {
+        guard let root = ProcessInfo.processInfo.environment["SYMPHONY_BAR_QA_ROOT"], !root.isEmpty else { return }
+        let file = URL(fileURLWithPath: root).appendingPathComponent("open.json")
+        let folder = open(root, O_EVTONLY)
+        guard folder >= 0 else { return }
+        let changes = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .main)
+        changes.setEventHandler { [weak self] in self?.answerOpenRequest(in: file) }
+        changes.resume()
+        openRequests = changes
+        answerOpenRequest(in: file)
+    }
+
+    private func answerOpenRequest(in file: URL) {
+        guard let data = try? Data(contentsOf: file), let request = try? JSONDecoder().decode(OpenRequest.self, from: data), request.id != answeredRequest else { return }
+        answeredRequest = request.id
+        var answer: [String: Any] = ["id": request.id, "shown": true]
+        switch request.view {
+        case "home": show(home)
+        case "other": show(other)
+        default: answer = ["id": request.id, "not_found": "no view is named \(request.view ?? "none")"]
+        }
+        window.displayIfNeeded()
+        if let reportFile { writeReport(to: reportFile) }
+        try? JSONSerialization.data(withJSONObject: answer).write(to: URL(fileURLWithPath: file.path + ".shown"), options: .atomic)
     }
 
     private func installMenus() {
@@ -226,7 +263,11 @@ final class ConformancePad: NSObject {
     private func startReporting() {
         guard let root = ProcessInfo.processInfo.environment["SYMPHONY_BAR_QA_ROOT"], !root.isEmpty else { return }
         let file = URL(fileURLWithPath: root).appendingPathComponent("elements").appendingPathComponent("\(getpid()).json")
-        reportTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.writeReport(to: file) }
+        reportFile = file
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.writeReport(to: file) }
+        // In every mode: a modal alert runs the loop in its own.
+        RunLoop.main.add(timer, forMode: .common)
+        reportTimer = timer
         writeReport(to: file)
     }
 
@@ -236,7 +277,7 @@ final class ConformancePad: NSObject {
         let report: [String: Any] = [
             "version": 1, "at": ISO8601DateFormatter().string(from: Date()), "pid": Int(getpid()),
             "windows": [["number": window.windowNumber, "title": window.title, "frame": rect(window.frame), "key": window.isKeyWindow]],
-            "state": ["page": window.contentView === other ? "other" : "home", "selected": [String](), "focused": [String]()],
+            "state": ["page": window.contentView === other ? "other" : "home", "status": status.stringValue, "value": name.stringValue, "selected": [String](), "focused": [String]()],
             "elements": elements, "names": [[String: Any]](),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) else { return }
@@ -273,6 +314,7 @@ final class ConformancePad: NSObject {
         pad.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         pad.startReporting()
+        pad.followOpenRequests()
         pad.showAppearance()
         pad.appearanceChanges = NSApp.observe(\.effectiveAppearance) { [weak pad] _, _ in
             DispatchQueue.main.async { pad?.showAppearance() }
