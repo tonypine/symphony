@@ -91,12 +91,12 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
   end
 
   test "it reads go test -json: top-level tests count, a package that did not build is a failure" do
-    assert {:ok, {counts, [a, bar], 250}} = GoTest.read_results(%{output: @events})
+    assert {:ok, {counts, [a, bar], 250}} = GoTest.read_results(%{output: @events, project_dir: "/none", files: []})
     assert counts == %{passed: 1, failed: 2, skipped: 1, excluded: 0}
     assert a == %{test: "hub/internal/foo.TestA", location: "foo_test.go:12", lines: ["a log line", "foo_test.go:12: got 1, want 2"]}
     assert bar == %{test: "hub/internal/bar (did not build)", location: "internal/bar/bar_test.go:5", lines: ["internal/bar/bar_test.go:5:2: undefined: Thing"]}
 
     assert GoTest.parse(~s({"Action":"pass","Package":"p","Test":"TestA"})) == {%{passed: 1, failed: 0, skipped: 0, excluded: 0}, [], nil}
-    assert GoTest.read_results(%{output: "# hub\n./x.go:1: syntax error\n"}) == :none
+    assert GoTest.read_results(%{output: "# hub\n./x.go:1: syntax error\n", project_dir: "/none", files: []}) == :none
   end
 end

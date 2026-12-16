@@ -68,12 +68,42 @@ defmodule SymphonyElixir.TestRunner.GoTest do
   end
 
   @impl true
-  def read_results(%{output: output}) do
+  def read_results(%{output: output} = finished) do
     case parse(output) do
       nil -> :none
-      results -> {:ok, results}
+      {counts, failures, duration_ms} -> {:ok, {counts, Enum.map(failures, &Adapter.in_file(&1, declaring_file(&1, finished))), duration_ms}}
     end
   end
+
+  # The one file of the failed test's package that declares it. A package is named in full, by its module: the
+  # nearest one above a file the command was given, or the project's own.
+  defp declaring_file(%{test: failed}, %{project_dir: project_dir, files: files}) do
+    test = failed |> String.split(".") |> List.last()
+    package = String.replace_suffix(failed, "." <> test, "")
+
+    folders =
+      for folder <- ["." | Enum.map(files, &Path.dirname/1)],
+          module_folder <- module_folders(folder),
+          module = module_name(Path.join([project_dir, module_folder, "go.mod"])),
+          package == module or String.starts_with?(package, module <> "/"),
+          uniq: true,
+          do: Path.join(module_folder, String.trim_leading(String.replace_prefix(package, module, ""), "/"))
+
+    declaring =
+      for folder <- folders,
+          path <- [project_dir, folder, "*_test.go"] |> Path.join() |> Path.wildcard(),
+          {:ok, source} <- [File.read(path)],
+          {:ok, %{tests: tests}} <- [GoTests.read(source)],
+          Enum.any?(tests, &(&1.name == test)),
+          do: Path.relative_to(path, project_dir)
+
+    case declaring do
+      [file] -> file
+      _none_or_unsure -> nil
+    end
+  end
+
+  defp module_folders(folder), do: folder |> Stream.iterate(&Path.dirname/1) |> Enum.reduce_while([], fn above, folders -> {if(above in [".", "/"], do: :halt, else: :cont), [above | folders]} end)
 
   # A panic ends its whole package: only the tests with an end of their own ran. Two packages may have
   # the same folder name, so the file's is named in full, by its module.

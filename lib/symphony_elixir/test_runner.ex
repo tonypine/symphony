@@ -342,16 +342,30 @@ defmodule SymphonyElixir.TestRunner do
   # The files the failures of `command` are of: the ones among those it was given, and the others. A command may
   # run more than it is asked to (`mix cover.changed` runs the tests of every change, `unittest discover` every
   # file): a failure is another test file's only when it is told to be, and of none of the given ones. One that
-  # cannot be told may be any of the given files': they all failed.
+  # cannot be told may be any of the given files': they all failed, but those whose tests are all known to have passed.
+  defp failed_files([], _command, _finished, _toolchain), do: {[], []}
+
   defp failed_files(failures, %{tests: given} = command, finished, toolchain) do
+    failed_names = MapSet.new(failures, & &1.test)
+    unsure = Enum.reject(given, &all_passed?(&1, failed_names, command, finished, toolchain))
+
     found =
       Enum.flat_map(failures, fn failure ->
-        with [] <- files_of_failure(failure, given, toolchain, finished.workspace),
+        with [] <- said_files(failure[:file], given, toolchain),
              [] <- other_file(failure, command, finished, toolchain),
-             do: given
+             [] <- files_of_failure(failure, unsure, toolchain, finished.workspace),
+             do: unsure
       end)
 
     {Enum.filter(given, &(&1 in found)), Enum.uniq(found -- given) -- given}
+  end
+
+  # Whether the results name every test of the file, and none of those as failed.
+  defp all_passed?(file, failed_names, command, finished, toolchain) do
+    case reached(command, finished, file) do
+      %{tests: [_ | _] = names} -> toolchain |> tests_in(file, finished.workspace) |> all_named?(Enum.reject(names, &(&1 in failed_names)), file, command)
+      _not_by_name -> false
+    end
   end
 
   defp other_file(_failure, %{tests: []}, _finished, _toolchain), do: []
@@ -565,6 +579,7 @@ defmodule SymphonyElixir.TestRunner do
         elapsed_ms = System.monotonic_time(:millisecond) - started_ms
         finished = Map.merge(setup, %{runner: command.name, command: command_line, started_at: started_at})
         outcome = command_outcome(result, command, finished, elapsed_ms, Keyword.get(opts, :timeout_ms, @timeout_ms))
+        finished = finished_with(finished, result)
         {failed, others} = outcome |> outcome_failures() |> failed_files(command, finished, toolchain)
 
         outcome = %{
@@ -585,9 +600,11 @@ defmodule SymphonyElixir.TestRunner do
     outcome
   end
 
+  defp finished_with(finished, {:ok, {output, status}}), do: Map.merge(finished, %{output: output, exit_status: status})
+  defp finished_with(finished, _no_end), do: finished
+
   # Takes what a command that did not pass is not known to have reached out of what passed.
   defp not_reached(%{results: {_counts, _failures, _duration_ms}} = outcome, {:ok, {output, status}}, command, finished, toolchain) when status != 0 do
-    finished = Map.merge(finished, %{output: output, exit_status: status})
     {files, tests} = if command.picked, do: {[], tests_not_reached(outcome, command, finished)}, else: {files_not_reached(outcome, command, finished, toolchain), []}
 
     case files ++ Enum.map(tests, fn {file, test} -> "#{file}: #{test.name}" end) do

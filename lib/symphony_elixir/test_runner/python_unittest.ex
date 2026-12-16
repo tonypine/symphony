@@ -58,31 +58,30 @@ defmodule SymphonyElixir.TestRunner.PythonUnittest do
   # `test_a (pkg.test_x.ATests.test_a)`, `setUpClass (pkg.test_x.ATests)`, and a file that did not load,
   # `pkg.test_x (unittest.loader._FailedTest.pkg.test_x)`. A module is named from the folder `discover` starts in.
   defp of_module?(file, failed) do
-    case Regex.run(~r/^([\w.]+) \(([\w.]+)\)/, failed, capture: :all_but_first) do
-      [name, path] ->
-        named = if String.contains?(path, "._FailedTest"), do: name, else: path
-        named |> String.split(".") |> starts_with_module?(file |> Path.rootname() |> Path.split())
+    module = file |> Path.rootname() |> Path.split()
+    named = named_in(failed)
 
-      nil ->
-        false
-    end
-  end
-
-  # What follows the module is the class and the test.
-  defp starts_with_module?(named, module) do
-    Enum.any?(1..length(named), fn length ->
+    # What follows the module is the class and the test.
+    Enum.any?(1..length(named)//1, fn length ->
       prefix = Enum.take(named, length)
       List.last(prefix) == List.last(module) and (ends_with?(module, prefix) or ends_with?(prefix, module))
     end)
   end
 
+  defp named_in(failed) do
+    case Regex.run(~r/^([\w.]+) \(([\w.]+)\)/, failed, capture: :all_but_first) do
+      [name, path] -> String.split(if(String.contains?(path, "._FailedTest"), do: name, else: path), ".")
+      nil -> []
+    end
+  end
+
   defp ends_with?(list, ending), do: Enum.take(list, -length(ending)) == ending
 
   @impl true
-  def read_results(%{output: output, project_dir: project_dir}) do
+  def read_results(%{output: output} = finished) do
     case Regex.run(@ran, output, capture: :all_but_first) do
       nil -> :none
-      [ran, seconds] -> {:ok, results(String.to_integer(ran), seconds, output, project_dir)}
+      [ran, seconds] -> {:ok, results(String.to_integer(ran), seconds, output, finished)}
     end
   end
 
@@ -94,8 +93,8 @@ defmodule SymphonyElixir.TestRunner.PythonUnittest do
       else: %{file?: false, tests: []}
   end
 
-  defp results(ran, seconds, output, project_dir) do
-    failures = failures(output, project_dir)
+  defp results(ran, seconds, output, finished) do
+    failures = failures(output, finished)
     skipped = ended_count(output, "skipped")
     # A failed `setUpClass` is no test that ran, and a test fails once however many of its subtests do.
     failed = failures |> Enum.uniq_by(& &1.test) |> length()
@@ -115,25 +114,42 @@ defmodule SymphonyElixir.TestRunner.PythonUnittest do
   end
 
   # Each block runs from its header, after a line of `=`, to the next such line or the summary.
-  defp failures(output, project_dir) do
+  defp failures(output, finished) do
     output
     |> String.split(~r/^={70}$/m)
     |> Enum.drop(1)
     |> Enum.map(&(&1 |> String.split(~r/^-{70}\nRan \d+ tests? in/m) |> hd() |> String.split("\n", trim: true)))
     |> Enum.flat_map(fn [header | body] ->
       case Regex.named_captures(@header, header) do
-        %{"test" => test} -> [failure(test, body, project_dir)]
+        %{"test" => test} -> [failure(test, body, finished)]
         nil -> []
       end
     end)
   end
 
-  # The last frame is the one that failed; the failed test's own file is the one of its module.
-  defp failure(test, body, project_dir) do
-    frames = frames(body, project_dir)
+  # The last frame is the one that failed.
+  defp failure(test, body, finished) do
+    frames = frames(body, finished.project_dir)
     location = with {file, line} <- List.last(frames), do: "#{file}:#{line}"
     failure = %{test: subtests_test(test), location: location, lines: reason_lines(body)}
-    Adapter.in_file(failure, Enum.find_value(frames, fn {file, _line} -> if of_module?(file, test), do: file end))
+    Adapter.in_file(failure, own_file(test, Enum.map(frames, &elem(&1, 0)), finished))
+  end
+
+  # The file of the failed test's module: one of the frames, else, for a test the class inherits, the one found by
+  # the module's name from a folder above a frame or a file the command was given.
+  defp own_file(test, frames, %{project_dir: project_dir, files: files}) do
+    found = for path <- module_paths(test), folder <- folders_above(frames ++ files), do: folder |> Path.join(path) |> Path.relative_to(".")
+    Enum.find(frames, &of_module?(&1, test)) || Enum.find(found, &File.regular?(Path.join(project_dir, &1)))
+  end
+
+  defp module_paths(test) do
+    named = named_in(test)
+    for length <- 1..length(named)//1, do: Path.join(Enum.take(named, length)) <> ".py"
+  end
+
+  defp folders_above(files) do
+    folders = for file <- files, Path.type(file) == :relative, segments = file |> Path.dirname() |> Path.split(), length <- length(segments)..1//-1, do: Path.join(Enum.take(segments, length))
+    Enum.uniq(folders ++ ["."])
   end
 
   defp subtests_test(test), do: Regex.replace(~r/^(\w+ \([\w.]+\)).*$/, test, "\\1")

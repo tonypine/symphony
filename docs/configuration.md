@@ -4302,7 +4302,8 @@ ends when it ran everything (ExUnit's one summary and status 2, `unittest`'s one
 the tests of every change, not only the files it is given: a failure in another test file is that file's,
 which joins the call's `ran` and `failed_files`. A failure's file is always the failed test's own, by what the
 results or the test's name say, never the helper's it failed in. When that cannot be told, every file the
-command was given counts as failed.
+command was given counts as failed, but one whose tests the results all name as passed. Such a failure
+may then be of no file the call knows: it is in the answer, and holds no file.
 Any other is not reached, as after a crash: the answer names it in `no_result`, with the command's exit
 status and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
 on the `tests.ran` keeps why, with the end of what the command printed. A test step of the step list

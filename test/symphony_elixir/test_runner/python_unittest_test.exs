@@ -102,7 +102,7 @@ defmodule SymphonyElixir.TestRunner.PythonUnittestTest do
   end
 
   test "its text is read: counts, each failure with its place, and a failure that is no test of the file's has no name" do
-    results = fn output -> PythonUnittest.read_results(%{output: output, project_dir: "/w"}) end
+    results = fn output -> PythonUnittest.read_results(%{output: output, project_dir: "/w", files: []}) end
 
     output = """
     .FEs

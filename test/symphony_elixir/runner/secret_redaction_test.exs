@@ -137,8 +137,8 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
       qa_answer: {1_500, &StepPayload.result(%{"status" => "fail", "expected" => "x", "actual" => &1}).actual},
       transcript: {500, &(&1 |> tool_result.() |> Transcript.lines() |> hd() |> Map.fetch!(:text))},
       failure_reason: {300, &PhaseSteps.failure_reason/1},
-      command_error: {500, &([%{runner: "x", reason: "x", lines: [&1]}] |> CodeStep.command_errors() |> List.last())},
-      coverage_gap: {500, &(%{errors: [%{coverage_gap: true, lines: [&1]}]} |> TestRunner.coverage_gap_lines(1) |> hd())}
+      command_error: {500, &(CodeStep.command_errors([%{runner: "x", reason: "x", lines: [&1]}]) |> List.last())},
+      coverage_gap: {500, &hd(TestRunner.coverage_gap_lines(%{errors: [%{coverage_gap: true, lines: [&1]}]}, 1))}
     }
 
     for {name, {cut, cut_text}} <- cuts, offset <- -14..2 do
