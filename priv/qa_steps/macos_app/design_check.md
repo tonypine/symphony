@@ -29,8 +29,9 @@ The Component Gallery (the app's own views drawn from made-up inputs, built with
   target, and compared the pictures. The ones that changed, or that only the change has, are
   already in `qa-evidence/`, named below: judge each of those files, and only those. Call
   `ui_catalog_list` for none of them, and judge no entry whose picture did not change. A picture is
-  named after its entry (`button-1-dark.png`, a component's board) or its variation
-  (`ticket-page-waiting-2460-dark.png`, a screen).
+  named `<component>-<state>-<n>.png` in lower case with dashes, `n` counting the pictures of one
+  draw (`button-button-primary-1.png`); an entry drawn in several appearances names each before the
+  number (`button-button-primary-dark-1.png`).
 - For hover, focus or a press on a changed entry, `ui_open` the entry (its `component` and `state`, and the
   QA target's `window` and `appearance`, both required) and drive its `pid`
   like the app's, then `ui_stop_app` it.

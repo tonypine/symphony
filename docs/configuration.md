@@ -2246,8 +2246,10 @@ dispatches on a head the PR and CI watcher reads as green ([rule R27](pr-ci-deci
 #### Android app QA
 
 The built-in `android_app` playbook tests an Android app on an emulator in the run's sandbox:
-the manifest's product names the app (`app`, its `builds`, and `ui.target.app_package`) and the
-`android-appium` adapter drives it through the `ui_*` tools. A QA run of a manifest with an Android
+the manifest's product names the app (`app`, its `builds`, and its package, `ui.android.app_id`) and the
+`android-appium` adapter drives it through the `ui_*` tools. It starts the activity the launcher
+opens; an app whose package declares several for the launcher (a debug build that carries
+LeakCanary) names its own as `ui.android.target.app_activity`. A QA run of a manifest with an Android
 product goes to a host whose sandboxes offer `android-emulator`: a Linux host VM with KVM on a
 Windows PC's Hyper-V first, then one on OrbStack, then a macOS host with Hypervisor.framework
 (`RepoManifest.placement/3`, from the pass's platform: a pass of another client on the same

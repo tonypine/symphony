@@ -1012,6 +1012,11 @@
               "minLength": 1,
               "description": "macos and android: the app.builds entry (its name) the QA session starts, built once per tree before the app starts. Left out: the app the system knows by bundle_id or app_package."
             },
+            "app_activity": {
+              "type": "string",
+              "minLength": 1,
+              "description": "android: the activity a start opens, as the package names it (`.HomeActivity`, or the full class name). Left out: the one the launcher opens. Needed when the installed package declares several for the launcher (a debug build that carries LeakCanary, say)."
+            },
             "executable": {
               "type": "string",
               "minLength": 1,

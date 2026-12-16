@@ -59,6 +59,17 @@ defmodule SymphonyElixir.Runner.QaTargetTest do
     assert QaTarget.unnamed(job([nil]), nil) == []
   end
 
+  test "a check a recorded test proves is asked for nothing, and still names what the others open in" do
+    proved = %{check_id: "a", proof: %{by: :test, test: "home_test.exs"}}
+    setting = %{source: "live", window: %{width: 2460, height: 1360}, appearance: "dark"}
+    live = %{check_id: "b", proof: %{by: :qa}}
+    steps = fn steps -> %{journey: %{steps: steps}} end
+
+    assert QaTarget.unnamed(steps.([live, Map.put(proved, :setting, setting)]), mac()) == []
+    assert QaTarget.unnamed(steps.([Map.put(proved, :setting, %{source: "live"})]), mac()) == []
+    assert ["check b names no `setting.window`" <> _, "check b names no `setting.appearance`" <> _] = QaTarget.unnamed(steps.([proved, live]), mac())
+  end
+
   test "an app with no window of its own and no appearance is opened with neither, whatever a check says" do
     setting = %{source: "live", window: %{width: 1440, height: 900}, appearance: "dark"}
     none = %{window: nil, appearance: nil}

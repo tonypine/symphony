@@ -658,6 +658,37 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert methods(fake) == ["hello", "start", "resize", "install", "status", "install", "open"]
   end
 
+  test "an install whose app does not answer yet sizes it once it does; a crash or an error says the install was done", context do
+    size = %{"width" => 1280, "height" => 800}
+    late = {:error, :timeout, "no answer"}
+
+    fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, size}},
+        {"install", {:result, %{"installed" => "next"}}},
+        {"status", {:result, %{"state" => "not_responding"}}},
+        {"resize", late},
+        {"resize", {:result, size}},
+        {"install", {:result, %{"installed" => "next"}}},
+        {"status", {:result, %{"state" => "crashed", "detail" => "the app is no longer running"}}},
+        {"install", {:result, %{"installed" => "next"}}},
+        {"status", late}
+      ])
+
+    app = desktop("App", app: %App{builds: [%{name: "next", run: "true", artifact: "build/next"}]})
+    state = new_state(context, [app], %{"App" => fake}, head_tree: fn _workspace -> {:ok, "tree"} end)
+    {_status, true, state} = call!(state, "ui_start_app")
+    assert {%{"installed" => "next", "window" => ^size}, true, state} = call!(state, "ui_install", %{"build" => "next"})
+
+    assert {%{"error" => %{"code" => "app_crashed", "detail" => detail}}, false, state} = call!(state, "ui_install", %{"build" => "next"})
+    assert detail == "next is installed, and App is not running: the app is no longer running. ui_app_status gives its crash reports, ui_relaunch starts it."
+
+    assert {%{"error" => %{"code" => "timeout", "detail" => detail}}, false, _state} = call!(state, "ui_install", %{"build" => "next"})
+    assert detail == "next is installed, and then: no answer"
+  end
+
   test "a ui.target build is built once and started as app_path; artifacts stay inside the workspace", context do
     File.mkdir_p!(Path.join(context.workspace, "fixtures/gallery"))
     qa_app = %{name: "qa app", run: "echo built >> builds.log", artifact: "build/App.app"}

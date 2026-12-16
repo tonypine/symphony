@@ -14,6 +14,7 @@ defmodule SymphonyElixir.Runner.QaTarget do
 
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
   alias SymphonyElixir.TicketPlan.Opening
+  alias SymphonyElixir.Walkthrough
 
   @typedoc "A size, with the name the app declares it by when it does."
   @type window :: %{
@@ -36,11 +37,15 @@ defmodule SymphonyElixir.Runner.QaTarget do
   What the plan's checks among the steps of `job` leave unnamed that `product` has, by the rule the
   plan is written by (`SymphonyElixir.TicketPlan.Opening.unnamed/3`). A step of a ticket's own
   walkthrough is no check: no plan can name more of it, so the session names both as it starts the app.
+  A step a recorded test proves is walked by no session, so it is asked for nothing; what it names
+  still counts for the others, as it does in `read/2`.
   """
   @spec unnamed(map(), Product.t() | nil) :: [String.t()]
   def unnamed(job, product) do
-    checks = for %{check_id: id} = step <- steps(job), do: %{id: id, setting: Map.get(step, :setting)}
-    Opening.unnamed(checks, [], fn _check -> [product] end)
+    steps = for %{check_id: _id} = step <- steps(job), do: step
+    checks = for step <- steps, do: %{id: step.check_id, setting: Map.get(step, :setting)}
+    proved_ids = for step <- steps, Walkthrough.named_test?(step), do: step.check_id
+    Opening.unnamed(checks, proved_ids, fn _check -> [product] end)
   end
 
   defp steps(job), do: job |> Map.get(:journey, %{}) |> Map.get(:steps, [])

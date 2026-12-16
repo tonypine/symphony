@@ -465,12 +465,9 @@ defmodule SymphonyElixir.QaVerification do
         {:ok, name} <- [QaSteps.pass_product(manifest, driven)],
         product = manifest |> QaSteps.drive_on_pass_platforms(driven) |> QaSteps.driven_product(name),
         job = routed_if(%{journey: journey(issue)}, pass != nil and not Selection.unplaced?([playbook]), pass),
-        unnamed <- job |> walked_alone() |> QaTarget.unnamed(product),
+        unnamed <- QaTarget.unnamed(job, product),
         do: unnamed
   end
-
-  # The steps a recorded test proves are walked by no session, so nothing is opened for them.
-  defp walked_alone(job), do: update_in(job.journey, &Map.update(&1, :steps, [], fn steps -> Enum.reject(steps, fn step -> Walkthrough.named_test?(step) end) end))
 
   defp run_passes(issue, clone, opts, settings, head, playbooks, proofs) do
     passes = Enum.flat_map(playbooks, &Map.get(&1, :passes, []))

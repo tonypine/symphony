@@ -442,13 +442,13 @@ defmodule SymphonyElixir.RepoManifestTest do
           app: {builds: [{name: app, run: make app, artifact: build/App.app, source: Makefile}]}
           ui:
             macos: {app_id: dev.app.mac, target: {build: app}}
-            android: {app_id: dev.app.android}
+            android: {app_id: dev.app.android, target: {app_activity: .HomeActivity}}
       """
 
       {:ok, %RepoManifest{products: [app]}} = RepoManifest.parse(yaml)
       assert %Product{platform: nil, ui: nil} = app
       assert %{macos: %Product.Ui{target: %{bundle_id: "dev.app.mac"}}, web: %Product.Ui{}} = app.ui_by_platform
-      assert %Product.Ui{target: %{app_package: "dev.app.android"}} = app.ui_by_platform.android
+      assert app.ui_by_platform.android.target == %{app_package: "dev.app.android", app_activity: ".HomeActivity"}
 
       on_android = Product.get_on_platform(app, :android)
       assert %Product{platform: :android, ui: %Product.Ui{target: %{app_package: "dev.app.android"}}} = on_android

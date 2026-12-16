@@ -314,13 +314,20 @@ export async function startActivity(emulator, appPackage, appActivity, adbTool =
   await adbTool(emulator, ["shell", "am", "start", "-W", "-n", `${appPackage}/${appActivity}`], { timeout: 30_000 });
 }
 
-// The activity the app's icon opens: the one its installed package declares for the launcher.
+// The activity the app's icon opens: the one its installed package declares for the launcher. A
+// package may declare several (a debug build that carries LeakCanary): which one is the app is the
+// target's to say.
 export async function launcherActivity(emulator, appPackage, adbTool = adb) {
   const launcher = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"];
-  const answer = await adbTool(emulator, ["shell", "cmd", "package", "resolve-activity", "--brief", ...launcher, appPackage], { timeout: 30_000 });
-  const [named, activity] = String(answer).trim().split("\n").at(-1).trim().split("/");
-  if (named !== appPackage || !activity) throw new AdapterError("not_found", `${appPackage} is not installed on the emulator, or declares no activity for the launcher`);
-  return activity;
+  const answer = await adbTool(emulator, ["shell", "cmd", "package", "query-activities", "--brief", ...launcher, appPackage], { timeout: 30_000 });
+  const prefix = `${appPackage}/`;
+  const lines = String(answer).split("\n").map((line) => line.trim());
+  const activities = [...new Set(lines.filter((line) => line.startsWith(prefix)).map((line) => line.slice(prefix.length)))];
+  if (activities.length === 0) throw new AdapterError("not_found", `${appPackage} is not installed on the emulator, or declares no activity for the launcher`);
+  if (activities.length > 1) {
+    throw new AdapterError("invalid_params", `${appPackage} has ${activities.length} launcher activities: ${activities.join(", ")}. Name the app's own in the repo manifest, as the part's ui.android.target.app_activity`);
+  }
+  return activities[0];
 }
 
 // The third-party packages installed, each with the APK it was installed from.

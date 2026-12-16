@@ -662,15 +662,25 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp sized_again(failed, _entry), do: failed
 
-  # An install starts again an app that runs, and leaves a stopped one as it is.
-  defp sized_if_running({{:ok, _installed} = answer, state}, entry) do
+  # An install starts again an app that runs, and leaves a stopped one as it is. What goes wrong
+  # with the app after it is answered as such, saying the install itself was done.
+  defp sized_unless_stopped({{:ok, %{"installed" => build}} = answer, state}, entry) do
     case request(state, entry, "status", %{}) do
-      {{:ok, %{"state" => "running"}}, state} -> sized_again({answer, state}, entry)
-      {_not_running, state} -> {answer, state}
+      {{:ok, %{"state" => "stopped"}}, state} -> {answer, state}
+      {{:ok, %{"state" => "crashed"} = status}, state} -> {{:error, "app_crashed", crashed_after_install(build, entry, status)}, state}
+      {{:ok, _running_or_not_responding}, state} -> {answer, state} |> sized_again(entry) |> after_install(build)
+      failed -> after_install(failed, build)
     end
   end
 
-  defp sized_if_running(failed, _entry), do: failed
+  defp sized_unless_stopped(failed, _entry), do: failed
+
+  defp crashed_after_install(build, entry, status) do
+    "#{build} is installed, and #{entry.product.name} is not running: #{status["detail"]}. ui_app_status gives its crash reports, ui_relaunch starts it."
+  end
+
+  defp after_install({{:error, code, detail}, state}, build), do: {{:error, code, "#{build} is installed, and then: #{detail}"}, state}
+  defp after_install(answer, _build), do: answer
 
   defp set_appearance(state, %{product: product} = entry, action, picture) do
     mode = action["mode"]
@@ -1475,7 +1485,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:ok, builds} <- find_builds(product, names),
          {:ok, state} <- build_all(state, product, builds) do
-      state |> request(entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms) |> sized_if_running(entry)
+      state |> request(entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms) |> sized_unless_stopped(entry)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:halt, body, state} -> {body, state}
