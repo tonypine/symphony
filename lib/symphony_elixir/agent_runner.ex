@@ -972,7 +972,12 @@ defmodule SymphonyElixir.AgentRunner do
     # An answer the person changed after the run went on from it opens the turn, as on a host; the
     # run takes it once the turn ran with it.
     owed = owed_corrections(run_context)
-    prompt = PhaseSteps.corrections_section(owed) <> Steer.turn_prompt(run_id, Map.get(run_context, :steer_now), fn -> walk_turn_prompt(run_context, turn_number, max_turns) end)
+
+    prompt =
+      run_id
+      |> Steer.turn_prompt(Map.get(run_context, :steer_now), fn -> walk_turn_prompt(run_context, turn_number, max_turns) end)
+      |> PromptBuilder.open_message(PhaseSteps.corrections_section(owed))
+
     audit_prompt_sent(issue, run_id, prompt, turn_number, max_turns, agent_module, opts)
     run_context = start_walk_turn(run_context)
 

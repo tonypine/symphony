@@ -2,6 +2,7 @@ defmodule SymphonyElixir.Conductor.SteerTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Conductor.{Facts, Steer}
+  alias SymphonyElixir.PromptBuilder
 
   setup do
     n = System.unique_integer([:positive])
@@ -35,7 +36,9 @@ defmodule SymphonyElixir.Conductor.SteerTest do
     Steer.queue(ctx.run_id, ctx.steer)
     Steer.queue(ctx.run_id, %{ctx.steer | text: "Then run only the failing test."})
 
-    prompt = Steer.turn_prompt(ctx.run_id, false, fn -> "the step's prompt" end)
+    # The shared part goes out as the system prompt, which a resumed session does not take again.
+    shared_and_own = PromptBuilder.two_parts("what every ticket shares", "the step's prompt")
+    assert {"what every ticket shares", prompt} = ctx.run_id |> Steer.turn_prompt(false, fn -> shared_and_own end) |> PromptBuilder.split()
     assert prompt =~ ~r/\AGuidance from the Conductor/
     assert prompt =~ "<conductor_guidance>\nRead the build error before you change the code again.\n\nThen run only the failing test.\n</conductor_guidance>"
     assert String.ends_with?(prompt, "\n\nthe step's prompt")
