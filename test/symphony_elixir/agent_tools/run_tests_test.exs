@@ -232,6 +232,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       File.write!(path, "package a\n// again\n" <> test_a)
       assert {true, %{"failed" => 1}} = call(whole, session)
       assert {:refused, _message} = handoff(session)
+      # With no manifest only the file itself can say it.
+      assert {:refused, _message} = handoff(Keyword.delete(session, :manifest))
       assert handoff(Keyword.put(session, :manifest, manifest.([%{go | "test_files" => ["other/*_test.go"]}]))) == :ok
     end
   end
@@ -326,6 +328,11 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       ends!("  1) test y (BTest)\n     nowhere\n\n3 tests, 1 failure\n", 2)
       assert {true, %{"failed" => 1}} = call(%{"files" => tl(files)}, session(ctx))
       assert %{failed_files: ["test/b_test.exs"]} = List.last(recorded())
+
+      # A file that does not read names no test: the failure may be its own.
+      File.write!(Path.join(ctx.workspace, "test/b_test.exs"), "defmodule (")
+      assert {true, %{"failed" => 1}} = call(%{"files" => tl(files)}, session(ctx))
+      assert %{failed_files: ["test/a_test.exs", "test/b_test.exs"]} = List.last(recorded())
     end
   end
 
