@@ -95,8 +95,8 @@ defmodule SymphonyElixir.ControlClientTest do
     {:ok, {_address, port}} = ThousandIsland.listener_info(server)
     opts = [control_url: "http://127.0.0.1:#{port}", control_token: "test-token"]
     assert ControlClient.host_command_output("ssh_1", 0, opts) == {:ok, %{pieces: [], ending: nil}}
-    stop_supervised!(Bandit)
-    assert {:error, {:connection_failed, _refused}} = ControlClient.host_command_output("ssh_1", 0, opts)
+    nowhere = [control_url: "http://127.0.0.1:1", control_token: "test-token"]
+    assert {:error, {:connection_failed, _refused}} = ControlClient.host_command_output("ssh_1", 0, nowhere)
   end
 
   test "pause_dispatch sends an empty body when reason is nil" do
