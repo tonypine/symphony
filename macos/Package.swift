@@ -23,13 +23,9 @@ let package = Package(
             // Read from the source tree by path, so the tests also run without a resource bundle.
             exclude: ["Fixtures"]
         ),
+        // The app itself too: WindowBarAlignmentTests lays out the app's own pages in the window's shape (SY-46).
         .testTarget(
             name: "SymphonyBarUITests",
-            dependencies: ["SymphonyBarUI", "SymphonyBarCore"]
-        ),
-        // The app's own pages, laid out in the window's shape (SY-46's WindowBarAlignmentTests).
-        .testTarget(
-            name: "SymphonyBarTests",
             dependencies: ["SymphonyBar", "SymphonyBarUI", "SymphonyBarCore"]
         ),
     ],

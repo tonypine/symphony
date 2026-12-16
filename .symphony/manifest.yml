@@ -456,7 +456,7 @@ toolchain:
       tool: exunit
       source: "AGENTS.md Tests and Validation (mix cover.changed <test files>)"
     - name: swift tests
-      test_files: ["macos/Tests/SymphonyBarCoreTests/**/*Tests.swift", "macos/Tests/SymphonyBarUITests/**/*Tests.swift", "macos/Tests/SymphonyBarTests/**/*Tests.swift"]
+      test_files: ["macos/Tests/SymphonyBarCoreTests/**/*Tests.swift", "macos/Tests/SymphonyBarUITests/**/*Tests.swift"]
       run: swift test --disable-sandbox --build-system native {test_names:--filter %}
       related: swift test --disable-sandbox --build-system native
       dir: macos
