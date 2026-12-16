@@ -205,7 +205,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "changed": { "type": "boolean", "description": "Whether what the app shows was another a moment after the action: the adapter compares what it can read cheaply before and after. False is a likely miss, or an action that changes nothing on the screen. Left out when the adapter could not tell." }
+        "changed": { "type": "boolean", "description": "Whether the screen changed after the action. False only when its picture is the one before, so a likely miss, or an action that changes nothing on the screen. Left out when the adapter does not know (what moves by itself, such as a caret or a clock, is no answer)." }
       }
     },
     "no_params": { "type": "object", "maxProperties": 0 },
