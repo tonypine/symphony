@@ -12,12 +12,19 @@ const adapter = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "adap
 // changes nothing: it exits 0 within the close's 3 s.
 test("the adapter ends within its close's 3 s of a signal, a second signal changing nothing", { timeout: 30_000 }, async () => {
   const evidence = await mkdtemp(join(tmpdir(), "adapter-evidence-"));
-  const child = spawn(process.execPath, [adapter], { env: { ...process.env, UI_EVIDENCE_DIR: evidence }, stdio: ["pipe", "ignore", "ignore"] });
-  const exited = new Promise((resolve) => child.once("exit", (...ended) => resolve(ended)));
+  const child = spawn(process.execPath, [adapter], { env: { ...process.env, UI_EVIDENCE_DIR: evidence }, stdio: ["pipe", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  let ended = false;
+  const exited = new Promise((resolve) => child.once("close", (...status) => resolve(status)));
+  exited.then(() => (ended = true));
   await new Promise((resolve) => child.once("spawn", resolve));
   // Its logs folder made: it is past its start.
   const logs = join(evidence, "adapter-logs");
-  while ((await readdir(logs).catch(() => [])).length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+  while ((await readdir(logs).catch(() => [])).length === 0) {
+    assert.ok(!ended, `the adapter ended before it started: ${stderr}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   const began = Date.now();
   child.kill("SIGTERM");
   await new Promise((resolve) => setTimeout(resolve, 50));

@@ -427,12 +427,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     {{:result, %{"requests" => taken, "dropped" => 0, "root" => 1}}, %{state | requests: held}}
   end
 
-  defp answer("catalog_draw", %{"component" => "Button", "state" => entry} = params, state) when entry in ~w(default pressed) do
-    {picture, state} = write_file(state, "Button-#{entry}-#{Map.get(params, "appearance", "light")}", "png", blank_picture(20, 10))
-    {{:result, %{"pictures" => [picture]}}, state}
+  defp answer("catalog_draw", %{"entries" => entries}, state) do
+    {drawn, state} = Enum.map_reduce(entries, state, &draw_entry/2)
+    {{:result, %{"drawn" => drawn}}, state}
   end
-
-  defp answer("catalog_draw", %{"component" => component, "state" => entry}, state), do: {{:error, :not_found, "the catalog has no #{component} in #{entry}"}, state}
 
   defp answer("install", %{"build" => build, "feed" => feed}, state) do
     updater = %{version: "1.0", mode: "publish", requests: [], pending: nil, status: nil}
@@ -528,6 +526,14 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     String.upcase(Map.get(params, "method", request["method"])) == request["method"] and
       Map.get(params, "path", URI.parse(request["url"]).path) == URI.parse(request["url"]).path
   end
+
+  defp draw_entry(%{"component" => "Button", "state" => entry, "appearance" => appearance}, state) when entry in ~w(default pressed) do
+    {picture, state} = write_file(state, "Button-#{entry}-#{appearance}", "png", blank_picture(20, 10))
+    {%{"pictures" => [picture]}, state}
+  end
+
+  defp draw_entry(%{"component" => component, "state" => entry}, state),
+    do: {%{"error" => %{"code" => "not_found", "detail" => "the catalog has no #{component} in #{entry}"}}, state}
 
   defp feed_status(updater, _feed), do: %{"mode" => updater.mode, "url" => "http://127.0.0.1:1/releases/latest"}
 

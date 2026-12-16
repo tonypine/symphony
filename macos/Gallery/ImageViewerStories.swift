@@ -9,7 +9,7 @@ import SymphonyBarUI
 
 /// A picture of `size` pixels: a diagonal blend of two hues with a window drawn on it, so two of them are told apart at
 /// a glance and its edges and corners show where a zoom cuts it.
-private func galleryPicture(hue: Double, size: CGSize) -> Data {
+private func drawPicture(hue: Double, size: CGSize) -> Data {
     guard let bitmap = NSBitmapImageRep(
         bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8, samplesPerPixel: 4,
         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
@@ -36,16 +36,28 @@ private func galleryPicture(hue: Double, size: CGSize) -> Data {
     return bitmap.representation(using: .png, properties: [:]) ?? Data()
 }
 
+/// The pictures of a set, by their place in it: each is drawn once for every story that shows it, since drawing one takes
+/// longer than making the rest of the gallery's stories does.
+@MainActor private var pictures: [Int: Data] = [:]
+
+@MainActor
+private func picture(at index: Int) -> Data {
+    if let drawn = pictures[index] { return drawn }
+    let sizes = [CGSize(width: 2800, height: 1800), CGSize(width: 1440, height: 900), CGSize(width: 1100, height: 1500), CGSize(width: 2000, height: 1000), CGSize(width: 800, height: 600)]
+    let drawn = drawPicture(hue: Double(index) * 0.17 + 0.55, size: sizes[index % sizes.count])
+    pictures[index] = drawn
+    return drawn
+}
+
 /// The images of a set of `count`, kept where the viewer reads them, and their screenshots; the one at `unavailableIndex`
 /// is one Symphony no longer keeps.
 @MainActor
 private func imageViewerFixture(count: Int, labels: [String]? = nil, unavailableIndex: Int? = nil) -> (shots: [TicketScreenshot], images: ArtifactImages) {
     let images = ArtifactImages { _ in .unreachable }
-    let sizes = [CGSize(width: 2800, height: 1800), CGSize(width: 1440, height: 900), CGSize(width: 1100, height: 1500), CGSize(width: 2000, height: 1000), CGSize(width: 800, height: 600)]
     let names = ["Run header at 1440", "Strip at 1440", "Verdict badge after refresh", "Timeline at 1040", "Facts rail"]
     let shots = (0..<count).map { index -> TicketScreenshot in
         let id = "image-viewer-\(index)"
-        if index != unavailableIndex { images.keep(galleryPicture(hue: Double(index) * 0.17 + 0.55, size: sizes[index % sizes.count]), for: id) }
+        if index != unavailableIndex { images.keep(picture(at: index), for: id) }
         return TicketScreenshot(id: id, label: labels?[index] ?? names[index % names.count], path: "api/v1/artifacts/\(id)", available: index != unavailableIndex)
     }
     return (shots, images)

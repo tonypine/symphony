@@ -28,15 +28,20 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   workspace; a second pass of `ui_*` sessions (`open_base`) starts the base's product there, so its
   own build is made as the change's is. The change's app is stopped before: the two passes are two
   holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
-  target's width and appearance, without keeping a picture as evidence; the pairs are compared by
+  target's width and appearance, each side's in one run of its gallery (`UiSessions.draw_entries/2`),
+  without keeping a picture as evidence; an entry that is not drawn fails the comparison, counted under its reason. Each side's
+  gallery is started with its own manifest's `draw_args`, so a change of them is compared like any other; a base whose
+  manifest names no `{list}` in them is never started, and all the change's pictures are then new, the answer saying why
+  (`no_base`, which `qa_gallery` answers too, for the plan). A change whose own name none is refused before anything
+  starts, told to merge the base branch or to change its manifest. The pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into `qa-evidence/` for the design check.
 
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
-  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `workspace`, `base_branch`, `open_base` (a function of the
-  base's checkout answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
+  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `catalog_draw_args` (its catalog's `draw_args`), `workspace`, `base_branch`, `open_base` (a function of the
+  base's checkout and its catalog's `draw_args` answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
   default).
   """
@@ -45,9 +50,17 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.Png
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product.Catalog
   alias SymphonyElixir.Runner.UiSessions
 
   @evidence_dir "qa-evidence"
+  @manifest_path ".symphony/manifest.yml"
+  # What a comparison names of the entries that were not drawn: under the 2,000 characters a failed
+  # step keeps of its output.
+  @undrawn_reasons_shown 3
+  @undrawn_names_shown 3
+  @undrawn_reason_max 200
   @launch_arguments ~w(environment api_fixtures appearance page ticket)
   @left_to_app_words %{window: "a window size", appearance: "an appearance"}
 
@@ -64,6 +77,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         target: Keyword.fetch!(options, :target),
         appearance: Keyword.fetch!(options, :appearance),
         left_to_app: Keyword.get(options, :left_to_app, []),
+        catalog_draw_args: Keyword.get(options, :catalog_draw_args, []),
         catalog_appearances: Keyword.get_lazy(options, :catalog_appearances, fn -> List.wrap(options[:appearance]) end),
         workspace: Keyword.fetch!(options, :workspace),
         base_branch: Keyword.get(options, :base_branch, "main"),
@@ -103,24 +117,28 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     state = Agent.get(driver, & &1)
     width = with {width, _height} <- state.target, do: width
 
-    with :ok <- drawable(width),
+    with :ok <- draws_a_list(state),
+         :ok <- drawable(width),
          {:ok, base} <- merge_base(state),
+         {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_draw_args(state, base),
          {:ok, head} <- head_pictures(driver, state, width),
-         {:ok, base_drawn} <- base_pictures(state, base, width) do
-      compared = compare(head, base_drawn)
-      files = save(state.workspace, head, compared.changed ++ compared.new)
+         :ok <- all_read("change", Map.new(head, fn {name, path} -> {name, File.read(path)} end)),
+         {:ok, base_drawn} <- base_pictures(state, base, base_form, width),
+         :ok <- all_read("base", base_drawn),
+         compared = compare(head, base_drawn),
+         {:ok, files} <- save(state.workspace, head, compared.changed ++ compared.new) do
+      changes = %{
+        "base" => base,
+        "appearances" => state.catalog_appearances,
+        "width" => width,
+        "changed" => compared.changed,
+        "new" => compared.new,
+        "removed" => compared.removed,
+        "same" => compared.same,
+        "files" => files
+      }
 
-      {:ok,
-       %{
-         "base" => base,
-         "appearances" => state.catalog_appearances,
-         "width" => width,
-         "changed" => compared.changed,
-         "new" => compared.new,
-         "removed" => compared.removed,
-         "same" => compared.same,
-         "files" => files
-       }}
+      {:ok, Map.merge(changes, no_base(base_form))}
     end
   end
 
@@ -183,7 +201,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp tool("qa_gallery", _arguments, state) do
     answer =
       with {:ok, entries} <- with_fresh_app(state, fn -> catalog(state.ui_sessions, product_arguments(state)) end) do
-        {:ok, %{"entries" => Enum.map(entries, &%{"id" => &1.component, "variations" => &1.states, "kind" => "component"})}}
+        listed = %{"entries" => Enum.map(entries, &%{"id" => &1.component, "variations" => &1.states, "kind" => "component"})}
+        {:ok, Map.merge(listed, no_base_to_come(state))}
       end
 
     {answer, %{state | running: nil}}
@@ -255,6 +274,20 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # -- the catalog ----------------------------------------------------------------
 
+  # What the plan is told of a comparison that will have no base. One that cannot be read fails the
+  # comparison itself, by name.
+  defp no_base_to_come(%{catalog_draw_args: []}), do: %{}
+
+  defp no_base_to_come(state) do
+    case merge_base(state) do
+      {:ok, base} -> state |> base_draw_args(base) |> no_base()
+      _unread -> %{}
+    end
+  end
+
+  defp no_base({:no_list, why}), do: %{"no_base" => why}
+  defp no_base(_base_form), do: %{}
+
   # Runs `read` with the product's app just started at the QA target, and stops it after.
   defp with_fresh_app(state, read) do
     _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
@@ -285,34 +318,129 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp states(%{"states" => [_ | _] = states}), do: Enum.filter(states, &is_binary/1)
   defp states(_entry), do: ["default"]
 
+  # A gallery that draws one entry a run is not started: Symphony hands it a list, which it would not
+  # know. The refusal says what to do, from whether the base branch's gallery takes one.
+  defp draws_a_list(%{catalog_draw_args: draw_args, base_branch: base_branch} = state) do
+    if Catalog.draws_one_entry_a_run?(draw_args) do
+      gallery_failed(
+        "this branch's #{@manifest_path} draws one entry a run (its catalog's draw_args have no {list}), and Symphony draws them all in one. " <>
+          to_draw_a_list(list_draw_args(state, "origin/#{base_branch}"), base_branch)
+      )
+    else
+      :ok
+    end
+  end
+
+  defp to_draw_a_list({:ok, _draw_args}, base_branch), do: "Merge #{base_branch} into this branch and push: its gallery takes the list"
+
+  defp to_draw_a_list({:no_list, _why}, base_branch) do
+    "Merging #{base_branch} does not bring that: change the manifest itself. Give the gallery's program an argument that takes a JSON file " <>
+      "listing the entries and draws them all in one run (`manifest_check` with `show: \"format\"` describes it), and name it in draw_args, as " <>
+      ~s(["--shot-list", "{list}"])
+  end
+
+  defp to_draw_a_list({:error, why}, base_branch), do: "Whether merging #{base_branch} brings that could not be read: #{why}"
+
+  # How the base's gallery is drawn: by its own manifest's `draw_args`, whatever the change's are. One
+  # whose manifest names no `{list}` is never started (it would open its window and wait): there is no
+  # base to compare with, and every picture of the change is new. A catalog drawn with no `draw_args`
+  # (a Storybook) is drawn alike on both sides.
+  defp base_draw_args(%{catalog_draw_args: []}, _base), do: {:ok, []}
+
+  defp base_draw_args(state, base) do
+    with {:error, why} <- list_draw_args(state, base), do: gallery_failed("the base #{short(base)}'s manifest could not be read: #{why}")
+  end
+
+  # The `draw_args` the manifest at `ref` gives the product's catalog when they take a list, or why
+  # there are none; an error only when git could not say.
+  defp list_draw_args(state, ref) do
+    case git(state, ["ls-tree", "--name-only", ref, "--", @manifest_path]) do
+      {"", 0} -> {:no_list, "it has no #{@manifest_path}"}
+      {_listed, 0} -> shown_draw_args(state, git(state, ["show", "#{ref}:#{@manifest_path}"]))
+      {output, _status} -> {:error, String.trim(output)}
+    end
+  end
+
+  defp shown_draw_args(%{product: product}, {yaml, 0}) do
+    case RepoManifest.parse(yaml) do
+      {:ok, %RepoManifest{products: products}} ->
+        draw_args = Enum.concat(for %{name: ^product, catalogs: catalogs} <- products, catalog <- catalogs, do: catalog.draw_args)
+
+        cond do
+          draw_args == [] -> {:no_list, "its #{@manifest_path} names no arguments that draw its gallery"}
+          Catalog.draws_one_entry_a_run?(draw_args) -> {:no_list, "its #{@manifest_path} draws its gallery one entry a run (#{inspect(draw_args)})"}
+          true -> {:ok, draw_args}
+        end
+
+      {:error, {:invalid, problems}} ->
+        {:no_list, "Symphony refuses its #{@manifest_path}: #{Enum.join(problems, "; ")}"}
+    end
+  end
+
+  defp shown_draw_args(_state, {output, _status}), do: {:error, String.trim(output)}
+
   # No width is ever picked for the pictures: it is the QA target's, named by a check or the app's `minimum`.
   defp drawable(nil), do: gallery_failed("no check of the plan names a window size and the app declares no `minimum`, so there is no width to draw its entries at")
   defp drawable(_width), do: :ok
 
-  # Every entry and state drawn in each appearance, by a file name that pairs the change's picture
-  # with its base's: `<component>-<state>-<n>.png`, `n` counting the pictures one draw made, with
-  # the appearance before `n` when there are several.
+  # Every entry and state drawn in each appearance, all in one run of the gallery, by a file name that
+  # pairs the change's picture with its base's: `<component>-<state>-<n>.png`, `n` counting the
+  # pictures of one entry, with the appearance before `n` when there are several. An entry that was not
+  # drawn fails the comparison, named with its reason.
+  defp draw_all(_sessions, [], _width, _appearances), do: {:ok, %{}}
+
   defp draw_all(sessions, entries, width, appearances) do
     directory = UiSessions.evidence_directory(sessions)
-    draws = for entry <- entries, entry_state <- entry.states, appearance <- appearances, do: {entry.component, entry_state, appearance}
 
-    Enum.reduce_while(draws, {:ok, %{}}, fn {component, entry_state, appearance}, {:ok, drawn} ->
-      named = if length(appearances) > 1, do: {component, "#{entry_state}-#{appearance}"}, else: {component, entry_state}
-
-      case draw(sessions, {component, entry_state}, width, appearance) do
-        {:ok, pictures} -> {:cont, {:ok, Map.merge(drawn, named_pictures(directory, named, pictures))}}
-        {:error, _error} = error -> {:halt, error}
+    asked =
+      for entry <- entries, entry_state <- entry.states, appearance <- appearances do
+        %{"component" => entry.component, "state" => entry_state, "appearance" => appearance}
       end
-    end)
-  end
 
-  defp draw(sessions, {component, entry_state}, width, appearance) do
-    arguments = %{"component" => component, "state" => entry_state, "width" => width, "appearance" => appearance}
+    with {:ok, %{"drawn" => drawn}} <- answer(UiSessions.draw_entries(sessions, %{"width" => width, "entries" => asked})),
+         answered = Enum.zip(asked, drawn),
+         :ok <- all_drawn(answered) do
+      named =
+        for {entry, %{"pictures" => pictures}} <- answered do
+          named_pictures(directory, picture_label(entry, appearances), pictures)
+        end
 
-    with {:ok, drawn} <- answer(UiSessions.call_tool_unkept(sessions, "ui_catalog_draw", arguments)) do
-      {:ok, List.wrap(drawn["pictures"])}
+      {:ok, Enum.reduce(named, %{}, &Map.merge(&2, &1))}
     end
   end
+
+  defp all_drawn(answered) do
+    undrawn =
+      for {entry, %{"error" => error}} <- answered do
+        {error["detail"], "#{entry["component"]}/#{entry["state"]} in #{entry["appearance"]}"}
+      end
+
+    if undrawn == [],
+      do: :ok,
+      else: {:error, {:qa_tool, "catalog_not_drawn", undrawn_text(undrawn, length(answered))}}
+  end
+
+  # One line per reason, the most frequent first, with how many entries it is of and the first of them
+  # by name. A step keeps the end of its output, so the count of all of them is the last line.
+  defp undrawn_text(undrawn, asked) do
+    by_reason = Enum.group_by(undrawn, &elem(&1, 0), &elem(&1, 1))
+    reasons = Enum.sort_by(by_reason, fn {reason, names} -> {-length(names), reason} end)
+    {shown, rest} = Enum.split(reasons, @undrawn_reasons_shown)
+
+    lines = for {reason, names} <- shown, do: "#{length(names)} (#{named_first(names)}): #{String.slice(to_string(reason), 0, @undrawn_reason_max)}"
+    left_out = for _some <- Enum.take(rest, 1), do: "#{rest |> Enum.map(&length(elem(&1, 1))) |> Enum.sum()} for #{length(rest)} other reasons"
+    Enum.join(lines ++ left_out ++ ["#{length(undrawn)} of #{asked} entries were not drawn"], "\n")
+  end
+
+  defp named_first(names) do
+    case Enum.split(names, @undrawn_names_shown) do
+      {shown, []} -> Enum.join(shown, ", ")
+      {shown, rest} -> "#{Enum.join(shown, ", ")} and #{length(rest)} more"
+    end
+  end
+
+  defp picture_label(entry, [_only]), do: {entry["component"], entry["state"]}
+  defp picture_label(entry, _several), do: {entry["component"], "#{entry["state"]}-#{entry["appearance"]}"}
 
   defp named_pictures(directory, {component, entry_state}, pictures) do
     pictures |> Enum.with_index(1) |> Map.new(fn {path, n} -> {picture_name(component, entry_state, n), Path.join(directory, path)} end)
@@ -323,7 +451,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # The base's catalog, drawn from its own checkout and build by a pass of sessions of its own,
   # which is stopped and whose checkout is removed once drawn.
-  defp base_pictures(state, base, width) do
+  defp base_pictures(_state, _base, {:no_list, _why}, _width), do: {:ok, %{}}
+
+  defp base_pictures(state, base, {:ok, draw_args}, width) do
     checkout = state.workspace <> ".qa-base"
     _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
@@ -331,7 +461,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     case git(state, ["worktree", "add", "--detach", checkout, base]) do
       {_output, 0} ->
         try do
-          draw_base(state, checkout, width)
+          draw_base(state, {checkout, draw_args}, width)
         after
           _removed = git(state, ["worktree", "remove", "--force", checkout])
         end
@@ -341,8 +471,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp draw_base(state, checkout, width) do
-    case state.open_base.(checkout) do
+  defp draw_base(state, {checkout, draw_args}, width) do
+    case state.open_base.(checkout, draw_args) do
       {:ok, sessions} ->
         try do
           with {:ok, _started} <- start_for_catalog(state, sessions),
@@ -365,9 +495,21 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   # The base's pictures are read before its sessions stop, as its directory goes with them.
   defp read_all(drawn), do: Map.new(drawn, fn {name, path} -> {name, File.read(path)} end)
 
+  # A picture that was drawn and can't be read, as one that never came back from the host, would
+  # leave the comparison with nobody told: the step fails and names it.
+  defp all_read(side, pictures), do: none_lost("the #{side}'s", for({name, {:error, reason}} <- pictures, do: {name, reason}))
+
+  defp none_lost(_whose, []), do: :ok
+
+  defp none_lost(whose, lost) do
+    reasons = lost |> Enum.map(fn {_name, reason} -> to_string(:file.format_error(reason)) end) |> Enum.uniq() |> Enum.join(", ")
+    names = lost |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> named_first()
+    gallery_failed("#{length(lost)} of #{whose} pictures were drawn and could not be read or kept (#{reasons}): #{names}")
+  end
+
   defp compare(head, base) do
     common = head |> Map.keys() |> Enum.filter(&Map.has_key?(base, &1)) |> Enum.sort()
-    changed = Enum.reject(common, &same?(File.read(Map.fetch!(head, &1)), Map.fetch!(base, &1)))
+    changed = Enum.reject(common, &same?(File.read!(Map.fetch!(head, &1)), elem(Map.fetch!(base, &1), 1)))
 
     %{
       changed: changed,
@@ -378,9 +520,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   # The same bytes, or else the same decoded pixels, is the same picture.
-  defp same?({:ok, bytes}, {:ok, bytes}), do: true
+  defp same?(bytes, bytes), do: true
 
-  defp same?({:ok, head}, {:ok, base}) do
+  defp same?(head, base) do
     with {:ok, head} <- Png.decode(head),
          {:ok, base} <- Png.decode(base) do
       Map.take(head, [:width, :height, :rgba]) == Map.take(base, [:width, :height, :rgba])
@@ -389,13 +531,13 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp same?(_head, _base), do: false
-
   defp save(workspace, head, names) do
     directory = Path.join(workspace, @evidence_dir)
     File.mkdir_p!(directory)
 
-    for name <- names, :ok <- [File.cp(Map.fetch!(head, name), Path.join(directory, name))], do: Path.join(@evidence_dir, name)
+    copied = for name <- names, do: {name, File.cp(Map.fetch!(head, name), Path.join(directory, name))}
+
+    with :ok <- all_read("change", copied), do: {:ok, Enum.map(names, &Path.join(@evidence_dir, &1))}
   end
 
   defp merge_base(state) do

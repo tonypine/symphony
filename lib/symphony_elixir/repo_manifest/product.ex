@@ -139,7 +139,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
     @moduledoc """
     Where QA opens one component in one state: a Storybook, a gallery app or a URL, drawn by this
     product (`product` nil) or by a catalog part (`product`, its id). A gallery opens an entry with
-    `launch_args` and draws one with no window with `draw_args`.
+    `launch_args` and draws a list of entries in one run, with no window, with `draw_args`, `{list}`
+    in them the list's file.
     """
 
     @enforce_keys [:kind]
@@ -152,6 +153,14 @@ defmodule SymphonyElixir.RepoManifest.Product do
             launch_args: [String.t()],
             draw_args: [String.t()]
           }
+
+    @doc """
+    Whether `draw_args` draw one entry a run, the form before `{list}`: a gallery Symphony can no
+    longer draw. One with none declares that it draws nothing.
+    """
+    @spec draws_one_entry_a_run?([String.t()]) :: boolean()
+    def draws_one_entry_a_run?([]), do: false
+    def draws_one_entry_a_run?(draw_args), do: not Enum.any?(draw_args, &String.contains?(&1, "{list}"))
   end
 
   @enforce_keys [:name, :kind]
