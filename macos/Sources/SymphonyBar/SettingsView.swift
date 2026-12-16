@@ -104,6 +104,7 @@ struct SettingsView: View {
                 .frame(maxWidth: DesignTokens.SettingsRow.pageMaxWidth, alignment: .leading)
                 .padding([.top, .bottom, .leading], DesignTokens.SettingsRow.pageGap)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .pageScrollInset()
             }
             // The scroller at the page column's trailing edge; the blocks keep the page's padding on that side.
             .pageScrollContent(.trailing)

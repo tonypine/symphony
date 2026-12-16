@@ -123,6 +123,7 @@ struct InitiativesView: View {
                         list: list, selection: $selection, story: story, runs: runs, actions: actions, reference: reference,
                         width: proxy.size.width
                     )
+                    .pageScrollInset()
                 }
             }
             // The scroll view runs the page column's whole width, as the width the page reads does.

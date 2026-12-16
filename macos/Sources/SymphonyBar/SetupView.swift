@@ -535,6 +535,7 @@ struct SetupContent: View {
                         reconcile: model.reconcileLine(),
                         repositories: model.repositoryPauses(), sendPause: model.sendRepositoryPause
                     )
+                    .pageScrollInset()
                     .sheet(item: githubSheet) { sheet in
                         GitHubUpdatesSheetView(
                             sheet: sheet,

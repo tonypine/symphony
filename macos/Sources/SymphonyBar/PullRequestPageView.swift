@@ -96,6 +96,7 @@ struct PullRequestPageView: View {
         case .loading, .page:
             ScrollView {
                 PullRequestPageBody(screen: screen, actions: actions, width: width)
+                    .pageScrollInset()
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .pageScrollContent()

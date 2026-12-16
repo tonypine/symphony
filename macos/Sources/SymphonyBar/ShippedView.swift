@@ -117,6 +117,7 @@ struct ShippedView: View {
         } else {
             ScrollView {
                 ShippedCards(shipped: shipped, openTicket: openTicket, openURL: openURL)
+                    .pageScrollInset()
             }
             .pageScrollContent()
         }
@@ -203,6 +204,7 @@ struct LearningsView: View {
         } else {
             ScrollView {
                 LearningsCards(learnings: learnings, openTicket: openTicket, openURL: openURL)
+                    .pageScrollInset()
             }
             .pageScrollContent()
         }

@@ -6,8 +6,8 @@ import SymphonyBarCore
 // edges, where the window bar's sidebar toggle glyph starts. No page, control bar, section or menu pads its own sides:
 // everything left-aligned on a page starts at the container's padding, a bar or a menu by its wrapper (the Journal
 // control bar's panel, Settings' section list's current row). What must run the column's whole width goes through the
-// container's own ways out: a scroll view whose scroller stays at the column's edge while its content keeps the padding
-// (`pageScrollContent()`), a drawer at the window's trailing edge (`pageInspector`), a region that runs edge to edge
+// container's own ways out: a scroll view whose scroller stays at the column's edge (`pageScrollContent()`) while its
+// content keeps the padding (`pageScrollInset()`, inside the scroll view), a drawer at the window's trailing edge (`pageInspector`), a region that runs edge to edge
 // (`pageFullBleed()`). A page that centres a column at most so wide, as Home does, centres it inside the container.
 
 /// The window's one page container: `content` at the page's padding from the column's leading and trailing edges.
@@ -26,21 +26,26 @@ public struct PageContainer<Content: View>: View {
 }
 
 /// Where a view stands to the page container's padding.
-enum PagePadding {
+enum PagePadding: Equatable {
     /// Outside any page container: nothing of the container's applies.
     case none
     /// Inside the container's padding.
     case applied
     /// In a region of the container that runs out to the column's edges.
     case bled
+    /// In a scroll view that runs out to the column's edges on these edges: its content takes the padding back there.
+    case scrolled(Edge.Set)
 }
 
 extension EnvironmentValues {
     @Entry var pagePadding = PagePadding.none
 }
 
-/// A region that leaves the container's padding on `edges` for the column's edge; a scroll view's content keeps the
-/// padding as its content margin. Nothing outside a page container.
+/// A region that leaves the container's padding on `edges` for the column's edge; a scroll view's content takes the
+/// padding back inside it (`pageScrollInset()`). Nothing outside a page container.
+///
+/// Not a content margin: a scroll view's content margin moves what it draws but not where accessibility finds it, so a
+/// click or VoiceOver aimed at a row's edge would land a margin to its left.
 private struct PageFullBleed: ViewModifier {
     var edges: Edge.Set = .horizontal
     var scrollContent = false
@@ -48,9 +53,23 @@ private struct PageFullBleed: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .contentMargins(edges, scrollContent && padding != .none ? DesignTokens.Page.inset : 0, for: .scrollContent)
-            .environment(\.pagePadding, padding == .none ? .none : .bled)
+            .environment(\.pagePadding, padding == .none ? .none : scrollContent ? .scrolled(edges) : .bled)
             .padding(edges, padding == .applied ? -DesignTokens.Page.inset : 0)
+    }
+}
+
+/// A scroll view's content at the page's padding on the edges its scroll view runs out to. Nothing elsewhere.
+private struct PageScrollInset: ViewModifier {
+    @Environment(\.pagePadding) private var padding
+
+    func body(content: Content) -> some View {
+        if case let .scrolled(edges) = padding {
+            content
+                .environment(\.pagePadding, .applied)
+                .padding(edges, DesignTokens.Page.inset)
+        } else {
+            content
+        }
     }
 }
 
@@ -80,9 +99,15 @@ extension View {
     }
 
     /// A scroll view across the page column's whole width (or out to the column's edge on `edges` only), its scroller at
-    /// the column's edge, its content still at the page's padding: the padding is the scroll view's content margin.
+    /// the column's edge. Its content takes the page's padding back with `pageScrollInset()`.
     public func pageScrollContent(_ edges: Edge.Set = .horizontal) -> some View {
         modifier(PageFullBleed(edges: edges, scrollContent: true))
+    }
+
+    /// The content of a `pageScrollContent()` scroll view, back at the page's padding on the edges the scroll view runs
+    /// out to.
+    public func pageScrollInset() -> some View {
+        modifier(PageScrollInset())
     }
 
     /// The view back in the page container, at the page's padding: the content of a region that runs the column's whole

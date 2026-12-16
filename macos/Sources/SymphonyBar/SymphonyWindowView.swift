@@ -1445,6 +1445,7 @@ struct DiagnosticsView: View {
     var body: some View {
         ScrollView {
             DiagnosticsCards(report: report, actions: actions)
+                .pageScrollInset()
         }
         .pageScrollContent()
     }

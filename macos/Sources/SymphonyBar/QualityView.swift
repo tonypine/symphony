@@ -37,6 +37,7 @@ struct QualityView: View {
         } else {
             ScrollView {
                 QualityCards(quality: quality, openTicket: openTicket, changeReview: changeReview, readReviewAgain: readReviewAgain)
+                    .pageScrollInset()
             }
             .pageScrollContent()
         }

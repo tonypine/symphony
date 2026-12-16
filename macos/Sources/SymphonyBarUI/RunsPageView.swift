@@ -90,7 +90,7 @@ public struct RunsPageView: View {
                 .frame(maxWidth: tokens.maxWidth)
                 .padding(.top, tokens.top)
             if scrolls {
-                ScrollView { content }
+                ScrollView { content.pageScrollInset() }
                     .pageScrollContent()
             } else {
                 content

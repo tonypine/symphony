@@ -237,6 +237,7 @@ struct JournalView: View {
                         list { id in
                             withAnimation(reduceMotion ? nil : .standard) { proxy.scrollTo(JournalSection<EmptyView>.rowID(id), anchor: .center) }
                         }
+                        .pageScrollInset()
                     }
                     .pageScrollContent()
                 }

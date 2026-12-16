@@ -691,7 +691,7 @@ struct TicketPageView: View {
             }
         }
         // The scroll view and the pinned column run the page column's whole width, which the page's layout is measured
-        // on; the page's content keeps the page container's padding as the scroll view's content margin.
+        // on; the page's content keeps the page container's padding inside the scroll view.
         .pageFullBleed()
         // The page glides into its shape without the Question: the main column takes the column's room, the decisions
         // line fades to its quiet form.
@@ -781,6 +781,7 @@ private struct TicketPageScroller<Content: View>: View {
     var body: some View {
         ScrollView(.vertical) {
             content.environment(\.timelineGrowth, growth)
+                .pageScrollInset()
         }
         .pageScrollContent()
         .scrollPosition($position)

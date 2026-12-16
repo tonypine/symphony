@@ -103,6 +103,7 @@ struct HomeView: View {
                 cardFrame: { cardFrames[$0] = $1 }, listFrame: { listFrame = $0 }
             )
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.viewportSpace)) } action: { contentFrame = $0 }
+            .pageScrollInset()
         }
         .scrollPosition($scrollPosition)
         .onScrollGeometryChange(for: [Double].self) { [$0.contentOffset.y + $0.contentInsets.top, $0.containerSize.height] } action: { _, value in
