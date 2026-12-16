@@ -903,7 +903,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp place(%{"place" => %{"name" => name} = place}, where) when is_binary(name) do
     params = place["params"] || %{}
 
-    if Map.keys(place) -- ["name", "params"] == [] and is_map(params) and Enum.all?(params, fn {_name, value} -> is_binary(value) end),
+    if Map.keys(place) -- ["name", "params"] == [] and String.trim(name) != "" and is_map(params) and Enum.all?(params, fn {_name, value} -> is_binary(value) end),
       do: {:ok, put_present(%{name: name}, :params, if(params != %{}, do: params))},
       else: {:error, place_shape(where)}
   end

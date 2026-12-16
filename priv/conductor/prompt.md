@@ -101,7 +101,7 @@ inconclusive. Your job is to get this ticket a real QA result without the person
   check its `setting` with the `window` and the `appearance` it is about, from what the app declares,
   in the plan you write, and route `{"to": "rerun"}`. Nothing in the pull request changes for it. A
   check you keep is its `id`, its `type` and its `setting`, which is always given whole:
-  `{"id": "c2", "type": "qa_step", "setting": {"source": "live", "page": {"view": "tickets"}, "window": {"width": 1440, "height": 900}, "appearance": "light"}}`,
+  `{"id": "c2", "type": "qa_step", "setting": {"source": "live", "place": {"name": "tickets"}, "window": {"width": 1440, "height": 900}, "appearance": "light"}}`,
   the sizes in whole px, and neither on a phone.
 - Otherwise choose `{"to": "rerun"}` only when the cause looks transient or the QA run itself went wrong, and
   say in the instructions what the next pass must do differently.

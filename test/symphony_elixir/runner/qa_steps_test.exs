@@ -114,6 +114,16 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
 
       assert options[:catalog_program?]
 
+      # The places a change reaches, by the files it touches and the base's own places.
+      assert options[:places_reached].(["macos/Sources/SymphonyBar/AuditView.swift"], own) == ["audit"]
+      assert "home" in options[:places_reached].([], %{own | products: []})
+      assert "home" in options[:places_reached].([], nil)
+      assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, nil)[:places_reached].([], nil) == []
+
+      mac = Enum.find(own.products, &(&1.name == "mac-app"))
+      assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}} = QaSteps.driven_app(mac)
+      assert QaSteps.driven_app(nil) == nil
+
       # The base's sessions are its own manifest's; a catalog no program draws is asked on the change's.
       context = %{context | manifest: own, spec: %{"manifest" => %{}}}
       open_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:open_base]

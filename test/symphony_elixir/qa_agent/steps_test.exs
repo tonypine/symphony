@@ -535,7 +535,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert plan_turn.prompt =~ "- Step 3: Step 3: open page 3.\n  Setting: none in the plan; work out where and how to launch, on fixtures."
       # The plan's own prompt tells it to use the facts and never work them out.
-      assert plan_turn.prompt =~ "Use that setting as given and\n  never work it out"
+      assert plan_turn.prompt =~ "Use that setting as\n  given and never work it out"
     end
 
     test "the plan is told Symphony finds the Gallery pictures, and asks the gallery only for its list", ctx do
@@ -1884,6 +1884,102 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       refute turns["design_check"] =~ "PID 5001 "
     end
 
+    # Where step 1 of a pass starts, as its plan's check names it; the app declares the places it names.
+    defp placed_pass(ctx, opened, numbers \\ [1]) do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_open_place", opened))
+      File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app"))
+      setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", place: %{name: "ticket", params: %{"id" => "SHOP-410"}}, window: %{width: 1440, height: 900}, appearance: "dark"}
+      document = %{"description" => "A ticket", "params" => %{"id" => %{"pattern" => ".+", "example" => "SHOP-1"}}, "launch_settings" => %{"environment" => "fixture", "page" => "tickets"}}
+      place = SymphonyElixir.RepoManifest.Places.from_document("ticket", Map.merge(document, %{"open" => %{"request" => %{}}, "proof" => %{"test_id" => "t"}}))
+      [first | rest] = walkthrough(numbers)
+      steps = [Map.merge(first, %{check_id: "c1", setting: setting}) | rest]
+      app = %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"ticket" => place}}
+      run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, app: app})
+    end
+
+    @not_shown %{"failed" => %{"code" => "place_not_shown", "detail" => "The app is on `home`.", "picture" => "look-9.png"}}
+
+    test "a step that starts from a place has its app put there before its session, which is told so, and what it drives", ctx do
+      answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, %{result: %{verdict: :pass}}} = placed_pass(ctx, {:ok, %{"opened" => %{"place" => "ticket"}}})
+
+      calls = tool_calls()
+      assert {"qa_open_place", %{"place" => "ticket", "params" => %{"id" => "SHOP-410"}}} in calls
+      # The app starts in what the place needs, so opening it starts nothing again.
+      assert %{"page" => "tickets", "environment" => "fixture", "appearance" => "dark"} = calls |> session_launches() |> Enum.at(1)
+
+      prompts = Map.new(turns(), &{&1.id, &1.prompt})
+      assert prompts["walk_1"] =~ "Symphony put it on the place your step starts from (start 4242), and checked that it shows"
+      assert prompts["walk_1"] =~ ~s(on `ticket` {"id":"SHOP-410"}, in this step's setting)
+      assert prompts["walk_1"] =~ "You drive mac-app on macos, through the `ui_*` tools, which its macos-appium adapter answers."
+      assert prompts["walk_1"] =~ "- `ticket`: A ticket (params `id`: such as `SHOP-1`)"
+      assert prompts["design_check"] =~ "You drive mac-app on macos"
+      assert prompts["plan"] =~ ~s(place: `ticket` {"id":"SHOP-410"} \(Symphony opens it before the session\))
+    end
+
+    test "an app another session drove that does not get to the place is started anew once, and walked when it does", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      launched = {:ok, %{"pid" => 4242, "root" => 1}}
+      reused = {:ok, %{"pid" => 4242, "root" => 1, "reused" => true}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, reused, launched]}))
+      answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, %{result: %{verdict: :pass}}} = placed_pass(ctx, {:seq, [{:ok, @not_shown}, {:ok, %{"opened" => %{}}}]})
+      assert "walk_1" in Enum.map(turns(), & &1.id)
+      assert [%{"fresh" => true}, first, again | _design] = session_launches(tool_calls())
+      assert again == Map.put(first, "fresh", true)
+    end
+
+    test "a step whose place does not show starts no session, and is an environment fault with its picture, never a finding", ctx do
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, %{result: result}} = placed_pass(ctx, {:ok, @not_shown}, [1, 2])
+      turns = turns()
+      refute "walk_1" in Enum.map(turns, & &1.id)
+      assert "walk_2" in Enum.map(turns, & &1.id)
+
+      assert %{verdict: :blocked, reason: "environment fault: place_not_shown The app is on `home`."} = result
+      assert %{status: "blocked", details: details, evidence: ["look-9.png"]} = Enum.find(result.steps, &(&1.name =~ "c1" or &1.name =~ "Step 1"))
+      assert details =~ "environment fault: place_not_shown"
+      assert [%{outcome: "failed", reason: reason}] = for(%{payload: %{step_id: "walk_1"} = payload} <- events("step.completed"), do: payload)
+      assert reason =~ "environment fault"
+      review = Enum.find(turns, &(&1.id == "review")).prompt
+      assert review =~ "Symphony to put the app on the place"
+      assert review =~ "look-9.png"
+    end
+
+    test "a launch that fails in a place's setting, or a place tool that does, is the same fault; a defect found elsewhere stays the verdict", ctx do
+      found = %{"verdict" => "fail", "summary" => "It broke.", "findings" => ["x"], "steps" => [%{"name" => "Step 2", "status" => "fail", "details" => "broken"}]}
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, found}]})
+      assert {:ok, %{result: %{verdict: :fail, steps: steps}}} = placed_pass(ctx, {:error, :gone}, [1, 2])
+      assert Enum.any?(steps, &(&1.status == "blocked"))
+
+      tools = Application.get_env(:symphony_elixir, @tools)
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [{:ok, %{"pid" => 4242, "root" => 1}}, {:error, {:qa_tool, "app_crashed", "exit 9"}}]}))
+      :ok = RunStore.clear()
+      answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = placed_pass(ctx, {:ok, %{"opened" => %{}}})
+      assert reason =~ "app_crashed"
+    end
+
+    test "the places the change reaches are opened with no agent, and the step names each that failed and why", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+
+      for {answer, outcome, output} <- [
+            {{:ok, %{"checked" => []}}, "passed", nil},
+            {{:ok, %{"checked" => [%{"place" => "home"}, %{"place" => "ticket", "problem" => "place_not_shown: x"}]}}, "failed", "- `ticket` failed: place_not_shown: x"},
+            {{:error, {:qa_tool, "qa_places_failed", "no base"}}, "failed", "no base"}
+          ] do
+        :ok = RunStore.clear()
+        Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_check_places", answer))
+        answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+        assert {:ok, _result} = run(ctx)
+        assert [%{outcome: ^outcome}] = for(%{payload: %{step_id: "places"} = payload} <- events("step.completed"), do: payload)
+        # The pass goes on: the review judges it.
+        review = Enum.find(turns(), &(&1.id == "review")).prompt
+        if output, do: assert(review =~ output)
+      end
+    end
+
     test "an app that runs but checked unhealthy is handed with what the check found", ctx do
       tools = Application.get_env(:symphony_elixir, @tools)
       check = {:seq, [{:ok, %{"healthy" => true}}, {:ok, %{"healthy" => false, "problems" => ["not responding"]}}]}
@@ -2088,8 +2184,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     test "c3: a walk session's instructions say the app is already in its setting, and never to relaunch to reach it" do
       walk = StepPrompts.prompt("macos_app", "walk")
       assert walk =~ "in your step's setting: on its fixture or\n  the live server, in its appearance, with its window at its size."
-      assert walk =~ "may not be on\n  the page its launch opened: go to the page your step starts from."
-      assert walk =~ "Do not quit and relaunch it to\n  reach that setting."
+      assert walk =~ "When the setting names a\n  place, Symphony has put the app on it and checked that it shows: start your step there."
+      assert walk =~ "may not be on the page its launch opened: go to the page your step starts\n  from. Do not quit and relaunch it to reach that setting."
       assert walk =~ "`ui_appearance` (it answers once the app has redrawn) or `ui_resize`, never a relaunch"
       refute walk =~ "on the default fixtures, at the QA target: in its"
       refute walk =~ "After each launch you make, call `qa_resize_window`"

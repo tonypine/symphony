@@ -40,6 +40,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     def handle_call({:call_tool, name, arguments}, _from, state), do: answer(state, true, name, arguments)
     def handle_call({:start_app, arguments}, _from, state), do: answer(state, :left_to_app, "ui_start_app", arguments)
     def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
+    def handle_call({:open_place, arguments}, _from, state), do: answer(state, true, "open_place", arguments)
+    def handle_call({:check_places, arguments}, _from, state), do: answer(state, false, "check_places", arguments)
     def handle_call({:draw_entries, arguments}, _from, state), do: answer(state, false, "ui_catalog_draw", arguments)
 
     defp answer(%{started?: false, by_program?: false} = state, kept?, "ui_catalog_" <> _rest = name, arguments) do
@@ -384,6 +386,41 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       assert {:ok, %{"entries" => [%{"id" => "Button"}]}} = QaStepDriver.call_tool(driver, "qa_gallery", %{})
       assert {:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in calls()
+    end
+
+    test "a step's place is opened by the sessions, whatever else the call names", ctx do
+      driver = driver(ctx, %{"open_place" => {:ok, %{"opened" => %{"place" => "home"}}}})
+      assert QaStepDriver.call_tool(driver, "qa_open_place", %{"place" => "home", "params" => %{}, "page" => "x"}) == {:ok, %{"opened" => %{"place" => "home"}}}
+      assert_received {:ui, :head, true, "open_place", %{"place" => "home", "params" => %{}} = asked}
+      refute Map.has_key?(asked, "page")
+    end
+
+    test "the places the change reaches are checked at the QA target on starts of their own; none reached starts nothing", ctx do
+      git = fn
+        "git", arguments, _directory ->
+          cond do
+            "merge-base" in arguments -> {"abc\n", 0}
+            "diff" in arguments -> {"macos/Home.swift\n", 0}
+            "show" in arguments -> {"not: [a manifest", 0}
+          end
+      end
+
+      test = self()
+      reached = fn files, base -> send(test, {:reached, files, base}) && ["home"] end
+      checked = %{"checked" => [%{"place" => "home"}]}
+      driver = driver(ctx, %{"check_places" => {:ok, checked}}, command: git, product: "app", places_reached: reached)
+      assert QaStepDriver.call_tool(driver, "qa_check_places", %{}) == {:ok, checked}
+      assert_received {:reached, ["macos/Home.swift"], nil}
+      assert_received {:ui, :head, false, "check_places", %{"product" => "app", "places" => ["home"], "window" => %{"width" => 1400, "height" => 900}, "settings" => %{"appearance" => "dark"}}}
+      assert_received {:ui, :head, false, "ui_stop_app", %{}}
+
+      none = driver(ctx, %{}, command: git, places_reached: fn _files, _base -> [] end)
+      assert QaStepDriver.call_tool(none, "qa_check_places", %{}) == {:ok, %{"checked" => []}}
+      refute_received {:ui, :head, false, "check_places", _arguments}
+
+      broken = driver(ctx, %{}, command: fn "git", _arguments, _directory -> {"fatal: no base\n", 128} end)
+      assert {:error, {:qa_tool, "qa_places_failed", detail}} = QaStepDriver.call_tool(broken, "qa_check_places", %{})
+      assert detail =~ "what the change reaches could not be read (git merge-base): fatal: no base"
     end
 
     test "any other tool is not a host's, and an answer the driver cannot read is a failed call", ctx do

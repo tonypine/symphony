@@ -31,7 +31,7 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
   defp problems(places, ui \\ %{}, platform \\ "macos"), do: places |> document(ui, platform) |> Places.problems()
 
   defp place(name, document), do: {name, Places.from_document(name, document)}
-  defp product(places), do: %Product{name: "app", platform: :macos, ui: %Product.Ui{places: Map.new(places, fn {name, document} -> place(name, document) end)}}
+  defp product(places), do: %Product{name: "app", kind: :client, platform: :macos, ui: %Product.Ui{places: Map.new(places, fn {name, document} -> place(name, document) end)}}
 
   test "a place's params fill its open and its proof, encoded in an address alone" do
     page = %{"description" => "A page", "params" => %{"name" => %{"pattern" => ".+", "example" => "a"}}, "open" => %{"url" => "/pages/{name}"}, "proof" => %{"report" => %{"title" => "{name}"}}}
@@ -61,7 +61,7 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
       for word <- words, do: assert(refused =~ word)
     end
 
-    assert {:error, none} = Places.resolve(%Product{name: "bare"}, "home", nil)
+    assert {:error, none} = Places.resolve(%Product{name: "bare", kind: :client}, "home", nil)
     assert none =~ "bare declares no places"
   end
 

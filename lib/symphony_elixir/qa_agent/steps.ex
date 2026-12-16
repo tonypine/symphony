@@ -875,7 +875,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # A step that starts from a place has its app put there by Symphony, or runs no session.
-  defp not_launched(%{place: _place}, why), do: {:unplaced, %{"detail" => why}}
+  defp not_launched(%{place: %{}}, why), do: {:unplaced, %{"detail" => why}}
   defp not_launched(_setting, why), do: {:failed, why}
 
   defp put_on_place(state, %{place: %{name: name} = place}, reused?) do
@@ -1975,7 +1975,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp driven_text(_state), do: ""
 
-  defp app_text(%{setting: %{place: _place}}), do: :placed
+  defp app_text(%{setting: %{place: %{}}}), do: :placed
   defp app_text(%{reused?: true}), do: :reused
   defp app_text(_app), do: :launched
 

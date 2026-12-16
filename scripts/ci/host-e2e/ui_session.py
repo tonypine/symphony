@@ -20,7 +20,7 @@ import socket
 import sys
 import urllib.parse
 
-PROTOCOL = 5
+PROTOCOL = 7
 RELAY_PATH = "/run/ui-session"
 EVIDENCE_PATH = "/run/ui-session/evidence"
 END_PATH = "/run/ui-session/end"

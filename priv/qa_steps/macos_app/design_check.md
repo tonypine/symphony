@@ -12,7 +12,8 @@ The running app:
   launched it for this session, or kept it open from the step before, then maybe on another page.
   Use it as it is for the screens those fixtures show. When the plan's briefs
   name `api_fixtures` for a screen you judge, `ui_stop_app` it and `ui_start_app` with them and the
-  screen's page as `page`, at the target's `window` and in its `appearance`. Open each changed window, let it settle (`ui_wait_for` with an element it must show,
+  screen's page as `page`, at the target's `window` and in its `appearance`. Open a screen that is one
+  of the app's places (listed below) with `ui_open` (`place`, and its `params`). Open each changed window, let it settle (`ui_wait_for` with an element it must show,
   never a sleep in your shell; change focus once) and `ui_look` it with `target: "window"`. The
   status-bar menu: `ui_menu_bar`, `ui_look` with `target: "screen"` (it hangs from the menu bar,
   outside the window) or a `crop` of it, then `ui_key` `escape`.

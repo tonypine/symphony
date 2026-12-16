@@ -33,6 +33,9 @@ defmodule SymphonyElixir.UiToolsExercise do
   # The pass's folder in the workspace, removed at the end.
   @folder "ui-tools-exercise"
 
+  # What Symphony asks of an app itself, to open a place: no call of an agent names it.
+  @symphonys_own ["ui_open.request"]
+
   @typedoc """
   What the exercise acts on. Locators (`ui_find`'s fields): `element` and `other`, two elements the
   app shows once started; `row`, one inside a scroll area longer than it shows, with no context menu;
@@ -952,7 +955,7 @@ defmodule SymphonyElixir.UiToolsExercise do
     by_status = Enum.group_by(outcomes, & &1.status)
     failed = by_status |> Map.get(:fail, []) |> Enum.reverse() |> Enum.map(& &1.line)
     called = outcomes |> Enum.flat_map(& &1.covers) |> MapSet.new()
-    uncovered = Enum.reject(Capabilities.declared_tools(), &(&1 in called))
+    uncovered = Enum.reject(Capabilities.declared_tools() -- @symphonys_own, &(&1 in called))
     left_out = by_status |> Map.get(:skip, []) |> Enum.flat_map(& &1.covers) |> Enum.uniq()
 
     IO.puts("""

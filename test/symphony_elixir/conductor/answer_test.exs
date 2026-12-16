@@ -971,6 +971,27 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       end
     end
 
+    test "a QA check starts from a place by name, with its params, in place of a page" do
+      without_page = fn place -> Map.update!(in_setting(%{"place" => place}), "setting", &Map.delete(&1, "page")) end
+
+      for {place, read} <- [
+            {%{"name" => "tickets"}, %{name: "tickets"}},
+            {%{"name" => "ticket", "params" => %{"id" => "SHOP-410"}}, %{name: "ticket", params: %{"id" => "SHOP-410"}}}
+          ] do
+        assert {:ok, %{plan: %{checks: [_outcome, %{setting: setting}]}}} = placed_plan(without_page.(place))
+        assert Map.reject(setting.place, fn {_key, value} -> value == %{} end) == read
+        refute setting[:page]
+      end
+
+      assert {:error, both} = placed_plan(in_setting(%{"place" => %{"name" => "tickets"}}))
+      assert both =~ "`plan.checks[2].setting"
+
+      for place <- ["tickets", %{}, %{"name" => " "}, %{"name" => "ticket", "params" => "SHOP-410"}, %{"name" => "ticket", "params" => %{"id" => ["x"]}}] do
+        assert {:error, refused} = placed_plan(without_page.(place))
+        assert refused =~ "`plan.checks[2].setting.place", "#{inspect(place)}: #{refused}"
+      end
+    end
+
     test "a start place in free text or outside the fixed shape is refused with the field's path (TP-1695)" do
       # A page object whose parts are all null names no start place either.
       empty = [%{"view" => nil}, %{"ticket" => nil}, %{"view" => nil, "ticket" => nil}]
@@ -1105,14 +1126,14 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       [_ask, example] = String.split(example, "\n\n", parts: 2)
 
       assert {:ok, %{plan: %{checks: checks}}} = Answer.parse(example, plan: true, qa_setting: true)
-      assert [%{kind: "evidence", setting: %{source: "fixture", appearance: "dark", page: %{view: "tickets"}}, walked_on: [%{holds: "present"}]}] = Enum.filter(checks, &(&1.type == "qa_step"))
+      assert [%{kind: "evidence", setting: %{source: "fixture", appearance: "dark", place: %{name: "tickets"}}, walked_on: [%{holds: "present"}]}] = Enum.filter(checks, &(&1.type == "qa_step"))
 
       # The example of a check about a ticket's page names that ticket, and Grooming's own reader takes it.
       [_before, ticket_example] = String.split(rules, "walked on the fixture that serves SHOP-410:\n\n", parts: 2)
       [ticket_check, _rest] = String.split(ticket_example, "\n\n", parts: 2)
       plan = %{"shape" => "single", "summary" => "s", "text" => "t", "checks" => [@outcome, Jason.decode!(ticket_check)], "size" => %{"tokens" => 1, "runs" => 1}}
-      assert {:ok, %{plan: %{checks: [_outcome, %{setting: %{page: %{ticket: "SHOP-410"}}}]}}} = Answer.parse(json(%{"plan" => plan}), plan: true, qa_setting: true)
-      assert rules =~ "A check about a ticket's page names\n     that ticket"
+      assert {:ok, %{plan: %{checks: [_outcome, %{setting: %{place: %{name: "ticket", params: %{"id" => "SHOP-410"}}}}]}}} = Answer.parse(json(%{"plan" => plan}), plan: true, qa_setting: true)
+      assert rules =~ "Only for a client whose part lists no `places`, give `page` in its stead"
 
       for words <- [~s("setting": {"source": "fixture" or "live"), ~s("walked_on": [{"path"), ~s("holds": "present" or "added"), "`priv/qa_seed/`) and to the fixtures in the same pull request"] do
         assert rules =~ words

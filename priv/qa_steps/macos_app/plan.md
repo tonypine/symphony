@@ -19,14 +19,16 @@ in the code. Then answer:
   app starting); false skips the design check, and the pass is a {{status:pass}} with
   `scope: none` once the app checked healthy.
 - `walk`: one brief for every walkthrough step QA walks (listed below), never fewer. Each step in
-  the facts comes with its `Setting`: the source (a fixture directory or the live server), the page,
-  the window size and the appearance its ticket's plan walks it in. Use that setting as given and
-  never work it out: the brief's `where` opens on that page, and its `launch` names that source
+  the facts comes with its `Setting`: the source (a fixture directory or the live server), the place
+  or the page, the window size and the appearance its ticket's plan walks it in. Use that setting as
+  given and never work it out: the brief's `where` starts on that place or page (Symphony opens a
+  place and checks that it shows before the session starts), and its `launch` names that source
   (`environment: live`, or `environment: fixture` with that directory as `api_fixtures`), that
   appearance and that window size, even when they differ from the QA target. Only a step
   whose facts say it has no setting is worked out as below, on fixtures. Each brief is an object:
   - `step`: the walkthrough step's number;
-  - `where`: the window, page or menu, and how to reach it from launch;
+  - `where`: the window, page or menu, and how to reach it from where the step starts: by the name
+    of its place when the app has one (listed in the facts), else by the actions;
   - `launch`: how the app is launched for it. Symphony launches the app for each walk session in
     the step's setting (its source, page, appearance and window size) before the session starts, so
     for a step with a setting name it as given. For a step with no setting: `api_fixtures` (a fixture directory

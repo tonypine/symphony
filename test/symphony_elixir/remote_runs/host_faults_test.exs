@@ -25,6 +25,12 @@ defmodule SymphonyElixir.RemoteRuns.HostFaultsTest do
     assert %{cause: {:qa_host_grant, "screen_recording", _product, _detail}} = HostFaults.block([port_fault(), grant])
   end
 
+  test "a place Symphony could not put the app on is its fault, with what was expected and what shows" do
+    fault = %{"kind" => "place", "product" => "mac-app", "detail" => "place_not_shown: `ticket` was opened. The app is on `home`."}
+    assert %{reason: reason, cause: {:qa_host_fault, "place", "mac-app", _detail}, needs_person: false} = HostFaults.block([fault])
+    assert reason =~ "Symphony could not put mac-app on the place a QA check starts from: place_not_shown: `ticket` was opened."
+  end
+
   test "an app left running is Symphony's fault, named, and gives way to any other" do
     left = %{"kind" => "not_closed", "product" => "mac-app", "detail" => "on its host, Symphony (pid 7) still running"}
     assert %{reason: reason, cause: {:qa_host_fault, "not_closed", "mac-app", _detail}, needs_person: false} = HostFaults.block([left])
