@@ -186,6 +186,11 @@ final class DesignTokensCatalogTests: XCTestCase {
         for (step, value) in [(1, space.s1), (2, space.s2), (3, space.s3), (4, space.s4), (5, space.s5), (6, space.s6), (8, space.s8), (10, space.s10)] {
             checks["--space-\(step)"] = length(value)
         }
+        // The page's one padding (SY-46) is --space-8, as DesignTokens.Page.inset is Space.s8.
+        checks["--page-inset"] = { value, name in
+            XCTAssertEqual(value, "var(--space-8)", name)
+            XCTAssertEqual(DesignTokens.Page.inset, space.s8, name)
+        }
         for (size, suffix) in [(DesignTokens.Control.small, "sm"), (.medium, "md"), (.large, "lg")] {
             checks["--control-\(suffix)"] = length(size.height)
             checks["--radius-control-\(suffix)"] = length(size.radius)
