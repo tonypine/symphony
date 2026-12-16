@@ -4277,6 +4277,23 @@ A file whose last run passed runs once per round of the run's `code` step: a rou
 of the run named since then is refused. A file whose last run in the round failed (it has a failure of
 its own, named in the `tests.ran` `failed_files`) may run again, at most 3 more times. A file must be a file in the workspace, with no `..`.
 
+`repeat` (2 to 50) runs the files that many times, one after the other, to prove a flaky test fixed.
+The repeats share the 10 minutes of one call, and the call stops at the first that fails. The answer
+adds `repeat`, `repeats_passed` and, when one failed, `failed_repeat` (its number, from 1); when a
+repeat reached no result (the time ran out), `repeats_message` says how far the call came. The call is
+one `tests.ran` with the same three fields. A file that passed may be repeated, one that passed as many
+repeats in the round is not repeated again, and one whose repeat failed may be, at most 3 more times.
+
+The agent's own shell refuses the repository's test commands, so its tests run where the ticket
+records them. Refused are each `tests` entry's `run` and `related` commands, up to the words that make
+them a test (`mix cover.changed`, `npx playwright test`, `python3 -m unittest`, `sh <script>`), and the
+own commands of the entry's `tool` (`mix test` for `exunit`, `swift test` for `swift`). The agent reads
+why and the ticket shows "Test command refused in the agent's shell" with the command. Every other call
+of those programs runs as it is. A script or a Makefile the agent runs, and a git hook of its own
+commit or push, meet the same refusal when they call a test command; Symphony's own commands do not. Not refused: a
+program named by its path (`./gradlew`, `scripts/test.sh`), and an entry whose words do not tell a test
+from the program's other uses (`node {files}`).
+
 The repository's manifest (`.symphony/manifest.yml`) names the test runners: a file must match the
 `test_files` of one of its `tests` entries, else it is refused, and a file whose only runner runs on
 another host (or none of whose runners has it under its `dir`) is refused as `no_test_runner`. The

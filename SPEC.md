@@ -6178,6 +6178,18 @@ Scoped GitHub tool extension contract:
   result on the ticket as `tests.ran` with the files that ran. It MUST take files and never test
   names: the service picks the tests from the files' own contents, MUST run the whole target when it
   cannot read them all, and MUST NOT count a file the host does not build, or may not build, as run.
+  With `repeat` (2 to 50) it MUST run the files that many times within the time of one call, MUST stop
+  at the first repeat that fails and name it, and MUST record the call as one `tests.ran` carrying
+  `repeat`, `repeats_passed` and `failed_repeat`. A file that passed MAY be repeated; only its earlier
+  repeats count against the limits above.
+- The shell of an agent that has `run_tests` on a host MUST refuse the repository's test commands: the
+  `run` and `related` commands of its manifest's `toolchain.tests` and the own commands of the tools
+  they name. A refusal MUST say why and name `run_tests`, and MUST be recorded on the ticket as an
+  `agent.event` of kind `test_command_refused` whose text is the command. Any other call of those
+  programs MUST reach the real program unchanged. A command whose words do not say what makes it a
+  test MUST be left alone. The service's own commands (`run_tests`, `run_checks`, `run_e2e_tests`, the
+  step list, the manifest's setup) and a QA run's shell MUST NOT be affected. When the refusals cannot
+  be set up, the turn runs without them and the ticket MUST say so (`test_commands_not_wrapped`).
 - `run_e2e_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST
   take a scenario of the repository's manifest and 1 to 10 XCUITest tests (`<Class>/<test>` or
   `<Class>`, nothing that is not a Swift name), MUST run only an XCUITest suite that needs the
