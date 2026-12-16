@@ -376,7 +376,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   def parse(text, opts \\ []) when is_binary(text) do
     with {:ok, %{} = answer} <- decode(text),
          {:ok, read} <- answer |> reads(opts) |> all_read() do
-      unread = %{instructions: nil, update: nil, refs: [], ask_person: nil, steer: nil, stop: nil, route: nil, move: nil, plan: nil, new_ticket: nil}
+      unread = Map.new(~w(instructions update ask_person steer stop route move plan new_ticket)a, &{&1, nil})
       message? = Keyword.get(opts, :message, false) == true and is_nil(Map.get(read, :ask_person))
 
       flags = %{
