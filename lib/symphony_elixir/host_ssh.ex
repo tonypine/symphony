@@ -79,6 +79,18 @@ defmodule SymphonyElixir.HostSsh do
     end
   end
 
+  @doc """
+  Writes in `folder` what the launcher runs for the command of session `session_id`, which Symphony
+  carries to a Linux host: `symphony host ssh-carry` of this release, with the person's own streams
+  (`SymphonyElixir.HostCommandStreams`). The BEAM reads no input itself (`-noinput`), and Ctrl-C ends it
+  (`+Bd`): Symphony then stops the command.
+  """
+  @spec hand_off_carried(Path.t(), String.t()) :: :ok | {:error, String.t()}
+  def hand_off_carried(folder, session_id) do
+    script = ~s(ERL_AFLAGS="-noinput +Bd ${ERL_AFLAGS:-}" exec "$SYMPHONY_RELEASE_ROOT/bin/symphony-app" host ssh-carry #{shell_quote(session_id)}\n)
+    Enum.reduce_while([{Path.join(folder, "ssh.sh"), script}, {Path.join(folder, "session"), session_id <> "\n"}], :ok, &write/2)
+  end
+
   @doc "`ssh`'s arguments for `connection`, with `known_hosts` the file that pins its host key."
   @spec arguments(map(), Path.t(), String.t() | nil) :: [String.t()]
   def arguments(connection, known_hosts, command) do

@@ -225,13 +225,14 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec operator_sessions(Conn.t(), map()) :: Conn.t()
   def operator_sessions(conn, _params), do: json(conn, %{sessions: Infrastructure.list_operator_sessions()})
 
-  # A person's SSH session on a macOS host VM (`symphony host ssh`): the CLI runs ssh with the answer.
+  # A person's session on a host (`symphony host ssh`): the CLI runs ssh to a macOS host VM with the
+  # answer, or carries the streams of a Linux host's command (`SymphonyElixirWeb.HostCommandController`).
   @spec start_operator_session(Conn.t(), map()) :: Conn.t()
   def start_operator_session(conn, params) do
     with {:ok, host} <- field(params, "host"),
          {:ok, person} <- field(params, "person"),
          {:ok, command} <- command(params) do
-      Infrastructure.start_operator_session(host, command, person)
+      Infrastructure.start_operator_session(host, command, person, params["time_limit_seconds"])
     end
     |> answer(conn)
   end

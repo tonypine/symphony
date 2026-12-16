@@ -78,6 +78,11 @@ defmodule SymphonyElixirWeb.Router do
     get("/commands", AgentCommandStreamController, :index, log: false)
     post("/commands/:id/ack", AgentCommandStreamController, :ack, log: false)
     post("/commands/:id/decline", AgentCommandStreamController, :decline, log: false)
+    post("/host_commands/:id/claim", AgentHostCommandController, :claim, log: false)
+    get("/host_commands/:id/input", AgentHostCommandController, :read_input, log: false)
+    post("/host_commands/:id/output", AgentHostCommandController, :put_output, log: false)
+    get("/host_commands/:id/stop", AgentHostCommandController, :stop_asked, log: false)
+    post("/host_commands/:id/end", AgentHostCommandController, :finish, log: false)
   end
 
   # The Run API (`SymphonyElixirWeb.RunApiController`): a runner in a remote sandbox, with the token of
@@ -146,6 +151,9 @@ defmodule SymphonyElixirWeb.Router do
     get("/infrastructure/hosts/ssh_sessions", InfrastructureController, :operator_sessions)
     post("/infrastructure/hosts/ssh_sessions", InfrastructureController, :start_operator_session, log: false)
     post("/infrastructure/hosts/ssh_sessions/:id/end", InfrastructureController, :finish_operator_session, log: false)
+    post("/infrastructure/hosts/ssh_sessions/:id/input", HostCommandController, :put_input, log: false)
+    get("/infrastructure/hosts/ssh_sessions/:id/output", HostCommandController, :read_output, log: false)
+    post("/infrastructure/hosts/ssh_sessions/:id/keep_alive", HostCommandController, :keep_alive, log: false)
     post("/infrastructure/hosts/:id/restart", InfrastructureController, :restart_host, log: false)
     post("/infrastructure/hosts/:id/recreate", InfrastructureController, :recreate_host, log: false)
     post("/infrastructure/pairing_codes", InfrastructureController, :mint_pairing_code, log: false)

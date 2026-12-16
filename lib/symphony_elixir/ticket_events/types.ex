@@ -1571,7 +1571,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, session_id: :string, exit_status: :non_neg_integer],
-      optional: @signal,
+      optional: [cause: {:string, 500}] ++ @signal,
       idempotency: {:fields, [:session_id]}
     },
     "infrastructure.host_recovered" => %{
