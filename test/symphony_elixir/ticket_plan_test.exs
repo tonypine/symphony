@@ -334,7 +334,8 @@ defmodule SymphonyElixir.TicketPlanTest do
     end
 
     test "a QA check new to the plan names a client its parts reach, and one of that client's platforms", %{map: map} do
-      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check, qa_check(&1)]})
+      setting = %{source: "live", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "light"}
+      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check, qa_check(Map.merge(%{setting: setting, walked_on: @walked_on}, &1))]})
 
       assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{}), map: map)) == ["QA check c2 names no `part`: the client of the map it drives"]
       assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "web"}), map: map)) == ["QA check c2 drives web, which is not on the repository's map"]
@@ -347,6 +348,77 @@ defmodule SymphonyElixir.TicketPlanTest do
 
       assert {:ok, %{payload: %{checks: [_outcome, %{part: "mac-app", platform: "macos"}]}}} = TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "mac-app", platform: "macos"}), map: map)
       assert {:ok, _cli} = TicketPlan.write(@repo_key, @issue_id, plan.(%{id: "c2", part: "cli"}), map: map)
+    end
+
+    test "a check new to the plan names its window's size and its appearance, from the ones its client declares; one kept need not", %{map: map} do
+      placed = fn client, setting -> qa_check(Map.merge(client, %{setting: Map.merge(%{source: "live", page: %{view: "tickets"}}, setting), walked_on: @walked_on})) end
+      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check | List.wrap(&1)]})
+      mac = %{part: "mac-app", platform: "macos"}
+      opened = %{window: %{width: 1440, height: 900}, appearance: "light"}
+
+      unnamed = [
+        "check c2 names no `setting.window`, the size its app opens at: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or give {width, height} in px.",
+        "check c2 names no `setting.appearance`: mac-app takes one of `dark`, `light`"
+      ]
+
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(placed.(mac, %{})), map: map)) == unnamed
+      assert refusal(TicketPlan.draft(@repo_key, @issue_id, Map.put(plan.(placed.(mac, %{})), :began_at, "x"), map: map)) == unnamed
+
+      # The stored window carries the name the app declares its size by, and no other.
+      other = placed.(mac, %{opened | window: %{name: "minimum", width: 1500, height: 900}})
+      assert {:ok, %{payload: %{checks: [_outcome, named, odd]}}} = TicketPlan.write(@repo_key, @issue_id, plan.([placed.(mac, opened), other]), map: map)
+      assert named.setting.window == %{name: "minimum", width: 1440, height: 900}
+      assert odd.setting.window == %{width: 1500, height: 900}
+
+      # A command line opens no window. A client no map says anything of is asked for both, but a phone's.
+      assert {:ok, _cli} = TicketPlan.write(@repo_key, @issue_id, plan.(placed.(%{part: "cli"}, %{})), map: map)
+
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(placed.(%{part: "web", platform: "web"}, %{})))) == [
+               "check c5 names no `setting.window`, the size its app opens at: give {width, height} in px",
+               "check c5 names no `setting.appearance`: `light` or `dark`"
+             ]
+
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(placed.(%{part: "web", platform: "web"}, %{})), map: map)) |> Enum.any?(&(&1 =~ "check c5 names no `setting.window`"))
+      assert {:ok, %{payload: %{checks: [_one, phone]}}} = TicketPlan.write(@repo_key, @issue_id, plan.(placed.(%{part: "app", platform: "android"}, %{})))
+
+      # Kept by its id, a check stored with neither stays as it is.
+      assert {:ok, _kept} = TicketPlan.write(@repo_key, @issue_id, plan.(Map.delete(phone, :platform)))
+    end
+
+    test "a design check is asked for what QA would ask of it: the app's window and appearance, read from the clients the plan reaches", %{map: map} do
+      design = %{kind: "evidence", statement: "The list matches its design.", type: "design_match", proof: "design"}
+      opened = %{source: "live", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "light"}
+      walked = qa_check(%{part: "mac-app", platform: "macos", setting: opened, walked_on: @walked_on})
+      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check | &1]})
+
+      unnamed = [
+        "check c2 names no `setting.window`, the size its app opens at: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or give {width, height} in px.",
+        "check c2 names no `setting.appearance`: mac-app takes one of `dark`, `light`"
+      ]
+
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.([design]), map: map)) == unnamed
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.([Map.put(design, :setting, Map.drop(opened, [:window, :appearance]))]), map: map)) == unnamed
+
+      # With no setting, the screen is judged in what another check of the app opens it in.
+      assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, plan.([design, walked]), map: map)
+
+      # On a phone it is asked for no window, and for no appearance its app does not declare.
+      {:ok, phone} =
+        SymphonyElixir.RepoManifest.parse("""
+        version: 7
+        status: empty
+        parts:
+          - id: app
+            kind: client
+            platforms: [android]
+            paths: [app]
+            delivery: none
+            source: "app"
+            ui: {android: {adapter: android-appium, app_id: dev.example.app}}
+        """)
+
+      for check <- [design, Map.put(design, :setting, Map.drop(opened, [:window, :appearance]))],
+          do: assert({:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(plan.([check]), :parts, ["app"]), map: phone))
     end
 
     test "a version keeps the parts and limits of the one before when it leaves them out, and a kept QA check may go without a client", %{map: map} do

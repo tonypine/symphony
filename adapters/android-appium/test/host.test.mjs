@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { fstatSync, readFileSync } from "node:fs";
-import { androidEnvironment, androidSdk, appPid, appiumArguments, avdFiles, forceStop, freeConsolePort, keepDeviceLog, onPath, spawnWithLog, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
+import { androidEnvironment, androidSdk, appPid, appiumArguments, avdFiles, forceStop, freeConsolePort, keepDeviceLog, launcherActivity, onPath, prepareAppiumHome, spawnWithLog, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
 
 // An SDK the way the run's image lays it out: platform-tools/adb (linked from a bin folder on
 // PATH), emulator/emulator and one system image.
@@ -88,6 +88,42 @@ test("the app's process, stopping it and starting its activity go through adb on
     ["shell", "am", "force-stop", "com.example"],
     ["shell", "am", "start", "-W", "-n", "com.example/.Home"],
   ]);
+});
+
+test("a session's Appium home links the adapter's packages, never the manifest its build wrote", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "android-adapter-"));
+  for (const entry of [".cache", "appium-uiautomator2-driver"]) await mkdir(join(folder, "node_modules", entry), { recursive: true });
+  await writeFile(join(folder, "package.json"), '{"name":"android-appium"}');
+
+  const home = await prepareAppiumHome(folder, folder);
+
+  assert.equal(await readFile(join(home, "package.json"), "utf8"), '{"name":"android-appium"}');
+  assert.deepEqual(await readdir(join(home, "node_modules")), ["appium-uiautomator2-driver"]);
+  assert.equal(await readlink(join(home, "node_modules", "appium-uiautomator2-driver")), join(folder, "node_modules", "appium-uiautomator2-driver"));
+});
+
+test("the launcher's activity is read from the installed package; one with none is named", async () => {
+  const asked = [];
+  const answers = (answer) => async (_emulator, args) => {
+    asked.push(args.join(" "));
+    return answer;
+  };
+  const found = "1 activities found:\n  priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\n  com.example/.HomeActivity\n";
+  assert.equal(await launcherActivity({}, "com.example", answers(found)), ".HomeActivity");
+  assert.deepEqual(asked, ["shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example"]);
+  await assert.rejects(launcherActivity({}, "com.example", answers("No activities found\n")), (error) => error.code === "not_found" && /com\.example is not installed/.test(error.message));
+  await assert.rejects(launcherActivity({}, "com.other", answers(found)), (error) => error.code === "not_found");
+});
+
+test("an app with several launcher activities is refused, each named for the target to pick one", async () => {
+  const details = "  priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\n";
+  const found = `2 activities found:\n${details}  com.example/.HomeActivity\n${details}  com.example/leakcanary.internal.activity.LeakLauncherActivity\n`;
+  await assert.rejects(launcherActivity({}, "com.example", async () => found), (error) => {
+    assert.equal(error.code, "invalid_params");
+    assert.match(error.message, /com\.example has 2 launcher activities: \.HomeActivity, leakcanary\.internal\.activity\.LeakLauncherActivity/);
+    assert.match(error.message, /ui\.android\.target\.app_activity/);
+    return true;
+  });
 });
 
 test("the device's log of warnings and errors is kept from adb logcat", async () => {

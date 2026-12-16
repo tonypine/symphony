@@ -1,4 +1,4 @@
-# The Settings page's QA fixture for the project's server: the macOS app QA block's Project server group reads
+# The Settings page's QA fixture for the project's server: the Project server block reads
 # verification.dev_server below, which runs on Symphony's host.
 issues:
   provider: memory
@@ -29,7 +29,3 @@ verification:
     start_cmd: scripts/qa-server-start.sh
     health_check_url: "http://127.0.0.1:${SYMPHONY_VERIFICATION_PORT}/api/v1/state"
     health_timeout_ms: 600000
-auto_review:
-  playbooks:
-    macos_app:
-      appearance: light

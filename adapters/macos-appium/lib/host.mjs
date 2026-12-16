@@ -473,9 +473,12 @@ export async function executablePath(pid, runTool = run) {
 
 // The main screen's width in points: a screenshot's pixels over it is the screen's scale.
 export async function screenWidthPoints(runTool = run) {
-  const answer = await runTool("/usr/bin/osascript", ["-l", "JavaScript", "-e", "ObjC.import('AppKit'); $.NSScreen.mainScreen.frame.size.width"]).catch(() => "");
+  const answer = await runTool("/usr/bin/osascript", ["-l", "JavaScript", "-e", "ObjC.import('AppKit'); $.NSScreen.mainScreen.frame.size.width"]).catch((error) => {
+    throw new AdapterError("environment_fault", `the screen's width could not be read (osascript, NSScreen.mainScreen): ${String(error?.message ?? error).trim()}`);
+  });
   const width = Number(answer.trim());
-  return width > 0 ? width : null;
+  if (!(width > 0)) throw new AdapterError("environment_fault", `the screen's width could not be read: osascript answered ${JSON.stringify(answer.trim())} for NSScreen.mainScreen's width`);
+  return width;
 }
 
 export function kill(pid) {

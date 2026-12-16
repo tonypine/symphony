@@ -1886,7 +1886,7 @@ defmodule SymphonyElixir.Config.Schema do
     @fields [:artifact_max_bytes, :prompt_brief_enabled, :prompt_brief_max_tokens]
 
     embedded_schema do
-      field(:artifact_max_bytes, :integer, default: 26_214_400)
+      field(:artifact_max_bytes, :integer, default: 52_428_800)
       field(:prompt_brief_enabled, :boolean, default: true)
       field(:prompt_brief_max_tokens, :integer, default: 50_000)
     end

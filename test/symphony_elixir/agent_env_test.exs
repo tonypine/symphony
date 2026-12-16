@@ -221,6 +221,10 @@ defmodule SymphonyElixir.AgentEnvTest do
       assert {~c"SECRET", false} in result
     end
 
+    test "keeps where zsh writes its here-documents, which TMPDIR does not say" do
+      assert {~c"TMPPREFIX", ~c"/tmp/run/zsh"} in AgentEnv.build(%{"TMPDIR" => "/tmp/run", "TMPPREFIX" => "/tmp/run/zsh"})
+    end
+
     test "an override of a whitelisted var replaces it rather than listing it twice" do
       result = AgentEnv.build(%{"TMPDIR" => "/var/folders/T/"}, %{"TMPDIR" => "/tmp/symphony-qa-0123456789ab"})
 

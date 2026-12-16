@@ -152,14 +152,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
   }
   @operator_sections Map.merge(@operator_sections, @phase_sections)
 
-  # `auto_review.playbooks` is a free-form map of playbook kinds, one setting; these keys under it
-  # have a control in the app too (`SymphonyElixir.PlaybookSettings` checks them).
-  @playbook_key_paths ~w(
-    auto_review.playbooks.macos_app.appearance
-    auto_review.playbooks.macos_app.window_height
-    auto_review.playbooks.macos_app.window_width
-  )
-
   # The sections passed to their `Config.Schema` embed as they are: their keys are its fields.
   @schema_sections %{
     "github" => Schema.GitHub,
@@ -627,7 +619,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
   """
   @spec operator_key_paths() :: [String.t()]
   def operator_key_paths do
-    (Enum.flat_map(@allowed_keys, &operator_key_paths/1) ++ @playbook_key_paths) |> Enum.sort()
+    @allowed_keys |> Enum.flat_map(&operator_key_paths/1) |> Enum.sort()
   end
 
   @doc """

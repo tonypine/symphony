@@ -124,11 +124,13 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
       world.stopped.push(appPackage);
       world.running = false;
     },
+    launcherActivity: async () => ".LauncherActivity",
     startActivity: async (_emulator, appPackage, appActivity) => {
       world.started.push(`${appPackage}/${appActivity}`);
       world.running = true;
     },
     deviceShell: async (_emulator, args) => world.shell.push(args.join(" ")),
+    screenDensity: async () => 2.5,
     apksOf,
     installApks: async (_emulator, appPackage, apks) => world.installed.push([appPackage, ...apks]),
     uninstallPackages: async (_emulator, packages) => world.uninstalled.push(...packages),
@@ -185,10 +187,9 @@ test("start passes the launch arguments on the start intent, quoting one a shell
   assert.equal(world.sessions[1].capabilities["appium:optionalIntentArguments"], undefined, "a start without launch arguments sets none");
 });
 
-test("a target without a package and activity is invalid", async () => {
+test("a target without a package is invalid", async () => {
   const { driver, world } = await fixture();
   await assert.rejects(driver.start({ target: { bundle_id: "x" } }), (error) => error.code === "invalid_params");
-  await assert.rejects(driver.start({ target: { app_package: "x" } }), (error) => error.code === "invalid_params");
   assert.deepEqual(world.sessions, []);
 });
 
@@ -278,7 +279,7 @@ test("an element UiAutomator2 no longer finds is stale, as it reports it, and so
   const { driver, world } = await fixture();
   await driver.start({ target });
   const [save] = (await driver.find({ test_id: "save" })).elements;
-  const look = await driver.look({});
+  const look = await driver.look({ target: "screen" });
   const status = look.tree.children[0].children[0].children[2];
   assert.equal(status.test_id, "status");
   world.source = world.source.replace(/<android\.widget\.Button [^>]*\/>/, "").replace(":id/status", ":id/state");
@@ -289,12 +290,13 @@ test("an element UiAutomator2 no longer finds is stale, as it reports it, and so
 test("look writes the screenshot under the evidence directory, with the tree, whole or within an element", async () => {
   const { driver, evidenceDirectory } = await fixture();
   await driver.start({ target });
-  const look = await driver.look({});
-  assert.deepEqual([look.width, look.height], [1080, 2400]);
+  const look = await driver.look({ target: "screen" });
+  assert.deepEqual([look.picture_size, look.pixel_density], [{ width: 1080, height: 2400 }, 2.5]);
+  assert.deepEqual(look.frame, { x: 0, y: 0, width: 1080, height: 2400 });
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, look.picture))), { width: 1080, height: 2400 });
   assert.equal(look.tree.role, "window");
   const [items] = (await driver.find({ test_id: "items" })).elements;
-  const within = await driver.look({ within: items.handle, depth: 1 });
+  const within = await driver.look({ target: "screen", within: items.handle, depth: 1 });
   assert.deepEqual([within.tree.role, within.tree.children], ["list", undefined]);
   assert.throws(() => pngSize(Buffer.from("nope")), (error) => error.code === "adapter_fault");
 });
@@ -305,7 +307,7 @@ test("look within a found element finds its node by its place among the elements
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   world.rectsDiffer = true;
   world.finds = [];
-  const within = await driver.look({ within: last.handle });
+  const within = await driver.look({ target: "screen", within: last.handle });
   assert.equal(within.tree.name, "Item 30 & more");
   assert.deepEqual(world.finds, [['//*[@package="com.tonypine.symphony.qafixture" and @class="android.widget.TextView" and @text="Item 30 & more"]', null]]);
 });
@@ -352,7 +354,10 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   await driver.scroll({ target: { handle: items.handle }, y: 200 });
   assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "down", percent: 200 / 630, speed: 1000 }]);
   await driver.scroll({ target: { point: { x: 500, y: 500 } }, x: -1000 });
-  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, top: 450, width: 100, height: 100, direction: "left", percent: 1, speed: 1000 }]);
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { top: 450, height: 100, left: 500, width: 580, percent: 1, direction: "left", speed: 1000 }], "the finger goes right from the point, to the screen's edge");
+  // A scroll down by more than the old 100 px strip: the finger goes up from the point by all of it.
+  await driver.scroll({ target: { point: { x: 500, y: 900 } }, y: 525 });
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, width: 100, top: 375, height: 525, percent: 1, direction: "down", speed: 1000 }]);
 
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   assert.ok(!last.states.includes("visible"));
@@ -386,7 +391,7 @@ test("a reveal scrolls up to a row above the view, and an area with no resource-
   await driver.start({ target });
   const [first] = (await driver.find({ name: "Item 30 & more" })).elements;
   world.executed = [];
-  world.answers["mobile: scrollGesture"] = () => ((world.source = world.source.replace('bounds="[42,400][1038,365]" displayed="false"', 'bounds="[42,400][1038,526]" displayed="true"')), true);
+  world.answers["mobile: scrollGesture"] = () => ((world.source = world.source.replace('bounds="[42,400][1038,365]" displayed="false"', 'bounds="[42,410][1038,536]" displayed="true"')), true);
   await driver.scroll({ reveal: first.handle });
   assert.deepEqual(gesturesOf(world), [["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "up", percent: 0.75 }]]);
 });
@@ -415,6 +420,23 @@ test("a reveal whose area reaches its end before the row shows waits for the row
   };
   await driver.scroll({ reveal: last.handle });
   assert.equal(gesturesOf(world).length, 1, "one gesture reached the end; the row showed after it");
+});
+
+test("a row that shows by a sliver at the list's end is brought in whole", async () => {
+  const { driver, world } = await fixture();
+  world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', HIDDEN_BELOW);
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.executed = [];
+  const steps = [HIDDEN_BELOW, 'bounds="[42,1010][1038,1030]" displayed="true"', 'bounds="[42,904][1038,1030]" displayed="true"', 'bounds="[42,890][1038,1016]" displayed="true"'];
+  world.answers["mobile: scrollGesture"] = () => {
+    world.source = world.source.replace(steps[0], steps[1]);
+    steps.shift();
+    return true;
+  };
+  await driver.scroll({ reveal: last.handle });
+  assert.deepEqual(gesturesOf(world).map(([, { direction, percent }]) => [direction, percent]), [["down", 0.75], ["down", 0.2], ["down", 0.2]]);
+  assert.equal((await driver.read({ handle: last.handle })).element.frame.height, 126);
 });
 
 test("a reveal that never shows the element makes at most 20 gestures: not_found, not a wait", async () => {
@@ -532,6 +554,9 @@ test("a context menu is a long press; its entries come back as menu items", asyn
   const { items } = await driver.context_menu({ target: { handle: save.handle } });
   assert.deepEqual(world.executed.at(-1), ["mobile: longClickGesture", { elementId: `id:${SAVE}` }]);
   assert.deepEqual(items.map((item) => [item.role, item.text]), [["menuitem", "Copy"]]);
+
+  world.source = world.source.replace(/<android\.widget\.FrameLayout index="1"[\s\S]*?<\/android\.widget\.FrameLayout>/, "");
+  await assert.rejects(driver.context_menu({ target: { point: { x: 5, y: 6 } } }), (error) => error.code === "not_found" && /opened no menu/.test(error.message));
 });
 
 test("while a menu is open over the app, the app's elements are found, and earlier handles still read", async () => {
@@ -584,6 +609,13 @@ test("a scroll answers how far the content moved: the shift of the texts shown b
   assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 0 } }, "a list at its end moves nothing");
 });
 
+test("a target that names no activity starts the one its launcher opens, and relaunches it", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target: { app_package: target.app_package } });
+  await driver.relaunch();
+  assert.deepEqual(world.started.at(-1), `${target.app_package}/.LauncherActivity`);
+});
+
 test("relaunch stops the app and starts its activity again", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
@@ -598,7 +630,7 @@ test("status and stop go by the app's process, and answer while a call hangs", a
   assert.deepEqual(await driver.status({}), { state: "running" });
 
   world.hang = true;
-  await assert.rejects(driver.look({}), (error) => error.code === "timeout");
+  await assert.rejects(driver.look({ target: "screen" }), (error) => error.code === "timeout");
   assert.equal((await driver.status({})).state, "not_responding");
 
   world.running = false;
@@ -608,7 +640,7 @@ test("status and stop go by the app's process, and answer while a call hangs", a
   world.hang = false;
   assert.deepEqual(await driver.stop({}), { state: "stopped" });
   assert.equal(world.ended.length, 1);
-  await assert.rejects(driver.look({}), (error) => error.code === "app_crashed");
+  await assert.rejects(driver.look({ target: "screen" }), (error) => error.code === "app_crashed");
 });
 
 test("an app that does not start, or a session Appium refuses, is reported as such", async () => {

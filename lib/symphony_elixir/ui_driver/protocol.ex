@@ -38,6 +38,8 @@ defmodule SymphonyElixir.UiDriver.Protocol do
           :stale | :not_found | :timeout | :gap | :environment_fault | :app_crashed | :invalid_params | :adapter_fault
   @typedoc "An error as it reaches the QA tools: its code, the adapter's text, and the OS grant it lacks, if that is why."
   @type error :: %{required(:code) => error_code(), required(:detail) => String.t(), optional(:grant) => String.t()}
+  @typedoc "A variant tool: its method, the param that asks for it, the one value of it that does (nil: any), and its group."
+  @type variant :: %{method: method(), param: String.t(), value: String.t() | nil, group: String.t()}
   @type frame :: {:result, integer(), map()} | {:error, integer(), error()} | {:ended, ended()}
 
   @typedoc "How a relayed adapter ended, as its host agent says (the `$/ended` notification): its process's end and the last of its stderr."
@@ -84,12 +86,26 @@ defmodule SymphonyElixir.UiDriver.Protocol do
 
   @doc """
   The variants: a tool called with one param that is a capability of its own, such as
-  `ui_look.crop`, by name, with the method, the param and the group.
+  `ui_open.back`, by name, with the method, the param and the group, and the `value` of the param
+  when only that value asks for it (`ui_look.crop`: target `crop`), else nil.
   """
-  @spec variants() :: %{String.t() => %{method: method(), param: String.t(), group: String.t()}}
+  @spec variants() :: %{String.t() => variant()}
   def variants do
-    Map.new(@variants, fn {name, variant} -> {name, %{method: variant["method"], param: variant["param"], group: variant["group"]}} end)
+    Map.new(@variants, fn {name, variant} -> {name, %{method: variant["method"], param: variant["param"], value: variant["value"], group: variant["group"]}} end)
   end
+
+  @doc """
+  The variants a call of `method` with `params` asks for, sorted by name: those whose param has their `value`, or
+  for one with none, any value other than nil and false (the adapters' `toolsOf` reads a request's
+  params by the same rule).
+  """
+  @spec asked_variants(method(), map()) :: [String.t()]
+  def asked_variants(method, params) do
+    for {name, %{method: ^method} = variant} <- Enum.sort(variants()), asked?(variant.value, params[variant.param]), do: name
+  end
+
+  defp asked?(nil, given), do: given not in [nil, false]
+  defp asked?(value, given), do: given == value
 
   @doc "The closed list of error codes an adapter answers with."
   @spec error_codes() :: [error_code()]

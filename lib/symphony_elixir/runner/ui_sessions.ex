@@ -70,6 +70,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec call_tool_unkept(GenServer.server(), String.t(), map() | nil) :: UiTools.tool_result()
   def call_tool_unkept(server, name, arguments), do: GenServer.call(server, {:call_tool_unkept, name, arguments}, :infinity)
 
+  @doc "Symphony's own start of the pass's app (`SymphonyElixir.Runner.UiTools.start_app/2`)."
+  @spec start_app(GenServer.server(), map()) :: UiTools.tool_result()
+  def start_app(server, arguments), do: GenServer.call(server, {:start_app, arguments}, :infinity)
+
   @doc """
   The `qa_verdict` the agent recorded since the last take, read as `SymphonyElixir.QaAgent.Verdict.from_map/1`
   reads it, and forgets it: a stepped pass takes the review's verdict after its turn, and a verdict
@@ -146,6 +150,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
     {:reply, result, %{state | tools: tools}}
   end
 
+  def handle_call({:start_app, arguments}, _from, state) do
+    {result, tools} = UiTools.start_app(arguments, state.tools)
+    {:reply, result, %{state | tools: tools, app_started: state.app_started or started?(result)}}
+  end
+
   def handle_call({:call_tool, "qa_verdict", arguments}, _from, state) do
     case Verdict.from_map(arguments || %{}) do
       {:ok, result} ->
@@ -162,9 +171,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
     {result, tools} = UiTools.call(name, arguments, state.tools)
     {evidence, tools} = UiTools.take_evidence(tools)
     kept = if evidence != [], do: List.wrap(state.keep_evidence.(evidence)), else: []
-    started = state.app_started or (name == "ui_start_app" and result["success"] == true and not refused?(result))
+    started = state.app_started or (name == "ui_start_app" and started?(result))
     {:reply, result, %{state | tools: tools, evidence: state.evidence ++ kept, app_started: started}}
   end
+
+  defp started?(result), do: result["success"] == true and not refused?(result)
 
   # A start answered with an environment fault or a gap started nothing.
   defp refused?(%{"output" => output}) do

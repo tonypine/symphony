@@ -1,7 +1,7 @@
 // A desktop app's component catalog (target.catalog): a gallery lists its entries when its
 // executable runs with --entries (JSON: entries[].id, entries[].variations) and opens one when the
-// app launches with the catalog's launch_arguments, {component} and {state} filled, and draws one
-// with no window when its executable runs with draw_arguments, {component}, {state}, {width},
+// app launches with the catalog's launch_arguments, {component}, {state}, {width}, {height} and
+// {appearance} filled, and draws one with no window when its executable runs with draw_arguments, {component}, {state}, {width},
 // {appearance} and {out} filled: the pictures it writes into out are the answer.
 import { mkdtemp, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -9,7 +9,7 @@ import { AdapterError } from "./errors.mjs";
 
 const ENTRIES_TIMEOUT_MS = 30_000;
 const DRAW_TIMEOUT_MS = 120_000;
-const PLACEHOLDER = /\{(component|state|width|appearance|out)\}/g;
+const PLACEHOLDER = /\{(component|state|width|height|appearance|out)\}/g;
 
 export function catalogOf(target) {
   const catalog = target?.catalog;
@@ -18,9 +18,27 @@ export function catalogOf(target) {
   return catalog;
 }
 
-// The catalog's launch arguments for one entry.
-export function entryArguments(catalog, { component, state }) {
-  return catalog.launch_arguments.map((argument) => argument.replaceAll("{component}", component).replaceAll("{state}", state));
+// The catalog's launch arguments for one entry: its window's size and the appearance it opens in are
+// the call's, and a gallery that takes no appearance is refused, never opened in another.
+export function entryArguments(catalog, { component, state, window, appearance }) {
+  return filled("launch_args", catalog.launch_arguments, { component, state, width: window?.width, height: window?.height, appearance }, ["appearance"]);
+}
+
+// `given` with each placeholder filled; one with no value drops its argument and the flag before it.
+// Each of `required` must have a placeholder, or the gallery would pick that value itself.
+function filled(key, given, values, required) {
+  const missing = required.filter((name) => !given.some((argument) => argument.includes(`{${name}}`)));
+  if (missing.length > 0) throw new AdapterError("invalid_params", `the catalog's ${key} hold no ${missing.map((name) => `{${name}}`).join(" or ")}, so its gallery would pick it: name it there (.symphony/manifest.yml)`);
+  const filledIn = [];
+  for (const argument of given) {
+    const names = [...argument.matchAll(PLACEHOLDER)].map((match) => match[1]);
+    if (names.some((name) => values[name] === undefined || values[name] === null)) {
+      if (filledIn.length > 0 && filledIn[filledIn.length - 1].startsWith("-")) filledIn.pop();
+      continue;
+    }
+    filledIn.push(argument.replace(PLACEHOLDER, (_match, name) => String(values[name])));
+  }
+  return filledIn;
 }
 
 // The gallery's --entries answer as the protocol's entries.
@@ -47,20 +65,10 @@ export async function listEntries({ executable, environment, runTool }) {
   return entriesOf(answer);
 }
 
-// The catalog's draw arguments for one entry: a placeholder with no value given drops its argument
-// and the flag before it.
+// The catalog's draw arguments for one entry, at the call's width and appearance.
 export function drawArguments(catalog, values) {
   if (!catalog.draw_arguments) throw new AdapterError("not_found", "the catalog gives no draw_arguments: its gallery draws no entry without a window");
-  const drawn = [];
-  for (const argument of catalog.draw_arguments) {
-    const names = [...argument.matchAll(PLACEHOLDER)].map((match) => match[1]);
-    if (names.some((name) => values[name] === undefined || values[name] === null)) {
-      if (drawn.length > 0 && drawn[drawn.length - 1].startsWith("-")) drawn.pop();
-      continue;
-    }
-    drawn.push(argument.replace(PLACEHOLDER, (_match, name) => String(values[name])));
-  }
-  return drawn;
+  return filled("draw_args", catalog.draw_arguments, values, ["width", "appearance"]);
 }
 
 // Draws one entry with the gallery at executable into a new folder under evidenceDirectory and

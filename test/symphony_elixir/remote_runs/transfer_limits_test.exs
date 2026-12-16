@@ -13,8 +13,8 @@ defmodule SymphonyElixir.RemoteRuns.TransferLimitsTest do
     assert div((largest + 3) * 4, 3) + 4 + TransferLimits.envelope_bytes() > TransferLimits.body_max_bytes()
 
     # A smaller configured limit is kept as it is.
-    assert TransferLimits.artifact_max_bytes(26_214_400) == 26_214_400
-    assert TransferLimits.artifact_max_bytes() == 26_214_400
+    assert TransferLimits.artifact_max_bytes(52_428_800) == 52_428_800
+    assert TransferLimits.artifact_max_bytes() == 52_428_800
   end
 
   test "a long answer waits and keeps alive well under Cloudflare's 100 s" do

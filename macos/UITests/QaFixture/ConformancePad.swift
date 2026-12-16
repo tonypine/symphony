@@ -12,8 +12,8 @@ import AppKit
 // AppleInterfaceStyle its launch arguments gave, or none, and the system's own appearance (Dark or Light, read from
 // the global domain, past any argument). A text (`version`) reads the bundle's version and build, a button
 // (`check-update`) runs the fixture's updater (FixtureUpdater) and a text (`update-status`) reads what it did.
-// Launched on a gallery entry (`--open <component> --variation <state>`, GalleryEntries), a text (`catalog-entry`)
-// names it.
+// Launched on a gallery entry (`--open <component> --variation <state> --appearance light|dark`,
+// GalleryEntries), a text (`catalog-entry`) names it.
 final class ConformancePad: NSObject {
     let window: NSWindow
     let status = NSTextField(labelWithString: "Ready")

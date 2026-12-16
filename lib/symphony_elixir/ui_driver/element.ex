@@ -6,7 +6,7 @@ defmodule SymphonyElixir.UiDriver.Element do
   platform's roles to it, so `"AXButton"` or `"android.widget.Button"` is refused. `test_id` is
   the element's test id as the adapter resolved it (on web the attribute the target names,
   `accessibilityIdentifier` on macOS, `resource-id` on Android). `frame` is `{x, y, width, height}`
-  in screen points. `handle` is opaque and valid for one view generation: after the view changes
+  in px. `handle` is opaque and valid for one view generation: after the view changes
   it is `stale`. No field outside these crosses.
   """
 

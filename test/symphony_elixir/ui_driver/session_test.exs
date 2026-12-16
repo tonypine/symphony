@@ -33,19 +33,19 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
   describe "open/2" do
     test "says hello and keeps what the adapter said" do
       {fake, session} = open!([])
-      assert %{protocol: 3, adapter: "web-fake", version: "0.0.0", capabilities: %Capabilities{adapter: "web-fake"}} = Session.hello(session)
-      assert [{"hello", %{"protocol" => 3}}] = FakeAdapter.calls(fake)
+      assert %{protocol: 4, adapter: "web-fake", version: "0.0.0", capabilities: %Capabilities{adapter: "web-fake"}} = Session.hello(session)
+      assert [{"hello", %{"protocol" => 4}}] = FakeAdapter.calls(fake)
     end
 
     test "refuses at hello an adapter speaking protocol 1, whose finds have no limit, naming the protocol needed" do
       fake = FakeAdapter.scripted([hello(1)])
-      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 1; Symphony needs protocol 3: update the adapter"}} = Session.open(fake.connect)
+      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 1; Symphony needs protocol 4: update the adapter"}} = Session.open(fake.connect)
       assert [{"hello", _params}] = FakeAdapter.calls(fake)
     end
 
-    test "closes the session when the adapter speaks protocol 4" do
-      fake = FakeAdapter.scripted([hello(4)])
-      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 4; " <> _needed}} = Session.open(fake.connect)
+    test "closes the session when the adapter speaks a later protocol" do
+      fake = FakeAdapter.scripted([hello(5)])
+      assert {:error, {:protocol_mismatch, "the adapter speaks protocol 5; " <> _needed}} = Session.open(fake.connect)
       assert [{"hello", _params}] = FakeAdapter.calls(fake)
     end
 
@@ -100,7 +100,7 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
 
     test "bounds a call, drops its late answer and goes on" do
       {fake, session} = open!([{"look", {:later, 300, {:result, %{}}}}, @status_ok])
-      assert {:error, %{code: :timeout, detail: "the adapter did not answer look within 100 ms"}} = Session.call(session, "look", %{}, 100)
+      assert {:error, %{code: :timeout, detail: "the adapter did not answer look within 100 ms"}} = Session.call(session, "look", %{"target" => "window"}, 100)
       Process.sleep(300)
       assert {:ok, %{"state" => "running"}} = Session.call(session, "status", %{}, 1_000)
       assert FakeAdapter.cancels(fake) == [2], "the adapter is told to run no more of the call it was given up on"

@@ -5,7 +5,7 @@ defmodule Mix.Tasks.UiAdapters.ConformanceTest do
   alias SymphonyElixir.UiDriver.FakeAdapter
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 
-  @environment ~w(UI_ADAPTER UI_ADAPTER_DIRECTORY UI_ADAPTER_FIXTURE)
+  @environment ~w(UI_ADAPTER UI_ADAPTER_DIRECTORY UI_ADAPTER_FIXTURE UI_PRODUCT UI_SKIPPED_TOOLS)
 
   setup do
     directory = Path.join(System.tmp_dir!(), "ui-adapters-#{System.unique_integer([:positive])}")
@@ -38,6 +38,12 @@ defmodule Mix.Tasks.UiAdapters.ConformanceTest do
     Conformance.run(["web-fake", "--fixture", "data-cy", "--adapters-directory", directory])
     assert_receive {:ran, _args}
     assert System.get_env("UI_ADAPTER_FIXTURE") == "data-cy"
+  end
+
+  test "with a product, runs every QA tool on it instead of the protocol's cases", %{directory: directory} do
+    Conformance.run(["web-fake", "--product", "mac-app", "--skip", "ui_install,ui_update_feed", "--adapters-directory", directory])
+    assert_receive {:ran, ["test/ui_adapters/conformance", "--include", "ui_tools_exercise" | _order]}
+    assert {System.get_env("UI_PRODUCT"), System.get_env("UI_SKIPPED_TOOLS")} == {"mac-app", "ui_install,ui_update_feed"}
   end
 
   test "refuses a name that is not <platform>-<tool>, or no name" do

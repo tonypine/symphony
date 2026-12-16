@@ -138,11 +138,12 @@ Write your answer as one JSON object and nothing else:
       {"id": "<as above>", "kind": "outcome" or "evidence", "statement": "<what is gone>", "type": "removed",
        "search": "<one line of text, searched as written>", "path": "<optional: the repo-relative path to search under>"},
       {"id": "<as above>", "kind": "outcome" or "evidence", "statement": "<the screen and its design>", "type": "design_match",
-       "story": "<optional Gallery story id>"},
+       "story": "<optional Gallery story id>",
+       "setting": <optional: as a qa_step's, the window and the appearance the screen is judged in>},
       {"id": "<as above>", "kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step",
        "state": "<the app state it needs>", "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
-                   "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},
+                   "window": {"width": <whole px, 320 to 8192>, "height": <whole px, 320 to 8192>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
        "part": "<the client of the repository's map it drives>", "platform": "<one of that client's platforms>"}
     ],
@@ -153,6 +154,10 @@ Write your answer as one JSON object and nothing else:
   <and each other field of What you can do that you use: "move", "route", "hold", "waive", "prove", "tree", "steer", "stop", "ask_person">
 }
 
+A new check names its `window` and its `appearance`, for neither has a default: take the size from the
+`window_sizes` its client's part lists on the `map` (its `minimum` unless the check is about another),
+and the appearance from that part's `appearances`. A client that lists no `appearances` takes none, and a
+phone takes no `window`.
 A QA check you keep by its `id` keeps the `setting` and `walked_on` the facts show on it when you
 leave them out; a new QA check gives both, in the shapes above (a repo-relative path is never
 absolute and holds no `~`, `./` or `..`), and, when the plan names `parts` of the repository's map,

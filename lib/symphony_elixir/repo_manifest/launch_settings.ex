@@ -67,6 +67,14 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
     end
   end
 
+  @doc "Whether the product declares the appearance it starts in."
+  @spec appearance?(Product.t()) :: boolean()
+  def appearance?(%Product{} = product), do: Map.has_key?(settings(product), "appearance")
+
+  @doc "What the product declares its appearance to be, in words: the values it takes."
+  @spec appearance_choices(Product.t()) :: String.t()
+  def appearance_choices(%Product{} = product), do: "#{product.name} takes #{takes(settings(product)["appearance"])}"
+
   defp takes(%{values: %{} = values}), do: "one of " <> Enum.map_join(Enum.sort(Map.keys(values)), ", ", &"`#{&1}`")
   defp takes(%{pattern: pattern}) when is_binary(pattern), do: "a value matching `#{pattern}`"
   defp takes(%{directory: directory}), do: "the name of a folder under `#{directory}`"

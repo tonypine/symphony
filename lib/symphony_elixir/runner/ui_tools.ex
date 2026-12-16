@@ -37,8 +37,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   their bytes and MIME type, as the adapter may run on another host.
 
   A tool's target may be a locator, as `ui_find` takes it: Symphony finds it and acts on the one
-  match, else the one visible match (more is `invalid_params`, none `not_found`). An action given
-  `look: true` answers the view it left too (`view`, a shallow `ui_look`, kept as evidence).
+  match, else the one visible match (more is `invalid_params`, none `not_found`). Every picture says
+  what it shows, with no default (`SymphonyElixir.Runner.UiPictureTarget`): `ui_look` takes a
+  `target`, and an action given `look`, the same choice, answers the view it left too (`view`, a
+  shallow `ui_look`, kept as evidence). Arguments no schema would explain (a picture with no target,
+  a `ui_find` or `ui_wait_for` that names no element) are refused in words, with a call that works.
   A tool that raises answers a failed call
   (`tool_failed`); it never ends the run.
 
@@ -59,8 +62,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   """
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product}
-  alias SymphonyElixir.Runner.AppEnvironment
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
+  alias SymphonyElixir.Runner.{AppEnvironment, UiPictureTarget}
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -72,14 +75,26 @@ defmodule SymphonyElixir.Runner.UiTools do
   @methods_by_tool Map.new(Protocol.methods(), &{Protocol.tool(&1), &1})
   @passed_through ~w(ui_find ui_click ui_type ui_key ui_scroll ui_read ui_drag ui_hover ui_context_menu ui_resize
                      ui_appearance ui_requests ui_menu_bar ui_device ui_sample ui_update_feed ui_dialog ui_select ui_tabs)
-  @variants_by_method Protocol.variants() |> Enum.group_by(fn {_name, variant} -> variant.method end, fn {name, variant} -> {variant.param, name} end)
   @locator_fields ~w(role name test_id text within)
+  @element_states ~w(enabled selected focused expanded checked visible)
+  @wait_fields ~w(state absent timeout_ms)
   # The params a passed-through tool takes a target in, and the tools that act on the app, which
-  # answer the view they leave when asked (look: true).
+  # answer the view they leave when asked (look: what its picture shows).
   @target_params ~w(target from to)
   @acting_tools ~w(ui_click ui_type ui_key ui_scroll ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_device ui_dialog ui_select ui_tabs)
+  # The ways ui_scroll scrolls, one a call, each with the fields that ask for it.
+  @scroll_ways [["x", "y"], ["lines"], ["to"], ["reveal"]]
+  @scroll_usage "Give `target` (a locator, a handle or a point) with one of: `lines`, a mouse wheel's steps, down when positive; " <>
+                  "`x` or `y` or both, in px; `to`, top or bottom. Or `reveal` alone, a handle to bring into view. " <>
+                  ~s|For example ui_scroll {"target":{"test_id":"items"},"lines":5}, or ui_scroll {"target":{"test_id":"items"},"to":"bottom"}.|
+  @appearance_missing "`settings` names no `appearance`: the app declares it, and there is no default."
   @shallow_depth 4
-  @kept_file_max_bytes 10_000_000
+  # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
+  @max_side 16_384
+  # The largest file Symphony keeps by default (`ledger.artifact_max_bytes`): a picture of a whole
+  # 5120 by 2880 screen is 14 to 19 MB. What the ledger's own limit refuses is set aside with its
+  # reason (`SymphonyElixir.PhaseSteps.RemoteSink`).
+  @kept_file_max_bytes 52_428_800
   @picture_extensions ~w(.png .jpg .jpeg .gif)
   @call_timeout_ms 30_000
   # An install copies and registers an app (and may start a feed); a followed relaunch waits for
@@ -98,6 +113,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   @wait_default_ms 10_000
   @wait_max_ms 60_000
   @wait_poll_ms 250
+  @appearances ~w(light dark)
+  # How long a started app has to show the window it is sized by.
+  @window_wait_ms 15_000
   @log_lines 200
 
   @typedoc "What the MCP server takes from a tool: its JSON `output` and whether it `success`ed."
@@ -152,7 +170,9 @@ defmodule SymphonyElixir.Runner.UiTools do
             head_tree: nil,
             call_timeout_ms: @call_timeout_ms,
             wait_poll_ms: @wait_poll_ms,
+            window_wait_ms: @window_wait_ms,
             sessions: %{},
+            windows: %{},
             current: nil,
             primary: nil,
             environments: %{},
@@ -170,7 +190,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `call_timeout_ms`, `wait_poll_ms`, `app_options` (more options for
+  default), `call_timeout_ms`, `wait_poll_ms`, `window_wait_ms`, `app_options` (more options for
   `AppEnvironment.start/2`), `services_fault` (why the host could not start the run's
   `app.services`, nil when it did or there were none) and `subjects` (the products the change
   reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none: any the manifest
@@ -196,7 +216,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       services_fault: Keyword.get(options, :services_fault),
       head_tree: Keyword.get(options, :head_tree, &read_head_tree/1),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
-      wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms)
+      wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
+      window_wait_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms)
     }
   end
 
@@ -225,6 +246,17 @@ defmodule SymphonyElixir.Runner.UiTools do
         do: run_guarded(name, arguments || %{}, state),
         else: {{:error, "not_found", "#{name} is not a QA tool"}, state}
 
+    {tool_result(body), state}
+  end
+
+  @doc """
+  Symphony's own start of the app (`ui_start_app`'s `arguments`), to see that it starts or to reach
+  its catalog: a window or an appearance it does not name is left to the app, as when a person opens
+  it. An agent opens the app to look at it, and `ui_start_app` refuses one that does not name them.
+  """
+  @spec start_app(map(), t()) :: {tool_result(), t()}
+  def start_app(arguments, state) do
+    {body, state} = run_guarded(:start_app, arguments, state)
     {tool_result(body), state}
   end
 
@@ -302,32 +334,53 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   ## The tools
 
-  defp run(tool, arguments, state) when tool in @passed_through do
-    method = Map.fetch!(@methods_by_tool, tool)
-    {look?, arguments} = Map.pop(arguments, "look")
+  # The mode asked for is the one the app shows: an app started with an `appearance` launch setting
+  # keeps it whatever the system's is, so it is started again in the mode, its other settings kept.
+  defp run("ui_appearance", arguments, state) do
+    action = Map.drop(arguments, ~w(look crop))
 
-    look? = look? == true and tool in @acting_tools
-    on_current(state, tool, variants_of(method, arguments), &act(&2, &1, method, arguments, look?))
+    case UiPictureTarget.read("ui_appearance", "look", arguments) do
+      {:ok, picture} ->
+        on_current(state, "ui_appearance", Protocol.asked_variants("appearance", action), fn entry, state ->
+          set_appearance(state, entry, action, picture)
+        end)
+
+      {:error, detail} ->
+        {{:error, "invalid_params", detail}, state}
+    end
   end
+
+  defp run(tool, arguments, state) when tool in @acting_tools do
+    action = Map.drop(arguments, ~w(look crop))
+
+    with {:ok, picture} <- UiPictureTarget.read(tool, "look", arguments),
+         nil <- if(tool == "ui_scroll", do: scroll_problem(action)) do
+      pass_through(tool, action, picture, state)
+    else
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+      problem -> {{:error, "invalid_params", problem}, state}
+    end
+  end
+
+  defp run("ui_find", arguments, state) do
+    case locator_problem("ui_find", arguments, []) do
+      nil -> pass_through("ui_find", arguments, nil, state)
+      detail -> {{:error, "invalid_params", detail}, state}
+    end
+  end
+
+  defp run(tool, arguments, state) when tool in @passed_through, do: pass_through(tool, arguments, nil, state)
 
   defp run("ui_relaunch", arguments, state) do
     timeout_ms = if arguments["follow_update"], do: (arguments["wait_seconds"] || @follow_wait_default_s) * 1_000 + @follow_slack_ms
 
-    on_current(state, "ui_relaunch", variants_of("relaunch", arguments), fn entry, state ->
-      state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry)
+    on_current(state, "ui_relaunch", Protocol.asked_variants("relaunch", arguments), fn entry, state ->
+      state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry) |> sized_again(entry)
     end)
   end
 
-  defp run("ui_start_app", arguments, state) do
-    with {:ok, product} <- primary_product(arguments, state),
-         {:ok, picks, launch} <- launch_settings(state, product, arguments),
-         {:ok, _entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch}) do
-      {{:ok, result}, %{state | primary: product.name, current: product.name}}
-    else
-      {:error, code, detail} -> {{:error, code, detail}, state}
-      {:halt, body, state} -> {body, state}
-    end
-  end
+  defp run("ui_start_app", arguments, state), do: start_app(arguments, state, &opening/3)
+  defp run(:start_app, arguments, state), do: start_app(arguments, state, &opening_left_to_app/3)
 
   defp run("ui_stop_app", _arguments, state) do
     {stopped, state} = stop_everything(state)
@@ -343,6 +396,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     end)
   end
 
+  defp run("ui_open", arguments, state) when (is_map_key(arguments, "route") or is_map_key(arguments, "back")) and (is_map_key(arguments, "window") or is_map_key(arguments, "appearance")) do
+    {{:error, "invalid_params", "ui_open takes `window` and `appearance` for a catalog entry alone: a route or `back` keeps the ones the app is open in. Nothing was opened."}, state}
+  end
+
   defp run("ui_open", %{"route" => route}, state) when is_binary(route) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
@@ -353,7 +410,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_open", %{"component" => component, "state" => entry_state} = arguments, state) when is_binary(component) and is_binary(entry_state) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      primary -> open_catalog(state, primary, Map.get(arguments, "catalog"), %{"component" => component, "state" => entry_state})
+      primary -> open_catalog(state, primary, arguments)
     end
   end
 
@@ -364,12 +421,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_open", _arguments, state), do: {{:error, "invalid_params", "ui_open takes a route, a component and a state, or back"}, state}
 
   defp run("ui_look", arguments, state) do
-    on_current(state, "ui_look", variants_of("look", arguments), fn entry, state ->
-      case request(state, entry, "look", look_params(arguments)) do
-        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, entry, look)}
-        other -> other
-      end
-    end)
+    case UiPictureTarget.read("ui_look", "target", arguments) do
+      {:ok, picture} -> look(Map.merge(arguments, picture), state)
+      {:error, detail} -> {{:error, "invalid_params", detail}, state}
+    end
   end
 
   defp run("ui_keep_file", %{"path" => path}, state) when is_binary(path), do: keep_agent_file(state, path)
@@ -394,21 +449,20 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_catalog_draw", arguments, state) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      primary -> on_catalog(state, primary, {"ui_catalog_draw", Map.get(arguments, "catalog")}, "catalog_draw", Map.delete(arguments, "catalog"))
+      primary -> draw_entry(state, primary, arguments)
     end
   end
 
   defp run("ui_install", arguments, state) do
-    on_current(state, "ui_install", variants_of("install", arguments), fn entry, state -> install(state, entry, arguments) end)
+    variants = Protocol.asked_variants("install", arguments)
+    on_current(state, "ui_install", variants, &install(&2, &1, arguments))
   end
 
   defp run("ui_wait_for", arguments, state) do
-    timeout_ms = arguments |> Map.get("timeout_ms", @wait_default_ms) |> bounded_wait()
-    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms}
-
-    on_current(state, "ui_wait_for", [], fn entry, state ->
-      wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
-    end)
+    case locator_problem("ui_wait_for", arguments, @wait_fields) do
+      nil -> wait_for_element(arguments, state)
+      detail -> {{:error, "invalid_params", detail}, state}
+    end
   end
 
   defp run("ui_measure", %{"handles" => [_ | _] = handles}, state) do
@@ -426,7 +480,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     case Enum.reduce_while(paths, {:ok, []}, &add_upload_file(state, &1, &2)) do
       {:ok, files} ->
         params = Map.put(destination, "files", Enum.reverse(files))
-        on_current(state, "ui_upload", variants_of("upload", params), &act(&2, &1, "upload", params, false))
+        on_current(state, "ui_upload", Protocol.asked_variants("upload", params), &act(&2, &1, "upload", params, nil))
 
       {:error, code, detail} ->
         {{:error, code, detail}, state}
@@ -436,15 +490,260 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_upload", _arguments, state),
     do: {{:error, "invalid_params", "ui_upload takes from: 1 to #{@max_upload_files} files in the workspace, and a target to give them to, else they go to the device's Downloads"}, state}
 
-  defp act(state, entry, method, arguments, look?) do
+  defp pass_through(tool, arguments, picture, state) do
+    method = Map.fetch!(@methods_by_tool, tool)
+    on_current(state, tool, Protocol.asked_variants(method, arguments), &act(&2, &1, method, arguments, picture))
+  end
+
+  defp look(arguments, state) do
+    on_current(state, "ui_look", Protocol.asked_variants("look", arguments), fn entry, state ->
+      case request(state, entry, "look", look_params(arguments)) do
+        {{:ok, look}, state} -> {{:ok, look}, keep_look(state, entry, look)}
+        other -> other
+      end
+    end)
+  end
+
+  # Why a call names no element to look for, with the calls that do; nil when it names one.
+  defp locator_problem(tool, arguments, other_fields) do
+    unknown = Map.keys(arguments) -- (@locator_fields ++ other_fields)
+    named = Enum.filter(~w(role name test_id text), &(is_binary(arguments[&1]) and arguments[&1] != ""))
+
+    problem =
+      cond do
+        unknown != [] -> "#{tool} takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
+        named == [] -> "#{tool} was not told which element."
+        arguments["state"] not in [nil | @element_states] -> "`state` is #{Jason.encode!(arguments["state"])}, not one of #{Enum.join(@element_states, ", ")}."
+        true -> nil
+      end
+
+    if problem, do: "#{problem} #{locator_usage(tool)}"
+  end
+
+  # Why a scroll's arguments say no one way to scroll, with the calls that do; nil when they do
+  # (protocol.schema.json, scroll_params).
+  defp scroll_problem(arguments) do
+    ways = Enum.filter(@scroll_ways, fn fields -> Enum.any?(fields, &Map.has_key?(arguments, &1)) end)
+
+    problem =
+      case {Map.keys(arguments) -- ["target" | List.flatten(@scroll_ways)], ways} do
+        {[_ | _] = unknown, _ways} -> "ui_scroll takes no #{Enum.map_join(unknown, ", ", &"`#{&1}`")}."
+        {[], []} -> "ui_scroll was not told how far to scroll."
+        {[], [_one, _other | _more]} -> "ui_scroll takes one way to scroll a call, and was given #{length(ways)}."
+        {[], [way]} -> scroll_way_problem(way, arguments)
+      end
+
+    if problem, do: "#{problem} #{@scroll_usage}"
+  end
+
+  defp scroll_way_problem(["reveal"], %{"target" => _target}), do: "ui_scroll takes no `target` with `reveal`: the element is the handle to show."
+  defp scroll_way_problem(["reveal"], _arguments), do: nil
+  defp scroll_way_problem(["to"], %{"to" => edge}) when edge not in ["top", "bottom"], do: "`to` is #{Jason.encode!(edge)}, not top or bottom."
+  defp scroll_way_problem(_way, %{"target" => _target}), do: nil
+  defp scroll_way_problem(_way, _arguments), do: "`target` is missing: it is where to scroll."
+
+  # `opening` reads what the app is opened in from the product, the arguments and the settings picked.
+  defp start_app(arguments, state, opening) do
+    with {:ok, product} <- primary_product(arguments, state),
+         {:ok, picks, launch} <- launch_settings(state, product, arguments),
+         {:ok, window} <- opening.(product, arguments, picks),
+         {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch, window}) do
+      open_at(%{state | primary: product.name, current: product.name}, entry, result, window)
+    else
+      {:error, code, detail} -> {{:error, code, detail}, state}
+      {:halt, body, state} -> {body, state}
+    end
+  end
+
+  # How whoever starts the app opens it: the size of its window, when it has one of its own, and the
+  # appearance, when it declares one. Neither has a default, so a call without is refused before
+  # anything starts, with what to choose from.
+  defp opening(product, arguments, picks) do
+    window = opening_window(product, arguments)
+    unnamed_appearance = LaunchSettings.appearance?(product) and not Map.has_key?(picks, "appearance")
+
+    case {window, unnamed_appearance} do
+      {{:ok, _size}, false} -> window
+      {{:ok, _size}, true} -> {:error, "invalid_params", refused_opening(product, arguments, [@appearance_missing])}
+      {{:error, problem}, true} -> {:error, "invalid_params", refused_opening(product, arguments, [problem, @appearance_missing])}
+      {{:error, problem}, false} -> {:error, "invalid_params", refused_opening(product, arguments, [problem])}
+    end
+  end
+
+  defp opening_left_to_app(_product, %{} = arguments, _picks) when not is_map_key(arguments, "window"), do: {:ok, nil}
+
+  defp opening_left_to_app(product, arguments, _picks) do
+    case opening_window(product, arguments) do
+      {:error, problem} -> {:error, "invalid_params", refused_opening(product, arguments, [problem])}
+      window -> window
+    end
+  end
+
+  defp opening_window(product, arguments) do
+    cond do
+      WindowSizes.window?(product) -> WindowSizes.resolve(product, arguments["window"])
+      is_nil(arguments["window"]) -> {:ok, nil}
+      true -> {:error, "#{product.name} has no window of its own to size, so it takes no `window`."}
+    end
+  end
+
+  defp refused_opening(product, arguments, problems) do
+    sizes = if WindowSizes.window?(product) and problems != [@appearance_missing], do: [WindowSizes.choices(product)], else: []
+    settings = if @appearance_missing in problems, do: ["Its launch settings: #{product |> LaunchSettings.describe() |> Enum.join("; ")}."], else: []
+    Enum.join(problems ++ ["Nothing was started."] ++ sizes ++ settings ++ ["For example ui_start_app #{Jason.encode!(opening_example(product, arguments))}."], " ")
+  end
+
+  # The call as it was made, with what it lacked or had wrong.
+  defp opening_example(product, arguments) do
+    window =
+      case {WindowSizes.window?(product), opening_window(product, arguments)} do
+        {false, _size} -> nil
+        {true, {:ok, _size}} -> arguments["window"]
+        {true, _wrong} -> WindowSizes.example(product)
+      end
+
+    settings =
+      if LaunchSettings.appearance?(product),
+        do: Map.put_new(Map.get(arguments, "settings", %{}), "appearance", "light"),
+        else: Map.get(arguments, "settings")
+
+    %{"product" => product.name} |> put_present("window", window) |> put_present("settings", settings)
+  end
+
+  # The app at the size asked, before the start answers: the answer's `window` is the size it really
+  # has, beside the size asked when the app or the screen did not give it. An app may answer before it
+  # shows its window, so one that cannot be sized yet is asked again.
+  defp open_at(state, %{product: %{platform: :web}}, result, nil) do
+    {{:ok, Map.put(result, "window_note", "no size was named, so the page has the size of the browser's own window: the browser's choice, not Symphony's")}, state}
+  end
+
+  defp open_at(state, _entry, result, nil), do: {{:ok, result}, state}
+
+  defp open_at(state, entry, result, size) do
+    case Capabilities.status(entry.capabilities, "ui_resize") do
+      {:unsupported, reason} -> {{:ok, Map.put(result, "window_note", "the window has the size the app opens at: #{reason}")}, state}
+      _sizes -> open_at(state, entry, result, size, System.monotonic_time(:millisecond) + state.window_wait_ms)
+    end
+  end
+
+  defp open_at(state, entry, result, {width, height} = size, deadline) do
+    case request(state, entry, "resize", %{"width" => width, "height" => height}) do
+      {{:ok, %{"width" => ^width, "height" => ^height} = window}, state} ->
+        {{:ok, Map.put(result, "window", window)}, sized(state, entry, window)}
+
+      {{:ok, window}, state} ->
+        asked = %{"width" => width, "height" => height}
+        note = "the window could not take the size asked, #{width}x#{height} px: it is #{window["width"]}x#{window["height"]}"
+        {{:ok, Map.merge(result, %{"window" => window, "window_asked" => asked, "window_note" => note})}, sized(state, entry, window)}
+
+      {{:error, code, detail}, state} ->
+        if code != "app_crashed" and System.monotonic_time(:millisecond) < deadline do
+          Process.sleep(state.wait_poll_ms)
+          open_at(state, entry, result, size, deadline)
+        else
+          {{:error, code, "#{entry.product.name} started, and its window could not be made #{width}x#{height} px: #{detail}"}, state}
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp sized(state, entry, %{"width" => width, "height" => height}), do: %{state | windows: Map.put(state.windows, entry.product.name, {width, height})}
+
+  # An app started again opens at the size it picks itself: it is given the one it had, the last the
+  # pass asked for, before anything looks at it.
+  defp sized_again({{:ok, result}, state} = answer, %{product: product} = entry) do
+    case state.windows[product.name] do
+      nil -> answer
+      size -> open_at(state, entry, result, size)
+    end
+  end
+
+  defp sized_again(failed, _entry), do: failed
+
+  # An install starts again an app that runs, and leaves a stopped one as it is. What goes wrong
+  # with the app after it is answered as such, saying the install itself was done.
+  defp sized_unless_stopped({{:ok, %{"installed" => build}} = answer, state}, entry) do
+    case request(state, entry, "status", %{}) do
+      {{:ok, %{"state" => "stopped"}}, state} -> {answer, state}
+      {{:ok, %{"state" => "crashed"} = status}, state} -> {{:error, "app_crashed", crashed_after_install(build, entry, status)}, state}
+      {{:ok, _running_or_not_responding}, state} -> {answer, state} |> sized_again(entry) |> after_install(build)
+      failed -> after_install(failed, build)
+    end
+  end
+
+  defp sized_unless_stopped(failed, _entry), do: failed
+
+  defp crashed_after_install(build, entry, status) do
+    "#{build} is installed, and #{entry.product.name} is not running: #{status["detail"]}. ui_app_status gives its crash reports, ui_relaunch starts it."
+  end
+
+  defp after_install({{:error, code, detail}, state}, build), do: {{:error, code, "#{build} is installed, and then: #{detail}"}, state}
+  defp after_install(answer, _build), do: answer
+
+  defp set_appearance(state, %{product: product} = entry, action, picture) do
+    mode = action["mode"]
+
+    with %{"appearance" => started_in} = settings when started_in != mode <- state.launched[product.name],
+         picks = Map.put(settings, "appearance", mode),
+         {:ok, launch} <- LaunchSettings.resolve(product, picks, state.workspace) do
+      case start_again(state, entry, {picks, launch, state.windows[product.name]}) do
+        {:ok, _entry, started, state} -> state |> open_at(entry, started, state.windows[product.name]) |> then_appearance(entry, action, picture)
+        {:halt, body, state} -> {body, state}
+      end
+    else
+      _shown_already_or_not_a_mode -> act(state, entry, "appearance", action, picture)
+    end
+  end
+
+  defp then_appearance({{:ok, _started}, state}, entry, action, picture), do: state |> act(entry, "appearance", action, picture) |> with_restart(action["mode"])
+  defp then_appearance(failed, _entry, _action, _picture), do: failed
+
+  defp with_restart({{:ok, result}, state}, mode) do
+    {{:ok, Map.put(result, "restarted", "the app was started again with the launch setting appearance #{mode}: it is on its first page, and earlier handles are stale")}, state}
+  end
+
+  defp with_restart(failed, _mode), do: failed
+
+  defp locator_usage(tool) do
+    "#{tool} takes at least one of `role`, `name`, `test_id` and `text` (an element matches all of those given)" <>
+      ", and `within`, a handle, to search inside one element" <> usage_of(tool)
+  end
+
+  defp usage_of("ui_find"), do: ~s|. For example ui_find {"test_id":"save"}, or ui_find {"role":"button","name":"Save"}.|
+
+  defp usage_of("ui_wait_for") do
+    "; with it, `state` (#{Enum.join(@element_states, ", ")}; visible by default) or `absent`: true for an element to be gone, and `timeout_ms`, at most #{@wait_max_ms}. " <>
+      "It waits for an element, never for a time to pass. " <>
+      ~s|For example ui_wait_for {"test_id":"save","state":"enabled"}, or ui_wait_for {"text":"Loading","absent":true,"timeout_ms":20000}.|
+  end
+
+  defp wait_for_element(arguments, state) do
+    timeout_ms = arguments |> Map.get("timeout_ms", @wait_default_ms) |> bounded_wait()
+    condition = %{locator: Map.take(arguments, @locator_fields), state: arguments["state"] || "visible", absent: arguments["absent"] == true, timeout_ms: timeout_ms}
+
+    on_current(state, "ui_wait_for", [], fn entry, state ->
+      wait_for(state, entry, condition, System.monotonic_time(:millisecond) + timeout_ms)
+    end)
+  end
+
+  defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         {{:ok, _result}, _state} = answer <- state |> request(entry, method, params) |> keep_report(entry) do
-      if look?, do: with_view(answer, entry), else: answer
+         acted = state |> request(entry, method, params) |> keep_report(entry),
+         {{:ok, result}, state} <- after_action(acted, entry, method) do
+      if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
       {:answer, body, state} -> {body, state}
       failed -> failed
     end
   end
+
+  # A resize's answer is the size the window has from then on, and an adapter may start the app again
+  # to show it in another appearance.
+  defp after_action({{:ok, size} = answer, state}, entry, "resize"), do: {answer, sized(state, entry, size)}
+  defp after_action(answer, entry, "appearance"), do: sized_again(answer, entry)
+  defp after_action(answer, _entry, _method), do: answer
 
   # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
   # it finds: the one match, else the one visible match. More is ambiguous and answers
@@ -486,10 +785,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # An action's answer with the view it left (look: true): a look as ui_look takes it, kept as
-  # evidence; a look that fails is said, the action's answer kept.
-  defp with_view({{:ok, result}, state}, entry) do
-    case request(state, entry, "look", look_params(%{})) do
+  # An action's answer with the view it left: a look at what `picture` names, as ui_look takes it,
+  # kept as evidence; a look that fails is said, the action's answer kept.
+  defp with_view({{:ok, result}, state}, entry, picture) do
+    case request(state, entry, "look", look_params(picture)) do
       {{:ok, look}, state} -> {{:ok, Map.put(result, "view", look)}, keep_look(state, entry, look)}
       {failed, state} -> {{:ok, Map.put(result, "view", failed |> tool_result() |> Map.fetch!("output") |> Jason.decode!())}, state}
     end
@@ -502,12 +801,6 @@ defmodule SymphonyElixir.Runner.UiTools do
       nil -> no_session(state)
       entry -> on_session(state, entry, tool, variants, action)
     end
-  end
-
-  # The variants a call asks for: those whose param it gives, with a value other than false (the
-  # adapters' `toolsOf` reads a request's params by the same rule).
-  defp variants_of(method, arguments) do
-    for {param, variant} <- Map.get(@variants_by_method, method, []), arguments[param] not in [nil, false], do: variant
   end
 
   defp no_session(state), do: {{:error, "no_session", "No app is started in this pass: call ui_start_app first."}, state}
@@ -542,7 +835,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The tool a gap the adapter answers is of: the first variant the request asks for that the adapter
   # does not declare supported, else the method's own tool.
   defp adapter_gap(entry, method, params, reason) do
-    tool = Enum.find(variants_of(method, params), Protocol.tool(method), &(Capabilities.status(entry.capabilities, &1) != :supported))
+    tool = Enum.find(Protocol.asked_variants(method, params), Protocol.tool(method), &(Capabilities.status(entry.capabilities, &1) != :supported))
     %{"gap" => tool, "adapter" => entry.adapter, "reason" => reason}
   end
 
@@ -643,7 +936,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A live session is asked its status, when it was started in the settings asked for; otherwise
   # the app environment starts, a session opens and the adapter starts the app from the product's
   # target, in those settings. A session that ended (its adapter gone) is closed and replaced.
-  defp start_session(state, product, catalog, {picks, launch} \\ {%{}, nil}) do
+  defp start_session(state, product, catalog, {picks, _launch, _window} = opening \\ {%{}, nil, nil}) do
     state = drop_ended_session(state, product)
     entry = state.sessions[product.name]
 
@@ -660,12 +953,30 @@ defmodule SymphonyElixir.Runner.UiTools do
         with {:ok, state} <- start_environment(state, product),
              {:ok, app_path, state} <- dropping_environment(target_build(state, product), product, fresh?),
              {:ok, entry, state} <- dropping_environment(open_entry(state, product), product, fresh?) do
-          target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
-          state = %{state | launched: Map.put(state.launched, product.name, picks)}
-          state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
+          start_app(state, entry, catalog, app_path, opening)
         end
     end
   end
+
+  # The app of a live session stopped and started in other launch settings, its environment kept.
+  defp start_again(state, %{product: product} = entry, opening) do
+    with {:ok, app_path, state} <- target_build(state, product),
+         {{:ok, _stopped}, state} <- request(state, entry, "stop", %{}) do
+      start_app(state, entry, own_catalog(product), app_path, opening)
+    else
+      {:halt, _body, _state} = failed -> failed
+      {body, state} -> {:halt, body, state}
+    end
+  end
+
+  defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch, window}) do
+    target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
+    state = %{state | launched: Map.put(state.launched, product.name, picks)}
+    state |> request(entry, "start", put_present(%{"target" => target}, "window", window_params(window))) |> continue_with(entry)
+  end
+
+  defp window_params(nil), do: nil
+  defp window_params({width, height}), do: %{"width" => width, "height" => height}
 
   defp drop_ended_session(state, product) do
     case state.sessions[product.name] do
@@ -942,29 +1253,86 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp open_catalog(state, primary, named, entry_params) do
+  # An entry is opened in the window's size and the appearance its call names, as the app is: the sizes
+  # by name are the ones the app it draws declares. Neither has a default, so a call without is refused
+  # before anything opens.
+  defp open_catalog(state, primary, arguments) do
     product = primary.product
 
-    case choose_catalog(product, named) do
-      :none ->
-        add_gap(state, %{"gap" => "ui_open.catalog", "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
+    case {choose_catalog(product, arguments["catalog"]), opening_window(product, arguments), unnamed_appearance(arguments)} do
+      {{:ok, catalog}, {:ok, size}, nil} ->
+        entry_params = arguments |> Map.take(~w(component state appearance)) |> put_present("window", window_params(size))
+        open_catalog_entry(state, primary, catalog, {entry_params, size})
 
-      {:error, code, detail} ->
-        {{:error, code, detail}, state}
+      {{:ok, _catalog}, window, appearance} ->
+        problems = for({:error, problem} <- [window], do: problem) ++ List.wrap(appearance)
+        {{:error, "invalid_params", refused_entry("ui_open", product, arguments, problems)}, state}
 
-      {:ok, %{product: catalog_name}} when catalog_name in [nil, product.name] ->
-        on_session(%{state | current: product.name}, primary, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
-
-      {:ok, %{product: catalog_name} = catalog} ->
-        open_catalog_product(state, primary, catalog_name, catalog, entry_params)
+      {not_chosen, _window, _appearance} ->
+        catalog_not_chosen(state, primary, "ui_open.catalog", not_chosen)
     end
   end
 
-  defp open_catalog_product(state, primary, catalog_name, catalog, entry_params) do
+  # An entry drawn with no window: the width and the appearance are the call's, as an opened one's.
+  defp draw_entry(state, primary, arguments) do
+    product = primary.product
+
+    width = WindowSizes.resolve_width(product, arguments["width"])
+
+    case {choose_catalog(product, arguments["catalog"]), width, unnamed_appearance(arguments)} do
+      {{:ok, _catalog}, {:ok, width}, nil} ->
+        params = arguments |> Map.delete("catalog") |> Map.put("width", width)
+        on_catalog(state, primary, {"ui_catalog_draw", arguments["catalog"]}, "catalog_draw", params)
+
+      {{:ok, _catalog}, width, appearance} ->
+        problems = for({:error, problem} <- [width], do: problem) ++ List.wrap(appearance)
+        {{:error, "invalid_params", refused_entry("ui_catalog_draw", product, arguments, problems)}, state}
+
+      {not_chosen, _width, _appearance} ->
+        catalog_not_chosen(state, primary, "ui_catalog_draw", not_chosen)
+    end
+  end
+
+  defp unnamed_appearance(%{"appearance" => appearance}) when appearance in @appearances, do: nil
+  defp unnamed_appearance(%{"appearance" => other}), do: "`appearance` is #{Jason.encode!(other)}, not `light` or `dark`."
+  defp unnamed_appearance(_arguments), do: "`appearance` is missing: `light` or `dark`, and there is no default."
+
+  # The call as it was made, with the size and the appearance a catalog entry needs.
+  defp refused_entry(tool, product, arguments, problems) do
+    size =
+      cond do
+        tool == "ui_catalog_draw" -> {"width", WindowSizes.example_width(product)}
+        WindowSizes.window?(product) -> {"window", WindowSizes.example(product)}
+        true -> nil
+      end
+
+    example = arguments |> Map.drop(~w(window width)) |> Map.put("appearance", "light")
+    example = if size, do: Map.put(example, elem(size, 0), elem(size, 1)), else: example
+    sizes = if size, do: [WindowSizes.choices(product)], else: []
+    nothing = if tool == "ui_open", do: "Nothing was opened.", else: "Nothing was drawn."
+    Enum.join(problems ++ [nothing] ++ sizes ++ ["For example #{tool} #{Jason.encode!(example)}."], " ")
+  end
+
+  defp catalog_not_chosen(state, primary, tool, :none), do: add_gap(state, %{"gap" => tool, "adapter" => primary.adapter, "reason" => "#{primary.product.name} declares no catalog"})
+  defp catalog_not_chosen(state, _primary, _tool, {:error, code, detail}), do: {{:error, code, detail}, state}
+
+  defp open_catalog_entry(%{} = state, %{product: %{name: name}} = primary, %{product: catalog_name}, opened) when catalog_name in [nil, name],
+    do: on_session(%{state | current: name}, primary, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, opened))
+
+  defp open_catalog_entry(state, primary, %{product: catalog_name} = catalog, opened), do: open_catalog_product(state, primary, catalog_name, catalog, opened)
+
+  defp open_entry_at_size(state, entry, {entry_params, size}) do
+    case request(state, entry, "open", entry_params) do
+      {{:ok, opened}, state} -> open_at(state, entry, opened, size)
+      failed -> failed
+    end
+  end
+
+  defp open_catalog_product(state, primary, catalog_name, catalog, opened) do
     with {:ok, catalog_product} <- find_product(state, catalog_name),
          :ok <- same_host(state, primary.product, catalog_product),
          {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
-      on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
+      on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, opened))
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:halt, body, state} -> {body, state}
@@ -1004,7 +1372,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp look_params(arguments) do
     within = if is_binary(arguments["within"]), do: %{"within" => arguments["within"]}, else: %{}
     depth = if arguments["full"] == true, do: %{}, else: %{"depth" => @shallow_depth}
-    arguments |> Map.take(~w(crop app_report)) |> Map.merge(within) |> Map.merge(depth)
+    arguments |> Map.take(~w(target crop app_report)) |> Map.merge(within) |> Map.merge(depth)
   end
 
   defp keep_look(state, entry, %{"picture" => picture, "tree" => tree}) do
@@ -1117,7 +1485,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:ok, builds} <- find_builds(product, names),
          {:ok, state} <- build_all(state, product, builds) do
-      request(state, entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms)
+      state |> request(entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms) |> sized_unless_stopped(entry)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:halt, body, state} -> {body, state}
@@ -1316,11 +1684,15 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @handle %{"type" => "string", "description" => "An element handle from ui_find, ui_look or ui_read."}
   @point %{"type" => "object", "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}}, "required" => ["x", "y"]}
-  @look_after %{"type" => "boolean", "description" => "Answer the view the action left too (view: a ui_look's picture and shallow tree)."}
+  @look_after %{
+    "type" => "string",
+    "enum" => UiPictureTarget.targets(),
+    "description" => "Answer the view the action left too (view: a ui_look's picture and shallow tree), and what its picture shows. " <> UiPictureTarget.guide()
+  }
   @target %{
     "type" => "object",
     "description" =>
-      "{handle}, {point: {x, y}} in pixels of ui_look's picture, or a locator as ui_find takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
+      "{handle}, {point: {x, y}} in px, as elements' frames are, or a locator as ui_find takes it (role, name, test_id, text, within): the element it finds, the one match or else the one visible match.",
     "properties" => %{
       "handle" => @handle,
       "point" => @point,
@@ -1333,12 +1705,18 @@ defmodule SymphonyElixir.Runner.UiTools do
   }
   @frame %{
     "type" => "object",
-    "description" => "A region in pixels of ui_look's picture.",
+    "description" => "The region to show when the picture's target is crop, in px, as elements' frames are. Only with crop.",
     "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
     "required" => ["x", "y", "width", "height"]
   }
+  @window_argument %{
+    "anyOf" => [
+      %{"type" => "string"},
+      %{"type" => "object", "required" => ["width", "height"], "properties" => %{"width" => %{"type" => "integer"}, "height" => %{"type" => "integer"}}}
+    ]
+  }
   @role %{"type" => "string", "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)}
-  @element_state %{"type" => "string", "enum" => ~w(enabled selected focused expanded checked visible)}
+  @element_state %{"type" => "string", "enum" => @element_states}
   @locator %{
     "role" => @role,
     "name" => %{"type" => "string", "description" => "The accessible name."},
@@ -1353,9 +1731,17 @@ defmodule SymphonyElixir.Runner.UiTools do
       spec(
         "ui_start_app",
         "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target. " <>
-          "settings picks the launch settings the product declares (ui.launch_settings), and no others; an app already running in other settings is stopped first with ui_stop_app.",
+          "window is the size the app opens at, set before this answers; the answer's window is the size it has. There is no default: choose one the app declares, or a size. " <>
+          "settings picks the launch settings the product declares (ui.launch_settings), and no others, with appearance always named when it declares one; " <>
+          "an app already running in other settings is stopped first with ui_stop_app.",
         %{
           "product" => %{"type" => "string", "description" => "The product's name; needed when the manifest has more than one."},
+          "window" => %{
+            "description" =>
+              "The window's size: the name of one the product declares (ui.window_sizes, as the pass's prompt lists them), or {width, height} in px. " <>
+                "Required for a macOS or web app; a phone or a server has no window of its own to size, and takes none.",
+            "anyOf" => @window_argument["anyOf"]
+          },
           "settings" => %{
             "type" => "object",
             "additionalProperties" => %{"type" => "string"},
@@ -1371,11 +1757,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_open",
-        "Open a route, URL, deep link or screen on the primary target, or a catalog entry {component, state} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
+        "Open a route, URL, deep link or screen on the primary target, or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
         %{
           "route" => %{"type" => "string"},
           "component" => %{"type" => "string"},
           "state" => %{"type" => "string"},
+          "window" =>
+            Map.put(
+              @window_argument,
+              "description",
+              "A catalog entry's window, required with component and state on a macOS or web app: the name of a size the product declares, or {width, height} in px. There is no default."
+            ),
+          "appearance" => %{"type" => "string", "enum" => @appearances, "description" => "The appearance a catalog entry opens in, required with component and state. There is no default."},
           "catalog" => @catalog_argument,
           "back" => %{"type" => "boolean", "enum" => [true]}
         }
@@ -1385,13 +1778,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_look",
-        "A picture and the element tree of the current view, or of one element's subtree (within: a handle). The tree is cut to a few levels unless full is true.",
+        "A picture of target and the element tree of the current view, or of one element's subtree (within: a handle). The tree is cut to a few levels unless full is true. " <>
+          "Answers the frame of the screen it shows, not_shown (what the app has open that a window's picture leaves out), and the file's picture_size, pixel_density times the frame. " <>
+          "Take coordinates from frames, never by measuring the picture file.",
         %{
-          "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as ui_find's within."},
+          "target" => %{"type" => "string", "enum" => UiPictureTarget.targets(), "description" => "What the picture shows; there is no default. " <> UiPictureTarget.guide()},
+          "within" => %{"type" => "string", "description" => "An element handle: its subtree only, as ui_find's within. With the target window, the window that holds it."},
           "crop" => @frame,
           "full" => %{"type" => "boolean", "description" => "The whole tree: slow on large windows."},
           "app_report" => %{"type" => "boolean", "description" => "Merge the app's own element report."}
-        }
+        },
+        ["target"]
       )
 
   defp tool_spec("ui_find"),
@@ -1424,7 +1821,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_scroll",
-        "Scroll at a target by x and y pixels, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
+        "Scroll at a target by x and y, in px, or by lines (a mouse wheel's line steps), answering how far the content moved; " <>
           "to the scroll area's top or bottom edge (to), past every page it loads there, answering at_edge, the scroll area's frame and the first and last texts it shows; " <>
           "or until the element `reveal` names is shown.",
         %{
@@ -1466,8 +1863,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_resize",
-        "The window's or viewport's size.",
-        %{"width" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000}, "height" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000}},
+        "Set the window's or viewport's size, in px, as frames are; answers the size it took, which the app's own limits and the screen may hold back.",
+        %{"width" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side}, "height" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side}},
         ["width", "height"]
       )
 
@@ -1475,7 +1872,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_appearance",
-        "Light or dark, forced on the app whatever the system's appearance; on a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
+        "Light or dark, forced on the app whatever the system's appearance; on a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does. An app started with the launch setting appearance in the other mode is started again (restarted in the answer).",
         %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}, "reduced_motion" => %{"type" => "boolean"}},
         ["mode"]
       )
@@ -1486,15 +1883,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_catalog_draw",
-        "Draw one catalog entry with no window, at a width (points) and appearance, into pictures: paths relative to the evidence directory.",
+        "Draw one catalog entry with no window, at a width and in an appearance, both required (there is no default), into pictures: paths relative to the evidence directory.",
         %{
           "component" => %{"type" => "string"},
           "state" => %{"type" => "string"},
           "catalog" => @catalog_argument,
-          "width" => %{"type" => "integer", "minimum" => 100, "maximum" => 10_000},
-          "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
+          "width" => %{
+            "description" => "The window's width a screen is drawn for: the name of a size the product declares, or px.",
+            "anyOf" => [%{"type" => "string"}, %{"type" => "integer", "minimum" => 100, "maximum" => @max_side}]
+          },
+          "appearance" => %{"type" => "string", "enum" => @appearances}
         },
-        ["component", "state"]
+        ["component", "state", "width", "appearance"]
       )
 
   defp tool_spec("ui_requests"),
@@ -1509,7 +1909,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_keep_file",
-        "Keep a file you wrote in the workspace or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most 10 MB. Answers the path to name in a step's evidence.",
+        "Keep a file you wrote in the workspace or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most #{div(@kept_file_max_bytes, 1_048_576)} MB. Pictures the ui_ tools take are kept already. Answers the path to name in a step's evidence.",
         %{"path" => %{"type" => "string"}},
         ["path"]
       )
@@ -1607,7 +2007,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do: spec("ui_sample", "A CPU and hang sample of the app's process, written as a report.", %{"seconds" => %{"type" => "integer", "minimum" => 1, "maximum" => 60}}, ["seconds"])
 
   defp spec(name, description, properties, required \\ []) do
-    properties = if name in @acting_tools, do: Map.put(properties, "look", @look_after), else: properties
+    properties = if name in @acting_tools, do: Map.merge(properties, %{"look" => @look_after, "crop" => @frame}), else: properties
     schema = %{"type" => "object", "properties" => properties, "additionalProperties" => false}
     %{"name" => name, "description" => description, "inputSchema" => if(required == [], do: schema, else: Map.put(schema, "required", required))}
   end

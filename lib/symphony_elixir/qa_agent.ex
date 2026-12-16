@@ -27,9 +27,8 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{Messages, PromptSafety, QaModeContract, ReviewAgent}
-  alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaAgent.Design
-  alias SymphonyElixir.QaAgent.PromptTerms
+  alias SymphonyElixir.QaAgent.{PlanCheck, PromptTerms}
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.Walkthrough
@@ -169,7 +168,7 @@ defmodule SymphonyElixir.QaAgent do
                      "findings": [
                        {
                          "step": "<the step it was found on>",
-                         "viewport": "<the window size it shows at, when it is about layout>",
+                         "viewport": "<the window size it shows at, in px, when it is about layout>",
                          "expected": "<what the ticket says should happen>",
                          "actual": "<what happened instead>",
                          "evidence": ["{{evidence_entry}}"]
@@ -318,33 +317,38 @@ defmodule SymphonyElixir.QaAgent do
   # What the runner gives the app in QA mode (TP-1346).
   defp qa_mode_section(job) do
     case QaModeContract.section(job.playbooks) do
-      nil -> window_sizes_section(job)
-      section -> "\n" <> section <> "\n" <> window_sizes_section(job)
+      nil -> opening_section(job)
+      section -> "\n" <> section <> "\n" <> opening_section(job)
     end
   end
 
-  # The one appearance and window size a `macos_app` pass judges the app at (TP-1595), from the
-  # playbook's settings; another only when the ticket is about it. Built from the step statuses and
-  # the QA tools (`PromptTerms`); the target's size and appearance are filled from the settings.
-  @target_rules PromptTerms.build!(
-                  "lib/symphony_elixir/qa_agent.ex: the QA target",
-                  """
+  # The window's size and the appearance each check opens the app in, and the pass's target for
+  # whatever no check says. Built from the step statuses and the QA tools (`PromptTerms`); the sizes
+  # are the plan's checks' (`job.journey.steps`).
+  @opening_rules PromptTerms.build!(
+                   "lib/symphony_elixir/qa_agent.ex: the window and the appearance",
+                   """
 
-                  The QA target: {{appearance}} appearance, a {{target}} pt window.
-                  - `ui_start_app` draws the app {{appearance}} when you name no `appearance`; its launch
-                    settings open a page of its window. After each start, once the window shows and before the
-                    first step, call `ui_resize` with no size: it sets the window to {{target}} pt. Every
-                    walkthrough step, screenshot and design check runs there; name the size in each step's
-                    `viewport`, and the report names it.
-                  - Judge nothing else unless the ticket is about it: only when its ask or plan names
-                    {{other_appearance}} mode, a small window or a specific size, or the change is to
-                    how the app adapts to its appearance or window size, launch in that appearance too
-                    (`appearance`) or resize to that size too (`width` and `height`), and say so in the step.
-                  {{page_checks}}
-                  """,
-                  PromptTerms.terms(),
-                  keep: ~w(appearance target other_appearance page_checks)
-                )
+                   The size and the appearance the app opens in:
+                   - Name both, every time: `ui_start_app` with `window`, and with `appearance` in its `settings`
+                     when the app declares one. Neither has a default; a start that names none is refused. Its
+                     answer's `window` is the size the window has.
+                   {{openings}}
+                   - The QA target, for every start no check names them for: {{target}}.
+                   - Name the size in each step's `viewport`, and the report names it. Judge no other size or
+                     appearance unless the ticket is about it: only when its ask or plan names another, or the
+                     change is to how the app adapts to its appearance or window size, open the app in that one
+                     too, and say so in the step.
+                   - Every size, frame and distance the tools take and answer is in px, the unit the app is laid
+                     out in and its designs are written in: compare a design's value as it is. Take coordinates
+                     from frames, never by measuring the picture file, which keeps the screen's full resolution
+                     (`pixel_density` of its pixels to a px).
+                   """,
+                   PromptTerms.terms(),
+                   keep: ~w(openings target)
+                 )
+  # The playbooks that drive an app with a window of its own.
+  @windowed_playbooks ~w(macos_app web)
 
   # The rules a session judges every page by, at the target or in its step's setting.
   @page_checks PromptTerms.build!(
@@ -355,27 +359,44 @@ defmodule SymphonyElixir.QaAgent do
                    settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never
                    sleep in your shell.
                  - What the app holds is read from the app: the page shown, the selection and the focus with
-                   `ui_read` and `ui_look` (`app_report`), the names of elements with `ui_find`, and sizes, gaps
-                   and alignments of elements with `ui_measure`. A picture is for how a thing looks.
+                   `ui_read` and `ui_look` (`app_report: true`), the names of elements with `ui_find`, and sizes, gaps
+                   and alignments of elements with `ui_measure`. A picture is for how a thing looks, and names what it
+                   shows: `target: "window"`, the app as a user sees it, or `target: "crop"` with its region for
+                   a detail. `target: "screen"` is only for what is outside the window (the menu bar, another
+                   app). Evidence is a picture of the window or a crop.
                  """,
                  PromptTerms.terms()
                )
 
-  defp window_sizes_section(job) do
-    case Enum.find(job.playbooks, &(Map.get(&1, :kind) == "macos_app")) do
-      nil ->
-        ""
+  defp opening_section(job) do
+    kinds = Enum.map(job.playbooks, &Map.get(&1, :kind))
 
-      playbook ->
-        {ww, wh} = Map.get(playbook, :window_size) || PlaybookSettings.default_window_size()
-        appearance = Map.get(playbook, :appearance) || PlaybookSettings.default_appearance()
-
-        @target_rules
-        |> String.replace("{{appearance}}", appearance)
-        |> String.replace("{{target}}", "#{ww}×#{wh}")
-        |> String.replace("{{other_appearance}}", other_appearance(appearance))
-        |> String.replace("{{page_checks}}\n", @page_checks)
+    cond do
+      "macos_app" in kinds -> opening_rules(job) <> @page_checks
+      Enum.any?(kinds, &(&1 in @windowed_playbooks)) -> opening_rules(job)
+      true -> ""
     end
+  end
+
+  defp opening_rules(job) do
+    steps = job |> Map.get(:journey, %{}) |> Map.get(:steps, [])
+    settings = for %{setting: %{} = setting} = step <- steps, do: {step, setting}
+
+    @opening_rules
+    |> String.replace("{{openings}}\n", Enum.map_join(settings, "", fn {step, setting} -> "- #{PlanCheck.step_name(step)} opens at #{opening_text(setting)}.\n" end))
+    |> String.replace("{{target}}", settings |> List.first({nil, %{}}) |> elem(1) |> opening_text())
+  end
+
+  # What no check names, for an app that has it, is the app's `minimum` size and each appearance it
+  # declares (`SymphonyElixir.Runner.QaTarget`): never one picked for it.
+  defp opening_text(setting) do
+    window =
+      case Map.get(setting, :window) do
+        %{width: width, height: height} = window -> "#{width}×#{height} px" <> if(window[:name], do: " (`#{window.name}`)", else: "")
+        _none -> "the app's `minimum` size when it declares one"
+      end
+
+    window <> ", in " <> if(appearance = Map.get(setting, :appearance), do: "#{appearance} appearance", else: "each appearance it declares, if any, since no check names one")
   end
 
   # A session Symphony launched in its step's setting is told that setting's size alone (its app
@@ -383,9 +404,6 @@ defmodule SymphonyElixir.QaAgent do
   defp setting_qa_mode_section(job) do
     "\n" <> ([QaModeContract.section(job.playbooks), @page_checks] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n"))
   end
-
-  defp other_appearance("dark"), do: "light"
-  defp other_appearance(_light), do: "dark"
 
   # A change with nothing to judge on screen (TP-1119): the agent may answer `pass` with
   # `scope: none` once it built, launched and checked the app, and owes no target resize. When
@@ -400,7 +418,7 @@ defmodule SymphonyElixir.QaAgent do
                           Nothing on screen to judge:
                           Symphony's QA policy found that this PR changes none of the paths of the playbooks below and
                           the ticket has no `## User walkthrough`, so starting the app is the whole check. Start the app
-                          with `ui_start_app`, check it shows its first window with `ui_look`, then `ui_stop_app`. Skip
+                          with `ui_start_app`, check it shows its first window with `ui_look` (`target: "window"`), then `ui_stop_app`. Skip
                           the design check. Answer `pass` with `"scope": "none"` when `ui_start_app` succeeded and the
                           window showed, with a `reason` saying so; `fail` when it did not build or start, with what
                           happened in `findings`.
@@ -414,12 +432,10 @@ defmodule SymphonyElixir.QaAgent do
                       Nothing on screen to judge:
                       When neither the diff nor the ticket names a walkthrough step or a screen (no window, page,
                       panel or menu changes, and no step says `Proved by: QA`), there is nothing to judge by sight.
-                      Then start the app with `ui_start_app`, check it shows its first window with `ui_look`, then
+                      Then start the app with `ui_start_app`, check it shows its first window with `ui_look` (`target: "window"`), then
                       `ui_stop_app`, and answer `pass` with `"scope": "none"` and a `reason` such as "the change
                       touches no screen; the app started and showed its window; nothing to judge by sight". Symphony
-                      accepts that pass only when the app started; without it it reports the pass `inconclusive`. A
-                      pass that judged any screen judged it at the QA target, after `ui_resize` set it, and one
-                      without that is `inconclusive` too.
+                      accepts that pass only when the app started; without it it reports the pass `inconclusive`.
                       """,
                       PromptTerms.terms()
                     )

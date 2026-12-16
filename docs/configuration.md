@@ -118,7 +118,7 @@ in neither of these:
   as `runs`, covers everything under it. A Swift test runs every line-editor write
   and fails when one writes a key the manifest doesn't list, or the manifest lists a key no editor
   writes. The task also fails when the manifest lists a key that is not a setting. It may list a
-  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.appearance`, when
+  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.build`, when
   the app edits that one entry; the setting itself still needs its own entry or exemption.
 - **The exemption file**, `config/settings_ui_exempt.yml`: entries with a `key` (a key path, or
   `prefix.*` for every key under the prefix, including later ones) or a `keys` list, a `reason`,
@@ -2101,8 +2101,30 @@ sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_a
 `settings` the product's `ui.launch_settings` allows, `ui_look`, `ui_find`, `ui_click`, `ui_type`,
 `ui_resize`, `ui_appearance`, `ui_menu_bar`, `ui_write_workspace_file`, `ui_install`, `ui_relaunch`,
 `ui_update_feed` and the others), and the gallery's entries through `ui_catalog_list` and
-`ui_catalog_draw` when the product declares a `catalog`. A tool the adapter does not offer answers
+`ui_catalog_draw` when the product declares a `catalog`. An entry is opened (`ui_open` with its
+`component` and `state`) in the `window` and `appearance` the call names, and drawn at the `width` and
+`appearance` it names, a size by the name the app declares or in px: none has a default, and a call
+without one is refused with what there is to choose from. A tool the adapter does not offer answers
 `gap`, reported with the pass and never a finding.
+
+Every size, frame and distance the tools take or answer is in px, the unit the app is laid out in (a
+Mac's point, a browser's CSS px, Android's dp), so a design's value is compared as it is. Density is
+apart: a picture keeps the screen's full resolution, its `frame` is in px, and `pixel_density` and
+`picture_size` say what the file holds (a 1440×900 window on a screen of density 2 is a 2880×1800 file).
+
+Whoever starts the app says at what size: `ui_start_app` requires `window`, the name of a size the
+product declares (`ui.<platform>.window_sizes`) or `{width, height}` in px, for a macOS or web app, and
+`settings.appearance` when the product declares one. There is no default: a call without is refused
+before anything starts, with the declared sizes. The answer's `window` is the size the window has, and
+`window_asked` and `window_note` say so when it could not take the one asked.
+
+A picture says what it shows, and there is no default: `ui_look` takes it in `target`, and an action
+that answers the view it left in `look`. `window` is the app as a user sees it, `crop` one region
+(`crop`: `x`, `y`, `width`, `height`), `screen` everything on the screen. A call that names none, or a
+region that is none, is refused before anything is done, with the choices and a call that works. On
+macOS a window's picture grows to hold the sheets, popovers and menus open on it, and the answer's
+`not_shown` names what the app has open outside it. A platform that cannot tell the window from the
+screen says so in its `capabilities.json` (`ui_look.window`, `ui_look.screen`).
 
 The playbook is on when `symphony.yml` (or the repository's `WORKFLOW.md`) names `build` and
 `app`:
@@ -2114,20 +2136,26 @@ auto_review:
       build: make -C macos qa-app         # turns the playbook on; the manifest's product builds the app
       app: macos/build/Symphony.app
       # paths: ["macos/Sources/**"]       # optional, default: Swift, Info.plist, xib, storyboard, xcassets
-      # appearance: dark                  # optional, default dark
-      # window_width: 2560                # optional, default 2560 points
-      # window_height: 1440               # optional, default 1440 points
 ```
 
 | Key | Default | Does |
 | --- | --- | --- |
 | `build`, `app` | none (required) | turn the playbook on. The app a pass drives is the one the manifest's product builds and starts; neither command runs |
 | `paths` | Swift, `Info.plist`, xib, storyboard, xcassets | the changed paths that select the playbook |
-| `appearance` | `dark` | the QA target's appearance, `light` or `dark`: QA judges every step, picture and design check in it, and another appearance only when the ticket is about it |
-| `window_width`, `window_height` | `2560`, `1440` | the QA target's window size, in points (320 to 8192 each): QA sets the app's main window to it before the first walkthrough step and judges every step there, and another size only when the ticket is about it |
 
-The Director's **Settings → macOS app QA** edits `appearance`, `window_width` and `window_height` in
-`symphony.yml`, and shows the server as one **Project server** group: a control for each
+No setting holds the window's size or the appearance QA opens the app in, and neither has a default:
+whoever opens the app names them. Each QA check of a plan carries its own (`setting.window`,
+`setting.appearance`), from the `window_sizes` and the `appearance` launch setting the client declares in
+`.symphony/manifest.yml`, and Symphony refuses a plan whose new check names none, listing what the app
+declares. The pass's QA target, where Symphony opens the app when no check says, is its first check's, or
+else the app's `minimum` size when it declares one; nothing else is put in. When checks written before this
+rule leave a size or an appearance the app has unnamed, QA takes no host: the pass ends `blocked` with the
+checks and what the app declares, and the Conductor's turn after it writes the plan again and runs QA again,
+once; a second time Symphony asks a person. A pass with no check to walk opens the app to see that it starts:
+what no one names is left to the app, as when a person opens it, and the step's output says so. The Component
+Gallery is then drawn in every appearance the app declares. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
+
+The Director's **Settings → Project server** shows the project's server as one group: a control for each
 `verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
 chosen `launch_settings`; the playbook's `dev_server_port` and `launch_env` are removed from a file
 that still sets them.
@@ -2218,8 +2246,10 @@ dispatches on a head the PR and CI watcher reads as green ([rule R27](pr-ci-deci
 #### Android app QA
 
 The built-in `android_app` playbook tests an Android app on an emulator in the run's sandbox:
-the manifest's product names the app (`app`, its `builds`, and `ui.target.app_package`) and the
-`android-appium` adapter drives it through the `ui_*` tools. A QA run of a manifest with an Android
+the manifest's product names the app (`app`, its `builds`, and its package, `ui.android.app_id`) and the
+`android-appium` adapter drives it through the `ui_*` tools. It starts the activity the launcher
+opens; an app whose package declares several for the launcher (a debug build that carries
+LeakCanary) names its own as `ui.android.target.app_activity`. A QA run of a manifest with an Android
 product goes to a host whose sandboxes offer `android-emulator`: a Linux host VM with KVM on a
 Windows PC's Hyper-V first, then one on OrbStack, then a macOS host with Hypervisor.framework
 (`RepoManifest.placement/3`, from the pass's platform: a pass of another client on the same
@@ -3407,13 +3437,13 @@ file found missing from the store is answered as unavailable (the artifacts API'
 
 ```yaml
 ledger:
-  artifact_max_bytes: 26214400
+  artifact_max_bytes: 52428800
   prompt_brief_enabled: true
   prompt_brief_max_tokens: 50000
 ```
 
-- `artifact_max_bytes` (default `26214400`, 25 MB): the largest file Symphony stores as an
-  artifact; a larger one is refused.
+- `artifact_max_bytes` (default `52428800`, 50 MB): the largest file Symphony stores as an
+  artifact; a larger one is refused. A picture of a whole 5120×2880 QA screen is 14 to 19 MB.
 
 - `prompt_brief_enabled` (default `true`): every agent prompt that carries the ticket's state also
   carries a summary of the ticket's whole history, read from its ledger, after the ticket state:
@@ -3914,7 +3944,7 @@ model, through the QA driver the pass holds. Every pass runs on a host, where th
 pass's product: `qa_build` is a `ui_start_app` in the product's default launch settings (which
 builds the change once per tree) then `ui_stop_app`, `qa_launch_app` a `ui_start_app` with the
 launch settings the product declares (`environment`, `api_fixtures`, `appearance`, `page`,
-`ticket`), `qa_resize_window` a `ui_resize`, `qa_check_app` a `ui_app_status`, `qa_quit_app` a
+`ticket`), `qa_check_app` a `ui_app_status`, `qa_quit_app` a
 `ui_stop_app`, and `qa_gallery` a `ui_catalog_list`; the gallery's pictures are drawn with the
 product's catalog, on the change and on its base. The agent steps' prompts are the host's
 (`priv/qa_steps/<kind>_host/`):
@@ -3922,8 +3952,8 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
 - `symphony:qa_pre_checks`: the steps a recorded test proves, proved as recorded (nothing is read from CI);
 - `symphony:qa_build`: the app Symphony built for the commit (`qa_build`); a failed build fails
   the step;
-- `symphony:qa_launch`: `qa_launch_app` on the default fixtures, in the QA target's appearance, and
-  `qa_resize_window` to its window size, then `qa_check_app`; an app that is
+- `symphony:qa_launch`: `qa_launch_app` on the default fixtures, at the QA target's window size and in
+  its appearance (one no check names is left to the app, and the output says so), then `qa_check_app`; an app that is
   not healthy fails the step, and the agent steps between it and the quit are skipped. It always
   runs: a pass with nothing on screen to judge rests on the app building, starting and checking
   healthy. When the plan answered `needs_app: false` and no walkthrough step is walked, the agent
@@ -3933,14 +3963,14 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
   that drives the app (a walk, a recheck, the design check) gets a launch of its own, below;
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
-  built and stored by Symphony as any head is) each draw every entry in one run
-  (`SymphonyGallery --shot-all`), at the QA target's appearance and, for a screen, its window's
-  width, and the pictures are paired by file name and compared by their decoded pixels: a picture
-  that differs, or that only the change has, is judged; one only the base has is listed as removed
+  built and stored by Symphony as any head is) each draw every entry and state (`ui_catalog_draw`),
+  each named its width, the QA target's, and its appearance, the QA target's (every one the app
+  declares when no check names one), and the pictures are paired
+  by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
   and not judged. The pictures to judge are copied into `qa-evidence/`, put on the ticket's history
   as one `evidence` event, and named in the design check's prompt, which calls `qa_gallery` for
-  none of them. A step that could not draw or compare (no build of the base, a base gallery from
-  before `--shot-all`, a gallery that failed) fails with its reason and never hands the design check
+  none of them. A step that could not draw or compare (no width to name, no build of the base, a base gallery
+  that does not take the arguments, a gallery that failed) fails with its reason and never hands the design check
   every entry. It is skipped when the plan found nothing on screen to judge. When no picture changed
   and the plan names none of the app's screens (`screens`), the design check is skipped, saying so,
   and no session starts for it;
@@ -3951,8 +3981,7 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
 Before each agent step that drives the app, Symphony quits every app the pass launched and launches
 one for that session alone. A walk step whose plan check has a `setting` (a group: its first
 step's) is launched in it: `environment: live`, or `environment: fixture` with the fixture as
-`api_fixtures`, its `appearance`, and its `page`, where the walk starts, then `qa_resize_window` to
-its window size. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
+`api_fixtures`, its `window` size, its `appearance`, and its `page`, where the walk starts. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
 that page of the window (`qa_launch_app`'s `page`), `{"ticket": "SHOP-410"}` that ticket's page
 (`ticket`), and both the ticket's page over that page, so a check about a ticket's page starts on it
 with no navigation. Grooming writes it that way, and an answer that gives free text is refused with
@@ -4016,7 +4045,7 @@ step, the evidence step reads each step's `evidence`, and the step's `step.compl
 `results` (at most 20 `{step, status, expected, actual}`), which the Director's timeline lists one
 line per walkthrough step.
 
-The mechanical rules are the pass's as before: the QA target audit, each turn's timeout (`auto_review.timeout_ms`) and
+The mechanical rules are the pass's as before: each turn's timeout (`auto_review.timeout_ms`) and
 `execution.limits.tokens_per_issue` (counted across every turn of the pass). A stepped pass does not
 count its turns against `auto_review.max_turns`: its list bounds them.
 

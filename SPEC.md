@@ -1196,7 +1196,7 @@ An ingest names a source file and the ticket, run, label and kind. The source mu
 file, not a symlink, whose resolved path is under one of the folders an agent writes (by default
 the repo's workspace root and the agent temp folders); anything else is refused before a byte is
 read, because an agent chooses the source and Symphony runs outside the agent sandbox. A file over
-the size cap (`ledger.artifact_max_bytes`, 25 MiB by default, read on each ingest) is refused. The mime comes from the bytes: PNG and JPEG by their magic bytes;
+the size cap (`ledger.artifact_max_bytes`, 50 MiB by default, read on each ingest) is refused. The mime comes from the bytes: PNG and JPEG by their magic bytes;
 a UTF-8 `.jsonl` file whose first line is a JSON object is `application/x-ndjson`; UTF-8 `.md` is
 `text/markdown`; UTF-8 `.txt` and `.log` are `text/plain`; anything else is
 `application/octet-stream`. A `screenshot` that is not PNG or JPEG, or a `transcript` that is not
@@ -2512,7 +2512,7 @@ blocked attempt. The QA report lists the gaps under `### Gaps (not failures)`. T
 ends with the products it drives: each product with an app environment, the UI adapter that drives
 it (its `ui.adapter`, else its platform's default), the tools that adapter declares `limited` or
 `unsupported` in its `capabilities.json` with the limit or reason, and its catalog, if any, listed
-with `ui_catalog_list` and opened with `ui_open` `{component, state}`.
+with `ui_catalog_list` and opened with `ui_open` `{component, state, window, appearance}`.
 
 The epic review's pass goes to a host the same way (`QaPass.review_epic/3`): at the head of the base branch, which Symphony's clone keeps, with the
 epic review's prompt in its host form. That form names the run's sandbox checkout, not a worktree,
@@ -2536,10 +2536,10 @@ Fields:
   `paths` are ignored: the repository's map decides what it drives); a new kind needs `paths` and
   `prompt`, and runs when a changed file matches them. The built-in `macos_app` kind also takes
   `build` and `app`, and is off unless both are set; the app a pass drives is the one its
-  manifest product builds and starts, so neither command runs. It takes `appearance` (`light` or
-  `dark`, default `dark`) and `window_width` and `window_height` (points, 320..8192, defaults
-  `2560` and `1440`), the QA target the pass judges at. Its `dev_server_port` and `launch_env` are
-  removed from a file that still sets them. No kind takes `dev_server` or `live`: a playbook that sets
+  manifest product builds and starts, so neither command runs. No playbook
+  holds the window's size or the appearance the app opens in: whoever opens the app names them. Its
+  `window_width`, `window_height`, `appearance`, `dev_server_port` and `launch_env` are removed from a
+  file that still sets them. No kind takes `dev_server` or `live`: a playbook that sets
   either fails validation ("auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts
   is a product of the repo manifest (app.needs)"), and a file
   that still has them is migrated (both go, and with the `macos_app` playbook's `live` or
@@ -2648,12 +2648,29 @@ The QA agent:
   desktop lock for the whole pass (`host_agent/internal/desktop`), so one pass or desktop job at a
   time drives the screen. Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
-- A `macos_app` pass judges the app at the playbook's QA target, one appearance (`appearance`, dark
-  by default) and one window size (`window_width`×`window_height`, 2560×1440 points by default),
-  and MUST judge another appearance or size only when the ticket is about it (its ask or plan names
+- A pass opens the app for each QA check at the window size and in the appearance the check names,
+  and anywhere no check says at its QA target: its first check's, else the app's `minimum` size when it
+  declares one. Symphony MUST NOT put in a size or an appearance neither a check nor the app names. In a
+  pass with no check to walk, what no one names is left to the app when Symphony opens it to see that it
+  starts, the start's record says so, and the catalog is drawn in every appearance the app declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
   them). `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
+- A plan's new check whose `setting` names no window size, for a client with a window of its own, or no
+  appearance, for one that declares any, MUST be refused when the plan is written, naming the ones the
+  client declares. A stored check that names no size runs at the app's `minimum`, when it
+  declares one. When a pass's checks leave a size or an appearance the app has unnamed, the pass MUST end
+  `blocked` before a host is taken, its reason naming each check and what the app declares, and the
+  Conductor's `after_qa_blocked` turn names them in a new version of the plan, once per change; a second
+  such pass asks the person.
+- Sizes, frames and distances MUST reach and leave an agent in the px the app is laid out in, on every
+  platform; a picture keeps the screen's full resolution and MUST state its density and size apart.
+- `ui_start_app` MUST be told the window's size, for a product with a window of its own, and the
+  appearance, for one that declares it. It MUST refuse a call that names none before anything
+  starts, naming the sizes the product declares, and MUST answer the size the window has.
+- A picture MUST name what it shows: the app's `window`, a `crop` or the whole `screen`. A call that
+  names none MUST be refused before anything is done, in words that name the choices; a window's
+  picture MUST say what the app has open that it leaves out.
 - A `pass` with `scope: none` (the change has nothing on screen to judge, by the agent's answer or
   because the QA policy found no changed path matching any selected playbook's `paths` and no
   `## User walkthrough`) MUST be recorded `pass` only when the pass started the app (a
@@ -3544,7 +3561,7 @@ when it has one, and its prompt MUST name only the PID of an app running when it
 MUST brief every walkthrough step the pass walks, else it is refused and asked again. The `review`
 step, which every QA playbook's list MUST have, gives the verdict in the `qa_verdict` contract, or
 asks for at most three rechecks, each a fresh walk turn between the launch and the quit run again;
-past two rounds the pass is `inconclusive`. The QA target audit, turn timeouts and `tokens_per_issue` (across every turn of the pass) stay the
+past two rounds the pass is `inconclusive`. Turn timeouts and `tokens_per_issue` (across every turn of the pass) stay the
 pass's.
 
 When a machine step will run a command, the agent's session ends first and the ticket keeps its

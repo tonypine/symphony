@@ -27,7 +27,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   `{:unnamed, reason}`). `close_owned/1` stops what this runner still holds.
 
   Every command gets only the allow-listed variables of the runner's environment (`PATH`, `HOME`,
-  `TMPDIR`, `LANG`, `LC_*`, the CA bundle the host agent names (`SSL_CERT_FILE`, `HEX_CACERTS_PATH`:
+  `TMPDIR` and zsh's `TMPPREFIX`, `LANG`, `LC_*`, the CA bundle the host agent names (`SSL_CERT_FILE`, `HEX_CACERTS_PATH`:
   a macOS sandbox cannot read the system's roots any other way), and the proxy variables `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and their
   lowercase forms: in the sandbox the only way out is the host agent's proxy, and they hold no
   credential; one whose URL carries userinfo is dropped), the tools' homes the runner set
@@ -54,7 +54,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   @port_probe_timeout_ms 1_000
   @stop_grace_ms 2_000
   @close_wait_ms 10_000
-  @kept_variables ~w(PATH HOME TMPDIR LANG SSL_CERT_FILE HEX_CACERTS_PATH HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
+  @kept_variables ~w(PATH HOME TMPDIR TMPPREFIX LANG SSL_CERT_FILE HEX_CACERTS_PATH HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
   @ready_timeout_ms 120_000
   @command_timeout_ms 600_000
   @ready_poll_ms 500

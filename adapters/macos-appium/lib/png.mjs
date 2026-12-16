@@ -1,6 +1,7 @@
-// A region of a PNG at full resolution, for `look {crop}`: the screenshot is decoded (8-bit RGB or
-// RGBA, not interlaced, as a macOS screenshot is), the region's rows are cut out, and a new PNG is
-// written from them with no filter. Nothing but node:zlib: no image package in the adapter.
+// A region of a PNG at full resolution, for a look at a window or a crop: the screenshot is decoded
+// (8 or 16 bits a channel, RGB or RGBA, not interlaced, as a macOS screenshot is) down to the
+// region's last row, the region is cut out, and a new PNG is written from it, each row as its
+// difference from the one above, which packs a screen about as small as macOS does. Nothing but node:zlib: no image package in the adapter.
 import { deflateSync, inflateSync } from "node:zlib";
 import { AdapterError } from "./errors.mjs";
 
@@ -46,56 +47,67 @@ function paeth(left, up, upLeft) {
   return toUp <= toUpLeft ? up : upLeft;
 }
 
-// The image's rows, unfiltered: width * channels bytes each.
-export function decodePng(bytes) {
+// The image's first `lastRow` rows (all of them by default), unfiltered: width * pixelBytes bytes each.
+export function decodePng(bytes, lastRow = Infinity) {
   const all = chunks(bytes);
   const header = all.find((each) => each.type === "IHDR")?.data;
   if (!header) throw new AdapterError("adapter_fault", "the screenshot has no PNG header");
   const [width, height, depth, colour, interlace] = [header.readUInt32BE(0), header.readUInt32BE(4), header[8], header[9], header[12]];
   const channels = CHANNELS[colour];
-  if (depth !== 8 || !channels || interlace !== 0) {
+  if ((depth !== 8 && depth !== 16) || !channels || interlace !== 0) {
     throw new AdapterError("adapter_fault", `the screenshot is a PNG this adapter does not crop (depth ${depth}, colour type ${colour}, interlace ${interlace})`);
   }
   const packed = inflateSync(Buffer.concat(all.filter((each) => each.type === "IDAT").map((each) => each.data)));
-  const stride = width * channels;
+  const pixelBytes = (channels * depth) / 8;
+  const stride = width * pixelBytes;
   const rows = [];
   let previous = Buffer.alloc(stride);
-  for (let row = 0; row < height; row += 1) {
+  for (let row = 0; row < Math.min(height, lastRow); row += 1) {
     const start = row * (stride + 1);
     const filter = packed[start];
+    if (filter > 4) throw new AdapterError("adapter_fault", `the screenshot's row ${row} has an unknown filter ${filter}`);
     const line = Buffer.from(packed.subarray(start + 1, start + 1 + stride));
-    for (let index = 0; index < stride; index += 1) {
-      const left = index >= channels ? line[index - channels] : 0;
+    for (let index = 0; filter !== 0 && index < stride; index += 1) {
+      const left = index >= pixelBytes ? line[index - pixelBytes] : 0;
       const up = previous[index];
-      const upLeft = index >= channels ? previous[index - channels] : 0;
-      const add = [0, left, up, (left + up) >> 1, paeth(left, up, upLeft)][filter];
-      if (add === undefined) throw new AdapterError("adapter_fault", `the screenshot's row ${row} has an unknown filter ${filter}`);
+      let add = left;
+      if (filter === 2) add = up;
+      else if (filter === 3) add = (left + up) >> 1;
+      else if (filter === 4) add = paeth(left, up, index >= pixelBytes ? previous[index - pixelBytes] : 0);
       line[index] = (line[index] + add) & 0xff;
     }
     rows.push(line);
     previous = line;
   }
-  return { width, height, colour, channels, rows };
+  return { width, height, depth, colour, pixelBytes, rows };
 }
 
-export function encodePng({ width, height, colour, rows }) {
+function differenceFrom(above, row) {
+  const difference = Buffer.alloc(row.length);
+  for (let index = 0; index < row.length; index += 1) difference[index] = (row[index] - above[index]) & 0xff;
+  return difference;
+}
+
+export function encodePng({ width, height, depth = 8, colour, rows }) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
-  header[8] = 8;
+  header[8] = depth;
   header[9] = colour;
-  const raw = Buffer.concat(rows.flatMap((row) => [Buffer.from([0]), row]));
+  const raw = Buffer.concat(rows.flatMap((row, index) => (index === 0 ? [Buffer.from([0]), row] : [Buffer.from([2]), differenceFrom(rows[index - 1], row)])));
   return Buffer.concat([SIGNATURE, chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-// The region `frame` (in the picture's pixels, clamped to it) of a PNG, as a PNG.
+// The region `frame` (in the picture's pixels, clamped to it) of a PNG, as a PNG, with the pixels it
+// covers (x, y, width, height).
 export function cropPng(bytes, frame) {
-  const image = decodePng(bytes);
+  const image = decodePng(bytes, Math.ceil(frame.y + frame.height));
   const left = Math.max(0, Math.floor(frame.x));
   const top = Math.max(0, Math.floor(frame.y));
   const right = Math.min(image.width, Math.ceil(frame.x + frame.width));
   const bottom = Math.min(image.height, Math.ceil(frame.y + frame.height));
-  if (right <= left || bottom <= top) throw new AdapterError("not_found", `the region ${JSON.stringify(frame)} is off the screen (${image.width}x${image.height} pixels)`);
-  const rows = image.rows.slice(top, bottom).map((row) => row.subarray(left * image.channels, right * image.channels));
-  return { bytes: encodePng({ ...image, width: right - left, height: bottom - top, rows }), width: right - left, height: bottom - top };
+  if (right - left === image.width && bottom - top === image.height) return { bytes, x: 0, y: 0, width: image.width, height: image.height };
+  if (right <= left || bottom <= top) throw new AdapterError("not_found", `the region ${JSON.stringify(frame)} is off the screen (${image.width} by ${image.height} pixels)`);
+  const rows = image.rows.slice(top, bottom).map((row) => row.subarray(left * image.pixelBytes, right * image.pixelBytes));
+  return { bytes: encodePng({ ...image, width: right - left, height: bottom - top, rows }), x: left, y: top, width: right - left, height: bottom - top };
 }

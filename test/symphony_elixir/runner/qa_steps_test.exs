@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
   alias SymphonyElixir.RepoManifest.Product.{Catalog, Ui}
   alias SymphonyElixir.Runner.{QaSteps, UiSessions}
 
-  test "the driver takes the playbook's QA target, and the base's catalog is drawn by a pass of sessions of its own" do
+  test "the driver takes the pass's target, and the base's catalog is drawn by a pass of sessions of its own" do
     checkout = Path.join(System.tmp_dir!(), "qa-steps-base-#{System.unique_integer([:positive])}")
     File.mkdir_p!(checkout)
     on_exit(fn -> File.rm_rf(checkout) end)
@@ -19,8 +19,9 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     context = Map.merge(context, %{run_id: "run-base", agent_socket: nil})
 
     assert {:ok, "web"} = QaSteps.pass_product(manifest, [])
-    options = QaSteps.driver_options(context, %{playbooks: [%{kind: "cli"}, %{kind: "macos_app", appearance: "light"}]}, "web")
+    options = QaSteps.driver_options(context, %{qa_target: %{window: %{width: 1440, height: 900}, appearance: "light"}}, "web")
     assert options[:appearance] == "light"
+    assert options[:target] == {1440, 900}
     assert options[:base_branch] == "dev"
 
     assert {:ok, sessions} = options[:open_base].(checkout)
@@ -90,7 +91,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
 
       context = %{ui_sessions: self(), workspace: "/w", base_branch: "main", manifest: two, spec: %{}}
       context = Map.merge(context, %{run_id: "run", agent_socket: nil})
-      assert QaSteps.driver_options(context, %{playbooks: []}, "mac-app")[:product] == "mac-app"
+      assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:product] == "mac-app"
       assert QaSteps.pages(two, "mac-app") == ["home", "inbox"]
       assert QaSteps.pages(two, "gallery") == ["story"]
       assert QaSteps.pages(two, nil) == []

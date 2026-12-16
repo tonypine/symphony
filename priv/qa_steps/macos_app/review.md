@@ -66,8 +66,7 @@ Rules Symphony keeps on the verdict:
   for any other reason.
 - A QA harness fault (an `environment_fault` answer, or a click refused because of another app)
   makes the verdict {{status:blocked}} with the tool's message as `reason`.
-- A pass judges screens at the QA target (the window size Symphony set at launch); Symphony reports
-  one that judged screens with no window sized to the target `inconclusive`. A hang or a crash a
+- A pass judges screens at the window size each was opened at, and names it. A hang or a crash a
   walk saw at that size is a {{status:fail}} naming the page and the window size.
   A change with nothing on screen to judge answers {{status:pass}} with `"scope": "none"` and the reason;
   Symphony accepts it only when the app built, launched and checked healthy.

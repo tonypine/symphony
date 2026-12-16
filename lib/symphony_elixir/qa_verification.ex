@@ -118,11 +118,17 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.QaAgent.{Report, Selection, Steps, Verdict}
   alias SymphonyElixir.RemoteRuns.{HostFaults, QaPass, SteppedQa}
   alias SymphonyElixir.Repo.Fetcher
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.Runner.{QaSteps, QaTarget}
   alias SymphonyElixir.TicketEvents.VerdictFacts
 
   @verdict_kind "qa"
   @run_kind "qa"
   @max_blocked_attempts 2
+  # The playbooks that drive an app with a window of its own.
+  @windowed_playbooks ~w(macos_app web)
+  # What a pass whose plan leaves an opening unnamed is recorded `blocked` on.
+  @plan_component "plan"
   @app_not_started "the pass answered `scope: none` (nothing on screen to judge), but the app never started with " <>
                      "`ui_start_app`, so it did not prove the app builds and starts"
   @max_inconclusive_attempts 2
@@ -419,7 +425,51 @@ defmodule SymphonyElixir.QaVerification do
     blocked(issue, opts, settings, head, blocked_outcome("no QA playbook applies to this change", %{checks: QaPreCheck.report_checks(proofs)}))
   end
 
+  # A check whose app could only be opened on a guess is the plan's to name: the pass ends blocked,
+  # with no host taken, and the Conductor's turn after it writes the plan again and runs QA again.
   defp run_agent(issue, clone, opts, settings, head, playbooks, proofs) do
+    case unnamed_openings(issue, clone, opts, head, playbooks) do
+      [] ->
+        run_passes(issue, clone, opts, settings, head, playbooks, proofs)
+
+      unnamed ->
+        cause =
+          "The plan does not say how to open the app, and Symphony never picks it: #{Enum.map_join(unnamed, "; ", &String.trim_trailing(&1, "."))}. " <>
+            "Write the plan again with each named on its check, then run QA again (`rerun`)."
+
+        checks = QaPreCheck.report_checks(proofs)
+        extra = %{component: @plan_component, sent_back: sent_back?(issue, opts), checks: checks}
+        blocked(issue, opts, settings, head, blocked_outcome(cause, extra))
+    end
+  end
+
+  # Whether a pass on the same change ended for this cause before.
+  defp sent_back?(issue, opts) do
+    issue |> qa_events(opts) |> TicketState.qa_verdicts_without_result_in() |> Enum.any?(&(Map.get(&1.details, :component) == @plan_component))
+  end
+
+  # What the checks each pass would walk leave unnamed (`QaTarget.unnamed/2`), read on the head's
+  # manifest; one that cannot be read names no app, and the pass says why.
+  defp unnamed_openings(issue, clone, opts, head, playbooks) do
+    case Keyword.get(opts, :read_manifest, &RepoManifest.read/2).(clone, head) do
+      {:ok, %RepoManifest{} = manifest} -> playbooks |> Enum.filter(&(&1.kind in @windowed_playbooks)) |> Enum.flat_map(&unnamed_in(issue, manifest, &1)) |> Enum.uniq()
+      _unread -> []
+    end
+  end
+
+  defp unnamed_in(issue, manifest, playbook) do
+    passes = Map.get(playbook, :passes, [])
+
+    for pass <- if(passes == [], do: [nil], else: passes),
+        driven = List.wrap(pass),
+        {:ok, name} <- [QaSteps.pass_product(manifest, driven)],
+        product = manifest |> QaSteps.drive_on_pass_platforms(driven) |> QaSteps.driven_product(name),
+        job = routed_if(%{journey: journey(issue)}, pass != nil and not Selection.unplaced?([playbook]), pass),
+        unnamed <- QaTarget.unnamed(job, product),
+        do: unnamed
+  end
+
+  defp run_passes(issue, clone, opts, settings, head, playbooks, proofs) do
     passes = Enum.flat_map(playbooks, &Map.get(&1, :passes, []))
     placed? = not Selection.unplaced?(playbooks)
     not_covered = if placed?, do: not_covered(issue, passes), else: []
@@ -916,7 +966,7 @@ defmodule SymphonyElixir.QaVerification do
   end
 
   defp blocked_on_environment(issue, opts, settings, head, outcome) do
-    details = blocked_details(opts, settings, outcome)
+    details = opts |> blocked_details(settings, outcome) |> Map.merge(Map.take(outcome, [:component]))
     record_pass_verdict(issue, opts, head, "blocked", outcome, details)
     attempts = blocked_attempts(issue, opts)
     next = blocked_next(attempts, outcome)
@@ -942,9 +992,10 @@ defmodule SymphonyElixir.QaVerification do
 
   # The Conductor's turn after a pass that could not judge the change (`Conductor.route_blocked_qa/3`,
   # `opts[:conductor]`), on the QA agent's own account of it only: a block the self-heal lane takes
-  # or an `unprovable` one keeps its own path, as does a block on CI, which never gets here.
+  # or an `unprovable` one keeps its own path, as does a block on CI, which never gets here. So does
+  # a plan sent back once already for not saying how to open the app: the person is asked.
   defp conduct(issue, opts, outcome) do
-    if self_heal_input?(outcome) or unprovable?(outcome),
+    if self_heal_input?(outcome) or unprovable?(outcome) or Map.get(outcome, :sent_back, false),
       do: :none,
       else: Keyword.get(opts, :conductor, &Conductor.route_blocked_qa/2).(issue, repo_key(issue, opts))
   end

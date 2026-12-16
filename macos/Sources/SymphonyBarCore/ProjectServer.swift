@@ -65,7 +65,7 @@ public struct ProjectServerSettings: Equatable, Sendable {
     /// The settings, with Symphony's default for a missing or null key.
     public static func values(in yaml: String) throws -> ProjectServerSettings {
         let document = Document(yaml)
-        guard let range = try MacAppQAPlaybook.block(path, in: document) else { return ProjectServerSettings() }
+        guard let range = try SettingsYAML.block(path, in: document) else { return ProjectServerSettings() }
         let build = try text(document.child("build_cmd", in: range), key: "build_cmd")
         return ProjectServerSettings(
             buildCmd: build,
@@ -95,13 +95,13 @@ public struct ProjectServerSettings: Equatable, Sendable {
             yaml = try setting("health_timeout_ms", to: String(new.healthTimeoutMs), in: yaml)
         }
         if new.healthCheckURL != old.healthCheckURL {
-            yaml = try setting("health_check_url", to: MacAppQAPlaybook.quoted(new.healthCheckURL), in: yaml)
+            yaml = try setting("health_check_url", to: SettingsYAML.quoted(new.healthCheckURL), in: yaml)
         }
         if new.startCmd != old.startCmd {
-            yaml = try setting("start_cmd", to: MacAppQAPlaybook.quoted(new.startCmd), in: yaml)
+            yaml = try setting("start_cmd", to: SettingsYAML.quoted(new.startCmd), in: yaml)
         }
         if new.buildCmd != old.buildCmd {
-            yaml = try setting("build_cmd", to: new.buildCmd.map(MacAppQAPlaybook.quoted) ?? "null", in: yaml)
+            yaml = try setting("build_cmd", to: new.buildCmd.map(SettingsYAML.quoted) ?? "null", in: yaml)
         }
         return yaml
     }
@@ -113,7 +113,7 @@ public struct ProjectServerSettings: Equatable, Sendable {
         guard let key else { return nil }
         let value = ValueLine(key.rest).value
         if TokenLimits.nullValues.contains(value) { return nil }
-        return try MacAppQAPlaybook.scalar(value, key: "dev_server.\(name)")
+        return try SettingsYAML.scalar(value, key: "dev_server.\(name)")
     }
 
     /// A whole-number setting of at least `least`, with `fallback` when it is missing or null.
@@ -122,7 +122,7 @@ public struct ProjectServerSettings: Equatable, Sendable {
         let value = ValueLine(key.rest).value
         if TokenLimits.nullValues.contains(value) { return fallback }
         guard let number = Int(value.filter { $0 != "_" }), number >= least else {
-            throw MacAppQAPlaybookError.unreadable(key: "dev_server.\(name)", value: value)
+            throw SettingsYAMLError.unreadable(key: "dev_server.\(name)", value: value)
         }
         return number
     }
@@ -134,9 +134,9 @@ public struct ProjectServerSettings: Equatable, Sendable {
         guard let key else { return fallback }
         let value = ValueLine(key.rest).value
         if TokenLimits.nullValues.contains(value) { return fallback }
-        let text = try MacAppQAPlaybook.scalar(value, key: "dev_server.\(name)")
+        let text = try SettingsYAML.scalar(value, key: "dev_server.\(name)")
         guard let choice = Choice(rawValue: text) else {
-            throw MacAppQAPlaybookError.unreadable(key: "dev_server.\(name)", value: value)
+            throw SettingsYAMLError.unreadable(key: "dev_server.\(name)", value: value)
         }
         return choice
     }
@@ -144,8 +144,23 @@ public struct ProjectServerSettings: Equatable, Sendable {
     // MARK: Writing
 
     private static func setting(_ key: String, to value: String, in yaml: String) throws -> String {
-        try MacAppQAPlaybook.blockSection {
-            try ConfigSetting.setting(at: path + [key], to: value, in: MacAppQAPlaybook.opening(path, in: yaml))
+        try SettingsYAML.blockSection {
+            try ConfigSetting.setting(at: path + [key], to: value, in: SettingsYAML.opening(path, in: yaml))
         }
+    }
+}
+
+extension SymphonyConfigFile {
+    public func readProjectServer() throws -> ProjectServerSettings {
+        try ProjectServerSettings.values(in: read())
+    }
+
+    /// Sets the project server's settings that differ between `old` and `new`, once `check` passes on the result.
+    public func writeProjectServer(
+        _ new: ProjectServerSettings,
+        from old: ProjectServerSettings,
+        checkingWith check: (String) async -> ConfigCheckResult
+    ) async throws -> ConfigCheckResult {
+        try await rewrite({ try ProjectServerSettings.updating($0, from: old, to: new) }, checkingWith: check)
     }
 }

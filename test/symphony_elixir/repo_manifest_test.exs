@@ -182,6 +182,26 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, directory: d}}}}"]))
     end
 
+    test "an app's window sizes are read by name, in px, for an app with a window alone" do
+      client = fn platform, sizes ->
+        RepoManifest.parse("""
+        version: 7
+        status: empty
+        parts:
+          - {id: app, kind: client, platforms: [#{platform}], paths: [app], delivery: none, source: Makefile, ui: {#{platform}: {window_sizes: #{sizes}}}}
+        """)
+      end
+
+      assert {:ok, %RepoManifest{products: [%Product{ui: ui}]}} = client.("web", "{minimum: {width: 1440, height: 900}, wide: {width: 2460, height: 1360}}")
+      assert ui.window_sizes == %{"minimum" => {1440, 900}, "wide" => {2460, 1360}}
+
+      assert {:error, {:invalid, [problem]}} = client.("android", "{minimum: {width: 400, height: 900}}")
+      assert problem == "#/parts/0/ui/android/window_sizes: only a macos or web app has a window of its own to size"
+
+      for invalid <- ["{}", "{minimum: {width: 1440}}", "{minimum: {width: 10, height: 900}}", "{Big: {width: 1440, height: 900}}"],
+          do: assert({:error, {:invalid, _problems}} = client.("web", invalid))
+    end
+
     test "a test id attribute on a macOS or Android product is invalid, naming the key" do
       assert {:error, {:invalid, [problem]}} = RepoManifest.parse(v6([@web <> "}", @mac <> ", ui: {target: {test_id_attribute: data-testid}}}"]))
       assert problem =~ "#/products/1/ui/target/test_id_attribute: only a web product names its test id attribute"
@@ -422,13 +442,13 @@ defmodule SymphonyElixir.RepoManifestTest do
           app: {builds: [{name: app, run: make app, artifact: build/App.app, source: Makefile}]}
           ui:
             macos: {app_id: dev.app.mac, target: {build: app}}
-            android: {app_id: dev.app.android}
+            android: {app_id: dev.app.android, target: {app_activity: .HomeActivity}}
       """
 
       {:ok, %RepoManifest{products: [app]}} = RepoManifest.parse(yaml)
       assert %Product{platform: nil, ui: nil} = app
       assert %{macos: %Product.Ui{target: %{bundle_id: "dev.app.mac"}}, web: %Product.Ui{}} = app.ui_by_platform
-      assert %Product.Ui{target: %{app_package: "dev.app.android"}} = app.ui_by_platform.android
+      assert app.ui_by_platform.android.target == %{app_package: "dev.app.android", app_activity: ".HomeActivity"}
 
       on_android = Product.get_on_platform(app, :android)
       assert %Product{platform: :android, ui: %Product.Ui{target: %{app_package: "dev.app.android"}}} = on_android

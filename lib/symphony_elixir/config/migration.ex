@@ -260,6 +260,27 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "feat/symphony-address",
       release: "0.0.1.1256",
       why: "Symphony's address in Settings › Symphony decides where GitHub delivers"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.macos_app.window_width",
+      to: nil,
+      ticket: "fix/qa-picture-target",
+      release: "0.0.1.1278",
+      why: "whoever opens the app in QA names its window's size: the plan's check, from the sizes the repo manifest declares (ui.window_sizes)"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.macos_app.window_height",
+      to: nil,
+      ticket: "fix/qa-picture-target",
+      release: "0.0.1.1278",
+      why: "whoever opens the app in QA names its window's size: the plan's check, from the sizes the repo manifest declares (ui.window_sizes)"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "auto_review.playbooks.macos_app.appearance",
+      to: nil,
+      ticket: "fix/qa-picture-target",
+      release: "0.0.1.1278",
+      why: "whoever opens the app in QA names its appearance: the plan's check, from the ones the repo manifest declares (launch_settings)"
     })
   ]
 

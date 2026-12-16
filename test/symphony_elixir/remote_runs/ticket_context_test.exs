@@ -53,7 +53,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
   end
 
   test "the largest artifact Symphony keeps rides along, so the runner sets aside what it would refuse" do
-    assert TicketContext.empty().artifact_max_bytes == 26_214_400
+    assert TicketContext.empty().artifact_max_bytes == 52_428_800
     assert round_trip(%{TicketContext.empty() | artifact_max_bytes: 1_000}).artifact_max_bytes == 1_000
   end
 

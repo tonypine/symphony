@@ -19,16 +19,16 @@ defmodule SymphonyElixir.LedgerConfigTest do
   test "takes files up to 25 MB when the section is missing" do
     write_workflow_file!(Workflow.workflow_file_path())
 
-    assert %{artifact_max_bytes: 26_214_400} = Config.system!().ledger
-    assert Config.artifact_max_bytes() == 26_214_400
+    assert %{artifact_max_bytes: 52_428_800} = Config.system!().ledger
+    assert Config.artifact_max_bytes() == 52_428_800
 
-    assert {:ok, %{ledger: %{artifact_max_bytes: 26_214_400}}} =
+    assert {:ok, %{ledger: %{artifact_max_bytes: 52_428_800}}} =
              SystemSchema.parse(Map.put(@base, "ledger", %{"artifact_max_bytes" => nil}))
   end
 
   test "reads the ledger section of symphony.yml on each call, so a change applies without a restart" do
     write_workflow_file!(Workflow.workflow_file_path())
-    assert Config.artifact_max_bytes() == 26_214_400
+    assert Config.artifact_max_bytes() == 52_428_800
 
     append_symphony_yml!("ledger:\n  artifact_max_bytes: 52428800\n")
 

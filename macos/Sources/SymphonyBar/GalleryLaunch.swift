@@ -24,7 +24,7 @@ enum GalleryLaunch {
     /// Replaces this process with the gallery when QA asked for it; returns when it did not, or the gallery could
     /// not start.
     /// The app's own arguments go to the gallery, so a launch names the entry it opens on (`--open button`,
-    /// `--variation`, `--width`, `--dark`).
+    /// `--variation`, `--width`, `--height`, `--appearance`).
     static func runIfAsked() {
         guard let path = executable(environment: ProcessInfo.processInfo.environment, bundle: Bundle.main.bundleURL) else { return }
         var arguments: [UnsafeMutablePointer<CChar>?] = ([path] + CommandLine.arguments.dropFirst()).map { strdup($0) } + [nil]

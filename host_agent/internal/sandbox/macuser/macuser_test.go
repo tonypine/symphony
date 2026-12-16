@@ -551,6 +551,18 @@ func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 		if output, err := run("/bin/sh", "-c", "cat "+filepath.Join(home, "mine")+" && echo x > "+filepath.Join(home, "written")); err != nil || output != "mine\n" {
 			t.Fatalf("%s: the home's file: %q %v", kind, output, err)
 		}
+		// Every shell's here-document works with the run's temporary folder (temporaryEnv): zsh's goes
+		// to /tmp, which the profile does not write, without it.
+		for _, shell := range []string{"/bin/zsh", "/bin/bash", "/bin/sh"} {
+			command := exec.Command("/usr/bin/sandbox-exec", "-f", profile, shell, "-c", "cat <<'EOF'\nkept\nEOF")
+			command.Env = append([]string{"HOME=" + home, "PATH=" + searchPath}, temporaryEnv(home)...)
+			// As a run's commands do, in a folder of the home: macOS's bash, with /tmp denied, falls
+			// back to the working folder.
+			command.Dir = home
+			if output, err := command.CombinedOutput(); err != nil || string(output) != "kept\n" {
+				t.Fatalf("%s: a here-document in %s: %q %v", kind, shell, output, err)
+			}
+		}
 		// The root certificates the runner's variables name are readable (caBundleEnv).
 		if output, err := run("/bin/cat", caBundle); err != nil || !strings.Contains(output, "BEGIN CERTIFICATE") {
 			t.Fatalf("%s: the CA bundle: %v", kind, err)
@@ -645,6 +657,8 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 		}
 	}
 	for _, want := range []string{"SYMPHONY_RUN_TOKEN=rt-value", "CLAUDE_CODE_OAUTH_TOKEN=oauth-value", "HOME=" + home, "USER=" + user, "TMPDIR=" + f.driver.temporary(ticket),
+		// zsh's own temporary files (a here-document's) go there too.
+		"TMPPREFIX=" + f.driver.temporary(ticket) + "/zsh",
 		// The roots by file: the profile does not reach securityd.
 		"HEX_CACERTS_PATH=/etc/ssl/cert.pem", "SSL_CERT_FILE=/etc/ssl/cert.pem",
 		// The loopback is reached straight, not through the proxy.
@@ -911,7 +925,7 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	for file, user := range map[string]string{"build-env": "symphony-run-formbricks-SY-1", "env": "symphony-desktop"} {
 		env, _ := os.ReadFile(filepath.Join(f.state, file))
 		for _, want := range []string{"\nHOME=" + filepath.Join(state, "home"), "USER=" + user, "CFFIXED_USER_HOME=" + filepath.Join(state, "home"),
-			"TMPDIR=" + filepath.Join(state, "tmp"), "SSL_CERT_FILE=/etc/ssl/cert.pem", "HEX_CACERTS_PATH=/etc/ssl/cert.pem", "NO_PROXY=localhost,127.0.0.1,::1"} {
+			"TMPDIR=" + filepath.Join(state, "tmp"), "TMPPREFIX=" + filepath.Join(state, "tmp", "zsh"), "SSL_CERT_FILE=/etc/ssl/cert.pem", "HEX_CACERTS_PATH=/etc/ssl/cert.pem", "NO_PROXY=localhost,127.0.0.1,::1"} {
 			if !strings.Contains(string(env), want+"\n") {
 				t.Fatalf("no %s in %s %s", want, file, env)
 			}

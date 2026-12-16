@@ -44,7 +44,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   @marks ~w(step.started step.completed phase.entered ticket.moved)
   @check_states %{"open" => :open, "proved" => :proved, "waived" => :waived}
   # `ledger.artifact_max_bytes`'s default, for a context that does not say.
-  @default_artifact_max_bytes 26_214_400
+  @default_artifact_max_bytes 52_428_800
 
   @type t :: %{
           events: [Event.t()],

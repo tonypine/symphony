@@ -5,31 +5,29 @@
 //
 // A component shows every variation together, on one board. A screen shows one variation at a time, alone on the
 // stage: its variations are listed under it, and the picked one is drawn as the app draws it in a window of the width
-// picked in the bar (a laptop's, a desktop's, or as wide as the stage), at its true size: nothing is ever scaled.
+// picked in the bar (the app's smallest, the one it was opened at, or as wide as the stage), at its true size: nothing is ever scaled.
 //
 //   SymphonyGallery                       the window: the entries on the left, the picked one on the right
-//   SymphonyGallery --open <entry> [--variation <name>] [--width laptop|desktop|<points>]
-//                                         the window, on that entry (a screen: on that variation, the first when none
-//                                         is named, drawn as a window that wide draws it, or as wide as the stage;
-//                                         `--dark` for the dark appearance). It fills the screen, over the menu bar
-//                                         and the Dock; `--window` keeps it a window
+//   SymphonyGallery --open <entry> [--variation <name>] --width <points> --height <points> --appearance light|dark
+//                                         a window of that size, in the middle of the screen, on that entry in that
+//                                         appearance (a screen: on that variation, the first when none is named,
+//                                         drawn for a window that wide)
 //   SymphonyGallery --entries             the entries, as JSON: id, title, kind, variations, the files each shows
-//   SymphonyGallery --shot <entry> [--variation <name>] [--width laptop|desktop|<points>] [--appearance light|dark]
-//                      --out <dir>
-//                                         draws the entry to files, without a window, in both appearances or only
-//                                         the named one (same file names). A component: its board, as
+//   SymphonyGallery --shot <entry> [--variation <name>] --width <points> --appearance light|dark --out <dir>
+//                                         draws the entry to files, without a window. A component: its board, as
 //                                         `<dir>/<entry>-<n>-<light|dark>.png`, one picture or a few when it is tall.
-//                                         A screen: each variation, or the named one, as
-//                                         `<dir>/<variation>-<laptop|desktop|points>-<light|dark>.png`, at both
-//                                         widths or at the named one; a variation of one size (a sheet) as
-//                                         `<dir>/<variation>-<light|dark>.png`. A picture it cannot draw or write
-//                                         is named on standard error with why (`Could not write <file>: <why>`),
+//                                         A screen: each variation, or the named one, for a window `--width` wide, as
+//                                         `<dir>/<variation>-<width>-<light|dark>.png`; a variation of one size (a
+//                                         sheet) as `<dir>/<variation>-<light|dark>.png`. A picture it cannot draw or
+//                                         write is named on standard error with why (`Could not write <file>: <why>`),
 //                                         the others still drawn, and the run exits 1
-//   SymphonyGallery --shot-all [--width laptop|desktop|<points>] [--appearance light|dark] --out <dir>
+//   SymphonyGallery --shot-all --width <points> --appearance light|dark --out <dir>
 //                                         every entry, in one run, into one folder, as `--shot` draws each (same
-//                                         file names): QA draws the change's gallery and its base's this way and
-//                                         compares the pictures (TP-1667). Its pictures are the same from one run
-//                                         to the next for the same build
+//                                         file names). Its pictures are the same from one run to the next for the
+//                                         same build
+//
+// Nothing here picks a size or an appearance for whoever asks for one: each is named, in numbers of points. The names
+// sizes go by (`minimum`, `desktop`) are the app's own, in .symphony/manifest.yml, and QA's tools turn them into these.
 //
 // QA reaches it through the app: `qa_launch_app` on the fixture folder `macos/Tests/Fixtures/gallery` starts the
 // gallery in the app's place (Sources/SymphonyBar/GalleryLaunch.swift), so QA's tools drive it as they drive the app.
@@ -42,7 +40,7 @@ import SymphonyBarUI
 import UniformTypeIdentifiers
 
 /// One variation of an entry: its name (`button-primary-hover`) and the view it draws. A screen's variation that
-/// follows its window's width has `sized`, which draws it for a window that wide; `view` is then the laptop's.
+/// follows its window's width has `sized`, which draws it for a window that wide; `view` is then the smallest's.
 struct GalleryVariation: Identifiable {
     let id: String
     let view: AnyView
@@ -51,23 +49,11 @@ struct GalleryVariation: Identifiable {
 
 /// The window widths a screen is looked at in.
 enum GalleryWidth {
-    static let named: [(name: String, points: CGFloat)] = [("laptop", 1440), ("desktop", 2560)]
+    /// The app's smallest window.
+    static let least = CGFloat(DesignTokens.Layout.minWindowWidth)
 
-    /// `laptop`, `desktop` or a number of points; nil for anything else.
-    static func points(_ word: String) -> CGFloat? {
-        named.first { $0.name == word }?.points ?? Double(word).map { CGFloat($0) }
-    }
-
-    static func name(_ points: CGFloat) -> String { named.first { $0.points == points }?.name ?? "\(Int(points))" }
-
-    /// The height of the window `points` wide: the laptop's 900, the desktop's 1440, else the width's 16:10.
-    static func height(_ points: CGFloat) -> CGFloat {
-        switch points {
-        case 1440: 900
-        case 2560: 1440
-        default: (points * 10 / 16).rounded()
-        }
-    }
+    /// The height of the window `points` wide: the width's 16:10.
+    static func height(_ points: CGFloat) -> CGFloat { (points * 10 / 16).rounded() }
 }
 
 /// A screen as a window `height` tall shows it: its own width, laid out in the window's height and cut there from the
@@ -93,7 +79,7 @@ func render(_ view: some View, _ scheme: ColorScheme, to name: String) {
 @MainActor
 func renderScreen<Content: View>(_ scheme: ColorScheme, to name: String, _ draw: @escaping @MainActor (CGFloat) -> Content) {
     guard scheme == .light else { return }
-    galleryVariations.append(GalleryVariation(id: name, view: AnyView(draw(GalleryWidth.named[0].points)), sized: { AnyView(draw($0)) }))
+    galleryVariations.append(GalleryVariation(id: name, view: AnyView(draw(GalleryWidth.least)), sized: { AnyView(draw($0)) }))
 }
 
 @MainActor
@@ -125,12 +111,21 @@ func runGallery() {
         }
         return found
     }
-    let width = value(after: "--width").map { word -> CGFloat in
-        guard let points = GalleryWidth.points(word) else {
-            FileHandle.standardError.write("--width takes laptop, desktop or a number of points, not \(word)\n".data(using: .utf8)!)
-            exit(2)
+    func refuse(_ message: String) -> Never {
+        FileHandle.standardError.write("\(message)\n".data(using: .utf8)!)
+        exit(2)
+    }
+    func points(_ flag: String, for use: String) -> CGFloat {
+        guard let word = value(after: flag) else { refuse("\(use) needs \(flag) <points>") }
+        guard let points = Double(word), points > 0 else { refuse("\(flag) takes a number of points, not \(word)") }
+        return CGFloat(points)
+    }
+    func appearance(for use: String) -> ColorScheme {
+        switch value(after: "--appearance") {
+        case "light": return .light
+        case "dark": return .dark
+        case let word: refuse("\(use) needs --appearance light or dark\(word.map { ", not \($0)" } ?? "")")
         }
-        return points
     }
     if arguments.contains("--entries") {
         print(json([
@@ -140,41 +135,27 @@ func runGallery() {
                     "follow_width": variations(of: entry).filter { $0.sized != nil }.map(\.id), "files": entry.files,
                 ]
             },
-            "widths": Dictionary(uniqueKeysWithValues: GalleryWidth.named.map { ($0.name, Int($0.points)) }),
             "foundation": galleryFoundation,
             // Where the fixtures were read from: the checkout, or the copy a build carries (Files.swift).
             "root": galleryRoot.path,
         ]))
         return
     }
-    let appearance = value(after: "--appearance").map { word -> ColorScheme in
-        switch word {
-        case "light": return .light
-        case "dark": return .dark
-        default:
-            FileHandle.standardError.write("--appearance takes light or dark, not \(word)\n".data(using: .utf8)!)
-            exit(2)
-        }
-    }
-    func needOut(_ flag: String) -> String {
-        guard let out = value(after: "--out") else {
-            FileHandle.standardError.write("\(flag) needs --out <dir>\n".data(using: .utf8)!)
-            exit(2)
-        }
-        return out
+    func needOut(_ flag: String) -> URL {
+        guard let out = value(after: "--out") else { refuse("\(flag) needs --out <dir>") }
+        return URL(fileURLWithPath: out)
     }
     if arguments.contains("--shot-all") {
-        let out = needOut("--shot-all")
+        let (width, scheme, out) = (points("--width", for: "--shot-all"), appearance(for: "--shot-all"), needOut("--shot-all"))
         var written = true
-        for entry in galleryEntries { written = shoot(entry, width: width, appearance: appearance, into: URL(fileURLWithPath: out)) && written }
+        for entry in galleryEntries { written = shoot(entry, width: width, appearance: scheme, into: out) && written }
         if !written { exit(1) }
         return
     }
     if let id = value(after: "--shot") {
-        let out = needOut("--shot")
         let written = shoot(
-            entry(id), only: value(after: "--variation").map { variation($0, of: entry(id)).id }, width: width,
-            appearance: appearance, into: URL(fileURLWithPath: out)
+            entry(id), only: value(after: "--variation").map { variation($0, of: entry(id)).id }, width: points("--width", for: "--shot"),
+            appearance: appearance(for: "--shot"), into: needOut("--shot")
         )
         if !written { exit(1) }
         return
@@ -183,28 +164,23 @@ func runGallery() {
     let firstVariation = first.flatMap { id in value(after: "--variation").map { variation($0, of: entry(id)).id } }
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
-    if arguments.contains("--dark") { app.appearance = NSAppearance(named: .darkAqua) }
+    // Opened on an entry, the window has the size and the appearance asked; opened by a person to look around, the
+    // app's smallest window, in the system's appearance.
+    let width = first.map { _ in points("--width", for: "--open") }
+    let size = NSSize(
+        width: width ?? GalleryWidth.least, height: first.map { _ in points("--height", for: "--open") } ?? CGFloat(DesignTokens.Layout.minWindowHeight)
+    )
+    if first != nil { app.appearance = NSAppearance(named: appearance(for: "--open") == .dark ? .darkAqua : .aqua) }
     let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+        contentRect: NSRect(origin: .zero, size: size),
         styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false
     )
     window.title = "Component Gallery"
     window.contentView = NSHostingView(rootView: GalleryView(first: first, variation: firstVariation, width: width))
-    // The whole screen, with no menu bar and no Dock over it: nothing but the gallery is in a picture of the screen.
-    // `--window` keeps an ordinary window, for a person working beside it.
-    if arguments.contains("--window") {
-        window.center()
-    } else {
-        app.presentationOptions = [.hideDock, .hideMenuBar]
-        if let screen = NSScreen.main { window.setFrame(screen.frame, display: true) }
-    }
+    // The whole window, its title bar included, as QA's tools measure the app's.
+    window.setFrame(NSRect(origin: .zero, size: size), display: true)
+    window.center()
     window.makeKeyAndOrderFront(nil)
-    // The screen's size can change while the gallery is open (a VM's display mode): it keeps filling it.
-    if !arguments.contains("--window") {
-        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { if let screen = NSScreen.main { window.setFrame(screen.frame, display: true) } }
-        }
-    }
     app.activate(ignoringOtherApps: true)
     app.run()
 }
@@ -364,32 +340,25 @@ func write(_ view: some View, scheme: ColorScheme, scale: CGFloat, to url: URL) 
     }
 }
 
-/// Draws the entry to files: still, in light and in dark, or only in `appearance` when it is given. A component's
+/// Draws the entry to files: still, in `appearance`. A component's
 /// board is drawn at twice its size, and cut between cells into a few pictures when it is taller than a picture is
 /// worth reading. A screen's variations are drawn one to a picture (`only`: that one), each at its true size: one that
-/// follows its window's width at `width`, or at the laptop's and at the desktop's, as a window of that size shows it,
-/// cut at the window's height from the top.
+/// follows its window's width at `width`, as a window that wide shows it, cut at the window's height from the top.
 @MainActor
 @discardableResult
-func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat? = nil, appearance: ColorScheme? = nil, into folder: URL) -> Bool {
+func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat, appearance: ColorScheme, into folder: URL) -> Bool {
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     var written = true
-    let schemes = [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")].filter { appearance == nil || $0.0 == appearance }
+    let suffix = appearance == .dark ? "dark" : "light"
     let own = variations(of: entry).filter { only == nil || $0.id == only }
     if entry.kind == .screen {
         for variation in own {
-            let drawings: [(String, AnyView, CGFloat?)] = variation.sized.map { sized in
-                (width.map { [$0] } ?? GalleryWidth.named.map(\.points)).map {
-                    ("\(variation.id)-\(GalleryWidth.name($0))", sized($0), GalleryWidth.height($0))
-                }
-            } ?? [(variation.id, variation.view, nil)]
-            for (name, view, height) in drawings {
-                // A wide screen is already a large picture: twice the size only when it is narrow.
-                let scale: CGFloat = autoreleasepool { NSHostingView(rootView: view).fittingSize.width } > 1600 ? 1 : 2
-                for (scheme, suffix) in schemes {
-                    written = write(bounded(view, height: height), scheme: scheme, scale: scale, to: folder.appendingPathComponent("\(name)-\(suffix).png")) && written
-                }
-            }
+            let name = variation.sized == nil ? variation.id : "\(variation.id)-\(Int(width))"
+            let view = variation.sized?(width) ?? variation.view
+            // A wide screen is already a large picture: twice the size only when it is narrow.
+            let scale: CGFloat = autoreleasepool { NSHostingView(rootView: view).fittingSize.width } > 1600 ? 1 : 2
+            let shown = bounded(view, height: variation.sized == nil ? nil : GalleryWidth.height(width))
+            written = write(shown, scheme: appearance, scale: scale, to: folder.appendingPathComponent("\(name)-\(suffix).png")) && written
         }
         return written
     }
@@ -411,10 +380,8 @@ func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat? = nil, ap
         }
     }
     for (index, page) in pages.enumerated() {
-        for (scheme, suffix) in schemes {
-            written = write(GalleryBoard(entry: entry, variations: page.map { own[$0] }, width: limit.width), scheme: scheme, scale: 2,
-                            to: folder.appendingPathComponent("\(entry.id)-\(index + 1)-\(suffix).png")) && written
-        }
+        written = write(GalleryBoard(entry: entry, variations: page.map { own[$0] }, width: limit.width), scheme: appearance, scale: 2,
+                        to: folder.appendingPathComponent("\(entry.id)-\(index + 1)-\(suffix).png")) && written
     }
     return written
 }
@@ -452,11 +419,14 @@ struct GalleryView: View {
 
     /// How wide the screen shown drew.
     @State private var drawn: CGFloat = 0
-    /// The window a screen is drawn for: a named width, or nil for one whose page is as wide as the stage.
+    /// The window a screen is drawn for: a width, or nil for one whose page is as wide as the stage.
     @State private var window: CGFloat?
+    /// The width the gallery was opened at (`--open`), one of the bar's choices.
+    private let opened: CGFloat?
 
     init(first: String?, variation: String? = nil, width: CGFloat? = nil) {
         _window = State(initialValue: width)
+        opened = width
         let picked = first ?? galleryEntries.first?.id
         _picked = State(initialValue: picked)
         _variation = State(initialValue: variation ?? galleryEntries.first { $0.id == picked && $0.kind == .screen }.flatMap { variations(of: $0).first?.id })
@@ -480,7 +450,7 @@ struct GalleryView: View {
     private var panel: RoundedRectangle { RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous) }
 
     var body: some View {
-        // A screen's stage runs from edge to edge, so a desktop's window fits a 2560 pt display whole.
+        // A screen's stage runs from edge to edge, so a screen as wide as the window fits it whole.
         HStack(spacing: 0) {
             if showsEntries { sidebar.padding(.leading, DesignTokens.Space.s3) }
             VStack(spacing: DesignTokens.Space.s3) {
@@ -618,7 +588,8 @@ struct GalleryView: View {
             Spacer()
             if shown?.sized != nil {
                 Text("Window").textStyle(.label).foregroundStyle(DesignTokens.TextColor.secondary.color)
-                segments(GalleryWidth.named.map { (Optional($0.points), "\($0.name.capitalized) \(Int($0.points))", "\($0.name.capitalized) window") } + [(nil, "Fill", "Window that fills the stage")], picked: window) { window = $0 }
+                let widths = [GalleryWidth.least] + [opened].compactMap { $0 }.filter { $0 != GalleryWidth.least }
+                segments(widths.map { (Optional($0), "\(Int($0))", "Window \(Int($0)) points wide") } + [(nil, "Fill", "Window that fills the stage")], picked: window) { window = $0 }
             }
             Text("Theme").textStyle(.label).foregroundStyle(DesignTokens.TextColor.secondary.color)
             segments([(false, "Light", "Light theme"), (true, "Dark", "Dark theme")], picked: dark) { dark = $0 }

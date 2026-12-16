@@ -87,6 +87,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert section =~ "- **api**: no UI adapter drives it"
     assert section =~ "- **web**, driven by `web-playwright`:"
     assert section =~ "  - Catalog: a storybook. List"
+    assert section =~ "always named: web declares no sizes"
     refute section =~ "**cli**"
     assert QaProducts.prompt_section(manifest!("  - {name: Cli, kind: cli, path: cli, source: mix.exs}\n")) == ""
     assert QaProducts.gaps("nowhere-adapter") == []

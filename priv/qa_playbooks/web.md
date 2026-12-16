@@ -16,7 +16,8 @@ QA does three things, in this order: (a) the walkthrough steps marked `Proved by
 drive them), steps 1 to 4 below; (b) the `Design check` of every UI deliverable, by sight, in light
 and dark (step 5); (c) the console check (step 6).
 
-1. Run `ui_start_app`, then `ui_open` with the route the step needs (`route: "/"` for the home
+1. Run `ui_start_app` with `window`, the size the page opens at: one the product declares, or
+   `{"width": ..., "height": ...}` in px, the design's when it names one; there is no default. Then `ui_open` with the route the step needs (`route: "/"` for the home
    page). A page that does not load (connection refused, a 500, a blank body) is a failing step;
    quote what `ui_look` or `ui_logs` shows.
 2. Follow the ticket's `## User walkthrough` step by step. When there is no walkthrough, open each
@@ -29,17 +30,21 @@ and dark (step 5); (c) the console check (step 6).
    `ui_tabs`; go back with `ui_open` and `back: true`. `ui_requests` lists the page's API requests,
    with the body a save or delete sent; to judge a page under reduced motion, call `ui_appearance`
    with `reduced_motion: true` (and `false` to go back).
-3. After each step, judge the page the step's last action answered (`look: true`), or a
-   `ui_look`, against the ticket: the text, links
+3. After each step, judge the page the step's last action answered (`look: "window"`), or a
+   `ui_look` (`target: "window"`), against the ticket: the text, links
    and controls it describes are there, have sensible labels, and react when used. Wait for the
    page to settle (`ui_wait_for` on the element or text you expect) before you judge it.
 4. Keep one picture per step from `ui_look`, and name its path, as the tool answered it, in the
-   step's `evidence`.
+   step's `evidence`. A picture says what it shows; there is no default: `target: "window"` is the
+   page in the browser's viewport, `target: "crop"` with `crop` (`x`, `y`, `width`, `height`) one
+   region for a detail. The browser runs with no screen around it, so `screen` is not offered. Every
+   size and frame is in CSS px, as the design's are: compare them as they are. Take coordinates from
+   frames, never by measuring the picture file (`pixel_density` of its pixels to a px).
 5. **Design check.** For every page, dialog or panel the change adds or changes, judge it by sight
    in light and in dark against its design: the ticket's or the parent's Screens (named under
    "Design" above), then `docs/design/design-system.md` alone when no Screens cover it.
-   - Size: when the design names a viewport size, set it with `ui_resize` (`width`, `height`)
-     before the pictures.
+   - Size: when the design names a viewport size, set it with `ui_resize` (`width`, `height`, in
+     px) before the pictures.
    - Appearance: the browser starts light. Switch to dark with the page's own theme control when it
      has one; otherwise `ui_appearance` with `mode: "dark"`, and `mode: "light"` to go back. When
      the page has no dark appearance (no theme control, and nothing changes in dark), dark is not
