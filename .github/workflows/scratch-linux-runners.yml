@@ -1,0 +1,78 @@
+name: scratch-linux-runners
+on:
+  push:
+    branches: [fix/build-images-without-docker-hub]
+permissions:
+  contents: read
+jobs:
+  linux-runners:
+    name: linux runners (${{ matrix.platform }})
+    strategy:
+      matrix:
+        include:
+          - platform: linux-amd64
+            host: ubuntu-24.04
+          - platform: linux-arm64
+            host: ubuntu-24.04-arm
+    runs-on: ${{ matrix.host }}
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Restore the dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/runner-deps
+          key: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh', 'images/base/images.txt') }}-${{ hashFiles('mix.lock') }}
+          restore-keys: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh', 'images/base/images.txt') }}-
+
+      # The image it builds in is our copy of it (scripts/base-image.sh), a private package.
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: Build the runner
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          SYMPHONY_RUNNER_DEPS_CACHE: ${{ runner.temp }}/runner-deps
+        run: |
+          scripts/build-runner.sh "$PLATFORM" runner-dist
+          ls -l runner-dist
+
+      - name: Keep the runner for the release
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: runner-${{ matrix.platform }}
+          path: runner-dist/*.tar.gz
+          retention-days: 1
+
+  adapter:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - run: |
+          binfmt="$(scripts/base-image.sh pull binfmt)"
+          buildkit="$(scripts/base-image.sh pull buildkit)"
+          docker run --privileged --rm "$binfmt" --install arm64
+          docker buildx create --name adapter-images --driver docker-container --driver-opt "image=$buildkit" --use
+          docker buildx inspect --bootstrap
+          for p in linux-amd64 linux-arm64; do scripts/build-adapter.sh web-playwright $p out; done
+          docker image ls --digests
