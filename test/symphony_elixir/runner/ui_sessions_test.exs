@@ -119,6 +119,14 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert_receive {:session_request, %{body: %{"target" => %{"bundle_id" => "dev.symphony.app"}}}}
     assert %{"success" => true, "output" => output} = UiSessions.call_tool(sessions, "ui_app_status", %{})
     assert %{"state" => "running"} = Jason.decode!(output)
+
+    # With no size named by a check or the app, the app opens as it does by itself.
+    unnamed = %{qa_target: %{window: nil, appearance: nil}}
+    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, unnamed, app.name))
+    assert {:ok, %{"pid" => 1, "opening_note" => note} = launched} = QaStepDriver.call_tool(driver, "qa_launch_app", %{})
+    assert note =~ "No check of the plan names a window size"
+    refute Map.has_key?(launched, "window")
+    assert UiSessions.pass_result(sessions).app_started
     GenServer.stop(sessions)
   end
 

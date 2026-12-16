@@ -2145,8 +2145,12 @@ whoever opens the app names them. Each QA check of a plan carries its own (`sett
 `setting.appearance`), from the `window_sizes` and the `appearance` launch setting the client declares in
 `.symphony/manifest.yml`, and Symphony refuses a plan whose new check names none, listing what the app
 declares. The pass's QA target, where Symphony opens the app when no check says, is its first check's, or
-else the app's `minimum` size and the first appearance it declares. A plan stored with no window reads the
-same way. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
+else the app's `minimum` size when it declares one; nothing else is put in. When checks written before this
+rule leave a size or an appearance the app has unnamed, QA takes no host: the pass ends `blocked` with the
+checks and what the app declares, and the Conductor's turn after it writes the plan again and runs QA again,
+once; a second time Symphony asks a person. A pass with no check to walk opens the app to see that it starts:
+what no one names is left to the app, as when a person opens it, and the step's output says so. The Component
+Gallery is then drawn in every appearance the app declares. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
 
 The Director's **Settings → Project server** shows the project's server as one group: a control for each
 `verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
@@ -3944,7 +3948,7 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
 - `symphony:qa_build`: the app Symphony built for the commit (`qa_build`); a failed build fails
   the step;
 - `symphony:qa_launch`: `qa_launch_app` on the default fixtures, at the QA target's window size and in
-  its appearance, then `qa_check_app`; an app that is
+  its appearance (one no check names is left to the app, and the output says so), then `qa_check_app`; an app that is
   not healthy fails the step, and the agent steps between it and the quit are skipped. It always
   runs: a pass with nothing on screen to judge rests on the app building, starting and checking
   healthy. When the plan answered `needs_app: false` and no walkthrough step is walked, the agent
@@ -3955,9 +3959,9 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
   built and stored by Symphony as any head is) each draw every entry in one run
-  (`SymphonyGallery --shot-all`), at the QA target's appearance and, for a screen, its window's
-  width, and the pictures are paired by file name and compared by their decoded pixels: a picture
-  that differs, or that only the change has, is judged; one only the base has is listed as removed
+  (`SymphonyGallery --shot-all`), at the QA target's appearance (every one the app
+  declares when no check names one) and, for a screen, its window's width, and the pictures are paired
+  by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
   and not judged. The pictures to judge are copied into `qa-evidence/`, put on the ticket's history
   as one `evidence` event, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no build of the base, a base gallery from

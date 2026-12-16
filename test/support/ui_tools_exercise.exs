@@ -39,8 +39,10 @@ defmodule SymphonyElixir.UiToolsExercise do
   `drag`, two elements of a list, the first dropped on the second's top edge, before it, and `dropped`, what the first's name then starts with, when it says its place; `menu`, an
   element with a context menu, an `item` of it, and the launch `settings` that show it when not the first ones; `field`, a text field, on the view `field_page` opens
   when clicked. `opens_at` is what the first start names as its `window` and the size that is, in px, `sizes` the
-  sizes a refusal must list, and `window` the size the rest runs at; `catalog` an entry; `builds` the build to install and
-  its feed. Only for an app that has them: `routes` (the home view first), `uploads` (a file input, a
+  sizes a refusal must list, and `window` the size the rest runs at, nil for an app with no window of its own; `catalog` an entry; `builds` the build to install and
+  its feed. Only for an app that has them: `update` (how a person
+  takes an update it offers: the start of its status item's name, the `offer` in that item's menu, the
+  `confirm` button, and the file that says the `versions` of both releases, under the workspace), `routes` (the home view first), `uploads` (a file input, a
   drop zone), `dialog` (what opens a confirm that, accepted, opens an alert), `select`, `tab_link` (what
   opens a second tab), `reveal` (an element out of view) and `hover` (what looks different under the
   pointer, when `row` does not).
@@ -54,12 +56,13 @@ defmodule SymphonyElixir.UiToolsExercise do
           required(:drag) => {map(), map()},
           required(:field) => map(),
           required(:menu) => %{required(:target) => map(), required(:item) => String.t(), optional(:settings) => map()},
-          required(:opens_at) => {String.t() | map(), {pos_integer(), pos_integer()}},
+          required(:opens_at) => {String.t() | map(), {pos_integer(), pos_integer()}} | {nil, nil},
           required(:sizes) => String.t(),
-          required(:window) => {pos_integer(), pos_integer()},
+          required(:window) => {pos_integer(), pos_integer()} | nil,
           required(:catalog) => %{component: String.t(), state: String.t()},
           required(:builds) => %{build: String.t(), feed: String.t()},
           optional(:dropped) => String.t(),
+          optional(:update) => %{status_item: String.t(), offer: map(), confirm: map(), versions: Path.t()},
           optional(:field_page) => map(),
           optional(:routes) => [String.t()],
           optional(:uploads) => [map()],
@@ -108,7 +111,13 @@ defmodule SymphonyElixir.UiToolsExercise do
       # The whole 2560 by 1440 screen does not fit a window: the menu bar takes its top.
       window: {2400, 1350},
       catalog: %{component: "button", state: "button-primary"},
-      builds: %{build: "release pair", feed: "update feed"}
+      builds: %{build: "release pair", feed: "update feed"},
+      update: %{
+        status_item: "Symphony: ",
+        offer: %{"test_id" => "installUpdate:"},
+        confirm: %{"test_id" => "action-button-1"},
+        versions: "macos/build/release-pair/manifest.json"
+      }
     }
   end
 
@@ -137,6 +146,57 @@ defmodule SymphonyElixir.UiToolsExercise do
       tab_link: %{"test_id" => "other-tab"},
       reveal: %{"test_id" => "item-30"}
     }
+  end
+
+  # The Android conformance fixture (test/ui_adapters/fixtures/android), as `android_fixture_manifest/0`
+  # names it: a phone's app has no window to size and this one declares no appearance.
+  def subject("android-fixture") do
+    %{
+      product: "android-fixture",
+      settings: %{},
+      element: %{"test_id" => "save"},
+      other: %{"test_id" => "status"},
+      row: %{"text" => "Item 3"},
+      menu: %{target: %{"test_id" => "save"}, item: "Copy"},
+      # A finger dragged on a list scrolls it.
+      drag: {%{"text" => "Item 4"}, %{"text" => "Item 1"}},
+      field: %{"test_id" => "name"},
+      opens_at: {nil, nil},
+      sizes: "",
+      window: nil,
+      catalog: %{component: "button", state: "default"},
+      builds: %{build: "qa", feed: "update feed"},
+      routes: ["qa-fixture://home", "qa-fixture://other"],
+      reveal: %{"text" => "Item 30"}
+    }
+  end
+
+  @doc """
+  The manifest of the Android conformance fixture, one Android product `android-fixture` built by its
+  own script with the SDK's tools. As the web one, it is no product of this repository's manifest.
+  """
+  @spec android_fixture_manifest() :: SymphonyElixir.RepoManifest.t()
+  def android_fixture_manifest do
+    {:ok, manifest} =
+      SymphonyElixir.RepoManifest.parse("""
+      version: 7
+      status: empty
+      parts:
+        - id: android-fixture
+          kind: client
+          platforms: [android]
+          paths: [test/ui_adapters/fixtures/android]
+          delivery: none
+          source: "test/ui_adapters/fixtures/android/build.sh"
+          app:
+            builds:
+              - {name: qa, run: "sh test/ui_adapters/fixtures/android/build.sh build/android-fixture", artifact: build/android-fixture/qa-fixture.apk, source: "test/ui_adapters/fixtures/android/build.sh"}
+              - {name: update feed, run: "true", artifact: build/feed, source: "none: an Android app has no feed"}
+          ui:
+            android: {adapter: android-appium, app_id: com.tonypine.symphony.qafixture, target: {build: qa}}
+      """)
+
+    manifest
   end
 
   @doc """
@@ -240,6 +300,22 @@ defmodule SymphonyElixir.UiToolsExercise do
 
   defp before_start, do: [call("ui_find", %{"role" => "button"}, {:refused, ["call ui_start_app first"]})]
 
+  # A phone's app has no window to size: a start that names one is refused.
+  defp start(%{window: nil} = subject) do
+    opening = opening(subject, nil, subject.settings)
+
+    [
+      call("ui_start_app", Map.put(opening, "window", size({1440, 900})), {:refused, ["has no window of its own", "Nothing was started"]}),
+      call("ui_start_app", %{"product" => "no-such-product"}, {:refused, ["no-such-product"]}),
+      call("ui_start_app", %{"product" => subject.product, "settings" => "dark"}, {:refused, ["settings is an object"]}),
+      call("ui_start_app", opening),
+      call("ui_wait_for", Map.put(subject.element, "timeout_ms", 60_000)),
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window"),
+      call("ui_app_status", %{}),
+      call("ui_resize", %{"width" => 1440, "height" => 900})
+    ]
+  end
+
   defp start(subject) do
     {width, height} = subject.window
     {opens_at, opened} = subject.opens_at
@@ -335,8 +411,7 @@ defmodule SymphonyElixir.UiToolsExercise do
   # The element's menu, on the page that shows it: the app is started on it, and back after.
   defp menu(%{menu: menu} = subject) do
     restart = fn settings ->
-      opening = %{"product" => subject.product, "window" => size(subject.window), "settings" => settings}
-      [call("ui_stop_app", %{}), call("ui_start_app", opening, :answer, effect: {:opened, subject.window})]
+      [call("ui_stop_app", %{}), call("ui_start_app", opening(subject, subject.window, settings), :answer, effect: {:opened, subject.window})]
     end
 
     shown = &call("ui_wait_for", Map.put(&1, "timeout_ms", 60_000))
@@ -470,10 +545,12 @@ defmodule SymphonyElixir.UiToolsExercise do
     ]
   end
 
-  defp catalog(%{catalog: %{component: component, state: state}, window: {width, _height}}) do
+  defp catalog(%{catalog: %{component: component, state: state}, window: window}) do
+    width = if window, do: %{"width" => elem(window, 0)}, else: %{}
+
     [
       call("ui_catalog_list", %{}),
-      call("ui_catalog_draw", %{"component" => component, "state" => state, "width" => width, "appearance" => "dark"}),
+      call("ui_catalog_draw", Map.merge(width, %{"component" => component, "state" => state, "appearance" => "dark"})),
       call("ui_catalog_draw", %{"component" => "no-such-component", "state" => "none"}, {:refused, ["no-such-component"]}),
       call("ui_catalog_draw", %{"component" => component}, {:refused, ["state"]}),
       call("ui_open", %{"component" => component, "state" => state}, :answer, covers: "ui_open.catalog"),
@@ -485,15 +562,35 @@ defmodule SymphonyElixir.UiToolsExercise do
   defp updates(%{builds: %{build: build, feed: feed}} = subject) do
     [
       call("ui_stop_app", %{}),
-      call("ui_start_app", %{"product" => subject.product, "window" => size(subject.window), "settings" => subject.settings}, :answer, effect: {:opened, subject.window}),
+      call("ui_start_app", opening(subject, subject.window, subject.settings), :answer, effect: {:opened, subject.window}),
       call("ui_install", %{"build" => "no-such-build"}, {:refused, ["no-such-build"]}),
       call("ui_install", %{"build" => build, "feed" => feed}, :answer, covers: "ui_install.feed"),
       call("ui_update_feed", %{}),
-      call("ui_update_feed", %{"mode" => "none"}),
       # No one asked the app to update, so its updater asks for no relaunch within the wait.
-      call("ui_relaunch", %{"follow_update" => true, "wait_seconds" => 2}, {:refused, []}, covers: "ui_relaunch.follow_update")
+      call("ui_relaunch", %{"follow_update" => true, "wait_seconds" => 2}, {:refused, []}, covers: "ui_relaunch.follow_update"),
+      taken(subject[:update]),
+      call("ui_update_feed", %{"mode" => "none"})
     ]
   end
+
+  # The update as a person takes it: the app downloads it by itself, then offers it in its status
+  # item's menu. The app quits on the confirmation, so nothing looks at it until its updater's relaunch.
+  defp taken(nil), do: []
+
+  defp taken(update) do
+    [
+      call("ui_wait_for", Map.put(update.offer, "timeout_ms", 60_000)),
+      call("ui_menu_bar", %{}, :answer, find: {:status_item, update.status_item}),
+      call("ui_click", &%{"target" => %{"handle" => &1.status_item["handle"]}}),
+      call("ui_click", %{"target" => update.offer}),
+      call("ui_wait_for", update.confirm),
+      call("ui_click", %{"target" => update.confirm}),
+      call("ui_relaunch", %{"follow_update" => true, "wait_seconds" => 30}, :answer, covers: "ui_relaunch.follow_update", effect: {:updated, update.versions})
+    ]
+  end
+
+  defp opening(%{product: product}, nil, settings), do: %{"product" => product, "settings" => settings}
+  defp opening(%{product: product}, window, settings), do: %{"product" => product, "window" => size(window), "settings" => settings}
 
   defp size({width, height}), do: %{"width" => width, "height" => height}
 
@@ -561,6 +658,8 @@ defmodule SymphonyElixir.UiToolsExercise do
   defp before(_effect, _run), do: nil
 
   defp effect(nil, _call), do: []
+  # An app with no window of its own opens at no size.
+  defp effect({sized, nil}, _call) when sized in [:opened, :picture_size], do: []
 
   defp effect({:size, {width, height}}, %{answer: answer}) do
     if {answer["width"], answer["height"]} == {width, height}, do: [], else: ["asked #{width}x#{height}, and it is #{answer["width"]}x#{answer["height"]}"]
@@ -610,6 +709,17 @@ defmodule SymphonyElixir.UiToolsExercise do
   defp effect({:value, locator, text}, %{run: run}) do
     held = element_of(run, locator)
     if text in [held["value"], held["text"]], do: [], else: ["the field holds #{inspect(held["value"] || held["text"])}, not #{inspect(text)}"]
+  end
+
+  # The app that runs is the feed's release, and it was not before.
+  defp effect({:updated, versions}, %{answer: answer, run: run}) do
+    %{"n" => %{"version" => before}, "n1" => %{"version" => offered}} = run.context.workspace |> Path.join(versions) |> File.read!() |> Jason.decode!()
+
+    cond do
+      answer["version"] == before -> ["it runs #{before} still, the release that was installed"]
+      answer["version"] != offered -> ["it runs #{inspect(answer["version"])}, and the update is #{offered}"]
+      true -> []
+    end
   end
 
   defp effect({:item, name}, %{answer: %{"items" => items}}) do
@@ -694,6 +804,16 @@ defmodule SymphonyElixir.UiToolsExercise do
     element = Enum.find(elements, hd(elements), &("visible" in Map.get(&1, "states", [])))
     %{run | found: Map.put(run.found, name, element)}
   end
+
+  # The menu bar's item whose name starts so: what follows says how the app is.
+  defp remember(run, {name, start}, %{"items" => items}) do
+    case Enum.find(items, &String.starts_with?(&1["name"] || "", start)) do
+      nil -> remember(run, name, %{})
+      item -> %{run | found: Map.put(run.found, name, item)}
+    end
+  end
+
+  defp remember(run, {name, _start}, answer), do: remember(run, name, answer)
 
   # Not found (its call already failed): a later call that needs it says so.
   defp remember(run, name, _answer), do: %{run | found: Map.delete(run.found, name)}

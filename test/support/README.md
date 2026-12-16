@@ -63,14 +63,16 @@ Only test identities: never Symphony's release key or signing certificate.
 
 | Variable | Effect |
 | --- | --- |
-| *(none set)* | A throwaway self-signed code-signing identity in a temporary keychain, on the keychain search list until the build ends. `codesign --verify` accepts it only once it is trusted for code signing. |
+| *(none set)* | A throwaway self-signed code-signing identity in a temporary keychain, on the keychain search list until the build ends. Where this Mac's `codesign --verify` refuses a certificate it doesn't trust, the build needs `SYMPHONY_E2E_TRUST_CERT=1`. |
 | `SYMPHONY_E2E_SIGNING_IDENTITY` | Sign with this identity instead (a name or its SHA-1), such as a QA host's persistent test identity (`scripts/qa/install-test-signing-identity.sh`, which the QA driver's `qa_build_release_pair` signs with). |
 | `SYMPHONY_E2E_KEYCHAIN` | The keychain that holds that identity, when it isn't on the search list. |
 | `SYMPHONY_E2E_TRUST_CERT=1` | Trust the throwaway certificate for code signing until the build ends (`sudo security add-trusted-cert`; CI sets this). |
 
-`make release-pair` removes a throwaway identity when it ends, so the N it built accepts N+1 only
-while that certificate is trusted: to install the pair later, sign it with a persistent test
-identity. The e2e keeps its throwaway identity until the test ends.
+`make release-pair` removes a throwaway identity when it ends, and the N it built still installs N+1:
+the app asks that both are signed with the same certificate, which each carries in its signature, and
+that `codesign --verify --strict` accepts N+1. Only where the build had to trust the certificate for
+that (it says so) does the installed N refuse N+1 afterwards: sign the pair with a persistent test
+identity there. The e2e keeps its throwaway identity until the test ends.
 
 ### Prebuilt inputs
 

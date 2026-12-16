@@ -62,7 +62,7 @@ defmodule SymphonyElixir.TicketPlan.Opening do
       end
 
     appearances =
-      for {platform, product} <- products, (values = appearances(product)) != [], into: %{}, do: {platform, values}
+      for {platform, product} <- products, (values = LaunchSettings.values(product, "appearance")) != [], into: %{}, do: {platform, values}
 
     Map.reject(%{window_sizes: sizes, appearances: appearances}, fn {_key, value} -> value == %{} end)
   end
@@ -91,14 +91,7 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   defp no_appearance(_id, _setting, {:unknown, platform}) when platform in @device_platforms, do: nil
   defp no_appearance(id, _setting, {:unknown, _platform}), do: "check #{id} names no `setting.appearance`: `light` or `dark`"
 
-  defp no_appearance(id, _setting, %Product{name: name} = product) do
-    case appearances(product) do
-      [] -> nil
-      values -> "check #{id} names no `setting.appearance`: #{name} declares #{Enum.map_join(values, ", ", &"`#{&1}`")}"
-    end
-  end
-
-  defp appearances(product) do
-    if Map.has_key?(LaunchSettings.settings(product), "appearance"), do: LaunchSettings.values(product, "appearance"), else: []
+  defp no_appearance(id, _setting, %Product{} = product) do
+    if LaunchSettings.appearance?(product), do: "check #{id} names no `setting.appearance`: #{LaunchSettings.appearance_choices(product)}"
   end
 end

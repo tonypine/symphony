@@ -50,6 +50,7 @@ defmodule SymphonyElixir.UiAdapters.ToolsTest do
   end
 
   defp manifest("fixture", _workspace), do: UiToolsExercise.fixture_manifest()
+  defp manifest("android-fixture", _workspace), do: UiToolsExercise.android_fixture_manifest()
 
   defp manifest(_product, workspace) do
     {:ok, manifest} = workspace |> Path.join(".symphony/manifest.yml") |> File.read!() |> RepoManifest.parse()

@@ -142,7 +142,10 @@ class ThrowawayIdentity(Identity):
         return identity
 
     def _check_trust(self, trust):
-        """`codesign --verify` needs the certificate trusted for code signing, in the build and in the app."""
+        """Trusts the certificate only where `codesign --verify`, which the build and the app run, refuses it untrusted.
+
+        Not every Mac's does (macOS 27.2's accepts it): the probe says what this one's does.
+        """
         probe = self.folder / "probe"
         shutil.copy("/usr/bin/true", probe)
         run(["codesign", "--force", "--sign", self.identity, *self.flags, probe])

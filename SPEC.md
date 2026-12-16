@@ -2649,14 +2649,20 @@ The QA agent:
   time drives the screen. Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
 - A pass opens the app for each QA check at the window size and in the appearance the check names,
-  and anywhere no check says at its QA target: its first check's, else the app's `minimum` size and the
-  first appearance it declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
+  and anywhere no check says at its QA target: its first check's, else the app's `minimum` size when it
+  declares one. Symphony MUST NOT put in a size or an appearance neither a check nor the app names. In a
+  pass with no check to walk, what no one names is left to the app when Symphony opens it to see that it
+  starts, the start's record says so, and the catalog is drawn in every appearance the app declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
   them). `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
 - A plan's new check whose `setting` names no window size, for a client with a window of its own, or no
   appearance, for one that declares any, MUST be refused when the plan is written, naming the ones the
-  client declares. A stored check that names none MUST still run, at the app's `minimum` size.
+  client declares. A stored check that names no size runs at the app's `minimum`, when it
+  declares one. When a pass's checks leave a size or an appearance the app has unnamed, the pass MUST end
+  `blocked` before a host is taken, its reason naming each check and what the app declares, and the
+  Conductor's `after_qa_blocked` turn names them in a new version of the plan, once per change; a second
+  such pass asks the person.
 - Sizes, frames and distances MUST reach and leave an agent in the px the app is laid out in, on every
   platform; a picture keeps the screen's full resolution and MUST state its density and size apart.
 - `ui_start_app` MUST be told the window's size, for a product with a window of its own, and the

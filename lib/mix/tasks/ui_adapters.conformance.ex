@@ -20,7 +20,8 @@ defmodule Mix.Tasks.UiAdapters.Conformance do
       mix ui_adapters.conformance <adapter> --product <product> [--skip <tool>,...]
 
   With `--product`, the app is a product of this repository's manifest (`.symphony/manifest.yml`,
-  such as `mac-app`; `fixture`: the web conformance fixture, which that manifest does not have), built and started as a QA pass does, and what runs is every QA tool as an
+  such as `mac-app`; `fixture` and `android-fixture`: the web and Android conformance fixtures, which
+  that manifest does not have), built and started as a QA pass does, and what runs is every QA tool as an
   agent calls it, with right and wrong arguments, through the run's MCP session
   (`test/support/ui_tools_exercise.exs`), each call printed with its time, its answer and its
   pictures. `--skip` leaves tools or variants out (`ui_install,ui_update_feed`).

@@ -387,16 +387,16 @@ defmodule SymphonyElixir.QaAgent do
     |> String.replace("{{target}}", settings |> List.first({nil, %{}}) |> elem(1) |> opening_text())
   end
 
-  # A check that names no size or appearance, and a pass with no check, opens as the app declares
-  # (`SymphonyElixir.Runner.QaTarget` reads it the same way).
+  # What no check names, for an app that has it, is the app's `minimum` size and each appearance it
+  # declares (`SymphonyElixir.Runner.QaTarget`): never one picked for it.
   defp opening_text(setting) do
     window =
       case Map.get(setting, :window) do
         %{width: width, height: height} = window -> "#{width}×#{height} px" <> if(window[:name], do: " (`#{window.name}`)", else: "")
-        _none -> "the app's `minimum` size, or one you name when it declares none"
+        _none -> "the app's `minimum` size when it declares one"
       end
 
-    window <> ", in " <> if(appearance = Map.get(setting, :appearance), do: "#{appearance} appearance", else: "the first appearance it declares, if any")
+    window <> ", in " <> if(appearance = Map.get(setting, :appearance), do: "#{appearance} appearance", else: "each appearance it declares, if any, since no check names one")
   end
 
   # A session Symphony launched in its step's setting is told that setting's size alone (its app

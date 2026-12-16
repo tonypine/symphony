@@ -357,7 +357,7 @@ defmodule SymphonyElixir.TicketPlanTest do
 
       unnamed = [
         "check c2 names no `setting.window`, the size its app opens at: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or give {width, height} in px.",
-        "check c2 names no `setting.appearance`: mac-app declares `dark`, `light`"
+        "check c2 names no `setting.appearance`: mac-app takes one of `dark`, `light`"
       ]
 
       assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(placed.(mac, %{})), map: map)) == unnamed

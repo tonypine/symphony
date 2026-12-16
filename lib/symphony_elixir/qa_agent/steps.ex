@@ -173,6 +173,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
   @nothing_on_screen "the plan found nothing on screen to judge: it needs no app and no walkthrough step is walked"
   @output_key {__MODULE__, :output}
   @gallery_key {__MODULE__, :gallery}
+  # What a session is told of an app no check names an appearance for.
+  @no_appearance_named " No check names an appearance, so the app is in the one it opens in by itself: when it declares several, " <>
+                         "judge what you judge in each of them, naming it in `ui_start_app`."
   @nothing_changed "no Component Gallery picture changed and the plan names none of the app's screens to judge"
   @evidence_dir "qa-evidence"
   # Built from the step statuses and the driver's tools (`PromptTerms`), as the prompts around it are.
@@ -738,10 +741,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
     names = fn key -> Map.get(changes, key, []) end
 
     "Compared the Component Gallery of this change with its base's (commit #{String.slice(to_string(changes["base"]), 0, 12)}), " <>
-      "drawn at the QA target (#{changes["appearance"]}, #{changes["width"]} px wide): #{length(names.("changed"))} changed, " <>
+      "drawn #{drawn_at(changes)}: #{length(names.("changed"))} changed, " <>
       "#{length(names.("new"))} new, #{length(names.("removed"))} removed, #{length(names.("same"))} the same.\n" <>
       Enum.map_join(names.("files"), "", &"- #{&1}\n") <>
       if(names.("removed") == [], do: "", else: "Removed, not judged:\n" <> Enum.map_join(names.("removed"), "", &"- #{&1}\n"))
+  end
+
+  defp drawn_at(changes) do
+    appearances = if changes["appearances"] in [nil, []], do: [], else: ["in #{Enum.join(changes["appearances"], " and ")}"]
+    Enum.join(["at the QA target" | appearances] ++ for(width <- List.wrap(changes["width"]), do: "#{width} px wide"), ", ")
   end
 
   # One `evidence` event holds the pictures to judge, as a `qa_gallery` call's does.
@@ -750,7 +758,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp record_pictures(state, %{"files" => files} = changes) do
     caption =
       "Gallery pictures the change changed (#{length(changes["changed"])}) or added (#{length(changes["new"])}), " <>
-        "drawn by Symphony at the QA target, for the design check"
+        "drawn by Symphony #{drawn_at(changes)}, for the design check"
 
     case state.services.keep_pictures(state.context, files, caption) do
       {:ok, kept} when kept == length(files) -> ""
@@ -1664,13 +1672,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp one_line(text), do: text |> to_string() |> String.split() |> Enum.join(" ")
 
   defp gallery_pictures(%{"files" => [_ | _] = files} = changes) do
-    "The Component Gallery pictures the change changed or added, drawn by Symphony at the QA target from the change's app and " <>
+    "The Component Gallery pictures the change changed or added, drawn by Symphony #{drawn_at(changes)}, from the change's app and " <>
       "compared with its base's (#{length(changes["changed"])} changed, #{length(changes["new"])} new, #{length(changes["same"])} the same): " <>
       "judge each of these files, and no other entry:\n" <> Enum.map_join(files, "\n", &"- #{&1}") <> removed_pictures(changes)
   end
 
   defp gallery_pictures(%{} = changes) do
-    "The Component Gallery: Symphony drew every entry from the change's app and from its base's, at the QA target, and no picture " <>
+    "The Component Gallery: Symphony drew every entry from the change's app and from its base's, #{drawn_at(changes)}, and no picture " <>
       "changed (#{length(changes["same"])} the same): there is no Gallery picture to judge." <> removed_pictures(changes)
   end
 
@@ -1688,10 +1696,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp app_line(state), do: around_text(state, :not_launched, [])
 
   defp where_text(%{job: job}, %{setting: nil}) do
-    target = job |> Map.get(:qa_target, %{}) |> opening_texts()
+    target = Map.get(job, :qa_target, %{})
 
-    Enum.join(["on the default fixtures, at the QA target" | target], ", ") <>
-      ". The plan gives this step no setting, so Symphony opened it at the pass's target."
+    Enum.join(["on the default fixtures, at the QA target" | opening_texts(target)], ", ") <>
+      ". The plan gives this step no setting, so Symphony opened it at the pass's target." <> if(target[:appearance], do: "", else: @no_appearance_named)
   end
 
   defp where_text(_state, %{setting: setting, page: page}) do

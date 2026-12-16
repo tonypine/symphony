@@ -131,19 +131,21 @@ defmodule SymphonyElixir.Runner.QaSteps do
   defp ended({:ok, _run}), do: {:done, :handed_off}
   defp ended({:error, reason, _tokens}), do: {:failed, @step_id, "The QA pass could not end: #{inspect(reason, limit: 20)}"}
 
-  # The product as the manifest holds it; nil for a pass that drives none.
-  defp driven_product(%RepoManifest{products: products}, name), do: Enum.find(products, &(&1.name == name))
+  @doc "The product `name` as `manifest` holds it; nil for a pass that drives none."
+  @spec driven_product(RepoManifest.t(), String.t() | nil) :: Product.t() | nil
+  def driven_product(%RepoManifest{products: products}, name), do: Enum.find(products, &(&1.name == name))
 
   @doc """
   The options of the pass's driver (`QaStepDriver.start_link/1`) in the walk's `context` for `job`:
   its UI sessions, the product it drives (`product`, `pass_product/2` of the walk's manifest and passes), the
-  job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`), and the base's own pass of sessions for the Gallery's comparison
+  job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app,
+  the appearances its catalog is drawn in (the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
   (`open_base`), whose pictures are compared, not kept.
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
   def driver_options(context, job, product) do
     driven = driven_product(context.manifest, product)
-    %{window: window, appearance: appearance} = job.qa_target
+    %{window: window, appearance: appearance} = target = job.qa_target
 
     [
       ui_sessions: context.ui_sessions,
@@ -151,11 +153,16 @@ defmodule SymphonyElixir.Runner.QaSteps do
       launch_settings: if(driven, do: driven |> LaunchSettings.settings() |> Map.keys(), else: []),
       target: window && {window.width, window.height},
       appearance: appearance,
+      left_to_app: QaTarget.left_to_app(target, driven),
+      catalog_appearances: catalog_appearances(appearance, driven),
       workspace: context.workspace,
       base_branch: context.base_branch,
       open_base: &open_base(context, &1)
     ]
   end
+
+  defp catalog_appearances(nil, %Product{} = product), do: LaunchSettings.values(product, "appearance")
+  defp catalog_appearances(appearance, _product), do: List.wrap(appearance)
 
   defp open_base(context, checkout) do
     UiSessions.start_link(

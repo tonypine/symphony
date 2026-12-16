@@ -377,7 +377,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert refusal!(new_state(context, [only], %{}), %{"window" => nil}) =~ ~s|{"product":"app","window":"wide"}|
       plain = refusal!(new_state(context, [web("Web")], %{}), %{"window" => "minimum"})
       assert plain =~ "Web declares no sizes (ui.window_sizes in .symphony/manifest.yml): give {width, height} in px."
-      assert plain =~ ~s|"window":{"height":900,"width":1440}|
+      assert plain =~ ~s|"window":{"height":"<px>","width":"<px>"}|
       refute_received {:opened, _product}
     end
 
@@ -395,6 +395,22 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert named =~ ~s|"window":"desktop"|
       web_dark = web("Web", ui: %Ui{launch_settings: %{"appearance" => appearance}})
       assert refusal!(new_state(context, [web_dark], %{}), %{}) =~ "names no `appearance`"
+    end
+
+    test "and the appearance are left to the app in Symphony's own start, which still refuses a wrong size", context do
+      appearance = %{description: "Light or dark", values: nil, pattern: "light|dark", directory: nil, effect: nil}
+      state = new_state(context, [sized_app(launch_settings: %{"appearance" => appearance})], %{})
+
+      {%{"success" => false, "output" => output}, state} = UiTools.start_app(%{"window" => "huge"}, state)
+      assert output =~ "not a size app declares. Nothing was started."
+      refute_received {:opened, _product}
+
+      {%{"success" => true, "output" => output}, state} = UiTools.start_app(%{}, state)
+      assert %{"state" => "running"} = started = Jason.decode!(output)
+      refute Map.has_key?(started, "window")
+
+      # An agent names both, whatever Symphony left open.
+      assert refusal!(state, %{"window" => nil}) =~ "`window` is missing"
     end
 
     test "is not a phone's to take", context do

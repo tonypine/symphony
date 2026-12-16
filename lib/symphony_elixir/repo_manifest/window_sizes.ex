@@ -34,10 +34,6 @@ defmodule SymphonyElixir.RepoManifest.WindowSizes do
   @spec name(Product.t(), size()) :: String.t() | nil
   def name(%Product{} = product, size), do: Enum.find_value(Enum.sort(declared(product)), fn {name, declared} -> declared == size && name end)
 
-  @doc "The least size the product declares; nil for one that declares none."
-  @spec smallest(Product.t()) :: size() | nil
-  def smallest(%Product{} = product), do: product |> declared() |> Map.values() |> Enum.min(fn -> nil end)
-
   @doc """
   The size `asked` names: a declared size's name, or `{width, height}` in px. Refused with what is
   wrong, in words an agent can act on (`choices/1` says what it may give).
@@ -71,12 +67,12 @@ defmodule SymphonyElixir.RepoManifest.WindowSizes do
     end
   end
 
-  @doc "A `window` the product takes, for a call to show: its smallest declared size's name, or a size."
+  @doc "A `window` the product takes, for a call to show: a size it declares, by name (its `minimum` when it has one), or the shape of a size."
   @spec example(Product.t()) :: String.t() | map()
   def example(%Product{} = product) do
-    case smallest(product) do
-      nil -> %{"width" => 1440, "height" => 900}
-      size -> name(product, size)
+    case product |> declared() |> Map.keys() |> Enum.sort_by(&{&1 != "minimum", &1}) do
+      [] -> %{"width" => "<px>", "height" => "<px>"}
+      [name | _others] -> name
     end
   end
 

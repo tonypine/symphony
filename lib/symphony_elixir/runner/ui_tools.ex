@@ -248,6 +248,17 @@ defmodule SymphonyElixir.Runner.UiTools do
     {tool_result(body), state}
   end
 
+  @doc """
+  Symphony's own start of the app (`ui_start_app`'s `arguments`), to see that it starts or to reach
+  its catalog: a window or an appearance it does not name is left to the app, as when a person opens
+  it. An agent opens the app to look at it, and `ui_start_app` refuses one that does not name them.
+  """
+  @spec start_app(map(), t()) :: {tool_result(), t()}
+  def start_app(arguments, state) do
+    {body, state} = run_guarded(:start_app, arguments, state)
+    {tool_result(body), state}
+  end
+
   # A tool that raises or exits (arguments of a shape it does not expect, a session gone) answers a
   # failed call with the pass as it was before it.
   defp run_guarded(name, arguments, state) do
@@ -367,17 +378,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     end)
   end
 
-  defp run("ui_start_app", arguments, state) do
-    with {:ok, product} <- primary_product(arguments, state),
-         {:ok, picks, launch} <- launch_settings(state, product, arguments),
-         {:ok, window} <- opening(product, arguments, picks),
-         {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch}) do
-      open_at(%{state | primary: product.name, current: product.name}, entry, result, window)
-    else
-      {:error, code, detail} -> {{:error, code, detail}, state}
-      {:halt, body, state} -> {body, state}
-    end
-  end
+  defp run("ui_start_app", arguments, state), do: start_app(arguments, state, &opening/3)
+  defp run(:start_app, arguments, state), do: start_app(arguments, state, &opening_left_to_app/3)
 
   defp run("ui_stop_app", _arguments, state) do
     {stopped, state} = stop_everything(state)
@@ -535,12 +537,25 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp scroll_way_problem(_way, %{"target" => _target}), do: nil
   defp scroll_way_problem(_way, _arguments), do: "`target` is missing: it is where to scroll."
 
+  # `opening` reads what the app is opened in from the product, the arguments and the settings picked.
+  defp start_app(arguments, state, opening) do
+    with {:ok, product} <- primary_product(arguments, state),
+         {:ok, picks, launch} <- launch_settings(state, product, arguments),
+         {:ok, window} <- opening.(product, arguments, picks),
+         {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch}) do
+      open_at(%{state | primary: product.name, current: product.name}, entry, result, window)
+    else
+      {:error, code, detail} -> {{:error, code, detail}, state}
+      {:halt, body, state} -> {body, state}
+    end
+  end
+
   # How whoever starts the app opens it: the size of its window, when it has one of its own, and the
   # appearance, when it declares one. Neither has a default, so a call without is refused before
   # anything starts, with what to choose from.
   defp opening(product, arguments, picks) do
     window = opening_window(product, arguments)
-    unnamed_appearance = Map.has_key?(LaunchSettings.settings(product), "appearance") and not Map.has_key?(picks, "appearance")
+    unnamed_appearance = LaunchSettings.appearance?(product) and not Map.has_key?(picks, "appearance")
 
     case {window, unnamed_appearance} do
       {{:ok, _size}, false} -> window
@@ -548,6 +563,12 @@ defmodule SymphonyElixir.Runner.UiTools do
       {{:error, problem}, true} -> {:error, "invalid_params", refused_opening(product, arguments, [problem, @appearance_missing])}
       {{:error, problem}, false} -> {:error, "invalid_params", refused_opening(product, arguments, [problem])}
     end
+  end
+
+  defp opening_left_to_app(_product, %{} = arguments, _picks) when not is_map_key(arguments, "window"), do: {:ok, nil}
+
+  defp opening_left_to_app(product, arguments, _picks) do
+    with {:error, problem} <- opening_window(product, arguments), do: {:error, "invalid_params", refused_opening(product, arguments, [problem])}
   end
 
   defp opening_window(product, arguments) do
@@ -574,7 +595,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       end
 
     settings =
-      if Map.has_key?(LaunchSettings.settings(product), "appearance"),
+      if LaunchSettings.appearance?(product),
         do: Map.put_new(Map.get(arguments, "settings", %{}), "appearance", "light"),
         else: Map.get(arguments, "settings")
 

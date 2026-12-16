@@ -23,18 +23,37 @@ defmodule SymphonyElixir.Runner.QaTargetTest do
     assert settings(read) == [nil, put_in(wide.window[:name], "wide"), other]
   end
 
-  test "a stored check that names neither, and a pass with no check, read as the app's minimum and its first appearance" do
-    minimum = %{window: %{name: "minimum", width: 1440, height: 900}, appearance: "dark"}
+  test "a size no check names is the app's own minimum, and an appearance no check names is none" do
+    minimum = %{name: "minimum", width: 1440, height: 900}
     read = QaTarget.read(job([%{source: "live"}]), mac())
 
-    assert read.qa_target == minimum
-    assert settings(read) == [Map.put(minimum, :source, "live")]
-    assert QaTarget.read(%{}, mac()) == %{qa_target: minimum}
+    assert read.qa_target == %{window: minimum, appearance: nil}
+    assert settings(read) == [%{source: "live", window: minimum}]
+    assert QaTarget.read(%{}, mac()) == %{qa_target: %{window: minimum, appearance: nil}}
   end
 
-  test "an app that declares no minimum opens at its smallest, and one that declares no size at the one Symphony names" do
-    assert %{qa_target: %{window: %{name: "wide"}}} = QaTarget.read(%{}, product(:web, window_sizes: Map.delete(@sizes, "minimum")))
-    assert QaTarget.read(%{}, product(:web, [])).qa_target == %{window: %{width: 1440, height: 900}, appearance: nil}
+  test "with no minimum declared, nothing stands in for a size no check names" do
+    none = %{window: nil, appearance: nil}
+    assert QaTarget.read(%{}, product(:web, window_sizes: Map.delete(@sizes, "minimum"))).qa_target == none
+    assert QaTarget.read(%{}, product(:web, [])).qa_target == none
+  end
+
+  test "each check left without a value the app has is said, with what the app declares" do
+    wide_only = product(:macos, launch_settings: @appearance, window_sizes: Map.delete(@sizes, "minimum"))
+    unnamed = fn job, product -> job |> QaTarget.read(product) |> QaTarget.unnamed(product) end
+    named = %{source: "live", window: %{width: 2000, height: 1000}, appearance: "dark"}
+
+    assert [one] = unnamed.(job([named, %{source: "live"}]), wide_only)
+    assert one =~ ~r/^check c names no `setting.window` \(.*`wide` \(2460x1360 px\).*\) and no `setting.appearance` \(app takes one of `dark`, `light`\)$/
+    assert ["check c names no `setting.appearance`" <> _choices] = unnamed.(job([%{source: "live"}]), mac())
+
+    # A check with no setting opens in what another names for the pass; alone, nothing says.
+    assert unnamed.(job([nil, named]), mac()) == []
+    assert ["walkthrough step 2 names no `setting.appearance`" <> _choices] = unnamed.(%{journey: %{steps: [%{number: 2}]}}, mac())
+
+    assert unnamed.(%{}, mac()) == []
+    assert unnamed.(job([%{source: "live"}]), product(:android, [])) == []
+    assert unnamed.(job([nil]), nil) == []
   end
 
   test "an app with no window of its own and no appearance is opened with neither, whatever a check says" do

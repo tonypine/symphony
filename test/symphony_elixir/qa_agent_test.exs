@@ -705,7 +705,7 @@ defmodule SymphonyElixir.QaAgentTest do
       checked = prompt.(%{playbooks: [macos_app], journey: %{source: "the plan", text: "", steps: steps}})
       assert checked =~ "Neither has a default; a start that names none is refused."
       assert checked =~ "- Walkthrough step 1 (check c2) opens at 1440×900 px (`minimum`), in light appearance."
-      assert checked =~ "(check c3) opens at 2000×1000 px, in the first appearance it declares, if any."
+      assert checked =~ "(check c3) opens at 2000×1000 px, in each appearance it declares, if any, since no check names one."
       assert checked =~ "The QA target, for every start no check names them for: 1440×900 px (`minimum`), in light appearance."
       assert checked =~ "only when its ask or plan names another"
       # A design states px, the unit the tools take, and the density of the screen is apart.
@@ -722,7 +722,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert checked =~ "sizes, gaps and alignments of elements with `ui_measure`"
 
       unchecked = prompt.(%{playbooks: [macos_app]})
-      assert unchecked =~ "The QA target, for every start no check names them for: the app's `minimum` size, or one you name when it declares none, in the first appearance it declares, if any."
+      assert unchecked =~ "The QA target, for every start no check names them for: the app's `minimum` size when it declares one, in each appearance it declares, if any, since no check names one."
 
       # A web app has a window to size too, and no page checks of a Mac app; a command line has none.
       web = prompt.(%{playbooks: [%{kind: "web", paths: [], prompt: "Drive the app."}]})

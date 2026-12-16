@@ -22,6 +22,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     @impl true
     def handle_call(:evidence_directory, _from, state), do: {:reply, state.directory, state}
     def handle_call({:call_tool, name, arguments}, _from, state), do: answer(state, true, name, arguments)
+    def handle_call({:start_app, arguments}, _from, state), do: answer(state, :left_to_app, "ui_start_app", arguments)
     def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
 
     defp answer(%{started?: false} = state, kept?, "ui_catalog_" <> _rest = name, arguments) do
@@ -163,6 +164,22 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       refute Map.has_key?(started, "window")
     end
 
+    test "what no check names is left to the app, and the start's record says so", ctx do
+      driver = driver(ctx, %{}, target: nil, appearance: nil, left_to_app: [:window, :appearance])
+      note = "No check of the plan names a window size or an appearance, so the app opened as it does by itself."
+
+      assert {:ok, %{"exit_status" => 0, "output" => built}} = QaStepDriver.call_tool(driver, "qa_build", %{})
+      assert built =~ note
+      assert [{:head, :left_to_app, "ui_start_app", %{"settings" => settings} = started}, {:head, true, "ui_stop_app", %{}}] = calls()
+      assert settings == %{}
+      refute Map.has_key?(started, "window")
+
+      assert {:ok, %{"opening_note" => ^note}} = QaStepDriver.call_tool(driver, "qa_launch_app", %{})
+      named = %{"window" => %{"width" => 800, "height" => 600}, "appearance" => "light"}
+      assert {:ok, launched} = QaStepDriver.call_tool(driver, "qa_launch_app", named)
+      refute Map.has_key?(launched, "opening_note")
+    end
+
     test "a launch that fails answers the tool's error, with no app running", ctx do
       driver = driver(ctx, %{"ui_start_app" => {:fault, %{"detail" => "no desktop session"}}})
 
@@ -297,7 +314,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       assert changes == %{
                "base" => "base1234567890abc",
-               "appearance" => "dark",
+               "appearances" => ["dark"],
                "width" => 1400,
                "changed" => ["button-hover-state-1.png"],
                "new" => ["new-default-1.png"],
@@ -324,6 +341,34 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       # The change's app is gone before the base's starts: they hold one desktop in turn.
       assert ["ui_stop_app", "ui_start_app", "ui_stop_app"] = for({:head, false, name, _arguments} <- recorded, name in ~w(ui_start_app ui_stop_app), do: name)
       assert recorded |> Enum.drop_while(&(elem(&1, 0) == :head)) |> Enum.all?(&(elem(&1, 0) == :base))
+    end
+
+    test "with no appearance named by a check, draws every entry in each one the app declares, head and base alike", ctx do
+      red = png(<<255, 0, 0, 255>>)
+      blue = png(<<0, 0, 255, 255>>)
+      list = {:ok, %{"entries" => [%{"component" => "Button"}]}}
+      [head_dir, base_dir] = for name <- ["head-evidence", "base-evidence"], do: Path.join(ctx.root, name)
+
+      checks_out = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+      end
+
+      base = %{"ui_catalog_list" => list, "ui_catalog_draw" => drawing(base_dir, [{"dark.png", red}, {"light.png", red}])}
+      head = %{"ui_catalog_list" => list, "ui_catalog_draw" => drawing(head_dir, [{"dark.png", red}, {"light.png", blue}])}
+      both = [appearance: nil, left_to_app: [:appearance], catalog_appearances: ["dark", "light"]]
+      options = [command: checks_out, open_base: fn _checkout -> FakeSessions.start(:base, base, base_dir) end]
+
+      assert {:ok, changes} = QaStepDriver.gallery_changes(driver(ctx, head, options ++ both))
+      assert %{"appearances" => ["dark", "light"], "changed" => ["button-default-light-1.png"], "same" => ["button-default-dark-1.png"]} = changes
+
+      recorded = calls()
+
+      for label <- [:head, :base] do
+        assert ["dark", "light"] = for({^label, false, "ui_catalog_draw", %{"appearance" => appearance}} <- recorded, do: appearance)
+        assert [%{"window" => %{"width" => 1400}, "settings" => settings}] = for({^label, :left_to_app, "ui_start_app", started} <- recorded, do: started)
+        assert settings == %{}
+      end
     end
 
     test "compares whatever the walks left: an app they stopped themselves, or one still running in their settings", ctx do

@@ -13,7 +13,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
   @build_timeout_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.build_timeout_ms` from your settings: QA runs on a host, which builds the app from the repo manifest's product"
   @server_port_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.dev_server_port` from your settings: QA runs on a host, where the repo manifest's product names the server's port"
   @launch_env_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.launch_env` from your settings: QA runs on a host, which starts the app with the repo manifest's `app.env` and launch settings"
-  @window_width_note "v0.0.1.1277 removed `auto_review.playbooks.macos_app.window_width` from your settings: whoever opens the app in QA names its window's size: the plan's check, from the sizes the repo manifest declares (ui.window_sizes)"
+  @window_width_note "v0.0.1.1278 removed `auto_review.playbooks.macos_app.window_width` from your settings: whoever opens the app in QA names its window's size: the plan's check, from the sizes the repo manifest declares (ui.window_sizes)"
   @server_rule_note "v0.0.1.1223 removed `verification.dev_server.runs` from your settings: the project's server runs only on Symphony's host; a QA pass's server is a product of the repo manifest"
 
   setup do

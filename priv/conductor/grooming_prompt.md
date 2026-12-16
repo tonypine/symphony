@@ -101,7 +101,8 @@ How to groom, in order:
    - `qa_step`: something a person judges at an interface of the product: an app's screen, a
      site's page, a command's output. QA walks it on the built product (step 6).
    - `design_match`: a screen matches its design. QA compares the two; name the Gallery `story`
-     when you know it.
+     when you know it. When no `qa_step` of the plan names the window and the appearance, give it a
+     `setting` (step 6) that does: Symphony never picks them.
    - `removed`: something is gone from the repository. Give the text to `search` for, one line,
      written as it stands in the files today, and the `path` to search under when that is not the
      whole repository. Symphony runs the search itself and proves the check when it finds nothing.
@@ -230,7 +231,8 @@ Write your answer as one JSON object and nothing else:
       {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "type": "test"},
       {"kind": "outcome" or "evidence", "statement": "<what is gone>", "type": "removed", "search": "<one line of text, searched as written>",
        "path": "<optional: the repo-relative path to search under>"},
-      {"kind": "outcome" or "evidence", "statement": "<the screen and its design>", "type": "design_match", "story": "<optional Gallery story id>"},
+      {"kind": "outcome" or "evidence", "statement": "<the screen and its design>", "type": "design_match", "story": "<optional Gallery story id>",
+       "setting": <optional: as a qa_step's, the window and the appearance the screen is judged in>},
       {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step", "state": "<the app state it needs>",
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
