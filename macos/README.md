@@ -1300,15 +1300,15 @@ reached with Tab.
   `.symphony/manifest.yml`, which QA's `ui_open` and `ui_catalog_draw` take for the gallery too.
 
 - **It is always built from the checkout it is used on.** A person or an implementation run builds
-  it with `make build-gallery` (a few seconds after the app's own build); a QA pass gets it from
-  `qa_build`, since `make qa-app` puts it in the bundle at `Contents/Helpers/SymphonyGallery`. QA
-  reads it with `qa_gallery` and opens it with `qa_gallery_open`: the app, launched on
-  `Tests/Fixtures/gallery`, runs the gallery in its own place with the arguments it was given
-  (`Sources/SymphonyBar/GalleryLaunch.swift`), so QA's tools drive its window as they drive the
-  app's.
+  it with `make build-gallery` (a few seconds after the app's own build).
+- **It is an app of its own for QA.** `make gallery-app` builds `build/SymphonyGallery.app`, with its own
+  bundle id (`com.tonypine.symphony.gallery`), so it can be open beside the app. QA lists and draws its
+  entries by running that build's program, with no window, and opens one with `ui_open`: the gallery is
+  started once with `--follow <file>` and shows the entry the file names, each time it changes
+  (`Gallery/FollowRequests.swift`), following the Mac's light and dark as it changes.
 - **Its fixtures travel with it.** In a checkout the gallery reads its stories' fixtures from the
-  source tree. A QA host has no checkout, so `make qa-app` also copies them, in the checkout's
-  layout, to `Contents/Resources/GalleryResources` (`make gallery-resources`), and a gallery that
+  source tree. A QA host has no checkout, so `make gallery-app` also copies them, in the checkout's
+  layout, to the bundle's `Contents/Resources/GalleryResources` (`make gallery-resources`), and a gallery that
   finds that copy beside it reads only from it (`Gallery/Files.swift`; `--entries` names the root
   as `root`).
 - **It has no tests of its own.** It is an instrument: it builds or it does not.
@@ -1472,9 +1472,6 @@ Ten more variables, read only in QA mode:
   or `https` URL on a loopback host counts, since the sheet sends `LINEAR_API_KEY` with each query.
 - `SYMPHONY_BAR_QA_OPEN_PANEL_DIR` makes the Add Repo sheet's folder picker open in that absolute folder, so a
   QA pass, which can't type a path into the panel, picks a prepared checkout with the panel's Choose button.
-- `SYMPHONY_BAR_QA_APPEARANCE=light` or `dark` makes the app draw in that appearance (`NSApp.appearance`
-  set to Aqua or Dark Aqua at launch) whatever the Mac's own setting, so QA launches the app in the playbook's
-  `appearance` (dark by default) without switching the Mac's appearance. Any other value, or none, follows the Mac.
 - `SYMPHONY_BAR_QA_OPEN_TICKET=TP-123` opens the Symphony window on that ticket's page at launch, over the page
   `SYMPHONY_BAR_QA_OPEN_VIEW` names when both are set.
 - `SYMPHONY_BAR_QA_OPEN_VIEW=audit` opens the Symphony window on that page at launch, named by its name or its

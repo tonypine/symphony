@@ -10,10 +10,10 @@ import AppKit
 // SymphonyBarCore's APIFixtures does: a read of GET /api/items at launch (api-reads.jsonl) and a POST /api/items at
 // each Save (api-requests.jsonl). A text (`appearance`) reads the app's effective appearance, the
 // AppleInterfaceStyle its launch arguments gave, or none, and the system's own appearance (Dark or Light, read from
-// the global domain, past any argument). A text (`version`) reads the bundle's version and build, a button
+// the global domain, past any argument), with the app's process, and is written again when the effective one changes as
+// the app runs. A text (`version`) reads the bundle's version and build, a button
 // (`check-update`) runs the fixture's updater (FixtureUpdater) and a text (`update-status`) reads what it did.
-// Launched on a gallery entry (`--open <component> --variation <state> --appearance light|dark`,
-// GalleryEntries), a text (`catalog-entry`) names it.
+// A text (`catalog-entry`) names the gallery entry last asked for (`--follow <file>`, GalleryEntries), or none.
 final class ConformancePad: NSObject {
     let window: NSWindow
     let status = NSTextField(labelWithString: "Ready")
@@ -26,14 +26,14 @@ final class ConformancePad: NSObject {
     let checkUpdate = NSButton(title: "Check for updates", target: nil, action: nil)
     let updateStatus = NSTextField(labelWithString: "Update: idle")
     var updater: FixtureUpdater?
-    let catalogEntry: NSTextField?
+    let catalogEntry = NSTextField(labelWithString: "catalog entry: none")
     var home: NSView!
     var other: NSView!
     var statusItem: NSStatusItem?
     var reportTimer: Timer?
+    var appearanceChanges: NSKeyValueObservation?
 
-    init(entry: GalleryEntries.Opened?) {
-        catalogEntry = entry.map { NSTextField(labelWithString: "catalog entry \($0.component) \($0.state)") }
+    override init() {
         window = NSWindow(
             contentRect: NSRect(x: 200, y: 200, width: 640, height: 480), styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
@@ -91,7 +91,7 @@ final class ConformancePad: NSObject {
         ])
 
         appearance.setAccessibilityIdentifier("appearance")
-        catalogEntry?.setAccessibilityIdentifier("catalog-entry")
+        catalogEntry.setAccessibilityIdentifier("catalog-entry")
         version.setAccessibilityIdentifier("version")
         checkUpdate.target = self
         checkUpdate.action = #selector(checkForUpdates(_:))
@@ -99,7 +99,7 @@ final class ConformancePad: NSObject {
         updateStatus.setAccessibilityIdentifier("update-status")
         updater = FixtureUpdater { [weak self] text in self?.updateStatus.stringValue = text }
 
-        let view = NSStackView(views: [save, status, name, hang, items, appearance, version, checkUpdate, updateStatus] + (catalogEntry.map { [$0] } ?? []))
+        let view = NSStackView(views: [save, status, name, hang, items, appearance, version, checkUpdate, updateStatus, catalogEntry])
         view.orientation = .vertical
         view.alignment = .leading
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -147,8 +147,9 @@ final class ConformancePad: NSObject {
             arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
         }
         // The global domain's value, which a launch argument does not reach: the system's own appearance.
+        CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
         let system = CFPreferencesCopyValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String
-        appearance.stringValue = "appearance=\(NSApp.effectiveAppearance.name.rawValue) argument=\(given ?? "none") system=\(system == "Dark" ? "Dark" : "Light")"
+        appearance.stringValue = "appearance=\(NSApp.effectiveAppearance.name.rawValue) argument=\(given ?? "none") system=\(system == "Dark" ? "Dark" : "Light") process=\(getpid())"
     }
 
     // Blocks the main thread longer than the suite's two-second bound, as a hung app does.
@@ -222,8 +223,8 @@ final class ConformancePad: NSObject {
         return ["x": frame.minX, "y": height - frame.maxY, "w": frame.width, "h": frame.height]
     }
 
-    static func start(entry: GalleryEntries.Opened? = nil) -> ConformancePad {
-        let pad = ConformancePad(entry: entry)
+    static func start() -> ConformancePad {
+        let pad = ConformancePad()
         // After AppKit finishes launching, so its own handler for URLs never replaces this one.
         DispatchQueue.main.async {
             NSAppleEventManager.shared().setEventHandler(
@@ -236,7 +237,15 @@ final class ConformancePad: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         pad.startReporting()
         pad.showAppearance()
+        pad.appearanceChanges = NSApp.observe(\.effectiveAppearance) { [weak pad] _, _ in
+            DispatchQueue.main.async { pad?.showAppearance() }
+        }
         DispatchQueue.main.async { pad.showAppearance() }
+        GalleryEntries.follow { [weak pad] entry in
+            pad?.catalogEntry.stringValue = "catalog entry: \(entry)"
+            pad?.window.contentView = pad?.home
+            pad?.showAppearance()
+        }
         pad.logRequest("api-reads.jsonl", ["method": "GET", "path": "/api/items", "status": 200])
         return pad
     }

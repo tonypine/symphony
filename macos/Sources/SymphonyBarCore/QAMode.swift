@@ -7,8 +7,7 @@ import Foundation
 /// OpenCode Go models list instead of OpenCode Go's), with
 /// `SYMPHONY_BAR_QA_API_FIXTURES` it reads Symphony's local API from files (see `APIFixtures`), with
 /// `SYMPHONY_QA_LINEAR_URL` the Add Repo sheet asks a Linear stub instead of api.linear.app, and with
-/// `SYMPHONY_BAR_QA_OPEN_PANEL_DIR` the sheet's folder picker opens in that folder. With `SYMPHONY_BAR_QA_APPEARANCE`
-/// the app draws in light or dark whatever the Mac's own appearance, which QA never changes. With
+/// `SYMPHONY_BAR_QA_OPEN_PANEL_DIR` the sheet's folder picker opens in that folder. With
 /// `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN` it talks to a live Symphony, the QA pass's own server,
 /// instead of the fixtures (see `LiveControl`). With `SYMPHONY_BAR_QA_OPEN_TICKET` the app opens its window on that
 /// ticket's page at launch, with `SYMPHONY_BAR_QA_OPEN_VIEW` on that page, by its name or its title (`audit`, `Home`).
@@ -30,8 +29,6 @@ public struct QAMode: Equatable {
     /// The folder the Add Repo sheet's folder picker opens in, such as a checkout QA prepared, so a QA pass can
     /// pick it with the panel's Choose button: the panel has no path field to type into.
     public static let openPanelDirectoryKey = "SYMPHONY_BAR_QA_OPEN_PANEL_DIR"
-    /// `light` or `dark`: the appearance the app draws in, so QA can judge both on one Mac without switching the Mac's.
-    public static let appearanceKey = "SYMPHONY_BAR_QA_APPEARANCE"
     /// The control URL of a live Symphony the app talks to instead of the fixtures, such as `http://127.0.0.1:4000`.
     public static let controlURLKey = "SYMPHONY_BAR_CONTROL_URL"
     /// The bearer token the live Symphony at `SYMPHONY_BAR_CONTROL_URL` takes control requests with.
@@ -52,12 +49,6 @@ public struct QAMode: Equatable {
     public static let stateFolder = "state"
     /// The copy of the fixtures' `symphony.yml` under the QA root (`AppStores.reposConfigPath(saved:)`).
     public static let fixtureConfigFileName = "fixture-symphony.yml"
-
-    /// An appearance QA launches the app in.
-    public enum Appearance: String, Equatable {
-        case light
-        case dark
-    }
 
     /// A live Symphony the app reads its state from and sends its moves to, in place of the fixtures: the server a
     /// live QA pass runs on the QA host, with the control token that pass made for it.
@@ -94,8 +85,6 @@ public struct QAMode: Equatable {
     public let linearURL: URL?
     /// The folder picker's first folder from `SYMPHONY_BAR_QA_OPEN_PANEL_DIR`, nil for the panel's own choice.
     public let openPanelDirectory: URL?
-    /// The appearance from `SYMPHONY_BAR_QA_APPEARANCE`, nil to follow the Mac's.
-    public let appearance: Appearance?
     /// The live Symphony from `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN`, nil for the fixtures.
     public let liveControl: LiveControl?
     /// The ticket from `SYMPHONY_BAR_QA_OPEN_TICKET` whose page the window opens on at launch, nil for none.
@@ -111,7 +100,6 @@ public struct QAMode: Equatable {
         apiFixturesDirectory: URL? = nil,
         linearURL: URL? = nil,
         openPanelDirectory: URL? = nil,
-        appearance: Appearance? = nil,
         liveControl: LiveControl? = nil,
         openTicket: String? = nil,
         openView: SymphonyView? = nil
@@ -123,7 +111,6 @@ public struct QAMode: Equatable {
         self.apiFixturesDirectory = apiFixturesDirectory?.standardizedFileURL
         self.linearURL = linearURL
         self.openPanelDirectory = openPanelDirectory
-        self.appearance = appearance
         self.liveControl = liveControl
         self.openTicket = openTicket
         self.openView = openView
@@ -143,7 +130,6 @@ public struct QAMode: Equatable {
             },
             linearURL: environment[linearURLKey].flatMap(loopbackURL),
             openPanelDirectory: environment[openPanelDirectoryKey].flatMap(absoluteFolder),
-            appearance: environment[appearanceKey].flatMap { Appearance(rawValue: $0.trimmingWhitespace()) },
             liveControl: LiveControl.detect(environment: environment),
             openTicket: environment[openTicketKey].map { $0.trimmingWhitespace() }.flatMap { $0.isEmpty ? nil : $0 },
             openView: environment[openViewKey].flatMap(SymphonyView.named)

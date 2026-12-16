@@ -127,7 +127,6 @@ final class HomeTests: XCTestCase {
             "SYMPHONY_BAR_QA_ROOT": root.path,
             "SYMPHONY_BAR_QA_API_FIXTURES": Built.macos.appendingPathComponent("Tests/Fixtures/director-app/\(fixture)").path,
             "SYMPHONY_BAR_QA_OPEN_VIEW": "overview",
-            "SYMPHONY_BAR_QA_APPEARANCE": "light",
         ]
         addTeardownBlock {
             app.terminate()

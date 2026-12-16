@@ -1477,7 +1477,7 @@ defmodule SymphonyElixir.QaVerification do
   # The design check's own `step.completed` in this run, or nil.
   defp design_event(issue_id, run_id) do
     events = with {:error, _unreadable} <- RunStore.list_ticket_events(issue_id, types: ["step.completed"]), do: []
-    events |> Enum.reverse() |> Enum.find_value(&(&1.run_id == run_id and Map.get(&1.payload, :step_id) == "design_check" and &1.id))
+    events |> Enum.reverse() |> Enum.find_value(&(&1.run_id == run_id and Map.get(&1.payload, :step_id) in Steps.design_check_ids() and &1.id))
   end
 
   # Every step is recorded, with its answer in the one shape a QA step's answer has (`result`: its

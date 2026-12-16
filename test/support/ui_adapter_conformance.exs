@@ -477,8 +477,29 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert ok!("ui_open.catalog", exercise(session, context, "ui_open.catalog")) == %{}
 
     with test_id when is_binary(test_id) <- context.fixture["catalog_shows"] do
-      settle!(fn -> match?({:ok, _found}, Session.call(session, "find", %{"test_id" => test_id}, @call_timeout_ms)) end, "the catalog entry never showed #{test_id}")
+      {"open", first} = request(session, context, "ui_open.catalog")
+      process = shown_by(session, test_id, first)
+      %{"states" => states} = Enum.find(call!(session, "catalog_list", %{})["entries"], &(&1["component"] == first["component"]))
+      second = %{first | "state" => Enum.find(states, &(&1 != first["state"])), "appearance" => "light"}
+      assert call!(session, "open", second) == %{}
+      assert shown_by(session, test_id, second) == process, "the gallery was started again for its second entry"
     end
+  end
+
+  # The process of the app that shows the catalog entry `opened`, in its appearance: the fixture's texts tell.
+  defp shown_by(session, test_id, opened) do
+    text = fn id ->
+      %{"elements" => [element | _rest]} = call!(session, "find", %{"test_id" => id})
+      "#{element["value"]} #{element["name"]}"
+    end
+
+    entry = "#{opened["component"]} #{opened["state"]}"
+    assert text.(test_id) =~ entry, "the app shows #{text.(test_id)}, not #{entry}"
+    said = text.("appearance")
+    shown = if said =~ "appearance=NSAppearanceNameDarkAqua", do: "dark", else: "light"
+    assert shown == opened["appearance"], "#{entry} is in another appearance than #{opened["appearance"]}: #{said}"
+    [_said, process] = Regex.run(~r/process=(\d+)/, said)
+    process
   end
 
   defp tool_works(session, context, "ui_catalog_draw") do
@@ -594,7 +615,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
     shown = fn -> read!(session, find!(session, %{"test_id" => motion})).text end
 
     for {reduced, text} <- [{true, "Motion: reduced"}, {false, "Motion: full"}] do
-      assert ok!("ui_appearance.reduced_motion", Session.call(session, "appearance", %{"mode" => "light", "reduced_motion" => reduced}, @call_timeout_ms)) == %{"mode" => "light"}
+      answer = ok!("ui_appearance.reduced_motion", Session.call(session, "appearance", %{"mode" => "light", "reduced_motion" => reduced}, @call_timeout_ms))
+      assert %{"mode" => "light"} = answer
       settle!(fn -> shown.() == text end, "the page never read #{text} with reduced_motion #{reduced}")
     end
   end

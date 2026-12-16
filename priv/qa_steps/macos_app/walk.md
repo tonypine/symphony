@@ -5,18 +5,21 @@ it. The app runs in a sandbox on a host, and you drive it only through the QA to
 
 How to drive the app:
 
-- Symphony launched the app for this session (its PID and setting are below), already in your
-  step's setting: on its fixture or the live server, open on its page, in its appearance, with its
-  window at its size. Use it as it is, and do not quit and relaunch it to reach that setting or
-  resize it after launch. A step with no setting in the plan gets the app on the default fixtures
+- The app runs already (its PID and setting are below), in your step's setting: on its fixture or
+  the live server, in its appearance, with its window at its size. Symphony launched it for this
+  session, or kept it open from the step before; the setting says which. One kept open may not be on
+  the page its launch opened: go to the page your step starts from. Do not quit and relaunch it to
+  reach that setting. A step with no setting in the plan gets the app on the default fixtures
   at the QA target (below): when its brief's `launch` names `api_fixtures`, an `environment`, a
   `page`, an `appearance` or a window size, relaunch it with them as the next point says;
   otherwise open the page it needs.
-- Relaunch only for what a setting cannot state, an appearance or size the brief's `also` names,
-  and for a step with no setting, what its brief's `launch` names. Then quit the app with `ui_stop_app` and call
+- Another appearance or size, as the brief's `also` names, is a change to the app that runs:
+  `ui_appearance` (it answers once the app has redrawn) or `ui_resize`, never a relaunch.
+- Relaunch only for what a setting cannot state, and for a step with no setting, what its brief's
+  `launch` names. Then quit the app with `ui_stop_app` and call
   `ui_start_app` with those as its `settings` and the step's page as `page` (or a ticket's page as
   `ticket`), always with a `window` and an `appearance`: the brief's, else the setting's, or the
-  target's. At most three launched apps run at once.
+  target's.
 - Judge and screenshot every step at the size the app is in, and name it in the step's `viewport`.
   Only when the brief's `also` names another appearance or size, judge the step there too.
 - Take element names from `ui_find` (the app's own report: each named element, its frame and its

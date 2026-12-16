@@ -161,7 +161,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   Options: `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
-  `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
+  `follows_appearance` (false keeps the app's look through an appearance switch, as an app that
+  stored its own), `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
   1,000), `find_limit` (the most elements a find describes; nil describes them all, a broken
   adapter), `textbox_named_by_value` (true names Name by its typed text, a broken adapter) and
   `match` (`:prefix` makes a find match the start of a value, a broken adapter).
@@ -211,6 +212,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       evidence_directory: Keyword.fetch!(opts, :evidence_directory),
       stale_handles: Keyword.get(opts, :stale_handles, true),
       honour_gaps: Keyword.get(opts, :honour_gaps, true),
+      follows_appearance: Keyword.get(opts, :follows_appearance, true),
+      system_appearance: "light",
+      drawn_appearance: "light",
       crowd_limit: Keyword.get(opts, :crowd_limit),
       find_limit: Keyword.get(opts, :find_limit, Protocol.find_limit()),
       textbox_named_by_value: Keyword.get(opts, :textbox_named_by_value, false),
@@ -278,7 +282,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     SymphonyElixir.UiDriver.Protocol.asked_variants(method, params)
   end
 
-  defp answer("start", %{"target" => target}, state) do
+  defp answer("start", %{"target" => target} = params, state) do
+    state = %{state | system_appearance: Map.get(params, "appearance", state.system_appearance)}
+    state = %{state | drawn_appearance: state.system_appearance}
     started = state |> Map.merge(fresh_app()) |> Map.merge(%{running: true, generation: state.generation + 1, attribute: Map.get(target, "test_id_attribute", "data-testid")})
     {{:result, %{"state" => "running"}}, started}
   end
@@ -311,7 +317,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     with {:ok, tree} <- subtree(params, state) do
       frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
       {width, height} = {max(round(frame["width"]), 1), max(round(frame["height"]), 1)}
-      {picture, state} = write_file(state, "look", "png", blank_picture(width, height))
+      {picture, state} = write_file(state, "look", "png", blank_picture(width, height, state.drawn_appearance))
       {{:result, %{"picture" => picture, "picture_size" => %{"width" => width, "height" => height}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}, state}
     end
     |> reply(state)
@@ -415,10 +421,14 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("device", _params, state), do: {{:result, %{}}, state}
   defp answer("resize", %{"width" => width, "height" => height}, state), do: {{:result, %{"width" => width, "height" => height}}, state}
 
-  defp answer("appearance", %{"mode" => mode, "reduced_motion" => reduced}, state),
-    do: {{:result, %{"mode" => mode}}, %{state | motion_text: if(reduced, do: "Motion: reduced", else: "Motion: full")}}
+  defp answer("appearance", %{"mode" => mode} = params, state) do
+    result = %{"mode" => mode, "was" => state.system_appearance}
+    drawn = if state.follows_appearance, do: mode, else: state.drawn_appearance
+    motion = if params["reduced_motion"], do: "Motion: reduced", else: "Motion: full"
+    motion = if is_map_key(params, "reduced_motion"), do: motion, else: state.motion_text
+    {{:result, result}, %{state | system_appearance: mode, drawn_appearance: drawn, motion_text: motion}}
+  end
 
-  defp answer("appearance", %{"mode" => mode}, state), do: {{:result, %{"mode" => mode}}, state}
   defp answer("catalog_list", _params, state), do: {{:result, %{"entries" => [%{"component" => "Button", "states" => ["default", "pressed"]}]}}, state}
   defp answer("requests", %{"root" => root}, state) when root != 1, do: {{:error, :invalid_params, "the session has 1 root, not #{root}"}, state}
 
@@ -528,7 +538,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp draw_entry(%{"component" => "Button", "state" => entry, "appearance" => appearance}, state) when entry in ~w(default pressed) do
-    {picture, state} = write_file(state, "Button-#{entry}-#{appearance}", "png", blank_picture(20, 10))
+    {picture, state} = write_file(state, "Button-#{entry}-#{appearance}", "png", blank_picture(20, 10, appearance))
     {%{"pictures" => [picture]}, state}
   end
 
@@ -566,7 +576,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp next_view(state, view), do: %{state | view: view, generation: state.generation + 1, revealed: MapSet.new(), menu_open: false}
 
-  defp blank_picture(width, height), do: SymphonyElixir.PngFixture.encode(width, height, :binary.copy(<<0>>, width * height * 4), 1)
+  # One colour, the appearance's.
+  defp blank_picture(width, height, appearance) do
+    pixel = if appearance == "dark", do: <<0, 0, 0, 255>>, else: <<255, 255, 255, 255>>
+    SymphonyElixir.PngFixture.encode(width, height, :binary.copy(pixel, width * height), 1)
+  end
 
   defp write_file(state, prefix, extension, contents) do
     name = "#{prefix}-#{System.unique_integer([:positive])}.#{extension}"

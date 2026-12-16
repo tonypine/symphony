@@ -11,7 +11,7 @@
 // Handles are "<generation>.<id>": the id stands for a node of the view, by its path in the page
 // source and the identifier it had. Its element id is found only when an action needs one, by
 // WebDriverAgentMac's XPath (boundQueryOf), and kept. The generation moves on whenever the view is
-// replaced (start, open, relaunch, appearance): XCTest finds an element again by its query, so
+// replaced (start, open, relaunch): XCTest finds an element again by its query, so
 // after a relaunch an old id would act on the new app's element; a handle of an earlier generation
 // is stale. Handles of the app's own element report are "<generation>.r<n>" and stand for the
 // element's frame.
@@ -22,7 +22,7 @@
 // `install` copies a build's app (install.mjs) and every later launch opens that copy by its path;
 // with a feed it also serves that feed to the app's own updater (feed.mjs, update.mjs), and
 // `relaunch {follow_update}` starts the app the updater asks for. `open {component, state}`
-// relaunches the app on a catalog entry and `catalog_draw` has the gallery draw a list in one run, with no window
+// opens a catalog entry (in the gallery that runs, when it stays open, else in a new launch of it) and `catalog_draw` has the gallery draw a list in one run, with no window
 // (catalog.mjs); `requests` reads what the app logged under its QA root that no earlier call
 // returned (requests.mjs); `look {crop}` cuts the region out of a new screenshot (png.mjs).
 //
@@ -34,10 +34,10 @@
 //
 // Pointer input is the OS's: clicks, scrolls and drags go through XCTest's event synthesis, which
 // posts HID events as a mouse does, so a drag answers via "hid".
-import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { catalogOf, drawEntries, entryArguments, listEntries } from "./catalog.mjs";
+import { basename, dirname, join } from "node:path";
+import { catalogOf, drawEntries, entryArguments, followArguments, listEntries, requestEntry, shownEntry, staysOpen } from "./catalog.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { PROVISIONING_HINT } from "./host.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
@@ -48,7 +48,7 @@ import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
 import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, parseSource, roleOf, scrollAreaOf, windowView } from "./source_model.mjs";
-import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
+import { awaitRelaunch, bundleInfo, infoValue, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -165,8 +165,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // The copies install registered with Launch Services, unregistered at close: a copy left
   // registered is a second app of the bundle id, which a later launch by bundle id may pick.
   const registered = new Set();
-  const systemAppearance = createSystemAppearance({ runTool: host.run, previousAppearanceFile });
+  const systemAppearance = createSystemAppearance({ runTool: host.run, previousAppearanceFile, alive: host.alive });
   let catalogEntry = null;
+  // What a gallery that stays open reads (catalog.mjs), in a folder of the session's, and how many were asked.
+  let requestFile = null;
+  let entriesAsked = 0;
   let roots = [];
   let feed = null;
   let relaunchStandIn = null;
@@ -373,7 +376,36 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   function launchArguments() {
-    return [...(target.launch_arguments ?? []), ...(catalogEntry ? entryArguments(catalogOf(target), catalogEntry) : [])];
+    const given = target.launch_arguments ?? [];
+    if (staysOpen(target.catalog)) return [...given, ...followArguments(target.catalog, requestFile)];
+    return [...given, ...(catalogEntry ? entryArguments(catalogOf(target), catalogEntry) : [])];
+  }
+
+  // The entry in the gallery that runs, with the Mac in its appearance first, as the gallery follows it.
+  async function openInOpenGallery(entry) {
+    if (!entry.appearance || !entry.window) throw new AdapterError("invalid_params", "an entry is opened at a window size and in an appearance: the call names both");
+    await systemAppearance.switchTo(entry.appearance);
+    entriesAsked += 1;
+    await requestEntry(requestFile, entriesAsked, entry);
+    if (!host.alive(pid)) await relaunchApp();
+    await shownEntry(requestFile, entriesAsked, { alive: () => host.alive(pid) });
+    await execute("macos: activateApp", { bundleId: target.bundle_id });
+    newView();
+    return {};
+  }
+
+  // A catalog's own program, run apart from the app: the running app's, or, of an app that is not started
+  // (builtTarget), the one its build left.
+  async function catalogProgram(builtTarget) {
+    if (!builtTarget) {
+      running();
+      const executable = await host.executablePath(pid);
+      if (!executable) throw new AdapterError("app_crashed", "the app is no longer running");
+      return { catalog: catalogOf(target), executable, variables: environment() };
+    }
+    if (!builtTarget.app_path) throw new AdapterError("invalid_params", `${builtTarget.bundle_id}'s target names no built app (app_path) whose program lists or draws its catalog`);
+    const program = builtTarget.executable ?? join("Contents/MacOS", await infoValue(builtTarget.app_path, "CFBundleExecutable", host.run));
+    return { catalog: catalogOf(builtTarget), executable: join(builtTarget.app_path, program), variables: builtTarget.environment ?? {} };
   }
 
   // The app's copy to launch: the installed build's, the target's built app, or the one Launch
@@ -717,7 +749,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   return {
-    async start({ target: appTarget }) {
+    async start({ target: appTarget, appearance }) {
       if (!appTarget.bundle_id) throw new AdapterError("invalid_params", "a macOS target names its app's bundle_id");
       host.checkScreenCapture(await host.grants());
       const stopsBefore = stops;
@@ -728,9 +760,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         await stopFeed();
       }
       target = appTarget;
-      await systemAppearance.restore();
       catalogEntry = null;
+      if (staysOpen(target.catalog) && !requestFile) requestFile = join(await mkdtemp(join(tmpdir(), "macos-appium-gallery-")), "request.json");
+      if (requestFile) await rm(requestFile, { force: true });
       await endInstances(target.bundle_id);
+      await (appearance ? systemAppearance.switchTo(appearance) : systemAppearance.restoreAfterKilled());
       stage(`start ${target.bundle_id}: waiting for the servers`);
       const { appiumPort, wdaUrl } = await servers.get();
       stage(`start ${target.bundle_id}: requesting a Mac2 session`);
@@ -784,7 +818,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       stops += 1;
       endApp();
       await endSession();
-      if (target) await endInstances(target.bundle_id);
+      const running = target ? await endInstances(target.bundle_id).then(() => null, (error) => error) : null;
+      const changed = await systemAppearance.restore().then(() => null, (error) => error);
+      if (running && changed) throw new AdapterError(changed.code, `${running.message}; ${changed.message}`);
+      if (running ?? changed) throw running ?? changed;
       return { state: "stopped" };
     },
 
@@ -805,6 +842,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     async open({ location, component, state, window, appearance }) {
       if (component !== undefined) {
         const entry = { component, state, window, appearance };
+        if (staysOpen(catalogOf(target))) return openInOpenGallery(entry);
         // Arguments the catalog cannot take are refused with the app left as it runs.
         entryArguments(catalogOf(target), entry);
         catalogEntry = entry;
@@ -921,36 +959,34 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const adjusted = await execute("macos: adjustWindow", { width, height });
       const rect = adjusted?.rect ?? { width, height };
       await centerWindow(rect);
+      // Another app of the pass may be in front of it.
+      await execute("macos: activateApp", { bundleId: target.bundle_id });
       return { width: Math.round(rect.width), height: Math.round(rect.height) };
     },
 
-    // The app follows the desktop user's appearance, which the adapter sets (system_appearance.mjs)
-    // and puts back at the next start and at close. The app is relaunched on it: an app that did
-    // not take the theme-changed notification reads it as it launches.
+    // The app follows the desktop user's appearance, which the adapter switches under it
+    // (system_appearance.mjs) and puts back when it stops the app, a gallery that stays open among them.
+    // One that opens one entry a launch was told that entry's appearance, so it alone is launched again.
     async appearance({ mode }) {
-      await systemAppearance.force(mode);
-      if (catalogEntry) catalogEntry = { ...catalogEntry, appearance: mode };
-      await relaunchApp();
-      return { mode };
+      const was = await systemAppearance.switchTo(mode);
+      if (!catalogEntry) return { mode, was };
+      const opened = catalogEntry.appearance;
+      catalogEntry = { ...catalogEntry, appearance: mode };
+      if (opened !== mode) await relaunchApp();
+      return { mode, was: opened };
     },
 
-    async catalog_list() {
-      const catalog = catalogOf(target);
-      running();
-      const executable = await host.executablePath(pid);
-      if (!executable) throw new AdapterError("app_crashed", "the app is no longer running");
-      return { entries: await listEntries({ catalog, executable, environment: environment(), runTool: host.run }) };
+    async catalog_list({ target: builtTarget } = {}) {
+      const { executable, variables } = await catalogProgram(builtTarget);
+      return { entries: await listEntries({ executable, environment: variables, runTool: host.run }) };
     },
 
-    // The gallery draws the entries with no window: its program, the running app's, run once with the
+    // The gallery draws the entries with no window: its program (catalogProgram), run once with the
     // catalog's draw_arguments into a new folder under the evidence directory.
-    async catalog_draw({ width, entries }) {
-      const catalog = catalogOf(target);
-      running();
-      const executable = await host.executablePath(pid);
-      if (!executable) throw new AdapterError("app_crashed", "the app is no longer running");
+    async catalog_draw({ width, entries, target: builtTarget }) {
+      const { catalog, executable, variables } = await catalogProgram(builtTarget);
       await mkdir(evidenceDirectory, { recursive: true });
-      return { drawn: await drawEntries({ catalog, executable, environment: environment(), runTool: host.run, evidenceDirectory, width, entries }) };
+      return { drawn: await drawEntries({ catalog, executable, environment: variables, runTool: host.run, evidenceDirectory, width, entries }) };
     },
 
     // What the app logged that no earlier call returned, from one of the session's roots (one per
@@ -1005,6 +1041,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await stopFeed();
       for (const app of registered) await host.run(LSREGISTER, ["-u", app]).catch(() => {});
       registered.clear();
+      if (requestFile) await rm(dirname(requestFile), { recursive: true, force: true });
       await systemAppearance.restore().catch((error) => stage(`close: the appearance was not put back: ${error.message}`));
       await servers.stop();
     },

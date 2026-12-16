@@ -114,7 +114,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Self-update:** yes. Reads GitHub Releases and verifies a minisign signature. `macos/Sources/SymphonyBarCore/Updates.swift`
 - **Runs the engine:** yes. The app starts the bundled engine as a child process. `macos/Sources/SymphonyBar/SymphonyRunner.swift`
 - **Talks to the engine:** HTTP and SSE. `macos/Sources/SymphonyBarCore/EventStream.swift`
-- **Design system:** yes. Tokens, shared components and a Gallery app. `macos/Sources/SymphonyBarCore/DesignTokens.swift`
+- **Design system:** yes. Tokens, shared components and a Gallery, an app of its own (`macos/Gallery/`). `macos/Sources/SymphonyBarCore/DesignTokens.swift`
 - **Desktop widgets:** no.
 - **Shortcuts:** no.
 - **Companion apps:** no.

@@ -22,7 +22,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
       <n> dx <points> dy <points>`;
     * appearance: the conformance pad, whose text `appearance` reads `appearance=<effective
       appearance> argument=<AppleInterfaceStyle given at launch, or none> system=<the system's own
-      appearance, Dark or Light>`.
+      appearance, Dark or Light> process=<the app's process>`.
 
   The scroll cases scroll as the old QA driver's edge and delta scrolls did, with `scroll`'s `to`
   and `lines`, and check its answer (`at_edge`, `scroll_area`, `visible`, `moved`) against the pad.
@@ -217,17 +217,22 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   ## Appearance
 
-  # The app's effective appearance, as its page shows it, whatever way the adapter sets it.
+  # The app's effective appearance, as its page shows it while it runs: switched under it, with
+  # nothing given at its launch and the same process before and after.
   defp check("appearance: dark sets the dark appearance", session) do
+    started = process(session)
     assert %{"mode" => "dark"} = call!(session, "appearance", %{"mode" => "dark"})
-    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameDarkAqua " end, "the app is not dark: #{appearance(session)}")
+    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameDarkAqua argument=none system=Dark" end, "the app is not dark: #{appearance(session)}")
+    assert process(session) == started, "the app was started again to show the dark appearance"
   end
 
   # Light after dark: light is set, not left where dark put it.
   defp check("appearance: light sets the light appearance", session) do
     call!(session, "appearance", %{"mode" => "dark"})
-    assert %{"mode" => "light"} = call!(session, "appearance", %{"mode" => "light"})
-    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameAqua " end, "the app is not light: #{appearance(session)}")
+    started = process(session)
+    assert %{"mode" => "light", "was" => "dark"} = call!(session, "appearance", %{"mode" => "light"})
+    settle!(fn -> appearance(session) =~ "appearance=NSAppearanceNameAqua argument=none system=Light" end, "the app is not light: #{appearance(session)}")
+    assert process(session) == started, "the app was started again to show the light appearance"
   end
 
   # No appearance asked for: the app is given none and follows the system's own.
@@ -235,7 +240,7 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     settle!(fn -> appearance(session) =~ " system=" end, "the pad shows no system appearance: #{appearance(session)}")
 
     expected =
-      case Regex.run(~r/ system=(Dark|Light)$/, appearance(session), capture: :all_but_first) do
+      case Regex.run(~r/ system=(Dark|Light) /, appearance(session), capture: :all_but_first) do
         ["Dark"] -> "appearance=NSAppearanceNameDarkAqua argument=none "
         ["Light"] -> "appearance=NSAppearanceNameAqua argument=none "
         nil -> flunk("the pad's system appearance is unreadable: #{appearance(session)}")
@@ -378,6 +383,9 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
         down == 1 and up == 1 and moved >= @drag_steps and abs(got_dx - dx) <= 1 and abs(got_dy - dy) <= 1
     end
   end
+
+  # The process that shows the pad, by its number.
+  defp process(session), do: Regex.run(~r/ process=(\d+)$/, appearance(session), capture: :all_but_first)
 
   defp appearance(session) do
     case found(session, %{"test_id" => "appearance"}) do

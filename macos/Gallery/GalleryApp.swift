@@ -12,6 +12,8 @@
 //                                         a window of that size, in the middle of the screen, on that entry in that
 //                                         appearance (a screen: on that variation, the first when none is named,
 //                                         drawn for a window that wide)
+//   SymphonyGallery --follow <file>       stays open and shows the entry the file names, each time the file changes
+//                                         (FollowRequests.swift): what QA opens entries with
 //   SymphonyGallery --entries             the entries, as JSON: id, title, kind, variations, the files each shows
 //   SymphonyGallery --shot <entry> [--variation <name>] --width <points> --appearance light|dark --out <dir>
 //                                         draws the entry to files, without a window. A component: its board, as
@@ -31,8 +33,8 @@
 // Nothing here picks a size or an appearance for whoever asks for one: each is named, in numbers of points. The names
 // sizes go by (`minimum`, `desktop`) are the app's own, in .symphony/manifest.yml, and QA's tools turn them into these.
 //
-// QA reaches it through the app: `qa_launch_app` on the fixture folder `macos/Tests/Fixtures/gallery` starts the
-// gallery in the app's place (Sources/SymphonyBar/GalleryLaunch.swift), so QA's tools drive it as they drive the app.
+// QA drives it as an app of its own (`make gallery-app`: SymphonyGallery.app, with its own bundle id), so it can be
+// open beside the app.
 // No picture is committed: one is drawn when somebody needs to look.
 import AppKit
 import ImageIO
@@ -188,19 +190,35 @@ func runGallery() {
     let size = NSSize(
         width: width ?? GalleryWidth.least, height: first.map { _ in points("--height", for: "--open") } ?? CGFloat(DesignTokens.Layout.minWindowHeight)
     )
-    if first != nil { app.appearance = NSAppearance(named: appearance(for: "--open") == .dark ? .darkAqua : .aqua) }
+    var window = openWindow(GalleryView(first: first, variation: firstVariation, width: width, theme: first.map { _ in appearance(for: "--open") }), size: size)
+    guard arguments.contains("--follow") else { return app.run() }
+    guard let file = value(after: "--follow") else { refuse("--follow needs a file") }
+    let follower = RequestFollower(file: URL(fileURLWithPath: file)) { entry, variation, size in
+        // A window of its own for each entry: what the one before left open (a menu, a sheet, a hover) goes with it.
+        let before = window
+        window = openWindow(GalleryView(first: entry.id, variation: variation.id, width: size.width), size: size)
+        before.close()
+        return window
+    }
+    follower.start()
+    withExtendedLifetime(follower) { app.run() }
+}
+
+/// A window of that size, its title bar included, as QA's tools measure the app's, in the middle of the screen.
+@MainActor
+private func openWindow(_ view: GalleryView, size: NSSize) -> NSWindow {
     let window = NSWindow(
         contentRect: NSRect(origin: .zero, size: size),
         styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false
     )
+    window.isReleasedWhenClosed = false
     window.title = "Component Gallery"
-    window.contentView = NSHostingView(rootView: GalleryView(first: first, variation: firstVariation, width: width))
-    // The whole window, its title bar included, as QA's tools measure the app's.
+    window.contentView = NSHostingView(rootView: view)
     window.setFrame(NSRect(origin: .zero, size: size), display: true)
     window.center()
     window.makeKeyAndOrderFront(nil)
-    app.activate(ignoringOtherApps: true)
-    app.run()
+    NSApp.activate(ignoringOtherApps: true)
+    return window
 }
 
 /// Cells packed as a pinboard packs its cards: each at its own size, in the lowest place it fits, the leftmost of
@@ -440,7 +458,9 @@ struct GalleryScreen: View {
 /// top, and the picked entry's board on the stage.
 struct GalleryView: View {
     @State private var picked: String?
-    @State private var dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    /// The theme picked in the bar, or the one it was opened in (`--open`); nil for the system's, followed as it changes.
+    @State private var theme: ColorScheme?
+    @Environment(\.colorScheme) private var appearance
     /// The list of entries. Opened on one entry (`--open`), the gallery starts with the list folded away, so a
     /// picture of the screen is the board and nothing beside it.
     @State private var showsEntries: Bool
@@ -455,7 +475,8 @@ struct GalleryView: View {
     /// The width the gallery was opened at (`--open`), one of the bar's choices.
     private let opened: CGFloat?
 
-    init(first: String?, variation: String? = nil, width: CGFloat? = nil) {
+    init(first: String?, variation: String? = nil, width: CGFloat? = nil, theme: ColorScheme? = nil) {
+        _theme = State(initialValue: theme)
         _window = State(initialValue: width)
         opened = width
         let picked = first ?? galleryEntries.first?.id
@@ -491,10 +512,10 @@ struct GalleryView: View {
         }
         .padding(.vertical, DesignTokens.Space.s3)
         .background(DesignTokens.Surface.window.color)
-        .environment(\.colorScheme, dark ? .dark : .light)
-        .onChange(of: dark, initial: true) { _, dark in
+        .environment(\.colorScheme, theme ?? appearance)
+        .onChange(of: theme, initial: true) { _, theme in
             // AppKit-backed pieces (menus, text views, the focus ring) follow the app's appearance, not the environment.
-            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            NSApp.appearance = theme.flatMap { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) }
         }
     }
 
@@ -623,7 +644,7 @@ struct GalleryView: View {
                 segments(widths.map { (Optional($0), "\(Int($0))", "Window \(Int($0)) points wide") } + [(nil, "Fill", "Window that fills the stage")], picked: window) { window = $0 }
             }
             Text("Theme").textStyle(.label).foregroundStyle(DesignTokens.TextColor.secondary.color)
-            segments([(false, "Light", "Light theme"), (true, "Dark", "Dark theme")], picked: dark) { dark = $0 }
+            segments([(ColorScheme.light, "Light", "Light theme"), (.dark, "Dark", "Dark theme")], picked: theme ?? appearance) { theme = $0 }
         }
         .padding(.horizontal, DesignTokens.Space.s4)
         .padding(.vertical, DesignTokens.Space.s2)

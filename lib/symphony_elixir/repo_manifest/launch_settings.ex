@@ -12,6 +12,10 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   repository (`{value}` is then the folder's path from the repository root, which the QA tools make
   absolute, as they do `app.env`'s).
 
+  `appearance` is the one setting that is not the app's launch: a product that declares it says its app
+  follows the system's light and dark, and QA sets the system's (`ui_appearance`), never the app's. Its
+  values set nothing; what an older manifest has them set is not passed to the app.
+
   `describe/1` lists a product's settings for the QA agent's prompt.
   """
 
@@ -20,6 +24,8 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   @typedoc "What a pass's picks set when the app starts."
   @type effect :: Product.Ui.launch_effect()
 
+  @appearance "appearance"
+  @nothing %{env: %{}, arguments: [], route: nil}
   @value_segment ~r/^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 
   @doc "A product's launch settings, by name; none for a product with no `ui`."
@@ -41,7 +47,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
     |> Enum.reduce_while({:ok, empty()}, fn {name, value}, {:ok, effect} ->
       with {:ok, setting} <- setting(product, settings, name),
            {:ok, picked} <- pick(setting, name, value, repo_root),
-           {:ok, effect} <- merge(effect, picked, name) do
+           {:ok, effect} <- merge(effect, set_at_launch(name, picked), name) do
         {:cont, {:ok, effect}}
       else
         {:error, _reason} = refused -> {:halt, refused}
@@ -67,19 +73,22 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
     end
   end
 
-  @doc "Whether the product declares the appearance it starts in."
+  @doc "Whether the product declares that its app follows the system's light and dark."
   @spec appearance?(Product.t()) :: boolean()
-  def appearance?(%Product{} = product), do: Map.has_key?(settings(product), "appearance")
+  def appearance?(%Product{} = product), do: Map.has_key?(settings(product), @appearance)
 
   @doc "What the product declares its appearance to be, in words: the values it takes."
   @spec appearance_choices(Product.t()) :: String.t()
-  def appearance_choices(%Product{} = product), do: "#{product.name} takes #{takes(settings(product)["appearance"])}"
+  def appearance_choices(%Product{} = product), do: "#{product.name} takes #{takes(settings(product)[@appearance])}"
 
   defp takes(%{values: %{} = values}), do: "one of " <> Enum.map_join(Enum.sort(Map.keys(values)), ", ", &"`#{&1}`")
   defp takes(%{pattern: pattern}) when is_binary(pattern), do: "a value matching `#{pattern}`"
   defp takes(%{directory: directory}), do: "the name of a folder under `#{directory}`"
 
-  defp empty, do: %{env: %{}, arguments: [], route: nil}
+  defp empty, do: @nothing
+
+  defp set_at_launch(@appearance, _picked), do: @nothing
+  defp set_at_launch(_name, picked), do: picked
 
   defp setting(product, settings, name) do
     case settings do

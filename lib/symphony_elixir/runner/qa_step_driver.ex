@@ -7,31 +7,34 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     * `qa_build`: `ui_start_app` at the QA target, which builds the change
       once per tree, then `ui_stop_app`; a start that fails is the build's failure, its answer the
       output, and is stopped too (`ui_stop_app`), so nothing it started outlives the step.
-    * `qa_launch_app`: `ui_stop_app`, whoever started what runs, then `ui_start_app` with the
-      arguments the product declares as launch settings (`environment`, `api_fixtures`,
+    * `qa_launch_app`: `ui_start_app`, which hands on an app that runs on the same build in the same
+      launch settings (`reused` in the answer); one that does not run, runs in others, or could not be
+      handed on (`not_reused` says why) is stopped, whoever started it, and started anew, and so is any
+      with `fresh: true`. It starts with the arguments the product declares as launch settings (`environment`, `api_fixtures`,
       `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is
       left out. Its `pid` is the driver's count of the starts, so a session is told which start it
       drives, and `root` is always 1.
     * `qa_check_app`: `ui_app_status`, healthy when the app's state is `running`, its `detail`
       and crash reports as the problems.
     * `qa_quit_app`: `ui_stop_app`.
-    * `qa_gallery`: `ui_catalog_list` on an app of its own, as the plan's facts read the Gallery:
-      one entry per component with its states as `variations`.
+    * `qa_gallery`: `ui_catalog_list`, as the plan's facts read the Gallery: one entry per component
+      with its states as `variations`.
 
   A pass's agents start and stop the app themselves with the `ui_*` tools, so what they leave is
   never known here: no session at all, or an app in any settings. Whatever reads the catalog
   therefore stops what runs, starts the product at the QA target and stops it once
-  it is done; no app runs after it.
+  it is done; no app runs after it. A catalog whose built program lists and draws it
+  (`SymphonyElixir.Runner.UiTools.catalog_program?/2`) is asked with no app started.
 
   `gallery_changes/1` compares the catalog of the change with its base's, as the Mac driver does:
   the base is the merge-base of the base branch on `origin` with `HEAD`, checked out beside the
-  workspace; a second pass of `ui_*` sessions (`open_base`) starts the base's product there, so its
-  own build is made as the change's is. The change's app is stopped before: the two passes are two
+  workspace; a second pass of `ui_*` sessions (`open_base`) asks the base's catalog there, as its own manifest
+  says, so its own build is made as the change's is. The change's app is stopped before: the two passes are two
   holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
   target's width and appearance, each side's in one run of its gallery (`UiSessions.draw_entries/2`),
   without keeping a picture as evidence; an entry that is not drawn fails the comparison, counted under its reason. Each side's
-  gallery is started with its own manifest's `draw_args`, so a change of them is compared like any other; a base whose
-  manifest names no `{list}` in them is never started, and all the change's pictures are then new, the answer saying why
+  gallery is drawn with its own manifest's `draw_args`, so a change of them is compared like any other; a base whose
+  manifest names no `{list}` in them is never run, and all the change's pictures are then new, the answer saying why
   (`no_base`, which `qa_gallery` answers too, for the plan). A change whose own name none is refused before anything
   starts, told to merge the base branch or to change its manifest. The pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
@@ -40,8 +43,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
-  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `catalog_draw_args` (its catalog's `draw_args`), `workspace`, `base_branch`, `open_base` (a function of the
-  base's checkout and its catalog's `draw_args` answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
+  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `catalog_draw_args` (its catalog's `draw_args`), `catalog_program?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
+  base's checkout and its manifest, nil for the change's, answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
   default).
   """
@@ -53,6 +56,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Product.Catalog
   alias SymphonyElixir.Runner.UiSessions
+  alias SymphonyElixir.Runner.UiTools
 
   @evidence_dir "qa-evidence"
   @manifest_path ".symphony/manifest.yml"
@@ -78,6 +82,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         appearance: Keyword.fetch!(options, :appearance),
         left_to_app: Keyword.get(options, :left_to_app, []),
         catalog_draw_args: Keyword.get(options, :catalog_draw_args, []),
+        catalog_program?: Keyword.get(options, :catalog_program?, false),
         catalog_appearances: Keyword.get_lazy(options, :catalog_appearances, fn -> List.wrap(options[:appearance]) end),
         workspace: Keyword.fetch!(options, :workspace),
         base_branch: Keyword.get(options, :base_branch, "main"),
@@ -121,7 +126,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     with :ok <- draws_a_list(state),
          :ok <- drawable(width),
          {:ok, base} <- merge_base(state),
-         {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_draw_args(state, base),
+         {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_drawing(state, base),
          {:ok, head} <- head_pictures(driver, state, width),
          :ok <- all_read("change", Map.new(head, fn {name, path} -> {name, File.read(path)} end)),
          {:ok, base_drawn} <- base_pictures(state, base, base_form, width),
@@ -159,25 +164,25 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp tool("qa_launch_app", arguments, state) do
-    state = stop_running(state)
     settings = arguments |> Map.take(state.launch_settings) |> Map.reject(fn {_name, value} -> value in [nil, ""] end)
 
     start_arguments = start_arguments(state, settings, arguments["window"])
 
-    case start(state, start_arguments) do
+    # One whose window or appearance is left to the app has to open by itself to have its own.
+    fresh? = arguments["fresh"] == true or left_to_app_note(state, start_arguments) != ""
+
+    case if(fresh?, do: :start_anew, else: hand_on(state, start_arguments)) do
       {:ok, started} ->
-        start = state.starts + 1
+        launched(state, settings, start_arguments, {:ok, started})
 
-        answer =
-          %{"pid" => start, "root" => 1}
-          |> Map.merge(Map.take(settings, ["environment"]))
-          |> Map.merge(Map.take(started, ["window", "window_note"]))
-          |> Map.merge(for(note <- [left_to_app_note(state, start_arguments)], note != "", into: %{}, do: {"opening_note", note}))
+      :start_anew ->
+        state = stop_running(state)
+        launched(state, settings, start_arguments, start(state, start_arguments))
 
-        {{:ok, answer}, %{state | starts: start, running: start}}
-
-      {:error, _error} = error ->
-        {error, state}
+      {:not_reused, why} ->
+        state = stop_running(state)
+        started = with {:ok, started} <- start(state, start_arguments), do: {:ok, Map.put(started, "not_reused", why)}
+        launched(state, settings, start_arguments, started)
     end
   end
 
@@ -211,6 +216,41 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp tool(name, _arguments, state), do: {{:error, {:qa_tool, "qa_tool_unavailable", "#{name} is not a tool of a pass on a host"}}, state}
 
+  # The app that runs, set to this start's window and appearance, when it is the one asked for.
+  defp hand_on(state, start_arguments) do
+    if healthy?(status(state)) do
+      case start(state, start_arguments) do
+        {:ok, started} -> {:ok, started}
+        {:error, {:qa_tool, "app_running", _other_settings_or_build}} -> :start_anew
+        {:error, {:qa_tool, code, detail}} -> {:not_reused, "#{code}: #{detail}"}
+      end
+    else
+      :start_anew
+    end
+  end
+
+  # What `qa_launch_app` answers of the app `started`: the one that ran, handed on, or a new start,
+  # with why the one that ran was not handed on when it should have been.
+  defp launched(state, settings, start_arguments, {:ok, %{"reused" => true} = started}) do
+    start = state.running || state.starts + 1
+    answer = state |> launch_answer(start, settings, start_arguments, started) |> Map.put("reused", true)
+    {{:ok, answer}, %{state | starts: max(start, state.starts), running: start}}
+  end
+
+  defp launched(state, settings, start_arguments, {:ok, started}) do
+    start = state.starts + 1
+    {{:ok, launch_answer(state, start, settings, start_arguments, started)}, %{state | starts: start, running: start}}
+  end
+
+  defp launched(state, _settings, _start_arguments, {:error, _error} = error), do: {error, state}
+
+  defp launch_answer(state, start, settings, start_arguments, started) do
+    %{"pid" => start, "root" => 1}
+    |> Map.merge(Map.take(settings, ["environment"]))
+    |> Map.merge(Map.take(started, ["window", "window_note", "not_reused"]))
+    |> Map.merge(for(note <- [left_to_app_note(state, start_arguments)], note != "", into: %{}, do: {"opening_note", note}))
+  end
+
   # Asked whether or not this driver started an app: an agent may have left one of its own.
   defp stop_running(state) do
     _stopped = ui(state, "ui_stop_app", %{})
@@ -238,7 +278,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp start(%{left_to_app: []} = state, arguments), do: ui(state, "ui_start_app", arguments)
   defp start(state, arguments), do: answer(UiSessions.start_app(state.ui_sessions, arguments))
 
-  # Unkept, as the catalog's own start is.
+  # What answers of a catalog: its built program by itself, else the product's app, started at the QA
+  # target (unkept, as the catalog's own start is).
+  defp start_for_catalog(%{catalog_program?: true}, _sessions), do: {:ok, :no_app_needed}
   defp start_for_catalog(%{left_to_app: []} = state, sessions), do: answer(UiSessions.call_tool_unkept(sessions, "ui_start_app", start_arguments(state)))
   defp start_for_catalog(state, sessions), do: answer(UiSessions.start_app(sessions, start_arguments(state)))
 
@@ -281,7 +323,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp no_base_to_come(state) do
     case merge_base(state) do
-      {:ok, base} -> state |> base_draw_args(base) |> no_base()
+      {:ok, base} -> state |> base_drawing(base) |> no_base()
       _unread -> %{}
     end
   end
@@ -289,7 +331,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp no_base({:no_list, why}), do: %{"no_base" => why}
   defp no_base(_base_form), do: %{}
 
-  # Runs `read` with the product's app just started at the QA target, and stops it after.
+  # Runs `read` with what answers of the catalog just started, after what ran was stopped, and stops it after.
   defp with_fresh_app(state, read) do
     _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
 
@@ -305,7 +347,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
     with_fresh_app(state, fn ->
       with {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)) do
-        draw_all(state.ui_sessions, entries, width, state.catalog_appearances)
+        draw_all(state.ui_sessions, product_arguments(state), entries, {width, state.catalog_appearances})
       end
     end)
   end
@@ -325,7 +367,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     if Catalog.draws_one_entry_a_run?(draw_args) do
       gallery_failed(
         "this branch's #{@manifest_path} draws one entry a run (its catalog's draw_args have no {list}), and Symphony draws them all in one. " <>
-          to_draw_a_list(list_draw_args(state, "origin/#{base_branch}"), base_branch)
+          to_draw_a_list(manifest_drawing_a_list(state, "origin/#{base_branch}"), base_branch)
       )
     else
       :ok
@@ -342,35 +384,35 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp to_draw_a_list({:error, why}, base_branch), do: "Whether merging #{base_branch} brings that could not be read: #{why}"
 
-  # How the base's gallery is drawn: by its own manifest's `draw_args`, whatever the change's are. One
-  # whose manifest names no `{list}` is never started (it would open its window and wait): there is no
+  # What draws the base's gallery: its own manifest, whatever the change's says. One
+  # whose manifest names no `{list}` in its `draw_args` is never run (it would open its window and wait): there is no
   # base to compare with, and every picture of the change is new. A catalog drawn with no `draw_args`
   # (a Storybook) is drawn alike on both sides.
-  defp base_draw_args(%{catalog_draw_args: []}, _base), do: {:ok, []}
+  defp base_drawing(%{catalog_draw_args: []}, _base), do: {:ok, nil}
 
-  defp base_draw_args(state, base) do
-    with {:error, why} <- list_draw_args(state, base), do: gallery_failed("the base #{short(base)}'s manifest could not be read: #{why}")
+  defp base_drawing(state, base) do
+    with {:error, why} <- manifest_drawing_a_list(state, base), do: gallery_failed("the base #{short(base)}'s manifest could not be read: #{why}")
   end
 
-  # The `draw_args` the manifest at `ref` gives the product's catalog when they take a list, or why
-  # there are none; an error only when git could not say.
-  defp list_draw_args(state, ref) do
+  # The manifest at `ref` when the `draw_args` it gives the product's catalog take a list, or why it
+  # draws none; an error only when git could not say.
+  defp manifest_drawing_a_list(state, ref) do
     case git(state, ["ls-tree", "--name-only", ref, "--", @manifest_path]) do
       {"", 0} -> {:no_list, "it has no #{@manifest_path}"}
-      {_listed, 0} -> shown_draw_args(state, git(state, ["show", "#{ref}:#{@manifest_path}"]))
+      {_listed, 0} -> shown_manifest(state, git(state, ["show", "#{ref}:#{@manifest_path}"]))
       {output, _status} -> {:error, String.trim(output)}
     end
   end
 
-  defp shown_draw_args(%{product: product}, {yaml, 0}) do
+  defp shown_manifest(%{product: product}, {yaml, 0}) do
     case RepoManifest.parse(yaml) do
-      {:ok, %RepoManifest{products: products}} ->
+      {:ok, %RepoManifest{products: products} = manifest} ->
         draw_args = Enum.concat(for %{name: ^product, catalogs: catalogs} <- products, catalog <- catalogs, do: catalog.draw_args)
 
         cond do
           draw_args == [] -> {:no_list, "its #{@manifest_path} names no arguments that draw its gallery"}
           Catalog.draws_one_entry_a_run?(draw_args) -> {:no_list, "its #{@manifest_path} draws its gallery one entry a run (#{inspect(draw_args)})"}
-          true -> {:ok, draw_args}
+          true -> {:ok, manifest}
         end
 
       {:error, {:invalid, problems}} ->
@@ -378,7 +420,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp shown_draw_args(_state, {output, _status}), do: {:error, String.trim(output)}
+  defp shown_manifest(_state, {output, _status}), do: {:error, String.trim(output)}
 
   # No width is ever picked for the pictures: it is the QA target's, named by a check or the app's `minimum`.
   defp drawable(nil), do: gallery_failed("no check of the plan names a window size and the app declares no `minimum`, so there is no width to draw its entries at")
@@ -388,9 +430,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   # pairs the change's picture with its base's: `<component>-<state>-<n>.png`, `n` counting the
   # pictures of one entry, with the appearance before `n` when there are several. An entry that was not
   # drawn fails the comparison, named with its reason.
-  defp draw_all(_sessions, [], _width, _appearances), do: {:ok, %{}}
+  defp draw_all(_sessions, _product, [], _drawn_at), do: {:ok, %{}}
 
-  defp draw_all(sessions, entries, width, appearances) do
+  defp draw_all(sessions, product, entries, {width, appearances}) do
     directory = UiSessions.evidence_directory(sessions)
 
     asked =
@@ -398,7 +440,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         %{"component" => entry.component, "state" => entry_state, "appearance" => appearance}
       end
 
-    with {:ok, %{"drawn" => drawn}} <- answer(UiSessions.draw_entries(sessions, %{"width" => width, "entries" => asked})),
+    with {:ok, %{"drawn" => drawn}} <- answer(UiSessions.draw_entries(sessions, Map.merge(product, %{"width" => width, "entries" => asked}))),
          answered = Enum.zip(asked, drawn),
          :ok <- all_drawn(answered) do
       named =
@@ -454,7 +496,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   # which is stopped and whose checkout is removed once drawn.
   defp base_pictures(_state, _base, {:no_list, _why}, _width), do: {:ok, %{}}
 
-  defp base_pictures(state, base, {:ok, draw_args}, width) do
+  defp base_pictures(state, base, {:ok, manifest}, width) do
     checkout = state.workspace <> ".qa-base"
     _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
@@ -462,7 +504,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     case git(state, ["worktree", "add", "--detach", checkout, base]) do
       {_output, 0} ->
         try do
-          draw_base(state, {checkout, draw_args}, width)
+          draw_base(state, {checkout, manifest}, width)
         after
           _removed = git(state, ["worktree", "remove", "--force", checkout])
         end
@@ -472,13 +514,18 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp draw_base(state, {checkout, draw_args}, width) do
-    case state.open_base.(checkout, draw_args) do
+  defp draw_base(state, {checkout, manifest}, width) do
+    state = if manifest, do: %{state | catalog_program?: UiTools.catalog_program?(manifest, state.product)}, else: state
+
+    case state.open_base.(checkout, manifest) do
       {:ok, sessions} ->
         try do
+          product = product_arguments(state)
+          drawn_at = {width, state.catalog_appearances}
+
           with {:ok, _started} <- start_for_catalog(state, sessions),
-               {:ok, entries} <- catalog(sessions, product_arguments(state)),
-               {:ok, drawn} <- draw_all(sessions, entries, width, state.catalog_appearances) do
+               {:ok, entries} <- catalog(sessions, product),
+               {:ok, drawn} <- draw_all(sessions, product, entries, drawn_at) do
             {:ok, read_all(drawn)}
           else
             {:error, {:qa_tool, code, detail}} -> gallery_failed("the base's catalog could not be drawn (#{code}: #{detail})")

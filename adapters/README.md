@@ -49,8 +49,7 @@ to `registry.yml`.
 - `target.app_path`: the artifact of the build the product's `ui.target.build` names, the app the
   session starts.
 - `target.executable`: the program the target runs, inside its app's bundle, when it is launched
-  from another product's bundle (`Contents/Helpers/SymphonyGallery`, the gallery inside the QA app
-  build): `macos-appium` refuses a process whose executable is not that program, so the target is
+  from another product's bundle (a gallery carried inside the app's, such as `Contents/Helpers/Gallery`): `macos-appium` refuses a process whose executable is not that program, so the target is
   never mistaken for the app whose bundle id it shares.
 - `target.qa_root`: the folder a QA-mode launch of the app writes its own reports in, when the
   product has one: the variable the app reads its path from (`env`), its element report
@@ -67,8 +66,11 @@ to `registry.yml`.
   `{state}`, `{width}`, `{height}` and `{appearance}` for the adapter to fill, `draw_arguments` with `{list}`, the file of
   entries its program draws in one run), for `open {component, state, window, appearance}`, `catalog_list` and
   `catalog_draw`, which draws its whole list in one run and answers each entry's pictures or its
-  error (the schema's `catalog` says what the program reads and answers). An entry's size and
-  appearance are always the call's: launch arguments that take no `{appearance}` are refused, so a
+  error (the schema's `catalog` says what the program reads and answers). Launch arguments with `{request}`
+  are those of a gallery that stays open: the adapter starts it once, names each entry in the file at that
+  path and waits for the gallery's answer, so no entry starts it again. `catalog_list` and `catalog_draw`
+  take a `target` of their own when no app is started: the built program at its `app_path` answers. An entry's size and
+  appearance are always the call's: launch arguments that take neither `{appearance}` nor `{request}` are refused, so a
   gallery never picks its own; so are draw arguments that take no `{list}`. On
   the catalog's own product when it names one (`catalog.product`).
 - Every call is bounded by Symphony, at 30 s. The adapter answers each one, once, in order. A call

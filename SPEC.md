@@ -2454,7 +2454,8 @@ checks). The runner walks Symphony's QA steps on it as `QaAgent.Steps` walks the
 resize, health check and quit are answered with the `ui_*` tools (`ui_start_app`, `ui_stop_app`,
 `ui_resize`, `ui_app_status`; `SymphonyElixir.Runner.QaStepDriver`); a step's page is the
 product's `page` launch setting; the Gallery's comparison draws each catalog whole in one
-run of its gallery (`UiSessions.draw_entries/2`), the base's in a second pass of sessions on a checkout of the merge-base and compares the
+run of its gallery (`UiSessions.draw_entries/2`), with no app started when the gallery's built program draws
+it, the base's in a second pass of sessions on a checkout of the merge-base, by its own manifest, and compares the
 pictures as the Mac does, keeping the changed and new ones as evidence; where the pass stands is
 kept in a file beside the workspace, so a restarted run goes on from it. `run.finished`'s
 `qa.stepped` carries the pass's result in the `qa_verdict` tool's own shape, with what Symphony adds to
@@ -3580,8 +3581,11 @@ recorded under the QA run's `run_id`. Its machine steps run the QA pass's own co
 `symphony:qa_attach`) through the pass's QA driver, with no model; on a host the runner's driver
 (`SymphonyElixir.Runner.QaStepDriver`) answers them with the `ui_*` tools; only a QA playbook's list may run
 them. Its agent steps are turns with the QA tool scope, each ending with its answer file. Each
-agent step that drives the app MUST get a launch of its own, in its walkthrough step's plan setting
-when it has one, and its prompt MUST name only the PID of an app running when it starts. The plan
+agent step that drives the app MUST get an app in its walkthrough step's plan setting when it has one:
+the one that runs when it is on the same build in the same launch settings (its window's size and its
+appearance are changed as it runs), else a launch of its own. A step that does not pass on an app an earlier
+step drove MUST run once more on a fresh launch, whose answer counts, and both runs MUST be on the ticket.
+Its prompt MUST name only the PID of an app running when it starts. The plan
 MUST brief every walkthrough step the pass walks, else it is refused and asked again. The `review`
 step, which every QA playbook's list MUST have, gives the verdict in the `qa_verdict` contract, or
 asks for at most three rechecks, each a fresh walk turn between the launch and the quit run again;

@@ -86,7 +86,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     defp next_action(id) do
       answers = Application.get_env(:symphony_elixir, :qa_steps_test_answers, %{})
-      key = Enum.find([id, String.replace(id, ~r/(_\d+)+$/, ""), String.replace(id, ~r/^recheck_\d+_\d+$/, "recheck")], &Map.has_key?(answers, &1))
+      key = Enum.find([id, String.replace(id, ~r/(_\d+)+(_fresh)?$/, ""), String.replace(id, ~r/^recheck_\d+_\d+$/, "recheck")], &Map.has_key?(answers, &1))
 
       case Map.get(answers, key, [{:write, pass_answer()}]) do
         [action | [_ | _] = rest] ->
@@ -1662,7 +1662,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       # The launch step's health check, then one launch per session: walk 1, walk 2, walk 3, the design check.
       assert session_launches(calls) == [
-               %{},
+               %{"fresh" => true},
                %{"environment" => "live", "appearance" => "light", "page" => "tickets", "window" => %{"width" => 1440, "height" => 900}},
                %{
                  "environment" => "fixture",
@@ -1676,9 +1676,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
                %{}
              ]
 
-      # Every earlier app is quit before a session's launch, so Symphony never reaches the three-app limit.
+      # The app stays open between the sessions: only the pass's own quit step quits it.
       launches_and_quits = for {tool, _args} <- calls, tool in ["qa_launch_app", "qa_quit_app"], do: tool
-      assert launches_and_quits == ~w(qa_launch_app qa_quit_app qa_launch_app qa_quit_app qa_launch_app qa_quit_app qa_launch_app qa_quit_app qa_launch_app qa_quit_app)
+      assert launches_and_quits == List.duplicate("qa_launch_app", 5) ++ ["qa_quit_app"]
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
 
@@ -1733,7 +1733,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
 
       assert session_launches(tool_calls()) == [
-               %{},
+               %{"fresh" => true},
                %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "window" => %{"width" => 1440, "height" => 900}},
                %{}
              ]
@@ -1755,7 +1755,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
 
       assert session_launches(tool_calls()) == [
-               %{},
+               %{"fresh" => true},
                %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "ticket" => "SHOP-410", "window" => %{"width" => 1440, "height" => 900}},
                %{"environment" => "fixture", "api_fixtures" => "running"},
                %{}
@@ -1784,7 +1784,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       # Neither a page nor a ticket is opened at launch.
       window = %{"width" => 1440, "height" => 900}
       in_setting = %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "window" => window}
-      assert session_launches(tool_calls()) == [%{}, in_setting, %{}]
+      assert session_launches(tool_calls()) == [%{"fresh" => true}, in_setting, %{}]
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       assert turns["plan"] =~ "page: Ticket page; window"
@@ -1843,10 +1843,148 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert turns["walk_1"] =~ "(qa_app_not_running: the app it launched (PID 4242) is not running: not responding)"
     end
 
+    # Each session but the launch step's is handed the app that runs.
+    defp hand_on_the_app do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      launched = {:ok, %{"pid" => 4242, "root" => 1}}
+      reused = {:ok, %{"pid" => 4242, "root" => 1, "reused" => true}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, reused]}))
+    end
+
+    test "a step that does not pass on an app another session drove runs once more on a fresh launch, which counts, and both are told", ctx do
+      hand_on_the_app()
+      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
+      walks = %{"walk_1" => [{:write, FakeAgent.pass_answer()}], "walk_2" => [{:write, failed}]}
+      answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "walk_2", "walk_2_fresh", "design_check", "review"]
+      prompts = Map.new(turns, &{&1.id, &1.prompt})
+
+      # The launch step's app no session drove yet: where its launch put it.
+      assert prompts["walk_1"] =~ "Symphony started it for this session"
+      assert prompts["walk_2"] =~ "it stayed open from the step before (start 4242), running now, on the default fixtures"
+      assert prompts["walk_2"] =~ "not where a launch puts it: go to the place your step starts at first."
+      assert prompts["walk_2_fresh"] =~ "This is the step's second run."
+      assert prompts["walk_2_fresh"] =~ "Step 2: open page 2."
+
+      # Only the second run's launch is asked for anew.
+      assert session_launches(tool_calls()) == [%{"fresh" => true}, %{}, %{}, %{"fresh" => true}, %{}]
+
+      completed = for %{payload: %{step_id: "walk_2" <> _} = payload} <- events("step.completed"), do: payload
+
+      assert [
+               %{step_id: "walk_2", result: %{status: "fail", actual: "A sheet covers the page"}, reason: "It did not pass on an app that stayed open from the step before" <> _},
+               %{step_id: "walk_2_fresh", result: %{status: "pass"}} = second
+             ] = completed
+
+      assert second.title =~ "again on a fresh launch"
+      refute Map.has_key?(second, :reason)
+
+      # The review reads the answer that counts, and the first run among how each step ended.
+      assert prompts["review"] =~ "): passed: fail: A sheet covers the page. It did not pass on an app that stayed open"
+      [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
+      refute answers =~ "A sheet covers the page"
+      assert answers =~ "walk_2_fresh"
+      assert ended =~ "`walk_2_fresh`"
+    end
+
+    test "a step that fails on its own launch, or passes or lacks something on any, runs once", ctx do
+      failed = Map.put(FakeAgent.pass_answer(), :status, "fail")
+      answers(%{"plan" => [{:write, plan([1, 2])}], "walk" => [{:write, failed}], "review" => [{:verdict, @fail}]})
+      assert {:ok, _result} = run(ctx)
+      assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check", "review"]
+
+      hand_on_the_app()
+      :ok = RunStore.clear()
+      lacking = Map.put(FakeAgent.pass_answer(), :status, "unprovable")
+      answers(%{"plan" => [{:write, plan([1, 2])}], "walk" => [{:write, lacking}], "review" => [{:verdict, @fail}]})
+      assert {:ok, _result} = run(ctx)
+      assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check", "review"]
+    end
+
+    test "of a group, only the steps that did not pass run again; a second run with no answer leaves the first's", ctx do
+      hand_on_the_app()
+      walk = for %{step: number} = brief <- plan([1, 2, 3]).walk, do: if(number == 1, do: brief, else: Map.put(brief, :group, "board"))
+      pass = FakeAgent.pass_answer()
+      group = %{results: [Map.put(pass, :step, 2), Map.merge(pass, %{step: 3, status: "blocked", actual: "No card is left"})]}
+
+      settled = fn second ->
+        :ok = RunStore.clear()
+        walks = %{"walk_2_3" => [{:write, group}], "walk_2_3_fresh" => [second]}
+        answers(Map.merge(walks, %{"plan" => [{:write, plan([1], %{walk: walk})}], "review" => [{:verdict, @pass}]}))
+        assert {:ok, _result} = run(ctx, %{journey: %{source: "the ticket", text: "", steps: walkthrough([1, 2, 3])}})
+        Map.new(turns(), &{&1.id, &1.prompt})
+      end
+
+      prompts = settled.({:write, pass})
+      assert prompts["walk_2_3_fresh"] =~ "Step 3: open page 3."
+      refute prompts["walk_2_3_fresh"] =~ "Step 2: open page 2."
+      [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
+      assert answers =~ "walkthrough step 2"
+      refute answers =~ "No card is left"
+      assert ended =~ "blocked: No card is left. It did not pass on an app that stayed open from the step before (walkthrough step 3)"
+
+      hand_on_the_app()
+      prompts = settled.(:nothing)
+      [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
+      assert answers =~ "No card is left"
+      assert ended =~ ~r/`walk_2_3_fresh` .*: failed: no answer was written/
+    end
+
+    test "a step that gives no answer, and a design check that fails, run again too, and the second design check is the pass's", ctx do
+      hand_on_the_app()
+      seen = fn status -> %{status: status, expected: "the design", actual: "seen", details: "", evidence: [], checks: ["d1"]} end
+
+      answers(%{
+        "plan" => [{:write, plan([1, 2])}],
+        "walk_2" => [:nothing],
+        "walk_2_fresh" => [{:write, FakeAgent.pass_answer()}],
+        "design_check" => [{:write, seen.("fail")}],
+        "design_check_fresh" => [{:write, seen.("pass")}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      assert {:ok, %{result: %{design: %{status: "pass", checks: ["d1"]}}}} = run(ctx)
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "walk_2", "walk_2", "walk_2_fresh", "design_check", "design_check_fresh", "review"]
+      assert Enum.find(turns, &(&1.id == "design_check_fresh")).prompt =~ "judge each of these files, and no other entry"
+      failed = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2")).payload
+      assert %{outcome: "failed", reason: "gave no answer Symphony takes: " <> why} = failed
+      assert why =~ "runs once more on a fresh launch"
+    end
+
+    test "a step handed the app in its setting is told the setting, and not that its page is open", ctx do
+      hand_on_the_app()
+      setting = %{source: "fixture", fixture: "running", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "dark"}
+      steps = for step <- walkthrough([1, 2]), do: Map.merge(step, %{check_id: "c#{step.number}", setting: setting})
+      File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app/running"))
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
+      prompts = Map.new(turns(), &{&1.id, &1.prompt})
+      assert prompts["walk_1"] =~ "open on its Tickets page"
+      assert prompts["walk_2"] =~ "running now, in this step's setting: on the fixture `running`, dark appearance, its window at 1440×900 px. Its page,"
+      refute prompts["walk_2"] =~ "open on its Tickets page"
+    end
+
+    test "an app that could not be handed on is told with why on the step that started it again", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      why = "app_not_redrawn: it stayed light"
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:ok, %{"pid" => 4242, "root" => 1, "not_reused" => why}}))
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx)
+      walk = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2"))
+      assert walk.payload.reason == "The app that ran could not be handed on, and was started again: #{why}"
+      assert List.last(turns()).prompt =~ why
+    end
+
     test "c3: a walk session's instructions say the app is already in its setting, and never to relaunch to reach it" do
       walk = StepPrompts.prompt("macos_app", "walk")
-      assert walk =~ "already in your\n  step's setting: on its fixture or the live server, open on its page, in its appearance, with its\n  window at its size."
-      assert walk =~ "do not quit and relaunch it to reach that setting"
+      assert walk =~ "in your step's setting: on its fixture or\n  the live server, in its appearance, with its window at its size."
+      assert walk =~ "may not be on\n  the page its launch opened: go to the page your step starts from."
+      assert walk =~ "Do not quit and relaunch it to\n  reach that setting."
+      assert walk =~ "`ui_appearance` (it answers once the app has redrawn) or `ui_resize`, never a relaunch"
       refute walk =~ "on the default fixtures, at the QA target: in its"
       refute walk =~ "After each launch you make, call `qa_resize_window`"
       refute walk =~ "When the brief's `launch` asks\n  for something else"

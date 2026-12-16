@@ -36,7 +36,7 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
   };
   const browser = {
     newContext: async (options) => {
-      calls.push(["newContext", options.baseURL, options.viewport]);
+      calls.push(["newContext", options.baseURL, options.viewport, options.colorScheme]);
       return context;
     },
     close: async () => {
@@ -186,13 +186,21 @@ test("appearance emulates the colour scheme, and reduced motion when it is asked
   const playwright = fakePlaywright();
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://app.test" } });
-  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
-  assert.deepEqual(await driver.appearance({ mode: "light", reduced_motion: true }), { mode: "light" });
-  assert.deepEqual(await driver.appearance({ mode: "light", reduced_motion: false }), { mode: "light" });
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark", was: "light" });
+  assert.deepEqual(await driver.appearance({ mode: "light", reduced_motion: true }), { mode: "light", was: "dark" });
+  assert.deepEqual(await driver.appearance({ mode: "light", reduced_motion: false }), { mode: "light", was: "light" });
   assert.deepEqual(
     playwright.calls.filter(([name]) => name === "emulateMedia").map(([, media]) => media),
     [{ colorScheme: "dark" }, { colorScheme: "light", reducedMotion: "reduce" }, { colorScheme: "light", reducedMotion: "no-preference" }],
   );
+});
+
+test("start opens the page in the appearance asked for", async () => {
+  const playwright = fakePlaywright();
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" }, appearance: "dark" });
+  assert.equal(playwright.calls.find(([name]) => name === "newContext")[3], "dark");
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark", was: "dark" });
 });
 
 test("requests answers the API requests no earlier call returned, narrowed by method and path, at most the last 500, with what a move sent", async () => {

@@ -94,7 +94,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   @spec tree_findings(map(), [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()})) :: [finding()]
   def tree_findings(document, files, read_file) do
     workflows = workflow_problems(document, files) ++ job_problems(document, files, read_file)
-    others = workflows ++ stale_claims(document, files) ++ draw_problems(document)
+    others = workflows ++ stale_claims(document, files) ++ draw_problems(document) ++ appearance_problems(document)
     ownership_findings(claims(document), files, document) ++ Enum.map(others, &{:problem, &1})
   end
 
@@ -106,6 +106,22 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
         "Give the gallery an argument that takes that file and name it there, as [\"--shot-list\", \"{list}\"]"
     end
   end
+
+  # QA switches the platform's light and dark under a running app, so the setting only says that the
+  # app follows it: a value that sets something would pin the app to one.
+  defp appearance_problems(document) do
+    for {part, _index} <- indexed(document["parts"]),
+        {platform, %{"launch_settings" => %{"appearance" => setting}}} <- (is_map(part["ui"]) && part["ui"]) || %{},
+        not follows_system?(setting) do
+      "#/parts: #{part["id"]}'s ui.#{platform}.launch_settings.appearance must be `values: {light: {}, dark: {}}`: it says the app follows the system's light and dark, which QA switches while the app runs. " <>
+        "Nothing it sets reaches the app any more: remove what it sets (an env, args or a route) and the app's own reading of it, so nothing pins the app to one"
+    end
+  end
+
+  defp follows_system?(%{"values" => values} = setting) when is_map(values),
+    do: setting |> Map.keys() |> Enum.all?(&(&1 in ~w(description values))) and values |> Map.keys() |> Enum.sort() == ~w(dark light) and Enum.all?(values, &(elem(&1, 1) == %{}))
+
+  defp follows_system?(_setting), do: false
 
   @doc "The problems `findings` say, as `check_tree/3` words them: a file list per kind of ownership problem."
   @spec render([finding()]) :: [String.t()]

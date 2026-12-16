@@ -116,7 +116,7 @@ function fakeSession(world) {
 
 async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [], stages: [] };
+  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], night: "no", stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [], stages: [] };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -136,7 +136,12 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
       world.started.push(`${appPackage}/${appActivity}`);
       world.running = true;
     },
-    deviceShell: async (_emulator, args) => world.shell.push(args.join(" ")),
+    deviceShell: async (_emulator, args) => {
+      world.shell.push(args.join(" "));
+      if (!args.join(" ").startsWith("cmd uimode night")) return "";
+      if (args[3] && !world.nightStays) world.night = args[3];
+      return world.night === null ? "" : `Night mode: ${world.night}\n`;
+    },
     screenDensity: async () => 2.5,
     apksOf,
     installApks: async (_emulator, appPackage, apks) => world.installed.push([appPackage, ...apks]),
@@ -181,7 +186,7 @@ test("start opens a UiAutomator2 session on the sandbox's emulator, launching th
   assert.equal(capabilities["appium:settings[limitXPathContextScope]"], undefined, "a find from an element stays within it");
   assert.equal(capabilities["appium:settings[enableMultiWindows]"], true, "a menu over the app does not hide its view");
   assert.deepEqual(world.stopped, [target.app_package], "the second start ended the first app");
-  assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night no"]);
+  assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night"]);
 });
 
 test("start passes the launch arguments on the start intent, quoting one a shell would split", async () => {
@@ -593,15 +598,33 @@ test("device rotates and scales the font on the emulator, and replaces the view"
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
 });
 
-test("appearance turns the emulator's night mode on or off, as ui_appearance does on every platform, and replaces the view", async () => {
+test("appearance switches the emulator's night mode under the running app, and stop puts back the one it had", async () => {
   const { driver, world } = await fixture();
-  await driver.start({ target });
+  world.night = "auto";
+  await driver.start({ target, appearance: "dark" });
+  const switched = () => world.shell.filter((line) => /^cmd uimode night ./.test(line));
+  assert.deepEqual([world.night, switched()], ["yes", ["cmd uimode night yes"]]);
+
   const [save] = (await driver.find({ test_id: "save" })).elements;
-  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
-  assert.deepEqual(world.shell.at(-1), "cmd uimode night yes");
-  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
-  assert.deepEqual(world.shell.at(-1), "cmd uimode night no");
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light", was: "dark" });
+  assert.equal(world.night, "no");
+  assert.deepEqual(world.started, [], "the app is the one that was started");
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light", was: "light" });
+
+  await driver.stop();
+  assert.deepEqual([world.night, switched().length], ["auto", 3]);
+});
+
+test("a night mode that is not put back fails the stop by name, and one not told fails the start", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target, appearance: "dark" });
+  world.nightStays = true;
+  await assert.rejects(driver.stop(), (error) => error.code === "environment_fault" && /not put back to no: it is still yes/.test(error.detail));
+
+  const untold = await fixture();
+  untold.world.night = null;
+  await assert.rejects(untold.driver.start({ target }), (error) => error.code === "environment_fault" && /did not tell its night mode/.test(error.detail));
 });
 
 test("a scroll answers how far the content moved: the shift of the texts shown before and after", async () => {
@@ -658,7 +681,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
       throw new Error("Could not find a connected Android device");
     },
     evidenceDirectory: tmpdir(),
-    host: { appPid, endApp: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
+    host: { appPid, endApp: async () => {}, deviceShell: async () => "Night mode: no", installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(refused.start({ target }), (error) => error.code === "environment_fault" && /Could not find a connected Android device/.test(error.detail));
 
@@ -666,7 +689,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
     servers: startedEarly(async () => ({ appiumPort: 1, emulator: {}, stop: () => {} })),
     remote: async () => ({ deleteSession: async () => {} }),
     evidenceDirectory: tmpdir(),
-    host: { appPid, endApp: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
+    host: { appPid, endApp: async () => {}, deviceShell: async () => "Night mode: no", installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(silent.start({ target }), (error) => error.code === "app_crashed");
 });

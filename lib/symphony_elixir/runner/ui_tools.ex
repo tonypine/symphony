@@ -12,7 +12,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   opens the product's catalog: on the catalog's own product (`catalog.product`) a second session
   is opened and started and becomes current; `ui_open {route}` makes the primary current again.
   `ui_catalog_list` and `ui_catalog_draw` ask the catalog's product too, and leave the current
-  product as it was. A product whose `ui.target` names a `build` starts that build's artifact, built
+  product as it was; a catalog with `draw_args` of a desktop app QA builds answers them by its built
+  program, with no app started (`catalog_program?/2`). A product whose `ui.target` names a `build` starts that build's artifact, built
   once per tree before the session starts; `ui_install` builds the build it installs (and the
   `feed` it serves) the same way. A
   session on a product whose app runs on another host is refused (`cross_host`): a pass does not
@@ -65,7 +66,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, UiPictureTarget}
+  alias SymphonyElixir.Runner.{AppEnvironment, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -122,6 +123,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   @appearances ~w(light dark)
   # How long a started app has to show the window it is sized by.
   @window_wait_ms 15_000
+  # How long an app has to draw the appearance it was switched to.
+  @redraw_wait_ms 10_000
   @log_lines 200
 
   @typedoc "What the MCP server takes from a tool: its JSON `output` and whether it `success`ed."
@@ -179,6 +182,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             catalog_draw_timeout_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms},
             wait_poll_ms: @wait_poll_ms,
             window_wait_ms: @window_wait_ms,
+            redraw_wait_ms: @redraw_wait_ms,
             sessions: %{},
             windows: %{},
             current: nil,
@@ -189,6 +193,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             app_failures: %{},
             built: MapSet.new(),
             launched: %{},
+            installed: MapSet.new(),
             relayed?: false,
             unstopped: %{},
             evidence: []
@@ -200,7 +205,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `app_options` (more options for
+  default), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `app_options` (more options for
   `AppEnvironment.start/2`), `services_fault` (why the host could not start the run's
   `app.services`, nil when it did or there were none) and `subjects` (the products the change
   reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none: any the manifest
@@ -228,7 +233,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
       catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
       wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
-      window_wait_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms)
+      window_wait_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms),
+      redraw_wait_ms: Keyword.get(options, :redraw_wait_ms, @redraw_wait_ms)
     }
   end
 
@@ -361,7 +367,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     open = for {name, entry} <- state.sessions, into: %{}, do: {name, unstopped(entry, why, :cut)}
     unknown = %{product: pass_name(state), detail: why, code: :cut, relayed?: state.relayed?}
     open = if open == %{}, do: %{unknown.product => unknown}, else: open
-    %{state | sessions: %{}, environments: %{}, launched: %{}, current: nil, unstopped: Map.merge(state.unstopped, open)}
+    %{state | sessions: %{}, environments: %{}, launched: %{}, installed: MapSet.new(), current: nil, unstopped: Map.merge(state.unstopped, open)}
   end
 
   @typedoc """
@@ -402,7 +408,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # An app its adapter did not stop. One on the host is the host's to say; when the host did not look,
   # or ran no session of it, the adapter's own word stands, and one that gave none (it was gone, it did
-  # not answer, the call was cut short) leaves it unknown.
+  # not answer, the call was cut short) leaves it unknown. What a stop left of the host itself (its
+  # appearance, `environment_fault`) is still there whatever processes the host ended.
+  defp settled_as(%{code: :environment_fault}, _host_end), do: :still_running
   defp settled_as(%{relayed?: true}, :closed), do: :ended_by_host
   defp settled_as(%{relayed?: true}, {:not_closed, _detail}), do: :still_running
   defp settled_as(%{code: code}, _host_end) when code in [:adapter_gone, :timeout, :cut], do: :not_checked
@@ -423,8 +431,6 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   ## The tools
 
-  # The mode asked for is the one the app shows: an app started with an `appearance` launch setting
-  # keeps it whatever the system's is, so it is started again in the mode, its other settings kept.
   defp run("ui_appearance", arguments, state) do
     action = Map.drop(arguments, ~w(look crop))
 
@@ -531,23 +537,23 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_catalog_list", arguments, state) do
-    case state.sessions[state.primary] do
+    case catalog_owner(state, arguments) do
       nil -> no_session(state)
-      primary -> on_catalog(state, primary, {"ui_catalog_list", Map.get(arguments, "catalog")}, "catalog_list", %{})
+      owner -> on_catalog(state, owner, {"ui_catalog_list", Map.get(arguments, "catalog")}, "catalog_list", %{})
     end
   end
 
   defp run("ui_catalog_draw", arguments, state) do
-    case state.sessions[state.primary] do
+    case catalog_owner(state, arguments) do
       nil -> no_session(state)
-      primary -> draw_entry(state, primary, arguments)
+      owner -> draw_entry(state, owner, arguments)
     end
   end
 
   defp run(:draw_entries, arguments, state) do
-    case state.sessions[state.primary] do
+    case catalog_owner(state, arguments) do
       nil -> no_session(state)
-      primary -> on_catalog(state, primary, {"ui_catalog_draw", nil}, "catalog_draw", arguments)
+      owner -> on_catalog(state, owner, {"ui_catalog_draw", nil}, "catalog_draw", Map.delete(arguments, "product"))
     end
   end
 
@@ -646,7 +652,7 @@ defmodule SymphonyElixir.Runner.UiTools do
          {:ok, picks, launch} <- launch_settings(state, product, arguments),
          {:ok, window} <- opening.(product, arguments, picks),
          {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch, window}) do
-      open_at(%{state | primary: product.name, current: product.name}, entry, result, window)
+      %{state | primary: product.name, current: product.name} |> open_at(entry, result, window) |> made_ready(entry, picks)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:halt, body, state} -> {body, state}
@@ -780,29 +786,73 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp after_install({{:error, code, detail}, state}, build), do: {{:error, code, "#{build} is installed, and then: #{detail}"}, state}
   defp after_install(answer, _build), do: answer
 
-  defp set_appearance(state, %{product: product} = entry, action, picture) do
-    mode = action["mode"]
-
-    with %{"appearance" => started_in} = settings when started_in != mode <- state.launched[product.name],
-         picks = Map.put(settings, "appearance", mode),
-         {:ok, launch} <- LaunchSettings.resolve(product, picks, state.workspace) do
-      case start_again(state, entry, {picks, launch, state.windows[product.name]}) do
-        {:ok, _entry, started, state} -> state |> open_at(entry, started, state.windows[product.name]) |> then_appearance(entry, action, picture)
-        {:halt, body, state} -> {body, state}
-      end
-    else
-      _shown_already_or_not_a_mode -> act(state, entry, "appearance", action, picture)
+  # The appearance is the platform's own switch (the desktop's setting, the browser's colour scheme,
+  # the device's night mode), and the app goes on running. The answer waits until the app has drawn it:
+  # its window's picture is another one, and then holds still. One that stays as it was does not follow
+  # the system, and the call fails saying so.
+  defp set_appearance(state, entry, action, picture) do
+    with {{:ok, before}, state} <- window_picture(state, entry),
+         {{:ok, result}, state} <- act(state, entry, "appearance", action, nil),
+         {:ok, state} <- redrawn(state, entry, before, result) do
+      answer = {{:ok, result}, state}
+      if picture, do: with_view(answer, entry, picture), else: answer
     end
   end
 
-  defp then_appearance({{:ok, _started}, state}, entry, action, picture), do: state |> act(entry, "appearance", action, picture) |> with_restart(action["mode"])
-  defp then_appearance(failed, _entry, _action, _picture), do: failed
+  defp redrawn(state, _entry, _before, %{"mode" => mode, "was" => mode}), do: {:ok, state}
 
-  defp with_restart({{:ok, result}, state}, mode) do
-    {{:ok, Map.put(result, "restarted", "the app was started again with the launch setting appearance #{mode}: it is on its first page, and earlier handles are stale")}, state}
+  defp redrawn(state, entry, before, result) do
+    with {{:ok, before}, state} <- compared(state, entry, before, []) do
+      await_redraw(state, entry, {before, before, result}, System.monotonic_time(:millisecond) + state.redraw_wait_ms)
+    end
   end
 
-  defp with_restart(failed, _mode), do: failed
+  defp await_redraw(state, entry, {before, last, result}, deadline) do
+    late? = System.monotonic_time(:millisecond) >= deadline
+
+    with {{:ok, bytes}, state} <- window_picture(state, entry),
+         {{:ok, now}, state} <- compared(state, entry, bytes, [last, before]) do
+      redrawn? = UiRedraw.differ?(before, now)
+
+      cond do
+        redrawn? and not UiRedraw.differ?(last, now) -> {:ok, state}
+        late? -> {{:error, "app_not_redrawn", not_redrawn(state, entry, result, redrawn?)}, state}
+        true -> Process.sleep(state.wait_poll_ms) && await_redraw(state, entry, {before, now, result}, deadline)
+      end
+    end
+  end
+
+  defp not_redrawn(state, entry, %{"mode" => mode, "was" => was}, redrawn?) do
+    what =
+      if redrawn?,
+        do: "its window was still changing",
+        else: "its window looks as it did in #{was}: it does not follow the system's appearance while it runs, or something in it (a setting it stored, its launch) keeps another"
+
+    "#{entry.product.name} was switched to #{mode}, and #{state.redraw_wait_ms} ms later #{what}."
+  end
+
+  # The app's window now, as its picture's bytes, for a comparison: never kept as evidence.
+  defp window_picture(state, entry) do
+    with {{:ok, %{"picture" => picture}}, state} <- request(state, entry, "look", %{"target" => "window", "depth" => 1}) do
+      path = Path.join(state.evidence_directory, picture)
+      bring_back(entry, path, picture)
+
+      case File.read(path) do
+        {:ok, bytes} -> File.rm(path) && {{:ok, bytes}, state}
+        {:error, reason} -> unreadable_picture(state, entry, reason)
+      end
+    end
+  end
+
+  defp compared(state, entry, bytes, known) do
+    case UiRedraw.read(bytes, known) do
+      {:ok, picture} -> {{:ok, picture}, state}
+      {:error, reason} -> unreadable_picture(state, entry, reason)
+    end
+  end
+
+  defp unreadable_picture(state, entry, reason),
+    do: {{:error, "adapter_fault", "the picture of #{entry.product.name}'s window could not be read: #{inspect(reason)}"}, state}
 
   defp locator_usage(tool) do
     "#{tool} takes at least one of `role`, `name`, `test_id` and `text` (an element matches all of those given)" <>
@@ -837,10 +887,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A resize's answer is the size the window has from then on, and an adapter may start the app again
-  # to show it in another appearance.
+  # A resize's answer is the size the window has from then on.
   defp after_action({{:ok, size} = answer, state}, entry, "resize"), do: {answer, sized(state, entry, size)}
-  defp after_action(answer, entry, "appearance"), do: sized_again(answer, entry)
   defp after_action(answer, _entry, _method), do: answer
 
   # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
@@ -1031,46 +1079,78 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A live session is asked its status, when it was started in the settings asked for; otherwise
-  # the app environment starts, a session opens and the adapter starts the app from the product's
+  # A live session is asked its status, when its app is the one asked for: started in these settings,
+  # from this build. Its window and its appearance are not part of that: they change as it runs.
+  # Otherwise the app environment starts, a session opens and the adapter starts the app from the product's
   # target, in those settings. A session that ended (its adapter gone) is closed and replaced.
   defp start_session(state, product, catalog, {picks, _launch, _window} = opening \\ {%{}, nil, nil}) do
     state = drop_ended_session(state, product)
     entry = state.sessions[product.name]
+    launched? = is_map_key(state.launched, product.name)
 
     cond do
-      entry && Map.get(state.launched, product.name, %{}) != picks ->
-        {:halt, {:error, "app_running", "#{product.name} is running in other launch settings: stop it with ui_stop_app, then start it in these"}, state}
+      entry && product.name in state.installed ->
+        {:halt, {:error, "app_running", "#{product.name} is running a build installed over the one it starts from: stop it with ui_stop_app, then start it"}, state}
 
-      entry ->
-        state |> request(entry, "status", %{}) |> continue_with(entry)
+      entry && launched? && state.launched[product.name] != launched_as(state, product, picks) ->
+        {:halt, {:error, "app_running", "#{product.name} is running in other launch settings, or from another build: stop it with ui_stop_app, then start it in these"}, state}
+
+      entry && launched? ->
+        state |> request(entry, "status", %{}) |> reused() |> continue_with(entry)
 
       true ->
-        fresh? = state.environments[product.name] == nil
-
-        with {:ok, state} <- start_environment(state, product),
-             {:ok, app_path, state} <- dropping_environment(target_build(state, product), product, fresh?),
-             {:ok, entry, state} <- dropping_environment(open_entry(state, product), product, fresh?) do
+        with {:ok, entry, app_path, state} <- open_on_build(state, product) do
           start_app(state, entry, catalog, app_path, opening)
         end
     end
   end
 
-  # The app of a live session stopped and started in other launch settings, its environment kept.
-  defp start_again(state, %{product: product} = entry, opening) do
-    with {:ok, app_path, state} <- target_build(state, product),
-         {{:ok, _stopped}, state} <- request(state, entry, "stop", %{}) do
-      start_app(state, entry, own_catalog(product), app_path, opening)
-    else
-      {:halt, _body, _state} = failed -> failed
-      {body, state} -> {:halt, body, state}
+  # The product's session, opened if it has none, on its environment and its build, with no app started.
+  defp open_on_build(state, product) do
+    fresh? = state.environments[product.name] == nil
+
+    with {:ok, state} <- start_environment(state, product),
+         {:ok, app_path, state} <- dropping_environment(target_build(state, product), product, fresh?),
+         {:ok, entry, state} <- dropping_environment(open_entry(state, product), product, fresh?) do
+      {:ok, entry, app_path, state}
     end
+  end
+
+  defp reused({{:ok, %{"state" => "running"} = status}, state}), do: {{:ok, Map.put(status, "reused", true)}, state}
+  defp reused(answer), do: answer
+
+  # What an app was launched as, told from what another start asks for: its settings, and the tree
+  # its build was made from when it starts from one.
+  defp launched_as(state, product, picks) do
+    tree = if product.ui && product.ui.target[:build], do: state.head_tree.(state.workspace)
+    {Map.delete(picks, "appearance"), tree}
+  end
+
+  # A reused app was opened at its window's size first, which brings it to the front: then it is in the
+  # appearance asked for, and what it asked its server for before this start is left behind, so
+  # `ui_requests` answers this start's alone.
+  defp made_ready({{:ok, %{"reused" => true} = result}, state}, entry, picks) do
+    with {{:ok, _switched}, state} <- in_appearance(state, entry, picks["appearance"]),
+         {{:ok, _earlier}, state} <- take_requests(state, entry) do
+      {{:ok, result}, state}
+    end
+  end
+
+  defp made_ready(answer, _entry, _picks), do: answer
+
+  defp in_appearance(state, _entry, nil), do: {{:ok, %{}}, state}
+  defp in_appearance(state, entry, mode), do: set_appearance(state, entry, %{"mode" => mode}, nil)
+
+  defp take_requests(state, %{product: product} = entry) do
+    kept? = product.platform == :web or match?(%{"request_logs" => [_log | _logs]}, product.ui && product.ui.target[:qa_root])
+    if kept?, do: request(state, entry, "requests", %{}), else: {{:ok, %{}}, state}
   end
 
   defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch, window}) do
     target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
-    state = %{state | launched: Map.put(state.launched, product.name, picks)}
-    state |> request(entry, "start", put_present(%{"target" => target}, "window", window_params(window))) |> continue_with(entry)
+    state = %{state | launched: Map.put(state.launched, product.name, launched_as(state, product, picks))}
+    params = %{"target" => target} |> put_present("window", window_params(window)) |> put_present("appearance", picks["appearance"])
+    state |> request(entry, "start", params) |> continue_with(entry)
   end
 
   defp window_params(nil), do: nil
@@ -1082,7 +1162,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         if Session.ended?(session) do
           unstopped = unstopped(entry, "its adapter ended before it stopped the app", :adapter_gone)
           Session.close(session)
-          %{state | sessions: Map.delete(state.sessions, product.name), unstopped: Map.put(state.unstopped, product.name, unstopped)}
+          %{state | sessions: Map.delete(state.sessions, product.name), launched: Map.delete(state.launched, product.name), unstopped: Map.put(state.unstopped, product.name, unstopped)}
         else
           state
         end
@@ -1198,21 +1278,25 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp open_entry(state, product) do
-    if fault = answered_fault(state, product.name) do
-      {:halt, {:fault, fault}, state}
-    else
-      case state.open_session.(product) do
-        {:ok, opened} ->
-          entry = Map.put(opened, :product, product)
-          {:ok, entry, %{state | sessions: Map.put(state.sessions, product.name, entry), relayed?: state.relayed? or relayed?(entry)}}
+    cond do
+      fault = answered_fault(state, product.name) -> {:halt, {:fault, fault}, state}
+      entry = state.sessions[product.name] -> {:ok, entry, state}
+      true -> open_new_entry(state, product)
+    end
+  end
 
-        {:error, {:environment_fault, error}} ->
-          {body, state} = add_fault(state, product.name, adapter_fault_kind(error), error)
-          {:halt, body, state}
+  defp open_new_entry(state, product) do
+    case state.open_session.(product) do
+      {:ok, opened} ->
+        entry = Map.put(opened, :product, product)
+        {:ok, entry, %{state | sessions: Map.put(state.sessions, product.name, entry), relayed?: state.relayed? or relayed?(entry)}}
 
-        {:error, {code, detail}} ->
-          {:halt, {:error, code, detail}, state}
-      end
+      {:error, {:environment_fault, error}} ->
+        {body, state} = add_fault(state, product.name, adapter_fault_kind(error), error)
+        {:halt, body, state}
+
+      {:error, {code, detail}} ->
+        {:halt, {:error, code, detail}, state}
     end
   end
 
@@ -1325,25 +1409,66 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp catalog_names(catalogs, name), do: Enum.map_join(catalogs, ", ", &(&1.product || name))
 
-  # The primary's catalog lists its entries, or draws one, on the product that draws it, started if
-  # it is another product's; the current product stays as it was.
-  defp on_catalog(state, primary, {tool, named}, method, params) do
-    product = primary.product
+  @doc """
+  Whether the catalog of the product `name` is listed and drawn by its own built program, with no app
+  started and no window opened: a catalog with `draw_args`, of a desktop app QA builds.
+  """
+  @spec catalog_program?(RepoManifest.t(), String.t() | nil) :: boolean()
+  def catalog_program?(%{products: products}, name) do
+    case Enum.find(products, &(&1.name == name)) do
+      %{catalogs: [catalog]} = product -> program?(catalog, Enum.find(products, &(&1.name == (catalog.product || product.name))))
+      _none_or_several -> false
+    end
+  end
+
+  defp program?(%{draw_args: [_argument | _arguments]}, %{ui: %{target: %{build: build}}} = product) when is_binary(build), do: AppEnvironment.desktop_app?(product)
+  defp program?(_catalog, _product), do: false
+
+  # Whose catalog is asked for: the app that runs, or the one the call names when no app is needed.
+  defp catalog_owner(state, arguments) do
+    with nil <- state.sessions[state.primary],
+         {:ok, product} <- primary_product(arguments, state),
+         true <- catalog_program?(state.manifest, product.name) do
+      %{product: product, adapter: product.ui && product.ui.adapter}
+    else
+      %{session: _session} = primary -> primary
+      _no_app -> nil
+    end
+  end
+
+  # The session a catalog is asked on, and what is asked: its built program's when it answers by itself
+  # (the `target` says which), else the app's that draws it, started if it is another product's.
+  defp catalog_session(state, owner, product, catalog, params) do
+    cond do
+      program?(catalog, product) ->
+        with {:ok, entry, app_path, state} <- state |> drop_ended_session(product) |> open_on_build(product) do
+          {:ok, entry, Map.put(params, "target", state |> target(product, catalog) |> Map.put("app_path", app_path)), state}
+        end
+
+      product.name == owner.product.name ->
+        {:ok, owner, params, state}
+
+      true ->
+        with {:ok, entry, _started, state} <- start_session(state, product, catalog), do: {:ok, entry, params, state}
+    end
+  end
+
+  # The owner's catalog lists its entries, or draws one, on the product that draws it; the current
+  # product stays as it was.
+  defp on_catalog(state, owner, {tool, named}, method, params) do
+    product = owner.product
 
     case choose_catalog(product, named) do
       :none ->
-        add_gap(state, %{"gap" => tool, "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
+        add_gap(state, %{"gap" => tool, "adapter" => owner.adapter, "reason" => "#{product.name} declares no catalog"})
 
       {:error, code, detail} ->
         {{:error, code, detail}, state}
 
-      {:ok, %{product: catalog_name}} when catalog_name in [nil, product.name] ->
-        on_session(state, primary, tool, [], &catalog_request(&1, &2, method, params))
-
-      {:ok, %{product: catalog_name} = catalog} ->
-        with {:ok, catalog_product} <- find_product(state, catalog_name),
+      {:ok, catalog} ->
+        with {:ok, catalog_product} <- find_product(state, catalog.product || product.name),
              :ok <- same_host(state, product, catalog_product),
-             {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
+             {:ok, entry, params, state} <- catalog_session(state, owner, catalog_product, catalog, params) do
           on_session(state, entry, tool, [], &catalog_request(&1, &2, method, params))
         else
           {:error, code, detail} -> {{:error, code, detail}, state}
@@ -1373,15 +1498,15 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # An entry drawn with no window: the width and the appearance are the call's, as an opened one's.
-  defp draw_entry(state, primary, arguments) do
-    product = primary.product
+  defp draw_entry(state, owner, arguments) do
+    product = owner.product
 
     width = WindowSizes.resolve_width(product, arguments["width"])
 
     case {choose_catalog(product, arguments["catalog"]), width, unnamed_appearance(arguments)} do
       {{:ok, _catalog}, {:ok, width}, nil} ->
         params = %{"width" => width, "entries" => [Map.take(arguments, ~w(component state appearance))]}
-        {body, state} = on_catalog(state, primary, {"ui_catalog_draw", arguments["catalog"]}, "catalog_draw", params)
+        {body, state} = on_catalog(state, owner, {"ui_catalog_draw", arguments["catalog"]}, "catalog_draw", params)
         {only_entry_drawn(body), state}
 
       {{:ok, _catalog}, width, appearance} ->
@@ -1389,7 +1514,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         {{:error, "invalid_params", refused_entry("ui_catalog_draw", product, arguments, problems)}, state}
 
       {not_chosen, _width, _appearance} ->
-        catalog_not_chosen(state, primary, "ui_catalog_draw", not_chosen)
+        catalog_not_chosen(state, owner, "ui_catalog_draw", not_chosen)
     end
   end
 
@@ -1485,7 +1610,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     Enum.each(state.environments, fn {_name, environment} -> AppEnvironment.stop(environment) end)
 
     earlier = Map.drop(state.unstopped, Map.keys(state.sessions))
-    {stopped, Map.values(left), %{state | sessions: %{}, environments: %{}, launched: %{}, current: nil, unstopped: Map.merge(earlier, left)}}
+    {stopped, Map.values(left), %{state | sessions: %{}, environments: %{}, launched: %{}, installed: MapSet.new(), current: nil, unstopped: Map.merge(earlier, left)}}
   end
 
   defp stop_session(entry, timeout_ms) do
@@ -1622,6 +1747,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:ok, builds} <- find_builds(product, names),
          {:ok, state} <- build_all(state, product, builds) do
+      state = %{state | installed: MapSet.put(state.installed, product.name)}
       state |> request(entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms) |> sized_unless_stopped(entry)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -1870,7 +1996,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target. " <>
           "window is the size the app opens at, set before this answers; the answer's window is the size it has. There is no default: choose one the app declares, or a size. " <>
           "settings picks the launch settings the product declares (ui.launch_settings), and no others, with appearance always named when it declares one; " <>
-          "an app already running in other settings is stopped first with ui_stop_app.",
+          "an app already running takes another window or appearance as it runs; in other settings it is stopped first with ui_stop_app.",
         %{
           "product" => %{"type" => "string", "description" => "The product's name; needed when the manifest has more than one."},
           "window" => %{
@@ -2009,7 +2135,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_appearance",
-        "Light or dark, forced on the app whatever the system's appearance; on a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does. An app started with the launch setting appearance in the other mode is started again (restarted in the answer).",
+        "Switch the system under the app to light or dark (the desktop's setting, the browser's colour scheme, the device's night mode). The app goes on running where it is, and the answer comes once it has drawn the new appearance; an app that does not follow the switch fails by name. On a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
         %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}, "reduced_motion" => %{"type" => "boolean"}},
         ["mode"]
       )

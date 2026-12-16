@@ -28,7 +28,7 @@ defmodule SymphonyElixir.QaModeContractTest do
     settings
   end
 
-  test "the preview of a macos_app repo names the QA root, the fixtures copy and the appearance by the runner's names" do
+  test "the preview of a macos_app repo names the QA root, the fixtures copy and how light and dark are switched by the runner's names" do
     prompt = preview!(%{playbooks: %{macos_app: @macos_app}})
     contract = QaModeContract.app_contract()
 
@@ -52,7 +52,7 @@ defmodule SymphonyElixir.QaModeContractTest do
     assert cursor_swift =~ ~s(public static let cursorFolder = "#{contract.cursor_folder}")
     assert cursor_swift =~ ~s{appendingPathComponent("\\(pid).json")}
     assert prompt =~ "- `#{contract.api_fixtures_env}`: read-only, set on a start with `api_fixtures`."
-    assert prompt =~ "- `#{contract.appearance_env}`: `light` or `dark` when the start asks for an appearance."
+    assert prompt =~ "- Light and dark: QA switches the system's while the app runs (`ui_appearance`), and tells the app nothing."
 
     assert prompt =~
              "- Write what QA must read into the QA root (`$SYMPHONY_BAR_QA_ROOT`); read what the ticket committed from the fixtures copy (`$SYMPHONY_BAR_QA_API_FIXTURES`)."

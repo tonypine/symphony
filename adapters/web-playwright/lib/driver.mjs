@@ -25,6 +25,8 @@ import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from ".
 import { inPage } from "./page_model.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
 
+// The colour scheme Playwright gives a context that names none.
+const UNSET_COLOUR_SCHEME = "light";
 const DEFAULT_TEST_ID_ATTRIBUTE = "data-testid";
 // How long one Playwright action may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -348,12 +350,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   return {
-    async start({ target: appTarget, window: size = null }) {
+    async start({ target: appTarget, window: size = null, appearance }) {
       const stopsBefore = stops;
       await closeBrowser();
       target = appTarget;
       viewport = size;
-      media = {};
+      media = appearance ? { colorScheme: appearance } : {};
       attribute = appTarget.test_id_attribute ?? DEFAULT_TEST_ID_ATTRIBUTE;
       const launched = await launch();
       if (stops !== stopsBefore) {
@@ -611,11 +613,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     // The colour scheme, and with reduced_motion the prefers-reduced-motion media feature.
     async appearance({ mode, reduced_motion: reducedMotion }) {
+      const was = media.colorScheme ?? UNSET_COLOUR_SCHEME;
       const asked = { ...media, colorScheme: mode };
       if (reducedMotion !== undefined) asked.reducedMotion = reducedMotion ? "reduce" : "no-preference";
       await running().emulateMedia(asked);
       media = asked;
-      return { mode };
+      return { mode, was };
     },
 
     // The requests no earlier call returned, narrowed by method (any case) and path (the URL's path,

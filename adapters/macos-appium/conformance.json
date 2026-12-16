@@ -15,12 +15,8 @@
         "catalog": {
           "kind": "gallery",
           "launch_arguments": [
-            "--open",
-            "{component}",
-            "--variation",
-            "{state}",
-            "--appearance",
-            "{appearance}"
+            "--follow",
+            "{request}"
           ],
           "draw_arguments": [
             "--shot-list",

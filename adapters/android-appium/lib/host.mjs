@@ -430,9 +430,9 @@ export async function apksOf(artifact) {
   return apks;
 }
 
-// A device setting: rotation, font scale, dark mode, through the emulator's shell.
+// A device setting: rotation, font scale, night mode, through the emulator's shell, answering what it prints.
 export async function deviceShell(emulator, args, adbTool = adb) {
-  await adbTool(emulator, ["shell", ...args], { timeout: 10_000 });
+  return adbTool(emulator, ["shell", ...args], { timeout: 10_000 });
 }
 
 // The screen's pixels per dp, the px an app is laid out in: 160 dots an inch is one to one.

@@ -2,9 +2,9 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://symphony.local/ui-driver/protocol/1",
   "title": "Symphony UI driver protocol",
-  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 speaks the px an app is laid out in, density apart (units), takes a target on every look, screen, window or crop, where 3 always took the whole screen, and answers the frame its picture shows, the file's picture_size and the pixel_density; 5 draws a list of catalog entries in one catalog_draw, where 4 drew one). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
-  "protocol": 5,
-  "oldest_protocol": 5,
+  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 speaks the px an app is laid out in, density apart (units), takes a target on every look, screen, window or crop, where 3 always took the whole screen, and answers the frame its picture shows, the file's picture_size and the pixel_density; 5 draws a list of catalog entries in one catalog_draw, where 4 drew one; 6 switches the platform's light or dark under the running app, takes the one to open in with start, and answers the one it was in, where 5 started the app again). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
+  "protocol": 6,
+  "oldest_protocol": 6,
   "handshake": "hello",
   "call_budget_ms": 20000,
   "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height, catalog_draw's width) is in layout px, the px the app is laid out in, on every platform: a Mac's point, a browser's CSS px, Android's dp. It is counted from the screen's top left corner; on a headless browser, which has no screen, from the page's. Density is a fact of its own, never mixed in: a look's picture keeps the screen's full resolution, its pixel_density says how many of the screen's pixels one px takes each way, and its picture_size is the file's own. Coordinates come from frames, never from measuring the picture file.",
@@ -172,7 +172,7 @@
         },
         "catalog": {
           "type": "object",
-          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), opens one when the app is launched with launch_arguments, {component}, {state}, {width}, {height} and {appearance} filled in, and draws entries without a window, all in one run, when its program is run with draw_arguments, {list} filled in: the path of a JSON file, a list of {component, state, width, appearance, out}, out the folder that entry's pictures go to. It answers one line of JSON per entry on standard output, in the list's order, each as soon as its entry is done: {pictures: [paths]}, {not_found: why} for an entry it does not have, or {error: why}; it draws the others whatever one answers, and exits 0. In launch_arguments an argument whose value is not given is left out with the flag before it.",
+          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), opens one when the app is launched with launch_arguments, {component}, {state}, {width}, {height} and {appearance} filled in, or, when they hold {request}, stays open and shows what the file at that path names: {id, component, state, width, height, appearance}, replaced whole for each entry, there or not when the gallery starts. It follows the system's appearance, which is switched first, and once the entry is laid out and drawn in the one named it replaces <path>.shown with {id, shown: true}, or with {id, not_found: why} or {id, error: why}. It draws entries without a window, all in one run, when its program is run with draw_arguments, {list} filled in: the path of a JSON file, a list of {component, state, width, appearance, out}, out the folder that entry's pictures go to. It answers one line of JSON per entry on standard output, in the list's order, each as soon as its entry is done: {pictures: [paths]}, {not_found: why} for an entry it does not have, or {error: why}; it draws the others whatever one answers, and exits 0. In launch_arguments an argument whose value is not given is left out with the flag before it.",
           "required": ["kind", "launch_arguments"],
           "additionalProperties": false,
           "properties": {
@@ -231,6 +231,10 @@
         "window": {
           "$ref": "#/definitions/resize_params",
           "description": "The size the app was asked to open at. An adapter that makes the window itself (a browser's page) opens it at this size, so the app never loads at another; any other leaves it to the resize that follows. Left out, the window has the size it opens at by itself: an adapter has no size of its own."
+        },
+        "appearance": {
+          "enum": ["light", "dark"],
+          "description": "The platform's own light or dark, switched before the app launches, so it opens in it; never an argument or a variable of the app's. Left out, the platform keeps the one it has."
         }
       }
     },
@@ -484,13 +488,17 @@
       "type": "object",
       "required": ["mode"],
       "additionalProperties": false,
+      "description": "Switches the platform's own light or dark under the running app, which is never started again for it.",
       "properties": { "mode": { "enum": ["light", "dark"] }, "reduced_motion": { "type": "boolean" } }
     },
     "appearance_result": {
       "type": "object",
-      "required": ["mode"],
+      "required": ["mode", "was"],
       "additionalProperties": false,
-      "properties": { "mode": { "enum": ["light", "dark"] } }
+      "properties": {
+        "mode": { "enum": ["light", "dark"] },
+        "was": { "enum": ["light", "dark"], "description": "The one the app was shown in before the switch: the same as mode, and there is nothing to draw again." }
+      }
     },
     "device_params": {
       "type": "object",
@@ -502,7 +510,15 @@
       }
     },
     "device_result": { "$ref": "#/definitions/acknowledgement" },
-    "catalog_list_params": { "$ref": "#/definitions/no_params" },
+    "catalog_list_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "target": { "$ref": "#/definitions/catalog_program" } }
+    },
+    "catalog_program": {
+      "allOf": [{ "$ref": "#/definitions/app_target" }],
+      "description": "The catalog's app, whose built program (app_path) answers with the app not started. Without it, the running app's program does."
+    },
     "catalog_list_result": {
       "type": "object",
       "required": ["entries"],
@@ -527,6 +543,7 @@
       "required": ["width", "entries"],
       "additionalProperties": false,
       "properties": {
+        "target": { "$ref": "#/definitions/catalog_program" },
         "width": { "type": "integer", "minimum": 100, "maximum": 16384, "description": "The width of the window a screen is drawn for." },
         "entries": {
           "type": "array",

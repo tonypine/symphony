@@ -219,7 +219,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), 1)}}])
     start_agent(context.socket, relay_to(fake))
 
-    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 5: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
+    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 6: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
   end
 
   test "an adapter whose hello brings invalid capabilities is an adapter fault naming why", context do

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
+import { shownEntry } from "../lib/catalog.mjs";
 import { AdapterError } from "../lib/errors.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
@@ -510,46 +511,66 @@ function globalDefaults(world, style) {
   };
 }
 
-test("appearance sets the desktop user's global appearance and relaunches the app; start and close put the user's back", async () => {
-  const { driver, world } = await fixture();
-  await driver.start({ target });
-  globalDefaults(world, null);
-  const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").map(([, args]) => args.arguments);
+const starts = (world) => world.sessions.length + world.executed.filter(([method]) => method === "macos: launchApp").length;
 
-  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+test("appearance switches the desktop under the running app, which keeps its process; stop puts the user's back", async () => {
+  const { driver, world } = await fixture();
+  globalDefaults(world, null);
+  await driver.start({ target });
+
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark", was: "light" });
   assert.deepEqual([world.globalStyle, world.darkTheme], ["Dark", true]);
-  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark", was: "dark" });
+  assert.equal(world.themeChanges, 1, "the one it has is left as it is");
+  assert.deepEqual([starts(world), world.killed], [1, []], "the app is the one that was started");
+
+  await driver.stop();
   assert.deepEqual([world.globalStyle, world.darkTheme], [null, false]);
-  assert.deepEqual(launches(), [target.launch_arguments, target.launch_arguments], "relaunched on each, with no appearance arguments");
-  assert.equal(world.themeChanges, 2);
-
-  await driver.appearance({ mode: "dark" });
-  await driver.start({ target });
-  assert.equal(world.globalStyle, null, "a new start puts back the user's light appearance");
-
-  world.globalStyle = "Dark";
-  await driver.appearance({ mode: "light" });
-  await driver.close();
-  assert.deepEqual([world.globalStyle, world.darkTheme], ["Dark", true], "close puts back the user's dark appearance");
 });
 
-test("appearance fails when the window server's theme cannot be set; close still closes", async () => {
+test("start opens the app in the appearance asked for, told to no app, and stop puts back the user's dark one", async () => {
   const { driver, world } = await fixture();
-  await driver.start({ target });
-  globalDefaults(world, null);
-  world.themeFails = true;
+  globalDefaults(world, "Dark");
+  await driver.start({ target, appearance: "light" });
 
-  await assert.rejects(driver.appearance({ mode: "dark" }), (error) => error.code === "environment_fault" && /SkyLight cannot be loaded/.test(error.detail));
+  assert.deepEqual([world.globalStyle, world.darkTheme], [null, false]);
+  const { "appium:arguments": launched, "appium:environment": environment } = world.sessions[0].capabilities;
+  assert.deepEqual([launched, environment], [target.launch_arguments, {}]);
+  await driver.stop();
+  assert.deepEqual([world.globalStyle, world.darkTheme], ["Dark", true]);
+});
+
+test("an appearance that cannot be switched fails, and one not put back fails the stop by name", async () => {
+  const { driver, world } = await fixture();
+  globalDefaults(world, null);
+  await driver.start({ target });
+  await driver.appearance({ mode: "dark" });
+
+  world.themeFails = true;
+  await assert.rejects(driver.appearance({ mode: "light" }), (error) => error.code === "environment_fault" && /SkyLight cannot be loaded/.test(error.detail));
+  world.themeFails = false;
+  world.globalStyle = "Dark";
+  const defaults = world.toolAnswers["/usr/bin/defaults"];
+  world.toolAnswers["/usr/bin/defaults"] = async (args) => (args[0] === "delete" ? "" : defaults(args));
+  await assert.rejects(driver.stop(), (error) => error.code === "environment_fault" && /not put back to light: it is still dark/.test(error.detail));
+
+  // What an app that stays running says is not lost beside it.
+  world.instances = [77];
+  world.unkillable = 77;
+  await assert.rejects(driver.stop(), (error) => /still running.*pid 77.*not put back to light/s.test(error.detail));
   await driver.close();
 });
 
-test("start puts back the appearance an adapter killed before its close left recorded", async () => {
+test("start puts back the appearance an adapter that was killed left, and leaves one whose adapter still runs", async () => {
   const { driver, world, previousAppearanceFile } = await fixture();
   globalDefaults(world, "Dark");
-  await writeFile(previousAppearanceFile, JSON.stringify({ style: null }));
-
+  // The app's adapter of the same pass, which still runs.
+  await writeFile(previousAppearanceFile, JSON.stringify({ style: null, adapter: 4242 }));
   await driver.start({ target });
+  assert.equal(world.globalStyle, "Dark");
 
+  world.alive = false;
+  await driver.start({ target });
   assert.equal(world.globalStyle, null);
   await assert.rejects(readFile(previousAppearanceFile), (error) => error.code === "ENOENT");
 });
@@ -900,6 +921,90 @@ test("a catalog entry relaunches the app with the catalog's arguments filled; ca
 
   assert.deepEqual(await driver.catalog_list({}), { entries: [{ component: "Button", states: ["pressed", "idle"] }] });
   assert.deepEqual(world.ran.at(-1), ["/Applications/QaFixture.app/Contents/MacOS/QaFixture", "--entries"]);
+});
+
+// A gallery that stays open, as the app under test: it answers each request file it is given with `answer`.
+async function openGallery(answer = ({ id }) => ({ id, shown: true })) {
+  const made = await fixture();
+  globalDefaults(made.world, null);
+  const catalog = { kind: "gallery", launch_arguments: ["--follow", "{request}"], draw_arguments: ["--shot-list", "{list}"] };
+  await made.driver.start({ target: { ...target, catalog } });
+  const file = made.world.sessions.at(-1).capabilities["appium:arguments"].at(-1);
+  const asked = [];
+  const watching = setInterval(async () => {
+    const request = await readFile(file, "utf8").then(JSON.parse, () => null);
+    if (!request || asked.at(-1)?.id === request.id) return;
+    asked.push(request);
+    const answered = answer(request);
+    if (answered) await writeFile(`${file}.shown`, JSON.stringify(answered));
+  }, 5);
+  return { ...made, asked, file, done: () => clearInterval(watching) };
+}
+
+test("a gallery that stays open shows entry after entry in the same process, each in the Mac's appearance switched first", async () => {
+  const { driver, world, asked, done } = await openGallery();
+  try {
+    const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").length;
+    const before = launches();
+    const entry = { component: "Button", state: "pressed", window: { width: 1300, height: 850 } };
+    assert.deepEqual(await driver.open({ ...entry, appearance: "light" }), {});
+    assert.deepEqual(await driver.open({ ...entry, state: "idle", appearance: "dark" }), {});
+    assert.deepEqual(asked, [
+      { id: 1, component: "Button", state: "pressed", width: 1300, height: 850, appearance: "light" },
+      { id: 2, component: "Button", state: "idle", width: 1300, height: 850, appearance: "dark" },
+    ]);
+    assert.equal((await driver.appearance({ mode: "light" })).was, "dark", "the Mac was switched for the entry");
+    assert.equal(launches(), before, "no entry and no switch starts the gallery again");
+    assert.deepEqual(world.executed.at(-1), ["macos: activateApp", { bundleId: target.bundle_id }]);
+  } finally {
+    done();
+    await driver.close();
+  }
+});
+
+test("an entry named with no size or no appearance is refused before the Mac is switched", async () => {
+  const { driver, world, asked, done } = await openGallery();
+  const entry = { component: "Button", state: "pressed" };
+  for (const lacking of [{ ...entry, appearance: "dark" }, { ...entry, window: { width: 1300, height: 850 } }])
+    await assert.rejects(driver.open(lacking), (error) => error.code === "invalid_params");
+  assert.deepEqual([world.themeChanges, asked], [0, []]);
+  done();
+  await driver.close();
+});
+
+test("a gallery that stays open says what it could not show, and one that says nothing fails by name", async () => {
+  const answers = [["not_found", ({ id }) => ({ id, not_found: "no entry is named Nope" }), "no entry is named Nope"], ["adapter_fault", ({ id }) => ({ id, error: "its view drew nothing" }), "its view drew nothing"]];
+  for (const [code, answer, detail] of answers) {
+    const { driver, done } = await openGallery(answer);
+    await assert.rejects(driver.open({ component: "Nope", state: "x", window: { width: 1300, height: 850 }, appearance: "dark" }), (error) => error.code === code && error.message === detail);
+    done();
+    await driver.close();
+  }
+  const folder = await mkdtemp(join(tmpdir(), "gallery-request-"));
+  const file = join(folder, "request.json");
+  await writeFile(`${file}.shown`, JSON.stringify({ id: 1, shown: true }));
+  await assert.rejects(shownEntry(file, 2, { alive: () => true, within: 60 }), (error) => error.code === "timeout" && /did not show the entry/.test(error.message));
+  await assert.rejects(shownEntry(file, 2, { alive: () => false }), (error) => error.code === "app_crashed");
+  await writeFile(`${file}.shown`, "{");
+  await assert.rejects(shownEntry(file, 2, { alive: () => true }), (error) => error.code === "adapter_fault");
+});
+
+test("a catalog is listed and drawn by its built program, with no app started", async () => {
+  const { driver, world, evidenceDirectory } = await fixture();
+  const built = { ...target, app_path: "/tmp/Gallery.app", environment: { FIXTURES: "/tmp/fixtures" }, catalog: { kind: "gallery", launch_arguments: ["--follow", "{request}"], draw_arguments: ["--shot-list", "{list}"] } };
+  const program = async ([flag, list]) => {
+    if (flag === "--entries") return JSON.stringify({ entries: [{ id: "Button", variations: ["idle"] }] });
+    const listed = JSON.parse(await readFile(list, "utf8"));
+    return `${(await Promise.all(listed.map(drawListed))).join("\n")}\n`;
+  };
+  world.toolAnswers = { "/usr/bin/plutil": () => "Gallery\n", "/tmp/Gallery.app/Contents/MacOS/Gallery": program, "/tmp/Gallery.app/Contents/Helpers/Drawer": program };
+  for (const asked of [built, { ...built, executable: "Contents/Helpers/Drawer" }]) {
+    assert.deepEqual(await driver.catalog_list({ target: asked }), { entries: [{ component: "Button", states: ["idle"] }] });
+    const { drawn } = await driver.catalog_draw({ width: 800, entries: [{ component: "Button", state: "idle", appearance: "dark" }], target: asked });
+    assert.equal(await readFile(join(evidenceDirectory, drawn[0].pictures[0]), "utf8"), "idle");
+  }
+  assert.deepEqual(world.executed, [], "nothing was started or asked of an app");
+  await assert.rejects(driver.catalog_list({ target: { ...built, app_path: undefined } }), (error) => error.code === "invalid_params" && /no built app/.test(error.message));
 });
 
 test("a gallery whose arguments take no appearance, or no list to draw, is refused", async () => {

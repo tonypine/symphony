@@ -108,19 +108,22 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       options = QaSteps.driver_options(%{context | manifest: own}, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")
       assert options[:catalog_draw_args] == ["--shot-list", "{list}"]
 
-      # The base's sessions draw its catalog with the base's own arguments, and change nothing else.
+      assert options[:catalog_program?]
+
+      # The base's sessions are its own manifest's; a catalog no program draws is asked on the change's.
       context = %{context | manifest: own, spec: %{"manifest" => %{}}}
       open_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:open_base]
-      assert {:ok, sessions} = open_base.(System.tmp_dir!(), ["--draw", "{list}"])
+      assert {:ok, sessions} = open_base.(System.tmp_dir!(), two)
       assert_received {Walk, :base_sessions, ^sessions}, "the walker knows them, to close them if the pass ends first"
       of_base = :sys.get_state(sessions).tools.manifest
       close_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:close_base]
       assert %{faults: []} = close_base.(sessions)
       refute Process.alive?(sessions)
       assert_received {Walk, :base_sessions, nil}, "and that they are closed"
-      assert [%{draw_args: ["--draw", "{list}"]}] = QaSteps.driven_product(of_base, "mac-app").catalogs
-      drop_draw_args = fn manifest -> for product <- manifest.products, do: %{product | catalogs: Enum.map(product.catalogs, &%{&1 | draw_args: []})} end
-      assert drop_draw_args.(of_base) == drop_draw_args.(own)
+      assert of_base == two
+      assert {:ok, sessions} = open_base.(System.tmp_dir!(), nil)
+      assert :sys.get_state(sessions).tools.manifest == own
+      close_base.(sessions)
       assert QaSteps.pages(two, "gallery") == ["story"]
       assert QaSteps.pages(two, nil) == []
     end
