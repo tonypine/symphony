@@ -46,7 +46,7 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
 
   test "values that overlap leave no rest of either, and what stands in a value's place is not looked in again" do
     values = values(%{"FIRST" => "abcdefgh", "SECOND" => "efghijkl", "LONGER" => "abcdefgh-1", "WORD" => "redacted"})
-    assert SecretRedaction.redact("abcdefghijkl, abcdefgh-1, abcdefgh", values) == "[redacted], [redacted], [redacted]"
+    assert SecretRedaction.redact("abcdefghijkl, abcdefgh-1, abcdefgh", values) == "[redacted], [redacted], [redacte"
   end
 
   test "a secret too short to look for is left in a text, and named" do
@@ -89,15 +89,15 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
                %{
                  "type" => "step.completed",
                  "seq" => 1,
-                 "payload" => %{payload | "reason" => "no [redacted]", "result" => %{result | "actual" => "the [redacted] field is empty"}}
+                 "payload" => %{payload | "reason" => "no [redacte", "result" => %{result | "actual" => "the [redacte field is empty"}}
                }
              ]
            }
 
     line = fn text -> ~s({"file":"lib/password.ex","text":"#{text}"}) end
     transcript = line.("read password") <> "\nno entry password\n"
-    assert SecretRedaction.redact_request(artifact(transcript, "transcript")) == artifact(line.("read [redacted]") <> "\nno entry [redacted]\n", "transcript")
-    assert SecretRedaction.redact_request(%{"payload" => %{"check_ids" => ["password_1"]}, "unknown" => ["password"]}) == %{"payload" => %{"check_ids" => ["password_1"]}, "unknown" => ["[redacted]"]}
+    assert SecretRedaction.redact_request(artifact(transcript, "transcript")) == artifact(line.("read [redacte") <> "\nno entry [redacte\n", "transcript")
+    assert SecretRedaction.redact_request(%{"payload" => %{"check_ids" => ["password_1"]}, "unknown" => ["password"]}) == %{"payload" => %{"check_ids" => ["password_1"]}, "unknown" => ["[redacte"]}
   end
 
   # Symphony refuses an event with an enum's value changed, and its whole batch.
@@ -142,28 +142,48 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
     end
   end
 
-  # What a tool cut itself, or a cut no one thought of. A part of under 6 bytes is left, as a value that short is.
+  # What a tool cut itself, or a cut no one thought of.
   test "a part of a secret left by a cut made elsewhere is taken out where the text was cut" do
-    secret = "Zq7Xv9Kw3Rt5"
+    secret = "Zq7Xv9Kw3Rt5Bn2Mc8Lp4"
     hold(%{"TOKEN" => secret})
+    {opening, closing} = {String.slice(secret, 0, 16), String.slice(secret, -16, 16)}
 
-    for kept <- 6..11 do
-      opening = String.slice(secret, 0, kept)
-      closing = String.slice(secret, -kept, kept)
+    for {cut, sent} <- [
+          {"key #{opening}", "key [redacted]"},
+          {"key #{opening}…", "key [redacted]…"},
+          {"key #{opening}\n[... truncated ...]\n#{closing} read", "key [redacted]\n[... truncated ...]\n[redacted] read"},
+          {"…#{closing} read", "…[redacted] read"},
+          {"#{closing}: #{secret}", "[redacted]: [redacted]"},
+          # No cut: it only begins as the value does.
+          {"#{opening}-else read", "#{opening}-else read"}
+        ] do
+      assert SecretRedaction.redact_request(%{"text" => cut}) == %{"text" => sent}
+      assert SecretRedaction.redact_request(artifact(cut, "log")) == artifact(sent, "log")
+    end
+  end
 
-      for {cut, sent} <- [
-            {"key #{opening}", "key [redacted]"},
-            {"key #{opening}…", "key [redacted]…"},
-            {"key #{opening}\n[... truncated ...]\n#{closing} read", "key [redacted]\n[... truncated ...]\n[redacted] read"},
-            {"`curl #{opening}` exited 1", "`curl [redacted]` exited 1"},
-            {"…#{closing} read", "…[redacted] read"},
-            {"#{closing}: #{secret}", "[redacted]: [redacted]"},
-            # No cut: it only begins as the value does.
-            {"#{opening}-else read", "#{opening}-else read"}
-          ] do
-        assert SecretRedaction.redact_request(%{"text" => cut}) == %{"text" => sent}
-        assert SecretRedaction.redact_request(artifact(cut, "log")) == artifact(sent, "log")
-      end
+  test "ordinary words that are also parts of a secret stay" do
+    address = "postgres://app:pw@localhost:5432/mayor_test"
+    hold(%{"DATABASE_URL" => address})
+
+    for text <- ["The test needs postgres", "It reads the database `mayor_test` first", "postgres… and mayor_test"] do
+      assert SecretRedaction.redact_request(%{"text" => text}) == %{"text" => text}
+    end
+
+    assert SecretRedaction.redact_request(%{"text" => "connecting to #{String.slice(address, 0, 24)}…"}) == %{"text" => "connecting to [redacted]…"}
+  end
+
+  # Symphony refuses a report with a text over its limit, and the run ends.
+  test "a text at its limit is still within it once a secret shorter than its marker is taken out" do
+    for secret <- ["hunter", "日本語"] do
+      hold(%{"PIN" => secret})
+      text = String.duplicate("x", 4_000 - String.length(secret)) <> secret
+      report = fn text -> %{"type" => "note", "seq" => 1, "at" => "2026-12-16T10:00:00.000Z", "payload" => %{"text" => text}} end
+      assert {:error, _over} = Report.validate("run-1", [report.(text <> "x")])
+
+      assert %{"reports" => [sent]} = SecretRedaction.redact_request(%{"reports" => [report.(text)]})
+      refute sent["payload"]["text"] =~ secret
+      assert {:ok, [_report]} = Report.validate("run-1", [sent])
     end
   end
 end

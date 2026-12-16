@@ -17,8 +17,9 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
     * A text cut before it is sent could end in half a value, which no one would find. So a text is cut
       with `first_characters/2`, `last_characters/2` and `last_bytes/2`, which never cut inside one. A cut
       made another way, by a tool that shortened its own output among them, is met as the text is sent:
-      the start or the end of a value is taken out too, where the text ends, or is marked as cut or
-      quoted there (`@cut_marks`).
+      a start or an end of a value is taken out too, where the text ends or an ellipsis marks a cut. One
+      under 16 bytes stays: the parts of a database's address are ordinary words.
+    * What stands in a value's place is never longer than it, so a text within its limit stays within it.
     * Only a text file can have a value taken out: another length breaks any other file. One that holds a
       value is refused where it is kept (`check_file/1`), and a request that carries one all the same
       carries why in its place.
@@ -35,8 +36,9 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
   @not_text "it holds the value of one of the run's secrets, which cannot be taken out of a file that is not text"
 
   # Where a text was cut: at its ends, and beside these, whatever blanks or brackets stand between.
-  @cut_marks ["…", "...", "`", "“", "”"]
-  @beside_cut [" ", "\n", "\r", "\t", "[", "]", "(", ")"]
+  @cut_marks ["…", "..."]
+  @beside_cut [" ", "\n", "\r", "\t", "[", "]"]
+  @shortest_piece 16
 
   # The keys of identifiers that do not end as one (`exempt?/1`): the enums of the events a runner or its
   # agent records, then the names of steps, files, tests, commits and tools Symphony matches.
@@ -199,7 +201,7 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
     if holds?(text, values), do: values |> Enum.flat_map(&:binary.matches(text, &1)) |> Enum.sort() |> merged(), else: []
   end
 
-  # The starts of values that end at a cut, and the ends of those that start at one, of @shortest bytes or more.
+  # The starts of values that end at a cut, and the ends of those that start at one, of @shortest_piece bytes or more.
   defp cut_values(text, values) do
     size = byte_size(text)
     marks = :binary.matches(text, @cut_marks)
@@ -207,7 +209,7 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
     starts = [0 | Enum.map(marks, fn {at, length} -> at + length end)] |> Enum.map(&after_blanks(text, &1)) |> Enum.uniq()
 
     values
-    |> Enum.filter(&(byte_size(&1) > @shortest))
+    |> Enum.filter(&(byte_size(&1) > @shortest_piece))
     |> Enum.flat_map(&(values_started(text, &1, ends) ++ values_ended(text, &1, starts)))
   end
 
@@ -215,14 +217,14 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
   defp after_blanks(text, at), do: if(at < byte_size(text) and binary_part(text, at, 1) in @beside_cut, do: after_blanks(text, at + 1), else: at)
 
   defp values_started(text, value, ends) do
-    opening = binary_part(value, 0, @shortest)
+    opening = binary_part(value, 0, @shortest_piece)
     ends = MapSet.new(ends)
 
     for {start, _length} <- :binary.matches(text, opening), shared = :binary.longest_common_prefix([rest(text, start), value]), MapSet.member?(ends, start + shared), do: {start, shared}
   end
 
   defp values_ended(text, value, starts) do
-    closing = binary_part(value, byte_size(value) - @shortest, @shortest)
+    closing = binary_part(value, byte_size(value) - @shortest_piece, @shortest_piece)
     starts = MapSet.new(starts)
 
     for {at, length} <- :binary.matches(text, closing),
@@ -244,7 +246,8 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
   defp replaced(spans, text) do
     {pieces, from} =
       Enum.map_reduce(spans, 0, fn {start, length}, from ->
-        {[binary_part(text, from, start - from), @redacted], start + length}
+        marker = String.slice(@redacted, 0, text |> binary_part(start, length) |> String.length())
+        {[binary_part(text, from, start - from), marker], start + length}
       end)
 
     IO.iodata_to_binary([pieces, binary_part(text, from, byte_size(text) - from)])

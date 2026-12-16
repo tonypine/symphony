@@ -1086,7 +1086,8 @@ MUST be taken out of every request to the Run API in the one place that sends th
 request: reports with their artifacts, a tool's arguments with the files it attaches, questions. Only the
 identifiers Symphony matches (ids, enums, the names of files, tests, steps and commits) go as they are.
 A text MUST NOT be cut inside a value. The start or end of one that another cut left (a tool's own), of
-6 bytes or more, MUST be taken out where the text was cut. Each line of a value of several lines is looked for on its own. A file that
+16 bytes or more, MUST be taken out at the text's ends and beside an ellipsis. What stands in a value's place
+MUST NOT be longer than the value, so a text at its limit stays within it. Each line of a value of several lines is looked for on its own. A file that
 is not text and holds a value MUST be refused, with why on the ticket, never rewritten. A secret whose
 value is under 6 bytes is not looked for: the run MUST name it on the ticket before it starts anything.
 A value that was encoded, compressed or drawn in a picture is not found, and what the run pushes to the

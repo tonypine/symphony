@@ -1651,7 +1651,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"entries" => entries}, true, state} = call!(state, "ui_logs")
     assert %{"level" => "info", "text" => "server up", "source" => "app:Server"} in entries
     # The app printed its secret: neither its log lines nor its crash report carry it.
-    assert %{"level" => "info", "text" => "token=[redacted]", "source" => "app:Server"} in entries
+    assert %{"level" => "info", "text" => "token=[redact", "source" => "app:Server"} in entries
 
     [environment] = Map.values(state.environments)
     started = Enum.find(environment.started, &(&1.product == "Server"))
@@ -1662,7 +1662,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {status, true, state} = call!(state, "ui_app_status")
     assert %{"state" => "crashed", "detail" => "Server exited with status 9", "crash_reports" => ["app-Server.log"]} = status
     {evidence, _state} = UiTools.take_evidence(state)
-    assert %{kind: :report, bytes: "server up\ntoken=[redacted]\n"} = Enum.find(evidence, &(&1.label == "app-Server.log"))
+    assert %{kind: :report, bytes: "server up\ntoken=[redact\n"} = Enum.find(evidence, &(&1.label == "app-Server.log"))
 
     broken = web("App", app: %App{prepare: [step("exit 1")]})
     state = new_state(context, [broken], %{"App" => fixture(context)})
