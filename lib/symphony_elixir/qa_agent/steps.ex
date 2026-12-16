@@ -759,8 +759,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp record_pictures(state, %{"files" => files}) do
     case keep_files(state, files) do
-      [] -> ""
-      refused -> "#{length(refused)} of the pictures could not be kept on the ticket's history; they are in #{state.evidence_folder}/:\n#{refused_lines(refused)}"
+      %{refused: []} -> ""
+      %{refused: refused} -> "#{length(refused)} of the pictures could not be kept on the ticket's history; they are in #{state.evidence_folder}/:\n#{refused_lines(refused)}"
     end
   end
 
@@ -889,9 +889,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp attach(state) do
     written = evidence_files(state.evidence_folder)
     entries = for {_step, answer} <- state.answers, entry <- List.wrap(Map.get(answer, "evidence")), is_binary(entry), do: entry
-    named = entries |> Enum.map(&QaEvidence.path_in(state.evidence_folder, &1)) |> Enum.uniq()
+    %{kept: kept, refused: refused} = keep_files(state, entries)
+    named = for entry <- entries, entry not in kept, uniq: true, do: QaEvidence.path_in(state.evidence_folder, entry)
     missing = Enum.reject(named, &(&1 in written or String.starts_with?(&1, "http")))
-    refused = for {file, why} <- keep_files(state, entries), file not in missing, do: {file, why}
+    refused = Enum.reject(refused, fn {file, _why} -> file in missing end)
 
     output =
       "Evidence under #{state.evidence_folder}/ (#{length(written)} files):\n" <>
@@ -902,14 +903,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
     {:ok, {output, 0}}
   end
 
-  # The app environment's and the adapters' logs are theirs, no step's evidence.
+  # The adapters' logs are theirs, no step's evidence.
   defp evidence_files(folder) do
     folder
     |> Path.join("**")
     |> Path.wildcard(match_dot: false)
     |> Enum.filter(&File.regular?/1)
     |> Enum.map(&Path.relative_to(&1, folder))
-    |> Enum.reject(&(String.starts_with?(&1, "adapter-logs/") or &1 =~ ~r/\Aapp-[^\/]*\.log\z/))
+    |> Enum.reject(&String.starts_with?(&1, "adapter-logs/"))
     |> Enum.sort()
   end
 

@@ -239,10 +239,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   @doc """
   Keeps on the ticket the files of the evidence folder that `entries` name and that are not kept yet
-  as they are now (`SymphonyElixir.Runner.QaEvidence.named_files/2`), and answers the ones it could
-  not keep, each with why. The ticket is told of those too.
+  as they are now (`SymphonyElixir.Runner.QaEvidence.named_files/2`). It answers the entries that name
+  a file the ticket has, wherever the file was kept from and whether it is still there, and the files
+  it could not keep, each with why. The ticket is told of those too.
   """
-  @spec keep_files(GenServer.server(), [term()]) :: [refused_file()]
+  @spec keep_files(GenServer.server(), [term()]) :: %{kept: [String.t()], refused: [refused_file()]}
   def keep_files(server, entries), do: GenServer.call(server, {:keep_files, entries}, :infinity)
 
   @typedoc "A file that could not be kept on the ticket, by its path in the evidence folder, and why."
@@ -292,7 +293,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
     tools = UiTools.new(options |> Keyword.put(:open_session, open_session) |> Keyword.put(:app_options, app_options))
     keep_evidence = Keyword.get(options, :keep_evidence, fn _evidence -> [] end)
     state = %{tools: tools, keep_evidence: keep_evidence, end_pass: end_pass(options), owner: owner, closed?: false}
-    {:ok, told_idle(Map.merge(state, %{verdict: nil, evidence: [], kept_files: %{}, app_started: false}))}
+    {:ok, told_idle(Map.merge(state, %{verdict: nil, evidence: [], kept_files: %{}, kept_sources: %{}, app_started: false}))}
   end
 
   # The pass as it is now, for a closer that has to end the process in its next call (`close/2`).
@@ -346,7 +347,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
       {:ok, result} ->
         # The files it names are on the ticket before the pass's folder goes, and named as the ticket names them.
         {_refused, state} = keep_named_files(state, QaEvidence.evidence_entries(arguments))
-        verdict = QaEvidence.name_evidence(arguments, state.tools.evidence_directory)
+        verdict = QaEvidence.name_evidence(arguments, &label(state, &1))
         next = "Symphony holds the verdict and applies it when the run ends. Stop every app you started, then end your turn."
         {:reply, %{"output" => Jason.encode!(%{"recorded" => true, "verdict" => Atom.to_string(result.verdict), "next" => next}), "success" => true}, told_idle(%{state | verdict: verdict})}
 
@@ -366,7 +367,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   def handle_call({:keep_files, entries}, _from, state) do
     {refused, state} = keep_named_files(state, entries)
-    {:reply, refused, told_idle(state)}
+    refused_files = Enum.map(refused, &elem(&1, 0))
+    kept = for entry <- entries, is_binary(entry), label = label(state, entry), is_map_key(state.kept_files, label), label not in refused_files, do: entry
+    {:reply, %{kept: kept, refused: refused}, told_idle(state)}
   end
 
   # The ticket keeps `evidence`; whether it kept every file of it, and the files it has now.
@@ -375,8 +378,19 @@ defmodule SymphonyElixir.Runner.UiSessions do
   defp hand_to_ticket(state, evidence) do
     ids = List.wrap(state.keep_evidence.(evidence))
     files = for %{kind: kind} = file <- evidence, kind not in [:fault, :note], into: %{}, do: {file.label, contents(file)}
-    kept? = length(ids) >= map_size(files)
-    {kept?, %{state | evidence: state.evidence ++ ids, kept_files: if(kept?, do: Map.merge(state.kept_files, files), else: state.kept_files)}}
+    sources = for %{source: source, label: label} <- evidence, into: %{}, do: {source, label}
+    state = %{state | evidence: state.evidence ++ ids}
+
+    if length(ids) >= map_size(files),
+      do: {true, %{state | kept_files: Map.merge(state.kept_files, files), kept_sources: Map.merge(state.kept_sources, sources)}},
+      else: {false, state}
+  end
+
+  # What the ticket calls the file an evidence entry names: the label it was kept by, wherever it was
+  # kept from, else its path in the evidence folder; an entry that names no file, as it is.
+  defp label(state, entry) do
+    path = Path.expand(String.trim(entry), state.tools.workspace)
+    Map.get_lazy(state.kept_sources, path, fn -> QaEvidence.path_in(state.tools.evidence_directory, entry) end)
   end
 
   # An adapter writes each file once, under a name of its own; an agent's may be written again after it was kept.
@@ -396,13 +410,17 @@ defmodule SymphonyElixir.Runner.UiSessions do
     end)
   end
 
+  # A file the ticket has is kept though it is gone from the folder; one written again is not.
   defp kept?(state, file) do
     case Map.fetch(state.kept_files, file) do
       {:ok, :written_once} -> true
-      {:ok, contents} -> with({:ok, bytes} <- File.read(Path.join(state.tools.evidence_directory, file)), do: contents(%{bytes: bytes})) == contents
+      {:ok, contents} -> unchanged?(File.read(Path.join(state.tools.evidence_directory, file)), contents)
       :error -> false
     end
   end
+
+  defp unchanged?({:ok, bytes}, contents), do: :erlang.md5(bytes) == contents
+  defp unchanged?({:error, reason}, _contents), do: reason == :enoent
 
   defp keep_named_file(state, file) do
     {result, tools} = UiTools.call("ui_keep_file", %{"path" => Path.join(state.tools.evidence_directory, file)}, state.tools)

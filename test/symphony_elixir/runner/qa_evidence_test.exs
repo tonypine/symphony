@@ -46,13 +46,13 @@ defmodule SymphonyElixir.Runner.QaEvidenceTest do
     verdict = %{"steps" => [%{"evidence" => Enum.take(entries, 5)}], "findings" => ["a line", %{"evidence" => gone}], "needs_person" => false}
     assert Enum.sort(QaEvidence.evidence_entries(verdict)) == Enum.sort([gone | Enum.take(entries, 5)])
 
-    assert QaEvidence.name_evidence(verdict, folder) == %{
+    assert QaEvidence.name_evidence(verdict, &QaEvidence.path_in(folder, &1)) == %{
              "steps" => [%{"evidence" => ["look-1.png", "look-1.png", "look-1.png", "gone.png", "other.png"]}],
              "findings" => ["a line", %{"evidence" => ["gone.png"]}],
              "needs_person" => false
            }
 
-    assert QaEvidence.name_evidence(%{"evidence" => [7]}, folder) == %{"evidence" => [7]}
+    assert QaEvidence.name_evidence(%{"evidence" => [7]}, &QaEvidence.path_in(folder, &1)) == %{"evidence" => [7]}
   end
 
   test "the marker is filled in a prompt and in every text of a tool's spec", %{folder: folder} do

@@ -106,8 +106,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     answer
   end
 
-  @doc "Keeps on the ticket the files `entries` name (`UiSessions.keep_files/2`): the ones it could not keep, each with why."
-  @spec keep_files(t(), [String.t()]) :: [UiSessions.refused_file()]
+  @doc "Keeps on the ticket the files `entries` name (`UiSessions.keep_files/2`): the entries the ticket has, and the files it could not keep, each with why."
+  @spec keep_files(t(), [String.t()]) :: %{kept: [String.t()], refused: [UiSessions.refused_file()]}
   def keep_files(driver, entries), do: driver |> Agent.get(& &1.ui_sessions) |> UiSessions.keep_files(entries)
 
   @doc "The app the pass started and has not stopped, by its start's number."

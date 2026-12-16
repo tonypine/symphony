@@ -131,12 +131,13 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     def launched_pids(_driver), do: [4242]
-    # Keeps on the ticket what is in the pass's evidence folder, and refuses what is not.
+    # Keeps on the ticket what is in the pass's evidence folder, and refuses what is not. A file named
+    # `kept-...` is there already, kept from elsewhere or gone since.
     def keep_files(_driver, files) do
       folder = Application.fetch_env!(:symphony_elixir, :qa_steps_test_evidence)
-      {kept, gone} = Enum.split_with(files, &File.regular?(Path.join(folder, &1)))
+      {kept, gone} = Enum.split_with(files, &(File.regular?(Path.join(folder, &1)) or String.starts_with?(Path.basename(&1), "kept-")))
       send(Application.fetch_env!(:symphony_elixir, :qa_steps_test_recipient), {:kept, kept})
-      for file <- gone, not String.starts_with?(file, "http"), do: {file, "no such file or directory"}
+      %{kept: kept, refused: for(file <- gone, not String.starts_with?(file, "http"), do: {file, "no such file or directory"})}
     end
 
     def running_pids(_driver), do: Application.get_env(:symphony_elixir, :qa_steps_test_running, [4242])
@@ -970,6 +971,20 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       # The evidence step reads each check's evidence.
       assert review.prompt =~ "- row-1.png\nNamed as evidence but not written:\n- row-2.png\n- row-3.png\n"
+    end
+
+    test "a file the ticket has is never told as not written, wherever it was kept from", ctx do
+      answers(%{
+        "plan" => [{:write, group_plan([{1, "a"}, {2, "a"}])}],
+        "walk_1_2" => [{:write, %{results: [result(1, "pass", %{evidence: ["/tmp/kept-notes.md", "kept-app.log"]}), result(2, "pass", %{evidence: ["gone.png"]})]}}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      assert {:ok, _result} = run(ctx, journey([1, 2]))
+      prompt = List.last(turns()).prompt
+      [_before, told] = String.split(prompt, "Named as evidence but not written:\n")
+      assert String.starts_with?(told, "- gone.png\n")
+      refute prompt =~ "- /tmp/kept-notes.md" or prompt =~ "- kept-app.log"
     end
 
     test "a group walks where its first step falls, and a cli brief is never walked with an app brief", ctx do
