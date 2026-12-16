@@ -57,6 +57,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.RemoteRuns.TicketContext
@@ -355,7 +356,7 @@ defmodule SymphonyElixir.Runner.Walk do
       base_branch: get_in(spec, ["repo", "base_branch"]) || "main",
       branch: get_in(spec, ["repo", "branch"]),
       manifest: nil,
-      host: host(),
+      host: MachinePlatform.current(),
       sink: RemoteSink,
       ticket_context: TicketContext.decode(spec["context"]),
       command_runner: &run_command.(&1, workspace, &2, &3),
@@ -398,6 +399,7 @@ defmodule SymphonyElixir.Runner.Walk do
             owner: walker,
             announce: &send(walker, {__MODULE__, :ui_sessions, &1}),
             manifest: context.manifest,
+            host: context.host,
             subjects: QaSteps.subjects(QaSteps.passes(context.spec)),
             workspace: context.workspace,
             evidence_directory: context.evidence_folder,
@@ -464,8 +466,6 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp e2e_tests_opts(nil), do: []
-
-  defp host, do: if(match?({:unix, :darwin}, :os.type()), do: :macos, else: :linux)
 
   # The step the spec resumes at with its question's answer (`spec.resume`, read by Symphony at
   # dispatch), else where the ticket's last run stopped, else the first step after `prepare`.
@@ -716,6 +716,7 @@ defmodule SymphonyElixir.Runner.Walk do
           ui_sessions: context[:ui_sessions],
           agent_socket: context.agent_socket,
           workspace: context.workspace,
+          host: context.host,
           evidence_folder: if(context.kind == "qa", do: context.evidence_folder),
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
           on_question: &asked(owner, &1, &2, context.answers),

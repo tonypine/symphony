@@ -552,7 +552,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
   test "a catalog on another host is refused cross_host; a catalog the product draws opens on it; no catalog is a gap", context do
     web_app = web("Web", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"})
-    state = new_state(context, [web_app, desktop("SymphonyGallery", [])], %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)})
+    products = [web_app, desktop("SymphonyGallery", [])]
+    fakes = fn -> %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)} end
+    on_host = &new_state(context, products, fakes.(), host: &1)
+    state = on_host.(:linux)
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
 
     {%{"error" => %{"code" => "cross_host", "detail" => detail}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
@@ -575,9 +578,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
     {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_list")
 
-    state = new_state(context, [web_app, desktop("SymphonyGallery", [])], %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)})
+    state = on_host.(:linux)
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
     {%{"error" => %{"code" => "cross_host"}}, false, _state} = call!(state, "ui_catalog_list")
+
+    # On a Mac both run where the pass is, whatever host the manifest's toolchain names.
+    state = on_host.(:macos)
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
+    {%{"entries" => _entries}, true, _state} = call!(state, "ui_catalog_list")
+    assert_received {:opened, "SymphonyGallery"}
   end
 
   test "a scroll that says no one way to scroll is refused with the ways there are, and nothing is sent", context do

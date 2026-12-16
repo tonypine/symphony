@@ -180,6 +180,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       owner: context.walker,
       announce: &send(context.walker, {Walk, :base_sessions, &1}),
       manifest: manifest || context.manifest,
+      host: context.host,
       workspace: checkout,
       evidence_directory: folder,
       adapters: List.wrap(context.spec["adapters"]),

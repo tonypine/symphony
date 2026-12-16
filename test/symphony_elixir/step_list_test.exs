@@ -108,7 +108,7 @@ defmodule SymphonyElixir.StepListTest do
     assert StepList.empty_reason(step!(steps, "fast_checks"), manifest) == nil
 
     # An empty step is the empty reason's, never a skip's.
-    assert StepList.skip_reason(step!(steps, "types"), manifest, ["lib/a.ex"], []) == nil
+    assert StepList.skip_reason(step!(steps, "types"), manifest, ["lib/a.ex"], host: :linux) == nil
   end
 
   test "the code loop runs only the fast format and lint checks; the slow ones run in the types step" do
@@ -121,8 +121,8 @@ defmodule SymphonyElixir.StepListTest do
     assert %Step{title: "Types and slow checks"} = types
     assert StepList.empty?(fast, manifest)
     refute StepList.empty?(types, manifest)
-    assert StepList.command_lines(fast, manifest, ["lib/a.ex"], []) == []
-    assert StepList.command_lines(types, manifest, ["lib/a.ex"], []) == ["mix credo --strict"]
+    assert StepList.command_lines(fast, manifest, ["lib/a.ex"], host: :linux) == []
+    assert StepList.command_lines(types, manifest, ["lib/a.ex"], host: :linux) == ["mix credo --strict"]
     assert StepList.checks(fast) == [format: "fast", lint: "fast"]
     assert StepList.checks(types) == [types: nil, format: "slow", lint: "slow"]
   end
@@ -140,33 +140,33 @@ defmodule SymphonyElixir.StepListTest do
     fast = step!(steps, "fast_checks")
     types = step!(steps, "types")
 
-    assert StepList.skip_reason(fast, manifest, ["lib/a.ex"], []) == nil
-    assert StepList.command_lines(fast, manifest, ["lib/a.ex"], []) == ["mix format --check-formatted"]
-    assert StepList.skip_reason(fast, manifest, ["README.md"], []) == "no fast check of the repository's manifest applies to the changed files"
+    assert StepList.skip_reason(fast, manifest, ["lib/a.ex"], host: :linux) == nil
+    assert StepList.command_lines(fast, manifest, ["lib/a.ex"], host: :linux) == ["mix format --check-formatted"]
+    assert StepList.skip_reason(fast, manifest, ["README.md"], host: :linux) == "no fast check of the repository's manifest applies to the changed files"
 
     assert StepList.skip_reason(types, manifest, ["macos/A.swift"], host: :macos) == nil
     assert StepList.skip_reason(types, manifest, ["macos/A.swift"], host: :linux) == "no types check of the repository's manifest applies to the changed files"
 
-    assert StepList.skip_reason(step!(steps, "tests_changed"), manifest, ["test/a_test.exs"], []) == nil
-    assert StepList.command_lines(step!(steps, "tests_changed"), manifest, ["test/a_test.exs"], []) == ["mix test {files}"]
-    assert StepList.skip_reason(step!(steps, "tests_changed"), manifest, ["lib/a.ex"], []) == "no test of the repository's manifest runs in the changed tests tier"
-    assert StepList.skip_reason(step!(steps, "tests_related"), manifest, ["lib/a.ex"], []) == nil
-    assert StepList.skip_reason(step!(steps, "tests_last_failures"), manifest, ["lib/a.ex"], []) != nil
-    assert StepList.skip_reason(step!(steps, "tests_last_failures"), manifest, ["lib/a.ex"], last_failures: ["test/a_test.exs"]) == nil
-    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/core/a.ex"], []) == nil
-    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/a.ex"], []) != nil
+    assert StepList.skip_reason(step!(steps, "tests_changed"), manifest, ["test/a_test.exs"], host: :linux) == nil
+    assert StepList.command_lines(step!(steps, "tests_changed"), manifest, ["test/a_test.exs"], host: :linux) == ["mix test {files}"]
+    assert StepList.skip_reason(step!(steps, "tests_changed"), manifest, ["lib/a.ex"], host: :linux) == "no test of the repository's manifest runs in the changed tests tier"
+    assert StepList.skip_reason(step!(steps, "tests_related"), manifest, ["lib/a.ex"], host: :linux) == nil
+    assert StepList.skip_reason(step!(steps, "tests_last_failures"), manifest, ["lib/a.ex"], host: :linux) != nil
+    assert StepList.skip_reason(step!(steps, "tests_last_failures"), manifest, ["lib/a.ex"], host: :linux, last_failures: ["test/a_test.exs"]) == nil
+    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/core/a.ex"], host: :linux) == nil
+    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/a.ex"], host: :linux) != nil
 
     # A step of Symphony's own, or an agent step, is never the manifest's to skip.
-    assert StepList.skip_reason(step!(steps, "plan_checks"), manifest, [], []) == nil
-    assert StepList.command_lines(step!(steps, "plan_checks"), manifest, [], []) == []
+    assert StepList.skip_reason(step!(steps, "plan_checks"), manifest, [], host: :linux) == nil
+    assert StepList.command_lines(step!(steps, "plan_checks"), manifest, [], host: :linux) == []
   end
 
   test "prepare runs the toolchain's install and prepare commands, and is empty without them" do
     steps = StepList.steps(:implementation, symphony())
     prepare = step!(steps, "prepare")
 
-    assert ["mise install" | _rest] = StepList.command_lines(prepare, symphony(), [], [])
-    assert StepList.skip_reason(prepare, symphony(), [], []) == nil
+    assert ["mise install" | _rest] = StepList.command_lines(prepare, symphony(), [], host: :linux)
+    assert StepList.skip_reason(prepare, symphony(), [], host: :linux) == nil
 
     bare = with_toolchain([])
     assert StepList.empty?(prepare, bare)

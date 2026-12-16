@@ -39,6 +39,7 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace}
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.RemoteRuns.TransferLimits
@@ -86,7 +87,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
   `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services`, `tmp_dir` (the
   sandbox's temp folder, `System.tmp_dir/0` by default), `evidence_folder` (a QA pass's, `SymphonyElixir.Runner.QaEvidence`), `on_question` (called with the id of each
-  question the agent asked and the answer it already has, nil for none: its step pauses on it), `path_unlocks` (the
+  question the agent asked and the answer it already has, nil for none: its step pauses on it), `host` (the
+  platform `run_tests` and `run_checks` run on, this machine's by default), `path_unlocks` (the
   ticket's grants of protected paths, `SymphonyElixir.PathUnlock`: the session's `unlocked_paths`)
   `desktop_jobs` (the host's desktop jobs the walk has on a macOS host,
   `SymphonyElixir.Runner.DesktopJobs`: `run_e2e_tests` runs its tests with them, and refuses
@@ -117,6 +119,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       base_branch: get_in(spec, ["repo", "base_branch"]) || "main",
       report_buffer: forwarding.report_buffer,
       secrets: secret_reader(spec),
+      host: Keyword.get_lazy(options, :host, &MachinePlatform.current/0),
       settings: harness_settings(spec),
       run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"]),

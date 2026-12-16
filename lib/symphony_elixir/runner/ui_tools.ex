@@ -65,6 +65,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   require Logger
 
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
   alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, UiPictureTarget, UiRedraw}
@@ -174,6 +175,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         }
 
   defstruct manifest: nil,
+            host: nil,
             subjects: [],
             workspace: nil,
             evidence_directory: nil,
@@ -207,7 +209,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   @type t :: %__MODULE__{}
 
   @doc """
-  The pass's state. Options: `manifest` (`t:SymphonyElixir.RepoManifest.t/0`), `workspace`,
+  The pass's state. Options: `manifest` (`t:SymphonyElixir.RepoManifest.t/0`), `host` (the platform
+  the pass is on, `SymphonyElixir.MachinePlatform`, this machine's by default), `workspace`,
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
@@ -229,6 +232,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     %__MODULE__{
       manifest: Keyword.fetch!(options, :manifest),
+      host: Keyword.get_lazy(options, :host, &MachinePlatform.current/0),
       subjects: Keyword.get(options, :subjects, []),
       workspace: workspace,
       evidence_directory: evidence_directory,
@@ -1660,11 +1664,12 @@ defmodule SymphonyElixir.Runner.UiTools do
       else: {:error, "cross_host", "#{other.name} runs on a #{other_host} host and this pass on a #{primary_host} one: a pass does not span hosts."}
   end
 
+  # A product whose app names no host, and that is no desktop app, runs on the one the pass is on.
   defp host(state, product) do
     cond do
       product.app && product.app.host -> product.app.host
       AppEnvironment.desktop_app?(product) -> :macos
-      true -> RepoManifest.host_kind(state.manifest)
+      true -> state.host
     end
   end
 

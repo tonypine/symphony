@@ -103,6 +103,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
   alias SymphonyElixir.{ProjectFiles, QaPreCheck, RepoManifest, StaticChecks, StepList}
   alias SymphonyElixir.RemoteRuns.Control
@@ -225,7 +226,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:pr_url) => String.t() | nil,
           optional(:failed_check_opts) => keyword(),
           optional(:manifest) => RepoManifest.t() | nil,
-          optional(:host) => :linux | :macos | nil,
+          optional(:host) => MachinePlatform.t(),
           optional(:last_failures) => [String.t()],
           optional(atom()) => term()
         }
@@ -581,7 +582,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [last_failures: last_failures(context)] ++ manifest_opts(nil, context)
   # Called only with the run's manifest; its end-to-end suites' files are no source of the related tier.
   defp manifest_opts(_step, %{manifest: %RepoManifest{} = manifest} = context),
-    do: [host: Map.get(context, :host), workspace: Path.expand(context.workspace), e2e_test_files: StepList.e2e_test_files(manifest)]
+    do: [host: Map.fetch!(context, :host), workspace: Path.expand(context.workspace), e2e_test_files: StepList.e2e_test_files(manifest)]
 
   @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
 

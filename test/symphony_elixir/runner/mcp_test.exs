@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Runner.McpTest do
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.ToolSession
-  alias SymphonyElixir.{McpServer, RepoManifest}
+  alias SymphonyElixir.{MachinePlatform, McpServer, RepoManifest}
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.Ui
   alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient, UiSessions, UiTools}
@@ -296,6 +296,84 @@ defmodule SymphonyElixir.Runner.McpTest do
     after
       :socket.close(socket)
       McpServer.stop_session(session, server: context.server)
+    end
+  end
+
+  # The manifest's `toolchain.host` says where its runs go when nothing else does; a run is where it is.
+  describe "run_tests and run_checks in a host run's session take the entries of the host the run is on" do
+    @swift_file "macos/Tests/AppTests.swift"
+
+    defp run_both_tools(context, toolchain_host, entry_hosts, session_options) do
+      start_supervised!({McpServer, name: context.server})
+      test = self()
+      File.mkdir_p!(Path.join(context.workspace, Path.dirname(@swift_file)))
+      File.write!(Path.join(context.workspace, @swift_file), "func testA() {}\n")
+
+      run_command = fn command, _directory, _worker_host, _env, _timeout_ms ->
+        cond do
+          command =~ "merge-base" ->
+            {:ok, {"A\t#{@swift_file}\n", 0}}
+
+          command =~ "git status" ->
+            {:ok, {"", 0}}
+
+          true ->
+            send(test, {:ran, command})
+            {:ok, {"", 0}}
+        end
+      end
+
+      entry = %{"hosts" => entry_hosts, "source" => "test"}
+      tests = [Map.merge(entry, %{"name" => "swift tests", "tool" => "other", "test_files" => ["macos/Tests/**/*.swift"], "run" => "swift test"})]
+      lint = [Map.merge(entry, %{"name" => "swift-format", "tool" => "other", "check" => "swift format lint", "files" => ["macos/**/*.swift"], "cost" => "fast"})]
+
+      document = %{
+        "version" => 6,
+        "status" => "mapped",
+        "facts_hash" => "0000000000000000",
+        "products" => [],
+        "toolchain" => %{"host" => toolchain_host, "tests" => tests, "lint" => lint}
+      }
+
+      spec = %{@spec_map | "manifest" => document} |> put_in(["ticket", "repo_key"], "symphony")
+      options = [report_buffer: context.buffer, workspace: context.workspace, run_command: run_command] ++ session_options
+      options = Mcp.session_options(spec, "code", options) ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"]
+      {:ok, session} = ToolSession.start(context.workspace, nil, options)
+      socket = connect!(session)
+
+      try do
+        for {name, arguments} <- [{"run_tests", %{"files" => [@swift_file]}}, {"run_checks", %{}}] do
+          response = request!(socket, 1, "tools/call", %{"name" => name, "arguments" => arguments})
+          response["result"]["content"] |> hd() |> Map.fetch!("text") |> Jason.decode!()
+        end
+      after
+        :socket.close(socket)
+        McpServer.stop_session(session, server: context.server)
+      end
+    end
+
+    test "on a macOS host, a Swift test and its lint run, whatever host the manifest's toolchain names", context do
+      assert [%{"recorded" => _event}, %{"checks" => checks}] = run_both_tools(context, "linux", ["macos"], host: :macos)
+      assert_received {:ran, "swift test" <> _rest}
+      assert_received {:ran, "swift format lint" <> _rest}
+      assert %{"ran" => ["swift-format"]} = Enum.find(checks, &(&1["box"] == "lint"))
+    end
+
+    test "on a Linux host neither runs, and the refusal names the host the run is on", context do
+      assert [%{"error" => %{"reason" => "no_test_runner", "message" => message}}, %{"checks" => [], "message" => nothing}] =
+               run_both_tools(context, "macos", ["macos"], host: :linux)
+
+      assert message =~ "runs on a linux host (`hosts`)"
+      assert nothing =~ "nothing ran"
+      refute_received {:ran, _command}
+    end
+
+    test "which is the machine's own when nothing says otherwise", context do
+      here = MachinePlatform.current()
+      elsewhere = if here == :macos, do: "linux", else: "macos"
+      run_both_tools(context, elsewhere, [Atom.to_string(here)], [])
+      assert_received {:ran, "swift test" <> _rest}
+      assert_received {:ran, "swift format lint" <> _rest}
     end
   end
 

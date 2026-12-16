@@ -15,7 +15,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     document = %{"version" => 6, "status" => "empty", "facts_hash" => "0000000000000000", "products" => [web], "toolchain" => %{"host" => "linux"}}
     {:ok, manifest} = RepoManifest.from_document(document)
     spec = %{"run_id" => "run-base", "manifest" => document}
-    context = %{ui_sessions: self(), workspace: "/w", base_branch: "dev", manifest: manifest, spec: spec}
+    context = %{ui_sessions: self(), workspace: "/w", host: :linux, base_branch: "dev", manifest: manifest, spec: spec}
     {:ok, buffer} = ReportBuffer.start_link(directory: Path.join(checkout, "reports"), name: nil)
     context = Map.merge(context, %{run_id: "run-base", evidence_folder: checkout <> "-evidence", agent_socket: nil, report_buffer: buffer, walker: self()})
 
@@ -102,7 +102,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       gallery = product("gallery", kind: :catalog, settings: %{"page" => %{values: %{"story" => %{}}}})
       two = manifest([gallery, app])
 
-      context = %{ui_sessions: self(), workspace: "/w", base_branch: "main", manifest: two, spec: %{}}
+      context = %{ui_sessions: self(), workspace: "/w", host: :linux, base_branch: "main", manifest: two, spec: %{}}
       context = Map.merge(context, %{run_id: "run", agent_socket: nil, walker: self()})
       context = Map.put(context, :evidence_folder, Path.join(System.tmp_dir!(), "qa-steps-evidence-#{System.unique_integer([:positive])}"))
       assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:product] == "mac-app"
