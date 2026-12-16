@@ -2138,7 +2138,7 @@ defmodule SymphonyElixir.Config.Schema do
       %{check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"},
       %{check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"}
     ]
-    @qa_commands ~w(symphony:qa_pre_checks symphony:qa_build symphony:qa_launch symphony:qa_gallery symphony:qa_quit symphony:qa_attach)
+    @qa_commands ~w(symphony:qa_pre_checks symphony:qa_build symphony:qa_places symphony:qa_launch symphony:qa_gallery symphony:qa_quit symphony:qa_attach)
 
     defmodule Step do
       @moduledoc """
@@ -2623,7 +2623,7 @@ defmodule SymphonyElixir.Config.Schema do
     @doc """
     The machine step commands the QA pass runs itself, with the QA host it holds
     (`SymphonyElixir.QaAgent.Steps`): the pre-checks' results, the build, the launch with a health
-    check, the Component Gallery pictures the change changed (drawn and compared with its base's),
+    check, the app's places the change reaches, the Component Gallery pictures the change changed (drawn and compared with its base's),
     quitting every app the pass launched, and the evidence the steps recorded. Only a QA
     playbook's list (`phases.qa.playbooks.<kind>.steps`) runs them.
     """
@@ -2674,7 +2674,8 @@ defmodule SymphonyElixir.Config.Schema do
     @doc """
     A QA playbook's default step list, for a stepped pass (`phases.qa.stepped`) whose
     `symphony.yml` doesn't set `phases.qa.playbooks.<kind>`. Only `macos_app` has one: the
-    pre-checks, the build (before the plan, since the gallery's listing reads the built app), a plan
+    pre-checks, the build (before the plan, since the gallery's listing reads the built app), the places
+    the change reaches, each opened and proved with no agent, a plan
     in the lead session on the run's model, the launch, one fresh turn on the small model for each
     walkthrough step QA walks, the Gallery step (a machine step that draws the Component Gallery of
     the change and of its base and keeps the pictures that changed), the design check, which judges
@@ -2694,6 +2695,7 @@ defmodule SymphonyElixir.Config.Schema do
       [
         %{"id" => "pre_checks", "title" => "Pre-checks", "mode" => "machine", "command" => "symphony:qa_pre_checks", "timeout_ms" => 60_000},
         %{"id" => "build", "title" => "Build the app", "mode" => "machine", "command" => "symphony:qa_build", "timeout_ms" => 1_800_000, "on_fail" => "quit"},
+        %{"id" => "places", "title" => "Open the places the change reaches", "mode" => "machine", "command" => "symphony:qa_places", "timeout_ms" => 1_800_000, "on_fail" => "plan"},
         %{
           "id" => "plan",
           "title" => "Plan the pass",

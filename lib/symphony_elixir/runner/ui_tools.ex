@@ -65,7 +65,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   detail; the project's to fix, and cleared once the app starts), `secret` (the run holds no value
   for secrets its app names, listed in `secrets`; only a person gives them, and cleared once the
   app starts), `grant` (an OS grant only a person gives, named), `adapter` (the adapter's own
-  environment), `services` (the app services the host did not start) or `host` (what the host
+  environment), `place` (Symphony could not put the app on the place a check starts from, cleared once
+  that place opens), `services` (the app services the host did not start) or `host` (what the host
   never gives, such as secrets on a desktop app). The run reports them when it ends, so Symphony
   can name the fix.
   """
@@ -215,6 +216,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             gaps: [],
             faults: %{},
             app_failures: %{},
+            place_failures: %{},
             built: MapSet.new(),
             launched: %{},
             installed: MapSet.new(),
@@ -320,6 +322,18 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   @doc """
+  Symphony's own opening of a place, before a session walks a check there (`ui_open`'s `place` and
+  `params`): `opened`, as `ui_open` answers it, or `failed`, its `code` and `detail` with the `picture`
+  of what the app shows instead, kept as evidence. A failure is the pass's `place` fault (`faults/1`)
+  until that place opens.
+  """
+  @spec open_place(map(), t()) :: {tool_result(), t()}
+  def open_place(arguments, state) do
+    {body, state} = run_guarded(:open_place, arguments, state)
+    {tool_result(body), state}
+  end
+
+  @doc """
   Symphony's own check of `places`, by name, of the product `product`: each opened with its params'
   examples and proved, with the data that holds them, at `window` and in `appearance`
   (`SymphonyElixir.UiDriver.PlaceCheck`). Answers `checked`, one a place in their order, each with the
@@ -361,10 +375,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @doc "What the pass's host could not give its products (`t:fault/0`), by product name, every kind each met."
   @spec faults(t()) :: [fault()]
-  def faults(%__MODULE__{faults: faults, app_failures: app_failures}) do
-    products = (Map.keys(faults) ++ Map.keys(app_failures)) |> Enum.uniq() |> Enum.sort()
+  def faults(%__MODULE__{faults: faults, app_failures: app_failures, place_failures: place_failures}) do
+    unopened = Enum.group_by(place_failures, fn {{product, _place}, _fault} -> product end, &elem(&1, 1))
+    products = [faults, app_failures, unopened] |> Enum.flat_map(&Map.keys/1) |> Enum.uniq() |> Enum.sort()
 
-    for product <- products, fault <- Map.get(faults, product, []) ++ List.wrap(app_failures[product]) do
+    for product <- products, fault <- Map.get(faults, product, []) ++ List.wrap(app_failures[product]) ++ Map.get(unopened, product, []) do
       named =
         fault
         |> Map.take(~w(grant secrets command exit_status output))
@@ -519,7 +534,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     end)
   end
 
-  defp run("ui_start_app", arguments, state), do: start_app(arguments, state, &opening/3)
+  defp run("ui_start_app", arguments, state) do
+    with {{:ok, started}, state} <- start_app(arguments, state, &opening/3), do: {{:ok, Map.put(started, "app", driven(state.sessions[state.primary]))}, state}
+  end
+
   defp run(:start_app, arguments, state), do: start_app(arguments, state, &opening_left_to_app/3)
 
   defp run("ui_stop_app", _arguments, state) do
@@ -551,6 +569,22 @@ defmodule SymphonyElixir.Runner.UiTools do
           {:ok, destination} -> on_session(state, entry, "ui_open", way_variants(destination), &open_place(&2, &1, destination))
           {:error, detail} -> {{:error, "invalid_params", "#{detail} Nothing was opened."}, state}
         end
+    end
+  end
+
+  defp run(:open_place, arguments, state) do
+    asked = {pass_name(state), arguments["place"]}
+
+    case run("ui_open", Map.take(arguments, ~w(place params)), state) do
+      {{:ok, opened}, state} ->
+        {{:ok, %{"opened" => opened}}, %{state | place_failures: Map.delete(state.place_failures, asked)}}
+
+      {failed, state} ->
+        {code, detail} = failure_of(failed)
+        {picture, state} = picture_of_what_shows(state)
+        fault = %{"kind" => "place", "detail" => "#{code}: #{detail}" <> if(picture, do: " Picture of what shows: #{picture}.", else: "")}
+        state = %{state | place_failures: Map.put(state.place_failures, asked, fault)}
+        {{:ok, %{"failed" => put_present(%{"code" => code, "detail" => detail}, "picture", picture)}}, state}
     end
   end
 
@@ -678,6 +712,15 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_upload", _arguments, state),
     do: {{:error, "invalid_params", "ui_upload takes from: 1 to #{@max_upload_files} files in the workspace, and a target to give them to, else they go to the device's Downloads"}, state}
+
+  # What the agent drives, and with what: told once, as the app starts.
+  defp driven(%{product: product, adapter: adapter}) do
+    %{"product" => product.name, "platform" => Atom.to_string(product.platform), "adapter" => adapter}
+    |> put_present("places", product |> Places.list() |> present())
+  end
+
+  defp present([]), do: nil
+  defp present(places), do: places
 
   defp pass_through(tool, arguments, picture, state) do
     method = Map.fetch!(@methods_by_tool, tool)
@@ -1074,6 +1117,17 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp product_name(arguments), do: arguments["product"]
+
+  defp failure_of({:error, code, detail}), do: {code, detail}
+  defp failure_of({:fault, fault}), do: {"environment_fault", to_string(fault["detail"])}
+  defp failure_of({:gap, gap}), do: {"gap", "#{gap["gap"]}: #{gap["reason"]}"}
+
+  defp picture_of_what_shows(state) do
+    case run("ui_look", %{"target" => "window"}, state) do
+      {{:ok, %{"picture" => picture}}, state} -> {picture, state}
+      {_not_taken, state} -> {nil, state}
+    end
+  end
 
   # A name nothing matches, told with the names on the screen most like it. The screen is read again
   # for it, and the answer stays as it was when that fails.

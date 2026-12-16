@@ -437,7 +437,7 @@ public enum PhaseDefaults {
     /// The machine step commands the QA pass runs itself, with the QA host it holds (`Config.Schema.Phases.qa_commands/0`).
     /// Only a QA playbook's list runs them.
     public static let qaCommands = [
-        "symphony:qa_pre_checks", "symphony:qa_build", "symphony:qa_launch", "symphony:qa_gallery", "symphony:qa_quit", "symphony:qa_attach",
+        "symphony:qa_pre_checks", "symphony:qa_build", "symphony:qa_places", "symphony:qa_launch", "symphony:qa_gallery", "symphony:qa_quit", "symphony:qa_attach",
     ]
 
     /// A QA playbook's default list, as `Config.Schema.Phases.default_qa_steps/1` gives it: only `macos_app` has one.
@@ -455,6 +455,10 @@ public enum PhaseDefaults {
             PhaseStep(
                 stepID: "build", title: "Build the app", mode: .machine, commands: [StepCommand(run: "symphony:qa_build")],
                 timeoutMs: 1_800_000, onFail: "quit"
+            ),
+            PhaseStep(
+                stepID: "places", title: "Open the places the change reaches", mode: .machine,
+                commands: [StepCommand(run: "symphony:qa_places")], timeoutMs: 1_800_000, onFail: "plan"
             ),
             PhaseStep(
                 stepID: "plan", title: "Plan the pass", mode: .orchestrated,

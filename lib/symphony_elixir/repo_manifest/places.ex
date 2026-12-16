@@ -19,6 +19,7 @@ defmodule SymphonyElixir.RepoManifest.Places do
   folder it does not have.
   """
 
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Ownership, Product}
 
   # The one way only these platforms' apps open.
@@ -169,6 +170,24 @@ defmodule SymphonyElixir.RepoManifest.Places do
   defp filled(list, values) when is_list(list), do: Enum.map(list, &filled(&1, values))
   defp filled(%{} = map, values), do: Map.new(map, fn {key, value} -> {key, filled(value, values)} end)
   defp filled(nil, _values), do: nil
+
+  @doc """
+  The places of `product` a change reaches, by name, for the check to open: one the change declares or
+  declares otherwise than `base_places` (the base's, nil when they could not be read: every place then),
+  and one whose screen is made of a file among `changed_files`: its `files`, the paths of its `parts`,
+  else those of the part that declares it.
+  """
+  @spec reached(RepoManifest.t(), Product.t(), %{optional(String.t()) => place()} | nil, [String.t()]) :: [String.t()]
+  def reached(%RepoManifest{parts: parts}, %Product{} = product, base_places, changed_files) do
+    paths_by_part = Map.new(parts, &{&1.id, &1.paths})
+
+    for {name, place} <- Enum.sort(declared(product)),
+        base_places == nil or base_places[name] != place or Enum.any?(screen_paths(place, product, paths_by_part), fn path -> Enum.any?(changed_files, &Ownership.matches?(path, &1)) end),
+        do: name
+  end
+
+  defp screen_paths(%{files: [], parts: []}, product, paths_by_part), do: Map.get(paths_by_part, product.name, [])
+  defp screen_paths(place, _product, paths_by_part), do: place.files ++ Enum.flat_map(place.parts, &Map.get(paths_by_part, &1, []))
 
   ## What is wrong with a manifest's places
 

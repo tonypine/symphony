@@ -23,7 +23,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   alias SymphonyElixir.QaAgent.{PassServices, Selection, Steps}
   alias SymphonyElixir.RemoteRuns.SteppedQa
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, Reach}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach}
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
   alias SymphonyElixir.TicketPlan.Opening
 
@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
     with {:ok, pass} <- SteppedQa.read_pass(get_in(context.spec, ["qa", "stepped"])),
          {:ok, product} <- pass_product(context.manifest, passes(context.spec)) do
       driven = driven_product(context.manifest, product)
-      pass = %{pass | job: pass.job |> Map.put(:pages, pages(context.manifest, product)) |> QaTarget.read(driven)}
+      pass = %{pass | job: pass.job |> Map.put(:pages, pages(context.manifest, product)) |> Map.put(:app, driven_app(driven)) |> QaTarget.read(driven)}
       tmp_dir = Path.join(System.tmp_dir!(), "symphony-qa-steps-#{context.run_id}")
       :ok = File.mkdir_p(tmp_dir)
       {:ok, driver} = QaStepDriver.start_link(driver_options(context, pass.job, product))
@@ -60,6 +60,11 @@ defmodule SymphonyElixir.Runner.QaSteps do
   def pages(%RepoManifest{products: products}, product) do
     Enum.find_value(products, [], &(&1.ui && &1.name == product && LaunchSettings.values(&1, "page")))
   end
+
+  @doc "What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives it and its places; nil for no app."
+  @spec driven_app(Product.t() | nil) :: %{product: String.t(), platform: atom(), adapter: String.t(), places: map()} | nil
+  def driven_app(%Product{ui: %Product.Ui{adapter: adapter}} = product), do: %{product: product.name, platform: product.platform, adapter: adapter, places: Places.declared(product)}
+  def driven_app(_no_app), do: nil
 
   @doc """
   The product a stepped pass on `manifest` drives: the client the change reaches that the pass's
@@ -155,6 +160,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       target: window && {window.width, window.height},
       appearance: appearance,
       left_to_app: Opening.left_to_app(target, driven),
+      places_reached: &places_reached(context.manifest, driven, &1, &2),
       catalog_program?: UiTools.catalog_program?(context.manifest, product),
       catalog_draw_args: if(driven, do: Enum.flat_map(driven.catalogs, & &1.draw_args), else: []),
       catalog_appearances: catalog_appearances(appearance, driven),
@@ -163,6 +169,19 @@ defmodule SymphonyElixir.Runner.QaSteps do
       open_base: &open_base(context, &1, &2),
       close_base: &close_base(context, &1)
     ]
+  end
+
+  defp places_reached(_manifest, nil, _changed_files, _base), do: []
+
+  defp places_reached(manifest, driven, changed_files, base) do
+    base_places =
+      with %RepoManifest{products: products} <- base, do: products |> driven_product_in(driven) |> then(&if(&1, do: Places.declared(&1), else: %{}))
+
+    Places.reached(manifest, driven, base_places, changed_files)
+  end
+
+  defp driven_product_in(products, %Product{name: name, platform: platform}) do
+    with %Product{} = product <- Enum.find(products, &(&1.name == name)), do: Product.get_on_platform(product, platform)
   end
 
   # A catalog is drawn in an appearance its call names: every one the app declares when no check names

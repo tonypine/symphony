@@ -19,6 +19,9 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
       gives are Symphony's (`{:qa_host_fault, kind, product, detail}`, the `qa_environment`
       component).
 
+    * A place a check starts from that Symphony could not put the app on (a `place` fault, the detail naming
+      what was expected and what showed): Symphony's, never a finding about the change.
+
     * A port the app's server needs, held on the host by a process Symphony could not stop (a
       `port` fault, `{:qa_host_fault, "port", product, detail}`, the detail naming the port and the
       process): Symphony's, and the cause of whatever else failed after it (an adapter that never
@@ -96,6 +99,11 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
   defp fault_block(%{kind: "port"} = fault) do
     reason = "a port on the QA host was still held, so #{fault.product}'s app environment could not start: #{fault.detail}"
     %{reason: reason, cause: {:qa_host_fault, "port", fault.product, fault.detail}, needs_person: false}
+  end
+
+  defp fault_block(%{kind: "place"} = fault) do
+    reason = "Symphony could not put #{fault.product} on the place a QA check starts from: #{fault.detail}"
+    %{reason: reason, cause: {:qa_host_fault, "place", fault.product, fault.detail}, needs_person: false}
   end
 
   defp fault_block(%{kind: "not_closed"} = fault) do

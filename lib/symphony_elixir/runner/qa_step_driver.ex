@@ -18,6 +18,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     * `qa_check_app`: `ui_app_status`, healthy when the app's state is `running`, its `detail`
       and crash reports as the problems.
     * `qa_quit_app`: `ui_stop_app`.
+    * `qa_open_place`: `UiSessions.open_place/2`, the place a step's check starts from, opened and proved
+      before its session: `opened`, or `failed` with its `code`, its `detail` and the `picture` of what shows.
+    * `qa_check_places`: the places the change reaches (`places_reached`), opened and proved with no agent
+      (`UiSessions.check_places/2`) at the QA target, on starts of its own, stopped after: `checked`, each with its
+      `problem` when it has one.
     * `qa_gallery`: `ui_catalog_list`, as the plan's facts read the Gallery: one entry per component
       with its states as `variations`.
 
@@ -44,7 +49,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
-  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `catalog_draw_args` (its catalog's `draw_args`), `catalog_program?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
+  (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `places_reached` (the places to check, by name: a function of the files the change changed and the base's
+  manifest, nil when it has none Symphony reads), `catalog_draw_args` (its catalog's `draw_args`), `catalog_program?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout and its manifest, nil for the change's, answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
   default).
@@ -85,6 +91,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         appearance: Keyword.fetch!(options, :appearance),
         left_to_app: Keyword.get(options, :left_to_app, []),
         catalog_draw_args: Keyword.get(options, :catalog_draw_args, []),
+        places_reached: Keyword.get(options, :places_reached, fn _files, _base -> [] end),
         catalog_program?: Keyword.get(options, :catalog_program?, false),
         catalog_appearances: Keyword.get_lazy(options, :catalog_appearances, fn -> List.wrap(options[:appearance]) end),
         workspace: Keyword.fetch!(options, :workspace),
@@ -208,6 +215,28 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       {:ok, stopped} -> {{:ok, %{"quit" => true, "output" => Jason.encode!(stopped)}}, %{state | running: nil}}
       {:error, _error} = error -> {error, %{state | running: nil}}
     end
+  end
+
+  defp tool("qa_open_place", arguments, state) do
+    {answer(UiSessions.open_place(state.ui_sessions, Map.take(arguments, ["place", "params"]))), state}
+  end
+
+  defp tool("qa_check_places", _arguments, state) do
+    answer =
+      case reached_places(state) do
+        {:ok, []} ->
+          {:ok, %{"checked" => []}}
+
+        {:ok, names} ->
+          %{"window" => window, "settings" => settings} = Map.merge(%{"window" => nil, "settings" => %{}}, start_arguments(state))
+          answer(UiSessions.check_places(state.ui_sessions, state |> product_arguments() |> Map.merge(%{"places" => names, "window" => window, "settings" => settings})))
+
+        error ->
+          error
+      end
+
+    _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
+    {answer, %{state | running: nil}}
   end
 
   defp tool("qa_gallery", _arguments, state) do
@@ -596,6 +625,23 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     copied = for name <- names, do: {name, File.cp(Map.fetch!(head, name), Path.join(directory, name))}
 
     with :ok <- all_read("change", copied), do: {:ok, Enum.map(names, &Path.join(directory, &1))}
+  end
+
+  defp reached_places(state) do
+    with {:ok, base} <- read_git(state, ["merge-base", "origin/#{state.base_branch}", "HEAD"]),
+         {:ok, changed} <- read_git(state, ["diff", "--name-only", "#{base}...HEAD"]) do
+      base_manifest =
+        with {:ok, yaml} <- read_git(state, ["show", "#{base}:#{@manifest_path}"]), {:ok, manifest} <- RepoManifest.parse(yaml), do: manifest, else: (_unread -> nil)
+
+      {:ok, state.places_reached.(String.split(changed, "\n", trim: true), base_manifest)}
+    end
+  end
+
+  defp read_git(state, arguments) do
+    case git(state, arguments) do
+      {output, 0} -> {:ok, String.trim(output)}
+      {output, _status} -> {:error, {:qa_tool, "qa_places_failed", "what the change reaches could not be read (git #{hd(arguments)}): #{String.trim(output)}"}}
+    end
   end
 
   defp merge_base(state) do

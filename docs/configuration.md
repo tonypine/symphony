@@ -4093,6 +4093,7 @@ phases:
         steps:
           - {id: pre_checks, title: Pre-checks, mode: machine, command: "symphony:qa_pre_checks", timeout_ms: 60000}
           - {id: build, title: Build the app, mode: machine, command: "symphony:qa_build", timeout_ms: 1800000, on_fail: quit}
+          - {id: places, title: Open the places the change reaches, mode: machine, command: "symphony:qa_places", timeout_ms: 1800000, on_fail: plan}
           - id: plan
             title: Plan the pass
             mode: orchestrated
