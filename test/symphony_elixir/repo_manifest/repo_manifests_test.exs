@@ -96,6 +96,13 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert ".github/workflows/linux-host-e2e.yml" in workflows
     end
 
+    # QA waits for this build on every pass: it builds the app and the gallery, and tests neither.
+    test "the QA app's build runs no test script" do
+      {plan, 0} = System.cmd("make", ["-n", "-C", "macos", "qa-app"], stderr_to_stdout: true)
+      assert plan =~ "Gallery/*.swift"
+      refute plan =~ ~r{Tests/\S+\.sh}
+    end
+
     # Every consumer of the manifest's products and scenarios answers from the real map, as it did
     # from the products it replaced (the SY-60 gap: nothing tested the consumers against this file).
     test "every consumer answers from the real map", %{manifest: manifest} do

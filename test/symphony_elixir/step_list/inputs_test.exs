@@ -119,7 +119,7 @@ defmodule SymphonyElixir.StepList.InputsTest do
     for id <- ~w(fast_checks types build tests_changed tests_related tests_wider),
         do: refute(reads?(id, delta, manifest), "#{id} should not read #{hd(delta)}")
 
-    # A change to the app's sources is read by the Swift tests, the gallery check and the end-to-end tests.
+    # A change to the app's sources is read by the Swift tests and the end-to-end tests.
     assert reads?("tests_related", ["macos/Sources/SymphonyBarCore/QAMode.swift"], manifest)
 
     # A project the suite's tool generated is ignored: it reruns nothing, whatever its name.
@@ -132,7 +132,7 @@ defmodule SymphonyElixir.StepList.InputsTest do
     assert reads?("types", ["priv/playbook/x.liquid"], manifest)
     assert reads?("types", ["priv/skills/a/SKILL.md"], manifest)
 
-    # Their configuration is read too: the package's, the gallery's Makefile, the Elixir checks'.
+    # Their configuration is read too: the package's, the Mac app's Makefile, the Elixir checks'.
     assert reads?("tests_related", ["macos/Package.swift"], manifest)
     assert reads?("tests_related", ["macos/Makefile"], manifest)
     assert reads?("fast_checks", [".credo.exs"], manifest)

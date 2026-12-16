@@ -1996,8 +1996,7 @@ MainActor.assumeIsolated {
         // Button's, Icon button's and Inline refusal's (TP-1505), the Badge's, Count badge's, Status dot's and Keyboard
         // hint's (TP-1506), the Row's (TP-1507), the Segmented control's, Pop-up's and Menu button's (TP-1508), the Text
         // field's, Search field's and Text area's (TP-1509), the Table's with a thousand rows (TP-1510), and the
-        // Key-value list's and Collapsible card's (TP-1511). The counterpart check (`CatalogCounterpartsTests`) holds
-        // every story of a mapped catalog component to a variation of the same name.
+        // Key-value list's and Collapsible card's (TP-1511).
         for story in allComponentStories {
             render(componentStorySnapshot(story), scheme, to: "\(story.component)-\(story.id)-\(suffix).png")
         }
