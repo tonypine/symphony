@@ -302,6 +302,24 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "appearance" in methods(fake)
   end
 
+  test "a reused app's logs are this start's alone: what it and its environment logged before are an earlier step's", context do
+    server = web("Server", app: %App{start: step("echo up; while [ ! -f go ]; do sleep 0.05; done; echo later; sleep 30"), foreground: true, ready: "true"}, ui: nil)
+    fake = fixture(context)
+    state = new_state(context, [server, web("App", app: %App{needs: ["Server"]})], %{"App" => fake})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    texts = fn state -> with {%{"entries" => entries}, true, _state} <- call!(state, "ui_logs"), do: Enum.map(entries, & &1["text"]) end
+    wait_until(fn -> texts.(state) == ["fixture ready", "up"] end)
+
+    {%{"reused" => true}, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    assert texts.(state) == []
+    File.write!(Path.join(context.workspace, "go"), "")
+    wait_until(fn -> texts.(state) == ["later"] end)
+
+    {_running, true, state} = call!(state, "ui_relaunch")
+    assert texts.(state) == ["fixture ready", "later"]
+    {_stopped, true, _state} = call!(state, "ui_stop_app")
+  end
+
   test "an app that shows one of its own catalog's entries is not the one a start asks for", context do
     {_fake, state} = started(context, web("Web", catalog: %Catalog{kind: :storybook}))
     {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
@@ -1575,7 +1593,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "One"})
     {%{"error" => %{"code" => "primary_target_set"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Two"})
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
-    assert methods(fakes["One"]) == ["hello", "start", "resize", "status", "resize", "look", "appearance", "requests"]
+    assert methods(fakes["One"]) == ["hello", "start", "resize", "status", "resize", "look", "appearance", "requests", "logs"]
 
     {%{"state" => "stopped"}, true, state} = call!(state, "ui_stop_app")
     {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_find", %{"test_id" => "save"})

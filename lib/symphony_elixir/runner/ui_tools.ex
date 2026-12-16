@@ -187,6 +187,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             windows: %{},
             appearances: %{},
             altered: %{},
+            earlier_logs: %{},
             current: nil,
             primary: nil,
             environments: %{},
@@ -472,6 +473,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     timeout_ms = if arguments["follow_update"], do: (arguments["wait_seconds"] || @follow_wait_default_s) * 1_000 + @follow_slack_ms
 
     on_current(state, "ui_relaunch", Protocol.asked_variants("relaunch", arguments), fn entry, state ->
+      # The app's own log begins again with it.
+      state = %{state | earlier_logs: Map.new(state.earlier_logs, fn {name, logs} -> {name, if(name == entry.product.name, do: %{logs | entries: 0}, else: logs)} end)}
       state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry) |> sized_again(entry)
     end)
   end
@@ -532,7 +535,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_logs", _arguments, state) do
     on_current(state, "ui_logs", [], fn entry, state ->
       case request(state, entry, "logs", %{}) do
-        {{:ok, %{"entries" => entries}}, state} -> {{:ok, %{"entries" => entries ++ environment_log_entries(state)}}, state}
+        {{:ok, %{"entries" => entries}}, state} -> {{:ok, %{"entries" => this_starts_logs(state, entry, entries)}}, state}
         other -> other
       end
     end)
@@ -1181,10 +1184,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   # A reused app was opened at its window's size first, which brings it to the front: then it is in the
   # appearance asked for, else the one it was launched in, and what it asked its server for before this start is left behind, so
-  # `ui_requests` answers this start's alone.
+  # `ui_requests` answers this start's alone, as `ui_logs` does.
   defp made_ready({{:ok, %{"reused" => true} = result}, state}, entry, picks) do
     with {{:ok, _switched}, state} <- in_appearance(state, entry, picks["appearance"] || appearance_of(state, entry.product).at_launch),
-         {{:ok, _earlier}, state} <- take_requests(state, entry) do
+         {{:ok, _earlier}, state} <- take_requests(state, entry),
+         {{:ok, _left}, state} <- leave_earlier_logs(state, entry) do
       {{:ok, result}, state}
     end
   end
@@ -1208,7 +1212,14 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch, window}) do
     target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
-    state = %{state | launched: Map.put(state.launched, product.name, launched_as(state, product, picks)), altered: Map.delete(state.altered, product.name)}
+
+    state = %{
+      state
+      | launched: Map.put(state.launched, product.name, launched_as(state, product, picks)),
+        altered: Map.delete(state.altered, product.name),
+        earlier_logs: Map.delete(state.earlier_logs, product.name)
+    }
+
     params = %{"target" => target} |> put_present("window", window_params(window)) |> put_present("appearance", picks["appearance"])
 
     with {:ok, entry, result, state} <- state |> request(entry, "start", params) |> continue_with(entry) do
@@ -1797,10 +1808,32 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp environment_of(state, name), do: state.environments |> Map.get(name) |> List.wrap()
 
-  defp environment_log_entries(state) do
-    for environment <- Map.values(state.environments),
-        {product, line} <- AppEnvironment.log_lines(environment, @log_lines),
-        do: %{"level" => "info", "text" => line, "source" => "app:#{product}"}
+  # What the app and its environment logged since the last `ui_start_app`: what a reused app logged
+  # before it is an earlier step's (`leave_earlier_logs/2`).
+  defp this_starts_logs(state, %{product: %{name: name}}, entries) do
+    earlier = Map.get(state.earlier_logs, name, %{entries: 0, lines: %{}})
+
+    environment =
+      for environment <- Map.values(state.environments),
+          {product, line} <- AppEnvironment.log_lines(environment, @log_lines, earlier.lines),
+          do: %{"level" => "info", "text" => line, "source" => "app:#{product}"}
+
+    Enum.drop(entries, earlier.entries) ++ environment
+  end
+
+  defp leave_earlier_logs(state, %{product: %{name: name}} = entry) do
+    lines = state.environments |> Map.values() |> Enum.map(&AppEnvironment.log_line_counts/1) |> Enum.reduce(%{}, &Map.merge/2)
+
+    with {{:ok, %{"entries" => entries}}, state} <- logged(state, entry) do
+      {{:ok, %{}}, %{state | earlier_logs: Map.put(state.earlier_logs, name, %{entries: length(entries), lines: lines})}}
+    end
+  end
+
+  defp logged(state, entry) do
+    case Capabilities.status(entry.capabilities, "ui_logs") do
+      {:unsupported, _reason} -> {{:ok, %{"entries" => []}}, state}
+      _logs -> request(state, entry, "logs", %{})
+    end
   end
 
   # The build (and the feed's build, when asked) is made once per tree, then installed.
