@@ -2517,7 +2517,8 @@ say an app is closed when no one looked. An app still running MUST keep the host
 job until it is gone, one that starts again under another pid each time it is ended included; meanwhile the host MUST NOT
 offer its desktop to placement. A launchd job of the desktop user that was not loaded when the pass took the desktop MUST be
 unloaded at its end, and no other: one that was loaded then, or whose take is not known, is left wherever it is from. What an adapter started MUST be found by a mark of its session in its environment, never by its name; an
-app in an emulator, which stays, is ended and asked for on its device. A pass whose runner is gone before it asked (a
+app in an emulator, which stays, is ended and asked for on its device. The desktop's appearance a pass changed MUST be put back and
+checked at the pass's end and at the agent's start, and one that is not MUST be said and keep the desktop as an app does. A pass whose runner is gone before it asked (a
 cancelled run, a runner that crashed) MUST be ended and checked the same way by its host, of either kind, which reports what
 still runs, was not checked or is gone since (`unclosed_passes`), by the pass's name after its agent started again too: Symphony
 notes each on the ticket of the pass's run, says gone only when the host does, and the host's `status` reads `Desktop held: …`

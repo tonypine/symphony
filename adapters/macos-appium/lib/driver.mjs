@@ -45,7 +45,7 @@ import { keyPress, typedKeys } from "./keys.mjs";
 import { cropPng } from "./png.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
-import { createSystemAppearance } from "./system_appearance.mjs";
+import { createSystemAppearance, PREVIOUS_APPEARANCE_FILE } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
 import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, parseSource, roleOf, scrollAreaOf, windowView } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, infoValue, writeRelaunchStandIn } from "./update.mjs";
@@ -61,8 +61,6 @@ const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const MENU_TYPES = new Set(["MenuItem"]);
 const MENU_BAR_TYPES = new Set(["MenuBarItem", "StatusItem"]);
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
-// Where the desktop user's appearance from before the session's first change is recorded.
-const PREVIOUS_APPEARANCE_FILE = join(tmpdir(), "symphony-macos-appium-appearance.json");
 // How long a click waits for its answer. XCTest answers a click only once the app is idle again,
 // so a click on a button that hangs the app would wait out the hang and hide it from the next
 // call. Past this wait the click counts as delivered: WebDriverAgentMac runs one command at a time,
@@ -1035,6 +1033,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return { report: name };
     },
 
+    // What it could not put back is said once the rest is closed.
     async close() {
       endApp();
       await endSession();
@@ -1042,8 +1041,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       for (const app of registered) await host.run(LSREGISTER, ["-u", app]).catch(() => {});
       registered.clear();
       if (requestFile) await rm(dirname(requestFile), { recursive: true, force: true });
-      await systemAppearance.restore().catch((error) => stage(`close: the appearance was not put back: ${error.message}`));
+      const left = await systemAppearance.restore().then(() => null, (error) => error);
       await servers.stop();
+      if (left) throw left;
     },
   };
 }
