@@ -190,7 +190,7 @@ struct AuditHeader: View {
                     .foregroundStyle(DesignTokens.Status.problem.tint)
             }
         }
-        .padding(.horizontal, DesignTokens.Space.s4)
+        .pageInset()
         .padding(.bottom, DesignTokens.Space.s2)
         // No vertical fixedSize: the split view measures the detail at a near-zero width, where a fixed-height
         // header wraps a letter per line and grows the window's content taller than the window.

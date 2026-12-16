@@ -158,7 +158,8 @@ struct ShippedCards: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s6)
+        .padding(.vertical, DesignTokens.Space.s6)
+        .pageInset()
     }
 }
 
@@ -266,7 +267,8 @@ struct LearningsCards: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s6)
+        .padding(.vertical, DesignTokens.Space.s6)
+        .pageInset()
     }
 }
 

@@ -229,7 +229,7 @@ final class RepoInfrastructureViewTests: XCTestCase {
         let padding = 2 * DesignTokens.SettingsRow.horizontalPadding
         let whole = fittingSize(InfrastructureCostLine(cost: cost).frame(width: 2000))
         let tokens = DesignTokens.ReposPage.self
-        let laptop = 1440 - DesignTokens.Layout.sidebarWidth - 2 * tokens.sides - tokens.listWidth - tokens.columnGap
+        let laptop = 1440 - DesignTokens.Layout.sidebarWidth - 2 * DesignTokens.Page.inset - tokens.listWidth - tokens.columnGap
             - DesignTokens.SectionList.width - tokens.sectionGap
         XCTAssertLessThanOrEqual(Double(fittingSize(InfrastructureCostLine(cost: cost).fixedSize()).width), laptop - padding, "one line fits the laptop")
         for width in Self.contentWidths + [min(laptop, tokens.contentMaxWidth)] {

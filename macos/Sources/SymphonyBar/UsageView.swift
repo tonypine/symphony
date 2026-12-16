@@ -76,7 +76,8 @@ struct UsageCards: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s6)
+        .padding(.vertical, DesignTokens.Space.s6)
+        .pageInset()
     }
 }
 

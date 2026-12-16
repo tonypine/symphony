@@ -706,7 +706,8 @@ struct SetupPageBody: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s5)
+        .padding(.vertical, DesignTokens.Space.s5)
+        .pageInset()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

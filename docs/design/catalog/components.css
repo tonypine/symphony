@@ -1778,8 +1778,9 @@ button.rel-row:hover .rel-go { transform: translateX(2px); }
   gap: var(--space-2);
   height: 44px;
   /* Transparent on the window's backdrop (SY-46); the leading padding puts the sidebar toggle's glyph at the page's
-     content edge (the pages' --space-8 less the glyph's inset in its 30 px button). */
-  padding: 0 var(--space-4) 0 calc(var(--space-8) - 5px);
+     one padding (--page-inset less the glyph's inset in its 30 px button), on every page and at every width: the bar
+     never follows a page's centred column. */
+  padding: 0 var(--space-4) 0 calc(var(--page-inset) - 5px);
   border-bottom: 1px solid var(--stroke-separator);
   background: transparent;
 }
@@ -1801,7 +1802,7 @@ button.rel-row:hover .rel-go { transform: translateX(2px); }
 
 
 .win-body { min-height: 0; overflow: auto; }
-.win-body > .section-frame { padding: var(--space-6) var(--space-8) var(--space-10); }
+.win-body > .section-frame { padding: var(--space-6) var(--page-inset) var(--space-10); }
 
 .win-status {
   display: flex;

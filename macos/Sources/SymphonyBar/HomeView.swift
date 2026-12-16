@@ -291,9 +291,7 @@ struct HomePageContent: View {
                 .onGeometryChange(for: Double.self) { $0.frame(in: .named(space)).minY } action: { listTop($0) }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(HomeView.viewportSpace)) } action: { listFrame($0) }
         }
-        // The window bar's sidebar toggle starts where the sections do (SY-46).
-        .pageContentEdge()
-        .padding(.horizontal, DesignTokens.HomeQueue.gutter)
+        .pageInset()
         .padding(.top, DesignTokens.HomeQueue.pageTop)
         .padding(.bottom, DesignTokens.HomeQueue.pageBottom)
         .frame(maxWidth: DesignTokens.Layout.homeMaxWidth, alignment: .topLeading)
@@ -512,7 +510,7 @@ struct HomeStrip: View {
             }
         }
         .padding(.vertical, DesignTokens.HomeQueue.stripInset)
-        .padding(.horizontal, DesignTokens.HomeQueue.gutter)
+        .pageInset()
         .frame(maxWidth: DesignTokens.Layout.homeMaxWidth)
         .frame(maxWidth: .infinity)
         .glassBackground(.thick, in: Rectangle())

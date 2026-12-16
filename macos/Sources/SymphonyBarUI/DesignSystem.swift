@@ -203,6 +203,12 @@ public struct WindowBackdrop: View {
 }
 
 extension View {
+    /// The page's wrapper (SY-46): its one base padding (`DesignTokens.Page.inset`, `--space-8`) on `edges`, the
+    /// leading and trailing sides by default. Every page of the window draws its sides with it, so what is left-aligned
+    /// on a page (a control bar's panel, an inner menu's rows, a heading) starts where the window bar's sidebar toggle
+    /// glyph does. What runs the page's full width (a scroll view, a hairline, a drawer) sits outside it.
+    public func pageInset(_ edges: Edge.Set = .horizontal) -> some View { padding(edges, DesignTokens.Page.inset) }
+
     /// The window's backdrop (`WindowBackdrop`) behind this view, filling the safe area too (SY-46): under the
     /// window's transparent title bar it draws to the window's top edge, so no band of the window's own background
     /// shows above it behind the window buttons and the window bar.

@@ -256,7 +256,7 @@ struct JournalView: View {
                 show: { id in reveal(id, scrollTo: scrollTo) }, hover: { highlighted = $0 }, openMention: openMention
             )
         }
-        .padding(.horizontal, DesignTokens.Space.s5)
+        .pageInset()
         .padding(.bottom, DesignTokens.Space.s5)
         .frame(maxWidth: .infinity, alignment: .top)
     }

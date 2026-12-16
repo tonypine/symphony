@@ -73,7 +73,9 @@ struct SettingsView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
+            // The section list starts at the page's padding, as everything left-aligned on a page does (SY-46).
             SectionList(Self.entries(failing: Self.failing(model)), current: section, select: select)
+                .pageInset(.leading)
             if section == .infrastructure {
                 if let infrastructure {
                     InfrastructureContent(settings: infrastructure, address: address)
@@ -99,7 +101,8 @@ struct SettingsView: View {
                     ForEach(section.blocks, id: \.self) { block in self.block(block) }
                 }
                 .frame(maxWidth: DesignTokens.SettingsRow.pageMaxWidth, alignment: .leading)
-                .padding(DesignTokens.SettingsRow.pageInset)
+                .padding([.top, .bottom, .leading], DesignTokens.SettingsRow.pageGap)
+                .pageInset(.trailing)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             // Another section opens at its top.
@@ -171,7 +174,8 @@ struct SettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, DesignTokens.SettingsRow.pageInset)
+        .padding(.leading, DesignTokens.SettingsRow.pageGap)
+        .pageInset(.trailing)
     }
 
     /// The Save bar: the count of settings that differ from the saved values, Revert, which puts back the saved values (the page has no window to
@@ -182,7 +186,8 @@ struct SettingsView: View {
             changes: model.changeCount, state: model.isSaving ? .saving : saved ? .saved : .editing,
             saveDisabledReason: stopTimeoutError ?? restartTimeoutError ?? model.saveBlockedReason, onRevert: revert, onSave: save
         )
-        .padding(DesignTokens.SettingsRow.pageInset)
+        .padding([.top, .bottom, .leading], DesignTokens.SettingsRow.pageGap)
+        .pageInset(.trailing)
     }
 
     @ViewBuilder private func block(_ block: SettingsBlock) -> some View {

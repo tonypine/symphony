@@ -141,7 +141,7 @@ public struct ReposPageView: View {
             .frame(maxWidth: .infinity, maxHeight: scrolls ? .infinity : nil, alignment: .topLeading)
         }
         .padding(.top, tokens.top)
-        .padding(.horizontal, tokens.sides)
+        .pageInset()
         .frame(maxWidth: .infinity, maxHeight: scrolls ? .infinity : nil, alignment: .topLeading)
     }
 
@@ -199,7 +199,7 @@ public struct ReposPageView: View {
 /// sides and its bottom. The top keeps the focus ring's width, inside the gap under the head.
 struct ColumnClip: Shape {
     /// How far the clip reaches past the column's sides and bottom: a raised card's shadow.
-    static let overhang = DesignTokens.ReposPage.sides
+    static let overhang = DesignTokens.Page.inset
     /// How far it reaches above the column's top: the focus ring and its offset, under the gap below the head.
     static let topOverhang = DesignTokens.FocusRing.width + DesignTokens.FocusRing.offset
 

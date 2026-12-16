@@ -37,7 +37,7 @@ final class RunsPageViewTests: XCTestCase {
 
     /// The laptop viewport (1440 pt) less the sidebar and the page's sides.
     private var laptopPage: Double {
-        1440 - DesignTokens.Layout.sidebarWidth - 2 * DesignTokens.RunsPage.sides
+        1440 - DesignTokens.Layout.sidebarWidth - 2 * DesignTokens.Page.inset
     }
 
     func testTheWidestRowFitsTheLaptopPage() throws {

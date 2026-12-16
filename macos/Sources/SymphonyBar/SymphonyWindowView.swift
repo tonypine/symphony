@@ -1123,10 +1123,8 @@ struct SymphonyWindowView: View {
             // banner, the drawer) is drawn under it. The window bar above the page (TP-1496, SY-46), transparent from the
             // window's top edge: the system draws no toolbar there, and the page starts under its hairline.
             VStack(spacing: 0) {
-                WindowBarPage { contentEdge in
-                    DirectorWindowBar(
-                        model: model, sidebarShown: !model.sidebarCollapsed, contentEdge: contentEdge, toggleSidebar: model.toggleSidebar
-                    )
+                WindowBarPage {
+                    DirectorWindowBar(model: model, sidebarShown: !model.sidebarCollapsed, toggleSidebar: model.toggleSidebar)
                 } page: {
                     SymphonyDetail(model: model, client: client)
                 }
@@ -1464,7 +1462,8 @@ struct DiagnosticsCards: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s5)
+        .padding(.vertical, DesignTokens.Space.s5)
+        .pageInset()
     }
 }
 

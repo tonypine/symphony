@@ -54,9 +54,9 @@ public struct ControlBar<Narrow: View, Act: View>: View {
         }
         .edgeHighlight(shape)
         .elevation(bar.elevation, in: shape)
-        // The window bar's sidebar toggle starts where the bar does, unless the page names its own edge (SY-46).
-        .pageContentEdge(.controlBar)
-        .padding(.horizontal, bar.pageInset)
+        // The panel's outer edge sits at the page's one padding, where the window bar's sidebar toggle glyph starts
+        // (SY-46): the bar aligns by its panel, not its first control.
+        .pageInset()
         .padding(.vertical, bar.pageGap)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)

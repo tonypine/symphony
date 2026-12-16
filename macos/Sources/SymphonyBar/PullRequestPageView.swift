@@ -232,7 +232,8 @@ struct PullRequestPageBody: View {
                 .frame(maxWidth: sideBySide ? Self.sideColumnWidth : .infinity, alignment: .topLeading)
             }
         }
-        .padding(DesignTokens.Space.s5)
+        .padding(.vertical, DesignTokens.Space.s5)
+        .pageInset()
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

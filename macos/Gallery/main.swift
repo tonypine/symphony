@@ -944,7 +944,7 @@ func homeQueueStrip(window: CGFloat) -> some View {
     return VStack(spacing: 0) {
         HomeStrip(cards: model.cards, reference: situationsNow, numberWidth: numberWidth)
         HomeQueueList(pager: model.pager, range: range, numberWidth: numberWidth)
-            .padding(.horizontal, DesignTokens.HomeQueue.gutter)
+            .pageInset()
             .frame(height: Double(range.count) * HomeQueuePager.pitch, alignment: .top)
             .clipped()
     }

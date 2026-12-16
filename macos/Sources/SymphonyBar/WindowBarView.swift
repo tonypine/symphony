@@ -16,12 +16,11 @@ extension SymphonyWindowModel {
 
     /// What the bar shows, with the sidebar `sidebarShown`; the Inbox's count marked not current while Symphony is
     /// late (TP-1562).
-    /// `contentEdge` is where the page's content starts, which the sidebar toggle's glyph lines up with (SY-46).
-    func windowBarControls(sidebarShown: Bool, contentEdge: Double = DesignTokens.WindowBar.defaultContentEdge) -> WindowBarControls {
+    func windowBarControls(sidebarShown: Bool) -> WindowBarControls {
         WindowBarControls(
             sidebarShown: sidebarShown, canGoBack: canGoBack, canGoForward: history.canGoForward, breadcrumb: breadcrumb,
             inboxCount: inboxBadge, inboxCountCurrent: state.countsCurrent, inboxShown: presentsInboxDrawer && inboxDrawerShown,
-            findShortcut: commandF.findTicketShortcut, contentEdge: contentEdge
+            findShortcut: commandF.findTicketShortcut
         )
     }
 
@@ -63,14 +62,12 @@ extension SymphonyWindowModel {
 struct DirectorWindowBar: View {
     @ObservedObject var model: SymphonyWindowModel
     let sidebarShown: Bool
-    /// Where the page's content starts, from the bar's leading edge (SY-46).
-    let contentEdge: Double
     let toggleSidebar: () -> Void
     @FocusState private var findFocused: Bool
 
     var body: some View {
         WindowBar(
-            model.windowBarControls(sidebarShown: sidebarShown, contentEdge: contentEdge),
+            model.windowBarControls(sidebarShown: sidebarShown),
             actions: WindowBarActions(
                 toggleSidebar: toggleSidebar, goBack: model.goBack, goForward: model.goForward, go: model.go,
                 find: { model.openFound(model.findQuery) }, inbox: model.windowBarInbox, refresh: model.refresh

@@ -910,7 +910,8 @@ struct TicketPageBody: View {
         // At most as wide as the columns need, never wider than the scroll view gives: a scroller beside the page
         // narrows the page instead of pushing it sideways.
         .frame(maxWidth: arrangement.desktop ? arrangement.contentWidth : nil, alignment: .topLeading)
-        .padding(gap)
+        .padding(.vertical, gap)
+        .pageInset()
         .frame(maxWidth: .infinity, alignment: arrangement.desktop ? .top : .topLeading)
         .environment(\.openMention, OpenMentionAction(handler: actions.openMention))
         // A Conductor message's Question block is the Inbox's, answered through the same picks and Send as the decisions column.

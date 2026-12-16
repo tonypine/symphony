@@ -308,15 +308,15 @@ final class TicketPageLayoutTests: XCTestCase {
         // 1440 less the 232 pt sidebar (TP-1498).
         XCTAssertEqual(TicketPageLayout.laptopPageWidth, 1208)
         XCTAssertTrue(TicketPageLayout.railBeside(page: TicketPageLayout.laptopPageWidth))
-        // 1240 less two 24 pt margins, the gap and the 340 pt rail.
-        XCTAssertEqual(TicketPageLayout.mainColumnWidth(page: 1240), 828)
+        // 1240 less two 32 pt margins (the page padding), the gap and the 340 pt rail.
+        XCTAssertEqual(TicketPageLayout.mainColumnWidth(page: 1240), 812)
     }
 
     func testANarrowPagePutsTheRailUnderTheMainColumn() {
-        let narrowest = 2 * TicketPageLayout.gap + TicketPageLayout.mainColumnMinWidth + TicketPageLayout.gap + TicketPageLayout.railWidth
+        let narrowest = 2 * TicketPageLayout.margin + TicketPageLayout.mainColumnMinWidth + TicketPageLayout.gap + TicketPageLayout.railWidth
         XCTAssertTrue(TicketPageLayout.railBeside(page: narrowest))
         XCTAssertFalse(TicketPageLayout.railBeside(page: narrowest - 1))
-        XCTAssertEqual(TicketPageLayout.mainColumnWidth(page: 700), 652)
+        XCTAssertEqual(TicketPageLayout.mainColumnWidth(page: 700), 636)
         XCTAssertEqual(TicketPageLayout.mainColumnWidth(page: 0), 0)
     }
 
@@ -340,7 +340,7 @@ final class TicketPageLayoutTests: XCTestCase {
                 XCTAssertNil(arrangement.decisionsWidth)
                 XCTAssertEqual(arrangement.mainWidth, TicketPageLayout.mainColumnWidth(page: width))
                 XCTAssertEqual(arrangement.columnGap, TicketPageLayout.gap)
-                XCTAssertEqual(arrangement.contentWidth, width - 2 * TicketPageLayout.gap)
+                XCTAssertEqual(arrangement.contentWidth, width - 2 * TicketPageLayout.margin)
             }
         }
         XCTAssertFalse(TicketPageLayout.arrangement(page: 700, decisions: true).railBeside)
@@ -353,11 +353,11 @@ final class TicketPageLayoutTests: XCTestCase {
         XCTAssertEqual(arrangement.railWidth, 440)
         XCTAssertEqual(arrangement.decisionsWidth, 600)
         XCTAssertEqual(arrangement.columnGap, 32)
-        // 2200 less two 24 pt margins, two 32 pt gaps, the 440 pt rail and the 600 pt column: the main column is fluid.
-        XCTAssertEqual(arrangement.mainWidth, 1048)
-        XCTAssertEqual(arrangement.contentWidth, 2152)
+        // 2200 less two 32 pt margins (the page padding), two 32 pt gaps, the 440 pt rail and the 600 pt column: the main column is fluid.
+        XCTAssertEqual(arrangement.mainWidth, 1032)
+        XCTAssertEqual(arrangement.contentWidth, 2136)
         // Just past the breakpoint the columns keep their widths and the main column gives way.
-        XCTAssertEqual(TicketPageLayout.arrangement(page: 1610, decisions: true).mainWidth, 458)
+        XCTAssertEqual(TicketPageLayout.arrangement(page: 1610, decisions: true).mainWidth, 442)
     }
 
     func testTheDesktopHeaderLeavesAnswerToTheDecisionsColumn() throws {
@@ -408,11 +408,11 @@ final class TicketPageLayoutTests: XCTestCase {
         XCTAssertEqual(desktop.contentWidth, TicketPageLayout.mainColumnMaxWidth)
         // With a Question waiting, the main column takes the rail's room beside the decisions column.
         let waiting = TicketPageLayout.arrangement(page: 2200, decisions: true, rail: false)
-        XCTAssertEqual(waiting.mainWidth, 1048 + 32 + 440)
-        XCTAssertEqual(waiting.contentWidth, 2152)
+        XCTAssertEqual(waiting.mainWidth, 1032 + 32 + 440)
+        XCTAssertEqual(waiting.contentWidth, 2136)
         // The laptop's main column takes the page's whole inner width.
         let laptop = TicketPageLayout.arrangement(page: TicketPageLayout.laptopPageWidth, decisions: false, rail: false)
-        XCTAssertEqual(laptop.mainWidth, TicketPageLayout.laptopPageWidth - 2 * TicketPageLayout.gap)
+        XCTAssertEqual(laptop.mainWidth, TicketPageLayout.laptopPageWidth - 2 * TicketPageLayout.margin)
         XCTAssertEqual(laptop.contentWidth, laptop.mainWidth)
         // With the rail, the arrangement is the one it always was.
         XCTAssertTrue(TicketPageLayout.arrangement(page: 2200, decisions: false).rail)

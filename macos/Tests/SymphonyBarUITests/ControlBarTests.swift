@@ -40,8 +40,8 @@ final class ControlBarTests: XCTestCase {
             }
         }
         let bar = DesignTokens.ControlBar.self
-        XCTAssertEqual(narrow.minX, bar.pageInset + bar.horizontalPadding, accuracy: 0.5)
-        XCTAssertEqual(act.maxX, size.width - bar.pageInset - bar.horizontalPadding, accuracy: 0.5)
+        XCTAssertEqual(narrow.minX, DesignTokens.Page.inset + bar.horizontalPadding, accuracy: 0.5)
+        XCTAssertEqual(act.maxX, size.width - DesignTokens.Page.inset - bar.horizontalPadding, accuracy: 0.5)
         XCTAssertEqual(narrow.midY, act.midY, accuracy: 0.5, "both sides on one line")
     }
 
@@ -55,7 +55,7 @@ final class ControlBarTests: XCTestCase {
         }
         let bar = DesignTokens.ControlBar.self
         XCTAssertEqual(act.width, 120, accuracy: 0.5, "the action is never cut")
-        XCTAssertEqual(act.maxX, size.width - bar.pageInset - bar.horizontalPadding, accuracy: 0.5)
+        XCTAssertEqual(act.maxX, size.width - DesignTokens.Page.inset - bar.horizontalPadding, accuracy: 0.5)
         XCTAssertLessThanOrEqual(narrow.maxX, act.minX - bar.sidesGap + 0.5, "what narrows gives way")
         XCTAssertEqual(narrow.maxX, act.minX - bar.gap - bar.sidesGap - bar.gap, accuracy: 0.5, "and takes the rest of the line")
     }

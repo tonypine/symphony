@@ -177,7 +177,8 @@ struct InitiativesBody: View {
                 .frame(maxWidth: wide ? DesignTokens.Initiatives.storyMaxWidth : .infinity, alignment: .topLeading)
             }
         }
-        .padding(DesignTokens.Space.s6)
+        .padding(.vertical, DesignTokens.Space.s6)
+        .pageInset()
         .frame(maxWidth: .infinity, alignment: wide ? .top : .topLeading)
     }
 

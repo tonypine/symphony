@@ -20,16 +20,12 @@ public struct WindowBarControls: Equatable {
     public var inboxShown: Bool
     /// The hint Find a ticket shows while it is empty: ⌘F, or ⌥⌘F on a page whose own search ⌘F reaches (TP-1497).
     public var findShortcut: String
-    /// Where the page under the bar starts its content, from the bar's leading edge (SY-46): the sidebar toggle's
-    /// glyph starts there.
-    public var contentEdge: Double
 
     public init(
         sidebarShown: Bool = true, canGoBack: Bool = false, canGoForward: Bool = false, breadcrumb: WindowBreadcrumb,
         inboxCount: Int = 0, inboxCountCurrent: Bool = true, inboxShown: Bool = false,
-        findShortcut: String = WindowBarText.findShortcut, contentEdge: Double = DesignTokens.WindowBar.defaultContentEdge
+        findShortcut: String = WindowBarText.findShortcut
     ) {
-        self.contentEdge = contentEdge
         self.sidebarShown = sidebarShown
         self.canGoBack = canGoBack
         self.canGoForward = canGoForward
@@ -69,7 +65,8 @@ public struct WindowBarActions {
 }
 
 /// The window's bar: 44 pt over the top of the page, transparent on the window's backdrop, with a hairline under it
-/// where the page starts (SY-46); the sidebar toggle's glyph starts at the page's content edge. Left to
+/// where the page starts (SY-46); the sidebar toggle's glyph starts at the page's one padding (`--space-8` from the
+/// page column's edge), on every page and at every width. Left to
 /// right: show or hide the sidebar; Back and Forward, off with nowhere to go; a hairline; the breadcrumb; Work's switch
 /// when it is given; then at the right Find a ticket (the small search field, 232 pt), the Inbox with the count of what
 /// needs the Director, and Refresh. The window drags by it, and a double-click on it does what one on a title bar does.
@@ -130,7 +127,7 @@ public struct WindowBar<Switch: View, Results: View>: View {
             inbox
             IconButton(bar.refreshSymbol, help: WindowBarText.refresh, size: bar.control, action: actions.refresh)
         }
-        .padding(.leading, bar.leading(sidebarShown: controls.sidebarShown, contentEdge: controls.contentEdge, glyphInset: WindowBarGlyph.toggleInset))
+        .padding(.leading, bar.leading(sidebarShown: controls.sidebarShown, glyphInset: WindowBarGlyph.toggleInset))
         .padding(.trailing, bar.trailingPadding)
         .frame(maxWidth: .infinity)
         .frame(height: bar.height)
@@ -248,84 +245,26 @@ public struct BarGlass: View {
 
 /// The page column under the window bar (SY-46): the bar is the column's first row and the page the rest, so the page
 /// starts under the bar's hairline and nothing scrolls behind its controls. The bar is drawn in front of the page, so
-/// what hangs under it (Find a ticket's results) stays over the page. The page names its content edge with
-/// `pageContentEdge()`; the bar gets the edge the shown page names (see `PageContentEdgeKey` for which one when it names
-/// several), from the column's leading edge, to start the sidebar toggle's glyph there, and gets the pages' `--space-8`
-/// while the page names none. Both ends are measured in the window's space and the column's leading edge taken off: a
-/// named coordinate space does not resolve across the hosting views AppKit puts a page in (Home's Inbox drawer is an
-/// inspector, a split view), where it fell back to the window's space and counted the sidebar's width twice.
+/// what hangs under it (Find a ticket's results) stays over the page. The bar places its sidebar toggle at the page's
+/// one padding by itself: it reads nothing from the page.
 public struct WindowBarPage<Bar: View, Page: View>: View {
-    let bar: (Double) -> Bar
+    let bar: Bar
     let page: Page
-    @State private var reportedEdge: Double?
-    @State private var columnStart: Double = 0
 
-    public init(@ViewBuilder bar: @escaping (Double) -> Bar, @ViewBuilder page: () -> Page) {
-        self.bar = bar
+    public init(@ViewBuilder bar: () -> Bar, @ViewBuilder page: () -> Page) {
+        self.bar = bar()
         self.page = page()
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            bar(reportedEdge.map { $0 - columnStart } ?? DesignTokens.WindowBar.defaultContentEdge)
+            bar
                 .frame(height: DesignTokens.WindowBar.height)
                 .zIndex(1)
             page
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .onPreferenceChange(PageContentEdgeKey.self) { reportedEdge = $0?.edge }
         }
-        .onGeometryChange(for: Double.self) { Double($0.frame(in: .global).minX) } action: { columnStart = $0 }
-    }
-}
-
-/// Who names a page's content edge: the page itself, or a control bar at its top. The page's own edge wins.
-public enum PageContentEdgeSource: Int, Comparable, Sendable {
-    case controlBar
-    case page
-
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-}
-
-/// One content edge a shown view names, in the window's space.
-struct PageContentEdge: Equatable {
-    let source: PageContentEdgeSource
-    let edge: Double
-}
-
-/// The page's content edge as the window bar reads it (SY-46). It is a preference, so a view that goes away takes its
-/// edge with it and nothing has to clear it. When the shown views name several edges, the page's own edge wins over a
-/// control bar's, and among edges from the same source the first in the page's order (from the top) wins; nil when no
-/// shown view names one.
-struct PageContentEdgeKey: PreferenceKey {
-    static let defaultValue: PageContentEdge? = nil
-
-    static func reduce(value: inout PageContentEdge?, nextValue: () -> PageContentEdge?) {
-        guard let next = nextValue() else { return }
-        if let current = value, current.source >= next.source { return }
-        value = next
-    }
-}
-
-/// Names the leading edge of the view it modifies, in the window's space, while it is shown.
-private struct PageContentEdgeReporter: ViewModifier {
-    let source: PageContentEdgeSource
-    @State private var edge: Double?
-
-    func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: Double.self) { Double($0.frame(in: .global).minX) } action: {
-                edge = $0
-            }
-            .preference(key: PageContentEdgeKey.self, value: edge.map { PageContentEdge(source: source, edge: $0) })
-    }
-}
-
-extension View {
-    /// Names this view's leading edge as the page's content edge: the window bar's sidebar toggle starts its glyph
-    /// there (SY-46). A control bar names it as `.controlBar`, which a page's own edge overrides.
-    public func pageContentEdge(_ source: PageContentEdgeSource = .page) -> some View {
-        modifier(PageContentEdgeReporter(source: source))
     }
 }
 
