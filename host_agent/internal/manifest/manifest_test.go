@@ -69,6 +69,7 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		AgentVersion: "0.1.0",
 		AgentDigest:  "5f2b000000000000000000000000000000000000000000000000000000000000",
 		AgentArch:    "amd64",
+		HostCommands: true,
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {

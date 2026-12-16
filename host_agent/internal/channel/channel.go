@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -215,6 +216,62 @@ func (c *Client) ImagePullCredential(ctx context.Context, runID string) (sandbox
 // it out and holds the runs that need a pull until a person replaces it.
 func (c *Client) RefuseImagePullCredential(ctx context.Context, runID, setAt string) error {
 	return c.do(ctx, http.MethodPost, "/image_pull_credential/refused", map[string]string{"run_id": runID, "set_at": setAt}, true, nil)
+}
+
+// HostCommandInput is the next of a host command's standard input: Data from the offset asked for
+// (none when there was none in time) and whether its end comes right after it.
+type HostCommandInput struct {
+	Data []byte `json:"data"`
+	End  bool   `json:"end"`
+}
+
+// HostCommandOutput is one piece of a host command's output: its number, from 1, and its stream
+// ("stdout" or "stderr").
+type HostCommandOutput struct {
+	Number int64  `json:"number"`
+	Stream string `json:"stream"`
+	Data   []byte `json:"data"`
+}
+
+// ClaimHostCommand takes the command of session sessionID to run, once: the same claim is taken again
+// (an answer that was lost), another is refused (409).
+func (c *Client) ClaimHostCommand(ctx context.Context, sessionID, claim string) error {
+	return c.do(ctx, http.MethodPost, hostCommandPath(sessionID, "claim"), map[string]string{"claim": claim}, true, nil)
+}
+
+// HostCommandInput is the command's standard input from offset, waited for a few seconds. Asking from
+// an offset says all before it was taken.
+func (c *Client) HostCommandInput(ctx context.Context, sessionID string, offset int64) (HostCommandInput, error) {
+	var input HostCommandInput
+	err := c.do(ctx, http.MethodGet, hostCommandPath(sessionID, "input")+"?offset="+strconv.FormatInt(offset, 10), nil, true, &input)
+	return input, err
+}
+
+// SendHostCommandOutput gives Symphony one piece of the command's output; 503 while it has no room for it.
+func (c *Client) SendHostCommandOutput(ctx context.Context, sessionID string, output HostCommandOutput) error {
+	return c.do(ctx, http.MethodPost, hostCommandPath(sessionID, "output"), output, true, nil)
+}
+
+// HostCommandStopAsked is whether the command must end, waited for a few seconds.
+func (c *Client) HostCommandStopAsked(ctx context.Context, sessionID string) (bool, error) {
+	var answer struct {
+		Stop bool `json:"stop"`
+	}
+	err := c.do(ctx, http.MethodGet, hostCommandPath(sessionID, "stop"), nil, true, &answer)
+	return answer.Stop, err
+}
+
+// EndHostCommand tells Symphony the command ended, and why when it did not end by itself.
+func (c *Client) EndHostCommand(ctx context.Context, sessionID string, exitStatus int, cause string) error {
+	body := struct {
+		ExitStatus int    `json:"exit_status"`
+		Cause      string `json:"cause,omitempty"`
+	}{exitStatus, cause}
+	return c.do(ctx, http.MethodPost, hostCommandPath(sessionID, "end"), body, true, nil)
+}
+
+func hostCommandPath(sessionID, part string) string {
+	return "/host_commands/" + url.PathEscape(sessionID) + "/" + part
 }
 
 // Runner writes the tarball of the runner release of tree for platform (linux-amd64, linux-arm64,
