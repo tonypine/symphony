@@ -121,8 +121,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   defp refusal_text(:too_large), do: "it is larger than a ticket's file may be"
   defp refusal_text(:unsupported_mime), do: "its bytes are not of a type the ticket keeps"
   defp refusal_text(reason) when is_binary(reason), do: reason
-  defp refusal_text(reason) when is_atom(reason), do: to_string(:file.format_error(reason))
-  defp refusal_text(reason), do: inspect(reason)
+  defp refusal_text(reason), do: to_string(:file.format_error(reason))
 
   defp evidence_bytes(%{bytes: bytes}), do: {:ok, bytes}
   defp evidence_bytes(%{lost: why}), do: {:error, why}

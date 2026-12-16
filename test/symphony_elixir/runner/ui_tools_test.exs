@@ -320,6 +320,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_stopped, true, _state} = call!(state, "ui_stop_app")
   end
 
+  test "an app whose adapter reads no logs is reused all the same", context do
+    no_logs = FakeAdapter.capabilities(%{"ui_logs" => %{"status" => "unsupported", "reason" => "the platform keeps none"}})
+    state = new_state(context, [web("App")], %{"App" => fixture(context, capabilities: no_logs)})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    assert {%{"reused" => true}, true, _state} = call!(state, "ui_start_app", %{"product" => "App"})
+  end
+
   test "an app that shows one of its own catalog's entries is not the one a start asks for", context do
     {_fake, state} = started(context, web("Web", catalog: %Catalog{kind: :storybook}))
     {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))

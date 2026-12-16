@@ -854,6 +854,11 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
+  defp await_redraw_after_wait(state, entry, pictures, deadline) do
+    Process.sleep(state.wait_poll_ms)
+    await_redraw(state, entry, pictures, deadline)
+  end
+
   defp await_redraw(state, entry, {before, last, result}, deadline) do
     late? = System.monotonic_time(:millisecond) >= deadline
 
@@ -864,7 +869,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       cond do
         redrawn? and not UiRedraw.differ?(last, now) -> {:ok, state}
         late? -> {{:error, "app_not_redrawn", not_redrawn(state, entry, result, redrawn?)}, state}
-        true -> Process.sleep(state.wait_poll_ms) && await_redraw(state, entry, {before, now, result}, deadline)
+        true -> await_redraw_after_wait(state, entry, {before, now, result}, deadline)
       end
     end
   end
@@ -905,8 +910,11 @@ defmodule SymphonyElixir.Runner.UiTools do
       path = Path.join(state.evidence_directory, picture)
       bring_back(entry, path, picture)
 
-      case File.read(path) do
-        {:ok, bytes} -> File.rm(path) && {{:ok, bytes}, state}
+      picture_read = File.read(path)
+      _removed = File.rm(path)
+
+      case picture_read do
+        {:ok, bytes} -> {{:ok, bytes}, state}
         {:error, reason} -> unreadable_picture(state, entry, reason)
       end
     end
@@ -1412,13 +1420,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp desktop_environment(_state, _product), do: nil
 
   defp workspace_value(state, value) do
-    with {:ok, relative} <- workspace_path(value, "value"),
-         path = Path.join(state.workspace, relative),
-         true <- File.exists?(path) do
-      path
-    else
-      _not_a_workspace_path -> value
-    end
+    path = Path.join(state.workspace, value)
+    in_workspace? = value != "" and Path.type(value) == :relative and ".." not in Path.split(value)
+    if in_workspace? and File.exists?(path), do: path, else: value
   end
 
   defp build_artifacts(state, %{app: %{builds: builds}}) do
@@ -2077,14 +2081,6 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp evidence_path(_state, _path), do: {:error, "invalid_params", "path must be a path inside the pass's evidence folder"}
-
-  defp workspace_path(path, field) when is_binary(path) and path != "" do
-    if Path.type(path) == :relative and ".." not in Path.split(path),
-      do: {:ok, path},
-      else: {:error, "invalid_params", "#{field} must be a path inside the workspace: #{path}"}
-  end
-
-  defp workspace_path(_path, field), do: {:error, "invalid_params", "#{field} must be a path inside the workspace"}
 
   ## Tool specs
 

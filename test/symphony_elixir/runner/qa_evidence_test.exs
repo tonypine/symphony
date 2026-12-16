@@ -21,6 +21,12 @@ defmodule SymphonyElixir.Runner.QaEvidenceTest do
     refute File.exists?(folder)
   end
 
+  test "a prompt names the folder by its marker, filled wherever it stands", %{folder: folder} do
+    marker = "{{#{QaEvidence.marker_name()}}}"
+    spec = %{"description" => "Write in #{marker}/", "required" => ["path", marker], "limit" => 1}
+    assert QaEvidence.fill_prompt(spec, folder) == %{"description" => "Write in #{folder}/", "required" => ["path", folder], "limit" => 1}
+  end
+
   test "a folder that cannot be removed is logged with why", %{folder: folder, root: root} do
     File.mkdir_p!(folder)
     File.chmod!(root, 0o500)
