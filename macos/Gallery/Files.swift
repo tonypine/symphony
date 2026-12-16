@@ -1,11 +1,11 @@
-// Where the gallery reads the committed fixtures its stories are drawn from, and the shared files `--check` lists.
+// Where the gallery reads the committed fixtures its stories are drawn from.
 //
 // In a checkout that is the source tree itself, found from this file's place in it (`#filePath`). A built gallery
 // that travels without the checkout (the QA build, a test's copy) carries a copy of what it reads, staged by
 // `make gallery-resources` into a folder named `GalleryResources` beside the helper or in the bundle's Resources
 // (`Contents/Resources/GalleryResources` for the helper at `Contents/Helpers/SymphonyGallery`). The copy keeps the
-// checkout's layout (`macos/Tests/Fixtures/…`, `test/fixtures/api/…`, `macos/Sources/SymphonyBarUI/…`), so every story
-// reads the same path under either root. A copy, when there is one, wins: a build that carries one reads nothing else.
+// checkout's layout (`macos/Tests/Fixtures/…`, `test/fixtures/api/…`), so every story reads the same path under either
+// root. A copy, when there is one, wins: a build that carries one reads nothing else.
 import Foundation
 
 enum GalleryFiles {

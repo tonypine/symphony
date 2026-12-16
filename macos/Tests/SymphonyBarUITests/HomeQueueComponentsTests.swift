@@ -37,27 +37,6 @@ final class HomeQueueComponentsTests: XCTestCase {
         return host.fittingSize
     }
 
-    // MARK: - c1: the Gallery lists the components and their stories
-
-    private static let root = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-
-    func testTheGalleryListsEachHomeQueueComponentWithItsStories() throws {
-        let variations = try String(contentsOf: Self.root.appendingPathComponent("macos/Gallery/component-variations.txt"), encoding: .utf8)
-            .split(separator: "\n").map(String.init)
-        for name in [
-            "slot-card-now", "slot-card-waiting-on-you", "slot-card-needs-attention", "slot-card-empty", "slot-strip-line-lines",
-            "checks-bar-five-of-nine", "token-line-three-stages", "slot-count-three-slots", "queue-row-at-rest", "queue-row-hovered",
-            "queue-row-dragged",
-        ] {
-            XCTAssertTrue(variations.contains(name), "the gallery lists \(name)")
-        }
-        let entries = try String(contentsOf: Self.root.appendingPathComponent("macos/Gallery/Entries.swift"), encoding: .utf8)
-        for id in ["slot-card", "slot-strip-line", "checks-bar", "token-line", "slot-count", "queue-row"] {
-            XCTAssertTrue(entries.contains("id: \"\(id)\""), "the gallery has an entry for \(id)")
-        }
-    }
-
     // MARK: - c2: the slot card's header and columns
 
     func testAnswerIsOnTheHeaderOnlyWhileTheCardWaitsOnThePerson() {

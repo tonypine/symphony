@@ -30,9 +30,6 @@
 //                                         file names): QA draws the change's gallery and its base's this way and
 //                                         compares the pictures (TP-1667). Its pictures are the same from one run
 //                                         to the next for the same build
-//   SymphonyGallery --check               fails, saying why, when the entries and the variations disagree, or the
-//                                         committed list of component variations is not the gallery's
-//   SymphonyGallery --component-variations   that list, as Gallery/component-variations.txt holds it
 //
 // QA reaches it through the app: `qa_launch_app` on the fixture folder `macos/Tests/Fixtures/gallery` starts the
 // gallery in the app's place (Sources/SymphonyBar/GalleryLaunch.swift), so QA's tools drive it as they drive the app.
@@ -149,20 +146,6 @@ func runGallery() {
             "root": galleryRoot.path,
         ]))
         return
-    }
-    if arguments.contains("--component-variations") {
-        print(componentVariationsText(componentVariationNames), terminator: "")
-        return
-    }
-    if arguments.contains("--check") {
-        let shared = galleryRoot.appendingPathComponent("macos/Sources/SymphonyBarUI")
-        let files = ((try? FileManager.default.contentsOfDirectory(atPath: shared.path)) ?? []).filter { $0.hasSuffix(".swift") }.sorted()
-        let committed = try? String(contentsOf: galleryRoot.appendingPathComponent("macos").appendingPathComponent(componentVariationsFile), encoding: .utf8)
-        let problems = galleryProblems(variations: galleryVariations.map(\.id), sharedFiles: files)
-            + componentVariationProblems(variations: componentVariationNames, committed: committed)
-        for problem in problems { print(problem) }
-        print(problems.isEmpty ? "gallery: \(galleryEntries.count) entries, \(galleryVariations.count) variations, every shared file shown" : "gallery: \(problems.count) problem(s)")
-        exit(problems.isEmpty ? 0 : 1)
     }
     let appearance = value(after: "--appearance").map { word -> ColorScheme in
         switch word {

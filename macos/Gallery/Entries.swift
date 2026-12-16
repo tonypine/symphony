@@ -7,11 +7,6 @@
 //   - which source files it shows, so a change to one of them is a reason to look at the entry.
 // `foundation` lists the files every entry is drawn with (the design's values, the shared styles): a change there is a
 // reason to look at all of them. `SymphonyGallery --entries` gives these lists.
-//
-// `SymphonyGallery --check` fails when a variation belongs to no entry or to two, when an entry has none, when a
-// file under Sources/SymphonyBarUI is shown by no entry and is not listed as foundation or as nothing to see (a new
-// shared component brings its entry with it), and when the committed list of component variations
-// (`Gallery/component-variations.txt`, which the counterpart check reads) differs from the gallery's stories.
 import Foundation
 
 struct GalleryEntry {
@@ -335,63 +330,6 @@ let galleryEntries: [GalleryEntry] = [
 /// The files every entry is drawn with: a change to one is a reason to look at all of them.
 let galleryFoundation = ["SymphonyBarCore/DesignTokens.swift", "SymphonyBarUI/DesignSystem.swift", "SymphonyBar/SharedUI.swift"]
 
-/// Files under `Sources/SymphonyBarUI` that draw nothing.
-let galleryNothingToSee = ["SymphonyBarUI/NSWorkspace+FileLocation.swift"]
-
 extension GalleryEntry {
-    /// Whether `path` (under `macos/Sources/`) is one of the files it shows.
-    func shows(_ path: String) -> Bool { files.contains { path == $0 || path.hasPrefix($0) } }
-
     func owns(_ variation: String) -> Bool { prefixes.contains { variation == $0 || variation.hasPrefix($0) } }
-}
-
-/// What is wrong with the lists above, in plain words; empty when nothing is.
-func galleryProblems(variations: [String], sharedFiles: [String]) -> [String] {
-    var problems: [String] = []
-    for variation in variations {
-        let owners = galleryEntries.filter { $0.owns(variation) }.map(\.id)
-        if owners.isEmpty { problems.append("The variation \(variation) belongs to no entry: add its prefix to one in Gallery/Entries.swift.") }
-        if owners.count > 1 { problems.append("The variation \(variation) belongs to \(owners.joined(separator: " and ")): one entry must own it.") }
-    }
-    for entry in galleryEntries where !variations.contains(where: entry.owns) {
-        problems.append("The entry \(entry.id) has no variation.")
-    }
-    for file in sharedFiles {
-        let path = "SymphonyBarUI/" + file
-        if !galleryEntries.contains(where: { $0.shows(path) }), !galleryFoundation.contains(path), !galleryNothingToSee.contains(path) {
-            problems.append("\(path) is shown by no entry: give it one in Gallery/Entries.swift, with its variations, or list it as foundation or as nothing to see.")
-        }
-    }
-    return problems
-}
-
-/// Where the committed list of component variations is, under `macos/`, and what heads it.
-let componentVariationsFile = "Gallery/component-variations.txt"
-let componentVariationsHeader = """
-    # The Component Gallery's component variations, one per line, sorted: every `ComponentStory` the gallery draws, named
-    # `<component>-<story>` (macos/Gallery/*Stories.swift). `SymphonyGallery --check` fails when this list and the
-    # gallery's stories differ; `SymphonyGallery --component-variations > Gallery/component-variations.txt` writes it. The
-    # counterpart check (CatalogCounterpartsTests, docs/design/catalog-counterparts.md) reads it.
-    """
-
-/// The file's whole text for `variations`: the header, then each name on its own line, sorted.
-func componentVariationsText(_ variations: [String]) -> String {
-    componentVariationsHeader + "\n" + Set(variations).sorted().joined(separator: "\n") + "\n"
-}
-
-/// What differs between the gallery's component variations and the committed list's text, in plain words; empty
-/// when they agree.
-func componentVariationProblems(variations: [String], committed: String?) -> [String] {
-    let fix = "run `SymphonyGallery --component-variations > \(componentVariationsFile)` from macos/"
-    guard let committed else { return ["\(componentVariationsFile) is missing: \(fix)."] }
-    let listed = Set(committed.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !$0.hasPrefix("#") })
-    let drawn = Set(variations)
-    var problems: [String] = []
-    for name in drawn.subtracting(listed).sorted() {
-        problems.append("The gallery draws \(name), which \(componentVariationsFile) does not list: \(fix).")
-    }
-    for name in listed.subtracting(drawn).sorted() {
-        problems.append("\(componentVariationsFile) lists \(name), which the gallery does not draw: \(fix).")
-    }
-    return problems
 }

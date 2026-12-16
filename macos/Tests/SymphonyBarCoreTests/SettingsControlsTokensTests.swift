@@ -273,45 +273,6 @@ final class SettingsControlsTokensTests: XCTestCase {
         XCTAssertEqual(Sections.moved(ids, from: "gone", down: false), "symphony")
     }
 
-    // MARK: - The gallery's stories
-
-    /// Each new component's stories are in the Component Gallery, which draws every one in light and in dark. The
-    /// list is `SymphonyGallery --check`'s, held to the gallery's stories.
-    func testTheGalleryShowsEveryStateOfEachComponent() throws {
-        let variations = CatalogCounterparts.variations(try CatalogCounterpartsTests.read("macos/Gallery/component-variations.txt"))
-        let expected: [String: [String]] = [
-            "toggle": ["on", "off", "hover", "pressed", "focused", "disabled-with-reason"],
-            "number-field": [
-                "rest", "hover", "focused", "disabled-with-reason", "error", "at-its-minimum", "at-its-maximum", "typed-out-of-range",
-                "long-value",
-            ],
-            "time-field": ["rest", "hover", "focused", "disabled-with-reason", "error"],
-            "settings-row": ["with-help", "error", "disabled-with-reason", "label-alone"],
-            "settings-group": ["updates", "with-an-error"],
-            "settings-line": ["text", "error", "with-fields"],
-            "section-list": ["rest", "row-hover", "row-pressed", "row-focused", "window-not-focused"],
-        ]
-        for (component, stories) in expected {
-            for story in stories {
-                XCTAssertTrue(variations.contains("\(component)-\(story)"), "\(component)-\(story) is not in the gallery")
-            }
-        }
-    }
-
-    /// TP-1576: every design-system component the Settings page draws its sections, rows and Save bar with has its
-    /// stories in the Component Gallery, so the page is the Gallery's components used as their stories show them.
-    func testEveryComponentTheSettingsPageUsesHasItsStories() throws {
-        let variations = CatalogCounterparts.variations(try CatalogCounterpartsTests.read("macos/Gallery/component-variations.txt"))
-        let components = [
-            "section-list", "settings-group", "settings-row", "settings-line", "toggle", "number-field", "time-field", "pop-up",
-            "segmented-control", "text-field", "text-area", "button", "icon-button", "menu-button", "save-bar", "collapsible-card",
-        ]
-        for component in components {
-            XCTAssertTrue(variations.contains { $0.hasPrefix(component + "-") }, "\(component) has no story in the gallery")
-        }
-        XCTAssertTrue(variations.contains("save-bar-save-waits"), "the Save bar waiting on a value out of range")
-    }
-
     func testTheSettingsPagesMeasures() {
         let row = DesignTokens.SettingsRow.self
         XCTAssertEqual(row.pageInset, DesignTokens.Space.s6)

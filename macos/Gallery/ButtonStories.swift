@@ -37,10 +37,6 @@ var allComponentStories: [ComponentStory] {
         + runConversationStories
 }
 
-/// The component stories' variation names, as `Gallery/component-variations.txt` lists them.
-@MainActor
-var componentVariationNames: [String] { allComponentStories.map { "\($0.component)-\($0.id)" } }
-
 /// The catalog's glyph names as SF Symbols.
 let catalogGlyphs = [
     "play": "play.fill", "stop": "stop.fill", "refresh": "arrow.clockwise", "pr": "arrow.triangle.pull", "plus": "plus",

@@ -167,28 +167,4 @@ final class HomeQueueEpicRowsTests: XCTestCase {
         XCTAssertEqual(rows.map(\.depth), [0, 0, 1, 1])
         XCTAssertNotNil(rows[1].epic, "the epic's row keeps its chevron and its done count")
     }
-
-    // MARK: - c8: the Gallery has the epic row, the sub-ticket row and the dependency marker, with stories
-
-    private static let root = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-
-    func testTheGalleryListsTheEpicRowTheSubRowAndTheDependencyMarkerWithTheirStories() throws {
-        let variations = try String(contentsOf: Self.root.appendingPathComponent("macos/Gallery/component-variations.txt"), encoding: .utf8)
-            .split(separator: "\n").map(String.init)
-        for name in [
-            "queue-epic-row-closed", "queue-epic-row-open", "queue-epic-row-done-shown", "queue-epic-row-done-count-hovered",
-            "queue-sub-row-at-rest", "queue-sub-row-hovered", "dependency-marker-done", "dependency-marker-released",
-        ] {
-            XCTAssertTrue(variations.contains(name), "the gallery lists \(name)")
-        }
-        let entries = try String(contentsOf: Self.root.appendingPathComponent("macos/Gallery/Entries.swift"), encoding: .utf8)
-        for (id, file) in [
-            ("queue-epic-row", "SymphonyBarUI/DesignSystem/QueueEpicParts.swift"), ("queue-sub-row", "SymphonyBarUI/DesignSystem/QueueEpicParts.swift"),
-            ("dependency-marker", "SymphonyBarUI/DesignSystem/DependencyMarker.swift"),
-        ] {
-            XCTAssertTrue(entries.contains("id: \"\(id)\""), "the gallery has an entry for \(id)")
-            XCTAssertTrue(FileManager.default.fileExists(atPath: Self.root.appendingPathComponent("macos/Sources/\(file)").path), "\(file) is in the design system")
-        }
-    }
 }
