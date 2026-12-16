@@ -676,17 +676,16 @@ defmodule SymphonyElixir.Conductor.Answer do
       shape: one_of(plan, "shape", @plan_shapes, "plan"),
       summary: required_text(plan, "summary", @plan_summary_max, "plan"),
       text: required_whole(plan, "text", @plan_text_max, "plan"),
-      checks: plan_checks(Map.get(plan, "checks"), qa_setting?),
+      checks: entries(Map.get(plan, "checks"), "plan.checks", TicketPlan.max_checks(), &check(&1, &2, qa_setting?)),
       size: plan_size(Map.get(plan, "size")),
       limits: limits(Map.get(plan, "limits")),
-      parts: plan_parts(Map.get(plan, "parts"))
+      outcome: with_outcome(Map.get(plan, "checks")),
+      parts: plan_parts(Map.get(plan, "parts")),
+      sub_tickets: if(plan["shape"] in @plan_shapes, do: sub_tickets(Map.get(plan, "sub_tickets"), plan["shape"], mode), else: {:ok, nil})
     ]
 
-    with {:ok, read} <- all_read(reads),
-         {:ok, sub_tickets} <- sub_tickets(Map.get(plan, "sub_tickets"), read.shape, mode) do
-      read = Map.put(read, :layers, plan_layers(Map.get(plan, "layers")))
-      plan = put_text(read, :reason, plan, @reason_max, "plan")
-      {:ok, if(sub_tickets, do: Map.put(plan, :sub_tickets, sub_tickets), else: plan)}
+    with {:ok, read} <- all_read(reads) do
+      {:ok, read |> Map.put(:layers, plan_layers(Map.get(plan, "layers"))) |> put_text(:reason, plan, @reason_max, "plan")}
     end
   end
 
@@ -735,16 +734,14 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp limit(_limit, where), do: {:error, "`#{where}` must be an object with its `statement` and `because`"}
 
-  defp plan_checks(checks, qa_setting?) do
-    with {:ok, checks} <- entries(checks, "plan.checks", TicketPlan.max_checks(), &check(&1, &2, qa_setting?)),
-         :ok <- with_outcome(checks),
-         do: {:ok, checks}
+  # A check kept by its `id` may leave out its kind: `SymphonyElixir.TicketPlan.write/4` then knows it.
+  defp with_outcome([_ | _] = checks) do
+    if Enum.any?(checks, &(not is_map(&1) or &1["kind"] not in @check_kinds or &1["kind"] == "outcome")),
+      do: {:ok, nil},
+      else: {:error, "`plan.checks` holds no check of kind `outcome`"}
   end
 
-  # A check kept by its `id` may leave out its kind: `SymphonyElixir.TicketPlan.write/4` then knows it.
-  defp with_outcome(checks) do
-    if Enum.any?(checks, &(Map.get(&1, :kind, "outcome") == "outcome")), do: :ok, else: {:error, "`plan.checks` holds no check of kind `outcome`"}
-  end
+  defp with_outcome(_none), do: {:ok, nil}
 
   defp plan_size(%{"tokens" => tokens, "runs" => runs}) when is_integer(tokens) and tokens >= 0 and is_integer(runs) and runs >= 0,
     do: {:ok, %{tokens: tokens, runs: runs}}
@@ -764,7 +761,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       texts: whole_texts(check, @check_texts, where),
       state: whole_text(check, "needs", @check_walk_max, where),
       walked: walkable(check, type, where),
-      searched: searched(Map.put_new(check, "search", nil), type, where),
+      searched: searched(check, type, where),
       placed: placed(check, type, where, qa_setting? or not kept?),
       driven: driven(check, type, where)
     ]
@@ -804,22 +801,20 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   # A `removed` check names what Symphony searches the repository for, one line of literal text,
   # and may name the path it searches under. One that stands may leave out the text (`kept?/1`).
-  defp searched(%{"id" => id, "search" => nil} = check, "removed", where) when is_binary(id) do
-    with {:ok, path} <- search_path(Map.get(check, "path"), where), do: {:ok, put_present(%{}, :path, path)}
-  end
-
   defp searched(check, "removed", where) do
-    with {:ok, search} when is_binary(search) <- whole_text(check, "search", @check_search_max, where),
-         false <- String.contains?(search, ["\n", "\r"]),
-         {:ok, path} <- search_path(Map.get(check, "path"), where) do
-      {:ok, put_present(%{search: search}, :path, path)}
-    else
-      {:error, _reason} = error -> error
-      _no_line -> {:error, "`#{where}.search` must be one line of text: a `removed` check names what Symphony searches the repository for"}
-    end
+    search = if kept?(check) and is_nil(check["search"]), do: {:ok, nil}, else: search_line(check, where)
+    all_read(search: search, path: search_path(Map.get(check, "path"), where))
   end
 
   defp searched(_check, _type, _where), do: {:ok, %{}}
+
+  defp search_line(check, where) do
+    with {:ok, search} <- whole_text(check, "search", @check_search_max, where) do
+      if is_nil(search) or String.contains?(search, ["\n", "\r"]),
+        do: {:error, "`#{where}.search` must be one line of text: a `removed` check names what Symphony searches the repository for"},
+        else: {:ok, search}
+    end
+  end
 
   defp search_path(nil, _where), do: {:ok, nil}
 
@@ -830,9 +825,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   # The client of the map a QA check drives (`part`) and its `platform`, as given: whether the map
   # holds them is `SymphonyElixir.TicketPlan.write/4`'s to check.
   defp driven(check, "qa_step", where) do
-    with {:ok, part} <- whole_text(check, "part", @part_max, where),
-         {:ok, platform} <- platform(Map.get(check, "platform"), where),
-         do: {:ok, %{} |> put_present(:part, part) |> put_present(:platform, platform)}
+    all_read(part: whole_text(check, "part", @part_max, where), platform: platform(Map.get(check, "platform"), where))
   end
 
   defp driven(_check, _type, _where), do: {:ok, %{}}
@@ -1095,14 +1088,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   # The texts `fields` name (each with its limit) that the map holds, under their names.
-  defp whole_texts(map, fields, where) do
-    Enum.reduce_while(fields, {:ok, %{}}, fn {field, max}, {:ok, texts} ->
-      case whole_text(map, Atom.to_string(field), max, where) do
-        {:ok, text} -> {:cont, {:ok, put_present(texts, field, text)}}
-        {:error, _why} = refused -> {:halt, refused}
-      end
-    end)
-  end
+  defp whole_texts(map, fields, where), do: all_read(for {field, max} <- fields, do: {field, whole_text(map, Atom.to_string(field), max, where)})
 
   # A text an agent builds from or Symphony matches: over its limit it is refused, never cut.
   defp whole_text(map, field, max, where) do

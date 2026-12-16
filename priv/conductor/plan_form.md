@@ -22,12 +22,14 @@ The form of a plan:
      "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
      "part": "<the client of the repository's map it drives>", "platform": "<one of that client's platforms>"}
   ],
+  "limits": [{"statement": "<what cannot be proved before the delivery>", "because": "<the delivery that makes it so>"}],
   "size": {"tokens": <whole number>, "runs": <whole number>}
 }
 
 `parts` is read when the facts hold a `map`. The plan keeps the `parts` the facts show on it when
 you leave them out; when they show none, the plan was written before plans named them, and you name
-them. A new check names its `window` and its `appearance`, for neither has a default: take the size
+them. It keeps its `limits` the same way; `[]` says there are none. A `setting` is always given
+whole, on a check you keep too. A new check names its `window` and its `appearance`, for neither has a default: take the size
 from the `window_sizes` its client's part lists on the `map` (its `minimum` unless the check is
 about another), and the appearance from that part's `appearances`. A client that lists no
 `appearances` takes none, and a phone takes no `window`. A new QA check gives its

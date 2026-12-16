@@ -470,6 +470,11 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
         assert all =~ "`plan.#{field}` ", "#{field} is not named in: #{all}"
       end
 
+      long = String.duplicate("a", 401)
+      walked = Map.merge(Enum.at(@plan["checks"], 1), %{"action" => long, "expect" => long, "part" => String.duplicate("p", 200), "platform" => "tv"})
+      assert {:error, all} = plan(%{"checks" => [%{check | "kind" => "evidence"}, walked], "shape" => "split"})
+      for field <- ~w(checks[2].action checks[2].expect checks[2].part checks[2].platform checks sub_tickets), do: assert(all =~ "`plan.#{field}` ", "#{field} is not named in: #{all}")
+
       assert grooming(%{"plan" => "single"}) == {:error, "`plan` must be an object"}
       assert Answer.layers() == ~w(screen gallery api logic config tests tooling docs)
     end

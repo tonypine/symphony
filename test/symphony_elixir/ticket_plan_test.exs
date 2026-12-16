@@ -518,11 +518,40 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert {:ok, _v2} = rewrite([%{id: "c1", type: "test", proof: "test"}, %{id: "c2", type: "removed", proof: "search"}])
       assert TicketPlan.current(@issue_id).checks == before
 
-      lacks = fn id, name -> "check #{id} has no `#{name}`: only a check kept by its `id` and its `type` may leave it out" end
-      refused = fn id -> {:error, {:invalid_plan, [lacks.(id, "kind"), lacks.(id, "statement")]}} end
-      assert rewrite([clear, %{id: "c9", type: "test", proof: "test"}]) == refused.("c3")
-      assert rewrite([%{id: "c1", type: "removed", proof: "search", search: "Bar"}]) == refused.("c1")
+      # What it lacks is said with everything else that is wrong.
+      unknown = %{id: "c9", type: "qa_step", proof: "qa"}
+      assert {:error, {:invalid_plan, reasons}} = rewrite([clear, unknown])
+      assert reasons == ["the plan holds no check c9, so it is a new one, c3: it says its `kind` and its `statement`", "QA check c3 has no action", "QA check c3 has no expect"]
+      assert rewrite([clear, Map.delete(%{unknown | type: "test"}, :id)]) == {:error, {:invalid_plan, ["check c3 is new: it says its `kind` and its `statement`"]}}
+      retyped = %{id: "c1", type: "removed", proof: "search", search: "Bar", kind: "outcome"}
+      assert rewrite([retyped]) == {:error, {:invalid_plan, ["check c1 is given another type: it says its `statement`"]}}
       assert rewrite([%{id: "c2", type: "removed", proof: "search"}]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
+    end
+
+    test "given another type, says what that type asks of a new check" do
+      {:ok, _v1} = rewrite([%{id: "c1", kind: "outcome", statement: "The bar is clear.", type: "test", proof: "test"}])
+      retyped = [Map.put(Map.drop(@walked, [:state, :size, :story]), :id, "c1")]
+      plan = %{@plan | checks: retyped}
+      assert {:error, {:invalid_plan, reasons}} = TicketPlan.write(@repo_key, @issue_id, plan, change_outcomes: true, qa_setting: true)
+      assert reasons == ["QA check c1 has no setting", "QA check c1 has no walked_on"]
+    end
+
+    test "of the kind `qa`, from before types, is kept as evidence: it is no outcome" do
+      clear = %{id: "c1", kind: "outcome", statement: "The bar is clear.", proof: "test"}
+      {:ok, _v1} = rewrite([clear, %{id: "c2", kind: "qa", statement: "It looks right.", proof: "qa", action: "Look", expect: "Clear"}])
+      bare = %{id: "c2", type: "qa_step", proof: "qa"}
+      assert rewrite([bare]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
+      assert {:ok, _v2} = rewrite([clear, bare])
+      assert [_c1, %{kind: "evidence", action: "Look"}] = TicketPlan.current(@issue_id).checks
+    end
+
+    test "in a draft, is kept the same way, and a draft with no outcome or an unstated check is refused" do
+      draft = fn checks -> TicketPlan.draft(@repo_key, @issue_id, Map.merge(@plan, %{checks: checks, began_at: "2026-12-16T00:00:00Z"}), []) end
+      clear = %{kind: "outcome", statement: "The bar is clear.", type: "test", proof: "test"}
+      assert draft.([%{id: "c1", statement: "It works.", type: "test", proof: "test"}]) == {:error, {:invalid_plan, ["check c1 is given another type: it says its `kind`"]}}
+      {:ok, _first} = draft.([clear, %{clear | kind: "evidence", statement: "It builds."}])
+      assert draft.([%{id: "c2", type: "test", proof: "test"}]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
+      assert {:ok, _second} = draft.([%{id: "c1", type: "test", proof: "test"}])
     end
 
     test "keeps where it is seen when it is reworded or judged by the design instead, and its client's platform with the client" do
