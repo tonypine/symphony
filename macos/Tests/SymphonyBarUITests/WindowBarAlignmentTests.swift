@@ -176,7 +176,12 @@ final class WindowBarAlignmentTests: XCTestCase {
         let glyph = try XCTUnwrap(glyph(rep, scale: scale), "no toggle drawn")
         let headings = try XCTUnwrap(firstInk(rep, scale: scale, from: Self.sidebar + 2, rows: Self.contentRows), "Home drew nothing")
         let centred = Self.sidebar + (column - CGFloat(DesignTokens.Layout.homeMaxWidth)) / 2 + CGFloat(DesignTokens.Page.inset)
-        XCTAssertEqual(headings, centred, accuracy: 1.5, "Home's column is centred in the container, its sections at the padding inside it")
+        // A host that shows scrollers always (a CI machine with no trackpad) gives the column up to half a scroller's width
+        // more or less than one with overlay scrollers, so the centring is judged to that much.
+        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        XCTAssertEqual(
+            headings, centred, accuracy: 1.5 + scroller / 2 + 1, "Home's column is centred in the container, its sections at the padding inside it"
+        )
         XCTAssertEqual(glyph, Self.padding, accuracy: 1.5, "the bar never follows the centred column")
         XCTAssertGreaterThan(headings - glyph, 100, "Home's headings start well right of the toggle")
     }
