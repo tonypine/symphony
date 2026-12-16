@@ -30,7 +30,7 @@ Only sub-tickets that have not ended (not Done, not Canceled) change; an operati
 ended, or on a ticket that is not a sub-ticket of this one, is not carried out, and you are told.
 
 `plan`: null, or this ticket's whole plan written again (`reason`, `shape`, `layers`, `summary`,
-`text`, `checks`, `size`, as a plan is written), recorded as its next version. It never lists the
+`text`, `parts`, `checks`, `size`, as a plan is written), recorded as its next version. It never lists the
 sub-tickets: Symphony keeps that list, and only `tree` changes it. Keep the `id` of every check
 that still stands, give a new check no `id`, and change an outcome only with the `reason` that says why.
 {{plan_rule}}

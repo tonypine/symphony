@@ -48,8 +48,10 @@ defmodule SymphonyElixir.Conductor.Answer do
       `proof` is the type's (`SymphonyElixir.CheckType.proof/1`). A `removed` check also gives
       the text to `search` for (one line, at most 200) and may give the repo-relative `path` to
       search under; a `qa_step` check
-      also the `action` and what to `expect`, and any check may say the app `state` it needs (each
-      at most 400), the `size` it is walked at (`normal`, `wide`) and a Gallery `story`. A `qa_step` check also says, in fixed shapes read as data, where it is
+      also the `action` and what to `expect`, and any check may say the app state it `needs` (stored as its `state`; each
+      at most 400), the `size` it is walked at (`normal`, `wide`) and a Gallery `story`. A check that
+      stands, named by its `id`, may leave out the `search`, the `action` and the `expect`:
+      `SymphonyElixir.TicketPlan.write/4` carries the stored ones. A `qa_step` check also says, in fixed shapes read as data, where it is
       walked, `setting`: `{"source": "fixture" | "live", "fixture": <the repo-relative path of the
       fixture directory, only with "fixture">, "page": <where the walk starts: `{"view": <a page of
       the window, by the name or title `SymphonyElixir.QaPages.named/1` reads, stored as
@@ -208,7 +210,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   @check_statement_max 600
   @check_walk_max 400
   # What a check may say besides its statement, and how long each may be.
-  @check_texts [id: 20, state: @check_walk_max, action: @check_walk_max, expect: @check_walk_max, story: 200]
+  @check_texts [id: 20, action: @check_walk_max, expect: @check_walk_max, story: 200]
   # A QA check's `setting`: a committed fixture directory or Symphony's live server.
   @setting_sources ~w(fixture live)
   # Whether the seed and fixtures hold a state a QA check is walked on (`present`), or the change adds it (`added`).
@@ -747,8 +749,9 @@ defmodule SymphonyElixir.Conductor.Answer do
          {:ok, statement} <- required_whole(check, "statement", @check_statement_max, where),
          {:ok, type} <- one_of(check, "type", CheckType.types(), where),
          {:ok, texts} <- whole_texts(check, @check_texts, where),
+         {:ok, needs} <- whole_text(check, "needs", @check_walk_max, where),
          :ok <- walkable(texts, type, where),
-         {:ok, searched} <- searched(check, type, where),
+         {:ok, searched} <- searched(Map.put_new(check, "search", nil), type, where),
          {:ok, placed} <- placed(check, type, where, qa_setting?),
          {:ok, driven} <- driven(check, type, where) do
       %{kind: kind, statement: statement, type: type, proof: CheckType.proof(type)}
@@ -756,6 +759,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       |> Map.merge(placed)
       |> Map.merge(driven)
       |> Map.merge(texts)
+      |> put_present(:state, needs)
       |> put_present(:size, if(Map.get(check, "size") in @check_sizes, do: Map.get(check, "size")))
       |> then(&{:ok, &1})
     end
@@ -763,7 +767,11 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp check(_check, place, _qa_setting?), do: {:error, "`plan.checks[#{place}]` must be an object"}
 
-  # A QA check is walked: it says what to do and what to expect.
+  # A QA check is walked: it says what to do and what to expect. One that stands, named by its `id`,
+  # may leave them out: `SymphonyElixir.TicketPlan.write/4` carries the stored ones, and refuses it
+  # when there are none to carry.
+  defp walkable(%{id: _id}, "qa_step", _where), do: :ok
+
   defp walkable(texts, "qa_step", where) do
     case Enum.find([:action, :expect], &(not is_map_key(texts, &1))) do
       nil -> :ok
@@ -774,7 +782,12 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp walkable(_texts, _type, _where), do: :ok
 
   # A `removed` check names what Symphony searches the repository for, one line of literal text,
-  # and may name the path it searches under.
+  # and may name the path it searches under. One that stands, named by its `id`, may leave out the
+  # text, as `walkable/3` says.
+  defp searched(%{"id" => id, "search" => nil} = check, "removed", where) when is_binary(id) do
+    with {:ok, path} <- search_path(Map.get(check, "path"), where), do: {:ok, put_present(%{}, :path, path)}
+  end
+
   defp searched(check, "removed", where) do
     with {:ok, search} when is_binary(search) <- whole_text(check, "search", @check_search_max, where),
          false <- String.contains?(search, ["\n", "\r"]),

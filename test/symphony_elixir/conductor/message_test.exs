@@ -234,6 +234,14 @@ defmodule SymphonyElixir.Conductor.MessageTest do
                TicketPlan.current(record.issue_id).checks
 
       new = Map.delete(kept, "id")
+      # Named by its id alone, with the same statement, it keeps how it is walked too.
+      named = Map.drop(kept, ["action", "expect"])
+      named_plan = answered_plan(%{"checks" => [outcome, named]})
+      {:ok, answer} = Answer.parse(Jason.encode!(%{"update" => "Kept.", "plan" => named_plan}), plan: true)
+      assert Message.write_plan(turn, issue(record), answer, "run-qa-1b") == :ok
+      assert [_outcome, kept_whole] = TicketPlan.current(record.issue_id).checks
+      assert %{id: "c2", action: "Reload", expect: "Still filtered", setting: ^setting} = kept_whole
+
       {:ok, answer} = Answer.parse(Jason.encode!(%{"update" => "Added.", "plan" => answered_plan(%{"checks" => [outcome, kept, new]})}), plan: true)
       assert Message.write_plan(turn, issue(record), answer, "run-qa-2") == {:error, "its plan was refused: QA check c3 has no setting; QA check c3 has no walked_on"}
     end

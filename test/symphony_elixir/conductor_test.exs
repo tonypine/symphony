@@ -1169,6 +1169,23 @@ defmodule SymphonyElixir.ConductorTest do
       assert [_first, %{payload: %{tokens: 20, exit: "answered"}}] = events(ctx.issue_id, "run.ended")
     end
 
+    test "an answer refused twice ends the turn on why the second was refused; one that never came, on why the first was", ctx do
+      check = %{kind: "outcome", statement: "It builds.", type: "test"}
+      plan = %{shape: "single", summary: "s", text: "t", checks: [check], size: %{tokens: 1, runs: 1}}
+      first = answer(%{"plan" => %{plan | shape: "both"}})
+
+      refused = {:ok, [answer(%{"plan" => %{plan | summary: " "}})], 10}
+
+      for {second, why} <- [{refused, "`plan.summary`"}, {{:error, :timeout, 5}, "`plan.shape`"}] do
+        {:ok, answers} = Agent.start_link(fn -> [{:ok, [first], 10}, second] end)
+        turn = fn _plan, _issue, _run_id, _prompt -> Agent.get_and_update(answers, &{hd(&1), tl(&1)}) end
+
+        capture_log(fn -> Conductor.run(plan(ctx), ctx.issue, turn: turn) end)
+        assert %{payload: %{exit: "unreadable answer: " <> said}} = List.last(events(ctx.issue_id, "run.ended"))
+        assert said =~ why
+      end
+    end
+
     test "an outcome's waiver is recorded as the person's when their answer picked an option that waives it, and needs nothing once it is waived", ctx do
       outcome = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}]
       plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: outcome, size: %{tokens: 1, runs: 1}}
