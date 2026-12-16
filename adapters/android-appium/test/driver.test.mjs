@@ -116,7 +116,7 @@ function fakeSession(world) {
 
 async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], night: "no", stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [], stages: [] };
+  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], night: "no", stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [] };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -138,6 +138,12 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
     },
     deviceShell: async (_emulator, args) => {
       world.shell.push(args.join(" "));
+      const [command, verb, , name, value] = args;
+      if (command === "settings" && name === "symphony_night_mode_found") {
+        if (verb === "put") world.nightFound = value;
+        if (verb === "delete") world.nightFound = undefined;
+        return `${world.nightFound ?? "null"}\n`;
+      }
       if (!args.join(" ").startsWith("cmd uimode night")) return "";
       if (args[3] && !world.nightStays) world.night = args[3];
       return world.night === null ? "" : `Night mode: ${world.night}\n`;
@@ -164,7 +170,7 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
     world.running = true;
     return fakeSession(world);
   };
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, logsDirectory, actionTimeoutMs: 200, revealWithinMs, appEndMs: 50, stage: (line) => world.stages.push(line) });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, logsDirectory, actionTimeoutMs: 200, revealWithinMs, appEndMs: 50 });
   return { driver, world, evidenceDirectory };
 }
 
@@ -616,6 +622,30 @@ test("appearance switches the emulator's night mode under the running app, and s
   assert.deepEqual([world.night, switched().length], ["auto", 3]);
 });
 
+test("close puts the night mode back too, and fails by name when it is not, once the rest is closed", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target, appearance: "dark" });
+  await driver.close();
+  assert.equal(world.night, "no");
+
+  const stuck = await fixture();
+  await stuck.driver.start({ target, appearance: "dark" });
+  Object.assign(stuck.world, { nightStays: true, unstoppable: true });
+  await assert.rejects(stuck.driver.close(), (error) => /pid 4242\) still running.*not put back to no: it is still yes/s.test(error.detail));
+  assert.equal(stuck.world.serversStopped, 1);
+});
+
+test("the night mode an adapter that was killed left is still known as the session's, not the device's own", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target, appearance: "dark" });
+  // Killed here; the next session's start finds the device dark.
+  const next = await fixture();
+  Object.assign(next.world, { night: world.night, nightFound: world.nightFound });
+  await next.driver.start({ target, appearance: "dark" });
+  await next.driver.stop();
+  assert.deepEqual([next.world.night, next.world.nightFound], ["no", undefined]);
+});
+
 test("a night mode that is not put back fails the stop by name, and one not told fails the start", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target, appearance: "dark" });
@@ -753,9 +783,8 @@ test("a stop that leaves the app running, or that the device refuses, is an erro
   assert.equal(world.ended.length, 1);
   world.forceStopFails = true;
   await assert.rejects(driver.stop(), (error) => error.detail === `the device did not say whether ${target.app_package} runs: device offline`);
-  await driver.close();
+  await assert.rejects(driver.close(), (error) => error.detail === `the device did not say whether ${target.app_package} runs: device offline`);
   assert.equal(world.serversStopped, 1, "close goes on");
-  assert.deepEqual(world.stages, [`close: the device did not say whether ${target.app_package} runs: device offline`]);
 });
 
 test("start installs the target's app_path once, and close uninstalls it", async () => {
