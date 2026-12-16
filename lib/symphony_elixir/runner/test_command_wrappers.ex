@@ -235,7 +235,25 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
   end
 
   defp runs_nothing([]), do: ""
-  defp runs_nothing(options), do: "  for symphony_word in \"$@\"; do case \"$symphony_word\" in #{Enum.map_join(options, " | ", &quoted/1)}) return 1 ;; esac; done\n"
+
+  # Each option is looked for alone and after the word before it (`test list`). What follows `--` or `-args` is
+  # the tests' own.
+  defp runs_nothing(options) do
+    {pairs, alone} = Enum.split_with(options, &String.contains?(&1, " "))
+
+    pair = if pairs != [], do: "    case \"$symphony_before $symphony_word\" in #{patterns(pairs)}) return 1 ;; esac\n", else: ""
+
+    """
+      symphony_before=
+      for symphony_word in "$@"; do
+        case "$symphony_word" in -- | -args | --args) break ;; #{patterns(alone)}) return 1 ;; esac
+    #{pair}    symphony_before=$symphony_word
+      done
+    """
+  end
+
+  # The shell's pattern of each: its words quoted, its `*` not.
+  defp patterns(options), do: Enum.map_join(options, " | ", fn option -> option |> String.split("*") |> Enum.map_join("*", &if(&1 == "", do: "", else: quoted(&1))) end)
 
   # `sh -n script` reads the script and runs none of it. Its own options stand before the script's.
   defp checks_only(shell) when shell in ["sh", "bash"], do: "      --*) shift; continue ;;\n      -*n*) return 1 ;;\n"

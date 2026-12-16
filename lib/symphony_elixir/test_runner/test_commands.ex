@@ -64,12 +64,13 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
     "bash" => @shell_options
   }
 
-  # The options with which a program runs nothing of what its other words name, anywhere among its arguments.
+  # The options with which a program runs nothing of what its other words name, anywhere among its arguments,
+  # as patterns of the shell; two words are a word right after another.
   @runs_nothing %{
     "make" => ~w(-n --dry-run --just-print --recon -q --question -sn -ns -kn -nk),
-    "go" => ~w(-n -list),
+    "go" => ~w(-n -list -list=* --list --list=*),
     "pytest" => ~w(--collect-only --co),
-    "swift" => ~w(list --list-tests -l)
+    "swift" => ["test list", "--list-tests", "-l"]
   }
 
   @typedoc """

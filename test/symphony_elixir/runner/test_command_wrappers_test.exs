@@ -126,6 +126,8 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
           "make smoke --dry-run",
           "make -C macos -sn smoke",
           "go test -list . ./...",
+          "go test -list=. ./...",
+          "go test ./... --list=Add",
           "pytest --collect-only",
           "swift test list",
           "xcrun swift build",
@@ -139,6 +141,12 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
 
     assert run(ctx, ["/bin/sh", "-c", "sh -c 'echo plain shell'"]).output == "plain shell\n"
     assert TestCommandWrappers.take_refusals(ctx.folder) == []
+  end
+
+  test "a word that is an option's value, or the tests' own argument, makes no call one that runs nothing", ctx do
+    for command <- ["swift test --filter list", "swift test --filter=list", "go test ./... -run list", "go test ./... -args -n"] do
+      assert %{status: 1, output: ""} = run(ctx, ["/bin/sh", "-c", command]), command
+    end
   end
 
   test "a shell that only checks a script runs none of it", ctx do
