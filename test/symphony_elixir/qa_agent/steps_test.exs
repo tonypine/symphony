@@ -1901,7 +1901,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       agents = {:ok, %{"pid" => 4242, "root" => 1, "reused" => true}}
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, failed_launch, agents, launched]}))
       failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
-      walks = %{"walk_1" => [{:write, FakeAgent.pass_answer()}], "walk_2" => [{:write, failed}], "walk_2_fresh" => [{:write, FakeAgent.pass_answer()}]}
+      passed = [{:write, FakeAgent.pass_answer()}]
+      walks = %{"walk_1" => passed, "walk_2" => [{:write, failed}], "walk_2_fresh" => passed}
       answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
 
       assert {:ok, _result} = run(ctx)

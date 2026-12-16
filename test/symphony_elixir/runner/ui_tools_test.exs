@@ -1307,11 +1307,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     test "that could not be put back says so, and a put back that faults is the fault", context do
       same = fn count -> for at <- 1..count, do: window_look(context, "same-#{at}.png", 250) end
       options = [redraw_wait_ms: 0]
-      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, _fake, _state} = switched(context, same.(2) ++ [{"appearance", {:error, :timeout, "no answer"}}], options)
+      unanswered = {"appearance", {:error, :timeout, "no answer"}}
+      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, _fake, _state} = switched(context, same.(2) ++ [unanswered], options)
       assert detail =~ "It could not be put back to light: no answer"
       stuck = {"appearance", {:error, :environment_fault, "the desktop stays dark"}}
       {%{"environment_fault" => %{"detail" => "the desktop stays dark"}}, _fake, _state} = switched(context, same.(2) ++ [stuck], options)
-      {%{"environment_fault" => %{"detail" => "no desktop"}}, _fake, _state} = switched(context, same.(1) ++ [{"look", {:error, :environment_fault, "no desktop"}}], options)
+      unseen = {"look", {:error, :environment_fault, "no desktop"}}
+      {%{"environment_fault" => %{"detail" => "no desktop"}}, _fake, _state} = switched(context, same.(1) ++ [unseen], options)
     end
 
     test "says a picture that cannot be read, and an app that ended", context do

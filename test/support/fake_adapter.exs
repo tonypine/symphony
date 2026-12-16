@@ -323,7 +323,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     with {:ok, tree} <- subtree(params, state) do
       frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
       {width, height} = {max(round(frame["width"]), 1), max(round(frame["height"]), 1)}
-      {picture, state} = write_file(state, "look", "png", blank_picture(width, height, if(state.follows_appearance, do: system_appearance(state), else: state.drawn_appearance)))
+      drawn_in = if state.follows_appearance, do: system_appearance(state), else: state.drawn_appearance
+      {picture, state} = write_file(state, "look", "png", blank_picture(width, height, drawn_in))
       {{:result, %{"picture" => picture, "picture_size" => %{"width" => width, "height" => height}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}, state}
     end
     |> reply(state)

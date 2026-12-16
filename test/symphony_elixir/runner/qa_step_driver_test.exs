@@ -227,8 +227,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       end
 
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}], products: [product]}
-      options = [manifest: manifest, workspace: ctx.workspace, evidence_directory: evidence, open_session: open_session, wait_poll_ms: 10, redraw_wait_ms: 60]
-      {:ok, sessions} = UiSessions.start_link(options)
+      options = [manifest: manifest, workspace: ctx.workspace, evidence_directory: evidence, open_session: open_session]
+      {:ok, sessions} = UiSessions.start_link([wait_poll_ms: 10, redraw_wait_ms: 60] ++ options)
       no_base = fn _checkout, _manifest -> {:error, :no_base} end
       options = [ui_sessions: sessions, target: {1400, 900}, appearance: "dark", workspace: ctx.workspace]
       {:ok, driver} = QaStepDriver.start_link([open_base: no_base] ++ options)
@@ -252,7 +252,13 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       page = %{"page" => "home", "appearance" => "light"}
       assert {:ok, %{"pid" => 1}} = launch.(page)
 
-      for {{tool, change}, pid} <- [{{"ui_device", %{"rotation" => "landscape"}}, 2}, {{"ui_device", %{"font_scale" => 2}}, 3}, {{"ui_appearance", %{"mode" => "light", "reduced_motion" => true}}, 4}] do
+      changes = [
+        {"ui_device", %{"rotation" => "landscape"}},
+        {"ui_device", %{"font_scale" => 2}},
+        {"ui_appearance", %{"mode" => "light", "reduced_motion" => true}}
+      ]
+
+      for {{tool, change}, pid} <- Enum.with_index(changes, 2) do
         _changed = UiSessions.call_tool(sessions, tool, change)
         assert {:ok, %{"pid" => ^pid} = launched} = launch.(page)
         refute Map.has_key?(launched, "reused")

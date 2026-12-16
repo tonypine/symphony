@@ -826,7 +826,8 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp redrawn(state, entry, before, result) do
     with {{:ok, before}, state} <- compared(state, entry, before, []),
-         {:ok, state} <- await_redraw(state, entry, {before, before, result}, System.monotonic_time(:millisecond) + state.redraw_wait_ms) do
+         deadline = System.monotonic_time(:millisecond) + state.redraw_wait_ms,
+         {:ok, state} <- await_redraw(state, entry, {before, before, result}, deadline) do
       {:ok, state}
     else
       {failed, state} -> put_appearance_back(state, entry, result["was"], failed)
@@ -1183,10 +1184,12 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # A reused app was opened at its window's size first, which brings it to the front: then it is in the
-  # appearance asked for, else the one it was launched in, and what it asked its server for before this start is left behind, so
-  # `ui_requests` answers this start's alone, as `ui_logs` does.
+  # appearance asked for, else the one it was launched in, and what it asked its server for before
+  # this start is left behind, so `ui_requests` answers this start's alone, as `ui_logs` does.
   defp made_ready({{:ok, %{"reused" => true} = result}, state}, entry, picks) do
-    with {{:ok, _switched}, state} <- in_appearance(state, entry, picks["appearance"] || appearance_of(state, entry.product).at_launch),
+    appearance = picks["appearance"] || appearance_of(state, entry.product).at_launch
+
+    with {{:ok, _switched}, state} <- in_appearance(state, entry, appearance),
          {{:ok, _earlier}, state} <- take_requests(state, entry),
          {{:ok, _left}, state} <- leave_earlier_logs(state, entry) do
       {{:ok, result}, state}
