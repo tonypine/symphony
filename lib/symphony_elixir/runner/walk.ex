@@ -298,9 +298,17 @@ defmodule SymphonyElixir.Runner.Walk do
     base = if pid = context[:base_sessions], do: Task.async(fn -> UiSessions.close(pid, QaSteps.base_pass(context)) end)
     qa_pass = if pid = context[:ui_sessions], do: UiSessions.close(pid, pass_end(context))
     if base, do: end_task(base)
-    if context.kind == "qa", do: QaSteps.remove_base_evidence(context)
+    remove_private_files(context)
     Map.put(context, :qa_pass, qa_pass)
   end
+
+  # What no pass that goes on reads: the base's pictures, and what the apps printed, which may hold their secrets.
+  defp remove_private_files(%{kind: "qa"} = context) do
+    QaSteps.remove_base_evidence(context)
+    QaEvidence.remove_logs(context.evidence_folder)
+  end
+
+  defp remove_private_files(_context), do: :ok
 
   defp end_task(%Task{pid: pid} = task) do
     Task.await(task, :infinity)

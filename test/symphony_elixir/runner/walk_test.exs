@@ -1213,12 +1213,22 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       script = fn "qa_pass", _prompt, _session, _turn_options ->
         File.write!(Path.join(folder, "cli-transcript.md"), "$ bin/x\n")
+        print_app_log(context)
         {:error, {:usage_limited, %{window: "five_hour", resets_at: DateTime.utc_now(), harness: "claude", message: "limit"}}}
       end
 
       capture_log(fn -> assert {:failed, "qa_pass", _why} = run_walk(%{context | spec: qa_spec(context, [])}, script) end)
       assert File.read!(Path.join(folder, "cli-transcript.md")) == "$ bin/x\n"
+      refute File.exists?(QaEvidence.log_folder(folder)), "what the app printed, which may hold its secrets, outlives its pass"
     end
+  end
+
+  # What an app of the pass printed, where its environment writes it.
+  defp print_app_log(context) do
+    folder = context.workspace |> QaEvidence.folder(context.spec["ticket"]["issue_id"]) |> QaEvidence.log_folder()
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "app-Web.log"), "token=tok-123456\n")
+    folder
   end
 
   describe "the closing gate of a QA pass, whatever ended it" do
@@ -1406,6 +1416,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       script = fn "code", _prompt, session, _turn_options ->
         start_app(session)
+        print_app_log(context)
         send(test, :working)
         Process.sleep(:infinity)
       end
@@ -1445,21 +1456,24 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert_received {:asked_of_the_base, false}, "the walk closed the base's sessions, and before it told the run's end"
       refute Process.alive?(base)
       refute File.exists?(base_folder(context))
+      assert Path.wildcard(Path.join(context.root, "*-app-logs")) == []
       assert %{"outcome" => "stopped"} = assert_gate(context)
     end
 
     # Where the stepped pass draws the base's Gallery (`QaSteps.driver_options/3`).
     defp base_folder(context), do: QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"]) <> ".qa-base"
 
-    test "a walk that crashed as it drew the base's Gallery leaves none of its pictures", context do
+    test "a walk that crashed as it drew the base's Gallery leaves none of its pictures, nor what the apps printed", context do
       script = fn "code", _prompt, _session, _turn_options ->
         File.mkdir_p!(base_folder(context))
         File.write!(Path.join(base_folder(context), "button-1-dark.png"), "png")
+        print_app_log(context)
         exit(:drawing_broke)
       end
 
       capture_log(fn -> assert catch_exit(Walk.run(gate_spec(context), gate_options(context, script))) == :drawing_broke end)
       refute File.exists?(base_folder(context))
+      assert Path.wildcard(Path.join(context.root, "*-app-logs")) == []
     end
 
     test "a pass stopped as it starts its sessions closes them, told to the walk after the stop", context do
