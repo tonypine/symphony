@@ -27,7 +27,7 @@ The Component Gallery (the app's own views drawn from made-up inputs):
 
 - Symphony drew every entry of the gallery from the change's app and from its base's, at the QA
   target, and compared the pictures. The ones that changed, or that only the change has, are
-  already in `qa-evidence/`, named below: judge each of those files, and only those. Call
+  already in `{{evidence_folder}}/`, named below: judge each of those files, and only those. Call
   `ui_catalog_list` for none of them, and judge no entry whose picture did not change. When the base
   could not be drawn, the text below says so and every picture of the change is there. A picture is
   named `<component>-<state>-<n>.png` in lower case with dashes, `n` counting the pictures of one
@@ -70,7 +70,7 @@ Answer with `status` ({{status:pass}}, {{status:fail}}, {{status:blocked}}, {{st
 fixture page or the live server this pass does not have, with what it needed in `actual`, or
 {{status:plan_mismatch}} when the plan named a screen that does not exist), `expected` (the designs you compared with, and the appearance and size),
 `actual` (what you saw, entry by entry), `details`, `evidence` (every screenshot, crop and Gallery
-picture path under `qa-evidence/` you judged), `measures` when you measured something (one
+picture path under `{{evidence_folder}}/` you judged), `measures` when you measured something (one
 `{"name", "value", "unit", "expected"}` object per measured value, `expected` only when the design
 gives the number), and, when Symphony names the plan's design checks below, `checks`: the ids of
 those you judged.

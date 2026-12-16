@@ -39,7 +39,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.RepoManifest.Product
-  alias SymphonyElixir.Runner.{AgentSocket, UiTools}
+  alias SymphonyElixir.Runner.{AgentSocket, QaEvidence, UiTools}
   alias SymphonyElixir.UiDriver.{Registry, Session}
 
   @agent_socket "agent.sock"
@@ -237,6 +237,17 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec take_verdict(GenServer.server()) :: map() | nil
   def take_verdict(server), do: GenServer.call(server, :take_verdict)
 
+  @doc """
+  Keeps on the ticket the files of the evidence folder that `entries` name and that are not kept yet
+  as they are now (`SymphonyElixir.Runner.QaEvidence.named_files/2`), and answers the ones it could
+  not keep, each with why. The ticket is told of those too.
+  """
+  @spec keep_files(GenServer.server(), [term()]) :: [refused_file()]
+  def keep_files(server, entries), do: GenServer.call(server, {:keep_files, entries}, :infinity)
+
+  @typedoc "A file that could not be kept on the ticket, by its path in the evidence folder, and why."
+  @type refused_file :: {String.t(), String.t()}
+
   @doc "The directory the pass's tools write their files to, which their answers' paths are relative to."
   @spec evidence_directory(GenServer.server()) :: Path.t()
   def evidence_directory(server), do: GenServer.call(server, :evidence_directory)
@@ -281,7 +292,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
     tools = UiTools.new(options |> Keyword.put(:open_session, open_session) |> Keyword.put(:app_options, app_options))
     keep_evidence = Keyword.get(options, :keep_evidence, fn _evidence -> [] end)
     state = %{tools: tools, keep_evidence: keep_evidence, end_pass: end_pass(options), owner: owner, closed?: false}
-    {:ok, told_idle(Map.merge(state, %{verdict: nil, evidence: [], app_started: false}))}
+    {:ok, told_idle(Map.merge(state, %{verdict: nil, evidence: [], kept_files: %{}, app_started: false}))}
   end
 
   # The pass as it is now, for a closer that has to end the process in its next call (`close/2`).
@@ -291,7 +302,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
   end
 
   @impl true
-  def handle_call(:tools, _from, state), do: {:reply, UiTools.tools(state.tools.evidence_directory) ++ [Verdict.tool_spec()], state}
+  def handle_call(:tools, _from, state) do
+    folder = state.tools.evidence_directory
+    {:reply, UiTools.tools(folder) ++ [QaEvidence.fill_prompt(Verdict.tool_spec(), folder)], state}
+  end
 
   def handle_call(:close, _from, state) do
     state = end_the_pass(state)
@@ -330,8 +344,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def handle_call({:call_tool, "qa_verdict", arguments}, _from, state) do
     case Verdict.from_map(arguments || %{}) do
       {:ok, result} ->
+        # The files it names are on the ticket before the pass's folder goes, and named as the ticket names them.
+        {_refused, state} = keep_named_files(state, QaEvidence.evidence_entries(arguments))
+        verdict = QaEvidence.name_evidence(arguments, state.tools.evidence_directory)
         next = "Symphony holds the verdict and applies it when the run ends. Stop every app you started, then end your turn."
-        {:reply, %{"output" => Jason.encode!(%{"recorded" => true, "verdict" => Atom.to_string(result.verdict), "next" => next}), "success" => true}, told_idle(%{state | verdict: arguments})}
+        {:reply, %{"output" => Jason.encode!(%{"recorded" => true, "verdict" => Atom.to_string(result.verdict), "next" => next}), "success" => true}, told_idle(%{state | verdict: verdict})}
 
       {:error, reason} ->
         detail = "The verdict was not recorded: " <> Verdict.describe_error(reason)
@@ -342,9 +359,68 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def handle_call({:call_tool, name, arguments}, _from, state) do
     {result, tools} = UiTools.call(name, arguments, state.tools)
     {evidence, tools} = UiTools.take_evidence(tools)
-    kept = if evidence != [], do: List.wrap(state.keep_evidence.(evidence)), else: []
+    {_kept?, state} = hand_to_ticket(%{state | tools: tools}, evidence)
     started = state.app_started or (name == "ui_start_app" and started?(result))
-    {:reply, result, told_idle(%{state | tools: tools, evidence: state.evidence ++ kept, app_started: started})}
+    {:reply, result, told_idle(%{state | app_started: started})}
+  end
+
+  def handle_call({:keep_files, entries}, _from, state) do
+    {refused, state} = keep_named_files(state, entries)
+    {:reply, refused, told_idle(state)}
+  end
+
+  # The ticket keeps `evidence`; whether it kept every file of it, and the files it has now.
+  defp hand_to_ticket(state, []), do: {true, state}
+
+  defp hand_to_ticket(state, evidence) do
+    ids = List.wrap(state.keep_evidence.(evidence))
+    files = for %{kind: kind} = file <- evidence, kind not in [:fault, :note], into: %{}, do: {file.label, contents(file)}
+    kept? = length(ids) >= map_size(files)
+    {kept?, %{state | evidence: state.evidence ++ ids, kept_files: if(kept?, do: Map.merge(state.kept_files, files), else: state.kept_files)}}
+  end
+
+  # An adapter writes each file once, under a name of its own; an agent's may be written again after it was kept.
+  defp contents(%{bytes: bytes}), do: :erlang.md5(bytes)
+  defp contents(%{path: _path}), do: :written_once
+
+  defp keep_named_files(state, entries) do
+    state.tools.evidence_directory
+    |> QaEvidence.named_files(entries)
+    |> Enum.reject(&kept?(state, &1))
+    |> Enum.reduce({[], state}, fn file, {refused, state} ->
+      case keep_named_file(state, file) do
+        {:ok, state} -> {refused, state}
+        {:refused, why, state} -> {refused ++ [{file, why}], state}
+      end
+    end)
+  end
+
+  defp kept?(state, file) do
+    case Map.fetch(state.kept_files, file) do
+      {:ok, :written_once} -> true
+      {:ok, contents} -> with({:ok, bytes} <- File.read(Path.join(state.tools.evidence_directory, file)), do: contents(%{bytes: bytes})) == contents
+      :error -> false
+    end
+  end
+
+  defp keep_named_file(state, file) do
+    {result, tools} = UiTools.call("ui_keep_file", %{"path" => Path.join(state.tools.evidence_directory, file)}, state.tools)
+    {evidence, tools} = UiTools.take_evidence(tools)
+    state = %{state | tools: tools}
+
+    case hand_to_ticket(state, evidence) do
+      {_kept?, state} when evidence == [] ->
+        why = result["output"] |> Jason.decode!() |> get_in(["error", "detail"])
+        state.keep_evidence.([%{kind: :note, label: "#{file}, named as evidence, could not be kept: #{why}"}])
+        {:refused, why, state}
+
+      {true, state} ->
+        {:ok, state}
+
+      # The ticket was told why as it refused the file (`RemoteSink.keep_ui_evidence/2`).
+      {false, state} ->
+        {:refused, "the ticket could not keep it, as its note says", state}
+    end
   end
 
   # A second closer (the walk ended in the middle of the base's close) takes the same end.

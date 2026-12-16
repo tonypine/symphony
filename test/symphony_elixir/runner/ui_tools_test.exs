@@ -766,12 +766,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {:ok, _payload} = Types.validate("run.finished", finished, :machine, nil)
   end
 
-  test "ui_keep_file keeps a file the agent wrote in the workspace or $TMPDIR as evidence, by the path it answers; no other", context do
+  test "ui_keep_file keeps a file the agent wrote in the evidence folder, the workspace or $TMPDIR, by the path it answers; no other", context do
     state = new_state(context, [web("Web")], %{})
-    File.mkdir_p!(Path.join(context.workspace, "qa-evidence"))
-    File.write!(Path.join(context.workspace, "qa-evidence/cli-transcript.md"), "$ bin/x\nexit: 0\n")
+    File.write!(Path.join(context.evidence, "cli-transcript.md"), "$ bin/x\nexit: 0\n")
+    File.mkdir_p!(Path.join(context.workspace, "logs"))
 
-    {%{"kept" => "qa-evidence/cli-transcript.md", "kind" => "report"}, true, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence/cli-transcript.md"})
+    {%{"kept" => "cli-transcript.md", "kind" => "report"}, true, state} =
+      call!(state, "ui_keep_file", %{"path" => Path.join(context.evidence, "cli-transcript.md")})
 
     tmp_picture = Path.join(System.tmp_dir!(), "ui-keep-#{System.unique_integer([:positive])}.png")
     File.write!(tmp_picture, "png")
@@ -780,11 +781,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert kept == Path.basename(tmp_picture)
 
     {kept_files, state} = UiTools.take_evidence(state)
-    assert [%{kind: :report, label: "qa-evidence/cli-transcript.md", bytes: "$ bin/x\nexit: 0\n"}, %{kind: :picture, bytes: "png"}] = kept_files
+    assert [%{kind: :report, label: "cli-transcript.md", bytes: "$ bin/x\nexit: 0\n"}, %{kind: :picture, bytes: "png"}] = kept_files
 
     {%{"error" => %{"code" => "invalid_params", "detail" => outside}}, false, state} = call!(state, "ui_keep_file", %{"path" => "/etc/hosts"})
-    assert outside =~ "outside the workspace and $TMPDIR"
-    {%{"error" => %{"code" => "invalid_params", "detail" => directory}}, false, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence"})
+    assert outside =~ "outside the workspace, $TMPDIR and the pass's evidence folder"
+    {%{"error" => %{"code" => "invalid_params", "detail" => directory}}, false, state} = call!(state, "ui_keep_file", %{"path" => "logs"})
     assert directory =~ "not a regular file"
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "missing.log"})
     # A picture of a whole 5120 by 2880 screen: the largest one of a real pass was 16,144,091 bytes.
@@ -1524,8 +1525,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     # One the host does not give is logged with its reason.
     Process.put(:host_gives, {:error, :enoent})
-    log = ExUnit.CaptureLog.capture_log(fn -> call!(state, "ui_look", %{"target" => "window"}) end)
+    {{_answer, true, state}, log} = ExUnit.CaptureLog.with_log(fn -> call!(state, "ui_look", %{"target" => "window"}) end)
     assert log =~ "was not brought back: file=" and log =~ "reason={:error, :enoent}"
+    assert {[_first, _first_tree, %{lost: "it was not brought back from the host: {:error, :enoent}"} | _tree], _state} = UiTools.take_evidence(state)
   end
 
   test "an environment fault is answered once from the adapter, then from the pass, never as a failure", context do
@@ -1829,7 +1831,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     if Keeper.state(keeper) == :running, do: await_exit(keeper), else: keeper
   end
 
-  test "ui_measure answers frames and the space between them; ui_write_workspace_file writes into the workspace", context do
+  test "ui_measure answers frames and the space between them; ui_write_workspace_file writes in the evidence folder, never in the clone", context do
     fake =
       FakeAdapter.start(
         fn
@@ -1857,9 +1859,26 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_measure", %{"handles" => ["a", "c"]})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_measure", %{"handles" => []})
 
-    {%{"written" => "seed/state.json"}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => "seed/state.json", "content" => "{}"})
-    {%{"written" => "copy.json"}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => "copy.json", "from" => "seed/state.json"})
-    assert File.read!(Path.join(context.workspace, "copy.json")) == "{}"
+    File.mkdir_p!(Path.join(context.workspace, "fixtures"))
+    File.write!(Path.join(context.workspace, "fixtures/symphony.yml"), "a: 1\n")
+    seed = Path.join(context.evidence, "seed/state.json")
+    {%{"written" => ^seed}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => "seed/state.json", "content" => "{}"})
+
+    # From a file of the repository, of the folder (by its path there or its whole path) or of $TMPDIR.
+    temporary = Path.join(System.tmp_dir!(), "ui-write-#{System.unique_integer([:positive])}.txt")
+    File.write!(temporary, "t")
+    on_exit(fn -> File.rm(temporary) end)
+
+    state =
+      for {from, contents} <- [{"fixtures/symphony.yml", "a: 1\n"}, {"seed/state.json", "{}"}, {seed, "{}"}, {temporary, "t"}], reduce: state do
+        state ->
+          copy = Path.join(context.evidence, "copy")
+          {%{"written" => ^copy}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => copy, "from" => from})
+          assert File.read!(copy) == contents
+          state
+      end
+
+    assert File.ls!(context.workspace) == ["fixtures"]
 
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "../escape", "content" => "x"})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "/etc/x", "content" => "x"})
@@ -1868,24 +1887,27 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "x", "from" => "missing"})
     File.ln_s!("/etc", Path.join(context.workspace, "etc-link"))
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "x", "from" => "etc-link/hosts"})
-    File.write!(Path.join(context.workspace, "file"), "")
+    File.write!(Path.join(context.evidence, "file"), "")
     {%{"error" => %{"code" => "write_failed"}}, false, _state} = call!(state, "ui_write_workspace_file", %{"path" => "file/inside", "content" => "x"})
   end
 
   defp frame(handle, x, y, width, height), do: %{"role" => "row", "states" => ["visible"], "frame" => %{"x" => x, "y" => y, "width" => width, "height" => height}, "handle" => handle}
 
-  test "ui_upload sends a workspace file's bytes and type, to a target or else to Downloads; one outside the workspace, through a link, not a regular file or over 1 MB is refused",
+  test "ui_upload sends a file's bytes and type, to a target or else to Downloads; one outside the workspace and the evidence folder, through a link, not a regular file or over 1 MB is refused",
        context do
     {fake, state} = started(context)
-    File.mkdir_p!(Path.join(context.workspace, "qa-evidence/import"))
-    File.write!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), "a,b\n")
+    File.mkdir_p!(Path.join(context.workspace, "folder"))
+    File.mkdir_p!(Path.join(context.evidence, "import"))
+    rows = Path.join(context.evidence, "import/rows.csv")
+    File.write!(rows, "a,b\n")
+    File.write!(Path.join(context.workspace, "seed.csv"), "a,b\n")
 
-    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4, "path" => "Download/rows.csv"}]}, true, state} = call!(state, "ui_upload", %{"from" => ["qa-evidence/import/rows.csv"]})
+    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4, "path" => "Download/rows.csv"}]}, true, state} = call!(state, "ui_upload", %{"from" => [rows]})
     assert {"upload", %{"to" => "downloads", "files" => [%{"name" => "rows.csv", "content_base64" => "YSxiCg=="}]}} = FakeAdapter.calls(fake) |> List.last()
 
     {%{"elements" => [attach]}, true, state} = call!(state, "ui_find", %{"test_id" => "attach"})
     upload = fn state, from -> call!(state, "ui_upload", %{"target" => %{"handle" => attach["handle"]}, "from" => from}) end
-    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4}]}, true, state} = upload.(state, ["qa-evidence/import/rows.csv"])
+    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4}]}, true, state} = upload.(state, ["import/rows.csv"])
     {%{"elements" => [attached]}, true, state} = call!(state, "ui_find", %{"test_id" => "attached"})
     assert attached["text"] == "Attached: rows.csv (4 bytes)"
     assert Enum.any?(FakeAdapter.calls(fake), &match?({"upload", %{"files" => [%{"name" => "rows.csv", "mime_type" => "text/csv"}]}}, &1))
@@ -1894,11 +1916,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     File.mkdir_p!(outside)
     File.write!(Path.join(outside, "secret.txt"), "secret")
     File.write!(Path.join(context.workspace, "large.bin"), :binary.copy("x", 1_048_577))
-    File.ln_s!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), Path.join(context.workspace, "link.csv"))
+    File.ln_s!(Path.join(context.workspace, "seed.csv"), Path.join(context.workspace, "link.csv"))
     File.ln_s!(outside, Path.join(context.workspace, "linked"))
     File.ln!(Path.join(outside, "secret.txt"), Path.join(context.workspace, "hard.txt"))
 
-    for from <- [["../outside.csv"], ["/etc/hosts"], ["large.bin"], ["link.csv"], ["linked/secret.txt"], ["hard.txt"], ["qa-evidence"], [], List.duplicate("qa-evidence/import/rows.csv", 11)] do
+    for from <- [["../outside.csv"], ["/etc/hosts"], ["large.bin"], ["link.csv"], ["linked/secret.txt"], ["hard.txt"], ["folder"], [], List.duplicate("import/rows.csv", 11)] do
       assert {%{"error" => %{"code" => "invalid_params"}}, false, _state} = upload.(state, from), "#{inspect(from)} was uploaded"
     end
 

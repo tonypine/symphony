@@ -8,7 +8,7 @@ defmodule SymphonyElixir.QaAgent do
   hold of an error, and the artifact an evidence entry names (`evidence_artifact/2`).
 
   The agent follows the selected playbooks (see `SymphonyElixir.QaAgent.Selection`), writes
-  evidence under `qa-evidence/`, and records its verdict with the `qa_verdict` tool
+  evidence in the pass's folder (`SymphonyElixir.Runner.QaEvidence`), and records its verdict with the `qa_verdict` tool
   (`SymphonyElixir.QaAgent.Verdict`): `pass | fail | blocked` with per-step results and findings,
   and `needs_person` when only a person can do what is left (`SymphonyElixir.SelfHeal` then keeps
   the ticket on an access hold a person lifts), `needs_dev_server` when the project's own server was
@@ -33,7 +33,6 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.Walkthrough
 
-  @evidence_dir "qa-evidence"
   @token_keys [:uncached_input, :cached_input, :cache_creation_input, :output, :total]
 
   @type verdict :: :pass | :fail | :blocked | :inconclusive
@@ -106,14 +105,14 @@ defmodule SymphonyElixir.QaAgent do
 
   @typedoc """
   The files a pass kept (`SymphonyElixir.Artifacts`): `files` maps each evidence entry that names a
-  kept file (its `qa-evidence/` path, relative to the worktree or absolute, and each Linear URL it
-  was uploaded under) to its artifact id.
+  kept file (its path as the pass named it, and each Linear URL it was uploaded under) to its
+  artifact id. A pass kept before its files left the clone named them by a `qa-evidence/` path.
   """
   @type artifacts :: %{files: %{String.t() => String.t()}}
 
   @doc """
   The artifact id `entry`, an evidence entry of a step or finding, names in a pass's `artifacts`:
-  a `qa-evidence/` path the pass kept or a Linear URL of a file it uploaded; nil for anything else
+  a file the pass kept or a Linear URL of a file it uploaded; nil for anything else
   (a CI run's URL).
   """
   @spec evidence_artifact(artifacts() | nil, term()) :: String.t() | nil
@@ -617,7 +616,7 @@ defmodule SymphonyElixir.QaAgent do
 
   defp evidence_and_process_rules(job) do
     """
-    Write every artifact (transcripts, logs, screenshots) under `#{@evidence_dir}/` in this worktree
+    Write every artifact (transcripts, logs, screenshots) under `{{evidence_folder}}/`
     or under `$TMPDIR`. Attach the files reviewers need with `linear_attach_file` and list the
     returned URLs as evidence.
 
@@ -750,7 +749,7 @@ defmodule SymphonyElixir.QaAgent do
   # What a step's evidence names: on a host, the paths the `ui_*` tools answered; here, an upload's
   # URL or a file under the worktree's evidence folder.
   defp evidence_placeholder(%{on_host: true}), do: "<a path a ui_* tool answered>"
-  defp evidence_placeholder(_job), do: "<linear_attach_file URL or #{@evidence_dir}/ path>"
+  defp evidence_placeholder(_job), do: "<linear_attach_file URL or {{evidence_folder}}/ path>"
 
   defp unprovable_cases(unprovable) do
     playbooks =

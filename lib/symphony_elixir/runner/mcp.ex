@@ -31,10 +31,10 @@ defmodule SymphonyElixir.Runner.Mcp do
       as it reads the ledger on the Mac.
     * the files the ledger tool attaches (`artifacts`) are in the sandbox, which Symphony cannot
       read: the runner checks each path here, where the workspace and the temp folder are (a regular
-      file under the run's workspace or the sandbox's `$TMPDIR`, `System.tmp_dir/0`, at most
+      file under the run's workspace, the sandbox's `$TMPDIR`, `System.tmp_dir/0`, or a QA pass's evidence folder, at most
       #{@artifact_max_mb} MB), reads it, and sends its name and bytes in place of the path (`artifact_files`,
       `SymphonyElixir.RemoteRuns.ForwardedTools`). A path it refuses is the tool's own
-      `invalid_artifact` refusal, naming the two folders, and nothing is sent.
+      `invalid_artifact` refusal, naming the folders, and nothing is sent.
   """
 
   alias SymphonyElixir.AgentTools.RunTests
@@ -54,8 +54,8 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   @typedoc """
   Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the
-  `report_buffer`, the folders a file may be attached from (the run's `workspace` and the
-  sandbox's `tmp_dir`), and `on_question`, told the id of each question the agent asked and the
+  `report_buffer`, the folders a file may be attached from (the run's `workspace`, the
+  sandbox's `tmp_dir` and a QA pass's `evidence_folder`), and `on_question`, told the id of each question the agent asked and the
   answer it already has (nil for none): the step pauses on it.
   """
   @type forwarding :: %{
@@ -64,6 +64,7 @@ defmodule SymphonyElixir.Runner.Mcp do
           required(:report_buffer) => GenServer.server(),
           optional(:workspace) => Path.t() | nil,
           optional(:tmp_dir) => Path.t() | nil,
+          optional(:evidence_folder) => Path.t() | nil,
           optional(:on_question) => (String.t(), map() | nil -> term()) | nil
         }
 
@@ -84,7 +85,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   through the `agent_socket`, in the `workspace`, and `services` and `start_service`
   (`SymphonyElixir.Runner.RunServices`, with the options `run_services`). Options: `run_api`,
   `report_buffer`, `ui_sessions`, `agent_socket`, `workspace`, `run_services`, `tmp_dir` (the
-  sandbox's temp folder, `System.tmp_dir/0` by default), `on_question` (called with the id of each
+  sandbox's temp folder, `System.tmp_dir/0` by default), `evidence_folder` (a QA pass's, `SymphonyElixir.Runner.QaEvidence`), `on_question` (called with the id of each
   question the agent asked and the answer it already has, nil for none: its step pauses on it), `path_unlocks` (the
   ticket's grants of protected paths, `SymphonyElixir.PathUnlock`: the session's `unlocked_paths`)
   `desktop_jobs` (the host's desktop jobs the walk has on a macOS host,
@@ -100,6 +101,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       report_buffer: Keyword.get(options, :report_buffer, ReportBuffer),
       workspace: Keyword.get(options, :workspace),
       tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir(),
+      evidence_folder: Keyword.get(options, :evidence_folder),
       on_question: Keyword.get(options, :on_question)
     }
 
@@ -291,7 +293,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   # Each attached file's name and bytes, every path checked before any is sent.
   defp artifact_files(paths, forwarding) when is_list(paths) do
     workspace = Map.get(forwarding, :workspace)
-    roots = roots([workspace, Map.get(forwarding, :tmp_dir)])
+    roots = roots([workspace, Map.get(forwarding, :tmp_dir), Map.get(forwarding, :evidence_folder)])
 
     Enum.reduce_while(paths, {:ok, []}, fn path, {:ok, files} ->
       case artifact_file(path, workspace, roots) do

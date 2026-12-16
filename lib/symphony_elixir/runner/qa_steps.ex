@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   alias SymphonyElixir.RemoteRuns.SteppedQa
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, Reach}
-  alias SymphonyElixir.Runner.{Mcp, Prepare, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
+  alias SymphonyElixir.Runner.{Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
   alias SymphonyElixir.TicketPlan.Opening
 
   @step_id "qa"
@@ -172,13 +172,16 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   # The base's pass, on the base's own manifest (the change's, for a catalog no program draws).
   defp open_base(context, checkout, manifest) do
+    folder = base_evidence_folder(context)
+    :ok = QaEvidence.clear(folder)
+
     [
       # The walker closes these too when the pass is ended before its driver did.
       owner: context.walker,
       announce: &send(context.walker, {Walk, :base_sessions, &1}),
       manifest: manifest || context.manifest,
       workspace: checkout,
-      evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}#{@base_suffix}"),
+      evidence_directory: folder,
       adapters: List.wrap(context.spec["adapters"]),
       secrets: Mcp.secret_reader(context.spec),
       toolchain: Prepare.toolchain(context.spec["manifest"])
@@ -189,9 +192,13 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   defp close_base(context, base_sessions) do
     result = UiSessions.close(base_sessions, base_pass(context))
+    QaEvidence.remove(base_evidence_folder(context))
     send(context.walker, {Walk, :base_sessions, nil})
     result
   end
+
+  # The base's pictures are compared, never the pass's evidence, so they have a folder of their own.
+  defp base_evidence_folder(context), do: context.evidence_folder <> @base_suffix
 
   @doc false
   # What the base's sessions are started and closed with. Only what its host could not do or check is the ticket's: an
@@ -209,6 +216,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   defp steps_options(context, pass, driver, tmp_dir) do
     [
       qa_tmp_dir: tmp_dir,
+      qa_evidence_folder: context.evidence_folder,
       qa_driver: driver,
       qa_driver_module: QaStepDriver,
       qa_parent: pass.parent,
@@ -245,6 +253,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
           ui_sessions: context.ui_sessions,
           agent_socket: context.agent_socket,
           workspace: context.workspace,
+          evidence_folder: context.evidence_folder,
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked)
         )
 

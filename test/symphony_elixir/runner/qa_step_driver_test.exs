@@ -446,13 +446,13 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
                "new" => ["new-default-1.png"],
                "removed" => ["gone-default-1.png"],
                "same" => ["button-default-1.png"],
-               "files" => ["qa-evidence/button-hover-state-1.png", "qa-evidence/new-default-1.png"]
+               "files" => for(name <- ["button-hover-state-1.png", "new-default-1.png"], do: Path.join([ctx.root, "head-evidence", "gallery", name]))
              }
 
       checkout = ctx.workspace <> ".qa-base"
       assert_received {:checkout, ^checkout}
       assert_received {:open_base, ^checkout}
-      assert File.read!(Path.join(ctx.workspace, "qa-evidence/new-default-1.png")) == blue
+      assert File.read!(Path.join(ctx.root, "head-evidence/gallery/new-default-1.png")) == blue
 
       recorded = calls()
       # Nothing Symphony drew is kept as the pass's evidence.
@@ -591,7 +591,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         assert {:ok, %{"no_base" => told}} = QaStepDriver.call_tool(driver, "qa_gallery", %{})
         assert {:ok, %{"changed" => [], "new" => ["button-default-1.png"], "files" => [file], "no_base" => ^told}} = QaStepDriver.gallery_changes(driver)
         assert String.starts_with?(told, why)
-        assert File.exists?(Path.join(ctx.workspace, file))
+        assert File.exists?(file)
       end
     end
 
@@ -745,7 +745,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert detail =~ "1 of the base's #{words}"
 
       # Nor is one that could not be kept as evidence.
-      kept = Path.join([ctx.workspace, "qa-evidence", "a-default-1.png"])
+      kept = Path.join([ctx.root, "head-evidence", "gallery", "a-default-1.png"])
       File.rm_rf!(kept)
       File.mkdir_p!(kept)
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = compared.(head, base)

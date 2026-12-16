@@ -39,7 +39,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   (`no_base`, which `qa_gallery` answers too, for the plan). A change whose own name none is refused before anything
   starts, told to merge the base branch or to change its manifest. The pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
-  changed or are new are copied into `qa-evidence/` for the design check.
+  changed or are new are copied into the pass's evidence folder (`gallery/`), for the design check.
 
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
@@ -59,7 +59,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   alias SymphonyElixir.Runner.UiSessions
   alias SymphonyElixir.Runner.UiTools
 
-  @evidence_dir "qa-evidence"
+  # Where in the pass's evidence folder the Gallery pictures to judge are.
+  @gallery_folder "gallery"
   @manifest_path ".symphony/manifest.yml"
   # What a comparison names of the entries that were not drawn: under the 2,000 characters a failed
   # step keeps of its output.
@@ -105,6 +106,10 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     answer
   end
 
+  @doc "Keeps on the ticket the files `entries` name (`UiSessions.keep_files/2`): the ones it could not keep, each with why."
+  @spec keep_files(t(), [String.t()]) :: [UiSessions.refused_file()]
+  def keep_files(driver, entries), do: driver |> Agent.get(& &1.ui_sessions) |> UiSessions.keep_files(entries)
+
   @doc "The app the pass started and has not stopped, by its start's number."
   @spec launched_pids(t()) :: [pos_integer()]
   def launched_pids(driver), do: driver |> Agent.get(& &1.running) |> List.wrap()
@@ -133,7 +138,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          {:ok, base_drawn} <- base_pictures(state, base, base_form, width),
          :ok <- all_read("base", base_drawn),
          compared = compare(head, base_drawn),
-         {:ok, files} <- save(state.workspace, head, compared.changed ++ compared.new) do
+         {:ok, files} <- save(state, head, compared.changed ++ compared.new) do
       changes = %{
         "base" => base,
         "appearances" => state.catalog_appearances,
@@ -583,13 +588,13 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp save(workspace, head, names) do
-    directory = Path.join(workspace, @evidence_dir)
+  defp save(state, head, names) do
+    directory = state.ui_sessions |> UiSessions.evidence_directory() |> Path.join(@gallery_folder)
     File.mkdir_p!(directory)
 
     copied = for name <- names, do: {name, File.cp(Map.fetch!(head, name), Path.join(directory, name))}
 
-    with :ok <- all_read("change", copied), do: {:ok, Enum.map(names, &Path.join(@evidence_dir, &1))}
+    with :ok <- all_read("change", copied), do: {:ok, Enum.map(names, &Path.join(directory, &1))}
   end
 
   defp merge_base(state) do

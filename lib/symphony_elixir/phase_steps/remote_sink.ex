@@ -60,27 +60,32 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
   @impl true
   def keep_artifact(context, bytes, %{kind: kind, label: label, extension: extension}) do
-    id = "runner-" <> Event.ulid(DateTime.utc_now())
-    kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)})
+    case store_artifact(context, bytes, {kind, label, extension}) do
+      {:ok, id} ->
+        [id]
 
-    with :ok <- Artifacts.check_bytes(kind, bytes, extension, max_bytes: context.ticket_context.artifact_max_bytes),
-         :ok <- File.mkdir_p(artifacts_directory(context)),
-         :ok <- File.write(artifact_path(context, id), kept) do
-      [id]
-    else
       {:error, reason} ->
         Logger.warning("Runner could not keep #{label}: #{inspect(reason)}")
         []
     end
   end
 
+  defp store_artifact(context, bytes, {kind, label, extension}) do
+    id = "runner-" <> Event.ulid(DateTime.utc_now())
+    kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)})
+
+    with :ok <- Artifacts.check_bytes(kind, bytes, extension, max_bytes: context.ticket_context.artifact_max_bytes),
+         :ok <- File.mkdir_p(artifacts_directory(context)),
+         :ok <- File.write(artifact_path(context, id), kept),
+         do: {:ok, id}
+  end
+
   @doc """
   Keeps a QA pass's evidence (`t:SymphonyElixir.Runner.UiTools.evidence/0`): each picture, element
   tree, report file and gap list as an artifact (`screenshot` for a picture, `report` for a tree and
   the gap list, `log` for a report file) carried by one `note` naming it, and an environment fault
-  or a plain note as a `note` alone. A file the runner cannot read, or bytes Symphony would refuse, are set aside
-  with a warning, as `keep_artifact/3` does, and the note is still recorded. Answers the ids of the
-  artifacts it kept, in order.
+  or a plain note as a `note` alone. A file the runner cannot read, or whose bytes Symphony would
+  refuse, is named by a note with why. Answers the ids of the artifacts it kept, in order.
   """
   @spec keep_ui_evidence(map(), [map()]) :: [String.t()]
   def keep_ui_evidence(context, evidence), do: Enum.flat_map(evidence, &keep_one_evidence(context, &1))
@@ -100,21 +105,27 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   defp keep_one_evidence(context, %{kind: kind, label: label} = evidence) do
     {artifact_kind, title} = Map.fetch!(@evidence_titles, kind)
 
-    artifacts =
-      case evidence_bytes(evidence) do
-        {:ok, bytes} ->
-          keep_artifact(context, bytes, %{kind: artifact_kind, label: String.slice(Path.basename(label), 0, 200), extension: evidence_extension(label)})
-
-        {:error, reason} ->
-          Logger.warning("Runner could not read #{label}: #{:file.format_error(reason)}")
-          []
-      end
-
-    _recorded = record_event(context, "note", %{text: note_text("#{title}: ", label)}, artifacts: artifacts)
-    artifacts
+    with {:ok, bytes} <- evidence_bytes(evidence),
+         {:ok, id} <- store_artifact(context, bytes, {artifact_kind, String.slice(Path.basename(label), 0, 200), evidence_extension(label)}) do
+      _recorded = record_event(context, "note", %{text: note_text("#{title}: ", label)}, artifacts: [id])
+      [id]
+    else
+      {:error, reason} ->
+        why = refusal_text(reason)
+        Logger.warning("Runner could not keep #{label}: #{why}")
+        _recorded = record_event(context, "note", %{text: note_text("QA pass: ", "the #{title} #{label} could not be kept: #{why}")}, [])
+        []
+    end
   end
 
+  defp refusal_text(:too_large), do: "it is larger than a ticket's file may be"
+  defp refusal_text(:unsupported_mime), do: "its bytes are not of a type the ticket keeps"
+  defp refusal_text(reason) when is_binary(reason), do: reason
+  defp refusal_text(reason) when is_atom(reason), do: to_string(:file.format_error(reason))
+  defp refusal_text(reason), do: inspect(reason)
+
   defp evidence_bytes(%{bytes: bytes}), do: {:ok, bytes}
+  defp evidence_bytes(%{lost: why}), do: {:error, why}
   defp evidence_bytes(%{path: path}), do: File.read(path)
 
   defp evidence_extension(label) do

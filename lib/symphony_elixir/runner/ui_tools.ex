@@ -31,8 +31,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   `ui_wait_for`, `ui_measure` and `ui_write_workspace_file` are the runner's own: built from `find` and `read`
   and file writes, every wait bounded here. So is `ui_keep_file`, which keeps a file the agent wrote
-  in the workspace or under `$TMPDIR` (a command-line transcript, say) as the pass's evidence, as a
-  picture or a report, by the path it answers. `ui_upload` reads the workspace files
+  in the pass's evidence folder, the workspace or under `$TMPDIR` (a command-line transcript, say) as the pass's evidence, as a
+  picture or a report, by the path it answers. `ui_write_workspace_file` writes in the evidence folder
+  (`SymphonyElixir.Runner.QaEvidence`), never in the clone. `ui_upload` reads the files of both
   they hand the app here, as `SymphonyElixir.WorkspaceFile` checks them (a regular file of at most
   1 MB, with no symlink on the way and no other hard link, read through one descriptor), and send
   their bytes and MIME type, as the adapter may run on another host.
@@ -66,7 +67,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, UiPictureTarget, UiRedraw}
+  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -161,12 +162,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   @typedoc """
   What the pass keeps as evidence (`SymphonyElixir.PhaseSteps.RemoteSink.keep_ui_evidence/2`): a
   `picture`, a `tree` or a `report` file, the `gaps` list so far, an environment `fault`,
-  or a `note` the ticket should hold that is no fault.
+  or a `note` the ticket should hold that is no fault. A file the adapter wrote on its host that did
+  not come back is `lost`, with why.
   """
   @type evidence :: %{
           required(:kind) => :picture | :tree | :report | :gaps | :fault | :note,
           required(:label) => String.t(),
           optional(:path) => Path.t(),
+          optional(:lost) => String.t(),
           optional(:bytes) => binary()
         }
 
@@ -244,10 +247,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc """
   The QA tools, as MCP tool specs. The pictures and reports the adapters write are paths relative
   to the pass's `evidence_directory`, which the descriptions of `ui_look` and `ui_sample` name, so
-  the agent can read them.
+  the agent can read them, as do those of the tools that write, keep or send a file of it.
   """
   @spec tools(Path.t()) :: [map()]
-  def tools(evidence_directory), do: for(name <- @tool_names, do: name |> tool_spec() |> name_evidence_directory(evidence_directory))
+  def tools(evidence_directory) do
+    for name <- @tool_names do
+      name |> tool_spec() |> name_evidence_directory(evidence_directory) |> QaEvidence.fill_prompt(evidence_directory)
+    end
+  end
 
   defp name_evidence_directory(%{"name" => name} = spec, directory) when name in ["ui_look", "ui_sample"],
     do: Map.update!(spec, "description", &(&1 <> " Its file is a path relative to #{directory}: read #{directory}/<path>."))
@@ -1726,14 +1733,16 @@ defmodule SymphonyElixir.Runner.UiTools do
   # on the host is brought into the directory first.
   defp keep_file(state, entry, kind, relative) do
     path = Path.join(state.evidence_directory, relative)
-    bring_back(entry, path, relative)
-    keep(state, %{kind: kind, label: relative, path: path})
+    file = %{kind: kind, label: relative, path: path}
+
+    case bring_back(entry, path, relative) do
+      :ok -> keep(state, file)
+      {:error, why} -> keep(state, Map.put(file, :lost, why))
+    end
   end
 
-  defp bring_back(%{fetch_evidence: fetch}, path, relative) do
-    unless File.exists?(path), do: fetch_to(path, fetch, relative)
-    :ok
-  end
+  # An error says why the file is not here, for the ticket to tell.
+  defp bring_back(%{fetch_evidence: fetch}, path, relative), do: if(File.exists?(path), do: :ok, else: fetch_to(path, fetch, relative))
 
   defp bring_back(_entry, _path, _relative), do: :ok
 
@@ -1743,18 +1752,20 @@ defmodule SymphonyElixir.Runner.UiTools do
       File.mkdir_p!(Path.dirname(path))
       File.write!(path, contents)
     else
-      refused -> Logger.warning("A file the UI adapter wrote on the host was not brought back: file=#{relative} reason=#{inspect(refused)}")
+      refused ->
+        Logger.warning("A file the UI adapter wrote on the host was not brought back: file=#{relative} reason=#{inspect(refused)}")
+        {:error, "it was not brought back from the host: #{inspect(refused)}"}
     end
   end
 
   defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
 
-  # A file the agent wrote, inside the workspace or `$TMPDIR` and at most `@kept_file_max_bytes`,
-  # kept as a picture (by its extension) or a report, labelled by its path in the workspace (else
-  # its name under `$TMPDIR`). The read is `WorkspaceFile`'s: one descriptor, no link followed, no
+  # A file the agent wrote, inside the evidence folder, the workspace or `$TMPDIR` and at most
+  # `@kept_file_max_bytes`, kept as a picture (by its extension) or a report, labelled by its path in
+  # the one of them that holds it. The read is `WorkspaceFile`'s: one descriptor, no link followed, no
   # other hard link, a regular file within the limit.
   defp keep_agent_file(state, path) do
-    with {:ok, label, root} <- agent_file(state.workspace, path),
+    with {:ok, label, root} <- agent_file(state, path),
          {:ok, %{bytes: bytes}} <- WorkspaceFile.read(root, label, @kept_file_max_bytes, "path") do
       kind = if String.downcase(Path.extname(label)) in @picture_extensions, do: :picture, else: :report
       {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: bytes})}
@@ -1764,19 +1775,25 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A file under the workspace or $TMPDIR, reached through no symbolic link below that root: a link
-  # would let the path name a file outside both while it reads as inside.
-  defp agent_file(workspace, path) do
-    absolute = Path.expand(path, workspace)
-
-    case Enum.find([Path.expand(workspace), Path.expand(System.tmp_dir!())], &inside?(absolute, &1)) do
+  # A file under the evidence folder, the workspace or $TMPDIR, reached through no symbolic link below
+  # that root: a link would let the path name a file outside them while it reads as inside.
+  defp agent_file(state, path) do
+    case rooted(path, [state.evidence_directory, state.workspace, System.tmp_dir!()], state) do
       nil ->
-        {:error, "#{path} is outside the workspace and $TMPDIR"}
+        {:error, "#{path} is outside the workspace, $TMPDIR and the pass's evidence folder"}
 
-      root ->
-        label = Path.relative_to(absolute, root)
+      {label, root} ->
         if linked?(root, Path.split(label)), do: {:error, "#{path} goes through a symbolic link"}, else: {:ok, label, root}
     end
+  end
+
+  # `path` as a path in the first of `roots` that holds it, with that root. A relative one is the
+  # evidence folder's file when it has it, else the workspace's.
+  defp rooted(path, roots, state) do
+    in_folder = Path.expand(path, state.evidence_directory)
+    absolute = if File.exists?(in_folder), do: in_folder, else: Path.expand(path, state.workspace)
+    root = roots |> Enum.map(&Path.expand/1) |> Enum.find(&inside?(absolute, &1))
+    if root, do: {Path.relative_to(absolute, root), root}
   end
 
   defp inside?(path, directory), do: String.starts_with?(path, directory <> "/")
@@ -1991,11 +2008,13 @@ defmodule SymphonyElixir.Runner.UiTools do
     }
   end
 
+  # The file is the pass's, so it goes to its evidence folder, never to the clone, and is answered by
+  # its whole path, which the app opens.
   defp write_workspace_file(state, arguments) do
-    with {:ok, path} <- workspace_path(arguments["path"], "path"),
+    with {:ok, path} <- evidence_path(state, arguments["path"]),
          {:ok, contents} <- workspace_file_contents(state, arguments),
-         :ok <- File.mkdir_p(Path.dirname(Path.join(state.workspace, path))),
-         :ok <- File.write(Path.join(state.workspace, path), contents) do
+         :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(path, contents) do
       {{:ok, %{"written" => path}}, state}
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -2005,16 +2024,25 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp workspace_file_contents(_state, %{"content" => content}) when is_binary(content), do: {:ok, content}
 
-  defp workspace_file_contents(state, %{"from" => from}) do
-    with {:ok, %{bytes: bytes}} <- WorkspaceFile.read(state.workspace, from, @max_file_bytes, "from"), do: {:ok, bytes}
+  defp workspace_file_contents(state, %{"from" => from}) when is_binary(from) do
+    roots = [state.evidence_directory, state.workspace, System.tmp_dir!()]
+    with {:ok, %{bytes: bytes}} <- read_from(state, from, roots), do: {:ok, bytes}
   end
 
   defp workspace_file_contents(_state, _arguments), do: {:error, "invalid_params", "ui_write_workspace_file takes content, or from: a file in the workspace"}
 
-  # A workspace file handed to the app (WorkspaceFile's checks), its bytes in base64, as the
+  # Each read through `WorkspaceFile`'s checks, in the root that holds it.
+  defp read_from(state, from, roots) do
+    case rooted(from, roots, state) do
+      nil -> {:error, "invalid_params", "from must be a path inside the workspace or the pass's evidence folder: #{from}"}
+      {path, root} -> WorkspaceFile.read(root, path, @max_file_bytes, "from")
+    end
+  end
+
+  # A file of the workspace or the evidence folder handed to the app, its bytes in base64, as the
   # adapter may run on another host, and its MIME type from its extension.
-  defp workspace_file(state, path, field) do
-    with {:ok, %{name: name, bytes: bytes}} <- WorkspaceFile.read(state.workspace, path, @max_file_bytes, field) do
+  defp workspace_file(state, path) do
+    with {:ok, %{name: name, bytes: bytes}} <- read_from(state, path, [state.evidence_directory, state.workspace]) do
       {:ok, %{name: name, content_base64: Base.encode64(bytes), mime_type: MIME.from_path(name)}}
     end
   end
@@ -2026,13 +2054,24 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp add_upload_file(state, path, {:ok, files}) do
-    with {:ok, file} <- workspace_file(state, path, "from"),
+    with {:ok, file} <- workspace_file(state, path),
          {:ok, name} <- device_file_name(file.name) do
       {:cont, {:ok, [%{"name" => name, "content_base64" => file.content_base64, "mime_type" => file.mime_type} | files]}}
     else
       error -> {:halt, error}
     end
   end
+
+  # Where in the evidence folder a file is written: a path in it, or its whole path.
+  defp evidence_path(state, path) when is_binary(path) and path != "" do
+    whole = Path.expand(path, state.evidence_directory)
+
+    if inside?(whole, Path.expand(state.evidence_directory)),
+      do: {:ok, whole},
+      else: {:error, "invalid_params", "path must be a path inside the pass's evidence folder: #{path}"}
+  end
+
+  defp evidence_path(_state, _path), do: {:error, "invalid_params", "path must be a path inside the pass's evidence folder"}
 
   defp workspace_path(path, field) when is_binary(path) and path != "" do
     if Path.type(path) == :relative and ".." not in Path.split(path),
@@ -2271,7 +2310,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_keep_file",
-        "Keep a file you wrote in the workspace or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most #{div(@kept_file_max_bytes, 1_048_576)} MB. Pictures the ui_ tools take are kept already. Answers the path to name in a step's evidence.",
+        "Keep a file you wrote in {{evidence_folder}}/ or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most #{div(@kept_file_max_bytes, 1_048_576)} MB. Pictures the ui_ tools take are kept already. Answers the path to name in a step's evidence.",
         %{"path" => %{"type" => "string"}},
         ["path"]
       )
@@ -2309,7 +2348,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_write_workspace_file",
-        "Write a file in the workspace, the app environment's root (a fixture, a seed, a file the app opens by its path): its content, or a copy of another workspace file (from).",
+        "Write a file in {{evidence_folder}}/ (a fixture, a seed, a file the app opens by its path): its content, or a copy of another workspace file (from).",
         %{
           "path" => %{"type" => "string"},
           "content" => %{"type" => "string"},
@@ -2322,10 +2361,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_upload",
-        "Give the app files you wrote in the workspace: to a file input, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
+        "Give the app files you wrote in {{evidence_folder}}/: to a file input, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
         %{
           "target" => Map.put(@target, "description", "The file input or the drop zone: a handle or a locator."),
-          "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files, relative to the workspace."}
+          "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files' paths."}
         },
         ["from"]
       )

@@ -12,7 +12,7 @@ How to run it:
 - Keep to throwaway locations, as the playbook's rules say. Stop every process you start before
   you end the turn.
 - Append each command, its exit status and the output that bears on the step to
-  `qa-evidence/cli-transcript.md` as a fenced block:
+  `{{evidence_folder}}/cli-transcript.md` as a fenced block:
 
   ```text
   $ <the command>
@@ -33,7 +33,7 @@ Answer with:
 - `expected`: what the brief said must be true.
 - `actual`: what the commands did, with each exit status.
 - `details`: the commands you ran and the output that bears on it.
-- `evidence`: `qa-evidence/cli-transcript.md`.
+- `evidence`: `{{evidence_folder}}/cli-transcript.md`.
 - `measures` (only when you measured something, such as a run's duration or a file's size): one
   object per measured value, `{"name": what you measured, "value": the number, "unit": its unit,
   "expected": the number the brief expects, when it gives one}`.

@@ -3974,8 +3974,8 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
   each named its width, the QA target's, and its appearance, the QA target's (every one the app
   declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
-  and not judged. The pictures to judge are copied into `qa-evidence/`, put on the ticket's history
-  as one `evidence` event, and named in the design check's prompt, which calls `qa_gallery` for
+  and not judged. The pictures to judge are copied into the pass's evidence folder, kept on the
+  ticket, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no width to name, no build of the base, entries that
   were not drawn, counted under each reason, a gallery that ended early, naming the entry it was on)
   fails with its reason and never hands the design check every entry. Each side's gallery is
@@ -3987,8 +3987,9 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
   and the plan names none of the app's screens (`screens`), the design check is skipped, saying so,
   and no session starts for it;
 - `symphony:qa_quit`: `qa_quit_app` for every app the pass launched;
-- `symphony:qa_attach`: the evidence files the steps named and wrote under `qa-evidence/`, and any
-  named but missing. The pass keeps them with its other files when it ends, as before.
+- `symphony:qa_attach`: the files in the pass's evidence folder (beside the clone, never in it),
+  with those the steps named kept on the ticket, and any named but missing or that could not be kept, with why.
+  The folder is removed when the pass ends.
 
 Before each agent step that drives the app, Symphony readies the app for that session. An app that runs
 on the same build in the launch settings the step needs (its environment, fixtures, page and ticket) is

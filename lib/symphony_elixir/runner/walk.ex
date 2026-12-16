@@ -62,7 +62,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
-  alias SymphonyElixir.Runner.{KnownFacts, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
+  alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
   alias SymphonyElixir.Runner.{UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.UsageLimit
@@ -124,7 +124,6 @@ defmodule SymphonyElixir.Runner.Walk do
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
              :ok <- prepared(prepare.(spec, options)),
-             :ok <- WorkspaceFacts.ignore_evidence(context.workspace),
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
@@ -136,10 +135,19 @@ defmodule SymphonyElixir.Runner.Walk do
     supervise(task, @prepare_step, context)
   end
 
-  # A pass that resumes a lost runner's agent session goes on with the files that session wrote.
-  defp clear_evidence(%{spec: %{"resume" => %{}}}), do: :ok
-  defp clear_evidence(%{kind: "qa", workspace: workspace}), do: WorkspaceFacts.clear_evidence(workspace)
+  # A pass starts with its evidence folder empty, but one that resumes a lost runner's agent session
+  # goes on with the files that session wrote. A stepped pass knows itself whether it goes on
+  # (`SymphonyElixir.QaAgent.Steps`).
+  defp clear_evidence(%{kind: "qa", spec: spec, evidence_folder: folder}) do
+    if is_map(spec["resume"]) or get_in(spec, ["qa", "stepped"]) != nil, do: :ok, else: QaEvidence.clear(folder)
+  end
+
   defp clear_evidence(_context), do: :ok
+
+  # The pass ended and what it names is on the ticket, so its folder goes. A pass that can go on (its
+  # run stopped, lost, or ended by a usage limit) keeps it, until the ticket's next pass clears it.
+  defp remove_evidence(%{ui_sessions: _ended, evidence_folder: folder} = context) when not is_map_key(context, :usage_limit), do: QaEvidence.remove(folder)
+  defp remove_evidence(_context), do: :ok
 
   # A QA pass drives each client on the platform of its pass.
   defp driven_manifest(manifest, "qa", spec), do: QaSteps.drive_on_pass_platforms(manifest, QaSteps.passes(spec))
@@ -187,6 +195,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
       {^ref, result} ->
         context = close_passes(context)
+        remove_evidence(context)
         stop_app_services(context)
         ended = finish(result, context)
         # The walk ends with its answer: both messages of its end, which this process monitors and traps, go with it.
@@ -334,6 +343,7 @@ defmodule SymphonyElixir.Runner.Walk do
     report_buffer = Keyword.get(options, :report_buffer, ReportBuffer)
     run_command = Prepare.command_runner(Prepare.toolchain(spec["manifest"]))
     ticket = spec["ticket"] || %{}
+    evidence_folder = QaEvidence.folder(workspace, ticket["issue_id"])
 
     %{
       repo_key: ticket["repo_key"],
@@ -359,7 +369,8 @@ defmodule SymphonyElixir.Runner.Walk do
       harness_exit_ms: Keyword.get(options, :harness_exit_ms, 10_000),
       session_options: Keyword.get(options, :session_options, []),
       run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
-      prompt: spec["prompt"] || "",
+      evidence_folder: evidence_folder,
+      prompt: prompt(spec, evidence_folder),
       path_unlocks: path_unlocks(spec["path_unlocks"]),
       session_id: get_in(spec, ["session", "resume_id"]),
       e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
@@ -371,6 +382,9 @@ defmodule SymphonyElixir.Runner.Walk do
     }
     |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
   end
+
+  defp prompt(%{"kind" => "qa", "prompt" => prompt}, evidence_folder) when is_binary(prompt), do: QaEvidence.fill_prompt(prompt, evidence_folder)
+  defp prompt(spec, _evidence_folder), do: spec["prompt"] || ""
 
   # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
   # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. The walker is
@@ -386,7 +400,7 @@ defmodule SymphonyElixir.Runner.Walk do
             manifest: context.manifest,
             subjects: QaSteps.subjects(QaSteps.passes(context.spec)),
             workspace: context.workspace,
-            evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}"),
+            evidence_directory: context.evidence_folder,
             adapters: List.wrap(context.spec["adapters"]),
             secrets: Mcp.secret_reader(context.spec),
             toolchain: Prepare.toolchain(context.spec["manifest"]),
@@ -702,6 +716,7 @@ defmodule SymphonyElixir.Runner.Walk do
           ui_sessions: context[:ui_sessions],
           agent_socket: context.agent_socket,
           workspace: context.workspace,
+          evidence_folder: if(context.kind == "qa", do: context.evidence_folder),
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
           on_question: &asked(owner, &1, &2, context.answers),
           path_unlocks: context.path_unlocks,

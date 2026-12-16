@@ -79,7 +79,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   @evidence_schema %{
     "type" => "array",
     "items" => %{"type" => "string"},
-    "description" => "linear_attach_file URLs or qa-evidence/ paths."
+    "description" => "linear_attach_file URLs or {{evidence_folder}}/ paths."
   }
 
   @finding_schema %{

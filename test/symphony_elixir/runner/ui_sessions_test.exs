@@ -328,6 +328,42 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     GenServer.stop(pass)
   end
 
+  test "a file named as evidence is kept once as it is, again when it was written again, and one that could not be kept is said", context do
+    test = self()
+
+    keep = fn evidence ->
+      send(test, {:kept, Enum.map(evidence, &{&1.kind, &1.label})})
+      if Enum.any?(evidence, &(&1.label == "refused.md")), do: [], else: for(%{kind: kind} <- evidence, kind != :note, do: "runner-#{kind}")
+    end
+
+    manifest = %RepoManifest{version: 6, products: [web_app()]}
+    {:ok, pass} = UiSessions.start_link(manifest: manifest, workspace: context.root, evidence_directory: context.evidence, keep_evidence: keep)
+    transcript = Path.join(context.evidence, "cli-transcript.md")
+    for name <- ["cli-transcript.md", "refused.md"], do: File.write!(Path.join(context.evidence, name), "one")
+
+    assert UiSessions.keep_files(pass, [transcript, "https://ci/7", "unknown.png"]) == []
+    assert_received {:kept, [report: "cli-transcript.md"]}
+    assert UiSessions.keep_files(pass, ["cli-transcript.md"]) == []
+    refute_received {:kept, _again}
+
+    File.write!(transcript, "one, two")
+    gone = Path.join(context.evidence, "gone.png")
+    verdict = %{"verdict" => "pass", "steps" => [%{"name" => "Open", "status" => "pass", "evidence" => [transcript, gone]}]}
+    assert %{"success" => true} = UiSessions.call_tool(pass, "qa_verdict", verdict)
+    assert_received {:kept, [report: "cli-transcript.md"]}
+    assert_received {:kept, [note: "gone.png, named as evidence, could not be kept: gone.png cannot be read: no such file or directory"]}
+    assert %{verdict: %{"steps" => [%{"evidence" => ["cli-transcript.md", "gone.png"]}]}} = UiSessions.pass_result(pass)
+
+    assert [{"refused.md", "the ticket could not keep it, as its note says"}] = UiSessions.keep_files(pass, ["refused.md"])
+
+    # Every tool that writes or takes a file names the folder to the agent.
+    descriptions = inspect(UiSessions.tools(pass), limit: :infinity, printable_limit: :infinity)
+    refute descriptions =~ "{{evidence_folder}}"
+    assert descriptions =~ "Write a file in #{context.evidence}/"
+    assert descriptions =~ "URLs or #{context.evidence}/ paths."
+    GenServer.stop(pass)
+  end
+
   test "a start the adapter answers with a gap started no app", context do
     fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello()}}, {"start", {:error, :gap, "this adapter launches no app"}}])
 

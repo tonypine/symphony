@@ -431,10 +431,20 @@ defmodule SymphonyElixir.Runner.McpTest do
       %{sandbox: sandbox, sandbox_workspace: workspace, sandbox_tmp: tmp_dir}
     end
 
+    test "a QA pass attaches a file of its evidence folder, which no other run may", context do
+      transcript = Path.join(context.sandbox, "qa-evidence-issue-1/cli-transcript.md")
+      File.mkdir_p!(Path.dirname(transcript))
+      File.write!(transcript, "$ bin/x")
+
+      assert %{"success" => false} = attach(context, [transcript])
+      assert %{"success" => true} = context |> Map.put(:evidence_folder, Path.dirname(transcript)) |> attach([transcript])
+      assert_receive {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"artifact_files" => [%{"name" => "cli-transcript.md"}]}}
+    end
+
     defp attach(context, artifacts, answer \\ tool_result(~s({"event":{"id":"event-1"}}))) do
       client = :"#{context.client}_#{System.unique_integer([:positive])}"
       forwarding = start_client(%{context | client: client}, answer)
-      forwarding = Map.merge(forwarding, %{workspace: context.sandbox_workspace, tmp_dir: context.sandbox_tmp})
+      forwarding = Map.merge(forwarding, %{workspace: context.sandbox_workspace, tmp_dir: context.sandbox_tmp, evidence_folder: context[:evidence_folder]})
       Mcp.forward_tool("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => artifacts}, forwarding)
     end
 
