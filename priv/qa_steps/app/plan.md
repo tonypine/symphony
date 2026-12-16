@@ -1,4 +1,4 @@
-You plan this QA pass of the macOS app. You do not drive the app: Symphony built it, launches it,
+You plan this QA pass of the app. You do not drive the app: Symphony built it, launches it,
 and gives the walkthrough steps to walk turns that read only your briefs. Each walk turn is a fresh
 agent session that costs minutes before it checks anything (reading its briefs, finding the window,
 reaching the screen), so you group the steps that share a place: Symphony walks each group in one

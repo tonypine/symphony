@@ -724,11 +724,15 @@ defmodule SymphonyElixir.QaAgentTest do
       unchecked = prompt.(%{playbooks: [macos_app]})
       assert unchecked =~ "The QA target, for every start no check names them for: the app's `minimum` size when it declares one, in each appearance it declares, if any, since no check names one."
 
-      # A web app has a window to size too, and no page checks of a Mac app; a command line has none.
+      # A web app has a window to size too, a phone's has none; both are judged by the same page checks, a command line by none.
       web = prompt.(%{playbooks: [%{kind: "web", paths: [], prompt: "Drive the app."}]})
       assert web =~ "The QA target, for every start"
-      refute web =~ "(a layout loop)"
+      assert web =~ "(a layout loop)"
+      android = prompt.(%{playbooks: [%{kind: "android_app", paths: [], prompt: "Drive the app."}]})
+      refute android =~ "The QA target, for every start"
+      assert android =~ "(a layout loop)"
       refute QaAgent.prompt(job(), nil) =~ "The QA target, for every start"
+      refute QaAgent.prompt(job(), nil) =~ "(a layout loop)"
     end
 
     test "the viewport passes name the layout defect rule and the finding format" do
@@ -1014,7 +1018,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert flat =~ "with what was measured (`name`), the number (`value`), its `unit` and the number expected (`expected`) when there is one"
 
       # The stepped pass's walk and design-check prompts say the same, and its answer's measured values.
-      for {kind, step} <- [{"macos_app", "walk"}, {"macos_app", "design_check"}, {"cli", "walk"}] do
+      for {kind, step} <- [{"app", "walk"}, {"app", "design_check"}, {"cli", "walk"}] do
         text = Path.join([File.cwd!(), "priv", "qa_steps", kind, step <> ".md"]) |> File.read!() |> String.replace(~r/\s+/, " ")
         assert text =~ "`measures`", "#{kind}/#{step}"
         assert text =~ ~s("value"), "#{kind}/#{step}"

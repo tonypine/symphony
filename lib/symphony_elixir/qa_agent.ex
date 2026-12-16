@@ -28,7 +28,7 @@ defmodule SymphonyElixir.QaAgent do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{Messages, PromptSafety, QaModeContract, ReviewAgent}
   alias SymphonyElixir.QaAgent.Design
-  alias SymphonyElixir.QaAgent.{PlanCheck, PromptTerms}
+  alias SymphonyElixir.QaAgent.{PlanCheck, PromptTerms, StepPrompts}
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.Walkthrough
@@ -370,11 +370,8 @@ defmodule SymphonyElixir.QaAgent do
   defp opening_section(job) do
     kinds = Enum.map(job.playbooks, &Map.get(&1, :kind))
 
-    cond do
-      "macos_app" in kinds -> opening_rules(job) <> @page_checks
-      Enum.any?(kinds, &(&1 in @windowed_playbooks)) -> opening_rules(job)
-      true -> ""
-    end
+    opening = if Enum.any?(kinds, &(&1 in @windowed_playbooks)), do: opening_rules(job), else: ""
+    if Enum.any?(kinds, &(&1 in StepPrompts.app_kinds())), do: opening <> @page_checks, else: opening
   end
 
   defp opening_rules(job) do

@@ -1,11 +1,11 @@
 defmodule SymphonyElixir.QaAgent.PlanFacts do
   @moduledoc """
-  The facts of the app a stepped macOS QA pass hands its plan session (TP-1687), each read from its
+  The facts of the app a stepped QA pass hands its plan session (TP-1687), each read from its
   one source when the prompt is built, so the plan never searches the code for them:
 
-  - `fixtures/1`: the committed fixture directories under `macos/Tests/Fixtures` in the pass's
-    worktree and the files each holds, read from the directories themselves: a directory that holds
-    only directories (`director-app`) is a set of fixtures, one per child; any other is one fixture;
+  - `fixtures/2`: the committed fixture directories under the folders the app declares for them
+    (`SymphonyElixir.RepoManifest.LaunchSettings.directories/1`) in the pass's worktree and the files each holds, read from the directories themselves: a directory that holds
+    only directories is a set of fixtures, one per child; any other is one fixture;
   - `pages/0`: the pages `qa_launch_app` opens the app on, from `SymphonyElixir.QaPages`;
   - `gallery/1`: the Component Gallery's entries, as the built app's gallery lists them
     (`qa_gallery` with no entry).
@@ -19,26 +19,24 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
 
   alias SymphonyElixir.QaPages
 
-  @fixtures_root "macos/Tests/Fixtures"
   @fixtures_bytes 24_000
   @gallery_bytes 8_000
   @files_per_fixture 40
 
-  @doc "The fixture directories under `macos/Tests/Fixtures` in `worktree`, with the files each holds."
-  @spec fixtures(Path.t()) :: String.t()
-  def fixtures(worktree) when is_binary(worktree) do
-    root = Path.join(worktree, @fixtures_root)
+  @doc "The fixture directories under `folders` in `worktree`, with the files each holds."
+  @spec fixtures(Path.t(), [String.t()]) :: String.t()
+  def fixtures(_worktree, []), do: "- Fixtures: the app declares no folder of fixtures."
 
-    case root |> subdirs() |> Enum.flat_map(&fixture_dirs(root, &1)) do
+  def fixtures(worktree, folders) when is_binary(worktree) do
+    case Enum.flat_map(folders, &fixture_dirs(worktree, &1)) do
       [] ->
-        "- Fixtures: this worktree holds no fixture directory under `#{@fixtures_root}`."
+        "- Fixtures: this worktree holds no fixture directory under #{Enum.map_join(folders, ", ", &"`#{&1}`")}."
 
       dirs ->
-        lines = Enum.map_join(dirs, "\n", &fixture_line(root, &1))
+        lines = Enum.map_join(dirs, "\n", &fixture_line(worktree, &1))
 
         cut(
-          "- Fixtures (`api_fixtures`: the directory by its path in the checkout, such as `#{@fixtures_root}/#{hd(dirs)}`; " <>
-            "a state fixture by its name alone), each with the files it holds, read from this worktree:\n" <> lines,
+          "- Fixtures (the directory by its path in the checkout, such as `#{hd(dirs)}`), each with the files it holds, read from this worktree:\n" <> lines,
           @fixtures_bytes
         )
     end
@@ -54,9 +52,11 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
 
   @doc """
   The Component Gallery's entries, from what `qa_gallery` with no entry answered
-  (`{:ok, listing}`), or why it could not list them.
+  (`{:ok, listing}`), or why it could not list them; `:no_catalog` for an app with none.
   """
-  @spec gallery({:ok, map()} | {:error, term()}) :: String.t()
+  @spec gallery({:ok, map()} | {:error, term()} | :no_catalog) :: String.t()
+  def gallery(:no_catalog), do: "- The Component Gallery: the app has none."
+
   def gallery({:ok, %{"entries" => [_ | _] = entries}}) do
     cut(
       "- The Component Gallery's entries, as the built app's gallery lists them:\n" <>
@@ -87,6 +87,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   defp fixture_dirs(root, name) do
     case {subdirs(Path.join(root, name)), files_in(Path.join(root, name))} do
       {[_ | _] = children, []} -> for child <- children, not String.starts_with?(child, "_"), do: Path.join(name, child)
+      {[], []} -> []
       _one -> [name]
     end
   end

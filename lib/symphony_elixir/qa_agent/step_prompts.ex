@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.QaAgent.StepPrompts do
   @moduledoc """
   Symphony's own prompts for the agent steps of a stepped QA pass (`SymphonyElixir.QaAgent.Steps`),
-  one file per playbook kind and step id: `priv/qa_steps/<playbook kind>/<step id>.md`. A QA
+  one file per step id: `priv/qa_steps/app/<step id>.md` for every playbook that drives an app
+  (`app_kinds/0`), whatever its platform, and `priv/qa_steps/cli/` for the command line. A QA
   playbook's step list in `symphony.yml` (`phases.qa.playbooks.<kind>.steps`) takes the file of an
   orchestrated step that names no `prompt` of its own, and the playbook's default list
   (`SymphonyElixir.Config.Schema.Phases.default_qa_steps/1`) takes all of them.
@@ -11,7 +12,7 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
   (the element names, its fixtures, stand-ins and what each one shows) go to the plan alone, which
   passes on what applies in each step's brief (`screen_rules/1`).
 
-  The `macos_app` prompts are built at compile time by `SymphonyElixir.QaAgent.PromptTerms`: their
+  The app's prompts are built at compile time by `SymphonyElixir.QaAgent.PromptTerms`: their
   step statuses come from `SymphonyElixir.QaAgent.Steps.statuses/0` and the QA tools they list from
   the runner's `SymphonyElixir.Runner.UiTools`, and none writes a window size: the QA target and each step's
   setting are stated by the text Symphony adds around them (`SymphonyElixir.QaAgent.prompt_parts/3`
@@ -29,16 +30,18 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
     @external_resource file
   end
 
-  # The playbook kinds whose prompts are built from the terms' definitions, with the runner's `ui_*` tools.
-  @built_terms %{"macos_app" => PromptTerms.terms()}
+  # The folders whose prompts are built from the terms' definitions, with the runner's `ui_*` tools.
+  @built_terms %{"app" => PromptTerms.terms()}
+  # The playbooks that drive an app: one step list and one set of prompts for all of them.
+  @app_kinds ~w(macos_app web android_app)
 
   @prompts (for file <- @files, into: %{} do
-              kind = file |> Path.dirname() |> Path.basename()
+              folder = file |> Path.dirname() |> Path.basename()
               text = File.read!(file)
               name = Path.relative_to(file, Path.dirname(Path.dirname(@source_root)))
 
-              {{kind, Path.basename(file, ".md")},
-               case Map.fetch(@built_terms, kind) do
+              {{folder, Path.basename(file, ".md")},
+               case Map.fetch(@built_terms, folder) do
                  {:ok, terms} -> PromptTerms.build!(name, text, terms, keep: [QaEvidence.marker_name()])
                  :error -> text
                end}
@@ -56,17 +59,18 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
 
   @doc "Symphony's prompt for step `id` of playbook `kind`'s list, or nil when it has none."
   @spec prompt(String.t(), String.t()) :: String.t() | nil
+  def prompt(kind, id) when kind in @app_kinds and is_binary(id), do: Map.get(@prompts, {"app", id})
   def prompt(kind, id) when is_binary(kind) and is_binary(id), do: Map.get(@prompts, {kind, id})
 
-  @doc "The playbook kinds and step ids Symphony has a prompt for."
-  @spec known() :: [{String.t(), String.t()}]
-  def known, do: @prompts |> Map.keys() |> Enum.sort()
+  @doc "The playbook kinds that drive an app, whose passes walk one shared step list."
+  @spec app_kinds() :: [String.t()]
+  def app_kinds, do: @app_kinds
 
   @doc """
-  The screen rules of the `macos_app` playbook text `playbook` (the element names, the servers and
+  The screen rules of an app's playbook text `playbook` (for `macos_app`, the element names, the servers and
   stand-ins, the fixtures and what each screen shows, and the signed release pair), which only the
   plan reads.
-  A playbook whose text lacks the sections (one a repo replaced) is given whole.
+  A playbook whose text lacks the sections (`web`, `android_app`, one a repo replaced) is given whole.
   """
   @spec screen_rules(String.t()) :: String.t()
   def screen_rules(playbook) when is_binary(playbook) do

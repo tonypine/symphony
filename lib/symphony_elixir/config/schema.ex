@@ -2637,7 +2637,7 @@ defmodule SymphonyElixir.Config.Schema do
 
     @doc """
     The steps a QA pass of playbook `kind` walks: `phases.qa.playbooks.<kind>.steps`, else the
-    playbook's default list (`default_qa_steps/1`; only `macos_app` has one), else none.
+    playbook's default list (`default_qa_steps/1`, one for every playbook that drives an app), else none.
     """
     @spec qa_steps(t(), String.t()) :: [Step.t()]
     def qa_steps(%__MODULE__{qa: %QaPhase{playbooks: %{} = playbooks}}, kind) when is_map_key(playbooks, kind), do: Map.fetch!(playbooks, kind)
@@ -2673,7 +2673,8 @@ defmodule SymphonyElixir.Config.Schema do
 
     @doc """
     A QA playbook's default step list, for a stepped pass (`phases.qa.stepped`) whose
-    `symphony.yml` doesn't set `phases.qa.playbooks.<kind>`. Only `macos_app` has one: the
+    `symphony.yml` doesn't set `phases.qa.playbooks.<kind>`. Every playbook that drives an app
+    (`SymphonyElixir.QaAgent.StepPrompts.app_kinds/0`), on any platform, has the same one: the
     pre-checks, the build (before the plan, since the gallery's listing reads the built app), the places
     the change reaches, each opened and proved with no agent, a plan
     in the lead session on the run's model, the launch, one fresh turn on the small model for each
@@ -2681,16 +2682,17 @@ defmodule SymphonyElixir.Config.Schema do
     the change and of its base and keeps the pictures that changed), the design check, which judges
     them and the app's screens the plan names, quitting the app and keeping the
     evidence, and the review in the lead session, which gives the verdict. Its orchestrated steps'
-    prompts are `priv/qa_steps/macos_app/<id>.md` (`SymphonyElixir.QaAgent.StepPrompts`). Every
+    prompts are `priv/qa_steps/app/<id>.md` (`SymphonyElixir.QaAgent.StepPrompts`). Every
     other playbook has none: its pass is one agent session.
     """
     @spec default_qa_steps(String.t()) :: [Step.t()]
-    def default_qa_steps("macos_app"), do: default_list(default_macos_app_qa_steps(), :qa_playbook)
-    def default_qa_steps(kind) when is_binary(kind), do: []
+    def default_qa_steps(kind) when is_binary(kind) do
+      if kind in StepPrompts.app_kinds(), do: default_list(app_qa_steps(kind), :qa_playbook), else: []
+    end
 
-    defp default_macos_app_qa_steps do
+    defp app_qa_steps(kind) do
       judged = %{"status" => "string", "expected" => "string", "actual" => "string", "details" => "string", "evidence" => "list"}
-      prompt = &StepPrompts.prompt("macos_app", &1)
+      prompt = &StepPrompts.prompt(kind, &1)
 
       [
         %{"id" => "pre_checks", "title" => "Pre-checks", "mode" => "machine", "command" => "symphony:qa_pre_checks", "timeout_ms" => 60_000},

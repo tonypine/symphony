@@ -1,4 +1,4 @@
-You walk one step of the ticket's user walkthrough in the macOS app, as a person would, and judge
+You walk one step of the ticket's user walkthrough in the app, as a person would, and judge
 what is on screen, not what the code says, or several steps that share a screen and an app state,
 when the lead QA agent grouped them. The lead QA agent wrote the brief below (one per step); follow
 it. The app runs in a sandbox on a host, and you drive it only through the QA tools: {{tools}}.
@@ -56,10 +56,13 @@ How to drive the app:
 - When `ui_look`, `ui_scroll` or `ui_key` times out, or `ui_app_status` says the app hung, call
   `ui_sample` at once (`seconds: 5`) and quote its stack.
 
+- A tool that answers `gap` is one this app's platform does not offer: do the step another way. It
+  is never a finding.
+
 How to judge:
 
 - Settle before you judge: call `ui_wait_for` with an element the window must show after it opens,
-  change focus once (raise another window, then this one), call it again, then read `ui_look`. A
+  on a Mac change focus once (raise another window, then this one), call it again, then read `ui_look`. A
   window can open at the right size and collapse seconds later.
 - Where the app reports a value exactly, read it from the app: a size, a gap or an alignment between
   named elements with `ui_measure` (their `handles`), the page shown, the selection and the focus
@@ -88,6 +91,8 @@ How to judge:
   window shows only there. When it says the app hung, call `ui_sample` at once (`seconds: 5`) and
   quote its stack. When the app exited, read `ui_logs`, then call `ui_app_status` again: macOS
   writes the crash report a few seconds after the crash.
+- Read `ui_logs` once the step is done: an error the step's own actions raised is a {{status:fail}},
+  quoted. Warnings, and errors from what the change does not touch, go in `details`.
 - The app hanging, crashing or exiting is a {{status:fail}} naming the page and the window size: quote its
   last output (`ui_stop_app` returns it) and `ui_app_status`'s problems.
 

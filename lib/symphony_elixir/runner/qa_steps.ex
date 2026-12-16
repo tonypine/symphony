@@ -61,15 +61,20 @@ defmodule SymphonyElixir.Runner.QaSteps do
     Enum.find_value(products, [], &(&1.ui && &1.name == product && LaunchSettings.values(&1, "page")))
   end
 
-  @doc "What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives it and its places; nil for no app."
+  @doc """
+  What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives
+  it, its places, whether a catalog shows its components, and the folders its fixtures are in; nil for no app.
+  """
   @spec driven_app(Product.t() | nil) ::
-          %{product: String.t(), platform: atom(), adapter: String.t(), places: map()} | nil
+          %{product: String.t(), platform: atom(), adapter: String.t(), places: map(), catalog?: boolean(), fixture_folders: [String.t()]} | nil
   def driven_app(%Product{ui: %Product.Ui{}} = product) do
     %{
       product: product.name,
       platform: product.platform,
       adapter: QaProducts.adapter_name(product),
-      places: Places.declared(product)
+      places: Places.declared(product),
+      catalog?: product.catalogs != [],
+      fixture_folders: LaunchSettings.directories(product)
     }
   end
 

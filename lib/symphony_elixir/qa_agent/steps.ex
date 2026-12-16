@@ -195,6 +195,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
   @no_appearance_named " No check names an appearance, so the app is in the one it opens in by itself: when it declares several, " <>
                          "judge what you judge in each of them, naming it in `ui_start_app`."
   @nothing_changed "no Component Gallery picture changed and the plan names none of the app's screens to judge"
+  @screen_rules_lead "The playbook's rules for screens and fixtures (pass on what applies in each brief; a step's setting, else the QA target, " <>
+                       "decides its window size and its appearance, whatever these rules say):"
+  @no_catalog "the app has no Component Gallery to draw"
   # Built from the step statuses and the driver's tools (`PromptTerms`), as the prompts around it are.
   @judged_rule PromptTerms.build!(
                  "lib/symphony_elixir/qa_agent/steps.ex: the judged rule",
@@ -403,18 +406,22 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # What the pass has, for Symphony's own check of its plan (`PlanCheck`): the QA driver's tools,
-  # whether its `macos_app` playbook runs the live server (and why not), and the worktree the
-  # fixtures are read from.
+  # whether it runs the live server (and why not), and the worktree the fixtures are read from. A
+  # macOS app has it when the plan asks for it (`SymphonyElixir.QaPolicy`); any other app has no
+  # fixtures-only mode, and starts with the server it needs.
   defp pass_facts(job, worktree, opts) do
-    app = Enum.find(job.playbooks, &(Map.get(&1, :kind) == "macos_app")) || %{}
+    app = app_playbook(job) || %{}
 
     %{
       tools: Keyword.fetch!(opts, :qa_tools),
-      live: Map.get(app, :live) == true,
+      live: Map.get(app, :live) == true or Map.get(app, :kind) not in [nil, "macos_app"],
       live_reason: Map.get(app, :live_reason),
       worktree: worktree
     }
   end
+
+  # The playbook whose app the pass drives, whatever its platform.
+  defp app_playbook(job), do: Enum.find(job.playbooks, &(Map.get(&1, :kind) not in @command_line_kinds))
 
   # The list with its `repeat: walkthrough` step as one walk step per group of walkthrough steps
   # (`key` names each target's group), in the order of each group's first step, and what each walk
@@ -624,8 +631,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # The Gallery step draws nothing for a pass with nothing on screen to judge.
   defp run_step(state, %Step{mode: "machine"} = step) do
-    if runs?(step, @gallery) and nothing_on_screen?(state),
-      do: skipped(state, step, @nothing_on_screen),
+    if why = gallery_skip(state, step),
+      do: skipped(state, step, why),
       else: machine(state, step, 1)
   end
 
@@ -1161,8 +1168,21 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # The Gallery step found no picture to judge, and the plan names no screen of the app.
-  defp nothing_changed?(%{gallery: %{"files" => []}, plan: plan}), do: List.wrap(Map.get(plan || %{}, "screens")) == []
-  defp nothing_changed?(_state), do: false
+  defp gallery_skip(state, step) do
+    cond do
+      not runs?(step, @gallery) -> nil
+      not catalog?(state) -> @no_catalog
+      nothing_on_screen?(state) -> @nothing_on_screen
+      true -> nil
+    end
+  end
+
+  defp catalog?(%{job: %{app: %{catalog?: catalog?}}}), do: catalog?
+  defp catalog?(_state), do: true
+
+  defp nothing_changed?(%{plan: plan} = state) do
+    (not catalog?(state) or match?(%{"files" => []}, state.gallery)) and List.wrap(Map.get(plan || %{}, "screens")) == []
+  end
 
   defp start_agent_step(state, step) do
     {profile, fields} = turn_profile(state, step)
@@ -2028,7 +2048,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp plan_facts(state) do
-    gallery = tool(state, "qa_gallery", %{})
+    gallery = if catalog?(state), do: tool(state, "qa_gallery", %{}), else: :no_catalog
 
     walked =
       case state.targets do
@@ -2048,7 +2068,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       if(checks == "", do: "No step is proved by a named test.", else: "Steps a recorded test proves (proved, do not brief them):\n" <> checks),
       "The app's fixtures, pages and Gallery, read by Symphony for this pass (use them as given; the element names are the " <>
         "\"QA names\" in the screen rules below):",
-      PlanFacts.fixtures(state.facts.worktree),
+      PlanFacts.fixtures(state.facts.worktree, fixture_folders(state.job)),
       state.services.pages_text(state.job),
       plan_places(state.job),
       PlanFacts.gallery(gallery),
@@ -2063,6 +2083,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp plan_places(_job), do: ""
+
+  defp fixture_folders(%{app: %{fixture_folders: folders}}), do: folders
+  defp fixture_folders(_job), do: []
+
+  defp gallery_to_judge(:no_catalog), do: ""
 
   defp gallery_to_judge({:ok, %{"no_base" => why}}) do
     "- The design check: Symphony draws the Gallery from the change's app and hands the design check every picture: there is no base to " <>
@@ -2127,8 +2152,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp source_fact(%{source: "fixture", fixture: fixture}), do: "source: fixture `#{fixture}` (`environment: fixture`, `api_fixtures: #{fixture}`)"
 
   defp screen_rules(state) do
-    case Enum.find(state.job.playbooks, &(Map.get(&1, :kind) == "macos_app")) do
-      %{prompt: prompt} when is_binary(prompt) -> "The playbook's rules for screens and fixtures (pass on what applies in each brief):\n\n" <> StepPrompts.screen_rules(prompt)
+    case app_playbook(state.job) do
+      %{prompt: prompt} when is_binary(prompt) -> @screen_rules_lead <> "\n\n" <> StepPrompts.screen_rules(prompt)
       _none -> ""
     end
   end

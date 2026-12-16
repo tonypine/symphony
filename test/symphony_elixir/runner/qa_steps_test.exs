@@ -122,7 +122,10 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       assert of_no_app[:places_reached].([], nil) == []
 
       mac = Enum.find(own.products, &(&1.name == "mac-app"))
-      assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}} = QaSteps.driven_app(mac)
+
+      assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}, catalog?: true, fixture_folders: ["macos/Tests/Fixtures/director-app"]} =
+               QaSteps.driven_app(mac)
+
       assert QaSteps.driven_app(nil) == nil
 
       # The base's sessions are its own manifest's; a catalog no program draws is asked on the change's.

@@ -1701,11 +1701,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
         {:ok, %{session_id: "session-1"}}
       end
 
-      steps = Enum.filter(Phases.default_qa_steps("macos_app"), &(&1.id in ~w(build plan launch walk))) ++ [review_step()]
+      # The list every app's pass walks, on the web here.
+      steps = Enum.reject(Phases.default_qa_steps("web"), &(&1.id == "review")) ++ [review_step()]
       setting = %{source: "live", place: %{name: "other", params: %{}}, window: %{width: 1440, height: 900}}
       walked = %{number: 1, text: "1. Open it.", check_id: "c1", setting: setting}
       journey = %{source: "the plan", text: "1. Open it.", steps: [walked]}
-      playbooks = [%{kind: "macos_app", live: true, prompt: "Intro."}]
+      playbooks = [%{kind: "web", prompt: "Intro."}]
       spec = stepped_spec(context, steps, %{playbooks: playbooks, journey: journey})
       places = Map.take(FixtureApp.fixture()["places"], ["home", "other"])
       ui = %{"app_id" => "http://web.test", "target" => %{"test_id_attribute" => "data-cy"}, "places" => places, "launch_settings" => launch_settings()}

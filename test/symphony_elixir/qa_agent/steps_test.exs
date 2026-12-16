@@ -288,7 +288,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert Steps.list(job(%{playbooks: [%{kind: "cli"}]}), qa_system: on) == []
       assert Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: "macos_app"}]}), qa_system: on) == steps
       assert Steps.list(job(%{playbooks: [%{kind: "macos_app"}, %{kind: "web"}]}), qa_system: on) == []
-      assert Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: "web"}]}), qa_system: on) == []
+      # Every platform's app is walked the same way; a repo's own list for one still wins.
+      for kind <- ["web", "android_app"], do: assert(Steps.list(job(%{playbooks: [%{kind: "cli"}, %{kind: kind}]}), qa_system: on) == steps)
+      own = phases.(%Phases.QaPhase{stepped: true, playbooks: %{"web" => [:own]}})
+      assert Steps.list(job(%{playbooks: [%{kind: "web"}]}), qa_system: own) == [:own]
+      assert Steps.list(job(%{playbooks: [%{kind: "theirs"}]}), qa_system: on) == []
       assert Steps.list(job(%{playbooks: [%{}]}), qa_system: on) == []
       assert Steps.list(job(%{epic_review: true}), qa_system: on) == []
       assert Steps.list(job(), qa_system: {:error, :missing}) == []
@@ -685,14 +689,14 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       turns = Map.new(turns(), &{&1.id, &1.prompt})
 
       assert turns["plan"] =~ "This pass also runs the `cli` playbook"
-      assert turns["walk_1"] =~ "in the macOS app"
+      assert turns["walk_1"] =~ "in the app, as a person"
       assert turns["walk_1"] =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
       refute turns["walk_1"] =~ "CLI rules"
       assert turns["walk_2"] =~ "on the command line"
       assert turns["walk_2"] =~ "The playbook's rules for the command line:\n\nCLI rules: throwaway locations."
       assert turns["walk_2"] =~ "bin/symphony check"
       refute turns["walk_2"] =~ "Symphony launched it"
-      refute turns["walk_2"] =~ "in the macOS app"
+      refute turns["walk_2"] =~ "in the app, as a person"
     end
 
     test "a command-line step runs even when the app did not launch", ctx do
@@ -725,7 +729,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx)
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       refute turns["plan"] =~ "This pass also runs the `cli` playbook"
-      assert turns["walk_2"] =~ "in the macOS app"
+      assert turns["walk_2"] =~ "in the app, as a person"
     end
   end
 
@@ -744,11 +748,12 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       playbook = "Intro.\nQA names: the names.\n- `queue-row-<ticket>`: a row.\nServers the app talks to: stand-ins.\nQA does three things.\nSteps."
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
-      assert {:ok, _run} = run(ctx, %{playbooks: [%{kind: "macos_app", prompt: playbook}]})
+      app = %{product: "app", platform: :macos, adapter: "macos-appium", places: %{}, catalog?: true, fixture_folders: ["macos/Tests/Fixtures/director-app"]}
+      assert {:ok, _run} = run(ctx, %{app: app, playbooks: [%{kind: "macos_app", prompt: playbook}]})
       plan_turn = Enum.find(turns(), &(&1.id == "plan"))
 
-      assert plan_turn.prompt =~ "  - director-app/home: api/v1/: home.json, state.json"
-      assert plan_turn.prompt =~ "  - facts-rail: blockers.json"
+      assert plan_turn.prompt =~ "  - macos/Tests/Fixtures/director-app/home: api/v1/: home.json, state.json"
+      refute plan_turn.prompt =~ "facts-rail"
       assert plan_turn.prompt =~ QaPages.listing()
       assert plan_turn.prompt =~ "gallery lists them:\n  - button (component): button-primary"
       assert plan_turn.prompt =~ "QA names: the names.\n- `queue-row-<ticket>`: a row."
@@ -757,6 +762,30 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       refute plan_turn.prompt =~ "searching the code"
       refute plan_turn.prompt =~ ~s(the playbook's "QA names")
       refute plan_turn.prompt =~ "the screen rules name"
+    end
+  end
+
+  describe "an app with no catalog, on any platform" do
+    test "is walked as any other, on its own server, and its Gallery step and an empty design check are skipped", ctx do
+      app = %{product: "site", platform: :web, adapter: "web-playwright", places: %{}, catalog?: false, fixture_folders: []}
+      live = %{source: "live", window: %{width: 1280, height: 800}}
+      journey = %{source: "the plan", text: "", steps: [%{number: 1, text: "Open it.", proof: %{by: :qa}, check_id: "c1", setting: live}]}
+      answers(%{"plan" => [{:write, plan([1], %{screens: []})}], "review" => [{:verdict, @pass}]})
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{app: app, journey: journey, playbooks: [%{kind: "web", prompt: "Read the console."}]})
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "review"]
+      [plan, walk, _review] = Enum.map(turns, & &1.prompt)
+      assert plan =~ "- The live server: this pass runs it."
+      assert plan =~ "- Fixtures: the app declares no folder of fixtures."
+      assert plan =~ "- The Component Gallery: the app has none."
+      refute plan =~ "Symphony draws the Gallery from the change's app"
+      assert plan =~ "Read the console."
+      assert walk =~ "You drive site on web"
+      refute_received {:tool, _driver, "qa_gallery", _arguments}
+      outcomes = Map.new(events("step.completed"), &{&1.payload.step_id, &1.payload})
+      assert %{outcome: "skipped", reason: "the app has no Component Gallery to draw"} = outcomes["gallery"]
+      assert %{outcome: "skipped", reason: "no Component Gallery picture changed" <> _} = outcomes["design_check"]
     end
   end
 
@@ -1654,8 +1683,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert StepPrompts.prompt("cli", "walk") =~ "When you walk several steps in one session"
       assert StepPrompts.prompt("macos_app", "review") =~ "they are rechecked together in"
       assert StepPrompts.prompt("cli", "walk") =~ "on the command line"
-      assert StepPrompts.prompt("web", "plan") == nil
-      assert {"macos_app", "walk"} in StepPrompts.known()
+      for kind <- StepPrompts.app_kinds(), do: assert(StepPrompts.prompt(kind, "plan") == StepPrompts.prompt("macos_app", "plan"))
+      assert StepPrompts.prompt("theirs", "plan") == nil
     end
 
     test "gives the plan the playbook's screen rules, and a playbook without them whole" do
