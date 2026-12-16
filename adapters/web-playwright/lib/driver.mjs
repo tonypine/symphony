@@ -574,6 +574,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const shown = async () => (await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null)).elements.filter((item) => item.states.includes("visible"));
       let items = await shown();
       while (items.length === 0 && Date.now() < until) items = await shown();
+      if (items.length === 0) throw new AdapterError("not_found", `the right click opened no menu within ${MENU_WAIT_MS} ms: the page draws no context menu for this element`);
       return { items };
     },
 
