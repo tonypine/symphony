@@ -307,7 +307,7 @@ export async function appPid(emulator, appPackage, adbTool = adb) {
 }
 
 export async function forceStop(emulator, appPackage, adbTool = adb) {
-  await adbTool(emulator, ["shell", "am", "force-stop", appPackage], { timeout: 10_000 }).catch(() => {});
+  await adbTool(emulator, ["shell", "am", "force-stop", appPackage], { timeout: 10_000 });
 }
 
 export async function startActivity(emulator, appPackage, appActivity, adbTool = adb) {

@@ -1642,7 +1642,7 @@ either bound, or one that exits, is reported as an environment fault naming it (
 did not answer). A macOS host starts none, so a product that needs
 them is reported as an environment fault there. A pass that ends blocked on what the host could
 not give it self-heals: an app that built but did not start files a `dev_server` fix
-ticket in the repository, an adapter, service or host fault a `qa_environment` one in Symphony,
+ticket in the repository, an adapter, service or host fault (or an app its host could not close) a `qa_environment` one in Symphony,
 and a missing grant or secret (`app.secrets` the run holds no value for) asks a person once,
 naming it. A change whose own code does not build there (an `app.prepare` step or an `app.builds`
 entry that exits non-zero) is not the environment's: the pass fails to `Rework` with the command,

@@ -82,7 +82,7 @@ test("the app's process, stopping it and starting its activity go through adb on
   assert.equal(await appPid(emulator, "com.example", tool("4242\n")), 4242);
   assert.equal(await appPid(emulator, "com.example", tool("")), null);
   assert.equal(await appPid(emulator, "com.example", tool(new Error("device offline"))), null);
-  await forceStop(emulator, "com.example", tool(new Error("gone")));
+  await assert.rejects(forceStop(emulator, "com.example", tool(new Error("device offline"))), /device offline/);
   await startActivity(emulator, "com.example", ".Home", tool(""));
   assert.deepEqual(calls.slice(-2), [
     ["shell", "am", "force-stop", "com.example"],

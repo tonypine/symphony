@@ -364,6 +364,38 @@ func TestAMacRunsOneAndroidSessionAtATimeAndReleasesItOnClose(t *testing.T) {
 	_ = process.Stop()
 }
 
+// An emulator that outlives its KILL keeps the Mac's one Android session, and is named to its own
+// pass and to the next ticket, until it is gone.
+func TestAnEmulatorThatWillNotDieKeepsTheMacsAndroidSession(t *testing.T) {
+	within := killedWithin
+	killedWithin = 50 * time.Millisecond
+	t.Cleanup(func() { killedWithin = within })
+	f, other := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	process, err := launchAndroid(f, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	processes := filepath.Join(f.state, "ps")
+	_ = os.WriteFile(processes, []byte("  88 R    /opt/symphony/android-sdk/emulator/qemu-system -avd qa\n  89 S    node adapter\n"), 0o644)
+	named := "pid 88 (/opt/symphony/android-sdk/emulator/qemu-system -avd qa) of " + user + " still running 50ms after SIGKILL"
+	if err := process.Stop(); err == nil || err.Error() != named {
+		t.Fatalf("stop %v", err)
+	}
+	if !marked(f, ticket) {
+		t.Fatal("the emulator still runs and its mark is gone")
+	}
+	if _, err := launchAndroid(f, other); err == nil || !strings.Contains(err.Error(), named) {
+		t.Fatalf("another ticket's session: %v", err)
+	}
+	_ = os.Remove(processes)
+	process, err = launchAndroid(f, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = process.Stop()
+}
+
 func TestAnAndroidSessionWhoseAdapterExitsReleasesTheEmulator(t *testing.T) {
 	f, _ := androidFixture(t)
 	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)

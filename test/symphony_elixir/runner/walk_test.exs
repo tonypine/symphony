@@ -10,6 +10,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
+  alias SymphonyElixir.UiDriver.FakeAdapter
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
   alias SymphonyElixir.UiDriver.Session
 
@@ -1033,6 +1034,150 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       refute server_alive?(context)
       assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped"}} = List.last(ReportBuffer.journal(context.names.buffer))
+    end
+  end
+
+  describe "the closing gate of a QA pass, whatever ended it" do
+    # A relayed session on a fake adapter, and a host that names an app still running. Each step of
+    # the end is told to the test, with whether the run's end was reported by then.
+    defp gate_options(context, script) do
+      test = self()
+      fake = FixtureApp.start(evidence_directory: Path.join(context.root, "evidence"))
+
+      open_session = fn _product ->
+        {:ok, session} = Session.open(fake.connect)
+        {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities, fetch_evidence: fn _name -> {:error, :enoent} end}}
+      end
+
+      end_pass = fn ->
+        stopped? = List.last(FakeAdapter.calls(fake)) == {"stop", %{}}
+        finished? = Enum.any?(ReportBuffer.journal(context.names.buffer), &(&1["type"] == "run.finished"))
+        send(test, {:host_asked, stopped?, finished?})
+        {:not_closed, "on its host, App (pid 7) still running 5s after SIGKILL"}
+      end
+
+      Keyword.put(walk_options(context, script), :ui_sessions_options, open_session: open_session, end_pass: end_pass)
+    end
+
+    defp gate_spec(context) do
+      web = %{"name" => "Web", "kind" => "frontend", "platform" => "web", "path" => ".", "source" => "package.json", "ui" => %{"target" => %{"base_url" => "http://web.test"}}}
+      manifest = %{context.spec["manifest"] | "version" => 6, "status" => "empty", "products" => [web]}
+      %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
+    end
+
+    defp start_app(session) do
+      assert %{"success" => true} = session.options[:runner_tools].call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+    end
+
+    defp assert_gate(context) do
+      assert_received {:host_asked, true, false}, "the host is asked once the app was told to stop, before the run's end is reported"
+      journal = ReportBuffer.journal(context.names.buffer)
+      notes = for %{"type" => "note", "payload" => %{"text" => text}} <- journal, do: text
+      assert "QA environment fault: web: on its host, App (pid 7) still running 5s after SIGKILL" in notes
+      %{"type" => "run.finished", "payload" => payload} = List.last(journal)
+      payload
+    end
+
+    test "a pass that passed keeps its result, with the app left running as its fault", context do
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        record_step(session, "code", %{outcome: "passed"})
+      end
+
+      assert Walk.run(gate_spec(context), gate_options(context, script)) == {:done, :handed_off}
+      assert %{"outcome" => "passed", "qa" => %{"app_started" => true, "faults" => [%{"kind" => "not_closed", "product" => "web"}]}} = assert_gate(context)
+    end
+
+    for {ended, reason} <- [{"agent crashed", {:port_exit, 137}}, {"turn timed out", :turn_timeout}] do
+      @reason reason
+      test "a pass whose #{ended}", context do
+        script = fn "code", _prompt, session, _turn_options ->
+          start_app(session)
+          {:error, @reason}
+        end
+
+        capture_log(fn -> assert {:failed, "code", _why} = Walk.run(gate_spec(context), gate_options(context, script)) end)
+        assert %{"outcome" => "failed", "qa" => %{"faults" => [%{"kind" => "not_closed"}]}} = assert_gate(context)
+      end
+    end
+
+    test "a pass whose step failed", context do
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        record_step(session, "code", %{outcome: "failed", returns_to: "nowhere"})
+      end
+
+      assert {:failed, "code", _why} = Walk.run(gate_spec(context), gate_options(context, script))
+      assert %{"outcome" => "failed", "qa" => %{"faults" => [%{"kind" => "not_closed"}]}} = assert_gate(context)
+    end
+
+    test "a pass that was stopped", context do
+      test = self()
+
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        send(test, :working)
+        Process.sleep(:infinity)
+      end
+
+      options = gate_options(context, script)
+      task = Task.async(fn -> Walk.run(gate_spec(context), options) end)
+      Agent.update(context.walker, fn _old -> task.pid end)
+      assert_receive :working, 10_000
+
+      capture_log(fn ->
+        send_line(context.control, %{type: "stop"})
+        assert Task.await(task, 10_000) == {:stopped, "code"}
+      end)
+
+      assert %{"outcome" => "stopped"} = assert_gate(context)
+    end
+
+    test "a pass stopped as it starts its sessions closes them, told to the walk after the stop", context do
+      test = self()
+
+      # The walk reads the stop before the sessions' pid, both there before it goes on.
+      announce = fn ui_sessions ->
+        walker = Agent.get(context.walker, & &1)
+        true = :erlang.suspend_process(walker)
+        send(walker, {Walk, :stop})
+        send(walker, {Walk, :ui_sessions, ui_sessions})
+        send(test, {:sessions, ui_sessions})
+        true = :erlang.resume_process(walker)
+      end
+
+      script = fn "code", _prompt, _session, _turn_options -> Process.sleep(:infinity) end
+      options = context |> gate_options(script) |> Keyword.update!(:ui_sessions_options, &[{:announce, announce} | &1])
+
+      task =
+        Task.async(fn ->
+          walker = self()
+          Agent.update(context.walker, fn _old -> walker end)
+          Walk.run(gate_spec(context), options)
+        end)
+
+      capture_log(fn -> assert {:stopped, _step} = Task.await(task, 10_000) end)
+      assert_received {:sessions, ui_sessions}
+      refute Process.alive?(ui_sessions)
+      refute_received {:host_asked, _stopped?, _finished?}, "no app was started, so the host has nothing to end"
+    end
+
+    test "a runner whose walk dies still has its sessions closed", context do
+      test = self()
+
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        {:env, environment} = :erlang.fun_info(session.options[:runner_tools].call, :env)
+        send(test, {:working, Enum.find(List.flatten(environment), &is_pid/1)})
+        Process.sleep(:infinity)
+      end
+
+      options = gate_options(context, script)
+      walker = spawn(fn -> Walk.run(gate_spec(context), options) end)
+      assert_receive {:working, ui_sessions}, 10_000
+      monitor = Process.monitor(ui_sessions)
+      Process.exit(walker, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^ui_sessions, :normal}, 5_000
     end
   end
 

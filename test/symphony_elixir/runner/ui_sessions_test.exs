@@ -372,6 +372,84 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert UiSessions.agent_socket_path(control) == Path.join(context.root, "agent.sock")
   end
 
+  describe "the end of a pass on its host" do
+    defp end_answer(context, status, body) do
+      start_agent(context.socket, fn connection ->
+        :ok = :gen_tcp.send(connection, "HTTP/1.1 #{status} X\r\nContent-Length: #{byte_size(body)}\r\n\r\n#{body}")
+        :gen_tcp.close(connection)
+      end)
+
+      ended = UiSessions.end_pass(context.socket, "run-7")
+      assert_received {:session_request, %{line: "POST /run/ui-session/end HTTP/1.1", body: %{"pass_id" => "run-7"}}}
+      ended
+    end
+
+    test "is what the host agent answers: closed, checked or not, or what still runs", context do
+      assert end_answer(context, 200, ~s({"closed":true,"checked":true})) == {:closed, true}
+    end
+
+    test "a host that did not look says so", context do
+      assert end_answer(context, 200, ~s({"closed":true,"checked":false})) == {:closed, false}
+    end
+
+    test "names what still runs", context do
+      assert end_answer(context, 200, ~s|{"closed":false,"detail":"Symphony (pid 7) still running"}|) == {:not_closed, "on its host, Symphony (pid 7) still running"}
+    end
+
+    test "an agent that does not say is never taken for closed", context do
+      assert {:not_closed, detail} = end_answer(context, 404, "404 page not found")
+      assert detail =~ "its build is older than this runner"
+    end
+
+    test "an agent that refuses, answers no JSON, or is not there is named", context do
+      assert {:not_closed, "the host agent refused /run/ui-session/end (HTTP 500): boom"} = end_answer(context, 500, "boom")
+      assert {:not_closed, "the host agent did not say whether the app is closed: " <> _why} = UiSessions.end_pass(Path.join(context.root, "none.sock"), "run-7")
+      assert UiSessions.end_pass(nil, "run-7") == :not_asked
+    end
+
+    test "an answer that is not JSON is not closed", context do
+      assert {:not_closed, "the host agent's answer to /run/ui-session/end could not be read"} = end_answer(context, 200, "<html>")
+    end
+
+    test "a pass whose sessions do not close in time keeps what it had come to", context do
+      {:ok, slow} = GenServer.start(__MODULE__.Stuck, %{verdict: %{"verdict" => "pass"}, gaps: [], evidence: [], app_started: true, faults: []})
+      assert %{verdict: %{"verdict" => "pass"}, app_started: true, faults: [%{kind: "not_closed"}]} = UiSessions.close(slow, timeout_ms: 20)
+      refute Process.alive?(slow)
+      assert context.socket
+    end
+
+    test "sessions stuck in a call, or gone, are ended and the host alone says what they left", context do
+      test = self()
+      keep = &send(test, {:kept, &1})
+      {:ok, stuck} = GenServer.start(__MODULE__.Stuck, nil)
+      assert %{verdict: nil, faults: [%{kind: "not_closed", detail: "the pass's UI sessions did not close in time"}]} = UiSessions.close(stuck, timeout_ms: 20, keep_evidence: keep)
+      refute Process.alive?(stuck)
+      assert_received {:kept, [%{kind: :fault, label: "the pass: the pass's UI sessions did not close in time"}]}
+
+      start_agent(context.socket, fn connection ->
+        body = Agent.get_and_update(:end_answers, fn [next | rest] -> {next, rest} end)
+        :ok = :gen_tcp.send(connection, "HTTP/1.1 200 OK\r\nContent-Length: #{byte_size(body)}\r\n\r\n#{body}")
+      end)
+
+      {:ok, _answers} = Agent.start_link(fn -> [~s({"closed":true,"checked":true}), ~s({"closed":true}), ~s|{"closed":false,"detail":"App (pid 7)"}|] end, name: :end_answers)
+      gone = [agent_socket: context.socket, pass_id: "run-7"]
+      assert %{faults: []} = UiSessions.close(stuck, gone)
+      assert %{faults: [%{detail: unchecked}]} = UiSessions.close(stuck, gone)
+      assert unchecked == "the pass's UI sessions had ended before they were closed, and the host does not look for what they left"
+      assert %{faults: [%{detail: "the pass's UI sessions had ended before they were closed: on its host, App (pid 7)"}]} = UiSessions.close(stuck, gone)
+    end
+  end
+
+  # A pass's sessions that never close, and answer no call at all with no result to tell.
+  defmodule Stuck do
+    use GenServer
+    @impl true
+    def init(state), do: {:ok, state}
+    @impl true
+    def handle_call(:pass_result, _from, %{} = result), do: {:reply, result, result}
+    def handle_call(_call, _from, state), do: {:noreply, state}
+  end
+
   test "a relayed session of a pass reads back the evidence its adapter wrote on the host", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
     options = options(context, pass_id: "run-7")

@@ -237,7 +237,8 @@ func (p *adapterProcess) Wait() error           { <-p.done; return p.waitErr }
 func (p *adapterProcess) Stderr() string        { return p.stderr.String() }
 
 // Stop closes the adapter's stdin, which ends a protocol session, and waits a moment; then kills
-// its whole session in the container (killing the docker client alone would leave it running).
+// its whole session in the container (killing the docker client alone would leave it running), and
+// answers each process of it that still runs.
 func (p *adapterProcess) Stop() error {
 	_ = p.stdin.Close()
 	select {
@@ -246,14 +247,26 @@ func (p *adapterProcess) Stop() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
-	kill := `[ -f "$1" ] && kill -KILL -- "-$(cat "$1")" 2>/dev/null; rm -f "$1"`
-	_, _ = run(ctx, nil, nil, "exec", p.container, "sh", "-c", kill, "stop", p.pidFile)
+	left, err := run(ctx, nil, nil, "exec", p.container, "sh", "-c", endSessionScript, "stop", p.pidFile)
 	if p.command.Process != nil {
 		_ = p.command.Process.Kill()
 	}
 	<-p.done
+	if err != nil {
+		return fmt.Errorf("ending the adapter's processes in %s: %w", p.container, err)
+	}
+	if still := strings.TrimSpace(string(left)); still != "" {
+		return fmt.Errorf("processes of the adapter still run in %s after SIGKILL: %s", p.container, strings.Join(strings.Fields(still), " "))
+	}
 	return nil
 }
+
+// endSessionScript kills every process of the session whose id the file $1 holds, waits up to 5 s for
+// them to go, and prints those that did not. A zombie runs nothing and is left out.
+const endSessionScript = `[ -s "$1" ] || exit 0; session=$(cat "$1"); rm -f "$1"; ` +
+	`left() { ps -o stat=,pid=,args= -s "$session" | grep -v '^Z'; }; ` +
+	`pkill -KILL -s "$session"; tries=0; ` +
+	`while [ -n "$(left)" ] && [ $tries -lt 25 ]; do sleep 0.2; tries=$((tries + 1)); done; left || true`
 
 // serveAgentSocket has the ticket's agent socket answer UI sessions, app services and runtime
 // fills (with the spec's image, as Create's fill), once; the services are held to the spec's

@@ -1275,13 +1275,13 @@ func (d *Driver) clearLeftovers(ctx context.Context, ticket string, user account
 }
 
 // stopUserProcesses kills every process of the ticket's sandbox user, and only that user's: what
-// its runner left, such as a QA pass's app server. pkill answers 1 when the user runs nothing. An
+// its runner left, such as a QA pass's app server. It fails while one still runs. An
 // Android mark no live session holds goes with them, as the emulator it marked does.
 func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user account) error {
 	if user.name != userName(ticket) || user.uid == "" || user.uid == "0" {
 		return fmt.Errorf("%q is not sandbox %s's user: its processes are never stopped", user.name, ticket)
 	}
-	if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid); err != nil && exitCode(err) != 1 {
+	if err := d.killUserProcesses(ctx, user, ""); err != nil {
 		return err
 	}
 	d.androidMu.Lock()
@@ -1290,6 +1290,72 @@ func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user acco
 		_ = os.Remove(d.androidMark(ticket))
 	}
 	return nil
+}
+
+// killedWithin is how long a process has to be gone once it was sent KILL.
+var killedWithin = 5 * time.Second
+
+// killUserProcesses kills user's processes, those whose command starts with prefix alone when it is
+// not "", and checks they are gone: its error names each that still runs. One that started since is
+// another process (launchd starts a user's agents again) and is not waited for.
+func (d *Driver) killUserProcesses(ctx context.Context, user account, prefix string) error {
+	before, err := d.userProcesses(ctx, user, prefix)
+	if err != nil {
+		return err
+	}
+	argv := []string{"-KILL", "-U", user.uid}
+	if prefix != "" {
+		argv = append(argv, "-f", prefix)
+	}
+	// pkill answers 1 when nothing matched.
+	if _, err := d.run(ctx, d.Tools.Pkill, argv...); err != nil && exitCode(err) != 1 {
+		return err
+	}
+	deadline := time.Now().Add(killedWithin)
+	for len(before) > 0 {
+		running, err := d.userProcesses(ctx, user, prefix)
+		if err != nil {
+			return err
+		}
+		var still []string
+		for pid, command := range before {
+			if running[pid] == command {
+				still = append(still, "pid "+pid+" ("+command+")")
+			} else {
+				delete(before, pid)
+			}
+		}
+		if len(still) == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			sort.Strings(still)
+			return fmt.Errorf("%s of %s still running %s after SIGKILL", strings.Join(still, ", "), user.name, killedWithin)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil
+}
+
+// userProcesses are user's live processes, pid to command, those whose command starts with prefix.
+// One that ended and waits for its parent (a zombie) runs nothing and is left out.
+func (d *Driver) userProcesses(ctx context.Context, user account, prefix string) (map[string]string, error) {
+	// ps answers 1 when the user runs nothing.
+	out, err := d.run(ctx, d.Tools.Ps, "-ww", "-U", user.uid, "-o", "pid=,stat=,command=")
+	if err != nil && exitCode(err) != 1 {
+		return nil, fmt.Errorf("listing the processes of %s: %w", user.name, err)
+	}
+	processes := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || strings.HasPrefix(fields[1], "Z") {
+			continue
+		}
+		if command := strings.Join(fields[2:], " "); strings.HasPrefix(command, prefix) {
+			processes[fields[0]] = command
+		}
+	}
+	return processes, nil
 }
 
 // readFrom is the file's text from offset on, its last 64 KB at most; "" when it cannot be read.

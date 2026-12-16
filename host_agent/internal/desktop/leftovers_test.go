@@ -12,6 +12,7 @@ import (
 	osuser "os/user"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -185,26 +186,116 @@ func TestWithoutAProcessListAPassEndsNothing(t *testing.T) {
 	}
 }
 
-// A listing that fails ends nothing and says why, once a sweep.
-func TestASweepWhoseListingFailsEndsNothingAndLogsWhy(t *testing.T) {
-	signalled := false
-	var logged bytes.Buffer
+// quickSweeps makes the sweeps' waits short for the test.
+func quickSweeps(t *testing.T) {
+	t.Helper()
+	within, again, poll := killedWithin, sweepAgainEvery, leftoverPoll
+	killedWithin, sweepAgainEvery, leftoverPoll = 60*time.Millisecond, 30*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { killedWithin, sweepAgainEvery, leftoverPoll = within, again, poll })
+}
+
+// A pass whose app outlives its KILL keeps the desktop, named to the pass, to the next one and to a
+// desktop job; the desktop is given back once the app is gone.
+func TestAProcessThatWillNotDieKeepsTheDesktopAndIsNamedUntilItIsGone(t *testing.T) {
+	quickSweeps(t)
 	sessions := newSessions(t, "symphony-desktop")
-	sessions.LeftoverGrace = 50 * time.Millisecond
-	sessions.Log = log.New(&logged, "", 0)
-	sessions.Processes = func(context.Context) ([]Process, error) { return nil, errors.New("ps: operation not permitted") }
-	sessions.Signal = func(int, syscall.Signal) error { signalled = true; return nil }
+	sessions.LeftoverGrace = 20 * time.Millisecond
+	const app = "/Users/sym-1/build/Symphony.app/Contents/MacOS/Symphony"
+	var mu sync.Mutex
+	running := []Process{}
+	sessions.Processes = func(context.Context) ([]Process, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(running), nil
+	}
+	sessions.Signal = func(int, syscall.Signal) error { return syscall.EPERM }
 	session, err := sessions.Start(context.Background(), echoing("pass-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	running = []Process{{PID: 7, Path: app}}
+	mu.Unlock()
 	_ = session.Close()
-	if _, free := startsWithin(t, sessions, "pass-2", 5*time.Second); !free {
-		t.Fatal("the lock was never given back")
+
+	named := "Symphony (pid 7, " + app + ") still running 60ms after SIGKILL; the signal to pid 7 failed: operation not permitted"
+	if swept, err := sessions.AwaitEnd(context.Background(), "pass-1"); !swept || err == nil || err.Error() != named {
+		t.Fatalf("the pass's end: %v %v", swept, err)
 	}
-	line := "desktop: the leftover processes of symphony-desktop are left as they are: listing them failed: ps: operation not permitted\n"
-	if signalled || logged.String() == "" || strings.Count(logged.String(), line) < 2 || strings.ReplaceAll(logged.String(), line, "") != "" {
-		t.Fatalf("signalled %v, logged %q", signalled, logged.String())
+	if _, err := sessions.Start(context.Background(), echoing("pass-2")); err == nil || !strings.Contains(err.Error(), "the desktop is still held: "+named) {
+		t.Fatalf("the next pass: %v", err)
+	}
+	jobs := &Jobs{Lock: sessions.Lock}
+	if _, err := jobs.Run(context.Background(), Job{Argv: []string{"/usr/bin/true"}, Timeout: time.Second}); err == nil || !strings.Contains(err.Error(), named) {
+		t.Fatalf("a desktop job: %v", err)
+	}
+
+	mu.Lock()
+	running = nil
+	mu.Unlock()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		next, err := sessions.Start(context.Background(), echoing("pass-3"))
+		if err == nil {
+			_ = next.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the desktop was never given back: %v", err)
+		}
+	}
+	if swept, err := sessions.AwaitEnd(context.Background(), "pass-3"); !swept || err != nil {
+		t.Fatalf("a pass that left nothing: %v %v", swept, err)
+	}
+}
+
+// What a dead agent's pass left, and would not end, refuses the next pass; the lock is not kept.
+func TestALeftoverThatWillNotDieAtTheTakeRefusesThePass(t *testing.T) {
+	quickSweeps(t)
+	sessions := newSessions(t, "symphony-desktop")
+	sessions.LeftoverGrace = 10 * time.Millisecond
+	sessions.Processes = func(context.Context) ([]Process, error) { return []Process{{PID: 4, Path: "/tmp/App"}}, nil }
+	sessions.Signal = func(int, syscall.Signal) error { return nil }
+	if _, err := sessions.Start(context.Background(), echoing("pass-1")); err == nil || !strings.Contains(err.Error(), "App (pid 4, /tmp/App) still running") {
+		t.Fatalf("start %v", err)
+	}
+	release, err := sessions.Lock.Take(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+// launchd starts a process it keeps alive again, under another pid: it is not the pass's, and the
+// desktop is given back.
+func TestAProcessStartedAgainUnderAnotherPidDoesNotHoldTheDesktop(t *testing.T) {
+	quickSweeps(t)
+	var logged bytes.Buffer
+	sessions := newSessions(t, "symphony-desktop")
+	sessions.LeftoverGrace = 10 * time.Millisecond
+	sessions.Log = log.New(&logged, "", 0)
+	pid := 10
+	sessions.Processes = func(context.Context) ([]Process, error) { return []Process{{PID: pid, Path: "/opt/agent"}}, nil }
+	sessions.Signal = func(signalled int, _ syscall.Signal) error {
+		if signalled == pid {
+			pid++
+		}
+		return nil
+	}
+	if err := sessions.sweep(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), "start again each time they are ended are left: agent (pid ") {
+		t.Fatalf("logged %q", logged.String())
+	}
+}
+
+// Processes that cannot be listed cannot be said to be gone: the pass is refused, naming why.
+func TestAPassIsRefusedWhileTheLeftoversCannotBeListed(t *testing.T) {
+	sessions := newSessions(t, "symphony-desktop")
+	sessions.Processes = func(context.Context) ([]Process, error) { return nil, errors.New("ps: operation not permitted") }
+	want := "the desktop is still held: the processes of symphony-desktop could not be listed: ps: operation not permitted"
+	if _, err := sessions.Start(context.Background(), echoing("pass-1")); err == nil || err.Error() != want {
+		t.Fatalf("start %v", err)
 	}
 }
 

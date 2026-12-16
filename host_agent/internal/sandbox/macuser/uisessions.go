@@ -102,6 +102,11 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 	return desktopProcess{stdio: stdio, stderr: stderr}, nil
 }
 
+// AwaitPassEnd waits until the pass's desktop sessions have ended and the desktop was given back.
+func (l sessionLauncher) AwaitPassEnd(ctx context.Context, pass string) (checked bool, err error) {
+	return l.driver.sessions().AwaitEnd(ctx, l.ticket+"/"+pass)
+}
+
 // evidenceFolder makes a pass's evidence folder, user's alone, in its ticket's folder, root's,
 // which no one else lists. It fails, naming the folder, when user cannot pass through a folder
 // above it: the adapter would die on its first write.
@@ -221,7 +226,7 @@ func (d *Driver) adapterFetcher() *registryFetcher {
 }
 
 // desktopHandler is what the desktop socket answers: desktop jobs (/run/desktop), UI sessions
-// (uisession.Path, uisession.EvidencePath), runtime fills (uisession.RuntimePath, runtimes.go) and
+// (uisession.Path, uisession.EvidencePath, uisession.EndPath), runtime fills (uisession.RuntimePath, runtimes.go) and
 // the holder of a port (PortHolderPath, portholder.go).
 func (d *Driver) desktopHandler(ticket string) http.Handler {
 	sessions := &uisession.Server{
@@ -235,6 +240,7 @@ func (d *Driver) desktopHandler(ticket string) http.Handler {
 	mux.Handle("/run/desktop", desktop.Handler(d.Desktop, d.prepareDesktopJob(ticket)))
 	mux.Handle(uisession.Path, sessions)
 	mux.Handle(uisession.EvidencePath, sessions)
+	mux.Handle(uisession.EndPath, sessions)
 	mux.Handle(uisession.RuntimePath, sessions)
 	mux.HandleFunc(PortHolderPath, d.servePortHolder)
 	return mux

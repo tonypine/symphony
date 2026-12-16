@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Product, Toolchain}
   alias SymphonyElixir.RepoManifest.Product.{Catalog, Ui}
-  alias SymphonyElixir.Runner.{QaSteps, UiSessions}
+  alias SymphonyElixir.Runner.{QaSteps, ReportBuffer, UiSessions}
 
   test "the driver takes the pass's target, and the base's catalog is drawn by a pass of sessions of its own" do
     checkout = Path.join(System.tmp_dir!(), "qa-steps-base-#{System.unique_integer([:positive])}")
@@ -16,7 +16,8 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     {:ok, manifest} = RepoManifest.from_document(document)
     spec = %{"run_id" => "run-base", "manifest" => document}
     context = %{ui_sessions: self(), workspace: "/w", base_branch: "dev", manifest: manifest, spec: spec}
-    context = Map.merge(context, %{run_id: "run-base", agent_socket: nil})
+    {:ok, buffer} = ReportBuffer.start_link(directory: Path.join(checkout, "reports"), name: nil)
+    context = Map.merge(context, %{run_id: "run-base", agent_socket: nil, report_buffer: buffer})
 
     assert {:ok, "web"} = QaSteps.pass_product(manifest, [])
     options = QaSteps.driver_options(context, %{qa_target: %{window: %{width: 1440, height: 900}, appearance: "light"}}, "web")
@@ -27,7 +28,11 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     assert {:ok, sessions} = options[:open_base].(checkout, ["--shot-list", "{list}"])
     assert UiSessions.pass_result(sessions).evidence == []
     assert options[:product] == "web"
-    GenServer.stop(sessions)
+    assert options[:close_base].(sessions).faults == []
+
+    # What it could not close is the ticket's: the base's app would hold the desktop the change's needs.
+    assert [%{kind: "not_closed"}] = options[:close_base].(sessions).faults
+    assert [%{"type" => "note", "payload" => %{"text" => "QA environment fault: the pass: " <> _why}}] = ReportBuffer.journal(buffer)
   end
 
   describe "the pass's product" do

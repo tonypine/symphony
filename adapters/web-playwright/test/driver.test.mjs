@@ -7,7 +7,7 @@ import { createDriver } from "../lib/driver.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
 
 // A Playwright stand-in that records the calls the driver makes, in order.
-function fakePlaywright({ launchError, launched, evaluate = () => new Promise(() => {}) } = {}) {
+function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => new Promise(() => {}) } = {}) {
   const calls = [];
   const listeners = {};
   const page = {
@@ -39,7 +39,11 @@ function fakePlaywright({ launchError, launched, evaluate = () => new Promise(()
       calls.push(["newContext", options.baseURL, options.viewport]);
       return context;
     },
-    close: async () => calls.push(["close"]),
+    close: async () => {
+      calls.push(["close"]);
+      if (closing.error) throw closing.error;
+    },
+    isConnected: () => closing.connected ?? false,
   };
   return {
     calls,
@@ -68,6 +72,16 @@ test("start sets the target's test id attribute before the first page opens", as
   const names = playwright.calls.map(([name]) => name);
   assert.deepEqual(playwright.calls[0], ["setTestIdAttribute", "data-cy"]);
   assert.ok(names.indexOf("setTestIdAttribute") < names.indexOf("newPage"));
+});
+
+test("a browser that does not close is an error naming why; one already gone is closed", async () => {
+  const target = { base_url: "http://127.0.0.1:4173" };
+  const stuck = await driverWith(fakePlaywright({ closing: { error: new Error("the pipe is stuck"), connected: true } }));
+  await stuck.start({ target });
+  await assert.rejects(stuck.stop(), (error) => error.code === "adapter_fault" && error.detail === "the browser did not close: the pipe is stuck");
+  const gone = await driverWith(fakePlaywright({ closing: { error: new Error("it has been closed") } }));
+  await gone.start({ target });
+  assert.deepEqual(await gone.stop(), { state: "stopped" });
 });
 
 test("start opens the route a launch setting picked (start_route), else the app's root", async () => {

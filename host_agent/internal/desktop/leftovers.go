@@ -4,10 +4,12 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -115,13 +117,15 @@ func systemExecutable(path string) bool {
 	return false
 }
 
-// sweep ends the desktop user's leftover processes: TERM, then KILL for those still there after
-// the grace. It runs when a pass takes the desktop and when it gives it back, so no app of one pass
-// (or of a desktop job before it) lives on into the next ticket's home. Without Processes it does
-// nothing; a listing that fails leaves the processes as they are, and is logged (Log), once a sweep.
-func (s *Sessions) sweep() {
+// sweep ends the desktop user's leftover processes and checks that they are gone: TERM, then KILL for
+// those still there after the grace. It runs when a pass takes the desktop and before it gives it
+// back, so no app of one pass (or of a desktop job before it) lives on into the next ticket's home.
+// Its error names each process still running after its KILL, or why the processes could not be
+// listed. A process that starts again under another pid (launchd keeps it alive) is killed once
+// more, then left and logged: it is not the one the pass left. Without Processes it does nothing.
+func (s *Sessions) sweep() error {
 	if s.Processes == nil {
-		return
+		return nil
 	}
 	signal := s.Signal
 	if signal == nil {
@@ -131,30 +135,89 @@ func (s *Sessions) sweep() {
 	if grace == 0 {
 		grace = leftoverStopGrace
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), grace+5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), grace+2*killedWithin+5*time.Second)
 	defer cancel()
-	logged := false
-	list := func() []Process {
+	list := func() ([]Process, error) {
 		processes, err := s.Processes(ctx)
 		if err != nil {
-			if s.Log != nil && !logged {
-				s.Log.Printf("desktop: the leftover processes of %s are left as they are: listing them failed: %v", s.User, err)
-				logged = true
-			}
-			return nil
+			return nil, fmt.Errorf("the processes of %s could not be listed: %w", s.User, err)
 		}
-		return leftovers(processes)
+		return leftovers(processes), nil
 	}
-	left := list()
+	left, err := list()
+	if err != nil {
+		return err
+	}
 	for _, process := range left {
+		// A refused TERM is the KILL's to repeat, and its error is then said.
 		_ = signal(process.PID, syscall.SIGTERM)
 	}
 	deadline := time.Now().Add(grace)
 	for len(left) > 0 && time.Now().Before(deadline) {
 		time.Sleep(leftoverPoll)
-		left = list()
+		if left, err = list(); err != nil {
+			return err
+		}
 	}
-	for _, process := range left {
-		_ = signal(process.PID, syscall.SIGKILL)
+	for range 2 {
+		if len(left) == 0 {
+			return nil
+		}
+		if left, err = killAndCheck(left, signal, list); err != nil {
+			return err
+		}
 	}
+	if len(left) > 0 && s.Log != nil {
+		s.Log.Printf("desktop: processes of %s that start again each time they are ended are left: %s", s.User, describe(left))
+	}
+	return nil
+}
+
+// killedWithin is how long a process has to be gone once it was sent KILL.
+var killedWithin = 5 * time.Second
+
+// killAndCheck sends each process KILL and waits until none of them runs: its error names those that
+// still do. It answers the leftovers listed last, which are others than these.
+func killAndCheck(processes []Process, signal func(int, syscall.Signal) error, list func() ([]Process, error)) ([]Process, error) {
+	refused := map[Process]error{}
+	for _, process := range processes {
+		if err := signal(process.PID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			refused[process] = err
+		}
+	}
+	deadline := time.Now().Add(killedWithin)
+	for {
+		left, err := list()
+		if err != nil {
+			return nil, err
+		}
+		var still []Process
+		for _, process := range processes {
+			if slices.Contains(left, process) {
+				still = append(still, process)
+			}
+		}
+		if len(still) == 0 {
+			return left, nil
+		}
+		if !time.Now().Before(deadline) {
+			text := describe(still) + fmt.Sprintf(" still running %s after SIGKILL", killedWithin)
+			for _, process := range still {
+				if err := refused[process]; err != nil {
+					text += fmt.Sprintf("; the signal to pid %d failed: %v", process.PID, err)
+				}
+			}
+			return nil, errors.New(text)
+		}
+		time.Sleep(leftoverPoll)
+	}
+}
+
+// describe names processes: "Symphony (pid 12, /path/Symphony), ...".
+func describe(processes []Process) string {
+	named := make([]string, len(processes))
+	for i, process := range processes {
+		named[i] = fmt.Sprintf("%s (pid %d, %s)", filepath.Base(process.Path), process.PID, process.Path)
+	}
+	return strings.Join(named, ", ")
 }

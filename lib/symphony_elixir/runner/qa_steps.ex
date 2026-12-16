@@ -159,7 +159,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       catalog_appearances: catalog_appearances(appearance, driven),
       workspace: context.workspace,
       base_branch: context.base_branch,
-      open_base: &open_base(context, product, &1, &2)
+      open_base: &open_base(context, product, &1, &2),
+      close_base: &UiSessions.close(&1, base_pass(context))
     ]
   end
 
@@ -170,16 +171,27 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   # The base's app as the pass's manifest starts it, its catalog drawn with the base's own `draw_args`.
   defp open_base(context, product, checkout, draw_args) do
-    UiSessions.start_link(
+    [
+      owner: self(),
       manifest: draw_catalog_with(context.manifest, product, draw_args),
       workspace: checkout,
       evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}#{@base_suffix}"),
       adapters: List.wrap(context.spec["adapters"]),
       secrets: Mcp.secret_reader(context.spec),
-      toolchain: Prepare.toolchain(context.spec["manifest"]),
+      toolchain: Prepare.toolchain(context.spec["manifest"])
+    ]
+    |> Keyword.merge(base_pass(context))
+    |> UiSessions.start()
+  end
+
+  # What the base's sessions are closed with too. Only what its host could not do is the ticket's: an
+  # app of the base left running holds the desktop the change's app needs next.
+  defp base_pass(context) do
+    [
       agent_socket: context.agent_socket,
-      pass_id: context.run_id <> @base_suffix
-    )
+      pass_id: context.run_id <> @base_suffix,
+      keep_evidence: fn evidence -> RemoteSink.keep_ui_evidence(context, Enum.filter(evidence, &(&1.kind == :fault))) end
+    ]
   end
 
   defp draw_catalog_with(%RepoManifest{products: products} = manifest, name, draw_args) do

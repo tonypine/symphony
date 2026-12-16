@@ -60,11 +60,13 @@ type Sessions struct {
 	Processes     func(ctx context.Context) ([]Process, error)
 	Signal        func(pid int, signal syscall.Signal) error
 	LeftoverGrace time.Duration
-	// Log, when set, says why a sweep could not list the processes (it then ends none).
+	// Log, when set, says why the desktop stays held after a pass, and when it is given back.
 	Log *log.Logger
 
 	mu     sync.Mutex
 	passes map[string]*passHold
+	// ends is the last end of each pass, until AwaitEnd answers it.
+	ends map[string]*passEnd
 	// unnamed numbers the sessions that name no pass, each its own.
 	unnamed atomic.Int64
 }
@@ -74,10 +76,21 @@ type Sessions struct {
 type passHold struct {
 	sessions int
 	taken    chan struct{}
+	left     chan struct{}
 	release  func()
 	closed   func()
 	err      error
 }
+
+// passEnd is the end of a pass's hold: done once its leftovers were swept, err what the sweep could
+// not end.
+type passEnd struct {
+	done chan struct{}
+	err  error
+}
+
+// sweepAgainEvery is how often a desktop held by processes that would not end is swept again.
+var sweepAgainEvery = 10 * time.Second
 
 // Start runs session's adapter holding the desktop lock for its pass, and answers its stdio: reads
 // are the adapter's stdout, writes its stdin, and Close ends it (its input closed, then its process
@@ -123,7 +136,7 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 	held := s.passes[pass]
 	first := held == nil
 	if first {
-		held = &passHold{taken: make(chan struct{})}
+		held = &passHold{taken: make(chan struct{}), left: make(chan struct{})}
 		s.passes[pass] = held
 	}
 	held.sessions++
@@ -132,7 +145,11 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 	if first {
 		release, err := s.Lock.Take(ctx)
 		if err == nil {
-			s.sweep()
+			// What an earlier pass left when its agent died is ended here.
+			if err = s.sweep(); err != nil {
+				release()
+				release, err = nil, fmt.Errorf("the desktop is still held: %w", err)
+			}
 		}
 		var closed func()
 		if err == nil && open != nil {
@@ -163,12 +180,25 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 
 // leave takes one session off pass's hold; the last one closes what the pass opened, ends the
 // desktop user's leftover processes and gives the lock back, or forgets a hold whose take failed.
+// While a leftover will not end, the lock is kept and every take answers which one (Lock.Block),
+// until a later sweep finds it gone.
 func (s *Sessions) leave(pass string, held *passHold) {
 	s.mu.Lock()
 	held.sessions--
 	last := held.sessions == 0
 	if last && s.passes[pass] == held {
 		delete(s.passes, pass)
+	}
+	var end *passEnd
+	if last && held.release != nil {
+		end = &passEnd{done: make(chan struct{})}
+		if s.ends == nil {
+			s.ends = map[string]*passEnd{}
+		}
+		s.ends[pass] = end
+	}
+	if last {
+		close(held.left)
 	}
 	s.mu.Unlock()
 	if !last {
@@ -177,9 +207,71 @@ func (s *Sessions) leave(pass string, held *passHold) {
 	if held.closed != nil {
 		held.closed()
 	}
-	if held.release != nil {
-		s.sweep()
+	if end == nil {
+		return
+	}
+	end.err = s.sweep()
+	if end.err == nil {
 		held.release()
+	} else {
+		s.logf("desktop: kept held after pass %s: %v", pass, end.err)
+		s.Lock.Block(end.err)
+		go s.releaseOnceSwept(held.release)
+	}
+	close(end.done)
+}
+
+// releaseOnceSwept sweeps until nothing is left, then gives the lock back.
+func (s *Sessions) releaseOnceSwept(release func()) {
+	for {
+		time.Sleep(sweepAgainEvery)
+		err := s.sweep()
+		if err == nil {
+			break
+		}
+		s.Lock.Block(err)
+	}
+	s.logf("desktop: nothing holds it any more: it is given back")
+	release()
+	s.Lock.Unblock()
+}
+
+// AwaitEnd waits until every session of pass has ended and its leftovers were swept, and answers
+// whether they were (swept is false for a pass that held no desktop, and without Processes) and what
+// the sweep could not end: nil when the desktop was given back.
+func (s *Sessions) AwaitEnd(ctx context.Context, pass string) (swept bool, err error) {
+	for {
+		s.mu.Lock()
+		held, end := s.passes[pass], s.ends[pass]
+		s.mu.Unlock()
+		var waited chan struct{}
+		switch {
+		case held != nil:
+			waited = held.left
+		case end != nil:
+			waited = end.done
+		default:
+			return false, nil
+		}
+		select {
+		case <-waited:
+		case <-ctx.Done():
+			return false, fmt.Errorf("its sessions had not ended: %w", ctx.Err())
+		}
+		if held == nil {
+			s.mu.Lock()
+			if s.ends[pass] == end {
+				delete(s.ends, pass)
+			}
+			s.mu.Unlock()
+			return s.Processes != nil, end.err
+		}
+	}
+}
+
+func (s *Sessions) logf(format string, args ...any) {
+	if s.Log != nil {
+		s.Log.Printf(format, args...)
 	}
 }
 

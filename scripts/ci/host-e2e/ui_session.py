@@ -1,7 +1,8 @@
 """A relayed UI session through a macOS host agent, as a run's runner opens one
 (SymphonyElixir.Runner.UiSessions): POST /run/ui-session on a sandbox's desktop socket, then the UI
 driver protocol over the same connection once the agent answers 101, then each picture read back
-through GET /run/ui-session/evidence on the same socket.
+through GET /run/ui-session/evidence on the same socket, then the pass ended through
+POST /run/ui-session/end, which answers once all it started is gone.
 
     python3 -I scripts/ci/host-e2e/ui_session.py --socket <desktop.sock> --tree <adapter tree> \\
         --bundle-id <id> --app-path <App.app> --pass <pass id> --picture <out.png>
@@ -9,7 +10,7 @@ through GET /run/ui-session/evidence on the same socket.
 The app is started by its path, as a QA pass starts the build its run made in the sandbox's home.
 
 It says hello, starts the app, looks, reads the look's picture back (a PNG) into --picture, stops
-the app and closes the session. Any refusal, protocol error or picture that is not a PNG fails it
+the app, closes the session and has the agent end the pass. An app the agent says still runs, any refusal, protocol error or picture that is not a PNG fails it
 (exit 1), naming the step. Run as root: the desktop socket is the sandbox user's and root's.
 """
 
@@ -22,6 +23,7 @@ import urllib.parse
 PROTOCOL = 5
 RELAY_PATH = "/run/ui-session"
 EVIDENCE_PATH = "/run/ui-session/evidence"
+END_PATH = "/run/ui-session/end"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -119,9 +121,29 @@ def fetch_evidence(socket_path, evidence_pass, name, timeout):
     return body
 
 
+def end_pass(socket_path, pass_id, timeout):
+    """Ends the pass, its sessions closed, as the runner does before it tells the pass's result."""
+    body = json.dumps({"pass_id": pass_id}).encode()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(timeout)
+        connection.connect(socket_path)
+        connection.sendall(
+            f"POST {END_PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+        )
+        status, headers, rest = read_head(connection)
+        answer = read_body(connection, headers, rest).decode(errors="replace").strip()
+    if status != 200:
+        raise SessionFailed(f"the agent refused to end the pass ({status}): {answer}")
+    ended = json.loads(answer)
+    if not ended["closed"]:
+        raise SessionFailed(f"the pass is not closed: {ended.get('detail')}")
+    return ended
+
+
 def run_session(socket_path, tree, target, pass_id, picture_path, timeout=300, log=print):
-    """Says hello, starts target (`bundle_id`, `app_path`), looks, reads the look's picture back into picture_path and stops
-    the app. Answers the look's size."""
+    """Says hello, starts target (`bundle_id`, `app_path`), looks, reads the look's picture back into picture_path, stops
+    the app and ends the pass. Answers the look's size."""
     request = {
         "adapter": "macos-appium",
         "tree": tree,
@@ -149,9 +171,10 @@ def run_session(socket_path, tree, target, pass_id, picture_path, timeout=300, l
             out.write(picture)
         log(f"picture: {len(picture)} bytes read back into {picture_path}")
         session.call("stop", {})
-        return size["width"], size["height"]
     finally:
         session.close()
+    log(f"end: {json.dumps(end_pass(socket_path, pass_id, timeout))}")
+    return size["width"], size["height"]
 
 
 def main(argv=None):

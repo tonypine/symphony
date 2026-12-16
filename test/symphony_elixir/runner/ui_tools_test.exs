@@ -956,6 +956,84 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert detail == "This pass drives what the change reaches: Two; One is not one of them."
   end
 
+  describe "the end of a pass whose app did not stop" do
+    defp unstoppable(context, opened \\ %{}) do
+      answer = fn
+        "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+        "resize", size, state -> {{:result, size}, state}
+        "stop", _params, state -> {{:error, :adapter_fault, "dev.app is still running (pid 9)"}, state}
+        _method, _params, state -> {{:result, %{"state" => "running"}}, state}
+      end
+
+      fake = FakeAdapter.start(answer, nil)
+
+      open_session = fn _product ->
+        {:ok, session} = Session.open(fake.connect)
+        {:ok, Map.merge(%{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}, opened)}
+      end
+
+      state = %{new_state(context, [web("Web")], %{}) | open_session: open_session}
+      {_started, true, state} = call!(state, "ui_start_app")
+      state
+    end
+
+    @unstopped "its app could not be stopped (adapter_fault): dev.app is still running (pid 9)"
+
+    test "ui_stop_app says so, and an app no one else looked for is a fault of the pass", context do
+      {%{"error" => %{"code" => "app_not_stopped", "detail" => detail}}, false, state} = call!(unstoppable(context), "ui_stop_app")
+      assert detail == "Web: #{@unstopped}"
+      assert UiTools.faults(state) == [], "the pass has not ended"
+
+      state = state |> UiTools.close() |> UiTools.settle_end(:not_asked)
+      assert [%{kind: "not_closed", product: "Web", detail: @unstopped}] = UiTools.faults(state)
+      assert {[%{kind: :fault, label: "Web: " <> @unstopped}], _state} = UiTools.take_evidence(state)
+    end
+
+    test "a host that looked and found it gone makes it a note; one that names what still runs, a fault with both", context do
+      relayed = %{fetch_evidence: fn _name -> {:error, :enoent} end}
+      closed = context |> unstoppable(relayed) |> UiTools.close()
+      assert closed.relayed?
+
+      state = UiTools.settle_end(closed, {:closed, true})
+      assert UiTools.faults(state) == []
+      assert {[%{label: label}], _state} = UiTools.take_evidence(state)
+      assert label == "Web did not stop when asked (#{@unstopped}); the host ended it"
+
+      assert [%{detail: @unstopped}] = closed |> UiTools.settle_end({:closed, false}) |> UiTools.faults()
+      assert [%{detail: detail}] = closed |> UiTools.settle_end({:not_closed, "Symphony (pid 7) still running"}) |> UiTools.faults()
+      assert detail == "#{@unstopped}; Symphony (pid 7) still running"
+    end
+
+    test "an adapter that was gone had every process ended by its host; on no host, its app may still run", context do
+      open = fn opened ->
+        answer = fn
+          "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+          "resize", size, state -> {{:result, size}, state}
+          _method, _params, state -> {{:result, %{"state" => "running"}}, state}
+        end
+
+        fake = FakeAdapter.start(answer, nil)
+        {:ok, session} = Session.open(fake.connect)
+        entry = Map.merge(%{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}, opened)
+        state = %{new_state(context, [web("Web")], %{}) | open_session: fn _product -> {:ok, entry} end}
+        {_started, true, state} = call!(state, "ui_start_app")
+        Session.close(session)
+        UiTools.close(state)
+      end
+
+      relayed = open.(%{fetch_evidence: fn _name -> {:error, :enoent} end})
+      assert relayed |> UiTools.settle_end({:closed, false}) |> UiTools.faults() == []
+      assert [%{kind: "not_closed"}] = open.(%{}) |> UiTools.settle_end(:not_asked) |> UiTools.faults()
+    end
+
+    test "an app that stopped leaves nothing to say", context do
+      {_fake, state} = started(context)
+      state = state |> UiTools.close() |> UiTools.settle_end({:closed, true})
+      assert UiTools.faults(state) == []
+      assert {[], _state} = UiTools.take_evidence(state)
+    end
+  end
+
   test "a draw of a list is given time for each of its entries", context do
     catalog = %Catalog{kind: :gallery, launch_args: ["--open"], draw_args: ["--shot-list", "{list}"]}
 
