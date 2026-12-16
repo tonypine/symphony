@@ -46,7 +46,8 @@ const MOVE_WAIT_MS = 1_000;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
 // How long one read of what the app shows may take beside an action, and how long the action has to show.
-const SHOWN_WITHIN_MS = 1_500;
+// A page's read takes a fraction of a second; one of about 2,000 nodes, 1 to 2 s on an emulator.
+const SHOWN_WITHIN_MS = 3_000;
 const CHANGES_WITHIN_MS = 600;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
 // goes on making them: the call's budget, less the reads that check the element once it stops.

@@ -533,7 +533,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       gallery = %Catalog{kind: :gallery, product: "Gallery", launch_args: ["--follow", "{request}"]}
       fakes = %{"App" => fixture(context, [desktop: desktop] ++ app_options), "Gallery" => fixture(context, desktop: desktop)}
       state = new_state(context, [desktop("App", catalog: gallery), desktop("Gallery", kind: :catalog)], fakes)
-      {%{"state" => "running"}, true, state} = call!(%{state | redraw_wait_ms: 60}, "ui_start_app", %{"product" => "App"})
+      {%{"state" => "running"}, true, state} = call!(put_in(state.waits.redraw_ms, 60), "ui_start_app", %{"product" => "App"})
       {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
       assert Agent.get(desktop, & &1) == "dark"
       {desktop, fakes["App"], state}
@@ -558,7 +558,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     test "that the app does not draw again fails each return to it, and the gallery stays the current one", context do
       {_desktop, _app, state} = app_and_gallery(context)
       # The app's window no longer changes with the desktop.
-      state = %{state | redraw_wait_ms: 0}
+      state = put_in(state.waits.redraw_ms, 0)
 
       for _return <- 1..2, reduce: state do
         state ->
@@ -1500,7 +1500,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     test "is put back when the app does not draw it, so a second switch fails as the first did", context do
       {fake, state} = started(context, web("Web"), follows_appearance: false)
-      state = %{state | redraw_wait_ms: 30}
+      state = put_in(state.waits.redraw_ms, 30)
 
       state =
         for _switch <- 1..2, reduce: state do
