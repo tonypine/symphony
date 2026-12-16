@@ -87,14 +87,29 @@ public struct QAElementReport: Codable, Equatable, Sendable {
         public var pageTitle: String?
         /// The ticket whose page is open over the page, nil for none.
         public var ticket: String?
+        /// The pull request whose page is open, as `<repo key>#<number>`, nil for none.
+        public var pullRequest: String?
+        /// The page's section or tab (a section of Settings, Shipped's tab), nil for a page with none.
+        public var tab: String?
+        /// What the page has selected (a repo's key, a provider's id, an initiative's ticket identifier), nil for none.
+        public var item: String?
+        /// The sheet over the window (`pause`, `add-repo`) or the Inbox's drawer (`inbox`), nil for none.
+        public var sheet: String?
         /// The named elements drawn selected, and those holding the keyboard focus.
         public var selected: [String]
         public var focused: [String]
 
-        public init(page: String? = nil, pageTitle: String? = nil, ticket: String? = nil, selected: [String] = [], focused: [String] = []) {
+        public init(
+            page: String? = nil, pageTitle: String? = nil, ticket: String? = nil, pullRequest: String? = nil, tab: String? = nil,
+            item: String? = nil, sheet: String? = nil, selected: [String] = [], focused: [String] = []
+        ) {
             self.page = page
             self.pageTitle = pageTitle
             self.ticket = ticket
+            self.pullRequest = pullRequest
+            self.tab = tab
+            self.item = item
+            self.sheet = sheet
             self.selected = selected
             self.focused = focused
         }
@@ -290,6 +305,9 @@ extension QAMode {
     public func elementsReport(pid: Int32) -> URL {
         root.appendingPathComponent(Self.elementsFolder, isDirectory: true).appendingPathComponent("\(pid).json")
     }
+
+    /// The file the running app reads what to open from (`QAOpenRequest`): `<QA root>/open.json`.
+    public var openRequestFile: URL { root.appendingPathComponent("open.json") }
 }
 
 /// Writes the element report a moment after the last change (`delay`), atomically, so a burst of layout changes (a

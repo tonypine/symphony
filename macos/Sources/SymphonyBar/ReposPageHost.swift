@@ -145,6 +145,10 @@ final class ReposPageHost {
     func windowClosed() {
         shown = false
         poll = nil
+        closeSheets()
+    }
+
+    func closeSheets() {
         model.addRepo = nil
         model.disconnect = nil
         model.workflowSetup = nil

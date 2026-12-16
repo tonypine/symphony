@@ -534,14 +534,16 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @check_start {:map, [view: {:optional, {:string, 40}}, ticket: {:optional, {:string, 40}}]}
   # Its `name` is the one the app declares the size by (`SymphonyElixir.TicketPlan.Opening`).
   @check_window {:map, [name: {:optional, {:string, 100}}, width: :non_neg_integer, height: :non_neg_integer]}
-  @check_setting {:map,
+  @check_opening [
+    source: {:enum, ~w(fixture live)},
+    fixture: {:optional, {:string, 300}},
+    window: {:optional, @check_window},
+    appearance: {:optional, {:enum, ~w(light dark)}}
+  ]
+  @check_setting {:any_of,
                   [
-                    source: {:enum, ~w(fixture live)},
-                    fixture: {:optional, {:string, 300}},
-                    place: {:optional, @check_place},
-                    page: {:optional, {:any_of, [@check_start, {:string, 200}]}},
-                    window: {:optional, @check_window},
-                    appearance: {:optional, {:enum, ~w(light dark)}}
+                    {:map, [{:page, {:any_of, [@check_start, {:string, 200}]}} | @check_opening]},
+                    {:map, [{:place, @check_place} | @check_opening]}
                   ]}
   @walked_on {:map, [path: {:string, 300}, holds: {:enum, ~w(present added)}]}
   # Symphony's check of a QA check's walked-on state on a head (`SymphonyElixir.QaState`): each path

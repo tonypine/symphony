@@ -71,13 +71,16 @@ public final class QAElementRecorder {
     /// Makes `recorder` the current one, or none; for tests.
     static func use(_ recorder: QAElementRecorder?) { current = recorder }
 
-    /// The window's page and the ticket open over it, as the window holds them.
-    public func setPage(_ page: SymphonyView?, ticket: String?) {
-        let next = QAElementReport.State(page: page?.rawValue, pageTitle: page?.title, ticket: ticket)
-        guard next.page != state.page || next.ticket != state.ticket else { return }
-        state.page = next.page
-        state.pageTitle = next.pageTitle
-        state.ticket = next.ticket
+    /// What the window shows, as it holds it: its page, the ticket or the pull request open over it, the page's tab
+    /// and what it has selected, and the sheet on top.
+    public func setPage(
+        _ page: SymphonyView?, ticket: String?, pullRequest: String? = nil, tab: String? = nil, item: String? = nil, sheet: String? = nil
+    ) {
+        let next = QAElementReport.State(
+            page: page?.rawValue, pageTitle: page?.title, ticket: ticket, pullRequest: pullRequest, tab: tab, item: item, sheet: sheet
+        )
+        guard next != state else { return }
+        state = next
         changed()
     }
 

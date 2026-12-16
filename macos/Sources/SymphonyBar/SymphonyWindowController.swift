@@ -43,6 +43,8 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
     private lazy var readers = SessionReaderWindows(client: client)
     /// The image viewer, one window for every screenshot.
     private let imageViewer = ImageViewerWindow()
+    /// QA mode only: opens what a QA session asks for, and reports what the window shows.
+    private var qaPlaces: QAWindowPlaces?
     private var state = WindowState.stopped
     private var paused = false
     private var updateHold: UpdateHold?
@@ -246,6 +248,11 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
             window.delegate = self
             window.restoreFrame(from: frame)
             self.window = window
+            if let qaMode = AppStores.current.qaMode {
+                let places = QAWindowPlaces(model: model, window: window)
+                places.follow(qaMode.openRequestFile)
+                qaPlaces = places
+            }
         }
 
         NSApp.setActivationPolicy(.regular)
@@ -432,6 +439,8 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
         settingsPage?.leave()
         // The Repos page's sheets close with the window, as they closed with the old Repos window.
         reposPage?.windowClosed()
+        qaPlaces?.stop()
+        qaPlaces = nil
         window = nil
         model = nil
         client.isVisible = false

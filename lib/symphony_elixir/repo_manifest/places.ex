@@ -264,7 +264,7 @@ defmodule SymphonyElixir.RepoManifest.Places do
         (lacked = Map.to_list(places[start]["launch_settings"] || %{}) -- Map.to_list(places[name]["launch_settings"] || %{})) != [] ->
           "open/steps: #{start} needs the launch settings #{Enum.map_join(lacked, ", ", fn {setting, value} -> "#{setting} #{value}" end)}, and #{name} does not name them"
 
-        name in reached(start, places, []) ->
+        name in started_from(start, places, []) ->
           "open/steps: #{name} starts from #{start}, which comes back to it"
 
         true ->
@@ -277,10 +277,10 @@ defmodule SymphonyElixir.RepoManifest.Places do
   defp starts(%{"open" => %{"steps" => steps}}), do: for(%{"open" => start} <- steps, do: start)
   defp starts(_place), do: []
 
-  defp reached(name, places, seen) do
+  defp started_from(name, places, seen) do
     if name in seen or not is_map_key(places, name),
       do: seen,
-      else: Enum.reduce(starts(places[name]), [name | seen], &reached(&1, places, &2))
+      else: Enum.reduce(starts(places[name]), [name | seen], &started_from(&1, places, &2))
   end
 
   defp setting_problems(place, ui) do

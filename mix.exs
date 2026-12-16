@@ -183,7 +183,7 @@ defmodule SymphonyElixir.MixProject do
   # `mix cover.changed` runs the tests with --cover, and `mix ui_adapters.conformance` runs the
   # conformance suite, so both need the test build.
   def cli do
-    [preferred_envs: ["cover.changed": :test, "ui_adapters.conformance": :test]]
+    [preferred_envs: ["cover.changed": :test, "ui_adapters.conformance": :test, "ui_places.check": :test]]
   end
 
   # Run "mix help compile.app" to learn about applications.
