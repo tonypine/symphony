@@ -203,7 +203,8 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     Enum.any?(results.passed, &named?(&1, test)) and (one_test? or status in [0, 65])
   end
 
-  # A call whose tests reached no result, on the ticket and as the answer says it. `failed` is 1 for a command that ended.
+  # A call whose tests reached no result, on the ticket and as the answer says it. `failed` is 1 for a
+  # command that ended.
   defp no_result(ran, failed, reason, next, printed, status \\ nil) do
     recorded = record(ran, %{passed: 0, failed: failed, skipped: 0, failed_tests: []}, ran.tests, reason, printed)
 
