@@ -18,7 +18,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   again after a small change is quick. A run with no host desktop (a run on the Mac, or on a Linux
   host) is refused (`no_host_desktop`), saying why.
 
-  Its limits are `run_tests`' (`SymphonyElixir.AgentTools.RunTests`), by test: a test whose last run
+  Its limits are by test and, unlike `run_tests`', a count, since each run holds the host's one desktop: a test whose last run
   passed runs once per round of the run's `code` step (`SymphonyElixir.AgentTools.CodeStep`); one
   whose last run in the round failed may run #{@reruns_after_failure} more times. A test's runs are
   every run of it in any form: itself, its class, or for a class any test of it, so naming it another

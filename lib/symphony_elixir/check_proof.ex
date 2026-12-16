@@ -25,7 +25,8 @@ defmodule SymphonyElixir.CheckProof do
       `test_not_found`) and the newest run that was given its file passed and did not skip it. The
       runs are Symphony's own: a test step of the step list (`step.completed` of a machine step,
       with its `test_files` and `tests_skipped`) and a call of the `run_tests` tool (`tests.ran`,
-      with its `files`, `failed_files` and `skipped`). A run that failed the file is `failed`; one
+      with its `files`, `failed_files` and `skipped`; one of single tests names no `files` and proves
+      nothing, since a test may pass alone and fail beside its file's others). A run that failed the file is `failed`; one
       that skipped or excluded the test is `skipped`: the one the proof names, or every test of its
       file, when the run names the tests it left out (`tests_not_run`), else any test, since a skip
       in the run cannot be told then from the test the proof names; a file no

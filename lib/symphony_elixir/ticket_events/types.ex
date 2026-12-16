@@ -85,9 +85,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
   every test passed, the last lines it printed (`coverage_gap`: the modules below 100% and their
   uncovered lines). A call that repeated its files says how many times it was asked to (`repeat`), how
   many repeats passed (`repeats_passed`) and which one failed (`failed_repeat`); its counts are its last
-  repeat's. The tool reads them to let a file whose last run passed run once
-  per round of the `code` step, and a failed one run again up to 3 times, and a proof by a test
-  counts only on such a run or a test step's (`SymphonyElixir.CheckProof`). A call of the
+  repeat's. `workspace_state` is the state of the workspace they ran in
+  (`SymphonyElixir.AgentTools.WorkspaceState`), which the tool reads to refuse an identical rerun. Single
+  tests are an event of their own, with the `tests` that ran and the `failed_tests` among them, each
+  `<file>: <name>`, and no `files`: a proof by a test counts only on a run of its whole file or a test
+  step's (`SymphonyElixir.CheckProof`). A call of the
   `run_e2e_tests` tool (`SymphonyElixir.AgentTools.RunEndToEndTests`) records it too, with the
   `scenario` whose end-to-end suite ran, the `tests` it ran and the `failed_tests` among them, and no
   `files`; the tool counts its runs by test as `run_tests` counts them by file.
@@ -1047,6 +1049,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         repeat: :non_neg_integer,
         repeats_passed: :non_neg_integer,
         failed_repeat: :non_neg_integer,
+        workspace_state: {:string, 64},
         scenario: {:string, 200},
         tests: {:list, {:string, 500}, 100},
         failed_tests: {:list, {:string, 500}, 100}

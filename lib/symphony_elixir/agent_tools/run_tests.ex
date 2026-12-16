@@ -1,37 +1,53 @@
 defmodule SymphonyElixir.AgentTools.RunTests do
-  @reruns_after_failure 3
+  @max_files 20
+  @max_repeats 50
 
   @moduledoc """
-  The `run_tests` agent tool: runs some of the repository's test files in the run's workspace and
-  returns what failed, never the raw output (`SymphonyElixir.TestRunner` and its adapters run them).
+  The `run_tests` agent tool: runs some of the repository's test files, or some tests of them, in the
+  run's workspace and returns what failed, never the raw output (`SymphonyElixir.TestRunner` and its
+  adapters run them).
 
   `files` are plain paths relative to the workspace: each must be a file there, with no `..`, and a
   test file of a test runner the repository's manifest names (`manifest` in the session context,
   `SymphonyElixir.RepoManifest`) and its runner's `hosts` allow this machine (`host` in the context,
-  `SymphonyElixir.MachinePlatform`); they run as the manifest's `changed` tier. A file whose last run passed runs once per round of the run's
-  `code` step (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of
-  the step `code` this run recorded, else at the run's `run.started`. A file whose last run in the
-  round failed may run again, #{@reruns_after_failure} more times, so the fix can be checked. A call
-  runs the files that may run and answers, with them, the files that already passed this round
-  (`passed_before`) and those that spent their reruns (`not_run`), running neither; it is refused
-  only when every file spent its reruns: the step list runs the tests again once the step ends. The record is the only source: the files a call ran are
-  recorded on its `tests.ran`, with the counts and the `failed_files` (the files of its failures;
-  a call with one file ran fails that file when it has any failure, and a file in a failed call
-  with no failure of its own counts as passed), on the ticket. A call whose runner's coverage check
-  of what changed failed with every test passed records the last lines the check printed
-  (`coverage_gap`, `SymphonyElixir.TestRunner.coverage_gap_lines/2`), and its files count as
-  failed: they may run again once the gap is closed. The `code` step does not end `passed` while
-  a file's last run in the round failed or left a coverage gap
-  (`SymphonyElixir.AgentTools.CodeStep.handoff_refusal/2`).
+  `SymphonyElixir.MachinePlatform`); they run as the manifest's `changed` tier. A new file git does not
+  track yet runs as any other. `tests` are single tests, each a `file` and the `name` `list_tests`
+  gives it (`SymphonyElixir.TestRunner.run_picked/3`): a name the file does not hold is refused with the
+  ones it does, and so is a test its runner cannot run alone. A call names at most #{@max_files} files
+  and tests: the full suite is the step list's and CI's.
 
-  With `repeat` the call runs its files that many times, 2 to 50, to prove a flaky test fixed: one
-  repeat after the other, all within the time of one call (`SymphonyElixir.TestRunner.timeout_ms/0`),
-  and it stops at the first repeat that fails, which the answer names (`failed_repeat`). A repeat whose
-  command ran out of time ends the call too, with the `repeats_passed` until then and no
-  `failed_repeat`. The call records one `tests.ran`, with the counts of its last repeat that reached
-  results. A file that passed once may still be repeated; one that passed as many repeats in this round
-  is not repeated again, and one whose repeats failed may be, up to #{@reruns_after_failure} more times.
-  A failed repeat is a failed run of its files, as any other.
+  ## When a file or a test runs again
+
+  A file or a test runs again as soon as anything its result rests on changed since its last run, as
+  often as that takes: the workspace's files, uncommitted and untracked ones included, or the services
+  the run started (`SymphonyElixir.AgentTools.WorkspaceState`, kept on each `tests.ran` as
+  `workspace_state`). Unchanged, its result is the one it had, so it is refused with that result. A test
+  of a file that passed whole in the same state passed with it. A call runs what may run and names the
+  rest (`not_run`); it is refused only when nothing may. Runs are compared within a round of the run's
+  `code` step (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of the
+  step `code` this run recorded, else at the run's `run.started`. `repeat` runs whatever it is given.
+
+  ## The record
+
+  The record is the only source: what a call ran is recorded on the ticket as `tests.ran`, with the
+  counts; the whole files as `files` and `failed_files` (the files of its failures; a call with one file
+  ran fails that file when it has any failure, and a file in a failed call with no failure of its own
+  counts as passed), and, as an event of its own, the single tests as `tests` and `failed_tests`
+  (`<file>: <name>`), which names no `files`, so a test that passed alone never counts as its file's
+  pass. A call whose runner's coverage check of what changed failed with every test passed records the
+  last lines the check printed (`coverage_gap`, `SymphonyElixir.TestRunner.coverage_gap_lines/2`), and
+  its files count as failed. The `code` step does not end `passed` while a file or a test of the round
+  failed last (`handoff_refusal/2`).
+
+  With `repeat` the call runs its files and tests that many times, 2 to #{@max_repeats}, to prove a flaky
+  test fixed: one repeat after the other, all within the time of one call
+  (`SymphonyElixir.TestRunner.timeout_ms/0`), and it stops at the first repeat that fails, which the
+  answer names (`failed_repeat`). A repeat whose command ran out of time ends the call too, with the
+  `repeats_passed` until then and no `failed_repeat`. The call records the counts of its last repeat that
+  reached results.
+
+  Each failure of the answer whose test the results name for certain carries its `file` and `name`, as
+  `tests` takes them.
 
   A file that holds no test (a helper) runs the manifest's `related` tests in place of its own.
 
@@ -48,13 +64,15 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   read from the runner's environment (`SymphonyElixir.Runner.Mcp.secret_reader/1`).
   """
 
-  alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo}
+  alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo, WorkspaceState}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
 
-  @max_files 50
-  # DRAFT: the Director approves the words on `repeat` in `tool_spec/0` before they ship.
-  @max_repeats 50
+  # A file or a test that failed this many times in a row no longer holds the code step.
+  @failures_until_released 4
+  # How many of a file's tests a refusal names.
+  @names_limit 100
+  @key_max 500
   @failure_limit 20
   # What a `tests.ran` keeps of a coverage check's output (`SymphonyElixir.TicketEvents.Types`).
   @coverage_gap_lines 20
@@ -68,29 +86,40 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     %{
       "name" => "run_tests",
       "description" =>
-        "Run the repo's tests in the given test files. A file runs once per round of the code step, unless its last run in the round failed: then you may run it again, up to #{@reruns_after_failure} more times, to check your fix. " <>
-          "A file that already passed in the round is not run again: the answer names it in `passed_before`. " <>
-          "Returns the counts and the failures only (test, file:line and the lines that say why), never the full output, " <>
-          "and records the result on the ticket as `tests.ran`. " <>
-          "To prove a flaky test fixed, give `repeat`: the files run that many times, also when they passed before, and the call stops at the first repeat that fails and names it. " <>
-          "The step list runs the build, the checks and the full test and coverage pass after the step ends.",
+        "Run tests of the repo: whole test `files`, or single `tests` by the name `list_tests` gives them. " <>
+          "Run them again as often as you need while you work: they run whenever the code, a test or a fixture changed since their last run. With nothing changed the result would be the same, so the call is refused with that result. " <>
+          "Returns the counts and the failures only (test, file:line and the lines that say why), never the full output; a failure's `file` and `name` can be given back in `tests`. " <>
+          "A new test file runs like any other, also before you commit it. A test that passes alone does not count as its file's pass: run the whole file before you end the step. " <>
+          "To prove a flaky test fixed, give `repeat`: it stops at the first repeat that fails and names it. " <>
+          "At most #{@max_files} files and tests a call: the step list and CI run the full suite. Each result is recorded on the ticket as `tests.ran`.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
-        "required" => ["files"],
         "properties" => %{
           "files" => %{
             "type" => "array",
             "minItems" => 1,
             "maxItems" => @max_files,
             "items" => %{"type" => "string"},
-            "description" => "Test files, relative to the workspace. No folders, globs or `file:line`."
+            "description" => "Test files to run whole, relative to the workspace. No folders, globs or `file:line`."
+          },
+          "tests" => %{
+            "type" => "array",
+            "minItems" => 1,
+            "maxItems" => @max_files,
+            "items" => %{
+              "type" => "object",
+              "additionalProperties" => false,
+              "required" => ["file", "name"],
+              "properties" => %{"file" => %{"type" => "string"}, "name" => %{"type" => "string"}}
+            },
+            "description" => "Single tests to run: each its `file` and its `name`, exactly as `list_tests` or a failure of `run_tests` gives them."
           },
           "repeat" => %{
             "type" => "integer",
             "minimum" => 2,
             "maximum" => @max_repeats,
-            "description" => "How many times to run the files, one after the other. All repeats share one call's #{div(TestRunner.timeout_ms(), 60_000)} minutes: name only the flaky test's file."
+            "description" => "How many times to run them, one after the other. All repeats share one call's #{div(TestRunner.timeout_ms(), 60_000)} minutes: give only the flaky test."
           }
         }
       }
@@ -98,64 +127,104 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   end
 
   @doc """
-  Runs `args`' `files` for the session `context` (see the moduledoc). `opts`: `:test_command_runner`
-  replaces the command runner (`t:SymphonyElixir.TestRunner.command_runner/0`).
+  Runs `args`' `files` and `tests` for the session `context` (see the moduledoc). `opts`:
+  `:test_command_runner` replaces the command runner (`t:SymphonyElixir.TestRunner.command_runner/0`).
   """
   @spec run(map(), map(), keyword()) :: {:ok, map()} | {:error, error()}
   def run(context, args, opts \\ []) do
-    with {:ok, files} <- files_argument(Map.get(args, "files")),
+    with {:ok, files, named} <- asked(Map.get(args, "files"), Map.get(args, "tests")),
          {:ok, repeat} <- repeat_argument(Map.get(args, "repeat")),
          {:ok, workspace} <- local_workspace(context),
          {:ok, ticket} <- ticket(context),
          {:ok, toolchain} <- toolchain(context),
-         :ok <- in_workspace(files, workspace),
-         :ok <- test_files(toolchain, files, context.manifest),
-         {:ok, round} <- round_plan(context, ticket, files, repeat) do
-      run_round(Map.put(round, :repeat, repeat), toolchain, workspace, ticket, context, opts)
+         all_files = Enum.uniq(files ++ Enum.map(named, &elem(&1, 0))),
+         :ok <- in_workspace(all_files, workspace),
+         :ok <- test_files(toolchain, all_files, context.manifest),
+         {:ok, picked} <- picked_tests(named, toolchain, workspace),
+         :ok <- run_alone(picked, toolchain, runner_opts(workspace, context, opts)),
+         state = WorkspaceState.read(workspace, length(CodeStep.round_events(context, ticket, "service.started"))),
+         {:ok, round} <- round_plan(CodeStep.round_events(context, ticket, "tests.ran"), files, picked, state, repeat) do
+      call = %{context: context, ticket: ticket, toolchain: toolchain, workspace: workspace, state: state, opts: opts}
+      run_round(round, repeat, call)
     end
   end
 
-  defp run_round(%{run: [], passed: passed} = round, _toolchain, _workspace, _ticket, _context, _opts) do
-    {:ok,
-     %{"ran" => [], "message" => "Nothing ran again: #{Enum.join(passed, ", ")} already passed in this round of the code step."}
-     |> with_round(round)}
-  end
-
-  defp run_round(%{repeat: repeat} = round, toolchain, workspace, ticket, context, opts) when is_integer(repeat) do
+  # The whole files and the single tests run apart, and each is an event of its own.
+  defp run_round(round, repeat, call) do
     deadline = System.monotonic_time(:millisecond) + TestRunner.timeout_ms()
+    within = fn -> %{call | opts: Keyword.put(call.opts, :timeout_ms, max(deadline - System.monotonic_time(:millisecond), 0))} end
+    run_once = fn -> with {:ok, whole} <- run_files(round.files, within.()), do: {:ok, {whole, run_tests(round.tests, within.())}} end
 
-    run_once = fn ->
-      timeout_ms = max(deadline - System.monotonic_time(:millisecond), 0)
-      run_changed(toolchain, round.run, workspace, context, Keyword.put(opts, :timeout_ms, timeout_ms))
-    end
+    with {:ok, {whole, single}, repeats} <- run_repeats(run_once, 1, repeat, {nil, nil}) do
+      recorded = [whole && record_files(whole, repeats, call), single && record_tests(single, round.tests, repeats, call)]
+      ran_tests = if single, do: ran_of(round.tests, single), else: []
+      # A file some of whose tests ran did not run whole: it is not among `ran`.
+      outcome = merge(whole, single && %{single | ran: []})
 
-    with {:ok, outcome, repeats} <- run_repeats(run_once, 1, repeat, nil) do
-      {:ok, outcome |> response(record(outcome, ticket, context, workspace, repeats)) |> Map.merge(repeats_json(repeats)) |> with_round(round)}
+      {:ok,
+       outcome
+       |> response(recorded |> Enum.reject(&is_nil/1) |> Enum.join(", "), ran_tests, call)
+       |> Map.merge(repeats_json(repeats))
+       |> put_when(round.not_run != [], "not_run", round.not_run)}
     end
   end
 
-  defp run_round(round, toolchain, workspace, ticket, context, opts) do
-    with {:ok, outcome} <- run_changed(toolchain, round.run, workspace, context, opts) do
-      {:ok, outcome |> response(record(outcome, ticket, context, workspace)) |> with_round(round)}
+  defp ran_of(picked, outcome), do: Enum.filter(picked, fn {file, _test} -> file in outcome.ran end)
+
+  defp run_files([], _call), do: {:ok, nil}
+  defp run_files(files, call), do: run_changed(call.toolchain, files, call.workspace, call.context, call.opts)
+
+  defp run_tests([], _call), do: nil
+
+  defp run_tests(picked, call) do
+    {:ok, outcome} = TestRunner.run_picked(call.toolchain, by_file(picked), runner_opts(call.workspace, call.context, call.opts))
+    outcome
+  end
+
+  defp by_file(picked), do: picked |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)) |> Enum.sort()
+
+  # Asked before anything runs, so a refusal loses no result.
+  defp run_alone(picked, toolchain, runner_opts) do
+    case TestRunner.pick_fault(toolchain, by_file(picked), runner_opts) do
+      nil -> :ok
+      {file, why} -> refusal("no_single_tests", "The tests you named in #{file} cannot run alone: #{why}. Give #{file} in `files` to run it whole.")
     end
+  end
+
+  defp merge(whole, nil), do: whole
+  defp merge(nil, single), do: single
+
+  defp merge(whole, single) do
+    counts = if whole.counts && single.counts, do: Map.merge(whole.counts, single.counts, fn _key, left, right -> left + right end), else: whole.counts || single.counts
+
+    %{
+      whole
+      | counts: counts,
+        failures: whole.failures ++ single.failures,
+        errors: whole.errors ++ single.errors,
+        duration_ms: whole.duration_ms + single.duration_ms
+    }
   end
 
   # Runs the files until a repeat fails, the time is up or `repeat` have passed. The outcome is the last
   # repeat's, with the counts of the last one that reached results and the time of all of them.
   defp run_repeats(run_once, number, repeat, before) do
     with {:ok, ran} <- run_once.() do
-      outcome = after_repeats(before, ran)
-      repeats = fn passed, failed -> Map.reject(%{repeat: repeat, repeats_passed: passed, failed_repeat: failed}, &(elem(&1, 1) == nil)) end
+      outcomes = {after_repeats(elem(before, 0), elem(ran, 0)), after_repeats(elem(before, 1), elem(ran, 1))}
+      result = repeat_result(merge(elem(ran, 0), elem(ran, 1)))
 
-      case repeat_result(ran) do
-        :passed when number < repeat -> run_repeats(run_once, number + 1, repeat, outcome)
-        :passed -> {:ok, outcome, repeats.(number, nil)}
-        :failed -> {:ok, outcome, repeats.(number - 1, number)}
-        :no_result -> {:ok, outcome, repeats.(number - 1, nil)}
+      case {repeat, result} do
+        {nil, _result} -> {:ok, outcomes, %{}}
+        {repeat, :passed} when number < repeat -> run_repeats(run_once, number + 1, repeat, outcomes)
+        {repeat, :passed} -> {:ok, outcomes, %{repeat: repeat, repeats_passed: number}}
+        {repeat, :failed} -> {:ok, outcomes, %{repeat: repeat, repeats_passed: number - 1, failed_repeat: number}}
+        {repeat, :no_result} -> {:ok, outcomes, %{repeat: repeat, repeats_passed: number - 1}}
       end
     end
   end
 
+  # The outcome of a repeat after the ones `before` it: its failures, with the time of them all and, when
+  # it reached no results, the counts of the last that did.
   defp after_repeats(nil, ran), do: ran
   defp after_repeats(before, %{counts: nil} = ran), do: %{ran | counts: before.counts, ran: before.ran, duration_ms: before.duration_ms, not_run: before.not_run}
   defp after_repeats(before, ran), do: %{ran | duration_ms: before.duration_ms + ran.duration_ms}
@@ -174,6 +243,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
+  defp repeats_json(repeats) when repeats == %{}, do: %{}
+
   defp repeats_json(%{repeat: repeat, repeats_passed: passed} = repeats) do
     answer = Map.new(repeats, fn {key, value} -> {Atom.to_string(key), value} end)
 
@@ -190,66 +261,62 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   @doc """
   Whether the session `context`'s run may end its `code` step `passed`, from the `tests.ran` its
   `run_tests` calls recorded in the step's round (`SymphonyElixir.AgentTools.CodeStep`): `:ok`, or
-  `{:refused, message}` while a file's last run failed or left a coverage gap of what changed
-  (`CodeStep.failed_in?/2`) and the file may still run again. The message names the files, the
-  failed tests' files and the coverage check's own lines. A file that spent its reruns does not hold
-  the step: the step list runs the tests again once it ends. `ticket` is the run's
-  (`CodeStep.ticket/1`); the runner's record needs none.
+  `{:refused, message}` while something of the round failed last: a file whose last whole run failed or
+  left a coverage gap of what changed (`CodeStep.failed_in?/2`), or a single test whose last run failed,
+  with no pass of its whole file since. The message names them and the coverage check's own lines. A test
+  that passed alone clears its own failure, never its file's. Two things no longer hold the step: a file
+  that is gone from the workspace (a throwaway test), and one that failed
+  #{@failures_until_released} times in a row: the step list runs the tests again once the step ends.
+  `ticket` is the run's (`CodeStep.ticket/1`); the runner's record needs none.
   """
   @spec handoff_refusal(map(), TicketRepo.ticket() | nil) :: :ok | {:refused, String.t()}
   def handoff_refusal(context, ticket) do
-    runs = context |> CodeStep.round_events(ticket, "tests.ran") |> Enum.filter(&is_list(Map.get(&1.payload, :files)))
-
-    holding =
-      for file <- runs |> Enum.flat_map(& &1.payload.files) |> Enum.uniq(),
-          earlier = Enum.filter(runs, &(file in &1.payload.files)),
-          length(earlier) <= @reruns_after_failure,
-          last = List.last(earlier),
-          CodeStep.failed_in?(last, file),
-          do: {file, last}
-
+    runs = context |> CodeStep.round_events(ticket, "tests.ran") |> Enum.reject(&Map.has_key?(&1.payload, :scenario))
+    files = runs |> Enum.flat_map(&(files_of(&1) ++ Enum.map(tests_of(&1), fn key -> key |> String.split(": ", parts: 2) |> hd() end))) |> Enum.uniq()
+    holding = for file <- files, kept?(context, file), held <- holding(file, runs), do: held
     if holding == [], do: :ok, else: {:refused, handoff_message(holding)}
   end
 
+  defp kept?(%{workspace: workspace}, file) when is_binary(workspace), do: File.regular?(Path.join(workspace, file))
+  defp kept?(_no_workspace, _file), do: true
+
+  defp files_of(event), do: Map.get(event.payload, :files, [])
+  defp tests_of(event), do: Map.get(event.payload, :tests, [])
+
+  # What of `file` holds the step, each with its last run: the file itself, else its single tests that failed since.
+  defp holding(file, runs) do
+    whole = Enum.filter(runs, &(file in files_of(&1)))
+
+    if whole != [] and CodeStep.failed_in?(List.last(whole), file) do
+      if failed_in_a_row(whole, &CodeStep.failed_in?(&1, file)) < @failures_until_released, do: [{file, List.last(whole)}], else: []
+    else
+      since = runs |> Enum.reverse() |> Enum.take_while(&(file not in files_of(&1))) |> Enum.reverse()
+
+      for key <- since |> Enum.flat_map(&tests_of/1) |> Enum.uniq(),
+          String.starts_with?(key, file <> ": "),
+          earlier = Enum.filter(since, &(key in tests_of(&1))),
+          failed_in_a_row(earlier, &test_failed_in?(&1, key)) in 1..(@failures_until_released - 1),
+          do: {key, List.last(earlier)}
+    end
+  end
+
+  defp failed_in_a_row(runs, failed?), do: runs |> Enum.reverse() |> Enum.take_while(failed?) |> length()
+  defp test_failed_in?(event, key), do: key in Map.get(event.payload, :failed_tests, [])
+
   defp handoff_message(holding) do
-    files = Enum.map(holding, &elem(&1, 0))
-    failed = for {file, last} <- holding, file in Map.get(last.payload, :failed_files, []), do: file
+    held = Enum.map(holding, &elem(&1, 0))
+    failed = for {key, last} <- holding, key in Map.get(last.payload, :failed_files, []), do: key
     gap = holding |> Enum.map(&Map.get(elem(&1, 1).payload, :coverage_gap, [])) |> Enum.reject(&(&1 == [])) |> List.last()
 
-    "The code step cannot end passed: the last run_tests of #{Enum.join(files, ", ")} in this round did not pass" <>
+    "The code step cannot end passed: the last run_tests of #{Enum.join(held, ", ")} in this round did not pass" <>
       if(failed != [], do: ". Tests failed in #{Enum.join(failed, ", ")}", else: "") <>
       if(gap, do: ". The runner's coverage check of what changed failed; it printed:\n" <> Enum.join(gap, "\n") <> "\n", else: "") <>
       ". The step list would fail the same way. Fix it (add tests that run the uncovered lines, or follow what the coverage check says), " <>
       "then run those files again with run_tests, and end the step once they pass."
   end
 
-  # The files the call did not run, and why: they passed already, or spent their reruns.
-  defp with_round(answer, round) do
-    answer
-    |> put_when(round.passed != [], "passed_before", round.passed)
-    |> put_when(
-      round.spent != [],
-      "not_run",
-      %{
-        "files" => round.spent,
-        "message" =>
-          "#{Enum.join(round.spent, ", ")} failed #{@reruns_after_failure + 1} times in this round of the code step, the first run and #{@reruns_after_failure} reruns. Commit your work and end the turn: the step list runs the tests again."
-      }
-    )
-  end
-
   defp run_changed(toolchain, files, workspace, context, opts) do
-    runner_opts = [
-      workspace: workspace,
-      host: Map.fetch!(context, :host),
-      command_runner: Keyword.get(opts, :test_command_runner),
-      report_dir: Map.get(context, :agent_tmp_dir),
-      secrets: Map.get(context, :secrets),
-      e2e_test_files: StepList.e2e_test_files(context.manifest),
-      timeout_ms: Keyword.get(opts, :timeout_ms)
-    ]
-
-    runner_opts = Enum.reject(runner_opts, &is_nil(elem(&1, 1)))
+    runner_opts = runner_opts(workspace, context, opts)
 
     with {:empty, :changed} <- TestRunner.run(toolchain, :changed, files, runner_opts),
          {:empty, :related} <- TestRunner.run(toolchain, :related, files, runner_opts),
@@ -266,14 +333,77 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
-  defp files_argument(files) when is_list(files) and files != [] and length(files) <= @max_files do
-    case Enum.reject(files, &(is_binary(&1) and &1 != "")) do
-      [] -> {:ok, Enum.uniq(files)}
-      [bad | _rest] -> refusal("invalid_files", "#{inspect(bad)} is not a file path.")
+  defp runner_opts(workspace, context, opts) do
+    [
+      workspace: workspace,
+      host: Map.fetch!(context, :host),
+      command_runner: Keyword.get(opts, :test_command_runner),
+      report_dir: Map.get(context, :agent_tmp_dir),
+      secrets: Map.get(context, :secrets),
+      e2e_test_files: StepList.e2e_test_files(context.manifest),
+      timeout_ms: Keyword.get(opts, :timeout_ms)
+    ]
+    |> Enum.reject(&is_nil(elem(&1, 1)))
+  end
+
+  # The files to run whole, and the single tests as `{file, name}`.
+  defp asked(files, tests) do
+    files = files || []
+    tests = tests || []
+
+    with :ok <- some_asked(files, tests),
+         nil <- Enum.find_value(files, &unless(text?(&1), do: refusal("invalid_files", "#{inspect(&1)} is not a file path."))),
+         nil <- Enum.find_value(tests, &unless(test?(&1), do: not_a_test(&1))),
+         do: {:ok, Enum.uniq(files), tests |> Enum.map(&{&1["file"], &1["name"]}) |> Enum.uniq()}
+  end
+
+  defp some_asked(files, tests) when not is_list(files) or not is_list(tests) or (files == [] and tests == []),
+    do: refusal("invalid_files", "Give `files`, test files relative to the workspace, or `tests`, each a `file` and a `name`.")
+
+  defp some_asked(files, tests) when length(files) + length(tests) > @max_files do
+    refusal(
+      "too_many_files",
+      "run_tests takes at most #{@max_files} files and tests a call, and this one names #{length(files) + length(tests)}. Run the tests of what you changed: the step list and CI run the full suite."
+    )
+  end
+
+  defp some_asked(_files, _tests), do: :ok
+
+  defp test?(%{"file" => file, "name" => name}), do: text?(file) and text?(name)
+  defp test?(_test), do: false
+
+  defp not_a_test(test), do: refusal("invalid_tests", "#{inspect(test)} is not a test: give its `file` and its `name`, as list_tests gives them.")
+  defp text?(value), do: is_binary(value) and value != ""
+
+  # Each named test as Symphony lists it in its file.
+  defp picked_tests(named, toolchain, workspace) do
+    Enum.reduce_while(named, {:ok, []}, fn {file, name}, {:ok, picked} ->
+      case picked_test(TestRunner.tests_in(toolchain, file, workspace), file, name) do
+        {:ok, test} -> {:cont, {:ok, picked ++ [{file, test}]}}
+        refused -> {:halt, refused}
+      end
+    end)
+  end
+
+  defp picked_test({:ok, %{tests: tests} = read}, file, name) do
+    case Enum.find(tests, &(&1.name == name)) do
+      nil -> refusal("unknown_test", "#{file} holds no test named #{inspect(name)}. " <> names_held(tests) <> left_out(read))
+      test -> {:ok, test}
     end
   end
 
-  defp files_argument(_files), do: refusal("invalid_files", "`files` must list 1 to #{@max_files} test files, relative to the workspace.")
+  defp picked_test(:whole_file, file, _name), do: refusal("no_single_tests", "#{file} has no tests by name: its runner runs the whole file. Give it in `files`.")
+  defp picked_test(_unread, file, _name), do: refusal("no_single_tests", "Symphony could not read the tests of #{file}. Give it in `files` to run it whole.")
+
+  defp names_held([]), do: "It holds none Symphony can list."
+
+  defp names_held(tests) do
+    more = if length(tests) > @names_limit, do: ", and #{length(tests) - @names_limit} more (list_tests gives them all)", else: ""
+    "It holds: #{tests |> Enum.take(@names_limit) |> Enum.map_join("; ", & &1.name)}#{more}."
+  end
+
+  defp left_out(%{left_out: left_out}), do: " Not listed: #{Enum.join(left_out, "; ")}. Give the file in `files` to run those."
+  defp left_out(_all_listed), do: ""
 
   defp repeat_argument(nil), do: {:ok, nil}
   defp repeat_argument(repeat) when repeat in 2..@max_repeats, do: {:ok, repeat}
@@ -360,59 +490,99 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end)
   end
 
-  # The files this call runs, and those it does not: passed already this round, or out of reruns. Refused only when
-  # every file is out of reruns.
-  defp round_plan(context, ticket, files, repeat) do
-    runs = CodeStep.round_events(context, ticket, "tests.ran")
-    # Only an earlier repeat counts against one: a file that passed once is what there is to prove.
-    runs = if repeat, do: Enum.filter(runs, &Map.has_key?(&1.payload, :repeat)), else: runs
-    verdicts = Enum.group_by(files, &rerun_verdict(&1, runs, repeat))
-    round = %{run: Map.get(verdicts, :ok, []), passed: Map.get(verdicts, :passed, []), spent: Map.get(verdicts, :spent, [])}
+  # What this call runs, and what it does not since nothing its result rests on changed. Refused when
+  # nothing is left to run.
+  defp round_plan(_runs, files, picked, _state, repeat) when is_integer(repeat), do: {:ok, %{files: files, tests: picked, not_run: []}}
 
-    if round.run == [] and round.passed == [] do
-      refusal(
-        "reruns_spent",
-        "#{Enum.join(round.spent, ", ")} failed #{@reruns_after_failure + 1} times in this round of the code step, the first run and #{@reruns_after_failure} reruns. Commit your work and end the turn: the step list runs the tests again."
-      )
-    else
-      {:ok, round}
+  defp round_plan(runs, files, picked, state, nil) do
+    {known_files, files} = files |> Enum.map(&{&1, known_file_result(&1, runs, state)}) |> Enum.split_with(&elem(&1, 1))
+    {known_tests, tests} = picked |> Enum.map(&{&1, known_test_result(&1, runs, state)}) |> Enum.split_with(&elem(&1, 1))
+
+    not_run = Enum.map(known_files, fn {file, result} -> "#{file} #{result}" end) ++ Enum.map(known_tests, fn {picked, result} -> "#{key(picked)} #{result}" end)
+
+    if files == [] and tests == [],
+      do:
+        refusal(
+          "nothing_changed",
+          "Nothing ran: no file changed since the last run, so the result would be the same. #{Enum.join(not_run, "; ")}. " <>
+            "Change the code, the test or a fixture and run it again (files git ignores do not count), or give `repeat` to run it several times as it is."
+        ),
+      else: {:ok, %{files: Enum.map(files, &elem(&1, 0)), tests: Enum.map(tests, &elem(&1, 0)), not_run: not_run}}
+  end
+
+  defp known_file_result(file, runs, state) do
+    with %{} = last <- last_in_state(Enum.filter(runs, &(file in files_of(&1))), state),
+         do: result(CodeStep.failed_in?(last, file), last)
+  end
+
+  defp known_test_result({file, _test} = picked, runs, state) do
+    key = key(picked)
+
+    case last_in_state(Enum.filter(runs, &(key in tests_of(&1) or file in files_of(&1))), state) do
+      nil -> nil
+      last -> last_result_of(last, key, file)
     end
   end
 
-  # :ok when the file may run: it has not run this round, or its last run failed and its reruns are not spent.
-  defp rerun_verdict(file, runs, repeat) do
-    earlier = Enum.filter(runs, &(file in Map.get(&1.payload, :files, [])))
-
+  # A whole file's failure does not say how the test does alone.
+  defp last_result_of(last, key, file) do
     cond do
-      earlier == [] -> :ok
-      passed_in?(List.last(earlier), file, repeat) -> :passed
-      length(earlier) > @reruns_after_failure -> :spent
-      true -> :ok
+      key in tests_of(last) -> result(test_failed_in?(last, key), last)
+      CodeStep.failed_in?(last, file) -> nil
+      true -> "passed with its whole file"
     end
   end
 
-  defp passed_in?(event, file, nil), do: not failed_in?(event, file)
-  defp passed_in?(event, file, repeat), do: not failed_in?(event, file) and event.payload.repeats_passed >= repeat
+  # The last of `runs`, when it ran in `state`.
+  defp last_in_state(_runs, nil), do: nil
+  defp last_in_state(runs, state), do: Enum.find(Enum.take(runs, -1), &(Map.get(&1.payload, :workspace_state) == state))
 
-  defp failed_in?(event, file), do: CodeStep.failed_in?(event, file)
+  defp result(failed?, %{payload: payload}),
+    do: "#{if failed?, do: "failed", else: "passed"} (that call: #{payload.passed} passed, #{payload.failed} failed#{if Map.get(payload, :coverage_gap), do: ", with a coverage gap"})"
 
-  defp record(outcome, ticket, context, workspace, repeats \\ %{})
-  defp record(%{counts: nil}, _ticket, _context, _workspace, _repeats), do: nil
+  # A test as an event names it, and a proof does.
+  defp key({file, test}), do: String.slice("#{file}: #{test.name}", 0, @key_max)
 
-  defp record(outcome, ticket, context, workspace, repeats) do
-    payload =
-      %{
-        passed: outcome.counts.passed,
-        failed: outcome.counts.failed,
-        skipped: outcome.counts.skipped + outcome.counts.excluded,
-        duration_ms: outcome.duration_ms,
-        files: outcome.ran,
-        failed_files: failed_files(outcome, repeats)
-      }
-      |> Map.merge(repeats)
+  defp record_files(%{counts: nil}, _repeats, _call), do: nil
 
+  defp record_files(outcome, repeats, call) do
+    payload = outcome |> counts_payload(repeats, call) |> Map.merge(%{files: outcome.ran, failed_files: failed_files(outcome, repeats)})
     payload = if not_run = TestRunner.not_run_of_picked(outcome), do: Map.put(payload, :tests_not_run, not_run), else: payload
-    CodeStep.record(context, ticket, "tests.ran", with_coverage_gap(payload, outcome), workspace)
+    CodeStep.record(call.context, call.ticket, "tests.ran", with_coverage_gap(payload, outcome), call.workspace)
+  end
+
+  defp record_tests(%{counts: nil}, _picked, _repeats, _call), do: nil
+
+  defp record_tests(outcome, picked, repeats, call) do
+    ran = ran_of(picked, outcome)
+    payload = outcome |> counts_payload(repeats, call) |> Map.merge(%{tests: Enum.map(ran, &key/1), failed_tests: outcome |> failed_tests(ran, repeats, call) |> Enum.map(&key/1)})
+    CodeStep.record(call.context, call.ticket, "tests.ran", payload, call.workspace)
+  end
+
+  # A failure the results do not name for certain is any of the tests that ran.
+  defp failed_tests(%{failures: []}, ran, %{failed_repeat: _number}, _call), do: ran
+
+  defp failed_tests(outcome, ran, _repeats, call) do
+    failed = Enum.map(outcome.failures, &failed_one(&1, ran, call))
+    if nil in failed, do: ran, else: Enum.filter(ran, &(&1 in failed))
+  end
+
+  defp failed_one(_failure, [only], _call), do: only
+
+  defp failed_one(failure, ran, call) do
+    named = TestRunner.failed_test(call.toolchain, failure, ran |> Enum.map(&elem(&1, 0)) |> Enum.uniq(), call.workspace)
+    Enum.find(ran, &(&1 == named))
+  end
+
+  defp counts_payload(outcome, repeats, call) do
+    %{
+      passed: outcome.counts.passed,
+      failed: outcome.counts.failed,
+      skipped: outcome.counts.skipped + outcome.counts.excluded,
+      duration_ms: outcome.duration_ms
+    }
+    |> Map.merge(repeats)
+    |> put_when(call.state != nil, :workspace_state, call.state)
   end
 
   # A repeat that broke off with no failing test (a crash) fails every file it was given.
@@ -426,11 +596,14 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
-  defp response(outcome, event_id) do
+  defp response(outcome, event_id, ran_tests, call) do
+    event_id = if event_id != "", do: event_id
+    files = Enum.uniq(outcome.ran ++ Enum.map(ran_tests, &elem(&1, 0)))
     {shown, hidden} = Enum.split(outcome.failures, @failure_limit)
 
-    %{"failures" => Enum.map(shown, &failure_json/1), "recorded" => event_id}
+    %{"failures" => Enum.map(shown, &failure_json(&1, files, call)), "recorded" => event_id}
     |> Map.merge(counts_json(outcome))
+    |> put_when(ran_tests != [], "ran_tests", Enum.map(ran_tests, fn {file, test} -> %{"file" => file, "name" => test.name} end))
     |> put_when(hidden != [], "more_failures", "and #{length(hidden)} more")
     |> put_when(outcome.not_built_here != [], "not_run_on_this_host", outcome.not_built_here)
     |> put_when(outcome.maybe_not_built != [], "not_counted_as_run", outcome.maybe_not_built)
@@ -443,7 +616,16 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp counts_json(%{counts: counts} = outcome),
     do: %{"passed" => counts.passed, "failed" => counts.failed, "skipped" => counts.skipped, "excluded" => counts.excluded, "duration_ms" => outcome.duration_ms, "ran" => outcome.ran}
 
-  defp failure_json(failure), do: %{"test" => failure.test, "location" => failure.location, "lines" => failure.lines}
+  # Named for certain, the failed test goes straight back into `tests`.
+  defp failure_json(failure, files, call) do
+    said = %{"test" => failure.test, "location" => failure.location, "lines" => failure.lines}
+
+    case TestRunner.failed_test(call.toolchain, failure, files, call.workspace) do
+      {file, test} -> Map.merge(said, %{"file" => file, "name" => test.name})
+      nil -> said
+    end
+  end
+
   defp error_json(error), do: %{"runner" => error.runner, "reason" => error.reason, "lines" => error.lines}
 
   defp put_when(map, true, key, value), do: Map.put(map, key, value)

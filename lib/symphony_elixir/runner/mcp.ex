@@ -266,7 +266,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   # recorded first (`RunTests.handoff_refusal/2`).
   defp code_step_handoff(%{"type" => "step.completed", "payload" => %{"step_id" => "code", "outcome" => outcome}}, forwarding)
        when outcome in ["passed", "skipped"],
-       do: RunTests.handoff_refusal(%{report_buffer: forwarding.report_buffer}, nil)
+       do: RunTests.handoff_refusal(%{report_buffer: forwarding.report_buffer, workspace: forwarding[:workspace]}, nil)
 
   defp code_step_handoff(_arguments, _forwarding), do: :ok
 
