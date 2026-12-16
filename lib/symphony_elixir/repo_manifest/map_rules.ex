@@ -34,8 +34,8 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   workflow a `ci` entry names), so a check is never left out by being listed beside its workflow;
   every part's and `shared` entry's path, and every scenario's `test_files` and `workflow`, matches
   a file. A gallery's `draw_args` hold `{list}` is checked there too, and not at a load: a branch
-  that still has the form before it goes on, and its QA merges the base branch into it
-  (`SymphonyElixir.QaVerification`).
+  that still has the form before it goes on, and its pass's Gallery step says what to do
+  (`SymphonyElixir.Runner.QaStepDriver`).
 
   A manifest Symphony upgraded from an older version (`upgraded_from`) never said what these rules
   read, so neither applies to it.

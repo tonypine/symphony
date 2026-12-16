@@ -29,9 +29,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   own build is made as the change's is. The change's app is stopped before: the two passes are two
   holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
   target's width and appearance, each side's in one run of its gallery (`UiSessions.draw_entries/2`),
-  without keeping a picture as evidence; an entry that is not drawn fails the comparison, counted under its reason; a base whose own
-  manifest does not declare the change's `draw_args` is never started, and the answer says why
-  (`not_compared`); the pairs are compared by
+  without keeping a picture as evidence; an entry that is not drawn fails the comparison, counted under its reason. Each side's
+  gallery is started with its own manifest's `draw_args`, so a change of them is compared like any other; a base whose
+  manifest names no `{list}` in them is never started, and all the change's pictures are then new, the answer saying why
+  (`no_base`, which `qa_gallery` answers too, for the plan). A change whose own name none is refused before anything
+  starts, told to merge the base branch or to change its manifest. The pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into `qa-evidence/` for the design check.
 
@@ -39,7 +41,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
   (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `catalog_draw_args` (its catalog's `draw_args`), `workspace`, `base_branch`, `open_base` (a function of the
-  base's checkout answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
+  base's checkout and its catalog's `draw_args` answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
   default).
   """
@@ -49,6 +51,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.Png
   alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product.Catalog
   alias SymphonyElixir.Runner.UiSessions
 
   @evidence_dir "qa-evidence"
@@ -114,28 +117,27 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     state = Agent.get(driver, & &1)
     width = with {width, _height} <- state.target, do: width
 
-    with :ok <- drawable(width),
+    with :ok <- draws_a_list(state),
+         :ok <- drawable(width),
          {:ok, base} <- merge_base(state),
-         :declared <- base_form(state, base),
+         {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_draw_args(state, base),
          {:ok, head} <- head_pictures(driver, state, width),
-         {:ok, base_drawn} <- base_pictures(state, base, width) do
+         {:ok, base_drawn} <- base_pictures(state, base, base_form, width) do
       compared = compare(head, base_drawn)
       files = save(state.workspace, head, compared.changed ++ compared.new)
 
-      {:ok,
-       %{
-         "base" => base,
-         "appearances" => state.catalog_appearances,
-         "width" => width,
-         "changed" => compared.changed,
-         "new" => compared.new,
-         "removed" => compared.removed,
-         "same" => compared.same,
-         "files" => files
-       }}
-    else
-      {:not_declared, base, why} -> {:ok, %{"base" => base, "not_compared" => why, "changed" => [], "new" => [], "removed" => [], "same" => [], "files" => []}}
-      {:error, _reason} = error -> error
+      changes = %{
+        "base" => base,
+        "appearances" => state.catalog_appearances,
+        "width" => width,
+        "changed" => compared.changed,
+        "new" => compared.new,
+        "removed" => compared.removed,
+        "same" => compared.same,
+        "files" => files
+      }
+
+      {:ok, Map.merge(changes, no_base(base_form))}
     end
   end
 
@@ -198,7 +200,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp tool("qa_gallery", _arguments, state) do
     answer =
       with {:ok, entries} <- with_fresh_app(state, fn -> catalog(state.ui_sessions, product_arguments(state)) end) do
-        {:ok, %{"entries" => Enum.map(entries, &%{"id" => &1.component, "variations" => &1.states, "kind" => "component"})}}
+        listed = %{"entries" => Enum.map(entries, &%{"id" => &1.component, "variations" => &1.states, "kind" => "component"})}
+        {:ok, Map.merge(listed, no_base_to_come(state))}
       end
 
     {answer, %{state | running: nil}}
@@ -270,6 +273,20 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # -- the catalog ----------------------------------------------------------------
 
+  # What the plan is told of a comparison that will have no base. One that cannot be read fails the
+  # comparison itself, by name.
+  defp no_base_to_come(%{catalog_draw_args: []}), do: %{}
+
+  defp no_base_to_come(state) do
+    case merge_base(state) do
+      {:ok, base} -> state |> base_draw_args(base) |> no_base()
+      _unread -> %{}
+    end
+  end
+
+  defp no_base({:no_list, why}), do: %{"no_base" => why}
+  defp no_base(_base_form), do: %{}
+
   # Runs `read` with the product's app just started at the QA target, and stops it after.
   defp with_fresh_app(state, read) do
     _stopped = UiSessions.call_tool_unkept(state.ui_sessions, "ui_stop_app", %{})
@@ -300,24 +317,66 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp states(%{"states" => [_ | _] = states}), do: Enum.filter(states, &is_binary/1)
   defp states(_entry), do: ["default"]
 
-  # The base's app is only ever started in the form its own manifest declares: one built before the
-  # change's `draw_args` would open its window and wait. Such a base is not drawn, and the step says so
-  # before anything starts. It is the case of the change that brings those arguments.
-  defp base_form(%{catalog_draw_args: []}, _base), do: :declared
-
-  defp base_form(%{catalog_draw_args: draw_args, product: product} = state, base) do
-    with {yaml, 0} <- git(state, ["show", "#{base}:#{@manifest_path}"]),
-         {:ok, %RepoManifest{products: products}} <- RepoManifest.parse(yaml) do
-      declared = for %{name: ^product, catalogs: catalogs} <- products, catalog <- catalogs, do: catalog.draw_args
-      if Enum.concat(declared) == draw_args, do: :declared, else: {:not_declared, base, "its #{@manifest_path} #{declares(Enum.concat(declared))}, not the change's #{inspect(draw_args)}"}
+  # A gallery that draws one entry a run is not started: Symphony hands it a list, which it would not
+  # know. The refusal says what to do, from whether the base branch's gallery takes one.
+  defp draws_a_list(%{catalog_draw_args: draw_args, base_branch: base_branch} = state) do
+    if Catalog.draws_one_entry_a_run?(draw_args) do
+      gallery_failed(
+        "this branch's #{@manifest_path} draws one entry a run (its catalog's draw_args have no {list}), and Symphony draws them all in one. " <>
+          to_draw_a_list(list_draw_args(state, "origin/#{base_branch}"), base_branch)
+      )
     else
-      {output, status} when is_integer(status) -> {:not_declared, base, "its #{@manifest_path} could not be read: #{String.trim(output)}"}
-      {:error, {:invalid, problems}} -> {:not_declared, base, "Symphony refuses its #{@manifest_path}: #{Enum.join(problems, "; ")}"}
+      :ok
     end
   end
 
-  defp declares([]), do: "declares no arguments that draw its gallery"
-  defp declares(draw_args), do: "draws its gallery with #{inspect(draw_args)}"
+  defp to_draw_a_list({:ok, _draw_args}, base_branch), do: "Merge #{base_branch} into this branch and push: its gallery takes the list"
+
+  defp to_draw_a_list({:no_list, _why}, base_branch) do
+    "Merging #{base_branch} does not bring that: change the manifest itself. Give the gallery's program an argument that takes a JSON file " <>
+      "listing the entries and draws them all in one run (`manifest_check` with `show: \"format\"` describes it), and name it in draw_args, as " <>
+      ~s(["--shot-list", "{list}"])
+  end
+
+  defp to_draw_a_list({:error, why}, base_branch), do: "Whether merging #{base_branch} brings that could not be read: #{why}"
+
+  # How the base's gallery is drawn: by its own manifest's `draw_args`, whatever the change's are. One
+  # whose manifest names no `{list}` is never started (it would open its window and wait): there is no
+  # base to compare with, and every picture of the change is new. A catalog drawn with no `draw_args`
+  # (a Storybook) is drawn alike on both sides.
+  defp base_draw_args(%{catalog_draw_args: []}, _base), do: {:ok, []}
+
+  defp base_draw_args(state, base) do
+    with {:error, why} <- list_draw_args(state, base), do: gallery_failed("the base #{short(base)}'s manifest could not be read: #{why}")
+  end
+
+  # The `draw_args` the manifest at `ref` gives the product's catalog when they take a list, or why
+  # there are none; an error only when git could not say.
+  defp list_draw_args(state, ref) do
+    case git(state, ["ls-tree", "--name-only", ref, "--", @manifest_path]) do
+      {"", 0} -> {:no_list, "it has no #{@manifest_path}"}
+      {_listed, 0} -> shown_draw_args(state, git(state, ["show", "#{ref}:#{@manifest_path}"]))
+      {output, _status} -> {:error, String.trim(output)}
+    end
+  end
+
+  defp shown_draw_args(%{product: product}, {yaml, 0}) do
+    case RepoManifest.parse(yaml) do
+      {:ok, %RepoManifest{products: products}} ->
+        draw_args = Enum.concat(for %{name: ^product, catalogs: catalogs} <- products, catalog <- catalogs, do: catalog.draw_args)
+
+        cond do
+          draw_args == [] -> {:no_list, "its #{@manifest_path} names no arguments that draw its gallery"}
+          Catalog.draws_one_entry_a_run?(draw_args) -> {:no_list, "its #{@manifest_path} draws its gallery one entry a run (#{inspect(draw_args)})"}
+          true -> {:ok, draw_args}
+        end
+
+      {:error, {:invalid, problems}} ->
+        {:no_list, "Symphony refuses its #{@manifest_path}: #{Enum.join(problems, "; ")}"}
+    end
+  end
+
+  defp shown_draw_args(_state, {output, _status}), do: {:error, String.trim(output)}
 
   # No width is ever picked for the pictures: it is the QA target's, named by a check or the app's `minimum`.
   defp drawable(nil), do: gallery_failed("no check of the plan names a window size and the app declares no `minimum`, so there is no width to draw its entries at")
@@ -391,7 +450,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # The base's catalog, drawn from its own checkout and build by a pass of sessions of its own,
   # which is stopped and whose checkout is removed once drawn.
-  defp base_pictures(state, base, width) do
+  defp base_pictures(_state, _base, {:no_list, _why}, _width), do: {:ok, %{}}
+
+  defp base_pictures(state, base, {:ok, draw_args}, width) do
     checkout = state.workspace <> ".qa-base"
     _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
@@ -399,7 +460,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     case git(state, ["worktree", "add", "--detach", checkout, base]) do
       {_output, 0} ->
         try do
-          draw_base(state, checkout, width)
+          draw_base(state, {checkout, draw_args}, width)
         after
           _removed = git(state, ["worktree", "remove", "--force", checkout])
         end
@@ -409,8 +470,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp draw_base(state, checkout, width) do
-    case state.open_base.(checkout) do
+  defp draw_base(state, {checkout, draw_args}, width) do
+    case state.open_base.(checkout, draw_args) do
       {:ok, sessions} ->
         try do
           with {:ok, _started} <- start_for_catalog(state, sessions),

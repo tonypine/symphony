@@ -690,7 +690,6 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     "Idle park" => "a run that changes nothing is held",
     "Instructions update hold" => "work waits for the new instructions",
     "No-progress pause" => "a ticket that makes no progress is paused",
-    "QA branch update" => "keep the branch current",
     "QA build hold" => "QA waits for its build",
     "Quality gate" => "a run's work passes the quality gate",
     "Release build watch" => "a red release build holds its tickets",

@@ -2422,9 +2422,7 @@ merge-base with the base branch). Its guards run in Symphony first, on
 Symphony's clone of the repository at the PR
 head, fetched from the PR's branch, or from the PR's own head (`refs/pull/<number>/head`) when its
 branch is not known (`QaVerification.run_on_host/2`): the PR and CI checks, a carried pass, the
-skip policy, the empty-change check, the gallery gate (a head
-whose gallery still draws one entry a run gets its base branch merged in, with no verdict), the QA
-seed and fixtures gate and the pre-checks. No
+skip policy, the empty-change check, the QA seed and fixtures gate and the pre-checks. No
 workspace, `before_run` hook or verification dev server is built on the Mac for it, and no
 workspace is re-synced: a local "nothing to verify" GitHub's diff disagrees with fetches the
 clone's origin once, reads the head again and decides again, and one that still disagrees pauses

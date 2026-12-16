@@ -245,9 +245,8 @@ Symphony's step list and what QA drives. It is the repository's, reviewed as a p
 against `priv/manifest.v6.schema.json` or `priv/manifest.v5.schema.json` and upgraded in memory. A
 version 7 file must also keep the map's rules (every reference resolves, every id is unique, kinds
 and platforms fit) and, at a push and in `manifest_check`, own every file the repository tracks and name `{list}` in a
-gallery's `draw_args`. A branch that still draws one entry a run is not held: before its QA pass takes
-a host, Symphony merges the base branch into it when that brings the new form (as it does for any
-branch behind its base), else sends it to `Rework` saying how the manifest must change. A repository with no manifest holds its
+gallery's `draw_args`. A branch that still draws one entry a run is not held: its pass's Gallery step
+fails, saying whether to merge the base branch or to change the manifest. A repository with no manifest holds its
 coding runs and QA passes ("No manifest"), and so does one whose manifest on the base branch fails
 that validation ("Invalid manifest", with the problems), until a push to the base branch changes it:
 the dispatch is never tried again on the same commit. A branch never brings such a manifest to
@@ -3974,9 +3973,12 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
   as one `evidence` event, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no width to name, no build of the base, entries that
   were not drawn, counted under each reason, a gallery that ended early, naming the entry it was on)
-  fails with its reason and never hands the design check every entry. A base whose own manifest does
-  not declare the change's `draw_args` is never started: the step says it was not compared and why,
-  and the design check judges the app's screens. It is skipped when the plan found nothing on screen to judge. When no picture changed
+  fails with its reason and never hands the design check every entry. Each side's gallery is
+  started with its own manifest's `draw_args`. A base whose manifest names no `{list}` in them is never
+  started: every picture of the change is then new and judged, and the step, the plan and the design
+  check are told there was no base to compare with, and why. A change whose own name no `{list}` fails
+  the step before anything starts, told to merge the base branch when its manifest has it, else to
+  change the manifest. It is skipped when the plan found nothing on screen to judge. When no picture changed
   and the plan names none of the app's screens (`screens`), the design check is skipped, saying so,
   and no session starts for it;
 - `symphony:qa_quit`: `qa_quit_app` for every app the pass launched;

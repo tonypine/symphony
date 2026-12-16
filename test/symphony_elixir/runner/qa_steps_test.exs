@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     assert options[:target] == {1440, 900}
     assert options[:base_branch] == "dev"
 
-    assert {:ok, sessions} = options[:open_base].(checkout)
+    assert {:ok, sessions} = options[:open_base].(checkout, ["--shot-list", "{list}"])
     assert UiSessions.pass_result(sessions).evidence == []
     assert options[:product] == "web"
     GenServer.stop(sessions)
@@ -97,6 +97,16 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       assert {:ok, own} = RepoManifest.parse(File.read!(Path.expand("../../../.symphony/manifest.yml", __DIR__)))
       options = QaSteps.driver_options(%{context | manifest: own}, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")
       assert options[:catalog_draw_args] == ["--shot-list", "{list}"]
+
+      # The base's sessions draw its catalog with the base's own arguments, and change nothing else.
+      context = %{context | manifest: own, spec: %{"manifest" => %{}}}
+      open_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:open_base]
+      assert {:ok, sessions} = open_base.(System.tmp_dir!(), ["--draw", "{list}"])
+      of_base = :sys.get_state(sessions).tools.manifest
+      GenServer.stop(sessions)
+      assert [%{draw_args: ["--draw", "{list}"]}] = QaSteps.driven_product(of_base, "mac-app").catalogs
+      drop_draw_args = fn manifest -> for product <- manifest.products, do: %{product | catalogs: Enum.map(product.catalogs, &%{&1 | draw_args: []})} end
+      assert drop_draw_args.(of_base) == drop_draw_args.(own)
       assert QaSteps.pages(two, "gallery") == ["story"]
       assert QaSteps.pages(two, nil) == []
     end

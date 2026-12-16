@@ -41,8 +41,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     one `evidence` event, and handed to the design check's session, named in its prompt; a removed
     one is listed and not judged. A step that could not draw or compare (no build of the base, a
     gallery that failed) fails with its reason, and never hands the design check every entry. A base
-    whose own manifest does not declare the change's `draw_args` is not drawn: the step says so and
-    goes on, and the design check judges the app's screens. When
+    whose own manifest has no gallery that draws a list is not drawn: every picture of the change is
+    then new and judged, and the step, the plan and the design check are told there was no base. When
     no picture changed and the plan names none of the app's screens to judge (`screens`), the
     design check is skipped, saying so, and no session starts for it;
   - `symphony:qa_quit`: `qa_quit_app` for every app the pass launched;
@@ -739,8 +739,12 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  defp gallery_output(%{"not_compared" => why} = changes),
-    do: "The Component Gallery was not compared: the base (commit #{String.slice(to_string(changes["base"]), 0, 12)}) cannot be drawn as this change's is: #{why}.\n"
+  # The reason comes last: a step keeps the end of its output.
+  defp gallery_output(%{"no_base" => why} = changes) do
+    Enum.map_join(changes["files"], "", &"- #{&1}\n") <>
+      "Drew the Component Gallery of this change #{drawn_at(changes)}: #{length(changes["new"])} pictures, all new and all to judge. " <>
+      "There was no base to compare with: the base (commit #{String.slice(to_string(changes["base"]), 0, 12)}) cannot be drawn: #{why}.\n"
+  end
 
   defp gallery_output(changes) do
     names = fn key -> Map.get(changes, key, []) end
@@ -929,7 +933,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # The Gallery step found no picture to judge, and the plan names no screen of the app.
-  defp nothing_changed?(%{gallery: %{"not_compared" => _why}}), do: false
   defp nothing_changed?(%{gallery: %{"files" => []}, plan: plan}), do: List.wrap(Map.get(plan || %{}, "screens")) == []
   defp nothing_changed?(_state), do: false
 
@@ -1677,8 +1680,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp one_line(text), do: text |> to_string() |> String.split() |> Enum.join(" ")
 
-  defp gallery_pictures(%{"not_compared" => why}),
-    do: "The Component Gallery: Symphony compared no picture with the base's, which cannot be drawn as this change's is (#{why}); judge the app's screens alone."
+  defp gallery_pictures(%{"no_base" => why, "files" => [_ | _] = files} = changes) do
+    "The Component Gallery pictures of the change, every one, drawn by Symphony #{drawn_at(changes)}. There was no base to compare with " <>
+      "(the base cannot be drawn: #{why}), so none is known to be unchanged: judge each of these files on its own, by the design:\n" <>
+      Enum.map_join(files, "\n", &"- #{&1}")
+  end
 
   defp gallery_pictures(%{"files" => [_ | _] = files} = changes) do
     "The Component Gallery pictures the change changed or added, drawn by Symphony #{drawn_at(changes)}, from the change's app and " <>
@@ -1749,6 +1755,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp plan_facts(state) do
+    gallery = tool(state, "qa_gallery", %{})
+
     walked =
       case state.targets do
         [] -> "- none: no walkthrough step is QA's to walk (`walk` is then empty)"
@@ -1769,12 +1777,21 @@ defmodule SymphonyElixir.QaAgent.Steps do
         "\"QA names\" in the screen rules below):",
       PlanFacts.fixtures(state.facts.worktree),
       state.services.pages_text(state.job),
-      PlanFacts.gallery(tool(state, "qa_gallery", %{})),
-      "- The design check: Symphony draws the Gallery from the change's app and from its base's, and hands the design check the pictures " <>
-        "that changed. Name no gallery entry in `screens`."
+      PlanFacts.gallery(gallery),
+      gallery_to_judge(gallery)
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
+  end
+
+  defp gallery_to_judge({:ok, %{"no_base" => why}}) do
+    "- The design check: Symphony draws the Gallery from the change's app and hands the design check every picture: there is no base to " <>
+      "compare with (the base cannot be drawn: #{why}). Name no gallery entry in `screens`."
+  end
+
+  defp gallery_to_judge(_listed) do
+    "- The design check: Symphony draws the Gallery from the change's app and from its base's, and hands the design check the pictures " <>
+      "that changed. Name no gallery entry in `screens`."
   end
 
   # The steps Symphony marked before this session: the plan briefs none of them, and the review

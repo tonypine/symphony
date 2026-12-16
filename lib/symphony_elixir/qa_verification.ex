@@ -25,12 +25,6 @@ defmodule SymphonyElixir.QaVerification do
     * a pass that would run on a head whose QA seed and fixtures miss the state a QA check of the
       plan is walked on (`SymphonyElixir.QaState`, the second guard after Code Review's) -> `Rework`
       with a finding per check, before any QA host or session is taken
-    * a head whose gallery still draws one entry a run (`draw_args` without `{list}`), which Symphony
-      can no longer draw, when its base branch has the new form and the head lacks it -> Symphony
-      merges the base into the pull request's branch, as the PR watcher does for a branch behind its
-      base (U1), before any host is taken and with no verdict: QA runs on the head that makes. A
-      conflict is the watcher's conflict rules' to route. When merging would not change it, the
-      manifest itself must: `Rework` with a finding saying how
     * no open pull request, or a PR whose diff GitHub reports empty -> a Needs Decision hold in `QA`
       (`SymphonyElixir.ClosedPullRequest`), with no verdict recorded: an empty diff means there is
       no change to verify, never a docs-only one. A workspace that finds nothing to verify while
@@ -92,7 +86,6 @@ defmodule SymphonyElixir.QaVerification do
   require Logger
 
   alias SymphonyElixir.{
-    AutoMerge,
     ClosedPullRequest,
     Conductor,
     Config,
@@ -107,7 +100,6 @@ defmodule SymphonyElixir.QaVerification do
     QaPreCheck,
     QaState,
     Questions,
-    RuleActions,
     RunStore,
     SelfHeal,
     TicketEvents,
@@ -127,7 +119,6 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.RemoteRuns.{HostFaults, QaPass, SteppedQa}
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product.Catalog
   alias SymphonyElixir.Runner.{QaSteps, QaTarget}
   alias SymphonyElixir.TicketEvents.VerdictFacts
 
@@ -309,80 +300,8 @@ defmodule SymphonyElixir.QaVerification do
     case policy.decide(issue, settings, workspace: workspace, repo_key: repo_key(issue, opts), sha: head) do
       {:skip, reason} -> skip(issue, opts, settings, head, reason)
       {:nothing_to_verify, _reason} -> nothing_to_verify(issue, workspace, opts, settings, head, pr_url)
-      {:run, playbooks, _reason} -> gate_gallery(issue, workspace, opts, settings, {head, pr_url}, playbooks)
+      {:run, playbooks, _reason} -> gate_state(issue, workspace, opts, settings, head, playbooks)
     end
-  end
-
-  defp gate_gallery(issue, clone, opts, settings, {head, pr_url}, playbooks) do
-    read_manifest = Keyword.get(opts, :read_manifest, &RepoManifest.read/2)
-
-    with [_ | _] = galleries <- galleries_drawn_one_by_one(read_manifest.(clone, head), playbooks),
-         base = Config.base_branch(repo_key(issue, opts)),
-         heads = {"origin/" <> base, head},
-         {:ok, base_brings_it?} <- base_brings_gallery_form(clone, heads, {read_manifest, playbooks}, opts) do
-      if base_brings_it?,
-        do: merge_base_in(issue, opts, {head, pr_url}, base, galleries),
-        else: rework_manifest(issue, opts, settings, head, base, galleries)
-    else
-      [] -> gate_state(issue, clone, opts, settings, head, playbooks)
-      {:error, _reason} = error -> error
-    end
-  end
-
-  # The clients the change reaches (every product, for a change no pass places) whose gallery draws
-  # one entry a run; none for a manifest that cannot be read, which the dispatch gate names.
-  defp galleries_drawn_one_by_one({:ok, %RepoManifest{products: products}}, playbooks) do
-    driven = QaSteps.subjects(Enum.flat_map(playbooks, &Map.get(&1, :passes, [])))
-
-    for product <- products,
-        driven == [] or product.name in driven,
-        Enum.any?(product.catalogs, &Catalog.draws_one_entry_a_run?(&1.draw_args)),
-        do: product.name
-  end
-
-  defp galleries_drawn_one_by_one(_unread, _playbooks), do: []
-
-  # Whether merging the base branch, fetched first, gives the head a gallery Symphony draws: the base has
-  # one and the head does not hold the base yet.
-  defp base_brings_gallery_form(clone, {base_ref, head}, {read_manifest, playbooks}, opts) do
-    case Keyword.get(opts, :fetch_origin, &Fetcher.fetch_origin/1).(clone) do
-      {_fetched, 0} ->
-        base = read_manifest.(clone, base_ref)
-        {_output, holds_base} = System.cmd("git", ["-C", clone, "merge-base", "--is-ancestor", base_ref, head], stderr_to_stdout: true)
-        {:ok, match?({:ok, _manifest}, base) and galleries_drawn_one_by_one(base, playbooks) == [] and holds_base != 0}
-
-      {output, status} ->
-        {:error, {:qa_base_not_fetched, status, String.trim(output)}}
-    end
-  end
-
-  defp merge_base_in(issue, opts, {head, pr_url}, base, galleries) do
-    why = "its gallery (#{Enum.join(galleries, ", ")}) draws one entry a run, which Symphony no longer does, and #{base} has the new form"
-
-    case AutoMerge.update_branch(%{pr_url: pr_url, head_sha: head}, Keyword.take(opts, [:github, :gh_runner])) do
-      :ok ->
-        Logger.info("QA for #{issue_label(issue)} waits for a new head: #{base} is merged into #{pr_url} head=#{head}: #{why}")
-        text = "Updated the branch with #{base} before QA: #{why}. QA runs on the new head"
-        RuleActions.record(repo_key(issue, opts), issue.id, "QA branch update", "updated_branch", text, head: head)
-
-      {:error, :conflict} ->
-        Logger.info("QA for #{issue_label(issue)} does not run on head=#{head}: #{base} conflicts with it, which the PR watcher routes")
-        :ok
-
-      {:error, reason} ->
-        {:error, {:qa_branch_not_updated, reason}}
-    end
-  end
-
-  defp rework_manifest(issue, opts, settings, head, base, galleries) do
-    finding =
-      "QA cannot draw the gallery of #{Enum.join(galleries, ", ")}: its `catalog.draw_args` in `.symphony/manifest.yml` hold no `{list}`, and merging #{base} does not change them. " <>
-        "The manifest itself must change. Give the gallery's program an argument that takes a JSON file listing the entries and draws them all in one run " <>
-        "(`manifest_check` with `show: \"format\"` describes the file and the answers), and name it in `draw_args`, as `[\"--shot-list\", \"{list}\"]`."
-
-    Logger.warning("QA for #{issue_label(issue)} head=#{head} goes back to Rework without a QA session: #{finding}")
-    record_finding(issue, opts, head, "manifest", finding)
-    move(issue, opts, settings, :qa_fail, %{reason: finding})
   end
 
   # The second guard of the QA seed and fixtures check (`SymphonyElixir.QaState`; Code Review's
@@ -1105,21 +1024,20 @@ defmodule SymphonyElixir.QaVerification do
 
   defp follow_route({:rework, finding}, issue, opts, settings, head) do
     Logger.info("QA for #{issue_label(issue)} goes back to Rework on the Conductor's route head=#{head}: #{finding}")
-    record_finding(issue, opts, head, "conductor", finding)
+    record_conductor_finding(issue, opts, head, finding)
     move(issue, opts, settings, :qa_blocked_rework, %{reason: finding})
   end
 
-  # A finding `by` something else than the QA agent (the Conductor, the manifest's guard), recorded as
-  # the QA run's like its own findings: `unclassified` and
+  # The Conductor's finding, recorded as the QA run's like its own findings: `unclassified` and
   # `unrated` until the findings model classifies them, and naming no step, so it is never read as
   # QA failing a step again.
-  defp record_finding(issue, opts, head, by, finding) do
+  defp record_conductor_finding(issue, opts, head, finding) do
     repo_key = repo_key(issue, opts)
 
     if is_binary(repo_key) do
       run_id = qa_run_id(issue, opts, head)
       payload = %{class: "unclassified", severity: "unrated", description: cut(finding, 2_000)}
-      TicketSignals.record_event(repo_key, issue.id, "finding.recorded", payload, pass_event_opts(run_id, "finding:#{run_id}:#{by}", []))
+      TicketSignals.record_event(repo_key, issue.id, "finding.recorded", payload, pass_event_opts(run_id, "finding:#{run_id}:conductor", []))
     end
   end
 

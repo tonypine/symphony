@@ -586,15 +586,20 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert design.prompt =~ ~s("screen": "Home")
     end
 
-    test "a base that cannot be drawn as the change is passes the step saying so, and the app's screens are still judged", ctx do
-      why = ~s(its .symphony/manifest.yml draws its gallery with ["--shot"], not the change's ["--shot-list", "{list}"])
-      gallery({:ok, FakeDriver.gallery_changed(%{"changed" => [], "new" => [], "files" => [], "same" => [], "not_compared" => why})})
-      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+    test "with no base to compare with, every picture is judged, and the step, the plan and the design check say so", ctx do
+      why = "it has no .symphony/manifest.yml"
+      gallery({:ok, FakeDriver.gallery_changed(%{"changed" => [], "new" => ["button-1-dark.png"], "same" => [], "no_base" => why})})
+      listed = {:ok, %{"entries" => [%{"id" => "Button"}], "no_base" => why}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(Application.get_env(:symphony_elixir, @tools), "qa_gallery", listed))
+      answers(%{"plan" => [{:write, plan([1, 2], %{screens: []})}], "review" => [{:verdict, @pass}]})
 
       assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
       turns = turns()
-      assert Enum.find(turns, &(&1.id == "design_check")).prompt =~ "compared no picture with the base's, which cannot be drawn as this change's is (#{why}); judge the app's screens alone"
-      assert List.last(turns).prompt =~ "The Component Gallery was not compared"
+      assert hd(turns).prompt =~ "hands the design check every picture: there is no base to compare with (the base cannot be drawn: #{why})"
+      design = Enum.find(turns, &(&1.id == "design_check"))
+      assert design.prompt =~ "There was no base to compare with (the base cannot be drawn: #{why})"
+      assert design.prompt =~ "- qa-evidence/button-1-dark.png"
+      assert List.last(turns).prompt =~ "There was no base to compare with: the base (commit base12345678) cannot be drawn: #{why}."
     end
 
     test "a comparison that failed fails the step with its reason, and never hands the design check every entry", ctx do
