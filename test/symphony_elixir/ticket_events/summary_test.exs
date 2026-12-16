@@ -215,6 +215,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert render("tests.ran", %{passed: 2, failed: 1, repeat: 20, repeats_passed: 6, failed_repeat: 7}).title == "Tests ran: 1 failed, 2 passed, repeat 7 of 20 failed"
   end
 
+  test "a test command the agent's shell refused is told with the command, and a turn with no wrappers with why" do
+    assert render("agent.event", %{run_id: "run-1", kind: "test_command_refused", text: "swift test"}) == %{title: "Test command refused in the agent's shell", detail: "swift test"}
+    assert render("agent.event", %{run_id: "run-1", kind: "test_commands_not_wrapped", text: "no space"}) == %{title: "The agent's shell refuses no test command", detail: "no space"}
+  end
+
   test "a host's desktop nothing holds any more reads as free" do
     assert %{title: "Host desktop free again"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1"})
   end
