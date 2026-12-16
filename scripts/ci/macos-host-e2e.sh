@@ -21,7 +21,7 @@
 #      (decide), the run takes the answer and resumes, and while that turn runs the job takes the
 #      answer back (Undo) and gives it again, which the host agent delivers to the runner; the edit
 #      is allowed, the agent's `mix test` is refused in its shell and told on the ticket, it writes a
-#      file, runs `run_tests`, and ends its step; the walk runs the
+#      file, runs `run_tests` on a whole file and on one test alone, and ends its step; the walk runs the
 #      manifest's test and e2e steps, and the next turn opens with the changed answer
 #      (question.answer_corrected); the run is stopped before the handoff's push;
 #   4b. reach the host as a person does: the real `symphony host ssh`, through a stand-in for the Mac
@@ -470,6 +470,8 @@ BUILD
   # The happy path has no tool error: list_tests (reply 5) and run_tests (reply 6) answered without one.
   $requests landed "$work/logs/model-requests.jsonl" 6 || fail "list_tests answered with a tool error"
   $requests landed "$work/logs/model-requests.jsonl" 7 || fail "run_tests answered with a tool error"
+  # It ran the file whole and its one test alone, which is an event of its own.
+  stage "the single test ran alone" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"tests.ran\" and e[\"payload\"].get(\"tests\")==[\"test/greet_check.exs: greets the world\"] and e[\"payload\"].get(\"passed\")==1 for e in json.load(sys.stdin)[\"events\"]))'"
   # The agent's Bash call starts with the manifest's test command: refused in its shell, told on the ticket.
   stage "the agent's test command refused in its shell" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"agent.event\" and e[\"payload\"].get(\"kind\")==\"test_command_refused\" and e[\"payload\"].get(\"text\")==\"mix test\" for e in json.load(sys.stdin)[\"events\"]))'"
   # The resumed Write, with the grant the answer gave, landed: no tool error, and the file is there.

@@ -84,7 +84,8 @@
   [
     {
       "type": "tool_use",
-      "name": "mcp__symphony__run_tests", "input": {"files": ["test/greet_check.exs"]}
+      "name": "mcp__symphony__run_tests",
+      "input": {"files": ["test/greet_check.exs"], "tests": [{"file": "test/greet_check.exs", "name": "greets the world"}]}
     }
   ],
   [
