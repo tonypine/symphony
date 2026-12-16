@@ -41,6 +41,8 @@ const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
 // How long a wheel's scroll has to stop.
 const SCROLL_STOP_MS = 2_000;
+// How long after an action the tab it opened (a link's) has to show among the browser's.
+const TAB_OPENS_WITHIN_MS = 500;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
 
@@ -82,6 +84,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   let attribute = DEFAULT_TEST_ID_ATTRIBUTE;
   let generation = 0;
   let crashed = false;
+  // The window's size and what the page is told of the system's appearance, which every tab and a
+  // relaunch keep, as a browser's window does; a start begins afresh.
+  let viewport = VIEWPORT;
+  let media = {};
+  // The last action: when it ended, and how many tabs there were before it.
+  let acted = { at: 0, tabs: 0 };
   let requests = [];
   let logs = [];
   let pictures = 0;
@@ -107,13 +115,23 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // since the page waits on the dialog and the action with it.
   async function acting(action) {
     const opened = dialogOpened.promise;
+    const tabs = context.pages?.().length;
     action.catch(() => {});
     await Promise.race([action, opened]);
+    acted = { at: Date.now(), tabs };
   }
 
-  function makeCurrent(tab) {
+  // The browser's tabs, once one the last action opened has had its time to show.
+  async function openTabs() {
+    while (context.pages().length === acted.tabs && Date.now() - acted.at < TAB_OPENS_WITHIN_MS) await pause(20);
+    return context.pages();
+  }
+
+  async function makeCurrent(tab) {
     page = tab;
     generation += 1;
+    await tab.setViewportSize(viewport);
+    await tab.emulateMedia(media);
   }
 
   async function launch() {
@@ -130,7 +148,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function openApp() {
     playwright.selectors.setTestIdAttribute(attribute);
     await registerElementEngine(playwright);
-    context = await browser.newContext({ baseURL: target.base_url, viewport: VIEWPORT });
+    context = await browser.newContext({ baseURL: target.base_url, viewport, ...media });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     crashed = false;
     requests = [];
@@ -330,6 +348,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const stopsBefore = stops;
       await closeBrowser();
       target = appTarget;
+      viewport = VIEWPORT;
+      media = {};
       attribute = appTarget.test_id_attribute ?? DEFAULT_TEST_ID_ATTRIBUTE;
       const launched = await launch();
       if (stops !== stopsBefore) {
@@ -452,7 +472,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     // the current one; a change of tab is a new view.
     async tabs({ action = "list", index, url }) {
       running();
-      const tabs = context.pages();
+      const tabs = await openTabs();
       const at = (wanted) => {
         if (wanted === undefined || wanted >= tabs.length) throw new AdapterError("not_found", `there is no tab ${wanted}: the browser has ${tabs.length}`);
         return tabs[wanted];
@@ -460,16 +480,17 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       if (action === "select") {
         const chosen = at(index);
         await chosen.bringToFront();
-        makeCurrent(chosen);
+        await makeCurrent(chosen);
+        await chosen.waitForLoadState().catch(() => {});
       } else if (action === "new") {
         if (!url) throw new AdapterError("invalid_params", "a new tab takes the url it opens");
-        makeCurrent(await context.newPage());
+        await makeCurrent(await context.newPage());
         await go(url);
       } else if (action === "close") {
         const closing = index === undefined ? page : at(index);
         if (tabs.length === 1) throw new AdapterError("invalid_params", "the last tab is the app: stop it with ui_stop_app");
         await closing.close();
-        if (closing === page) makeCurrent(context.pages().at(-1));
+        if (closing === page) await makeCurrent(context.pages().at(-1));
       }
       const listed = [];
       for (const [position, tab] of context.pages().entries()) {
@@ -580,14 +601,16 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async resize({ width, height }) {
       await running().setViewportSize({ width, height });
+      viewport = { width, height };
       return { width, height };
     },
 
     // The colour scheme, and with reduced_motion the prefers-reduced-motion media feature.
     async appearance({ mode, reduced_motion: reducedMotion }) {
-      const media = { colorScheme: mode };
-      if (reducedMotion !== undefined) media.reducedMotion = reducedMotion ? "reduce" : "no-preference";
-      await running().emulateMedia(media);
+      const asked = { ...media, colorScheme: mode };
+      if (reducedMotion !== undefined) asked.reducedMotion = reducedMotion ? "reduce" : "no-preference";
+      await running().emulateMedia(asked);
+      media = asked;
       return { mode };
     },
 

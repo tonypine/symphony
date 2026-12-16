@@ -308,6 +308,9 @@ function tabbedPlaywright() {
       },
       evaluateHandle: async (_inPage, id) => ({ asElement: () => nodes.get(id) ?? null }),
       bringToFront: async () => calls.push(["bringToFront", tabs.indexOf(tab)]),
+      setViewportSize: async (size) => calls.push(["setViewportSize", tabs.indexOf(tab), size]),
+      emulateMedia: async (media) => calls.push(["emulateMedia", tabs.indexOf(tab), media]),
+      waitForLoadState: async () => {},
       close: async () => tabs.splice(tabs.indexOf(tab), 1),
     };
     tabs.push(tab);
@@ -396,6 +399,8 @@ test("a dialog the answer to another opens stays open to be answered; a page gon
 
 test("tabs lists the tab a link opened, selects it as a new view, and closes it back to the last", async () => {
   const { playwright, driver } = await startedTabbed();
+  await driver.resize({ width: 1440, height: 900 });
+  await driver.appearance({ mode: "dark" });
   playwright.openTab("http://app.test/other");
 
   const listed = await driver.tabs({});
@@ -404,7 +409,8 @@ test("tabs lists the tab a link opened, selects it as a new view, and closes it 
 
   const selected = await driver.tabs({ action: "select", index: 1 });
   assert.deepEqual(selected.tabs.map(({ current }) => current), [false, true]);
-  assert.deepEqual(playwright.calls.at(-1), ["bringToFront", 1]);
+  // The tab takes the window's size and appearance.
+  assert.deepEqual(playwright.calls.slice(-3), [["bringToFront", 1], ["setViewportSize", 1, { width: 1440, height: 900 }], ["emulateMedia", 1, { colorScheme: "dark" }]]);
   await assert.rejects(driver.read({ handle: "0.1" }), (error) => error.code === "stale");
 
   const closed = await driver.tabs({ action: "close" });
