@@ -4228,8 +4228,9 @@ Rules:
   option that waives that check; otherwise it MUST refuse it.
 - **An answer Symphony refuses goes back to the Conductor.** When Symphony refuses a Conductor
   turn's answer (it cannot be read, its plan is refused, or it waives an outcome that is the
-  person's to waive), it MUST ask the same turn once more, with the reason, before anything of the
-  answer is recorded or sent. When the second answer still waives such an outcome, the waiver MUST
+  person's to waive), it MUST ask the same turn again, with the reason, before anything of the
+  answer is recorded or sent: once for each of the three kinds of refusal. A refusal MUST name
+  everything of its kind that is wrong. When a later answer still waives such an outcome, the waiver MUST
   be left out and the answer's update, instructions and steer MUST open by saying that the check is
   not waived, so none tells the person or a run of a waiver that did not happen.
 - **Unlocking a protected path for the ticket.** A decision request's option MAY carry `unlocks`, the
