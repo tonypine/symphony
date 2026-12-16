@@ -1970,13 +1970,28 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "an app that could not be handed on is told with why on the step that started it again", ctx do
       tools = Application.get_env(:symphony_elixir, @tools)
-      why = "app_not_redrawn: it stayed light"
+      why = "timeout: no answer"
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:ok, %{"pid" => 4242, "root" => 1, "not_reused" => why}}))
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
       assert {:ok, _result} = run(ctx)
       walk = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2"))
       assert walk.payload.reason == "The app that ran could not be handed on, and was started again: #{why}"
       assert List.last(turns()).prompt =~ why
+    end
+
+    test "an app that did not draw the appearance it was switched to as it ran is a failed answer of the review's, though its fresh launch passes", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      launched = {:ok, %{"pid" => 4242, "root" => 1}}
+      failure = {:ok, %{"pid" => 4242, "root" => 1, "app_failure" => "its window looks as it did in light"}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, launched, failure, launched]}))
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx)
+      walk = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2"))
+      assert walk.payload.reason == "The app failed before this step, and was started again for it: its window looks as it did in light"
+      [answers, _ended] = String.split(List.last(turns()).prompt, "Symphony's own steps of this pass")
+      assert answers =~ "The running app, switched to another appearance"
+      assert answers =~ ~r/"status": ?"fail"/
+      assert answers =~ "its window looks as it did in light"
     end
 
     test "c3: a walk session's instructions say the app is already in its setting, and never to relaunch to reach it" do

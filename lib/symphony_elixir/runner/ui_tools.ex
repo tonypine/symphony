@@ -789,7 +789,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The appearance is the platform's own switch (the desktop's setting, the browser's colour scheme,
   # the device's night mode), and the app goes on running. The answer waits until the app has drawn it:
   # its window's picture is another one, and then holds still. One that stays as it was does not follow
-  # the system, and the call fails saying so.
+  # the system: the platform is put back, so a second call looks again, and the call fails saying so.
   defp set_appearance(state, entry, action, picture) do
     with {{:ok, before}, state} <- window_picture(state, entry),
          {{:ok, result}, state} <- act(state, entry, "appearance", action, nil),
@@ -802,8 +802,20 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp redrawn(state, _entry, _before, %{"mode" => mode, "was" => mode}), do: {:ok, state}
 
   defp redrawn(state, entry, before, result) do
-    with {{:ok, before}, state} <- compared(state, entry, before, []) do
-      await_redraw(state, entry, {before, before, result}, System.monotonic_time(:millisecond) + state.redraw_wait_ms)
+    with {{:ok, before}, state} <- compared(state, entry, before, []),
+         {:ok, state} <- await_redraw(state, entry, {before, before, result}, System.monotonic_time(:millisecond) + state.redraw_wait_ms) do
+      {:ok, state}
+    else
+      {failed, state} -> put_appearance_back(state, entry, result["was"], failed)
+    end
+  end
+
+  defp put_appearance_back(state, entry, was, failed) do
+    case {failed, request(state, entry, "appearance", %{"mode" => was})} do
+      {{:error, code, detail}, {{:ok, _put_back}, state}} -> {{:error, code, "#{detail} It was put back to #{was}."}, state}
+      {{:error, code, detail}, {{:error, _code, why}, state}} -> {{:error, code, "#{detail} It could not be put back to #{was}: #{why}"}, state}
+      {{:error, _code, _detail}, {fault_or_gap, state}} -> {fault_or_gap, state}
+      {fault_or_gap, {_put_back, state}} -> {fault_or_gap, state}
     end
   end
 

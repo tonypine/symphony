@@ -1206,6 +1206,32 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert detail =~ "its window was still changing"
     end
 
+    test "is put back when the app does not draw it, so a second switch fails as the first did", context do
+      {fake, state} = started(context, web("Web"), follows_appearance: false)
+      state = %{state | redraw_wait_ms: 30}
+
+      state =
+        for _switch <- 1..2, reduce: state do
+          state ->
+            {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+            assert detail =~ "keeps another. It was put back to light."
+            state
+        end
+
+      assert for({"appearance", %{"mode" => mode}} <- FakeAdapter.calls(fake), do: mode) == ~w(dark light dark light)
+      {%{"mode" => "light", "was" => "light"}, true, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
+    end
+
+    test "that could not be put back says so, and a put back that faults is the fault", context do
+      same = fn count -> for at <- 1..count, do: window_look(context, "same-#{at}.png", 250) end
+      options = [redraw_wait_ms: 0]
+      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, _fake, _state} = switched(context, same.(2) ++ [{"appearance", {:error, :timeout, "no answer"}}], options)
+      assert detail =~ "It could not be put back to light: no answer"
+      stuck = {"appearance", {:error, :environment_fault, "the desktop stays dark"}}
+      {%{"environment_fault" => %{"detail" => "the desktop stays dark"}}, _fake, _state} = switched(context, same.(2) ++ [stuck], options)
+      {%{"environment_fault" => %{"detail" => "no desktop"}}, _fake, _state} = switched(context, same.(1) ++ [{"look", {:error, :environment_fault, "no desktop"}}], options)
+    end
+
     test "says a picture that cannot be read, and an app that ended", context do
       File.mkdir_p!(context.evidence)
       File.write!(Path.join(context.evidence, "broken.png"), "no picture")

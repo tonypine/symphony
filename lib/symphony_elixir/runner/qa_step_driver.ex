@@ -9,7 +9,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       output, and is stopped too (`ui_stop_app`), so nothing it started outlives the step.
     * `qa_launch_app`: `ui_start_app`, which hands on an app that runs on the same build in the same
       launch settings (`reused` in the answer); one that does not run, runs in others, or could not be
-      handed on (`not_reused` says why) is stopped, whoever started it, and started anew, and so is any
+      handed on (`not_reused` says why, `app_failure` what the app did not do: draw the appearance it was
+      switched to) is stopped, whoever started it, and started anew, and so is any
       with `fresh: true`. It starts with the arguments the product declares as launch settings (`environment`, `api_fixtures`,
       `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is
       left out. Its `pid` is the driver's count of the starts, so a session is told which start it
@@ -179,10 +180,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         state = stop_running(state)
         launched(state, settings, start_arguments, start(state, start_arguments))
 
-      {:not_reused, why} ->
+      {told, why} ->
         state = stop_running(state)
-        started = with {:ok, started} <- start(state, start_arguments), do: {:ok, Map.put(started, "not_reused", why)}
-        launched(state, settings, start_arguments, started)
+        launched(state, settings, start_arguments, state |> start(start_arguments) |> after_hand_on(told, why))
     end
   end
 
@@ -222,12 +222,16 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       case start(state, start_arguments) do
         {:ok, started} -> {:ok, started}
         {:error, {:qa_tool, "app_running", _other_settings_or_build}} -> :start_anew
-        {:error, {:qa_tool, code, detail}} -> {:not_reused, "#{code}: #{detail}"}
+        {:error, {:qa_tool, "app_not_redrawn", detail}} -> {"app_failure", detail}
+        {:error, {:qa_tool, code, detail}} -> {"not_reused", "#{code}: #{detail}"}
       end
     else
       :start_anew
     end
   end
+
+  defp after_hand_on({:ok, started}, told, why), do: {:ok, Map.put(started, told, why)}
+  defp after_hand_on({:error, {:qa_tool, code, detail}}, _told, why), do: {:error, {:qa_tool, code, "#{detail} (the app that ran before it: #{why})"}}
 
   # What `qa_launch_app` answers of the app `started`: the one that ran, handed on, or a new start,
   # with why the one that ran was not handed on when it should have been.
@@ -247,7 +251,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp launch_answer(state, start, settings, start_arguments, started) do
     %{"pid" => start, "root" => 1}
     |> Map.merge(Map.take(settings, ["environment"]))
-    |> Map.merge(Map.take(started, ["window", "window_note", "not_reused"]))
+    |> Map.merge(Map.take(started, ["window", "window_note", "not_reused", "app_failure"]))
     |> Map.merge(for(note <- [left_to_app_note(state, start_arguments)], note != "", into: %{}, do: {"opening_note", note}))
   end
 

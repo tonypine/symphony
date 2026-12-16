@@ -802,11 +802,28 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp session_app(state, step, launch \\ %{}) do
     if MapSet.member?(state.app_steps, step.id) and not command_line?(state, walk_brief(state, step)) do
       session = launch_session(state, session_setting(state, step), launch)
+      state = record_app_failure(state, step, session)
       %{state | session: session, driven: with({:launched, %{pid: pid}} <- session, do: pid)}
     else
       %{state | session: nil}
     end
   end
+
+  # An app that did not draw the appearance it was switched to as it ran fails, whatever its fresh
+  # launch shows: the review reads it as an answer of its own.
+  defp record_app_failure(state, step, {:launched, %{app_failure: detail}}) when is_binary(detail) do
+    answer = %{
+      "status" => "fail",
+      "expected" => "the app draws light or dark again when the system is switched while it runs",
+      "actual" => detail,
+      "details" => "Symphony switched it for #{step.title}, then launched it anew in that appearance for the step",
+      "evidence" => []
+    }
+
+    %{state | answers: state.answers ++ [{%{step | id: step.id <> "_app", title: "The running app, switched to another appearance"}, answer}]}
+  end
+
+  defp record_app_failure(state, _step, _session), do: state
 
   # The step's setting, from its plan check; a group's is its first step's.
   defp session_setting(state, step) do
@@ -835,7 +852,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
          page: start_phrase(state, page),
          health: health,
          reused?: reused?,
-         not_reused: launched["not_reused"]
+         not_reused: launched["not_reused"],
+         app_failure: launched["app_failure"]
        }}
     else
       {:error, error} -> {:failed, String.trim(tool_error(error))}
@@ -1018,6 +1036,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp app_reason(%{session: {:launched, %{not_reused: why}}}) when is_binary(why), do: "The app that ran could not be handed on, and was started again: #{why}"
+  defp app_reason(%{session: {:launched, %{app_failure: detail}}}) when is_binary(detail), do: "The app failed before this step, and was started again for it: #{detail}"
   defp app_reason(_state), do: nil
 
   defp with_app_reason(fields, state) do
