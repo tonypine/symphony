@@ -610,6 +610,34 @@ test("a scroll and a drag answer once the app has drawn them, and a heading that
   assert.match(world.source, /Row 1" enabled="true" x="120" y="280"/, "the drop was drawn when the drag answered");
 });
 
+// On the QA VM, the Home queue of 1,246 rows: scrolling 3 pages at a time ran out of time at row 669.
+test("an edge scroll drags the scroll bar's knob until the bar reads its end, past what the area loads as it is reached", async () => {
+  const { driver, world } = await fixture({ changeWaitMs: 50 });
+  await driver.start({ target });
+  let value = 0;
+  let loads = 1;
+  const render = () => {
+    const bar = `<XCUIElementTypeScrollBar identifier="" value="${value}" enabled="true" x="305" y="220" width="15" height="100"><XCUIElementTypeValueIndicator identifier="" value="${value}" enabled="false" x="307" y="${222 + value * 76}" width="11" height="20"/></XCUIElementTypeScrollBar>`;
+    world.source = SOURCE.replace(/<XCUIElementTypeScrollView([^>]*)>[\s\S]*<\/XCUIElementTypeScrollView>/, `<XCUIElementTypeScrollView$1><XCUIElementTypeStaticText identifier="" value="At ${value} with ${loads} more" enabled="true" x="120" y="220" width="180" height="20"/>${bar}</XCUIElementTypeScrollView>`);
+  };
+  render();
+  const drags = [];
+  world.answers.actions = ([{ actions }]) => {
+    const moves = actions.filter((action) => action.type === "pointerMove");
+    drags.push([moves[0], moves.at(-1)].map(({ x, y }) => [x, y]));
+    const down = moves.at(-1).y > moves[0].y;
+    value = down ? (loads > 0 ? 0.5 : 1) : 0;
+    if (down) loads = Math.max(loads - 1, 0);
+    render();
+  };
+  const bottom = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  assert.deepEqual([bottom.at_edge, bottom.rounds, bottom.visible.first], [true, 2, "At 1 with 0 more"]);
+  assert.deepEqual(drags, [[[313, 232], [313, 320]], [[313, 270], [313, 320]]]);
+  const top = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "top" });
+  assert.deepEqual([top.at_edge, top.rounds, drags.at(-1)], [true, 1, [[313, 308], [313, 220]]]);
+  assert.ok(!world.executed.some(([method]) => method === "macos: scroll"), "nothing was scrolled step by step");
+});
+
 // On ci-macos an edge scroll of a 200-row List ran 13 rounds past the suite's 30 s call bound.
 test("an edge scroll whose content never stops answers what it reached once the call's budget is spent", async () => {
   const { driver, world } = await fixture({ callBudgetMs: 50 });

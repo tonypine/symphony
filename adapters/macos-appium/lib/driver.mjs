@@ -81,9 +81,10 @@ const SHORTEST_MOVE_MS = 2;
 // ms, so the next move starts at exactly that end, which floating point can put just past it
 // (0.152 + 0.010 > 0.162): on ci-macos, "Events cannot be added to paths with decreasing offsets".
 const MOVE_GAP = { type: "pause", duration: 1 };
-// An edge scroll scrolls EDGE_STEP at a time, past the end of any list, until the content stays where
-// it is EDGE_STILL times: a list that loads more as it is scrolled grows between two of them.
-const EDGE_STEP = 100_000;
+// An edge scroll of an area with no scroll bar in the view scrolls EDGE_PAGES of it at a time until
+// the content stays where it is EDGE_STILL times. XCTest plays a scroll at about 5 points per ms,
+// however long the content is, so an area with a bar has its knob dragged to the end instead.
+const EDGE_PAGES = 3;
 const EDGE_STILL = 2;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 2_000;
@@ -523,7 +524,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     const root = await source();
     const area = known ? nodeAt(root, known) : await scrollAreaAt(where, root);
     if (!area) throw new AdapterError("not_found", "the scroll area is no longer in the view");
-    return { path: area.path, frame: frameOf(area), texts: shownTexts(area) };
+    return { path: area.path, frame: frameOf(area), texts: shownTexts(area), bar: verticalBar(area) };
+  }
+
+  // The area's own vertical scroll bar: where its track and its knob are, and how far down the
+  // content is, from 0 to 1. Null when the view shows none.
+  function verticalBar(area) {
+    const bar = area.children.find((node) => node.type === "ScrollBar" && isVisible(node) && frameOf(node).height > frameOf(node).width);
+    const knob = bar?.children.find((node) => node.type === "ValueIndicator");
+    return knob ? { track: frameOf(bar), knob: frameOf(knob), value: Number(bar.attributes.value) } : null;
   }
 
   // How far the content moved between two looks at the area: the shift most of the texts both show
@@ -579,18 +588,42 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   async function scrollToEdge(where, edge, deadline) {
     let look = await areaNow(where);
-    const step = edge === "bottom" ? EDGE_STEP : -EDGE_STEP;
+    const end = edge === "bottom" ? 1 : 0;
     let still = 0;
     let rounds = 0;
-    while (still < EDGE_STILL && Date.now() < deadline) {
-      await scrollBy(where, look, 0, step);
+    const atEdge = () => (look.bar ? look.bar.value === end : still >= EDGE_STILL);
+    while (!atEdge() && Date.now() < deadline) {
+      const before = look;
+      if (look.bar) await dragKnob(look.bar, edge);
+      else await scrollBy(where, look, 0, Math.max(look.frame.height, 50) * EDGE_PAGES * (edge === "bottom" ? 1 : -1));
       rounds += 1;
-      const next = await areaNow(where, look.path);
-      still = signature(next) === signature(look) ? still + 1 : 0;
-      look = next;
+      look = look.bar ? await settledAfter(before, () => areaNow(where, before.path), signature) : await areaNow(where, before.path);
+      still = signature(look) === signature(before) ? still + 1 : 0;
     }
     const visible = { first: look.texts[0]?.text ?? null, last: look.texts[look.texts.length - 1]?.text ?? null };
-    return { at_edge: still >= EDGE_STILL, rounds, scroll_area: look.frame, visible };
+    return { at_edge: atEdge(), rounds, scroll_area: look.frame, visible };
+  }
+
+  // The knob dragged by its middle to the track's end: it stops there, half of it short of the pointer.
+  async function dragKnob({ track, knob }, edge) {
+    await moveHeldMouse(center(knob), { x: center(knob).x, y: edge === "bottom" ? track.y + track.height : track.y });
+  }
+
+  // The mouse pressed at start, held there for holdMs, moved to end in `steps` moves, rested there
+  // for DROP_HOLD_MS and released.
+  async function moveHeldMouse(start, end, { holdMs = 0, steps = DRAG_STEPS } = {}) {
+    const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction), y: Math.round(start.y + (end.y - start.y) * fraction) });
+    const moveTo = (fraction, duration) => [{ type: "pointerMove", duration, origin: "viewport", ...at(fraction) }, MOVE_GAP];
+    const actions = [
+      ...moveTo(0, SHORTEST_MOVE_MS),
+      { type: "pointerDown", button: 0 },
+      { type: "pause", duration: holdMs },
+      ...Array.from({ length: steps }, (_each, step) => moveTo((step + 1) / steps, DRAG_MOVE_MS)).flat(),
+      { type: "pause", duration: DROP_HOLD_MS },
+      { type: "pointerUp", button: 0 },
+    ];
+    await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));
+    await bounded(running().releaseActions()).catch(() => {});
   }
 
   // Crash reports of the app written since it launched, copied under the evidence directory.
@@ -813,7 +846,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     // A delta (points, or lines of LINE_POINTS) answers how far the content moved; an edge scroll
-    // scrolls until the content stops moving, past every page the area loads.
+    // ends where the scroll bar reads its end, or where the content stops moving when there is no bar.
     async scroll({ target: scrollTarget, x = 0, y = 0, lines, to, reveal }) {
       const deadline = Date.now() + callBudgetMs;
       if (reveal) {
@@ -834,19 +867,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await checkOnApp([from.point, to.point].filter(Boolean));
       const start = await pointOf(from);
       const end = await pointOf(to);
-      const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction), y: Math.round(start.y + (end.y - start.y) * fraction) });
-      const moveTo = (fraction, duration) => [{ type: "pointerMove", duration, origin: "viewport", ...at(fraction) }, MOVE_GAP];
-      const actions = [
-        ...moveTo(0, SHORTEST_MOVE_MS),
-        { type: "pointerDown", button: 0 },
-        { type: "pause", duration: holdMs },
-        ...Array.from({ length: steps }, (_each, step) => moveTo((step + 1) / steps, DRAG_MOVE_MS)).flat(),
-        { type: "pause", duration: DROP_HOLD_MS },
-        { type: "pointerUp", button: 0 },
-      ];
       const before = await source();
-      await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));
-      await bounded(running().releaseActions()).catch(() => {});
+      await moveHeldMouse(start, end, { holdMs, steps });
       await settledAfter(before, source, placesOf);
       return { via: "hid", moves: steps };
     },
