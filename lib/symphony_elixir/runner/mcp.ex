@@ -58,7 +58,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   @typedoc """
   Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the
   `report_buffer`, the folders a file may be attached from (the run's `workspace`, the
-  sandbox's `tmp_dir` and a QA pass's `evidence_folder`), and `on_question`, told the id of each question the agent asked and the
+  sandbox's `tmp_dir` and a QA pass's `evidence_folder`), the `manifest` and the `host` that say which
+  tests could run again here (`SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`), and `on_question`, told the id of each question the agent asked and the
   answer it already has (nil for none): the step pauses on it.
   """
   @type forwarding :: %{
@@ -66,6 +67,8 @@ defmodule SymphonyElixir.Runner.Mcp do
           required(:run_api) => GenServer.server(),
           required(:report_buffer) => GenServer.server(),
           optional(:workspace) => Path.t() | nil,
+          optional(:manifest) => RepoManifest.t() | nil,
+          optional(:host) => MachinePlatform.t(),
           optional(:tmp_dir) => Path.t() | nil,
           optional(:evidence_folder) => Path.t() | nil,
           optional(:on_question) => (String.t(), map() | nil -> term()) | nil
