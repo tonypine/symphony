@@ -398,13 +398,15 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
     for {type, payload, state} <- [
           {"ticket.moved", %{from: "In Progress", to: "Code Review"}, "Code Review"},
-          {"person.action", %{action: "move", move: "backlog", from: "In Progress", to: "Backlog"}, "Backlog"}
+          {"person.action", %{action: "move", move: "backlog", from: "In Progress", to: "Backlog"}, "Backlog"},
+          {"phase.entered", %{signal: "decision returned", from: "In Progress", to: "Rework"}, "Rework"}
         ] do
       test "of a run whose ticket a person moved to #{state} while it worked never starts to hold it" do
         run_id = "run-moved-under"
         sent = %{run_id: run_id, host_id: "hst_1", kind: "implementation"}
         {:ok, _event} = TicketEvents.record("default", "issue-progress", "run.dispatched", sent, run_id: run_id, phase: "In Progress")
-        record_event!(unquote(type), unquote(Macro.escape(payload)), %{kind: :person, name: "Director"})
+        actor = if unquote(type) == "phase.entered", do: :machine, else: %{kind: :person, name: "Director"}
+        record_event!(unquote(type), unquote(Macro.escape(payload)), actor)
 
         # Its end is still decided, as the run worked to its end.
         ended = [start_head: "sha-old", head: "sha-new", pr_url: nil, run_id: run_id, runner_opts: [wait_bound_ms: 200]]
@@ -425,7 +427,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
       pr_head("sha-old")
       assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", handoff: "sha-new", run_id: run_id) == :awaiting
-      record_event!("person.action", %{action: "unblock", from: "In Progress", to: "In Progress"}, director)
+      :ok = Pauses.stop({:ticket, "default", "issue-progress"}, DateTime.utc_now())
+      capture_log(fn -> assert {:ok, %{moved: false}} = DirectorMoves.move(:unblock, "TP-337", %{}, move_opts()) end)
       assert {_reason, :host_run_awaiting} = HostRunHold.reason("issue-progress")
 
       pr_head("sha-new")

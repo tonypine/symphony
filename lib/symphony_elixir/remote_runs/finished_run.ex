@@ -496,10 +496,15 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     end
   end
 
-  defp takes_over_wait?(event, waiting), do: event.seq > waiting.seq and (event.type in @starts or moved_by_hand?(event))
+  defp takes_over_wait?(event, waiting), do: event.seq > waiting.seq and not in_place?(event) and (event.type in @starts or moved_by_hand?(event))
   defp moved_under?(event, sent), do: event.seq > sent.seq and moved_by_hand?(event) and field(event.payload, :to) != sent.phase
 
+  # An Unblock in the ticket's phase writes that phase as entered again.
+  defp in_place?(%{type: type, payload: payload}), do: type == "phase.entered" and field(payload, :from) == field(payload, :to)
+
   defp moved_by_hand?(%{type: "person.action", payload: payload}), do: field(payload, :action) in ~w(move restart)
+  # An answer that moved the ticket (a Decide's "Send to Rework") writes its phase only.
+  defp moved_by_hand?(%{type: "phase.entered", payload: payload}), do: field(payload, :signal) == "decision returned"
   defp moved_by_hand?(%{type: type}), do: type in @moves
 
   defp newest(events, type, run_id), do: events |> Enum.filter(&(&1.type == type and field(&1.payload, :run_id) == run_id)) |> List.last()
