@@ -25,19 +25,12 @@ if (!evidenceDirectory) {
   process.exit(2);
 }
 
-// The adapter's own logs (stage.log, xcodebuild.log, appium.log, WebDriverAgentMac's result
-// bundle), one folder per adapter process, under the evidence directory.
-mkdirSync(join(evidenceDirectory, "adapter-logs"), { recursive: true });
-const logs = mkdtempSync(join(evidenceDirectory, "adapter-logs", `${new Date().toISOString().replaceAll(":", "")}-`));
-const stage = host.stageLog(logs);
-
-const servers = host.startedEarly(() => host.startServers({ folder, logs, stage }));
-const driver = createDriver({ servers, remote, evidenceDirectory, host, stage });
 // A signal ends the adapter at once, whatever it is doing: what the servers started is killed and
 // what they made removed (killServersNow), never waiting for a start in progress; then the driver
 // closes (which puts the desktop user's appearance back) and the servers stop, for SIGNAL_CLOSE_MS
 // at most, before whatever sent the signal (a cancelled CI job) kills the adapter. A second signal
-// changes nothing.
+// changes nothing. It listens before it makes anything: a signal that comes while the lines below
+// run is handled once they are done, with the servers and the driver they name.
 //
 // The trade-off of not waiting: a signal while WebDriverAgentMac starts kills xcodebuild before
 // the session found its runner (launchd started it, so it is no child of the adapter's). That
@@ -60,6 +53,14 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
   });
 }
 
+// The adapter's own logs (stage.log, xcodebuild.log, appium.log, WebDriverAgentMac's result
+// bundle), one folder per adapter process, under the evidence directory.
+mkdirSync(join(evidenceDirectory, "adapter-logs"), { recursive: true });
+const logs = mkdtempSync(join(evidenceDirectory, "adapter-logs", `${new Date().toISOString().replaceAll(":", "")}-`));
+const stage = host.stageLog(logs);
+
+const servers = host.startedEarly(() => host.startServers({ folder, logs, stage }));
+const driver = createDriver({ servers, remote, evidenceDirectory, host, stage });
 await serve({
   input: process.stdin,
   output: process.stdout,
