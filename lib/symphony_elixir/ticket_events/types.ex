@@ -89,7 +89,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   and fails every file it was given; one that gave no result (a timeout, a missing tool) leaves its files
   in `files` and in `files_without_result`. Either way `command_errors` says why, with the end of what the
   command printed, and no file of it reads as passed. So are the files a command that failed another's tests
-  is not known to have reached. `workspace_state` is the state of the workspace they ran in
+  is not known to have reached. `failed_tests` beside `files` are the failed tests the results name for certain, and
+  `failed_then_skipped` the tests that failed earlier in the round and this run skipped. `workspace_state` is the state of the workspace they ran in
   (`SymphonyElixir.AgentTools.WorkspaceState`), which the tool reads to refuse an identical rerun. Single
   tests are an event of their own, with the `tests` that ran and the `failed_tests` and `tests_without_result` among them, each
   `<file>: <name>`, and no `files`: a proof by a test counts only on a run of its whole file or a test
@@ -1061,7 +1062,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
         scenario: {:string, 200},
         tests: {:list, {:string, 500}, 100},
         failed_tests: {:list, {:string, 500}, 100},
-        tests_without_result: {:list, {:string, 500}, 100}
+        tests_without_result: {:list, {:string, 500}, 100},
+        failed_then_skipped: {:list, {:string, 500}, 100}
       ],
       idempotency: :writer
     },

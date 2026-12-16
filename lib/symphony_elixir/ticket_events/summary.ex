@@ -313,6 +313,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
       skipped_count(count(payload, :skipped)),
       coverage_gap(field(payload, :coverage_gap)),
       command_failure(payload),
+      if((field(payload, :failed_then_skipped) || []) != [], do: "a test that failed is now skipped"),
       repeats(count(payload, :repeat), count(payload, :repeats_passed), count(payload, :failed_repeat))
     ]
 

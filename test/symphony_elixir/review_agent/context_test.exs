@@ -74,7 +74,12 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "tests.ran", %{passed: 12, failed: 0, skipped: 1}, actor: agent, head_sha: head)
       {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "tests.ran", %{passed: 3, failed: 1}, actor: agent)
       {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "tests.ran", %{passed: 0, failed: 1, command_errors: ["exunit: the tests did not run (exit status 1)", "boom"]}, actor: agent)
-      {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "tests.ran", %{passed: 2, failed: 0, coverage_gap: ["App 50.00%", "1 module below 100%"]}, actor: agent)
+
+      {:ok, _} =
+        TicketEvents.record("ctx-repo", "issue-context", "tests.ran", %{passed: 2, failed: 0, coverage_gap: ["App 50.00%", "1 module below 100%"], failed_then_skipped: ["test/a_test.exs: adds"]},
+          actor: agent
+        )
+
       {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "evidence", %{caption: "The page renders.", proof: %{step: 2, test: "page_test.exs"}}, actor: agent, head_sha: head)
       {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "evidence", %{caption: "A screenshot."}, actor: agent)
 
@@ -96,7 +101,7 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       assert source.diff =~ "- Tests ran: 12 passed, 0 failed, 1 skipped [head 01234567]"
       assert source.diff =~ "- Tests ran: 3 passed, 1 failed\n"
       assert source.diff =~ "- Tests ran: 0 passed, 1 failed. A test command did not pass: exunit: the tests did not run (exit status 1) / boom\n"
-      assert source.diff =~ "- Tests ran: 2 passed, 0 failed. The coverage check of what changed failed: 1 module below 100%\n"
+      assert source.diff =~ "- Tests ran: 2 passed, 0 failed. The coverage check of what changed failed: 1 module below 100%. Failed earlier in the round and skipped now: test/a_test.exs: adds\n"
       assert source.diff =~ "- Evidence: The page renders. (proves step 2 with page_test.exs) [head 01234567]"
       assert source.diff =~ "- Evidence: A screenshot.\n"
       assert source.diff =~ "- Step Run the tests: skipped (No tests changed.)"

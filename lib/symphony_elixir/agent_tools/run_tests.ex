@@ -165,8 +165,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     with {:ok, {whole, single}, number} <- run_repeats(run_once, 1, repeat, {nil, nil}) do
       # Each part's event says how its own repeats went, the answer how the call's did.
       recorded = [
-        whole && record_files(whole, repeats_of([whole], number, repeat), call),
-        single && record_tests(single, round.tests, repeats_of([single], number, repeat), call)
+        record_files(whole, repeats_of(parts(whole, nil), number, repeat), call),
+        record_tests(single, round.tests, repeats_of(parts(single, nil), number, repeat), call)
       ]
 
       ran_tests = if single, do: ran_of(round.tests, single), else: []
@@ -174,13 +174,23 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       outcome = merge(whole, single && %{single | ran: []})
       repeats = repeats_of(parts(whole, single), number, repeat)
 
+      skipped = Enum.flat_map(recorded, &elem(&1, 1))
+      recorded = for {event_id, _skipped} <- recorded, event_id, do: event_id
+
       {:ok,
        outcome
-       |> response(recorded |> Enum.reject(&is_nil/1) |> Enum.join(", "), ran_tests, call)
+       |> response(Enum.join(recorded, ", "), ran_tests, call)
        |> Map.merge(repeats_json(repeats, Enum.any?(parts(whole, single), &all_skipped?/1)))
-       |> put_when(round.not_run != [], "not_run", round.not_run)}
+       |> put_when(round.not_run != [], "not_run", round.not_run)
+       |> put_when(skipped != [], "failed_then_skipped", skipped)
+       |> put_when(skipped != [], "skipped_message", skipped_message(skipped))}
     end
   end
+
+  defp skipped_message(skipped),
+    do:
+      "Failed earlier in this round and skipped now: #{Enum.join(skipped, "; ")}. A skipped test proves nothing: the ticket says so to the reviewer. " <>
+        "Fix it, or say in a note why it is skipped."
 
   defp ran_of(picked, outcome), do: of_files(picked, outcome.ran) -- outcome.tests_without_result
   defp of_files(picked, files), do: Enum.filter(picked, fn {file, _test} -> file in files end)
@@ -630,31 +640,68 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp key({file, test}), do: String.slice("#{file}: #{test.name}", 0, @key_max)
 
   # Every call that started is recorded, one with no result too: an earlier pass is no longer the last word.
-  defp record_files(%{counts: nil, files_without_result: []}, _repeats, _call), do: nil
+  # Each gives the event's id and the tests it names as `failed_then_skipped`.
+  defp record_files(nil, _repeats, _call), do: {nil, []}
+  defp record_files(%{counts: nil, files_without_result: []}, _repeats, _call), do: {nil, []}
 
   defp record_files(outcome, repeats, call) do
+    failed = for failure <- outcome.failures, {_file, _test} = test <- [TestRunner.failed_test(call.toolchain, failure, outcome.ran, call.workspace)], uniq: true, do: key(test)
+    skipped = failed_then_skipped(outcome, failed, call, fn key -> Enum.any?(outcome.ran, &String.starts_with?(key, &1 <> ": ")) end)
+
     payload =
       outcome
       |> counts_payload(repeats, call)
       |> Map.merge(%{files: outcome.ran ++ outcome.files_without_result, failed_files: outcome.failed_files})
       |> put_when(outcome.files_without_result != [], :files_without_result, outcome.files_without_result)
+      |> put_when(failed != [], :failed_tests, Enum.take(failed, @names_limit))
+      |> put_when(skipped != [], :failed_then_skipped, skipped)
 
     payload = if not_run = TestRunner.not_run_of_picked(outcome), do: Map.put(payload, :tests_not_run, not_run), else: payload
-    CodeStep.record(call.context, call.ticket, "tests.ran", with_coverage_gap(payload, outcome), call.workspace)
+    {CodeStep.record(call.context, call.ticket, "tests.ran", with_coverage_gap(payload, outcome), call.workspace), skipped}
   end
+
+  defp record_tests(nil, _picked, _repeats, _call), do: {nil, []}
 
   defp record_tests(outcome, picked, repeats, call) do
     ran = ran_of(picked, outcome)
     without_result = Enum.map(of_files(picked, outcome.files_without_result) ++ outcome.tests_without_result, &key/1)
 
+    failed = outcome |> failed_tests(ran, call) |> Enum.map(&key/1)
+    ran = Enum.map(ran, &key/1)
+    skipped = failed_then_skipped(outcome, failed, call, &(&1 in ran))
+
     payload =
       outcome
       |> counts_payload(repeats, call)
-      |> Map.merge(%{tests: Enum.map(ran, &key/1) ++ without_result, failed_tests: outcome |> failed_tests(ran, call) |> Enum.map(&key/1)})
+      |> Map.merge(%{tests: ran ++ without_result, failed_tests: failed})
       |> put_when(without_result != [], :tests_without_result, without_result)
+      |> put_when(skipped != [], :failed_then_skipped, skipped)
 
-    CodeStep.record(call.context, call.ticket, "tests.ran", payload, call.workspace)
+    {CodeStep.record(call.context, call.ticket, "tests.ran", payload, call.workspace), skipped}
   end
+
+  # The tests among those that ran (`ran?`) that failed earlier in the round and this run skipped, or may have
+  # when its runner only counts what it skips: a test that is skipped to pass is for the reviewer to see.
+  defp failed_then_skipped(outcome, failed, call, ran?) do
+    counts = outcome.counts || %{skipped: 0, excluded: 0}
+
+    if counts.skipped + counts.excluded == 0 do
+      []
+    else
+      earlier = for run <- CodeStep.round_events(call.context, call.ticket, "tests.ran"), not is_map_key(run.payload, :scenario), key <- Map.get(run.payload, :failed_tests, []), uniq: true, do: key
+
+      for key <- Enum.take(Enum.filter(earlier -- failed, ran?), @names_limit), said = skipped_in(key, outcome, counts), do: said
+    end
+  end
+
+  defp skipped_in(key, %{not_run: [_ | _] = not_run}, _counts) do
+    [file, name] = String.split(key, ": ", parts: 2)
+    if Enum.any?(not_run, &(&1.file == file and (&1[:name] == nil or String.slice("#{file}: #{&1.name}", 0, @key_max) == key or &1.name == name))), do: key
+  end
+
+  # Nothing passed, so whatever did not fail was skipped.
+  defp skipped_in(key, _outcome, %{passed: 0}), do: key
+  defp skipped_in(key, _outcome, counts), do: String.slice(key, 0, @key_max - 80) <> " (maybe: #{counts.skipped + counts.excluded} skipped, which the runner does not name)"
 
   # The tests of a command that failed as a whole, and the ones its failures are: each one the results do
   # not name for certain is any of the tests that ran.

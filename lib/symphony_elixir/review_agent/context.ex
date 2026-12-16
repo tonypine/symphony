@@ -927,7 +927,9 @@ defmodule SymphonyElixir.ReviewAgent.Context do
     errors = field(payload, :command_errors) || []
     command = if errors != [], do: ". A test command did not pass: #{Enum.join(errors, " / ")}", else: ""
     gap = if (field(payload, :coverage_gap) || []) != [], do: ". The coverage check of what changed failed: #{List.last(field(payload, :coverage_gap))}", else: ""
-    "Tests ran: #{field(payload, :passed)} passed, #{field(payload, :failed)} failed#{skipped}#{command}#{gap}"
+    was_failing = field(payload, :failed_then_skipped) || []
+    then_skipped = if was_failing != [], do: ". Failed earlier in the round and skipped now: #{Enum.join(was_failing, "; ")}", else: ""
+    "Tests ran: #{field(payload, :passed)} passed, #{field(payload, :failed)} failed#{skipped}#{command}#{gap}#{then_skipped}"
   end
 
   defp evidence_text("step.completed", payload) do

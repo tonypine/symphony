@@ -178,6 +178,39 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       end
     end
 
+    test "a test that failed and is then skipped no longer holds the step, and the answer and the ticket say so", ctx do
+      File.write!(Path.join(ctx.workspace, "test/a_test.exs"), "\n\n\ntest \"adds\", do: :ok\ntest \"ends\", do: :ok\n")
+      a_file = %{"files" => ["test/a_test.exs"]}
+      ends!(String.replace(@failing, ", 1 skipped", ""), 2)
+      assert {true, answer} = call(a_file, session(ctx))
+      refute Map.has_key?(answer, "failed_then_skipped")
+      assert [%{failed_tests: ["test/a_test.exs: adds"]}] = recorded()
+
+      # Named by its runner, as `mix cover.changed` does; another test skipped is not it.
+      for {line, said} <- [{"not run: test/a_test.exs:4: adds", ["test/a_test.exs: adds"]}, {"not run: test/a_test.exs:5: ends", nil}, {"not run: test/a_test.exs", ["test/a_test.exs: adds"]}] do
+        edit!(ctx, line)
+        ends!(line <> "\n2 tests, 0 failures, 1 skipped\n", 0)
+        assert {true, answer} = call(a_file, session(ctx))
+        assert answer["failed_then_skipped"] == said
+        assert Map.get(List.last(recorded()), :failed_then_skipped) == said
+        assert handoff(session(ctx)) == :ok
+        if said, do: assert(answer["skipped_message"] =~ "Failed earlier in this round and skipped now: test/a_test.exs: adds")
+      end
+
+      # Only counted: it may be it, and is when nothing passed.
+      edit!(ctx, "counted")
+      ends!("2 tests, 0 failures, 1 skipped\n", 0)
+      assert {true, %{"failed_then_skipped" => ["test/a_test.exs: adds (maybe: 1 skipped, which the runner does not name)"]}} = call(a_file, session(ctx))
+      ends!("1 test, 0 failures, 1 skipped\n", 0)
+      assert {true, %{"failed_then_skipped" => ["test/a_test.exs: adds"]}} = call(%{"tests" => [%{"file" => "test/a_test.exs", "name" => "adds"}]}, session(ctx))
+      assert %{tests: ["test/a_test.exs: adds"], failed_then_skipped: ["test/a_test.exs: adds"]} = List.last(recorded())
+
+      # Another round does not know of it.
+      machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
+      assert {true, answer} = call(a_file, session(ctx))
+      refute Map.has_key?(answer, "failed_then_skipped")
+    end
+
     # What a command of two files ended as, against what reads it: the proof of a check by each file, what holds
     # the code step, what may run again with nothing changed, and how three repeats went; then the same of one
     # test of the first file, run alone.
@@ -413,6 +446,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     test "a new test file git does not track yet runs like any other; gone again, its failure holds nothing", ctx do
       machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
       write!(ctx.workspace, "test/throwaway_test.exs")
+      ends!(String.replace(@failing, "a_test", "throwaway_test"), 2)
       assert {true, %{"failed" => 1, "ran" => ["test/throwaway_test.exs"]}} = call(%{"files" => ["test/throwaway_test.exs"]}, session(ctx))
       assert_received {:ran, "mix test test/throwaway_test.exs"}
       assert {false, %{"error" => %{"reason" => "tests_not_passed"}}} = end_code_step(session(ctx))
