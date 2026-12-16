@@ -1363,7 +1363,7 @@ func (d *Driver) killUserProcesses(ctx context.Context, user account, prefix str
 func (d *Driver) userProcesses(ctx context.Context, user account, prefix string) (map[string]string, error) {
 	// ps answers 1 when the user runs nothing.
 	out, err := d.run(ctx, d.Tools.Ps, "-ww", "-U", user.uid, "-o", "pid=,stat=,command=")
-	if err != nil && exitCode(err) != 1 {
+	if err != nil && !saysNothingRuns(err) {
 		return nil, uisession.NotChecked{Why: fmt.Sprintf("listing the processes of %s: %v", user.name, err)}
 	}
 	processes := map[string]string{}
@@ -1564,6 +1564,13 @@ func exitCode(err error) int {
 		return exit.ExitCode()
 	}
 	return -1
+}
+
+// saysNothingRuns: ps answered 1 and nothing more, as it does for a user without processes. It answers 1 for a
+// call it refuses too, saying why: then no one looked.
+func saysNothingRuns(err error) bool {
+	var failed *commandError
+	return exitCode(err) == 1 && errors.As(err, &failed) && failed.stderr == ""
 }
 
 // run runs tool with args and answers its standard output. The error names the tool only: a

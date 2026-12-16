@@ -106,12 +106,12 @@ func (d *Driver) hiddenProcesses(user account) map[int]string {
 func (d *Driver) markedProcesses(ctx context.Context, user account, mark string, found map[int]string) (marked, hidden map[int]string, err error) {
 	// ps answers 1 when the user runs nothing. -E adds each command's environment after it.
 	out, err := d.run(ctx, d.Tools.Ps, "-Eww", "-U", user.uid, "-o", "pid=,ppid=,stat=,command=")
-	if err != nil && exitCode(err) != 1 {
+	if err != nil && !saysNothingRuns(err) {
 		return nil, nil, fmt.Errorf("listing the processes of %s: %w", user.name, err)
 	}
 	// The same without the environments: a process that reads the same in both has its own hidden.
 	plain, err := d.run(ctx, d.Tools.Ps, "-ww", "-U", user.uid, "-o", "pid=,ppid=,stat=,command=")
-	if err != nil && exitCode(err) != 1 {
+	if err != nil && !saysNothingRuns(err) {
 		return nil, nil, fmt.Errorf("listing the processes of %s: %w", user.name, err)
 	}
 	commands := map[string]string{}

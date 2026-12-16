@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,8 +93,28 @@ func TestAProcessWhoseEnvironmentIsHiddenIsSaidNotChecked(t *testing.T) {
 	}
 }
 
+// A ps that refuses the call answers 1, as it does when the user runs nothing: no one looked.
+func TestAProcessListThatWasRefusedIsSaidNotChecked(t *testing.T) {
+	f := newFixture(t)
+	user := account{name: "symphony-sbx-sy-1", uid: "501"}
+	ps := filepath.Join(f.state, "refusing-ps")
+	for script, want := range map[string]string{"exit 1": "", "echo 'illegal option' >&2; exit 1": "illegal option"} {
+		if err := os.WriteFile(ps, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.driver.Tools.Ps = ps
+		err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil)
+		if (want == "") != (err == nil) || (err != nil && (!errors.As(err, new(uisession.NotChecked)) || !strings.Contains(err.Error(), want))) {
+			t.Fatalf("%q: %v", script, err)
+		}
+	}
+}
+
 // This Mac's own ps hides the environment of /bin/sleep, left by a parent that ended: it is named.
 func TestThisMacsHiddenOrphanIsNamed(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS's own ps")
+	}
 	f := newFixture(t)
 	f.driver.Tools.Ps = "/bin/ps"
 	me := account{name: "me", uid: strconv.Itoa(os.Getuid())}
@@ -119,6 +140,9 @@ func TestThisMacsHiddenOrphanIsNamed(t *testing.T) {
 
 // The system's own ps shows the mark of a process in a session of its own.
 func TestThisMacsProcessListShowsTheMark(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS's own ps")
+	}
 	f := newFixture(t)
 	f.driver.Tools.Ps = "/bin/ps"
 	mark := uisession.SessionMark + "=" + uisession.NewSessionMark()

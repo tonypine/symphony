@@ -179,11 +179,11 @@ defmodule SymphonyElixir.Runner.Walk do
         {:stopped, step_id}
 
       {^ref, result} ->
-        Process.demonitor(ref, [:flush])
         context = close_passes(context)
         stop_app_services(context)
         ended = finish(result, context)
-        # The walk's own exit, which this process traps, goes with it.
+        # The walk ends with its answer: both messages of its end, which this process monitors and traps, go with it.
+        receive do: ({:DOWN, ^ref, :process, ^walk, _reason} -> :ok)
         receive do: ({:EXIT, ^walk, _reason} -> ended)
 
       {:DOWN, ^ref, :process, _pid, reason} ->

@@ -76,8 +76,12 @@ func TestTheEndOfASessionFindsWhatTheAdapterStartedDetached(t *testing.T) {
 		go func() { _ = hiding.Wait() }()
 	}
 	go func() { _ = browser.Wait() }()
-	if out, err := exec.Command("sh", "-c", script, "stop", mark).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
-		t.Fatalf("%s %v", out, err)
+	out, err := exec.Command("sh", "-c", script, "stop", mark).CombinedOutput()
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		// A Linux machine's own (systemd --user) may hide its environment: it is named, as it should be.
+		if err != nil || (line != "" && (runtime.GOOS != "linux" || !strings.HasPrefix(line, "unread "))) {
+			t.Fatalf("%s %v", out, err)
+		}
 	}
 	if syscall.Kill(browser.Process.Pid, 0) == nil {
 		t.Fatal("the browser still runs")
