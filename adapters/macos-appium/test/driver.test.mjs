@@ -116,7 +116,7 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000, changeWaitMs = 5, edgeRestMs = 5 } = {}) {
+async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, actionTimeoutMs = 200, callBudgetMs = 20_000, changeWaitMs = 5, edgeRestMs = 5 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
@@ -168,7 +168,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     return fakeSession(world);
   };
   const stages = [];
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports, instancesEndMs: 50 });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports, instancesEndMs: 50 });
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
@@ -491,17 +491,26 @@ test("a call to a hung app is a timeout, and stop ends it by its pid without Web
   assert.deepEqual(await driver.status(), { state: "stopped" });
 });
 
-test("a click that hangs the app counts as delivered, and the next call meets the hang as a timeout", async () => {
-  const { driver, world } = await fixture({ clickAnswerWaitMs: 50 });
+// On ci-macos WebDriverAgentMac refused a click 2 to 3 s after it was asked.
+test("an action refused late is its caller's error, and one answered late is done", async () => {
+  const { driver, world } = await fixture({ actionTimeoutMs: 5_000 });
   await driver.start({ target });
-  // XCTest answers a click once the app is idle again: a click that hangs it does not answer.
-  world.answers["macos: click"] = () => {
-    world.hang = true;
-    return new Promise(() => {});
+  const at = { point: { x: 1, y: 1 } };
+  const late = (answer) => () => new Promise((resolve, reject) => setTimeout(() => answer(resolve, reject), 600));
+  const acts = {
+    "macos: click": [() => driver.click({ target: at }), () => driver.type({ target: at, text: "a" })],
+    "macos: rightClick": [() => driver.click({ target: at, button: "right" }), () => driver.context_menu({ target: at })],
+    "macos: doubleClick": [() => driver.click({ target: at, count: 2 })],
+    "macos: hover": [() => driver.hover({ target: at })],
+    "macos: keys": [() => driver.key({ key: "Tab" })],
   };
 
-  assert.deepEqual(await driver.click({ target: { point: { x: 1, y: 1 } } }), {});
-  await assert.rejects(driver.type({ text: "a" }), (error) => error.code === "timeout");
+  for (const [method, actions] of Object.entries(acts)) {
+    world.answers[method] = late((_resolve, reject) => reject(new Error(`${method} was refused`)));
+    await Promise.all(actions.map((act) => assert.rejects(act(), (error) => error.message === `${method} was refused`)));
+  }
+  world.answers["macos: click"] = late((resolve) => resolve(null));
+  assert.deepEqual(await driver.click({ target: at }), {});
 });
 
 test("an app that went away is crashed, with its crash reports kept", async () => {
