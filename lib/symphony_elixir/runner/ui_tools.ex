@@ -170,6 +170,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             services_fault: nil,
             head_tree: nil,
             call_timeout_ms: @call_timeout_ms,
+            catalog_draw_timeout_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms},
             wait_poll_ms: @wait_poll_ms,
             window_wait_ms: @window_wait_ms,
             sessions: %{},
@@ -191,7 +192,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
-  default), `call_timeout_ms`, `wait_poll_ms`, `window_wait_ms`, `app_options` (more options for
+  default), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `app_options` (more options for
   `AppEnvironment.start/2`), `services_fault` (why the host could not start the run's
   `app.services`, nil when it did or there were none) and `subjects` (the products the change
   reaches that the pass drives, `SymphonyElixir.Runner.QaSteps.subjects/1`; none: any the manifest
@@ -217,6 +218,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       services_fault: Keyword.get(options, :services_fault),
       head_tree: Keyword.get(options, :head_tree, &read_head_tree/1),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
+      catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
       wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
       window_wait_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms)
     }
@@ -1221,10 +1223,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
   # The catalog a product draws itself, when its catalog names no other product.
-  defp catalog_request(entry, state, method, params), do: state |> request(entry, method, params, catalog_timeout(method, params)) |> keep_pictures(entry)
+  defp catalog_request(entry, state, method, params), do: state |> request(entry, method, params, catalog_timeout(state, method, params)) |> keep_pictures(entry)
 
-  defp catalog_timeout("catalog_draw", %{"entries" => entries}), do: @catalog_draw_timeout_ms + @catalog_draw_entry_timeout_ms * length(entries)
-  defp catalog_timeout(_method, _params), do: nil
+  defp catalog_timeout(%{catalog_draw_timeout_ms: {base, per_entry}}, "catalog_draw", %{"entries" => entries}), do: base + per_entry * length(entries)
+  defp catalog_timeout(_state, _method, _params), do: nil
 
   defp own_catalog(%{catalogs: catalogs, name: name}), do: Enum.find(catalogs, &(&1.product in [nil, name]))
 

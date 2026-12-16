@@ -40,7 +40,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
     pixels. The changed and new ones are copied into `qa-evidence/`, put on the ticket's history as
     one `evidence` event, and handed to the design check's session, named in its prompt; a removed
     one is listed and not judged. A step that could not draw or compare (no build of the base, a
-    gallery that failed) fails with its reason, and never hands the design check every entry. When
+    gallery that failed) fails with its reason, and never hands the design check every entry. A base
+    whose own manifest does not declare the change's `draw_args` is not drawn: the step says so and
+    goes on, and the design check judges the app's screens. When
     no picture changed and the plan names none of the app's screens to judge (`screens`), the
     design check is skipped, saying so, and no session starts for it;
   - `symphony:qa_quit`: `qa_quit_app` for every app the pass launched;
@@ -737,6 +739,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
+  defp gallery_output(%{"not_compared" => why} = changes),
+    do: "The Component Gallery was not compared: the base (commit #{String.slice(to_string(changes["base"]), 0, 12)}) cannot be drawn as this change's is: #{why}.\n"
+
   defp gallery_output(changes) do
     names = fn key -> Map.get(changes, key, []) end
 
@@ -924,6 +929,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # The Gallery step found no picture to judge, and the plan names no screen of the app.
+  defp nothing_changed?(%{gallery: %{"not_compared" => _why}}), do: false
   defp nothing_changed?(%{gallery: %{"files" => []}, plan: plan}), do: List.wrap(Map.get(plan || %{}, "screens")) == []
   defp nothing_changed?(_state), do: false
 
@@ -1670,6 +1676,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp one_line(text), do: text |> to_string() |> String.split() |> Enum.join(" ")
+
+  defp gallery_pictures(%{"not_compared" => why}),
+    do: "The Component Gallery: Symphony compared no picture with the base's, which cannot be drawn as this change's is (#{why}); judge the app's screens alone."
 
   defp gallery_pictures(%{"files" => [_ | _] = files} = changes) do
     "The Component Gallery pictures the change changed or added, drawn by Symphony #{drawn_at(changes)}, from the change's app and " <>

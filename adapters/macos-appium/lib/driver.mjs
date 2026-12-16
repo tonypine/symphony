@@ -22,7 +22,7 @@
 // `install` copies a build's app (install.mjs) and every later launch opens that copy by its path;
 // with a feed it also serves that feed to the app's own updater (feed.mjs, update.mjs), and
 // `relaunch {follow_update}` starts the app the updater asks for. `open {component, state}`
-// relaunches the app on a catalog entry and `catalog_draw` has the gallery draw one with no window
+// relaunches the app on a catalog entry and `catalog_draw` has the gallery draw a list in one run, with no window
 // (catalog.mjs); `requests` reads what the app logged under its QA root that no earlier call
 // returned (requests.mjs); `look {crop}` cuts the region out of a new screenshot (png.mjs).
 //

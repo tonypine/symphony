@@ -956,6 +956,35 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert detail == "This pass drives what the change reaches: Two; One is not one of them."
   end
 
+  test "a draw of a list is given time for each of its entries", context do
+    catalog = %Catalog{kind: :gallery, launch_args: ["--open"], draw_args: ["--shot-list", "{list}"]}
+
+    answer = fn
+      "hello", _params, state ->
+        {{:result, FakeAdapter.hello()}, state}
+
+      "resize", size, state ->
+        {{:result, size}, state}
+
+      "catalog_draw", %{"entries" => entries}, state ->
+        {{:later, 400, {:result, %{"drawn" => Enum.map(entries, fn _entry -> %{"error" => %{"code" => "not_found", "detail" => "no such entry"}} end)}}}, state}
+
+      _method, _params, state ->
+        {{:result, %{"state" => "running"}}, state}
+    end
+
+    draw = fn count ->
+      state = new_state(context, [desktop("App", catalog: catalog)], %{"App" => FakeAdapter.start(answer, nil)}, catalog_draw_timeout_ms: {50, 200}, call_timeout_ms: 50)
+      {_status, true, state} = call!(state, "ui_start_app")
+      entries = for n <- 1..count, do: %{"component" => "Button", "state" => "s#{n}", "appearance" => "dark"}
+      {%{"output" => output}, _state} = UiTools.draw_entries(%{"width" => 400, "entries" => entries}, state)
+      Jason.decode!(output)
+    end
+
+    assert %{"error" => %{"code" => "timeout", "detail" => "the adapter did not answer catalog_draw within 250 ms"}} = draw.(1)
+    assert %{"drawn" => [_one, _two, _three, _four]} = draw.(4)
+  end
+
   test "ui_catalog_draw draws on the catalog's product and keeps its pictures; a variant the adapter lacks is a gap", context do
     catalog = %Catalog{kind: :gallery, product: "SymphonyGallery", launch_args: ["--open"], draw_args: ["--shot-list", "{list}"]}
     {app_fake, gallery_fake} = {fixture(context), fixture(context)}

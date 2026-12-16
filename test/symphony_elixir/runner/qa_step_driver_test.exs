@@ -311,7 +311,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       end
 
       options = [base_branch: "dev", command: command, open_base: open_base, product: "Symphony.app"]
-      driver = driver(ctx, head_answers, [catalog_draw_args: ["--shot-list", "{list}"]] ++ options)
+      driver = driver(ctx, head_answers, options)
 
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
 
@@ -402,12 +402,47 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert QaStepDriver.launched_pids(running) == [], "the comparison leaves no app running"
     end
 
-    test "a branch whose manifest draws one entry a run is told to merge its base branch, before anything starts", ctx do
-      one_a_run = ["--shot", "{component}", "--out", "{out}"]
-      older = driver(ctx, %{}, base_branch: "dev", catalog_draw_args: one_a_run)
-      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(older)
-      assert detail =~ "could not be compared: this branch is out of date. Merge dev into it and push"
-      assert calls() == []
+    test "a base whose own manifest does not declare the change's draw_args is never started, and the answer says why", ctx do
+      manifest = fn draw_args ->
+        """
+        version: 7
+        status: empty
+        parts:
+          - {id: mac-app, kind: client, platforms: [macos], paths: [macos], delivery: release, ui: {macos: {adapter: macos-appium, app_id: com.example.app, target: {build: app}}}, app: {builds: [{name: app, run: make app, artifact: App.app}]}#{draw_args}}
+        """
+      end
+
+      not_compared = fn shown ->
+        command = fn
+          "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+          "git", ["show", "--no-ext-diff", "--no-textconv", "abc:.symphony/manifest.yml"], _dir -> shown
+        end
+
+        driver = driver(ctx, %{}, product: "mac-app", catalog_draw_args: ["--shot-list", "{list}"], command: command)
+        assert {:ok, %{"base" => "abc", "files" => [], "not_compared" => why}} = QaStepDriver.gallery_changes(driver)
+        assert calls() == []
+        why
+      end
+
+      older = manifest.(~s(, catalog: {kind: gallery, launch_args: [], draw_args: ["--shot", "{out}"]}))
+      assert not_compared.({older, 0}) == ~s(its .symphony/manifest.yml draws its gallery with ["--shot", "{out}"], not the change's ["--shot-list", "{list}"])
+      assert not_compared.({manifest.(""), 0}) =~ "declares no arguments that draw its gallery"
+      assert not_compared.({"version: 99", 0}) =~ "Symphony refuses its .symphony/manifest.yml"
+      assert not_compared.({"fatal: path does not exist\n", 128}) == "its .symphony/manifest.yml could not be read: fatal: path does not exist"
+
+      same = manifest.(~s(, catalog: {kind: gallery, launch_args: [], draw_args: ["--shot-list", "{list}"]}))
+
+      command = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["show" | _], _dir -> {same, 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+      end
+
+      list = %{"ui_catalog_list" => {:ok, %{"entries" => []}}}
+      open_base = fn _checkout -> FakeSessions.start(:base, list, ctx.root) end
+      declared = driver(ctx, list, product: "mac-app", catalog_draw_args: ["--shot-list", "{list}"], command: command, open_base: open_base)
+      assert {:ok, %{"same" => []} = changes} = QaStepDriver.gallery_changes(declared)
+      refute Map.has_key?(changes, "not_compared")
     end
 
     test "with no width to name, nothing is drawn and the step says why", ctx do
@@ -476,7 +511,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       error = &%{"error" => %{"code" => "adapter_fault", "detail" => &1}}
       two_undrawn = %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{"drawn" => [error.("too tall"), %{"pictures" => ["b.png"]}, error.("no image")]}}}
-      undrawn = "2 of 3 entries were not drawn:\nButton/a in dark: too tall\nButton/c in dark: no image"
+      undrawn = "1 (Button/c in dark): no image\n1 (Button/a in dark): too tall\n2 of 3 entries were not drawn"
       undrawn_head = driver(ctx, two_undrawn, command: checks_out)
       assert QaStepDriver.gallery_changes(undrawn_head) == {:error, {:qa_tool, "catalog_not_drawn", undrawn}}
 
@@ -485,6 +520,19 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       undrawn_base = driver(ctx, drawn, command: checks_out, open_base: base)
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(undrawn_base)
       assert detail =~ "the base's catalog could not be drawn (catalog_not_drawn: #{undrawn})"
+    end
+
+    test "many undrawn entries are counted under their reasons, within what a failed step keeps of its output", ctx do
+      checks_out = fn "git", ["merge-base" | _], _dir -> {"abc\n", 0} end
+      states = for n <- 1..680, do: "state-#{n}"
+      error = &%{"error" => %{"code" => "adapter_fault", "detail" => &1}}
+      drawn = List.duplicate(error.("the fonts did not load"), 670) ++ for(n <- 1..10, do: error.("too tall by #{n} " <> String.duplicate("x", 500)))
+      answers = %{"ui_catalog_list" => {:ok, %{"entries" => [%{"component" => "Button", "states" => states}]}}, "ui_catalog_draw" => {:ok, %{"drawn" => drawn}}}
+
+      assert {:error, {:qa_tool, "catalog_not_drawn", detail}} = QaStepDriver.gallery_changes(driver(ctx, answers, command: checks_out))
+      assert detail =~ "670 (Button/state-1 in dark, Button/state-2 in dark, Button/state-3 in dark and 667 more): the fonts did not load\n"
+      assert String.ends_with?(detail, "\n8 for 8 other reasons\n680 of 680 entries were not drawn")
+      assert String.length(detail) < 1_900
     end
 
     test "pictures that are not PNGs and differ, or that cannot be read, are changed", ctx do

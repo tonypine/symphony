@@ -33,13 +33,16 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   a workflow pull requests run whose `ci` entries name jobs, every job is one's `job` (or calls a
   workflow a `ci` entry names), so a check is never left out by being listed beside its workflow;
   every part's and `shared` entry's path, and every scenario's `test_files` and `workflow`, matches
-  a file.
+  a file. A gallery's `draw_args` hold `{list}` is checked there too, and not at a load: a branch
+  that still has the form before it goes on, and its QA merges the base branch into it
+  (`SymphonyElixir.QaVerification`).
 
   A manifest Symphony upgraded from an older version (`upgraded_from`) never said what these rules
   read, so neither applies to it.
   """
 
   alias SymphonyElixir.RepoManifest.Ownership
+  alias SymphonyElixir.RepoManifest.Product.Catalog
 
   @adapter_platforms %{"web-playwright" => "web", "macos-appium" => "macos", "android-appium" => "android"}
   @one_way_out ~w(client service worker catalog)
@@ -91,8 +94,17 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   @spec tree_findings(map(), [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()})) :: [finding()]
   def tree_findings(document, files, read_file) do
     workflows = workflow_problems(document, files) ++ job_problems(document, files, read_file)
-    others = workflows ++ stale_claims(document, files)
+    others = workflows ++ stale_claims(document, files) ++ draw_problems(document)
     ownership_findings(claims(document), files, document) ++ Enum.map(others, &{:problem, &1})
+  end
+
+  # Named by the part's id alone, so a branch and the tree it forked from say the same finding.
+  defp draw_problems(document) do
+    for {%{"catalog" => %{"draw_args" => draw_args}} = part, _index} <- indexed(document["parts"]),
+        Catalog.draws_one_entry_a_run?(draw_args) do
+      "#/parts: the gallery #{part["id"]}'s catalog.draw_args hold no {list}: Symphony draws its entries in one run, from the JSON file {list} names. " <>
+        "Give the gallery an argument that takes that file and name it there, as [\"--shot-list\", \"{list}\"]"
+    end
   end
 
   @doc "The problems `findings` say, as `check_tree/3` words them: a file list per kind of ownership problem."

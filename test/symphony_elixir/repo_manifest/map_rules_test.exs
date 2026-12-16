@@ -185,6 +185,19 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
   end
 
   describe "check_tree/2 refuses" do
+    test "a gallery that draws one entry a run, which a load still takes" do
+      drawing = fn draw_args -> put_part(@map, "storybook", &Map.put(&1, "catalog", %{"kind" => "gallery", "launch_args" => [], "draw_args" => draw_args})) end
+      {:ok, older} = load(drawing.(["--shot", "{component}"]))
+      assert {:error, {:invalid, [problem]}} = RepoManifest.check_tree(older, @tree)
+      assert problem =~ "the gallery storybook's catalog.draw_args hold no {list}"
+      assert problem =~ ~s(as ["--shot-list", "{list}"])
+
+      for takes <- [["--shot-list", "{list}"], ["--list={list}"], []] do
+        {:ok, manifest} = load(drawing.(takes))
+        assert :ok = RepoManifest.check_tree(manifest, @tree)
+      end
+    end
+
     setup do
       {:ok, manifest} = load(@map)
       %{manifest: manifest}

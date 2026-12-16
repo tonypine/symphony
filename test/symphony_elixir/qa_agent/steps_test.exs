@@ -586,6 +586,17 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert design.prompt =~ ~s("screen": "Home")
     end
 
+    test "a base that cannot be drawn as the change is passes the step saying so, and the app's screens are still judged", ctx do
+      why = ~s(its .symphony/manifest.yml draws its gallery with ["--shot"], not the change's ["--shot-list", "{list}"])
+      gallery({:ok, FakeDriver.gallery_changed(%{"changed" => [], "new" => [], "files" => [], "same" => [], "not_compared" => why})})
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+      turns = turns()
+      assert Enum.find(turns, &(&1.id == "design_check")).prompt =~ "compared no picture with the base's, which cannot be drawn as this change's is (#{why}); judge the app's screens alone"
+      assert List.last(turns).prompt =~ "The Component Gallery was not compared"
+    end
+
     test "a comparison that failed fails the step with its reason, and never hands the design check every entry", ctx do
       gallery({:error, {:qa_tool, "qa_gallery_no_base", "The base's app (commit base123) has no build to draw its Component Gallery with: it failed to build (exit 2)."}})
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})

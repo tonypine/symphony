@@ -133,7 +133,7 @@ the product itself; v7 keeps `app`, `ui` and `catalog` on the part, and moves `e
   `route` (web: the path the first page opens). A pass picks nothing outside the list.
 - `catalog`: where its components can be seen one by one (`kind`: `storybook`, `gallery` or
   `url`; the catalog's `product`, a `url_template` or `launch_args`). A gallery's `draw_args`
-  draw entries with no window, all in one run (`{list}`: a file of the entries to draw, each with its
+  draw entries with no window, all in one run (`{list}`, required: a file of the entries to draw, each with its
   width, appearance and folder; the manifest's schema says what the program answers), for
   `ui_catalog_draw` and the stepped pass's comparison.
 - `e2e`: the product's one end-to-end suite, `{tool, run, needs, test_files}`: the tool (`xcuitest`,

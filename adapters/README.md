@@ -151,7 +151,7 @@ driver's XCUITest cases are conformance cases too, one each (`test/support/ui_ad
 
 `macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
 `qa-fixture://home` and `qa-fixture://other`; a gallery with `--entries`, `--open <component>
---variation <state> --appearance <light|dark>` and `--shot`; its element report and API requests under the QA root its
+--variation <state> --appearance <light|dark>` and `--shot-list <file>`, which draws a list of entries in one run; its element report and API requests under the QA root its
 target's `qa_root` names; its own updater,
 `FixtureUpdater.swift`), with its window pads, built, copied to `/tmp/symphony-qa-fixture` as the
 build `ui_install` installs, its release pair made by `test/ui_adapters/fixtures/macos/release-pair.sh`, and registered with Launch Services on a Mac

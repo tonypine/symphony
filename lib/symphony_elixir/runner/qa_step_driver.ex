@@ -29,7 +29,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   own build is made as the change's is. The change's app is stopped before: the two passes are two
   holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
   target's width and appearance, each side's in one run of its gallery (`UiSessions.draw_entries/2`),
-  without keeping a picture as evidence; an entry that is not drawn fails the comparison, named with its reason; the pairs are compared by
+  without keeping a picture as evidence; an entry that is not drawn fails the comparison, counted under its reason; a base whose own
+  manifest does not declare the change's `draw_args` is never started, and the answer says why
+  (`not_compared`); the pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into `qa-evidence/` for the design check.
 
@@ -46,9 +48,16 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.Png
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.UiSessions
 
   @evidence_dir "qa-evidence"
+  @manifest_path ".symphony/manifest.yml"
+  # What a comparison names of the entries that were not drawn: under the 2,000 characters a failed
+  # step keeps of its output.
+  @undrawn_reasons_shown 3
+  @undrawn_names_shown 3
+  @undrawn_reason_max 200
   @launch_arguments ~w(environment api_fixtures appearance page ticket)
   @left_to_app_words %{window: "a window size", appearance: "an appearance"}
 
@@ -105,9 +114,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     state = Agent.get(driver, & &1)
     width = with {width, _height} <- state.target, do: width
 
-    with :ok <- draws_in_one_run(state),
-         :ok <- drawable(width),
+    with :ok <- drawable(width),
          {:ok, base} <- merge_base(state),
+         :declared <- base_form(state, base),
          {:ok, head} <- head_pictures(driver, state, width),
          {:ok, base_drawn} <- base_pictures(state, base, width) do
       compared = compare(head, base_drawn)
@@ -124,6 +133,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          "same" => compared.same,
          "files" => files
        }}
+    else
+      {:not_declared, base, why} -> {:ok, %{"base" => base, "not_compared" => why, "changed" => [], "new" => [], "removed" => [], "same" => [], "files" => []}}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -288,18 +300,24 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp states(%{"states" => [_ | _] = states}), do: Enum.filter(states, &is_binary/1)
   defp states(_entry), do: ["default"]
 
-  # A branch made before catalogs drew a list of entries in one run still names the arguments that drew
-  # one. Both its gallery and its manifest come with the base branch, so it is told to merge it before
-  # anything is built.
-  defp draws_in_one_run(%{catalog_draw_args: draw_args, base_branch: base_branch}) do
-    if draw_args == [] or Enum.any?(draw_args, &String.contains?(&1, "{list}")),
-      do: :ok,
-      else:
-        gallery_failed(
-          "this branch is out of date. Merge #{base_branch} into it and push: the next QA pass then draws the Gallery. " <>
-            "(Symphony draws all its pictures in one run, and this branch's .symphony/manifest.yml still draws one a run: its catalog's draw_args have no {list})"
-        )
+  # The base's app is only ever started in the form its own manifest declares: one built before the
+  # change's `draw_args` would open its window and wait. Such a base is not drawn, and the step says so
+  # before anything starts. It is the case of the change that brings those arguments.
+  defp base_form(%{catalog_draw_args: []}, _base), do: :declared
+
+  defp base_form(%{catalog_draw_args: draw_args, product: product} = state, base) do
+    with {yaml, 0} <- git(state, ["show", "#{base}:#{@manifest_path}"]),
+         {:ok, %RepoManifest{products: products}} <- RepoManifest.parse(yaml) do
+      declared = for %{name: ^product, catalogs: catalogs} <- products, catalog <- catalogs, do: catalog.draw_args
+      if Enum.concat(declared) == draw_args, do: :declared, else: {:not_declared, base, "its #{@manifest_path} #{declares(Enum.concat(declared))}, not the change's #{inspect(draw_args)}"}
+    else
+      {output, status} when is_integer(status) -> {:not_declared, base, "its #{@manifest_path} could not be read: #{String.trim(output)}"}
+      {:error, {:invalid, problems}} -> {:not_declared, base, "Symphony refuses its #{@manifest_path}: #{Enum.join(problems, "; ")}"}
+    end
   end
+
+  defp declares([]), do: "declares no arguments that draw its gallery"
+  defp declares(draw_args), do: "draws its gallery with #{inspect(draw_args)}"
 
   # No width is ever picked for the pictures: it is the QA target's, named by a check or the app's `minimum`.
   defp drawable(nil), do: gallery_failed("no check of the plan names a window size and the app declares no `minimum`, so there is no width to draw its entries at")
@@ -308,7 +326,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   # Every entry and state drawn in each appearance, all in one run of the gallery, by a file name that
   # pairs the change's picture with its base's: `<component>-<state>-<n>.png`, `n` counting the
   # pictures of one entry, with the appearance before `n` when there are several. An entry that was not
-  # drawn fails the comparison, every one named with its own reason.
+  # drawn fails the comparison, named with its reason.
   defp draw_all(_sessions, [], _width, _appearances), do: {:ok, %{}}
 
   defp draw_all(sessions, entries, width, appearances) do
@@ -332,11 +350,33 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp all_drawn(answered) do
-    undrawn = for {entry, %{"error" => error}} <- answered, do: "#{entry["component"]}/#{entry["state"]} in #{entry["appearance"]}: #{error["detail"]}"
+    undrawn =
+      for {entry, %{"error" => error}} <- answered do
+        {error["detail"], "#{entry["component"]}/#{entry["state"]} in #{entry["appearance"]}"}
+      end
 
     if undrawn == [],
       do: :ok,
-      else: {:error, {:qa_tool, "catalog_not_drawn", "#{length(undrawn)} of #{length(answered)} entries were not drawn:\n" <> Enum.join(undrawn, "\n")}}
+      else: {:error, {:qa_tool, "catalog_not_drawn", undrawn_text(undrawn, length(answered))}}
+  end
+
+  # One line per reason, the most frequent first, with how many entries it is of and the first of them
+  # by name. A step keeps the end of its output, so the count of all of them is the last line.
+  defp undrawn_text(undrawn, asked) do
+    by_reason = Enum.group_by(undrawn, &elem(&1, 0), &elem(&1, 1))
+    reasons = Enum.sort_by(by_reason, fn {reason, names} -> {-length(names), reason} end)
+    {shown, rest} = Enum.split(reasons, @undrawn_reasons_shown)
+
+    lines = for {reason, names} <- shown, do: "#{length(names)} (#{named_first(names)}): #{String.slice(to_string(reason), 0, @undrawn_reason_max)}"
+    left_out = for _some <- Enum.take(rest, 1), do: "#{rest |> Enum.map(&length(elem(&1, 1))) |> Enum.sum()} for #{length(rest)} other reasons"
+    Enum.join(lines ++ left_out ++ ["#{length(undrawn)} of #{asked} entries were not drawn"], "\n")
+  end
+
+  defp named_first(names) do
+    case Enum.split(names, @undrawn_names_shown) do
+      {shown, []} -> Enum.join(shown, ", ")
+      {shown, rest} -> "#{Enum.join(shown, ", ")} and #{length(rest)} more"
+    end
   end
 
   defp picture_label(entry, [_only]), do: {entry["component"], entry["state"]}
