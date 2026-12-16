@@ -276,7 +276,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
       places = fixture_places(context)
       app = %{open: &PlaceOpening.open(&1, driven(session, places), &2), holding: fn destination, state -> PlaceOpening.holding(driven(session, places, destination), state) end}
       {outcomes, nil} = PlaceCheck.run(~w(home other saved), places, app, nil)
-      assert outcomes == for(name <- ~w(home other saved), do: %{place: name, problem: nil})
+      assert Enum.map(outcomes, &{&1.place, &1.problem}) == for(name <- ~w(home other saved), do: {name, nil})
 
       for name <- ~w(other home) do
         destination = Places.example(places[name])

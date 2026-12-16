@@ -338,7 +338,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   Symphony's own check of `places`, by name, of the product `product`: each opened with its params'
   examples and proved, with the data that holds them, at `window` and in `appearance`
   (`SymphonyElixir.UiDriver.PlaceCheck`). Answers `checked`, one a place in their order, each with the
-  `problem` that failed it when one did.
+  `problem` that failed it when one did and `opened_ms`, how long it took to open.
   """
   @spec check_places(map(), t()) :: {tool_result(), t()}
   def check_places(arguments, state) do
@@ -1088,8 +1088,14 @@ defmodule SymphonyElixir.Runner.UiTools do
       |> joined_by_the_first()
       |> Enum.flat_map_reduce(state, &check_group(&2, product, &1, arguments))
 
-    problems = Map.new(checked, &{&1.place, &1.problem})
-    answers = for name <- names, do: put_present(%{"place" => name}, "problem", problems[name])
+    outcomes = Map.new(checked, &{&1.place, &1})
+
+    answers =
+      for name <- names do
+        %{problem: problem, opened_ms: opened_ms} = outcomes[name]
+        %{"place" => name} |> put_present("problem", problem) |> put_present("opened_ms", opened_ms)
+      end
+
     {{:ok, %{"checked" => answers}}, state}
   end
 
@@ -1117,7 +1123,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
       {failed, state} ->
         why = failed |> tool_result() |> Map.fetch!("output")
-        {for(name <- names, do: %{place: name, problem: "the app did not start in #{Jason.encode!(settings)}: #{why}"}), state}
+        {for(name <- names, do: %{place: name, problem: "the app did not start in #{Jason.encode!(settings)}: #{why}", opened_ms: nil}), state}
     end
   end
 

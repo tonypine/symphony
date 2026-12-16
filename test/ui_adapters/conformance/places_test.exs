@@ -48,7 +48,10 @@ defmodule SymphonyElixir.UiAdapters.PlacesTest do
 
     assert success, output
     checked = Jason.decode!(output)["checked"]
-    for %{"place" => place} = outcome <- checked, do: IO.puts("#{if outcome["problem"], do: "FAIL", else: "PASS"}  #{place}#{if why = outcome["problem"], do: ": " <> why}")
+
+    for %{"place" => place} = outcome <- checked,
+        do: IO.puts("#{if outcome["problem"], do: "FAIL", else: "PASS"}  #{place} (#{outcome["opened_ms"]} ms)#{if why = outcome["problem"], do: ": " <> why}")
+
     IO.puts("#{length(checked)} places in #{System.monotonic_time(:millisecond) - started} ms")
     assert [] == for(%{"place" => place, "problem" => problem} <- checked, do: "#{place}: #{problem}")
   end

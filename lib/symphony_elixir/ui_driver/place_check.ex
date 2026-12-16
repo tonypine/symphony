@@ -11,8 +11,11 @@ defmodule SymphonyElixir.UiDriver.PlaceCheck do
   alias SymphonyElixir.RepoManifest.Places
   alias SymphonyElixir.UiDriver.PlaceOpening
 
-  @typedoc "How a place did: its name, and why it failed (nil: it opened, and its proof is its own)."
-  @type outcome :: %{place: String.t(), problem: String.t() | nil}
+  @typedoc """
+  How a place did: its name, why it failed (nil: it opened, and its proof is its own) and how long it took
+  to open, its proof included (nil: it was never asked for).
+  """
+  @type outcome :: %{place: String.t(), problem: String.t() | nil, opened_ms: non_neg_integer() | nil}
 
   @typedoc """
   How the check acts on the app, each threading the caller's state: `open` puts it on a destination, and
@@ -33,17 +36,20 @@ defmodule SymphonyElixir.UiDriver.PlaceCheck do
   def run([first | _others] = names, places, app, state) do
     state = leave(first, places, app, state)
 
-    {problems, state} =
-      Enum.reduce(names, {%{}, state}, fn name, {problems, state} ->
+    {opened_ms, {problems, state}} =
+      Enum.map_reduce(names, {%{}, state}, fn name, {problems, state} ->
         destination = Places.example(places[name])
+        asked_at = System.monotonic_time(:millisecond)
+        {answer, state} = app.open.(destination, state)
+        opened_ms = System.monotonic_time(:millisecond) - asked_at
 
-        case app.open.(destination, state) do
-          {{:ok, _shown}, state} -> read_others(destination, names, places, app, problems, state)
-          {failed, state} -> {add(problems, name, describe(failed)), state}
+        case answer do
+          {:ok, _shown} -> {opened_ms, read_others(destination, names, places, app, problems, state)}
+          failed -> {opened_ms, {add(problems, name, describe(failed)), state}}
         end
       end)
 
-    {for(name <- names, do: %{place: name, problem: problems[name]}), state}
+    {for({name, opened_ms} <- Enum.zip(names, opened_ms), do: %{place: name, problem: problems[name], opened_ms: opened_ms}), state}
   end
 
   # Somewhere else than `first`, that starts the app in no other settings; with no such place the app

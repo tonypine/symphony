@@ -395,6 +395,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert {%{"output" => output, "success" => true}, state} = check.(["home", "nowhere", "other"], state)
       assert [%{"place" => "home"} = home, %{"place" => "nowhere", "problem" => problem}, %{"place" => "other", "problem" => shared}] = Jason.decode!(output)["checked"]
       refute Map.has_key?(home, "problem")
+      assert is_integer(home["opened_ms"])
       assert problem =~ "place_not_shown"
       assert shared =~ "the proof of `busy` also holds on it"
       assert starts(fake) == 1
@@ -405,8 +406,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
       refused = %{"product" => "Web", "places" => ["home"], "window" => %{"width" => 1280, "height" => 800}, "settings" => %{"data" => "none"}}
       assert {%{"output" => output, "success" => true}, _state} = UiTools.check_places(refused, state)
-      assert [%{"problem" => "the app did not start in " <> why}] = Jason.decode!(output)["checked"]
+      assert [%{"problem" => "the app did not start in " <> why} = not_started] = Jason.decode!(output)["checked"]
       assert why =~ "data takes `busy`, `quiet`, not `none`"
+      refute Map.has_key?(not_started, "opened_ms")
     end
 
     test "Symphony's own check starts the app once for places that need no settings beside those that do", context do
