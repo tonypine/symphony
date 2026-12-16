@@ -1206,7 +1206,8 @@ defmodule SymphonyElixir.ConductorTest do
     end
 
     test "a waiver of an outcome in a later answer is given back too, and left out of the one after", ctx do
-      outcome = [%{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}, %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}]
+      c1 = %{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}
+      outcome = [c1, %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}]
       groomed = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: outcome, size: %{tokens: 1, runs: 1}, reason: "The ask changed", by: "grooming"}
       {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, groomed)
       waiving = answer(%{"update" => "I waived c1.", "waive" => [%{"check_id" => "c1", "reason" => "Only CI shows it."}]})
