@@ -29,7 +29,8 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
   @doc "The secrets of `names` whose value is too short to be taken out of a text."
   @spec too_short([String.t()], (String.t() -> String.t() | nil)) :: [String.t()]
   def too_short(names, read_secret) do
-    for name <- names, value = trimmed(read_secret.(name)), value != "", byte_size(value) < @shortest, uniq: true, do: name
+    short? = fn value -> value not in [nil, ""] and byte_size(value) < @shortest end
+    for name <- names, short?.(trimmed(read_secret.(name))), uniq: true, do: name
   end
 
   defp trimmed(nil), do: nil
@@ -66,7 +67,11 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
   defp merged([]), do: []
 
   defp replaced(spans, text) do
-    {pieces, from} = Enum.map_reduce(spans, 0, fn {start, length}, from -> {[binary_part(text, from, start - from), @redacted], start + length} end)
+    {pieces, from} =
+      Enum.map_reduce(spans, 0, fn {start, length}, from ->
+        {[binary_part(text, from, start - from), @redacted], start + length}
+      end)
+
     IO.iodata_to_binary([pieces, binary_part(text, from, byte_size(text) - from)])
   end
 
