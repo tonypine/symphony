@@ -30,16 +30,18 @@ export async function changedBy(action, { picture, said = async () => null, sure
     const at = Date.now();
     const now = { picture: await picture(), said: await said(), at };
     if (sure()) return { answer, changed: true };
-    // No picture, or an app too busy with what the action began to say what it shows.
-    if (now.picture === null || before.picture === null || (now.said === null && before.said !== null)) return { answer };
+    if (now.picture === null || before.picture === null) return { answer };
     const same = now.picture.equals(before.picture);
-    if (same && at - started >= within) return { answer, changed: false };
+    // An app too busy with what the action began to say what it shows may still draw it.
+    const busy = now.said === null && before.said !== null;
+    if (same && at - started >= within) return busy ? { answer } : { answer, changed: false };
     if (!same && before.said !== null && now.said !== null && now.said !== before.said) return { answer, changed: true };
     shots = same ? [] : [...shots, now];
     const spans = (from) => shots.length > from && at - shots[from].at >= STILL_MS;
     while (spans(1)) shots = shots.slice(1);
     if (spans(0) && differs(before.picture, shots.map((shot) => shot.picture), strip, decoded)) return { answer, changed: true };
-    if (at - started >= within + 2 * STILL_MS) return { answer };
+    // Pictures that come slowly still get to be compared.
+    if (at - started >= within + 2 * STILL_MS && shots.length >= 3) return { answer };
     await pause(every);
   }
 }
@@ -57,7 +59,14 @@ function differs(before, pictures, strip, decoded) {
   const [first, ...rest] = pictures.map(image);
   if (from.width !== first.width || from.height !== first.height) return true;
   const moving = rest.reduce((box, each) => boxOf(first, each, box), null);
-  return boxOf(from, first, null, (row, column) => row >= strip && !inside(moving, row, column)) !== null;
+  const changed = boxOf(from, first, null, (row, column) => row >= strip && !inside(moving, row, column));
+  return changed !== null && !isCaret(changed, from.width);
+}
+
+// A bar as thin as a caret: pictures that come slowly may all show it lit, and the one before dark.
+function isCaret({ top, bottom, left, right }, screenWidth) {
+  const width = right - left + 1;
+  return width <= Math.max(2, screenWidth / 150) && bottom - top + 1 >= 3 * width;
 }
 
 const inside = (box, row, column) => box !== null && row >= box.top && row <= box.bottom && column >= box.left && column <= box.right;

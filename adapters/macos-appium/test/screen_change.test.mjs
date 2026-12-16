@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { encodePng } from "../lib/png.mjs";
 import { changedBy } from "../lib/screen_change.mjs";
 
@@ -16,7 +17,7 @@ const CARET = [40, 20, 1, 10];
 // A screen that draws `show(ms since the action, or null before it)`.
 async function told(show, options = {}) {
   let acted = null;
-  const picture = async () => show(acted === null ? null : Date.now() - acted);
+  const picture = async () => (await pause(options.slow ?? 0), show(acted === null ? null : Date.now() - acted));
   const { changed } = await changedBy(async () => (acted = Date.now()), { picture, within: 200, every: 20, ...options });
   return changed;
 }
@@ -29,6 +30,7 @@ test("false is said only of a screen that is, to the byte, the one before", asyn
 
 test("a change the app says nothing of is told from the picture, and one it says is told at once", async () => {
   assert.equal(await told((at) => (at === null ? drawn() : drawn(BOX))), true);
+  assert.equal(await told((at) => (at === null ? drawn() : drawn(BOX)), { slow: 900 }), true);
   const started = Date.now();
   let words = 0;
   assert.equal(await told((at) => (at === null ? drawn() : drawn(BOX)), { said: async () => String((words += 1)) }), true);
@@ -44,6 +46,10 @@ test("a caret that blinks is no change, and hides none", async () => {
   assert.equal(await told((at) => (at === null ? caret() : caret(BOX))), true);
 });
 
+test("a caret every picture after shows lit, and the one before dark, is not taken for a change", async () => {
+  assert.equal(await told((at) => (at === null ? drawn() : drawn(CARET))), undefined);
+});
+
 test("what never stands still, and the system's strip, leave it unsaid", async () => {
   let turn = 0;
   const spinner = () => drawn([10 + ((turn += 1) % 12), 20, 3, 3]);
@@ -55,6 +61,8 @@ test("a screen that could not be read leaves it unsaid, and what no picture hold
   assert.equal(await told((at) => (at === null ? drawn() : null)), undefined);
   let asked = 0;
   assert.equal(await told(() => drawn(), { said: async () => ((asked += 1) === 1 ? "home" : null) }), undefined);
+  asked = 0;
+  assert.equal(await told((at) => (at === null ? drawn() : drawn(BOX)), { said: async () => ((asked += 1) === 1 ? "home" : null) }), true);
   assert.equal(await told(() => drawn(), { sure: () => true }), true);
   assert.equal(await told((at) => (at === null ? drawn() : encodePng({ width: 2, height: 1, colour: 2, rows: [Buffer.alloc(6)] }))), true);
 });
