@@ -13,7 +13,7 @@
 // no more: it reads no page source unless it finds no area, when it keeps one as evidence. Handles are
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
-// XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
+// XPath finds it (boundQueryOf) and its element id is kept until the next look. The generation moves on whenever the
 // view is replaced (start, open, relaunch, a device or appearance change); a handle of an earlier
 // generation is stale, and so is one whose element UiAutomator2 no longer finds.
 //
@@ -45,6 +45,9 @@ const SWIPE_WIDTH = 100;
 const MOVE_WAIT_MS = 1_000;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
+// How long one read of what the app shows may take beside an action, and how long the action has to show.
+const SHOWN_WITHIN_MS = 1_500;
+const CHANGES_WITHIN_MS = 600;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
 // goes on making them: the call's budget, less the reads that check the element once it stops.
 const REVEAL_SWIPES = 20;
@@ -147,9 +150,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     return `${generation}.${handles.length - 1}`;
   }
 
-  // A look's node's handle: one per node of the view, bound to its element at its first use.
+  // A look's node's handle: one per node of the view, bound to its element at its first use after
+  // the look: the app may have built the element again since an earlier one.
   function lookHandleOf(node) {
-    if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path }));
+    const entry = { query: boundQueryOf(node), path: node.path };
+    const handle = lookHandles.get(node.path);
+    if (handle) handles[parseHandle(handle)] = entry;
+    else lookHandles.set(node.path, handleFor(entry));
     return lookHandles.get(node.path);
   }
 
@@ -167,6 +174,25 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   const layoutOf = (root) => flatten(root).map((node) => node.key).join("\n");
   // Where each node of a source is.
   const placesOf = (root) => flatten(root).map((node) => `${node.key}@${node.attributes.bounds ?? ""}`).join("\n");
+
+  // What a source shows, as one text to compare: each node, its attributes and where it is.
+  const shownBy = (root) => JSON.stringify(flatten(root).map((node) => [node.key, node.attributes]));
+
+  // What the app shows, or null when it does not say within SHOWN_WITHIN_MS (an app busy with what the action began).
+  const shownNow = () => Promise.race([source().then(shownBy, () => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
+
+  // An action, and whether the app showed something else within CHANGES_WITHIN_MS of it; nothing said
+  // when what it shows could not be read.
+  async function acted(action) {
+    const before = await shownNow();
+    await action();
+    for (const until = Date.now() + CHANGES_WITHIN_MS; ; await pause(SETTLE_MS)) {
+      const now = await shownNow();
+      if (before === null || now === null) return {};
+      if (now !== before) return { changed: true };
+      if (Date.now() >= until) return { changed: false };
+    }
+  }
 
   // Waits, after a view change, until two sources a moment apart show the app's windows alike.
   // UiAutomator2 does not wait for the app to be idle (waitForIdleTimeout 0, so a hung app still
@@ -627,33 +653,32 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     // A touch screen has one button: right is a long press, which opens a context menu.
     async click({ target: clickTarget, button = "left", count = 1 }) {
       const where = await located(clickTarget);
-      if (button === "right") await execute("mobile: longClickGesture", where);
-      else if (count === 2) await execute("mobile: doubleClickGesture", where);
-      else for (let click = 0; click < count; click += 1) await execute("mobile: clickGesture", where);
-      return {};
+      return acted(async () => {
+        if (button === "right") await execute("mobile: longClickGesture", where);
+        else if (count === 2) await execute("mobile: doubleClickGesture", where);
+        else for (let click = 0; click < count; click += 1) await execute("mobile: clickGesture", where);
+      });
     },
 
     async type({ target: typeTarget, text, replace = false }) {
-      if (typeTarget) {
-        const where = await located(typeTarget);
-        await execute("mobile: clickGesture", where);
-        if (replace && where.elementId) {
+      const where = typeTarget ? await located(typeTarget) : null;
+      return acted(async () => {
+        if (where) await execute("mobile: clickGesture", where);
+        if (replace && where?.elementId) {
           await bounded((await running()).elementClear(where.elementId));
           if (text !== "") await bounded((await running()).elementSendKeys(where.elementId, text));
-          return {};
+          return;
         }
-      }
-      if (replace) {
-        await execute("mobile: pressKey", keyPress("a", ["control"]));
-        await execute("mobile: pressKey", keyPress("Backspace"));
-      }
-      if (text !== "") await typeKeys(text);
-      return {};
+        if (replace) {
+          await execute("mobile: pressKey", keyPress("a", ["control"]));
+          await execute("mobile: pressKey", keyPress("Backspace"));
+        }
+        if (text !== "") await typeKeys(text);
+      });
     },
 
     async key({ key, modifiers = [] }) {
-      await execute("mobile: pressKey", keyPress(key, modifiers));
-      return {};
+      return acted(() => execute("mobile: pressKey", keyPress(key, modifiers)));
     },
 
     // A swipe of the area by the distance asked, answering how far the content moved: by the texts

@@ -140,8 +140,14 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     context = context()
     Cases.stale_handle(context)
     Cases.pixels(context)
+    Cases.rebuilt_element(context)
+    Cases.click_opens(context)
     Cases.declared_gaps(context)
     Cases.bounded_timeout(context)
+  end
+
+  test "an adapter that answers a click it did not do on a button built again fails the rebuilt element case" do
+    assert_raise ExUnit.AssertionError, ~r/click 2 answered and did not reach/, fn -> Cases.rebuilt_element(context(clicks_rebuilt: false)) end
   end
 
   test "an adapter whose old handles keep working fails the stale handle case" do

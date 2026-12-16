@@ -62,11 +62,6 @@ const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 const MENU_TYPES = new Set(["MenuItem"]);
 const MENU_BAR_TYPES = new Set(["MenuBarItem", "StatusItem"]);
 const CRASH_REPORTS = join(homedir(), "Library", "Logs", "DiagnosticReports");
-// How long a click waits for its answer. XCTest answers a click only once the app is idle again,
-// so a click on a button that hangs the app would wait out the hang and hide it from the next
-// call. Past this wait the click counts as delivered: WebDriverAgentMac runs one command at a time,
-// so the next call waits behind it and meets the hang as a timeout.
-const CLICK_ANSWER_WAIT_MS = 500;
 const DRAG_STEPS = 30;
 // Each move lasts more than a display frame (16.7 ms at 60 Hz). AppKit hands an app at most one
 // mouse-dragged event per frame, merging the rest, so what arrives is about the drag's length in
@@ -139,7 +134,7 @@ export async function prepareQaRootFolder(target) {
   return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, reportedWithinMs = REPORTED_WITHIN_MS, edgeRestMs = EDGE_REST_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS, instancesEndMs = INSTANCES_END_MS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, reportedWithinMs = REPORTED_WITHIN_MS, edgeRestMs = EDGE_REST_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS, instancesEndMs = INSTANCES_END_MS }) {
   let browser = null;
   let target = null;
   // What host lookups say of themselves (a Launch Services listing that failed), each distinct line
@@ -156,8 +151,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let qaRootFolder = null;
   let stops = 0;
   let generation = 0;
-  // What each handle of the view stands for: a node's path and identifier, and its element id once
-  // an action needed it.
+  // What each handle of the view stands for: a node's path, its identifier and the XPath that finds it.
   let handles = [];
   let lookHandles = new Map();
   let report = [];
@@ -205,22 +199,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     }
   }
 
+  // A method is done once WebDriverAgentMac answers it, never before: a refusal may take seconds.
+  // XCTest answers an action once the app is idle again, which an open menu or modal dialog leaves it,
+  // so an action that gets no answer is one that hangs the app: a timeout.
   const execute = (method, args = {}) => bounded(running().execute(method, args));
-
-  // A click answered within its wait, or delivered: an error past the wait is only logged.
-  async function clicked(method, where) {
-    let timer;
-    const answer = execute(method, where);
-    const waited = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(false), clickAnswerWaitMs);
-    });
-    try {
-      const answered = await Promise.race([answer.then(() => true), waited]);
-      if (!answered) answer.catch((error) => stage(`a late ${method} failed: ${error.message}`));
-    } finally {
-      clearTimeout(timer);
-    }
-  }
 
   function newView() {
     generation += 1;
@@ -234,7 +216,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return `${generation}.${handles.length - 1}`;
   }
 
-  // A node's handle: one per node of the view, bound to its element when an action first needs it.
+  // A node's handle: one per node of the view.
   function lookHandleOf(node) {
     if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path, identifier: node.attributes.identifier ?? null }));
     return lookHandles.get(node.path);
@@ -266,22 +248,21 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return entry;
   }
 
-  // The WebDriver element id a handle stands for: found by its XPath the first time, then kept.
+  // The WebDriver element id a handle stands for now, found for each action and never kept: an app
+  // that builds a row again gives it a new element, and WebDriverAgentMac goes on answering that the
+  // id of the old one is not in the view.
   async function elementIdOf(handle) {
     const entry = entryOf(handle);
-    if (!entry.elementId) {
-      const findAt = async (query) =>
-        idOfFound(
-          await bounded(running().findElement("xpath", query)).catch((error) => {
-            if (error.code === "not_found") return null;
-            throw error;
-          }),
-        );
-      const id = (await findAt(entry.query)) ?? (entry.identifier ? await findAt(boundQueryOf(nodeOf(handle, await source()))) : null);
-      if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
-      entry.elementId = id;
-    }
-    return entry.elementId;
+    const findAt = async (query) =>
+      idOfFound(
+        await bounded(running().findElement("xpath", query)).catch((error) => {
+          if (error.code === "not_found") return null;
+          throw error;
+        }),
+      );
+    const id = (await findAt(entry.query)) ?? (entry.identifier ? await findAt(boundQueryOf(nodeOf(handle, await source()))) : null);
+    if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
+    return id;
   }
 
   // The element id WebdriverIO answers a find with; a miss answers an error value, not a throw.
@@ -674,7 +655,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       { type: "pointerUp", button: 0 },
     ];
     await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));
-    await bounded(running().releaseActions()).catch(() => {});
+    // The drag is done, its button let go above: what this release answers changes nothing of it.
+    await bounded(running().releaseActions()).catch((error) => stage(`the pointer's release after a drag failed: ${error.message}`));
   }
 
   // Crash reports of the app written since it launched, copied under the evidence directory.
@@ -931,9 +913,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     async click({ target: clickTarget, button = "left", count = 1 }) {
       const where = await located(clickTarget);
       return acted(async () => {
-        if (button === "right") await clicked("macos: rightClick", where);
-        else if (count === 2) await clicked("macos: doubleClick", where);
-        else for (let click = 0; click < count; click += 1) await clicked("macos: click", where);
+        if (button === "right") await execute("macos: rightClick", where);
+        else if (count === 2) await execute("macos: doubleClick", where);
+        else for (let click = 0; click < count; click += 1) await execute("macos: click", where);
       });
     },
 

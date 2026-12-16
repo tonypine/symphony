@@ -51,6 +51,17 @@
         "state": "pressed"
       },
       "catalog_shows": "catalog-entry",
+      "rebuilt": "rebuild",
+      "opens": {
+        "menu": {
+          "button": "options",
+          "item": "Large"
+        },
+        "modal": {
+          "button": "ask",
+          "answers": "OK"
+        }
+      },
       "update": {
         "build": "pair",
         "feed": "feed",
