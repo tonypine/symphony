@@ -301,9 +301,9 @@ func (a *Agent) awaitPairing(ctx context.Context) error {
 }
 
 // PrepareVM locks down the VM's folder, asserts the VM's network, creates the VM when there is none
-// (with a fresh enrolment of its host from Symphony), replaces one made for another enrolment (an
-// earlier pairing, another Symphony: its notes name another machine) the same way, and asserts the
-// auto start of the VM made for this one. The caller holds machine.changing. A failure is reported
+// (with a fresh enrolment of its host from Symphony), replaces one that was never finished (its notes
+// name no machine) the same way, and asserts the auto start of the VM made for this one. One made for
+// another enrolment (an earlier pairing, another Symphony) is kept: what lives on it is not known here. The caller holds machine.changing. A failure is reported
 // and tried again after PrepareRetry; a failed creation after its backoff (countFailedCreation).
 func (a *Agent) PrepareVM(ctx context.Context) {
 	err := a.prepareVM(ctx)
@@ -390,6 +390,9 @@ func (a *Agent) countFailedCreation() time.Duration {
 // errNoMachineID: the machine's identity names no host, so no VM can be told apart as its own.
 var errNoMachineID = errors.New("the machine's identity names no host: pair the machine again")
 
+// errAnotherPairingsVM: only a person knows whether the VM an earlier pairing left may go.
+var errAnotherPairingsVM = errors.New("the host VM on this machine was not made for this pairing and may hold an environment's data, so it is kept: to have a new one, remove it by hand (Hyper-V Manager on Windows, tart delete on a Mac)")
+
 func (a *Agent) prepareVM(ctx context.Context) error {
 	machineID := a.machineID()
 	if machineID == "" {
@@ -407,6 +410,11 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	}
 	if state.Exists && state.Owner.MachineID == machineID {
 		return a.VM.EnsureAutoStart(ctx)
+	}
+	// Hyper-V's VM has its notes before its first start: one that runs without them was finished by others.
+	finished := state.Owner.MachineID != "" || a.VM.GuestPlatform() == hostvm.PlatformLinux && state.State == "Running"
+	if state.Exists && finished {
+		return errAnotherPairingsVM
 	}
 	settings, err := a.currentSettings()
 	if err != nil {
@@ -441,8 +449,8 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 		return &creationError{err, settings}
 	}
 	a.madeVM()
-	a.Log.Printf("replaced the host VM made for machine %q with one for host %s", state.Owner.MachineID, enrolment.HostID)
-	a.Board.Record("Replaced the host VM", "Its notes named another pairing, or none.")
+	a.Log.Printf("replaced a host VM that was never finished with one for host %s", enrolment.HostID)
+	a.Board.Record("Replaced the host VM", "Its notes named no pairing: it was never finished.")
 	return nil
 }
 
@@ -524,7 +532,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		hostVM.State = "Unknown"
 	// A VM this agent is creating is its own before its owner is written.
 	case state.Exists && !creating && (ownerID == "" || state.Owner.MachineID != ownerID):
-		// Not this pairing's VM: it is replaced, and none of its figures are this machine's host VM's.
+		// Not this pairing's VM: none of its figures are this machine's host VM's.
 		hostVM.State = status.ForeignVM
 		state = hostvm.State{Exists: true, State: status.ForeignVM}
 	case state.Exists:

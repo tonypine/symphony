@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, OperatorKey, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostContents, HostVm, OperatorKey, Store}
   alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement}
 
   setup do
@@ -23,9 +23,15 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     machine
   end
 
-  defp host_vm!(machine) do
+  # One whose agent said that nothing but runs lives on it.
+  defp host_vm!(machine, contents \\ %{"projects" => []}) do
     {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine.id)
-    host
+    set!(host, %{last_report: %{"contents" => contents}})
+  end
+
+  defp silent!(host, recovery \\ nil) do
+    ago = fn seconds -> DateTime.utc_now() |> DateTime.add(-seconds) |> DateTime.to_iso8601() end
+    set!(host, %{last_reported_at: ago.(900), recovery: recovery && %{"step" => recovery, "at" => ago.(301), "by" => "symphony"}})
   end
 
   defp set!(host, changes) do
@@ -352,6 +358,84 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.recover_host_vm("hst_none", :restart, "director")
     end
 
+    @by_hand %{
+      "projects" => [
+        %{"name" => "quatro-anos-app", "containers" => 5},
+        %{"name" => "mayor-profile-production", "containers" => 2, "volumes" => ["mayor-profile-production_postgres_data", "mayor-profile-production_redis_data"]},
+        %{"name" => "kept-volume", "containers" => 0, "volumes" => ["kept-volume"]}
+      ]
+    }
+    @holds "symphony-host holds quatro-anos-app (5 containers), mayor-profile-production (2 containers, 2 volumes) and kept-volume (1 volume). " <>
+             "A recreate erases all of it, data included."
+
+    test "a silent host VM with more than runs on it, or whose agent never said, is kept: Symphony says so, once" do
+      unknown = "symphony-host may hold an environment's data: its agent has not said what lives on it. A recreate erases all of it."
+
+      for {contents, reason} <- [{@by_hand, @holds}, {nil, unknown}, {%{"error" => "docker ps: exit status 1"}, unknown}] do
+        machine = machine!()
+        host = machine |> host_vm!(contents) |> silent!("restart")
+        {:ok, []} = CommandStream.connect(machine.id, nil)
+        for _report <- 1..2, do: {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+        refute_receive {CommandStream, :command, _command}, 50
+
+        host_id = host.id
+        assert Infrastructure.host_status(get(host)) == "Silent after restart"
+        kept = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_kept" and &1.payload.host_id == host_id))
+        assert [%{payload: %{reason: ^reason}, summary: %{title: "Host silent after its restart, and not recreated"}}] = kept
+        assert Infrastructure.host_vm_summary(machine.id).recreate_erases == reason
+
+        # Its agent reports again: the recovery is over.
+        {:ok, _} = Infrastructure.report_host(host.id, %{"status" => "live", "services" => %{}, "agent_started_at" => DateTime.to_iso8601(DateTime.utc_now())})
+        assert Infrastructure.host_status(get(host)) == nil
+      end
+    end
+
+    test "an environment Symphony has on a host VM keeps it too, whatever the agent last said" do
+      machine = machine!()
+      host = host_vm!(machine)
+      {:ok, _saved} = Infrastructure.save_environment("mayor-profile", "production", %{host_id: host.id, services: %{"redis" => %{"on" => true}}, saved_by: "tony"})
+      silent!(host, "restart")
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      refute_receive {CommandStream, :command, %{type: "vm.recreate"}}, 50
+      assert Infrastructure.recreate_erases(get(host)) == "symphony-host holds mayor-profile-production. A recreate erases all of it, data included."
+      assert Infrastructure.recreate_erases(get(machine)) == nil
+    end
+
+    test "a person's Recreate that erases more than runs is refused with what, until confirmed; a Restart is not" do
+      machine = machine!()
+      host = host_vm!(machine, @by_hand)
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+
+      assert {:error, {:recreate_erases, @holds} = refusal} = Infrastructure.recover_host_vm(host.id, :recreate, "director")
+      assert Infrastructure.refusal_message(refusal) == @holds <> " Confirm it to recreate the host."
+      refute_receive {CommandStream, :command, _command}, 50
+      assert get(host).recovery == nil
+      assert {:ok, _} = Infrastructure.recover_host_vm(host.id, :restart, "director")
+
+      assert {:ok, %{recovery: %{"step" => "recreate", "reason" => reason}}} = Infrastructure.recover_host_vm(host.id, :recreate, "director", [], true)
+      assert reason == "The Director asked to recreate the host. " <> @holds
+      assert_receive {CommandStream, :command, %{type: "vm.recreate"}}
+    end
+
+    test "a recreate its machine never took is withdrawn once the VM reports again" do
+      machine = machine!()
+      host = host_vm!(machine)
+      {:ok, _} = Infrastructure.recover_host_vm(host.id, :recreate, "director")
+      started = %{"status" => "live", "services" => %{}, "agent_started_at" => DateTime.to_iso8601(DateTime.utc_now())}
+      {:ok, _} = Infrastructure.report_host(host.id, started)
+      assert {:ok, []} = CommandStream.connect(machine.id, nil)
+    end
+
+    test "what lives on a host is read only whole" do
+      assert HostContents.read_report(%{"projects" => [%{"name" => "a", "containers" => 1, "more" => 1}]}) == %{"projects" => [%{"name" => "a", "containers" => 1}]}
+
+      for odd <- [%{"projects" => [%{"name" => "a"}]}, %{"projects" => [%{"name" => "a", "containers" => 1, "volumes" => "v"}]}, %{"projects" => "a"}, [], nil],
+          do: assert(HostContents.read_report(odd) == nil)
+
+      assert HostContents.read_report(%{"projects" => [], "error" => "docker ps"}) == %{"error" => "docker ps"}
+    end
+
     test "a step the machine could not carry out comes back with its next report: on the host, its ledger and its status, once" do
       machine = machine!()
       host = machine |> host_vm!() |> set!(%{last_reported_at: DateTime.utc_now() |> DateTime.add(-400) |> DateTime.to_iso8601()})
@@ -467,9 +551,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert Infrastructure.host_vm_summary(machine.id) == nil
       host = host_vm!(machine)
       at = DateTime.to_iso8601(DateTime.utc_now())
-      set!(host, %{last_reported_at: at, last_report: %{"capacity" => %{"host_kind" => "linux", "slots_total" => 4, "slots_used" => 2}}})
+      set!(host, %{last_reported_at: at, last_report: %{"contents" => %{"projects" => []}, "capacity" => %{"host_kind" => "linux", "slots_total" => 4, "slots_used" => 2}}})
 
-      assert Infrastructure.host_vm_summary(machine.id) == %{host_id: host.id, name: "symphony-host", last_reported_at: at, status: nil, slots_used: 2}
+      assert Infrastructure.host_vm_summary(machine.id) ==
+               %{host_id: host.id, name: "symphony-host", last_reported_at: at, status: nil, slots_used: 2, recreate_erases: nil}
     end
   end
 

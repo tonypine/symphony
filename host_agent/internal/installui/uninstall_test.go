@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
 var paths = Paths{Program: "/pf/Symphony", Data: "/pd/Symphony", Shortcut: "/pd/Programs/Symphony agent.lnk"}
@@ -122,5 +124,35 @@ func waitUninstall(t *testing.T, flow *UninstallFlow, done func(UninstallView) b
 			t.Fatalf("never: %+v", flow.View(false))
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// With the VM ticked the window names what its removal erases, and its button says so; what no one can
+// say is named as not known.
+func TestTheUninstallWindowNamesWhatTheVMsRemovalErases(t *testing.T) {
+	holds := "symphony-host holds quatro-anos-app (5 containers). A recreate erases all of it, data included."
+	for _, c := range []struct {
+		snapshot        *status.Snapshot
+		warning, action string
+	}{
+		{&status.Snapshot{VM: status.VM{Exists: true}, HostVM: &status.HostVM{RecreateErases: holds}}, holds, "Erase"},
+		{&status.Snapshot{VM: status.VM{Exists: true}, HostVM: &status.HostVM{}}, "", "Remove"},
+		{&status.Snapshot{}, "", "Remove"},
+		{&status.Snapshot{VM: status.VM{Exists: true}}, unknownOnVM, "Erase"},
+		{nil, unknownOnVM, "Erase"},
+	} {
+		flow := &UninstallFlow{Agent: func(context.Context) (*status.Snapshot, error) {
+			if c.snapshot == nil {
+				return nil, errors.New("the agent does not answer")
+			}
+			return c.snapshot, nil
+		}}
+		flow.LookAtHostVM(context.Background())
+		if view := flow.View(true); view.Warning != c.warning || view.Action != c.action {
+			t.Fatalf("%+v: %+v", c.snapshot, view)
+		}
+		if view := flow.View(false); view.Warning != "" || view.Action != "Remove" {
+			t.Fatalf("not ticked: %+v", view)
+		}
 	}
 }

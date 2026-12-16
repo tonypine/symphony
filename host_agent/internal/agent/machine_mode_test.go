@@ -14,6 +14,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/status"
@@ -752,11 +753,11 @@ func TestTheBoardSaysTheHostVMReportedOnlyAfterTheVMWasMade(t *testing.T) {
 	}
 }
 
-// A recreate Symphony asked for while the VM was being made (the start's replacement of a VM made
-// for another pairing) leaves the new VM as it is.
+// A recreate Symphony asked for while the VM was being made (the start's replacement of a VM never
+// finished) leaves the new VM as it is.
 func TestARecreateAskedBeforeTheVMWasMadeLeavesTheNewVM(t *testing.T) {
 	fake := &symphony{}
-	vm := &fakeVM{exists: true, state: "Running", owner: hyperv.Owner{MachineID: "hst_old"}}
+	vm := &fakeVM{exists: true, state: "Off"}
 	a := machineAgent(t, fake, vm)
 	ctx := context.Background()
 	if err := a.Start(ctx); err != nil {
@@ -782,8 +783,7 @@ func TestARecreateAskedBeforeTheVMWasMadeLeavesTheNewVM(t *testing.T) {
 	}
 }
 
-// A VM made for another pairing is reported as foreign, with none of its figures, until it is
-// replaced; a machine whose identity names no host prepares nothing.
+// A VM made for another pairing is reported as foreign, with none of its figures; a machine whose identity names no host prepares nothing.
 func TestAForeignVMIsReportedAsForeignAndAnIdentityWithNoHostPreparesNothing(t *testing.T) {
 	fake := &symphony{}
 	vm := &fakeVM{exists: true, state: "Running", owner: hyperv.Owner{MachineID: "hst_old"}}
@@ -1040,14 +1040,37 @@ func TestReconfigureGivesTheVMItsSettings(t *testing.T) {
 	}
 }
 
-// A VM left by an earlier enrolment (another pairing, another Symphony), or one whose notes name no
-// enrolment, is replaced at the agent's start: the host VM is enrolled and the VM recreated with
-// its cloud-init. The one made for this enrolment is kept at the next start.
-func TestAVMMadeForAnotherEnrolmentIsReplacedAtStart(t *testing.T) {
-	for name, leftover := range map[string]hyperv.Owner{
-		"another machine": {MachineID: "hst_old", HostID: "hst_old_vm"},
-		"no owner":        {},
+// A VM left by an earlier enrolment (another pairing, another Symphony) may hold data no one here knows
+// of: it is kept, and the machine reports why it has no host VM.
+func TestAVMMadeForAnotherEnrolmentIsKept(t *testing.T) {
+	for name, vm := range map[string]*fakeVM{
+		"another pairing's":           {exists: true, state: "Running", owner: hyperv.Owner{MachineID: "hst_old", HostID: "hst_old_vm"}},
+		"another pairing's, off":      {exists: true, state: "Off", owner: hyperv.Owner{MachineID: "hst_old"}},
+		"one that runs with no notes": {exists: true, state: "Running", platform: hostvm.PlatformLinux},
 	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &symphony{}
+			a := machineAgent(t, fake, vm)
+			if err := a.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			a.PrepareVM(context.Background())
+			if vm.seen() != "lockdown network inspect" || fake.vmEnrolments != 0 || a.machine.prepared {
+				t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
+			}
+			a.MachinePass(context.Background())
+			if last := fake.reports[len(fake.reports)-1]; !strings.Contains(last.Error, "not made for this pairing and may hold an environment's data, so it is kept") {
+				t.Fatalf("report = %+v", last)
+			}
+		})
+	}
+}
+
+// One whose notes name no enrolment was never finished: it is replaced at the agent's start, the host
+// VM enrolled and the VM recreated with its cloud-init. The one made for this enrolment is kept at the
+// next start.
+func TestAVMNeverFinishedIsReplacedAtStart(t *testing.T) {
+	for name, leftover := range map[string]hyperv.Owner{"no owner": {}} {
 		t.Run(name, func(t *testing.T) {
 			fake := &symphony{}
 			vm := &fakeVM{exists: true, state: "Running", owner: leftover, userData: "#cloud-config old\n"}

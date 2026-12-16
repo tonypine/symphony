@@ -222,7 +222,12 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine["id"])
 
       assert %{"host" => %{"recovery" => %{"step" => "restart", "by" => "director"}}} = ok!("/hosts/#{host.id}/restart", %{})
-      assert %{"host" => %{"recovery" => %{"step" => "recreate"}}} = ok!("/hosts/#{host.id}/recreate", %{})
+      # Its agent has not said what lives on it: refused with what the person has to confirm, as the hosts say.
+      refused = "/hosts/#{host.id}/recreate" |> control(%{}) |> json_response(409)
+      assert %{"error" => %{"code" => "recreate_erases", "message" => message}} = refused
+      [shown] = for %{"recreate_erases" => erases} when erases != nil <- json_response(get(build_conn(), "/api/v1/infrastructure/hosts"), 200)["hosts"], do: erases
+      assert message == shown <> " Confirm it to recreate the host."
+      assert %{"host" => %{"recovery" => %{"step" => "recreate"}}} = ok!("/hosts/#{host.id}/recreate", %{confirmed: true})
       assert %{"error" => %{"code" => "no_machine"}} = "/hosts/#{machine["id"]}/restart" |> control(%{}) |> json_response(422)
       assert %{"error" => %{"code" => "unknown_host"}} = "/hosts/hst_none/recreate" |> control(%{}) |> json_response(422)
 

@@ -28,6 +28,12 @@
       "next_attempt_at": "2026-12-08T10:00:30Z"
     }
   },
+  "contents": {
+    "projects": [
+      {"name": "by-hand", "containers": 1},
+      {"name": "mayor-profile-staging", "containers": 2, "volumes": ["mayor-profile-staging_postgres_data", "mayor-profile-staging_redis_data"]}
+    ]
+  },
   "runs": [
     {"run_id": "run-starting", "starting": true, "runner_gone": false},
     {"run_id": "run-contract", "starting": false, "runner_gone": false},

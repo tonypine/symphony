@@ -152,6 +152,8 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
                }
              ] = hosts["hosts"]
 
+      assert [%{"last_report" => %{"contents" => %{"projects" => [%{"name" => "by-hand"}, %{"containers" => 2, "volumes" => [_postgres, _redis]}]}}}] = hosts["hosts"]
+
       odd_platform = put_in(report, ["machine", "vm_platform"], "virtualbox")
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_platform, credential) |> json_response(200)
       refute Map.has_key?(Store.read(fn -> Store.get(Host, host_id) end).last_report, "vm_platform")

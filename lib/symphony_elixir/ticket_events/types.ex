@@ -1472,6 +1472,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    "infrastructure.host_vm_kept" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, reason: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.pairing_code_minted" => %{
       writers: [:machine],
       run_kinds: [],

@@ -11,9 +11,13 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   - the VM's agent silent beyond the staleness window (`SymphonyElixir.RemoteRuns.Placement`'s)
     while the machine reports → restart, once per silence;
-  - still silent a boot window after that restart → recreate, once: the VM holds nothing to keep,
-    and the runs whose sandboxes it held are recorded as lost on the step's event, each ended with
+  - still silent a boot window after that restart → recreate, once, and only when nothing but runs
+    lives on the VM (`SymphonyElixir.Infrastructure.HostContents`), as its agent last said: the runs
+    whose sandboxes it held are recorded as lost on the step's event, each ended with
     a `run.finished` of outcome `lost` (`SymphonyElixir.RemoteRuns.Report.lost/2`) so its ticket goes on;
+  - something else lives there, or the agent never said what does → the VM is kept, once on its ledger
+    (`infrastructure.host_vm_kept`) and on the host (`recovery["kept"]`, what it holds), which reads
+    "Silent after restart" until it reports or a person acts;
   - then Symphony waits: the VM's agent reporting again, started after the step, ends the recovery.
   - The machine silent: nothing can act, and the host reads "Machine offline".
   - A step the machine's agent could not carry out comes back with its next report
@@ -42,14 +46,18 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   A host VM that never reported is given its first boot (cloud-init installs Docker and the agent)
   from when its row was made. Each step is the host's `recovery` field and an
   `infrastructure.host_vm_recovery` event; its end an `infrastructure.host_recovered` event. The
-  Director's Restart and Recreate go through the same `recover/5`, from the Director's moves
-  (`SymphonyElixir.DirectorMoves.recover_host/3`).
+  Director's Restart and Recreate go through the same `recover/6`, from the Director's moves
+  (`SymphonyElixir.DirectorMoves.recover_host/3`); a Recreate that erases more than runs is refused with
+  the sentence that names what (`{:recreate_erases, sentence}`), unless the person confirmed it. A recreate
+  the machine has not taken is withdrawn once the VM reports again: what came to live on it since stays.
+
+  A change of the VM's settings keeps its disk (it only grows), so it erases nothing.
   """
 
   require Logger
 
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVmSettings, OperatorSession, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Environment, Host, HostContents, HostVmSettings, OperatorSession, Secret, Store}
   alias SymphonyElixir.RemoteRuns.{Placement, Report, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -151,6 +159,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       applying_settings?(machine) -> :none
       not silent?(host, now) -> :none
       recovery == nil -> :restart
+      is_map_key(recovery, "kept") -> :none
       recovery["step"] == "restart" and seconds_since(recovery["at"], now) >= @boot_seconds -> :recreate
       true -> :none
     end
@@ -164,7 +173,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   @doc """
   The status a person reads for `host` (its `machine` for a host VM, nil otherwise): "Machine
-  offline" for a silent machine, and for a silent host VM of one; "Restart failed" or "Recreate
+  offline" for a silent machine, and for a silent host VM of one; "Silent after restart" for a host VM
+  kept because more than runs lives on it; "Restart failed" or "Recreate
   failed" when the machine's agent could not carry out the step; "Restarting host" or "Recreating
   host" while a recovery step waits; "Desktop held: " and what holds it, while the app of a QA pass that
   ended still runs on a host that reports; nil otherwise (its heartbeat says the rest).
@@ -175,6 +185,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   def status(host, %{} = machine, now) do
     cond do
       not reporting?(machine, now) and not reporting?(host, now) -> "Machine offline"
+      match?(%{"kept" => _contents}, Map.get(host, :recovery)) -> "Silent after restart"
       match?(%{"step" => "restart", "failed" => _error}, Map.get(host, :recovery)) -> "Restart failed"
       match?(%{"step" => "recreate", "failed" => _error}, Map.get(host, :recovery)) -> "Recreate failed"
       match?(%{"step" => "restart"}, Map.get(host, :recovery)) -> "Restarting host"
@@ -217,8 +228,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   @doc """
-  What machine `machine_id` reads of its host VM: its id and name, when it last reported, its status
-  and the run slots it holds. Nil before the machine has a host VM.
+  What machine `machine_id` reads of its host VM: its id and name, when it last reported, its status,
+  the run slots it holds and what a recreate of it would erase (`recreate_erases/1`). Nil before the machine has a
+  host VM.
   """
   @spec summary(String.t()) :: map() | nil
   def summary(machine_id) when is_binary(machine_id) do
@@ -228,9 +240,27 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
       host ->
         slots_used = get_in(host, [:last_report, "capacity", "slots_used"])
-        %{host_id: host.id, name: host.name, last_reported_at: host.last_reported_at, status: status(host), slots_used: slots_used}
+
+        %{
+          host_id: host.id,
+          name: host.name,
+          last_reported_at: host.last_reported_at,
+          status: status(host),
+          slots_used: slots_used,
+          recreate_erases: recreate_erases(host)
+        }
     end
   end
+
+  @doc """
+  The sentence that says what a recreate of host VM `host` erases beside its runs; nil for nothing, and
+  for a host with no machine, which nothing recreates.
+  """
+  @spec recreate_erases(Entity.record()) :: String.t() | nil
+  def recreate_erases(%{machine_id: machine_id} = host) when is_binary(machine_id), do: Store.read(fn -> erased_with(host) end)
+  def recreate_erases(_host), do: nil
+
+  defp erased_with(host), do: HostContents.recreate_erases(host, Store.where(Environment, :host_id, host.id))
 
   @doc """
   What machine `machine_id`'s page reads of its host VM's settings: the ones it has (`current`, nil
@@ -479,13 +509,21 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
           {:ok, :none, failed}
 
         step ->
-          {:ok, decided, events} = record_step(host, step, "symphony", reason(step, host, now), now)
+          {:ok, decided, events} = record_decision(host, step, step == :recreate && erased_with(host), now)
           {:ok, decided, failed ++ events}
       end
     else
       _nothing -> {:ok, :none, []}
     end
   end
+
+  # Symphony never erases by itself more than runs: it says what it kept the VM for.
+  defp record_decision(host, :recreate, erases, now) when is_binary(erases) do
+    {:ok, _host} = Store.update(Host, host.id, %{recovery: Map.put(host.recovery, "kept", erases)}, now)
+    {:ok, :none, [event("infrastructure.host_vm_kept", %{host_id: host.id, machine_id: host.machine_id, reason: erases}, now)]}
+  end
+
+  defp record_decision(host, step, _nothing_erased, now), do: record_step(host, step, "symphony", reason(step, host, now), now)
 
   # A failed command of the step the host waits on, not yet recorded: on the host and its ledger.
   defp record_failure(%{recovery: %{"step" => step} = recovery} = host, %{type: "vm." <> step, ok: false, error: error}, now)
@@ -500,17 +538,18 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @doc """
   Restarts or recreates host VM `host_id` (`step`) as `by` asks (`symphony` or `director`): the step
   on the host and its ledger, with `events` (the Director's `person.action`) in the same
-  transaction, then the command on its machine's stream.
+  transaction, then the command on its machine's stream. A recreate that erases more than runs needs
+  `confirmed?`: else it is refused, `{:recreate_erases, sentence}`.
   """
-  @spec recover(String.t(), step(), String.t(), DateTime.t(), [TicketEvents.Event.t()]) :: {:ok, Entity.record()} | {:error, term()}
-  def recover(host_id, step, by, %DateTime{} = now, events) when step in [:restart, :recreate] and by in ["symphony", "director"] do
+  @spec recover(String.t(), step(), String.t(), DateTime.t(), [TicketEvents.Event.t()], boolean()) :: {:ok, Entity.record()} | {:error, term()}
+  def recover(host_id, step, by, %DateTime{} = now, events, confirmed?) when step in [:restart, :recreate] and by in ["symphony", "director"] do
     reason = "The Director asked to #{step} the host."
 
     write =
       Store.write(fn ->
         case Store.get(Host, host_id) do
           nil -> {:error, {:unknown_host, host_id}}
-          %{machine_id: id} = host when is_binary(id) -> record_step(host, step, by, reason, now, events)
+          %{machine_id: id} = host when is_binary(id) -> record_asked(host, step, by, reason, now, events, confirmed?)
           _host -> {:error, :no_machine}
         end
       end)
@@ -519,6 +558,14 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       carry_out(host, step, reason, lost_run_ids)
       {:ok, host}
     end
+  end
+
+  defp record_asked(host, step, by, reason, now, events, confirmed?) do
+    erases = if step == :recreate, do: erased_with(host)
+
+    if erases != nil and not confirmed?,
+      do: {:error, {:recreate_erases, erases}},
+      else: record_step(host, step, by, Enum.join(List.wrap(reason) ++ List.wrap(erases), " "), now, events)
   end
 
   defp record_step(host, step, by, reason, now, events \\ []) do
@@ -557,6 +604,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @spec end_recovery(map(), String.t() | nil, DateTime.t()) :: {map(), [TicketEvents.Event.t()]}
   def end_recovery(%{recovery: %{"step" => step, "at" => at}} = host, agent_started_at, now) do
     if agent_started_at == nil or compare(agent_started_at, at) != :lt do
+      if step == "recreate", do: :ok = CommandStream.withdraw(host.machine_id, "vm.recreate")
       {%{recovery: nil}, [event("infrastructure.host_recovered", %{host_id: host.id, step: step}, now)]}
     else
       {%{}, []}

@@ -157,6 +157,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Host restart asked by Symphony", detail: "The host has not reported for 3 minutes while its machine does."}},
     {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}, [],
      %{title: "Host recreate failed", detail: "the cloud image: offline"}},
+    {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}, [],
+     %{title: "Host silent after its restart, and not recreated", detail: "symphony-host holds app (1 container)."}},
     {"infrastructure.host_recovered", %{host_id: "hst_2", step: "restart"}, [], %{title: "Host reporting again", detail: nil}},
     {"infrastructure.agent_update",
      %{
@@ -810,6 +812,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_added", %{host_id: "hst_2", machine_id: "hst_1", name: "symphony-host"}},
       {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
       {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
+      {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}},
       {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
       {"infrastructure.agent_update",
        %{

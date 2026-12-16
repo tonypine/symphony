@@ -331,13 +331,14 @@ type ClaudeCodePin struct {
 
 // HostVMSummary is the machine's host VM as Symphony sees it: its host, its status beside its
 // heartbeat ("Restarting host", "Recreating host"; empty when none), when its agent last reported
-// and the run slots it holds.
+// and the run slots it holds, and what a recreate would erase (empty for nothing but its runs).
 type HostVMSummary struct {
 	HostID         string `json:"host_id"`
 	Name           string `json:"name"`
 	Status         string `json:"status"`
 	LastReportedAt string `json:"last_reported_at"`
 	SlotsUsed      int    `json:"slots_used"`
+	RecreateErases string `json:"recreate_erases,omitempty"`
 }
 
 // Report sends one pass's report.

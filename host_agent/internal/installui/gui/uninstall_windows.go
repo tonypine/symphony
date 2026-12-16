@@ -14,7 +14,7 @@ func RunUninstall(flow *installui.UninstallFlow) {
 
 	const width, left = 420, 20
 	rowsMax := len(installui.UninstallSteps(true, nil))
-	height := int32(196 + 24*rowsMax)
+	height := int32(236 + 24*rowsMax)
 	w := newWindow("Symphony", width, height)
 	w.headingLabel("Remove Symphony agent", left, 16, width-2*left)
 	withVM := w.checkBox("Also remove the host VM", left, 58, width-2*left, func() { w.onRefresh() })
@@ -29,9 +29,9 @@ func RunUninstall(flow *installui.UninstallFlow) {
 		}
 		y += 24
 	}
-	problem := w.paragraph(left, y+8, width-2*left, 40, colorProblem)
-	result := w.label("", left, y+52, width-2*left, colorDone, 0)
-	buttons := y + 84
+	problem := w.paragraph(left, y+8, width-2*left, 80, colorProblem)
+	result := w.label("", left, y+92, width-2*left, colorDone, 0)
+	buttons := y + 124
 	closeWindow := func() {
 		if flow.View(checked(withVM)).CanClose {
 			cancel()
@@ -64,6 +64,9 @@ func RunUninstall(flow *installui.UninstallFlow) {
 				failure = step.Detail
 			}
 		}
+		if failure == "" {
+			failure = view.Warning
+		}
 		setText(problem, failure)
 		if view.Removed {
 			setText(result, "Symphony agent removed")
@@ -75,5 +78,6 @@ func RunUninstall(flow *installui.UninstallFlow) {
 		enable(closeButton, view.CanClose)
 	}
 	flow.Changed = w.refresh
+	go flow.LookAtHostVM(ctx)
 	w.open()
 }

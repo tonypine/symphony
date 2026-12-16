@@ -37,6 +37,7 @@
         "mayor-profile"
       ],
       "status": null,
+      "recreate_erases": null,
       "vm_settings_limits": null
     },
     {
@@ -67,6 +68,7 @@
       "updated_at": "2026-12-03T06:13:40Z",
       "repositories": [],
       "status": null,
+      "recreate_erases": null,
       "vm_settings_limits": null
     },
     {
@@ -103,6 +105,7 @@
         "mayor-profile"
       ],
       "status": null,
+      "recreate_erases": null,
       "vm_settings_limits": null
     },
     {
@@ -147,6 +150,7 @@
       "updated_at": "2026-12-03T06:14:50Z",
       "repositories": [],
       "status": null,
+      "recreate_erases": null,
       "vm_settings_limits": {
         "cpu_cores": {
           "min": 1,
@@ -199,6 +203,7 @@
       "updated_at": "2026-12-03T06:13:20Z",
       "repositories": [],
       "status": "Restarting host",
+      "recreate_erases": "symphony-host holds cycle-dev (2 containers, 1 volume). A recreate erases all of it, data included.",
       "vm_settings_limits": null
     }
   ]

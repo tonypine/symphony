@@ -150,14 +150,22 @@ func (s *symphony) settingsAnswer() string {
 }
 
 type docker struct {
-	ps   string
-	fail bool
+	ps string
+	// containers is what docker lists on the host outside Compose's own commands.
+	containers string
+	fail       bool
 	// hold, when set, keeps every command but ps waiting until it closes or its context ends, as
 	// an image pull that takes long.
 	hold chan struct{}
 }
 
 func (d *docker) run(ctx context.Context, _ string, args ...string) ([]byte, error) {
+	if args[0] == "ps" {
+		return []byte(d.containers), nil
+	}
+	if args[0] == "volume" {
+		return nil, nil
+	}
 	if args[3] == "ps" {
 		return []byte(d.ps), nil
 	}

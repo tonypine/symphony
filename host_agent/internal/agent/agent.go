@@ -123,6 +123,8 @@ type heartbeat struct {
 	known bool
 	// applying is the manifest a pass is applying now, empty between applies.
 	applying string
+	// contents is what the last pass saw on the host beside its runs, which every report says.
+	contents *manifest.HostContents
 	sentAt   time.Time
 }
 
@@ -440,7 +442,13 @@ type operatorReachable interface {
 
 // report sends a pass's report and keeps it as what the heartbeat repeats.
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
+	// A host without environments runs no containers.
+	contents := &manifest.HostContents{Projects: []manifest.ProjectContents{}}
+	if !a.EnvironmentsOff {
+		contents = hostContents(ctx, a.Docker)
+	}
 	a.heartbeat.mu.Lock()
+	a.heartbeat.contents = contents
 	a.heartbeat.last, a.heartbeat.known = report, true
 	a.heartbeat.mu.Unlock()
 	a.send(ctx, report)
@@ -450,6 +458,7 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.heartbeat.mu.Lock()
 	a.heartbeat.sentAt = time.Now()
+	report.Contents = a.heartbeat.contents
 	a.heartbeat.mu.Unlock()
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)

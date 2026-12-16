@@ -370,7 +370,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
 
       # The orchestrator's task that waits on the run.
       {:ok, _owner} = Registry.register(HostRun, "run-lost", nil)
-      {:ok, _host} = Infrastructure.recover_host_vm(host.id, :recreate, "director")
+      {:ok, _host} = Infrastructure.recover_host_vm(host.id, :recreate, "director", [], true)
 
       assert_receive {HostRun, "run-lost", {:ended, "lost", error}}, 5_000
       assert error =~ "was recreated"

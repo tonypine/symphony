@@ -350,7 +350,7 @@ func (v *VM) stage(name string, done, total int64) {
 }
 
 // Restart turns the VM off and starts it again: a silent guest may not shut down by itself, and
-// the VM holds nothing a hard stop loses.
+// a database on it recovers from a hard stop as from a power cut.
 func (v *VM) Restart(ctx context.Context) error {
 	script := fmt.Sprintf(`Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction SilentlyContinue
 Start-VM -Name %[1]s`, quote(v.Name))
@@ -361,8 +361,7 @@ Start-VM -Name %[1]s`, quote(v.Name))
 }
 
 // Recreate removes the VM and its disks and creates it again with userData and settings for owner:
-// the runs' work is pushed or in sandboxes Symphony recorded as lost. It replaces a VM made for
-// another enrolment as well.
+// Symphony asks for it only with nothing but runs on the VM, or once a person confirmed what it erases.
 func (v *VM) Recreate(ctx context.Context, userData string, settings Settings, owner Owner) error {
 	script := fmt.Sprintf(`Get-VM | Where-Object { $_.Name -eq %[1]s } | ForEach-Object {
   Stop-VM -VM $_ -TurnOff -Force -ErrorAction SilentlyContinue

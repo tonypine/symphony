@@ -30,9 +30,9 @@ func main() {
 		if copy, err := copyToTemp(self); err == nil && exec.Command(copy, installui.ArgUninstallCopy).Start() == nil {
 			return
 		}
-		gui.RunUninstall(&installui.UninstallFlow{Uninstall: installui.ElevatedUninstaller(self)})
+		gui.RunUninstall(&installui.UninstallFlow{Uninstall: installui.ElevatedUninstaller(self), Agent: installui.NewAgentPage().Snapshot})
 	case installui.ModeUninstallWindow:
-		gui.RunUninstall(&installui.UninstallFlow{Uninstall: installui.ElevatedUninstaller(self)})
+		gui.RunUninstall(&installui.UninstallFlow{Uninstall: installui.ElevatedUninstaller(self), Agent: installui.NewAgentPage().Snapshot})
 	default:
 		address, err := installer.ReadAddress(self)
 		if err != nil {

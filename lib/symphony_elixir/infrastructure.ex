@@ -46,6 +46,7 @@ defmodule SymphonyElixir.Infrastructure do
     HostManifest,
     HostReport,
     HostsListener,
+    HostContents,
     HostVm,
     OperatorKey,
     OperatorSession,
@@ -347,14 +348,20 @@ defmodule SymphonyElixir.Infrastructure do
   Restarts or recreates host VM `host_id` (`step`, `:restart` or `:recreate`) through its machine,
   as `by` (`symphony` or `director`) asks: recorded on the host and its ledger with `events` (the
   Director's `person.action`, `SymphonyElixir.DirectorMoves.recover_host/3`), then sent to the
-  machine's command stream.
+  machine's command stream. A recreate that erases more than the host's runs is refused with what
+  (`{:recreate_erases, sentence}`), unless `confirmed?`.
   """
-  @spec recover_host_vm(String.t(), HostVm.step(), String.t(), [Event.t()]) :: {:ok, record()} | error()
-  def recover_host_vm(host_id, step, by, events \\ []) when is_binary(host_id), do: HostVm.recover(host_id, step, by, now(), events)
+  @spec recover_host_vm(String.t(), HostVm.step(), String.t(), [Event.t()], boolean()) :: {:ok, record()} | error()
+  def recover_host_vm(host_id, step, by, events \\ [], confirmed? \\ false) when is_binary(host_id),
+    do: HostVm.recover(host_id, step, by, now(), events, confirmed?)
+
+  @doc "What a recreate of `host` would erase beside its runs, in a sentence; nil for nothing (`HostVm.recreate_erases/1`)."
+  @spec recreate_erases(record()) :: String.t() | nil
+  def recreate_erases(host) when is_map(host), do: HostVm.recreate_erases(host)
 
   @doc """
   The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
-  "Recreate failed", "Restarting host", "Recreating host", or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
+  "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
   """
   @spec host_status(record()) :: String.t() | nil
   def host_status(host) when is_map(host), do: HostVm.status(host)
@@ -862,6 +869,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:address_refused, reason}) when is_binary(reason), do: reason
   def refusal_message({:operator_session_refused, sentence}) when is_binary(sentence), do: sentence
   def refusal_message({:operator_key_failed, why}) when is_binary(why), do: "Symphony has no usable SSH key for its host VMs: #{why}"
+  def refusal_message({:recreate_erases, sentence}) when is_binary(sentence), do: "#{sentence} Confirm it to recreate the host."
   def refusal_message(:switch_running), do: "Symphony is still switching its address: wait for it to finish."
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
@@ -1709,6 +1717,7 @@ defmodule SymphonyElixir.Infrastructure do
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
          host_vm: HostVm.read_report(attr(report, :host_vm)),
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
+         contents: HostContents.read_report(attr(report, :contents)),
          host_commands: if(attr(report, :host_commands) == true, do: true),
          host_vm_command: HostVm.read_command(attr(report, :host_vm)),
          runs: runs(attr(report, :runs)),
@@ -1735,6 +1744,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
           |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))
+          |> put_present("contents", report.contents)
           |> put_present("host_commands", report.host_commands)
           |> put_present("runs", report.runs)
           |> put_present("unclosed_passes", report.unclosed_passes)

@@ -115,7 +115,7 @@ final class InfrastructurePageTests: XCTestCase {
         )
         XCTAssertEqual(offline.dot, .problem)
         // A step that failed will not proceed: a problem, never a step under way.
-        for failed in [InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed] {
+        for failed in [InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed, InfrastructurePage.silentAfterRestart] {
             let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: failed)
             XCTAssertEqual(row.dot, .problem, failed)
         }
@@ -127,6 +127,15 @@ final class InfrastructurePageTests: XCTestCase {
             XCTAssertEqual(row.dot, .working, working)
         }
         XCTAssertEqual(InfrastructurePage.HostRow(id: "h", name: "n", spec: nil, repositories: nil, trail: "", reporting: false).dot, .idle)
+        // Recreate… names what it erases beside the sandboxes, and confirms that; nothing more to name on a VM of runs only.
+        XCTAssertEqual(vm.recreateErases, "symphony-host holds cycle-dev (2 containers, 1 volume). A recreate erases all of it, data included.")
+        XCTAssertEqual(
+            vm.recreateConfirmation,
+            "Recreate the host VM from its image? The sandboxes on it are lost.\n\nsymphony-host holds cycle-dev (2 containers, 1 volume). A recreate erases all of it, data included."
+        )
+        XCTAssertEqual(vm.recreateConfirmTitle, "Erase and Recreate")
+        XCTAssertEqual(offline.recreateConfirmation, "Recreate the host VM from its image? The sandboxes on it are lost.")
+        XCTAssertEqual(offline.recreateConfirmTitle, "Recreate")
 
         // A host VM whose machine isn't in the read stays in its place.
         let orphan = InfrastructureHost(id: "v", name: "vm", accountID: "a", machineID: "gone")
@@ -172,7 +181,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(actingWhileSent, ["hst_01M8X7C", nil])
         XCTAssertNil(settings.actingHost)
         watch.cancel()
-        await settings.recreateHost("hst_01M8X7C")
+        await settings.recreateHost("hst_01M8X7C", erasing: true)
         XCTAssertEqual(
             requests.filter { $0.hasPrefix("POST") },
             [
@@ -183,7 +192,9 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 3)
         XCTAssertNil(settings.notice(for: "pac_owned"))
         XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").body.count, 0)
-        XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h").failurePrefix, "Couldn't recreate the host")
+        XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h", confirmed: false).body.count, 0)
+        XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h", confirmed: true).body["confirmed"] as? Bool, true)
+        XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h", confirmed: false).failurePrefix, "Couldn't recreate the host")
         XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").failurePrefix, "Couldn't restart the host")
     }
 

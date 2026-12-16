@@ -59,6 +59,9 @@ type Report struct {
 	// HostCommands says the agent runs a person's commands on the host (symphony host ssh); only a
 	// Linux host's sends it, and an agent from before it sends none.
 	HostCommands bool `json:"host_commands,omitempty"`
+	// Contents is what lives on the host beside its runs, which a recreate of it would erase; nil while
+	// the agent has not looked yet, and from an agent before it.
+	Contents *HostContents `json:"contents,omitempty"`
 	// Runs are the runs the host started, one per sandbox (its latest), each saying whether its
 	// runner is gone. Symphony ends a run whose runner is gone, and a run of the host it does not
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
@@ -81,6 +84,21 @@ type UnclosedPass struct {
 	HoldsDesktop bool     `json:"holds_desktop,omitempty"`
 	Programs     []string `json:"programs,omitempty"`
 	Detail       string   `json:"detail"`
+}
+
+// HostContents is what lives on a host beside its runs, by Compose project; Error says why it could not
+// be read, and what lives there is then not known.
+type HostContents struct {
+	Projects []ProjectContents `json:"projects"`
+	Error    string            `json:"error,omitempty"`
+}
+
+// ProjectContents is one Compose project's containers and named volumes, or those of one container or
+// volume outside any, under its own name.
+type ProjectContents struct {
+	Name       string   `json:"name"`
+	Containers int      `json:"containers"`
+	Volumes    []string `json:"volumes,omitempty"`
 }
 
 // The states of an UnclosedPass.

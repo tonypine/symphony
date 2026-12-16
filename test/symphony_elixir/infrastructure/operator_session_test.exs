@@ -133,7 +133,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     end
 
     report_machine!(context.machine)
-    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director")
+    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director", [], true)
     assert refusal("symphony-host") == "symphony-host (tony-mac) is being recreated: try again once it reports."
   end
 
@@ -206,7 +206,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     report = &report_started!(context.host_vm, &1, &2, credential)
     report.(old_access, seconds_from_now(-600))
 
-    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director")
+    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director", [], true)
     %{user_data: script} = host_vm!(context.machine)
     report_machine!(context.machine, %{"last_command" => %{"type" => "vm.recreate", "ok" => false, "error" => "removing the host VM: busy"}})
     # Still the agent from before, or one that does not say when it started.

@@ -236,6 +236,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var vmSettingsWanted: InfrastructureVMSettings?
     public var vmSettingsFailed: String?
     public var vmSettingsLimits: InfrastructureVMSettingsLimits?
+    /// What a Recreate of a host VM erases beside its sandboxes, in the engine's sentence; nil for nothing.
+    public var recreateErases: String?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
@@ -243,7 +245,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
         machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
-        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil
+        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, recreateErases: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -266,6 +268,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.vmSettingsWanted = vmSettingsWanted
         self.vmSettingsFailed = vmSettingsFailed
         self.vmSettingsLimits = vmSettingsLimits
+        self.recreateErases = recreateErases
     }
 
     /// A Windows PC or a Mac whose agent owns a host VM.
@@ -308,7 +311,8 @@ public struct InfrastructureHosts: Equatable {
                 diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:], kind: host.kind ?? "host",
                 machineID: host.machineId, status: host.status, hostVMState: host.lastReport?.hostVm?.state,
                 vmSettings: host.vmSettings?.settings, vmSettingsWanted: host.vmSettingsChange?.wanted?.settings,
-                vmSettingsFailed: host.vmSettingsChange?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits
+                vmSettingsFailed: host.vmSettingsChange?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
+                recreateErases: host.recreateErases
             )
         })
     }
@@ -378,6 +382,7 @@ public struct InfrastructureHosts: Equatable {
             let vmSettings: Settings?
             let vmSettingsChange: SettingsChange?
             let vmSettingsLimits: Limits?
+            let recreateErases: String?
         }
 
         let hosts: [Host]?
@@ -445,8 +450,9 @@ public enum InfrastructureControl: Equatable {
     case saveEnvironment(InfrastructureEnvironmentSave)
     /// Has the machine restart its host VM, a Director move the host's ledger records.
     case restartHost(hostID: String)
-    /// Has the machine recreate its host VM from its image; the sandboxes on it are lost.
-    case recreateHost(hostID: String)
+    /// Has the machine recreate its host VM from its image; the sandboxes on it are lost. `confirmed` says the person
+    /// confirmed what else it erases: the engine refuses it without.
+    case recreateHost(hostID: String, confirmed: Bool)
     /// Stores the one credential hosts pull the private run image with: kept in Symphony's store, never read back.
     case setImagePullCredential(username: String, token: String)
     /// Starts Connect Claude: Symphony runs Claude Code's own login and answers its id and the sign-in address.
@@ -473,7 +479,7 @@ public enum InfrastructureControl: Equatable {
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case .saveEnvironment: Self.prefix + "environments"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
-        case let .recreateHost(id): Self.prefix + "hosts/\(id)/recreate"
+        case let .recreateHost(id, _): Self.prefix + "hosts/\(id)/recreate"
         case .setImagePullCredential: Self.prefix + "image_pull_credential"
         case .startClaudeLogin: Self.prefix + "claude/login"
         case let .submitClaudeLoginCode(loginID, _): Self.prefix + "claude/login/\(loginID)/code"
@@ -499,7 +505,9 @@ public enum InfrastructureControl: Equatable {
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
         case let .saveEnvironment(save):
             return save.draft.body(savedBy: save.savedBy)
-        case .restartHost, .recreateHost, .startClaudeLogin, .disconnectClaude, .networkChanged:
+        case let .recreateHost(_, confirmed):
+            return confirmed ? ["confirmed": true] : [:]
+        case .restartHost, .startClaudeLogin, .disconnectClaude, .networkChanged:
             return [:]
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]

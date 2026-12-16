@@ -249,6 +249,18 @@ os.execv(sys.argv[2], sys.argv[2:])' "$work/host-command.pid" "$release/bin/symp
   log "stage passed: commands on the host"
 }
 
+# What lives on the host beside its runs: a volume made by hand is in the agent's report, as what a
+# recreate would erase, and a ticket's sandbox never is (checked again with one running).
+host_contents() {
+  log "stage: what lives on the host"
+  sudo docker volume create e2e-by-hand >/dev/null
+  held='[.hosts[].last_report.contents? // empty | .projects[]?.name]'
+  for _ in $(seq 60); do curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e "$held | index(\"e2e-by-hand\") != null" >/dev/null && break; sleep 1; done
+  curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e "($held | index(\"e2e-by-hand\") != null) and ($held | all(startswith(\"symphony-sbx-\") | not))" >/dev/null \
+    || { log "STAGE FAILED: what lives on the host"; curl -fsS "$engine/api/v1/infrastructure/hosts" | jq '[.hosts[].last_report.contents?]' >&2; exit 1; }
+  log "stage passed: what lives on the host"
+}
+
 teardown() {
   work="$1"
   mkdir -p "$work/logs"
@@ -277,6 +289,7 @@ teardown() {
   fi
   monitors="$(pgrep -a -f 'ip monitor address route' || true)"
   sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
+  sudo docker volume rm e2e-by-hand >/dev/null 2>&1 || true
   left="$(sandboxes_left)"
   sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent
   if [ -n "$left" ]; then
@@ -420,6 +433,7 @@ YAML
     || { log "the host did not enrol:"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   log "host enrolled"
   host_commands
+  host_contents
 
   # 5. The ticket, stage by stage.
   ticket="$(control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"Mark the greeting as changed\",\"ask\":\"Add a comment to greet.sh saying the scripted agent changed it.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier)"
@@ -435,6 +449,7 @@ YAML
     || { log "STAGE FAILED: the scripted model failed a request (a {{cwd}} with no working directory)"; exit 1; }
   $requests refused "$work/logs/model-requests.jsonl" 1 \
     || { log "STAGE FAILED: the protected edit refused (the Write of .github/workflows/greet.yml was not denied by its permission rule)"; exit 1; }
+  host_contents
   sandbox="$(sudo docker ps --filter label=symphony.ticket --format '{{.Names}}' | head -1)"
   cwd="$(jq -r 'select(.reply == 1) | .cwd // empty' "$work/logs/model-requests.jsonl" | head -1)"
   [ -n "$sandbox" ] && [ -n "$cwd" ] && ! sudo docker exec "$sandbox" test -e "$cwd/.github/workflows/greet.yml" \

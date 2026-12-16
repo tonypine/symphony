@@ -3,6 +3,8 @@ package installui
 import (
 	"context"
 	"sync"
+
+	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
 // Uninstaller runs the uninstall as administrator, removing the host VM too when withVM, telling
@@ -12,6 +14,8 @@ type Uninstaller func(ctx context.Context, withVM bool, report func(Event)) erro
 // UninstallFlow is the uninstall window's state: the host VM stays unless the person ticks it.
 type UninstallFlow struct {
 	Uninstall Uninstaller
+	// Agent is the installed agent's status, which says what the host VM's removal erases.
+	Agent func(ctx context.Context) (*status.Snapshot, error)
 	// Changed is called, from any goroutine, when View changes.
 	Changed func()
 
@@ -21,6 +25,27 @@ type UninstallFlow struct {
 	events  []Event
 	err     error
 	removed bool
+	erases  string
+}
+
+// unknownOnVM is what the removal erases while no one said what lives on the host VM.
+const unknownOnVM = "The host VM may hold an environment's data: what lives on it is not known. Removing it erases all of it."
+
+// LookAtHostVM reads what the host VM's removal erases, before the agent that knows is removed.
+func (f *UninstallFlow) LookAtHostVM(ctx context.Context) {
+	erases := unknownOnVM
+	if snapshot, err := f.Agent(ctx); err == nil {
+		switch {
+		case !snapshot.VM.Exists:
+			erases = ""
+		case snapshot.HostVM != nil:
+			erases = snapshot.HostVM.RecreateErases
+		}
+	}
+	f.mu.Lock()
+	f.erases = erases
+	f.mu.Unlock()
+	f.changed()
 }
 
 // UninstallView is what the uninstall window shows now.
@@ -28,7 +53,10 @@ type UninstallView struct {
 	Steps []Step
 	// ChoiceOpen: the "Also remove the host VM" box can change (nothing ran, or it failed).
 	ChoiceOpen bool
-	// Action is the main button: "Remove", "Retry" or none.
+	// Warning is what the removal erases for good, with the VM ticked and something living on it: the
+	// main button then says Erase.
+	Warning string
+	// Action is the main button: "Remove", "Erase", "Retry" or none.
 	Action   string
 	CanClose bool
 	Removed  bool
@@ -84,6 +112,9 @@ func (f *UninstallFlow) View(withVM bool) UninstallView {
 		view.Action, view.ChoiceOpen = "Retry", true
 	default:
 		view.Action, view.ChoiceOpen = "Remove", true
+		if withVM && f.erases != "" {
+			view.Action, view.Warning = "Erase", f.erases
+		}
 	}
 	return view
 }
