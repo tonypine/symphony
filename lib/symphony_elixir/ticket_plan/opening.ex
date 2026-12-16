@@ -51,7 +51,8 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   ones it does: a place or a param the client does not declare, no place at all of a client that
   declares some, and a fixture folder that is not in the repository (`folders` lists a directory's on
   the base branch, nil when it cannot) and that the check does not say the change adds (`walked_on`). A
-  check of `kept_ids` may go without a place: it was written before its client had any.
+  check of `kept_ids` may go without a place, as it was written before its client had any, and so may a
+  design check.
   """
   @spec unknown_starts([map()], [String.t()], (map() -> [client()]), (String.t() -> [String.t()] | nil)) :: [String.t()]
   def unknown_starts(checks, kept_ids, clients, folders) do
@@ -68,6 +69,9 @@ defmodule SymphonyElixir.TicketPlan.Opening do
       {:error, reason} -> ["check #{check.id}'s `setting.place`: #{reason}"]
     end
   end
+
+  # The design check opens each screen it judges by itself: it starts from none.
+  defp unknown_place(%{type: "design_match"}, _setting, _product, _kept_ids), do: []
 
   defp unknown_place(check, _setting, product, kept_ids) do
     places = Places.declared(product)

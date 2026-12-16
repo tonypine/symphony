@@ -1915,6 +1915,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert prompts["walk_1"] =~ "You drive mac-app on macos, through the `ui_*` tools, which its macos-appium adapter answers."
       assert prompts["walk_1"] =~ "- `ticket`: A ticket (params `id`: such as `SHOP-1`)"
       assert prompts["design_check"] =~ "You drive mac-app on macos"
+      assert prompts["plan"] =~ "The app's places, which a brief's `where` names as `ui_open` opens them:\n  - `ticket`: A ticket"
       assert prompts["plan"] =~ ~s(place: `ticket` {"id":"SHOP-410"} \(Symphony opens it before the session\))
     end
 

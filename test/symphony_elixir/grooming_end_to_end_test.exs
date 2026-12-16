@@ -151,7 +151,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
             "setting" => %{
               "source" => "fixture",
               "fixture" => "macos/Tests/Fixtures/director-app",
-              "page" => %{"view" => "tickets"},
+              "place" => %{"name" => "tickets"},
               "window" => %{"width" => 2560, "height" => 1440},
               "appearance" => "dark"
             },

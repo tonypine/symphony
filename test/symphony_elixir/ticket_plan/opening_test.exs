@@ -42,6 +42,7 @@ defmodule SymphonyElixir.TicketPlan.OpeningTest do
   test "what is not asked: a place of a check kept from before, one of a client with none, a folder the change adds or no one could list" do
     assert unknown(%{page: %{view: "home"}, fixture: "fixtures/gone"}, %{}, app(), ["c1"]) == []
     assert unknown(%{page: %{view: "home"}}, %{}, app([])) == []
+    assert unknown(%{window: nil}, %{type: "design_match"}) == []
     added = %{walked_on: [%{path: "fixtures/gone/state.json", holds: "added"}]}
     assert unknown(%{place: %{name: "home"}, fixture: "fixtures/gone"}, added) == []
     checks = [%{id: "c1", setting: %{place: %{name: "home"}, fixture: "fixtures/gone"}}]

@@ -2054,12 +2054,19 @@ defmodule SymphonyElixir.QaAgent.Steps do
         "\"QA names\" in the screen rules below):",
       PlanFacts.fixtures(state.facts.worktree),
       state.services.pages_text(state.job),
+      plan_places(state.job),
       PlanFacts.gallery(gallery),
       gallery_to_judge(gallery)
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
   end
+
+  defp plan_places(%{app: %{places: places}}) when places != %{} do
+    "- The app's places, which a brief's `where` names as `ui_open` opens them:\n" <> Enum.map_join(Places.describe_all(places), "\n", &"  - #{&1}")
+  end
+
+  defp plan_places(_job), do: ""
 
   defp gallery_to_judge({:ok, %{"no_base" => why}}) do
     "- The design check: Symphony draws the Gallery from the change's app and hands the design check every picture: there is no base to " <>
