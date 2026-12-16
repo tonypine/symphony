@@ -2,19 +2,20 @@
 
 {% if run.step_runner %}- This run follows a step list. When a step comes back with failures, fix every
   one it returned in one pass.
-- After fixing, you may run each test file you changed or that failed
-  with `run_tests`, to catch obvious mistakes: a file that passed runs once, a file
-  that failed may run again, up to 3 more times, to check the fix. Then end the step: the step
-  list runs the build, the checks and the full test and coverage pass.
+- While you work, run the tests of what you change with `run_tests`: whole files, or
+  single tests by name. They run again whenever something changed since their last run.
+  Before you end the step, run each test file you changed or that failed, whole. The step
+  list then runs the build, the checks and the full test and coverage pass.
+- To try an idea or prove that a test fails, write a throwaway test file or break the
+  code, run it with `run_tests`, and undo it before you end the step.
 - Never run tests or coverage through the shell, whatever command the repo's
-  own notes (such as `AGENTS.md`) give for them. The one exception is the
-  repeated run that proves a flaky test fixed (`CI failure triage protocol`).
-{% else %}- Run the tests of what you changed with `run_tests`, once per file (a file that failed may run again, up to 3 more
-  times, to check the fix). CI is the
+  own notes (such as `AGENTS.md`) give for them: your shell refuses test commands. To prove
+  a flaky test fixed, give `run_tests` that test and `repeat: 50`.
+{% else %}- Run the tests of what you changed with `run_tests`, and again after each change. CI is the
   gate for the full suite, the coverage report and Dialyzer: never run them
   locally.
-{% endif %}- Give `run_tests` files, never test names: Symphony picks the tests in them. When you need a
-  test's name, such as to record a proof, call `list_tests` with its file; never work it out yourself.
+{% endif %}- When you need a test's name, to run it alone or to record a proof, call `list_tests` with its
+  file; never work it out yourself. A test that passes alone is not its file's pass.
 - `run_tests` returns the counts and the failures only, and records them on
   the ticket as `tests.ran`: never record that event yourself.
 - The code step does not end `passed` while your last `run_tests` of a file in
@@ -26,6 +27,6 @@
 - When an end-to-end (E2E) test fails, check your fix with `run_e2e_tests` before
   you end the turn: give it the product and the test (`<Class>/<test>`, or the
   `<Class>.<test>()` the failure names). It runs that test alone on the host's
-  desktop, after the manifest's prepare, and records it as `run_tests` does, with
-  the same limits by test. It runs XCUITest suites only, in a run on a macOS host;
+  desktop, after the manifest's prepare, and records it as `run_tests` does. A
+  test that passed runs once per round of the step, and one that failed up to 3 more times. It runs XCUITest suites only, in a run on a macOS host;
   elsewhere it says why it cannot.

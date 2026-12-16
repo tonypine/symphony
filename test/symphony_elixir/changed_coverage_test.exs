@@ -407,7 +407,9 @@ defmodule SymphonyElixir.ChangedCoverageTest do
       assert_received {:save_failed, [@foo_12]}
       refute_received {:coverage, _modules, _exports}
 
-      assert [_running, failure] = infos()
+      assert [_running, failure, result] = infos()
+      # `bar_test.exs:7` passed alone: one failure is left, and both files ran whole.
+      assert result == "the result\nran: every test file\n5 tests, 1 failure"
       assert failure == "failed again, alone:\n  1) test fails (SymphonyElixir.FooTest)\n     #{@foo_12}\n     Assertion with == failed"
     end
 
@@ -431,7 +433,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
       assert {:error, "1 test(s) fail: #{@foo_12}." <> _rest} = ChangedCoverage.run([], deps(%{run_parts: run_parts(outputs)}))
       assert_received {:save_failed, [@foo_12]}
-      assert "failed again, alone:\n** (CompileError) test/symphony_elixir/foo_test.exs:3" in infos()
+      assert "run again, alone, the 1 failed test(s) did not all end (exit status 1), so each stays failed:\n** (CompileError) test/symphony_elixir/foo_test.exs:3" in infos()
     end
 
     test "is not run again when its part stopped at --max-failures, which left tests that never ran" do
@@ -542,7 +544,8 @@ defmodule SymphonyElixir.ChangedCoverageTest do
       assert_received {:run_parts, [{"failed-first", [@foo_12, @foo_30]}], []}
       refute_received {:run_parts, _parts, _modules}
       assert_received {:save_failed, [@foo_30]}
-      assert [_first, "  1) test fails (SymphonyElixir.FooTest)\n     #{@foo_30}\n     Assertion with == failed"] = infos()
+      assert [_first, failure, "the result\n5 tests, 1 failure"] = infos()
+      assert failure == "failed again:\n  1) test fails (SymphonyElixir.FooTest)\n     #{@foo_30}\n     Assertion with == failed"
     end
 
     test "stay recorded when their run names no failure" do
@@ -553,7 +556,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
                ChangedCoverage.run([], deps(%{failed_tests: failed_tests, run_parts: run_parts(outputs)}))
 
       assert_received {:save_failed, [@foo_12]}
-      assert "** (Mix) Could not compile" in infos()
+      assert "failed again:\n** (Mix) Could not compile" in infos()
     end
   end
 
@@ -600,18 +603,127 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     assert ChangedCoverage.failures("3 tests, 0 failures\n") == []
   end
 
+  describe "a run that fails reads as ExUnit's own text" do
+    alias SymphonyElixir.TestRunner.ExUnit, as: Reader
+
+    @bar "test/symphony_elixir/bar_test.exs"
+    @foo "test/symphony_elixir/foo_test.exs"
+
+    # The run's output as `run_tests` reads it: each file it reached, and the results.
+    defp read(outputs, opts \\ [], overrides \\ %{}) do
+      weights = fn -> %{@bar => 12.0, @foo => 9.5} end
+      assert {:error, message} = ChangedCoverage.run(opts, deps(Map.merge(%{weights: weights, run_parts: run_parts(outputs)}, overrides)))
+      output = Enum.map_join(infos(), &"cover.changed: #{&1}\n") <> "** (Mix) cover.changed: #{message}\n"
+      finished = %{output: output, exit_status: 1}
+      assert {:ok, {counts, failures, _duration}} = Reader.read_results(finished)
+      %{counts: counts, failed: Enum.map(failures, & &1.location), reached: Map.new([@bar, @foo], &{&1, Reader.reached(finished, &1)}), failures: failures}
+    end
+
+    test "a test that failed again alone, with the counts and the files of every part, also with :all" do
+      outputs = %{"part-2" => {2, failed_output([@foo_12])}, "retry" => {2, failed_output([@foo_12])}}
+
+      assert %{counts: counts, failed: [@foo_12], reached: reached, failures: [failure]} = read(outputs)
+      assert %{passed: 6, failed: 1} = counts
+      assert reached == %{@bar => :all, @foo => :all}
+      assert %{test: "test fails (SymphonyElixir.FooTest)", lines: ["Assertion with == failed"]} = failure
+      all = read(%{"part-1" => outputs["part-2"], "retry" => outputs["retry"]}, all: true, parts: 2)
+      assert %{counts: %{passed: 6, failed: 1}, failed: [@foo_12]} = all
+    end
+
+    test "a part that ended without its tests is one failure at the file that stopped it; another part's files ran" do
+      output = """
+          warning: unused variable
+          └─ #{@foo}:2
+          error: undefined function nope/0
+          └─ #{@bar}:4:5: BarTest
+
+      == Compilation error in file #{@bar} ==
+      ** (CompileError) #{@bar}: cannot compile module BarTest
+      """
+
+      none = %{file?: false, tests: []}
+      assert %{counts: counts, failed: [place], reached: reached, failures: [failure]} = read(%{"part-1" => {1, output}})
+      assert %{passed: 2, failed: 1} = counts
+      assert %{@bar => ^none, @foo => %{file?: true}} = reached
+      assert place == @bar <> ":4"
+      assert failure.test == "part-1 ended with exit status 1 before its tests: none of its 1 test file(s) ran"
+      assert ["error: undefined function nope/0", "** (CompileError)" <> _file] = failure.lines
+
+      # One that gives its line, one that gives none, and an end that names no test file.
+      assert %{failed: [@bar <> ":3"]} = read(%{"part-1" => {1, "** (SyntaxError) invalid syntax found on #{@bar}:3:1\n"}})
+      assert %{failed: [@bar <> ":1"]} = read(%{"part-1" => {1, "** (CompileError) #{@bar}: no\n"}})
+      assert %{failed: [nil], failures: [%{lines: ["killed"]}]} = read(%{"part-1" => {137, "killed\n"}})
+    end
+
+    test "a retry that ended without its tests keeps what failed beside the others" do
+      outputs = %{"part-2" => {2, failed_output([@foo_12])}, "retry" => {1, "** (CompileError) #{@foo}:3\n"}}
+      assert %{counts: %{passed: 6, failed: 1}, failed: [@foo_12]} = read(outputs)
+    end
+
+    test "a retry that stops at --max-failures, crashes or leaves a test unrun keeps every one of them failed, with its first failure" do
+      specs = for line <- 11..14, do: "#{@foo}:#{line}"
+      first = {2, String.replace(failed_output(specs), "5 tests", "18 tests")}
+      again = specs |> Enum.take(2) |> failed_output() |> String.replace("Assertion with ==", "Second")
+
+      for retry <- [
+            {2, again <> "--max-failures reached, aborting test suite\n"},
+            {137, again |> String.split("Finished in") |> hd()},
+            {2, String.replace(again, "5 tests", "3 tests")}
+          ] do
+        result = read(%{"part-2" => first, "retry" => retry})
+        assert_received {:save_failed, ^specs}
+        assert %{counts: %{failed: 4, passed: 16}, failed: ^specs, reached: %{@bar => :all, @foo => :all}} = result
+        assert Enum.all?(result.failures, &(&1.lines == ["Assertion with == failed"]))
+      end
+    end
+
+    test "a first run of last time's failures that stops early forgets none of them" do
+      specs = for line <- 11..14, do: "#{@foo}:#{line}"
+      [first | _later] = specs
+      stopped = failed_output([first], "--max-failures reached, aborting test suite\n")
+
+      assert {:error, message} = ChangedCoverage.run([], deps(%{failed_tests: fn -> specs end, run_parts: run_parts(%{"failed-first" => {2, stopped}})}))
+      assert message =~ "1 of the 4 test(s) that failed last time still fail: #{first}. That run stopped before its end, so all 4 run first again."
+      assert_received {:save_failed, ^specs}
+    end
+
+    test "a part that stopped at --max-failures ran none of its files whole; a setup_all failure has its file" do
+      none = %{file?: false, tests: []}
+      stopped = {2, failed_output([@foo_12], "--max-failures reached, aborting test suite\n")}
+      assert %{failed: [@foo_12], reached: %{@foo => ^none, @bar => %{file?: true}}} = read(%{"part-2" => stopped})
+
+      setup_all = "  1) BarTest: failure on setup_all callback, all tests have been invalidated\n     ** (RuntimeError) boom\n     stacktrace:\n       #{@bar}:5: BarTest.__ex_unit_setup_all/1\n\n"
+      assert %{failed: [@bar <> ":5"], reached: %{@foo => :all}} = read(%{"part-1" => {2, setup_all <> "Finished in 0.1 seconds\n3 tests, 0 failures, 3 invalid\n"}})
+    end
+
+    test "when a test that failed last time still fails, no file ran whole" do
+      none = %{file?: false, tests: []}
+      output = String.replace(failed_output([@foo_12]), "1 failures", "1 failure (3 excluded)")
+      result = read(%{"failed-first" => {2, output}}, [], %{failed_tests: fn -> [@foo_12] end})
+      # The tests this first run leaves out are neither skipped nor excluded.
+      assert %{failed: [@foo_12], reached: reached, counts: %{failed: 1, excluded: 0}} = result
+      assert reached == %{@bar => none, @foo => none}
+    end
+
+    test "a summary of more failures than are printed reaches no file for certain" do
+      finished = %{output: "ran: every test file\n" <> String.replace(failed_output([@foo_12]), "1 failures", "2 failures"), exit_status: 1}
+      assert Reader.reached(finished, @bar) == %{file?: false, tests: []}
+    end
+  end
+
   describe "failure_text/1" do
     test "keeps the numbered failures, without the lines before, the progress dots and the summary" do
       assert ChangedCoverage.failure_text(failed_output(["test/a_test.exs:3"])) == "  1) test fails (SymphonyElixir.FooTest)\n     test/a_test.exs:3\n     Assertion with == failed"
     end
 
-    test "keeps at most 400 lines" do
+    test "keeps every failure, each at most 40 lines" do
       specs = for line <- 1..150, do: "test/a_test.exs:#{line}"
-      text = ChangedCoverage.failure_text(failed_output(specs))
+      long = specs |> failed_output() |> String.replace("     Assertion with == failed\n", Enum.map_join(1..60, &"     line #{&1}\n"))
+      text = ChangedCoverage.failure_text(long)
 
-      assert length(String.split(text, "\n")) == 399
-      assert text =~ "test/a_test.exs:100\n"
-      refute text =~ "test/a_test.exs:101\n"
+      assert length(String.split(text, "\n")) == 150 * 40
+      for spec <- specs, do: assert(text =~ spec <> "\n")
+      refute text =~ "line 39"
     end
 
     test "is the end of an output with no numbered failure" do

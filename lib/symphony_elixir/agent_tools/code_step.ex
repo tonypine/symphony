@@ -20,7 +20,7 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
 
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.{Config, TicketEvents, WorkspaceHead}
-  alias SymphonyElixir.Runner.ReportBuffer
+  alias SymphonyElixir.Runner.{ReportBuffer, SecretRedaction}
 
   @code_step "code"
 
@@ -82,6 +82,29 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
     end
   end
 
+  @typedoc "A command that did not pass: its runner's or suite's name, why, and the last lines it printed."
+  @type command_error :: %{
+          required(:runner) => String.t(),
+          required(:reason) => String.t(),
+          required(:lines) => [String.t()],
+          optional(atom()) => term()
+        }
+
+  # What a `tests.ran` keeps of why its commands failed or gave no result (`SymphonyElixir.TicketEvents.Types`).
+  @command_error_lines 20
+  @command_error_line_max 500
+
+  @doc "Why each command of `errors` failed or gave no result, and the end of what it printed, as a `tests.ran` keeps them (`command_errors`)."
+  @spec command_errors([command_error()]) :: [String.t()]
+  def command_errors(errors) do
+    kept = div(@command_error_lines, max(length(errors), 1))
+
+    errors
+    |> Enum.flat_map(&["#{&1.runner}: #{&1.reason}" | Enum.take(&1.lines, -max(kept - 1, 0))])
+    |> Enum.take(@command_error_lines)
+    |> Enum.map(&SecretRedaction.first_characters(&1, @command_error_line_max))
+  end
+
   @doc """
   The events of `type` the session `context`'s run recorded in the current round of its `code`
   step (see the moduledoc), oldest first, each with its `payload` (atom keys).
@@ -98,11 +121,12 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
   def round_events(context, ticket, type), do: recorded_this_round(ticket.issue_id, Map.get(context, :run_id), type)
 
   @doc """
-  Whether the `tests.ran` `event` failed `file`: the file is among its `failed_files`, or the run's
-  coverage check of what changed failed (`coverage_gap`), which fails every file it ran.
+  Whether `file` did not pass in the `tests.ran` `event`: it is among its `failed_files` or
+  `files_without_result`, or the run's coverage check of what changed failed (`coverage_gap`), which
+  fails every file it ran.
   """
   @spec failed_in?(map(), String.t()) :: boolean()
-  def failed_in?(%{payload: payload}, file), do: file in Map.get(payload, :failed_files, []) or Map.get(payload, :coverage_gap, []) != []
+  def failed_in?(%{payload: payload}, file), do: file in Map.get(payload, :failed_files, []) or file in Map.get(payload, :files_without_result, []) or Map.get(payload, :coverage_gap, []) != []
 
   defp code_step_report?(report), do: report["type"] == "step.started" and get_in(report, ["payload", "step_id"]) == @code_step
 

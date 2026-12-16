@@ -16,6 +16,9 @@ defmodule SymphonyElixir.Runner.Walk do
       a session whose tools the runner serves (`SymphonyElixir.Runner.Mcp`). The session id is
       reported as an `agent.event` of kind `session`, so a later run of the ticket resumes it
       (`spec.session.resume_id`); each turn resumes the run's last session.
+    * The agent's shell refuses the repository's test commands, which its `run_tests` runs
+      (`SymphonyElixir.Runner.TestCommandWrappers`); each refusal is reported as an `agent.event` of
+      kind `test_command_refused` whose text is the command.
     * A question (a machine step's, or the agent's through the question tool) blocks the walk until
       its answer comes down the control socket (`SymphonyElixir.Runner.Answers`). The step then
       resumes as the answer says.
@@ -65,8 +68,9 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
   alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
-  alias SymphonyElixir.Runner.{SecretRedaction, UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
+  alias SymphonyElixir.TestRunner.TestCommands
   alias SymphonyElixir.UsageLimit
 
   @session_event_kind "session"
@@ -749,6 +753,7 @@ defmodule SymphonyElixir.Runner.Walk do
         ),
         context.session_options
       )
+      |> with_test_command_wrappers(context)
 
     {corrections, from_spec} = corrections(context)
     # Symphony hears the run took the answers that resume it only now: the turn already read the
@@ -781,8 +786,44 @@ defmodule SymphonyElixir.Runner.Walk do
              do: {:ok, %{context | session_id: last_session_id(context.session_id)}, Enum.uniq(asked_questions([]) ++ PhaseSteps.taken_back_questions(corrections))}
       after
         harness.stop_session(session)
+        record_refused_test_commands(context)
       end
     end
+  end
+
+  # An agent that has `run_tests` runs no test in its shell: the repository's test commands are
+  # refused there (`TestCommandWrappers`). The runner's own commands never get this environment.
+  defp with_test_command_wrappers(session_options, context) do
+    commands = if session_options[:tool_scope] == nil, do: test_commands(context.manifest), else: []
+
+    with [_ | _] <- commands, :ok <- TestCommandWrappers.place(test_command_wrappers(context), commands, context.workspace) do
+      env = TestCommandWrappers.session_env(test_command_wrappers(context), System.get_env("PATH", ""))
+      Keyword.update(session_options, :extra_env, env, &Map.merge(&1, env))
+    else
+      [] ->
+        session_options
+
+      {:error, why} ->
+        report_agent_event("test_commands_not_wrapped", "The agent's shell refuses no test command in this turn: its wrappers could not be written (#{why}).", context)
+        session_options
+    end
+  end
+
+  defp test_commands(%RepoManifest{toolchains: [toolchain | _rest]}), do: TestCommands.list(toolchain)
+  defp test_commands(%RepoManifest{toolchains: []}), do: []
+
+  defp test_command_wrappers(context), do: Path.join(context.answer_dir, "test-commands")
+
+  # Each test command the agent's shell refused, on the ticket as it happened.
+  defp record_refused_test_commands(context) do
+    refused = context |> test_command_wrappers() |> TestCommandWrappers.take_refusals()
+    Enum.each(refused, &report_agent_event("test_command_refused", &1, context))
+  end
+
+  defp report_agent_event(kind, text, context) do
+    payload = %{run_id: context.run_id, kind: kind, text: SecretRedaction.first_characters(text, @error_max)}
+    _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
+    :ok
   end
 
   # The answers the person changed after the walk went on from them, which open this turn: the ones
@@ -881,6 +922,7 @@ defmodule SymphonyElixir.Runner.Walk do
     do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file | Transcript.row_keys()])), context)
 
   defp report_update(%{event: :tool_result, payload: %{params: %{text: text} = params}} = update, _owner, context) when is_binary(text) do
+    record_refused_test_commands(context)
     fields = %{text: SecretRedaction.first_characters(text, @activity_text_max)}
     report_activity(update, if(Map.get(params, :failed) == true, do: Map.put(fields, :failed, true), else: fields), context)
   end

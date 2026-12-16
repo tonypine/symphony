@@ -54,8 +54,21 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
     assert {:ok, %{select: [], tests: [_benchmark, _example]}} = GoTest.tests_in("c_test.go", "func BenchmarkC(b *testing.B) {}\nfunc ExampleD() {}\n")
     assert GoTest.tests_in("helper_test.go", "package foo\n\nfunc helper() {}\n") == {:ok, %{select: [], tests: []}}
     # A suite's methods are run by a function of another file; a file that does not parse may hold anything.
-    assert GoTest.tests_in("suite_test.go", "func (s *Suite) TestA() {}\n") == :unknown
+    assert {:ok, %{select: :unknown, tests: [%{name: "TestSuite"}], left_out: [left_out]}} = GoTest.tests_in("suite_test.go", "func (s *Suite) TestA() {}\nfunc TestSuite(t *testing.T) {}\n")
+    assert left_out =~ "the test methods of its suite"
     assert GoTest.tests_in("broken_test.go", "func TestA(t *testing.T) {\n") == :unknown
+  end
+
+  test "some tests of a file are one -run, never a benchmark, and a failure is one of them by its package's folder" do
+    picked = %{select: [], tests: [%{name: "TestA", line: 1}, %{name: "FuzzB", line: 2}]}
+    assert {:ok, %{names: ["TestA", "FuzzB"], arguments: []}} = GoTest.pick(%{"run" => "go test ./... -run ^({test_names/|})$"}, "x/a_test.go", picked)
+    assert {:ok, %{names: :none, arguments: ["-run", "^(TestA|FuzzB)$"]}} = GoTest.pick(%{"run" => "go test ./..."}, "x/a_test.go", picked)
+    assert {:error, "`go test -run` runs no benchmark (BenchmarkC)"} = GoTest.pick(%{"run" => "go test"}, "a_test.go", %{select: [], tests: [%{name: "BenchmarkC", line: 1}]})
+
+    failed = fn name, file -> GoTest.failed_test(%{test: name, location: nil, lines: []}, file, picked.tests) end
+    assert %{name: "TestA"} = failed.("example.com/m/x.TestA", "x/a_test.go")
+    assert %{name: "TestA"} = failed.("example.com/m.TestA", "a_test.go")
+    assert failed.("example.com/m/y.TestA", "x/a_test.go") == nil
   end
 
   test "a file Go does not build on the machine, by its name or its build line, has no source there" do
@@ -78,12 +91,12 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
   end
 
   test "it reads go test -json: top-level tests count, a package that did not build is a failure" do
-    assert {:ok, {counts, [a, bar], 250}} = GoTest.read_results(%{output: @events})
+    assert {:ok, {counts, [a, bar], 250}} = GoTest.read_results(%{output: @events, project_dir: "/none", files: []})
     assert counts == %{passed: 1, failed: 2, skipped: 1, excluded: 0}
     assert a == %{test: "hub/internal/foo.TestA", location: "foo_test.go:12", lines: ["a log line", "foo_test.go:12: got 1, want 2"]}
     assert bar == %{test: "hub/internal/bar (did not build)", location: "internal/bar/bar_test.go:5", lines: ["internal/bar/bar_test.go:5:2: undefined: Thing"]}
 
     assert GoTest.parse(~s({"Action":"pass","Package":"p","Test":"TestA"})) == {%{passed: 1, failed: 0, skipped: 0, excluded: 0}, [], nil}
-    assert GoTest.read_results(%{output: "# hub\n./x.go:1: syntax error\n"}) == :none
+    assert GoTest.read_results(%{output: "# hub\n./x.go:1: syntax error\n", project_dir: "/none", files: []}) == :none
   end
 end

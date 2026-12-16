@@ -17,7 +17,7 @@ defmodule SymphonyElixir.TestRunner.SwiftTestsCheckTest do
     System.cmd("elixir", ["scripts/ci/swift-tests-check.exs"] ++ options ++ [package, tests], stderr_to_stdout: true)
   end
 
-  test "a test no filter picks fails it; one in a file the reader calls unknown does not, but when the check is strict", %{package: package} do
+  test "a test no filter picks fails it; one in a file the reader has no filter for does not, but when the check is strict", %{package: package} do
     write!(package, "ATests.swift", "class ATests: XCTestCase { func testA() {} }\n")
     listed = ["Core.ATests/testA"]
     assert {_said, 0} = check(package, listed)
@@ -33,10 +33,10 @@ defmodule SymphonyElixir.TestRunner.SwiftTestsCheckTest do
     listed = ["Core.ChildTests/testBase", "Core.MockTests/testMock" | listed]
 
     assert {said, 0} = check(package, listed)
-    assert said =~ "Run whole, not checked: Tests/Core/ChildTests.swift, Tests/Core/MockTests.swift, Tests/Core/PhoneTests.swift"
+    assert said =~ "Run whole, not checked: Tests/Core/ChildTests.swift, Tests/Core/PhoneTests.swift"
     assert {said, 1} = check(package, listed, ["--strict"])
     assert said =~ "no filter picks Core.ChildTests/testBase"
-    assert said =~ "the reader cannot read Tests/Core/MockTests.swift"
+    assert said =~ "the reader cannot read Tests/Core/PhoneTests.swift"
     assert {said, 1} = check(package, ["Core.ChildTests/testBase"], ["--strict"])
     assert said =~ "Swift has no test Core.ATests/testA"
   end

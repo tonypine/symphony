@@ -30,8 +30,9 @@
 #      question to the Director (whose option unlocks that path) and the step paused on it; the
 #      answer given through the control API (decide), taken by the run (question.answer_delivered)
 #      and the step resumed on it; while that turn runs, the answer taken back (Undo) and given
-#      again in other words, which the host agent delivers to the runner; the edit allowed, the code
-#      step recorded, machine checks, pushed to the origin with the protected file (the push gate
+#      again in other words, which the host agent delivers to the runner; the edit allowed, the
+#      manifest's test command refused in each of the agent's shells and told on the ticket while run_tests
+#      runs it, the code step recorded, machine checks, pushed to the origin with the protected file (the push gate
 #      accepts the granted path), PR opened, the next turn opened with the changed answer
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
@@ -401,6 +402,10 @@ YAML
     || { log "STAGE FAILED: the resumed Write answered with a tool error"; exit 1; }
   $requests landed "$work/logs/model-requests.jsonl" 6 \
     || { log "STAGE FAILED: run_tests answered with a tool error"; exit 1; }
+  # The agent's Bash call starts with the manifest's test command, plain, from a login bash and sh (whose
+  # profile puts the system's folders first again) and through mise: each refused, and told on the ticket.
+  stage "the agent's test command refused in each of its shells" \
+    '[.[-1].events[] | select(.type == "agent.event" and .payload.kind == "test_command_refused") | .payload.text] | sort == ["mise exec -- sh test/greet_test.sh"] + [range(3) | "sh test/greet_test.sh"]'
   stage "pushed" '[.. | objects | .head_sha? // .pushed_sha? // empty] | length > 0'
   stage "PR opened" '[.. | strings] | any(test("https://github.com/e2e/greet/pull/[0-9]+"))'
   stage "the next turn opened with the changed answer" \

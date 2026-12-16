@@ -15,10 +15,13 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.{JUnitReport, SwiftTests}
+  alias SymphonyElixir.TestRunner.{Adapter, JUnitReport, SwiftTests}
 
   @impl true
   def name, do: "swift"
+
+  @impl true
+  def test_commands, do: ["swift test"]
 
   @impl true
   def report_arguments(%{report_path: report_path}), do: ["--parallel", "--xunit-output", report_path]
@@ -27,10 +30,34 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
   def tests_in(file, source), do: SwiftTests.read(file, source)
 
   @impl true
+  def pick(entry, file, %{tests: tests}) do
+    filters = Enum.map(tests, &SwiftTests.test_filter(&1.name))
+    {:ok, Adapter.pick_by_filter(entry, file, filters, Enum.flat_map(filters, &["--filter", &1]))}
+  end
+
+  # `<target>.<type>.<test>`, a Swift Testing one's with its parameters after it.
+  @impl true
+  def failed_test(%{test: failed}, _file, tests) do
+    named = failed |> String.replace(~r/\(.*$/s, "") |> String.split(".") |> Enum.drop(1) |> Enum.join("/")
+    Enum.find(tests, &(&1.name == named))
+  end
+
+  @impl true
   def built_source(file, source, machine), do: SwiftTests.built_source(file, source, machine.os)
 
   @impl true
-  def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path, Path.rootname(report_path) <> "-swift-testing.xml"])
+  def read_results(%{report_path: report_path}), do: report_path |> reports() |> JUnitReport.read_files()
+
+  # XCTest and Swift Testing run apart, and one that crashes writes no report. A test is of the file in its
+  # target's folder.
+  @impl true
+  def reached(%{report_path: report_path}, file) do
+    folders = file |> Path.dirname() |> Path.split()
+    reported = report_path |> reports() |> JUnitReport.tests_reported()
+    %{file?: false, tests: Enum.filter(reported, &(hd(String.split(&1, ".")) in folders))}
+  end
+
+  defp reports(report_path), do: [report_path, Path.rootname(report_path) <> "-swift-testing.xml"]
 
   @xctest_error ~r/^(?<file>[^\s:][^:\n]*):(?<line>\d+): error: -\[(?<test>[^\]]+)\] : (?<why>.*)$/
   @xctest_failed ~r/^Test Case '-\[(?<test>[^\]]+)\]' failed \(/

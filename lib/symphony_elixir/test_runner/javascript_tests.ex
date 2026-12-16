@@ -5,6 +5,7 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   `it` (`test.only`, `it.each`), outside comments and strings.
   """
 
+  alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.TestRunner.{Adapter, SourceCode}
 
   @string ~S{"(?:\\.|[^"\\\n])*+"|'(?:\\.|[^'\\\n])*+'|`(?:\\.|[^`\\])*+`}
@@ -29,5 +30,35 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
     name = if quoted?, do: title |> String.slice(1..-2//1) |> String.replace(~r/\\(["'`])/, "\\1"), else: title
     computed? = each? or not quoted? or (String.starts_with?(title, "`") and String.contains?(title, "${"))
     if computed?, do: %{name: name, line: line, computed: true}, else: %{name: name, line: line}
+  end
+
+  @doc """
+  How Vitest and Jest run only `tests` of `file`: `--testNamePattern`, matched against a test's
+  describes and its title. A title made as the tests run has no pattern that is sure to name it.
+  """
+  @spec pick(map(), String.t(), [Adapter.test()]) :: {:ok, Adapter.pick()} | {:error, String.t()}
+  def pick(%{"run" => run}, file, tests) do
+    case Enum.find(tests, & &1[:computed]) do
+      nil ->
+        titles = Enum.map_join(tests, "|", &pattern(&1.name))
+        files = if ProjectFiles.uses?(run, :files), do: [], else: [file]
+        {:ok, %{template: run, files: [file], names: :none, arguments: files ++ ["--testNamePattern=(?:^| )(?:#{titles})$"]}}
+
+      test ->
+        {:error, "the title of #{inspect(test.name)} is made as the tests run"}
+    end
+  end
+
+  defp pattern(title), do: String.replace(title, ~r{[\\^$.*+?()\[\]\{\}|/]}, "\\\\\\0")
+
+  @doc "The one test whose title ends the failed test's full name; nil when two do, or the file computes a title, which could be it."
+  @spec failed_test(Adapter.failure(), [Adapter.test()]) :: Adapter.test() | nil
+  def failed_test(%{test: failed}, tests) do
+    with false <- Enum.any?(tests, & &1[:computed]),
+         [test] <- Enum.filter(tests, &(failed == &1.name or String.ends_with?(failed, [" " <> &1.name, "." <> &1.name]))) do
+      test
+    else
+      _unsure -> nil
+    end
   end
 end

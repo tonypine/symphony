@@ -14,7 +14,7 @@ defmodule SymphonyElixir.TestRunner.Gradle do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.{JUnitReport, JvmTests}
+  alias SymphonyElixir.TestRunner.{Adapter, JUnitReport, JvmTests}
 
   @build_files ["build.gradle.kts", "build.gradle"]
 
@@ -22,16 +22,54 @@ defmodule SymphonyElixir.TestRunner.Gradle do
   def name, do: "gradle"
 
   @impl true
+  def test_commands, do: ["gradle test"]
+
+  @impl true
   def tests_in(file, source), do: JvmTests.read(file, source)
+
+  @impl true
+  def pick(entry, file, %{select: classes, tests: tests}) do
+    filters =
+      for %{name: name} <- tests, [class, test] = String.split(name, ".", parts: 2) do
+        Enum.find(classes, &(List.last(String.split(&1, ".")) == class)) <> "." <> test
+      end
+
+    {:ok, Adapter.pick_by_filter(entry, file, filters, Enum.flat_map(filters, &["--tests", &1]))}
+  end
+
+  # `<package>.<class>.<test>`, with `()` or a run's `[1]` after it.
+  @impl true
+  def failed_test(%{test: failed}, _file, tests) do
+    named = failed |> String.replace(~r/(?:\([^()]*\))?(?:\[[^\[\]]*\])?$/, "") |> String.split(".") |> Enum.take(-2) |> Enum.join(".")
+    Enum.find(tests, &(&1.name == named))
+  end
+
+  # By its class: one may inherit its tests from a class of another test file.
+  @impl true
+  def test_of?(%{test: failed}, _file, %{select: [_ | _] = classes}), do: Enum.any?(classes, &String.starts_with?(failed, [&1 <> ".", &1 <> "$"]))
+  def test_of?(_failure, _file, _unread), do: false
 
   @impl true
   def read_results(%{project_dir: project_dir, files: files, started_at: started_at}) do
     files
     |> Enum.map(&module_dir(project_dir, &1))
     |> Enum.uniq()
-    |> Enum.flat_map(fn module -> Path.wildcard(Path.join([project_dir, module, "build", "test-results", test_task(project_dir, module), "*.xml"])) end)
-    |> Enum.filter(&written_since?(&1, started_at))
+    |> Enum.flat_map(&reports(project_dir, &1, started_at))
     |> JUnitReport.read_files()
+  end
+
+  # A module that fails ends the build before the next one's tests: only a class with a report ran.
+  @impl true
+  def reached(%{project_dir: project_dir, started_at: started_at}, file) do
+    classes =
+      with {:ok, source} <- File.read(Path.join(project_dir, file)), {:ok, %{select: [_ | _] = classes}} <- tests_in(file, source), do: classes, else: (_unread -> [])
+
+    reported = project_dir |> reports(module_dir(project_dir, file), started_at) |> JUnitReport.tests_reported()
+    %{file?: false, tests: Enum.filter(reported, fn test -> Enum.any?(classes, &String.starts_with?(test, &1 <> ".")) end)}
+  end
+
+  defp reports(project_dir, module, started_at) do
+    [project_dir, module, "build", "test-results", test_task(project_dir, module), "*.xml"] |> Path.join() |> Path.wildcard() |> Enum.filter(&written_since?(&1, started_at))
   end
 
   # The nearest directory above `path`, up to the build's root, holding a build file: "" for the root.

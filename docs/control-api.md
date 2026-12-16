@@ -664,7 +664,8 @@ ticket's history that every run's prompt carries opens, for a groomed ticket, wi
 
 A run's test result is a `tests.ran` event on the ticket's history: `passed` and `failed` (both
 required, integers of 0 or more) and, when known, `skipped`, `duration_ms`, the test `files` that
-ran, the `failed_files` among them and their skipped or excluded tests (`tests_not_run`) when the framework names them. The `run_tests` tool records it for the run, with the counts its test framework's results state and
+ran, the `failed_files` among them and their skipped or excluded tests (`tests_not_run`) when the framework names them. A test command that broke counts as one failed test, with all its files in `failed_files`; one that gave no result leaves its files in `files_without_result` (`tests_without_result` for single tests), and `command_errors` says why. An end-to-end test that reached no result is in `tests_without_result` too. `failed_then_skipped` names the tests that failed earlier in the round and were skipped in this run. A run of single tests holds `tests` and the `failed_tests` among them, each `<file>: <name>`, and no `files`; `workspace_state` is a digest of the files and services the tests ran on. A call that repeated adds `repeat` (how many times it was asked to),
+`repeats_passed` and, when one failed, `failed_repeat` (its number), and its title ends "20 of 20 repeats passed" or "repeat 7 of 20 failed". The `run_tests` tool records it for the run, with the counts its test framework's results state and
 the files it ran. The tool alone records it (`ticket_record` refuses the type), so each one is a
 test run Symphony saw: what a check proved by a test rests on. In
 the events feed (`GET /api/v1/repos/:repo_key/tickets/:issue_identifier/events`, with or without

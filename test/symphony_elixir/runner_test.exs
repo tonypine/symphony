@@ -128,7 +128,7 @@ defmodule SymphonyElixir.RunnerTest do
     end
 
     walk = fn spec ->
-      sink = %{run_id: spec["run_id"], report_buffer: ReportBuffer, ticket_context: TicketContext.empty()}
+      sink = %{run_id: spec["run_id"], report_buffer: ReportBuffer, ticket_context: TicketContext.empty(), answer_dir: Path.dirname(context.spec)}
       [output] = RemoteSink.keep_artifact(sink, "token=tok-123456\n", %{kind: "step_output", label: "Tests output", extension: ".log"})
       failed = %{step_id: "tests", title: "Tests", mode: "machine", outcome: "failed", reason: "bad tok-123456"}
       RemoteSink.record_event(sink, "step.completed", failed, artifacts: [output])

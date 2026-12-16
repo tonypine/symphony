@@ -32,6 +32,7 @@ defmodule SymphonyElixir.StateSecretsTest do
     "lib/symphony_elixir/mcp_server.ex" => {1, "a session's socket, in the temp folder"},
     "lib/symphony_elixir/release_cookie.ex" => {1, :state_secret},
     "lib/symphony_elixir/runner/control_socket.ex" => {1, "a run's socket, on its host"},
+    "lib/symphony_elixir/runner/test_command_wrappers.ex" => {1, "the startup files of a coding agent's shell, on the run's host"},
     "lib/symphony_elixir/shared_skills.ex" => {1, "a session's copy of a skill, in the temp folder"},
     "rel/env.sh.eex" => {2, :state_secret}
   }

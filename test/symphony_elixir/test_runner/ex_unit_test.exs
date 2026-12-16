@@ -41,6 +41,7 @@ defmodule SymphonyElixir.TestRunner.ExUnitTest do
 
     assert shift == %{
              test: "test parses a shift (Cycle.ShiftTest)",
+             file: "test/cycle/shift_test.exs",
              location: "test/cycle/shift_test.exs:12",
              lines: [
                "Assertion with == failed",
@@ -135,5 +136,28 @@ defmodule SymphonyElixir.TestRunner.ExUnitTest do
   test "the tests read in this file are the ones ExUnit has of it" do
     {:ok, %{tests: tests}} = ExUnitAdapter.tests_in("test/a_test.exs", File.read!(__ENV__.file))
     assert Enum.sort(Enum.map(tests, &"test #{&1.name}")) == Enum.sort(Enum.map(__MODULE__.__ex_unit__().tests, &to_string(&1.name)))
+  end
+
+  test "some tests of a file run by their lines with `mix test`, the manifest's own when it is that, else ExUnit's" do
+    picked = %{select: [], tests: [%{name: "adds", line: 3}, %{name: "ends", line: 9}, %{name: "n \#{n}", line: 9, computed: true}]}
+
+    for {run, template} <- [
+          {"mix test --color {files}", "mix test --color {files}"},
+          {"MIX_ENV=test mix test {files}", "MIX_ENV=test mix test {files}"},
+          {"mix cover.changed {files}", "mix test {files}"},
+          {"mix test --cover {files}", "mix test {files}"},
+          {"mix test", "mix test {files}"}
+        ],
+        do: assert(ExUnitAdapter.pick(%{"run" => run}, "test/a_test.exs", picked) == {:ok, %{template: template, files: ["test/a_test.exs:3:9"], names: :none, arguments: []}}, run)
+  end
+
+  test "a failure is the test at its line, else the one it names whole" do
+    tests = [%{name: "doctest", line: 2, computed: true}, %{name: "adds", line: 3}, %{name: "math adds", line: 5}]
+    failed = fn name, location -> ExUnitAdapter.failed_test(%{test: name, location: location, lines: []}, "test/a_test.exs", tests) end
+    assert %{line: 5} = failed.("test whatever 1 (ATest)", "test/a_test.exs:5")
+    assert %{line: 5} = failed.("test math adds (ATest)", nil)
+    assert %{line: 3} = failed.("test adds (ATest)", "test/support/case.ex:9")
+    assert failed.("doctest A.b/1 (1) (ATest)", "test/a_test.exs:2") == nil
+    assert failed.("test other adds (ATest)", nil) == nil
   end
 end

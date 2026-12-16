@@ -2,11 +2,13 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
   # The run's values are held for the whole runner.
   use ExUnit.Case, async: false
 
+  alias SymphonyElixir.AgentTools.CodeStep
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{StepAnswer, Transcript}
   alias SymphonyElixir.QaAgent.StepPayload
   alias SymphonyElixir.RemoteRuns.Report
   alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.TestRunner
   alias SymphonyElixir.TicketEvents.Types
 
   setup do
@@ -79,6 +81,10 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
       "step_id" => "password_reset",
       "returns_to" => "password_code",
       "failed_files" => ["test/password_test.exs"],
+      "files_without_result" => ["test/password_b_test.exs"],
+      "tests_without_result" => ["test/password_test.exs: resets a password"],
+      "failed_then_skipped" => ["test/password_test.exs: resets a password"],
+      "workspace_state" => "password",
       "tests_not_run" => [%{"file" => "a", "name" => "resets a password"}],
       "reason" => "no password",
       "result" => result
@@ -130,7 +136,9 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
       qa_reason: {4_000, &StepPayload.reason(&1).reason_detail},
       qa_answer: {1_500, &StepPayload.result(%{"status" => "fail", "expected" => "x", "actual" => &1}).actual},
       transcript: {500, &(&1 |> tool_result.() |> Transcript.lines() |> hd() |> Map.fetch!(:text))},
-      failure_reason: {300, &PhaseSteps.failure_reason/1}
+      failure_reason: {300, &PhaseSteps.failure_reason/1},
+      command_error: {500, &(CodeStep.command_errors([%{runner: "x", reason: "x", lines: [&1]}]) |> List.last())},
+      coverage_gap: {500, &hd(TestRunner.coverage_gap_lines(%{errors: [%{coverage_gap: true, lines: [&1]}]}, 1))}
     }
 
     for {name, {cut, cut_text}} <- cuts, offset <- -14..2 do

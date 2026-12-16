@@ -2194,6 +2194,182 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert {:failed, "prepare", _reason} = Walk.run(Map.delete(context.spec, "steps"), workspace: context.workspace, report_buffer: context.names.buffer)
   end
 
+  # The agent's shell as Claude Code gives it: the real session and launch path, with a stand-in for the
+  # CLI alone, or the CLI itself with a scripted model. `suite` is the repository's test program.
+  describe "the agent's shell refuses the repository's test commands" do
+    setup context do
+      bin = Path.join(context.root, "bin")
+      home = Path.join(context.root, "home")
+      Enum.each([bin, home], &File.mkdir_p!/1)
+      executable!(Path.join(bin, "suite"), "#!/bin/sh\necho \"$*\" >>#{context.root}/suite-ran\necho \"suite $1\"\n")
+
+      previous = Map.new(["PATH", "HOME", "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], &{&1, System.get_env(&1)})
+      on_exit(fn -> Enum.each(previous, fn {name, value} -> restore_env(name, value) end) end)
+      System.put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
+      # A throwaway HOME, which keeps a run off the operator's Claude config, history and login. A machine step's
+      # login shell reads its profile: Debian's own sets the PATH anew, so this one adds `bin` again.
+      File.write!(Path.join(home, ".profile"), "PATH=#{bin}:$PATH\n")
+      System.put_env("HOME", home)
+
+      tests = [%{"name" => "suite", "tool" => "shell", "test_files" => ["README.md"], "run" => "suite test {files}", "source" => "test"}]
+      manifest = %{context.spec["manifest"] | "version" => 6, "toolchain" => %{"host" => "linux", "tests" => tests}}
+      spec = %{context.spec | "manifest" => manifest, "steps" => Enum.filter(encoded_steps(manifest), &(&1["id"] in ["prepare", "code"]))}
+      %{bin: bin, spec: spec}
+    end
+
+    defmodule ClaudeHarness do
+      alias SymphonyElixir.ClaudeCode.AppServer
+
+      # Claude Code's own session and turn, then the test's `script`, which acts as its agent's tools do.
+      def start_session(workspace, options) do
+        with {:ok, session} <- AppServer.start_session(workspace, options) do
+          {:ok, %{claude: session, workspace: workspace, options: options}}
+        end
+      end
+
+      def run_turn(session, prompt, issue, turn_options) do
+        with {:ok, _turn} = result <- AppServer.run_turn(session.claude, prompt, issue, turn_options) do
+          session.options[:script].(session)
+          result
+        end
+      end
+
+      def stop_session(session), do: AppServer.stop_session(session.claude)
+    end
+
+    test "a test command is refused and recorded, also from a script; any other call and run_tests reach the real program", context do
+      # A command too long to keep whole, cut where it holds a secret.
+      on_exit(fn -> SecretRedaction.hold([]) end)
+      SecretRedaction.hold(["Zq7Xv9Kw3Rt5"])
+      kept = String.duplicate("x", 1_983)
+      long = kept <> "Zq7Xv9Kw3Rt5"
+
+      # What Claude Code does for the agent's Bash tool: its env file, then the command.
+      executable!(Path.join(context.bin, "claude"), """
+      #!/bin/sh
+      say() { printf '%s\\n' "$1"; }
+      agent_runs() {
+        bash -c '. "$CLAUDE_ENV_FILE" && eval "$1"' agent "$1" >>"#{context.root}/shell" 2>&1
+        say '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"ran"}]}}'
+      }
+      say '{"type":"system","subtype":"init","session_id":"s-1","cwd":"/tmp","tools":[],"mcp_servers":[],"model":"m","permissionMode":"default","apiKeySource":"env"}'
+      agent_runs "suite test 'a b'"
+      agent_runs "suite test #{long}"
+      agent_runs "suite build"
+      agent_runs "printf 'suite test inner' >check.sh; bash check.sh; rm check.sh"
+      say '{"type":"result","subtype":"success","duration_ms":5,"duration_api_ms":4,"is_error":false,"num_turns":1,"result":"Done.","session_id":"s-1","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}'
+      """)
+
+      mcp_server = :"walk_mcp_#{System.unique_integer([:positive])}"
+      start_supervised!({McpServer, name: mcp_server})
+      test = self()
+
+      script = fn session ->
+        send(test, {:run_tests, call_tool!(session, mcp_server, "run_tests", %{"files" => ["README.md"]})})
+        record_step(session, "code", %{outcome: "passed"})
+      end
+
+      assert Walk.run(context.spec, Keyword.put(walk_options(context, script), :harness, ClaudeHarness)) == {:done, :handed_off}
+
+      shell = File.read!(Path.join(context.root, "shell"))
+      assert shell =~ "suite build\n"
+      assert shell =~ "run_tests"
+      assert_received {:run_tests, %{"isError" => false, "content" => [%{"text" => answer}]}}
+      assert %{"passed" => 1, "failed" => 0} = Jason.decode!(answer)
+      # The real program ran for the build and for run_tests alone.
+      assert File.read!(Path.join(context.root, "suite-ran")) == "build\ntest README.md\n"
+
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert refused_commands(journal) == ["suite test 'a b'", "suite test " <> kept, "suite test inner"]
+      # Each is told as the agent's command ended, before the tests it then ran with the tool.
+      types = for %{"type" => type, "payload" => payload} <- journal, type in ["agent.event", "tests.ran"], payload["kind"] != "session", do: type
+      assert types == ["agent.event", "agent.event", "agent.event", "tests.ran"]
+      # Symphony takes the report as it stands.
+      reports = for %{"type" => "agent.event"} = report <- journal, do: report
+      assert {:ok, _checked} = Report.validate("run-1", reports)
+    end
+
+    @tag :real_claude
+    @tag timeout: 120_000
+    test "in the installed Claude Code, its model scripted, each shell its agent may use refuses them", context do
+      assert System.find_executable("claude"), "claude is not on PATH"
+      bash = fn command -> %{"type" => "tool_use", "name" => "Bash", "input" => %{"command" => command, "description" => "Runs a command"}} end
+      done = %{"type" => "step.completed", "payload" => %{"step_id" => "code", "mode" => "delegated", "title" => "code", "outcome" => "passed"}}
+
+      replies =
+        [
+          bash.("suite test plain"),
+          bash.("bash -lc 'suite test bash-login'"),
+          bash.("bash -c 'suite test bash'"),
+          bash.("zsh -lc 'suite test zsh-login'"),
+          bash.("zsh -c 'suite test zsh'"),
+          bash.("suite build && command -v suite"),
+          %{"type" => "tool_use", "name" => "mcp__symphony__run_tests", "input" => %{"files" => ["README.md"]}},
+          %{"type" => "tool_use", "name" => "mcp__symphony__ticket_record", "input" => done}
+        ]
+
+      script_file = Path.join(context.root, "replies.json")
+      File.write!(script_file, Jason.encode!(Enum.map(replies, &[&1])))
+      requests = Path.join(context.root, "requests.jsonl")
+      model = Path.expand("../../../scripts/ci/host-e2e/scripted_model.py", __DIR__)
+      port = Port.open({:spawn_executable, System.find_executable("python3")}, [:binary, args: ["-I", model, "--script", script_file, "--log", requests]])
+      {:os_pid, model_pid} = Port.info(port, :os_pid)
+      on_exit(fn -> System.cmd("kill", [Integer.to_string(model_pid)]) end)
+      assert_receive {^port, {:data, "scripted model listening on " <> url}}, 10_000
+
+      System.put_env("ANTHROPIC_API_KEY", "not-a-real-key")
+      spec = Map.merge(context.spec, %{"agent" => %{"base_url" => String.trim(url)}, "credentials" => ["ANTHROPIC_API_KEY"]})
+      options = context |> walk_options(nil) |> Keyword.merge(harness: SymphonyElixir.ClaudeCode.AppServer, session_options: [])
+
+      assert Walk.run(spec, options) == {:done, :handed_off}
+      assert refused_commands(ReportBuffer.journal(context.names.buffer)) == Enum.map(~w(plain bash-login bash zsh-login zsh), &"suite test #{&1}")
+      assert File.read!(Path.join(context.root, "suite-ran")) == "build\ntest README.md\n"
+      results = for line <- File.stream!(requests), %{"last_tool_result" => result} when is_binary(result) <- [Jason.decode!(line)], do: result
+      assert Enum.count(results, &(&1 =~ "run_tests tool")) == 5
+      assert Enum.any?(results, &(&1 =~ ~r{test-commands/suite/suite}))
+    end
+
+    test "the shell of a QA run, or of a repository with no toolchain, is left as it is, and wrappers that cannot be written are told on the ticket", context do
+      test = self()
+
+      script = fn _step, _prompt, session, _turn_options ->
+        send(test, {:env, session.options[:extra_env]})
+        record_step(session, "code", %{outcome: "passed"})
+      end
+
+      options = fn changes -> context |> walk_options(script) |> Keyword.update!(:session_options, &(&1 ++ changes)) end
+      assert Walk.run(context.spec, options.(tool_scope: :qa)) == {:done, :handed_off}
+      assert_received {:env, env}
+      assert Map.keys(env) == ["CLAUDE_ENV_FILE"]
+
+      # A repository with no toolchain has no test command to refuse.
+      no_toolchain = %{context.spec | "manifest" => %{"version" => 6, "status" => "empty"}}
+      assert Walk.run(no_toolchain, options.([])) == {:done, :handed_off}
+      assert_received {:env, env}
+      assert Map.keys(env) == ["CLAUDE_ENV_FILE"]
+
+      # A folder in the way that can be neither removed nor written in.
+      folder = Path.join(ReportBuffer.directory(context.names.buffer), "test-commands")
+      File.mkdir_p!(Path.join(folder, "held"))
+      File.chmod!(folder, 0o500)
+      on_exit(fn -> File.chmod(folder, 0o700) end)
+      assert Walk.run(context.spec, options.([])) == {:done, :handed_off}
+      assert_received {:env, %{"CLAUDE_ENV_FILE" => _runtimes} = unwrapped}
+      refute Map.has_key?(unwrapped, "BASH_ENV")
+
+      assert Enum.any?(ReportBuffer.journal(context.names.buffer), fn report ->
+               match?(%{"payload" => %{"kind" => "test_commands_not_wrapped"}}, report) and report["payload"]["text"] =~ "permission denied"
+             end)
+    end
+
+    defp refused_commands(journal), do: for(%{"type" => "agent.event", "payload" => %{"kind" => "test_command_refused", "text" => text}} <- journal, do: text)
+
+    defp executable!(path, contents) do
+      File.write!(path, contents)
+      File.chmod!(path, 0o755)
+    end
+  end
+
   defp start_walk(context, script) do
     options = walk_options(context, script)
     task = Task.async(fn -> Walk.run(context.spec, options) end)
