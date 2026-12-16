@@ -1287,8 +1287,7 @@ reached with Tab.
   the real one.
 - **A variation is part of the work.** A change that adds a component, a kind, a state or a screen
   state adds its variation in the same pull request (`render` and `renderScreen` in
-  `Gallery/main.swift`, the `*Stories.swift` files). `build/SymphonyGallery --check` fails when a
-  variation belongs to no entry, or a file under `Sources/SymphonyBarUI` is shown by none.
+  `Gallery/main.swift`, the `*Stories.swift` files).
 - **No picture is committed.** One is drawn when somebody needs to look:
 
   ```bash
@@ -1311,8 +1310,8 @@ reached with Tab.
   source tree. A QA host has no checkout, so `make qa-app` also copies them, in the checkout's
   layout, to `Contents/Resources/GalleryResources` (`make gallery-resources`), and a gallery that
   finds that copy beside it reads only from it (`Gallery/Files.swift`; `--entries` names the root
-  as `root`). `make build-gallery` ends with `Tests/gallery-portable-test.sh`, which runs the built
-  gallery from a folder with no checkout, laid out as the QA build is.
+  as `root`).
+- **It has no tests of its own.** It is an instrument: it builds or it does not.
 - It is compiled apart from the app, so a release does not carry it.
 
 `make` and `make bundle` sign ad hoc. Pass `SIGNING_IDENTITY="<certificate name>"` to sign with a

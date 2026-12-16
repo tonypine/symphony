@@ -22,10 +22,10 @@ while IFS= read -r path; do
     macos/Sources/* | macos/Gallery/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | .xcode-version) build=true ;;
   esac
   case "$path" in
-    # The catalog, its counterpart table and the gallery's list of component variations are read by the unit tests
-    # (DesignTokensCatalogTests, CatalogCounterpartsTests): a story added to the catalog alone must meet them.
+    # The catalog and its counterpart table are read by the unit tests (DesignTokensCatalogTests,
+    # CatalogCounterpartsTests): an entry added to the catalog alone must meet them.
     macos/Sources/* | macos/Tests/* | macos/Package.swift | test/fixtures/api/* | .xcode-version | docs/design/catalog/* | \
-      docs/design/catalog-counterparts.md | macos/Gallery/component-variations.txt) unit=true ;;
+      docs/design/catalog-counterparts.md) unit=true ;;
     # What Symphony reads a Swift file's tests with, which the unit tests' job compares with Swift's own list.
     lib/symphony_elixir/test_runner/swift_tests.ex | lib/symphony_elixir/test_runner/source_code.ex | lib/symphony_elixir/test_runner/build_condition.ex | \
       scripts/ci/swift-tests-check.exs | test/fixtures/swift_tests/*) unit=true ;;

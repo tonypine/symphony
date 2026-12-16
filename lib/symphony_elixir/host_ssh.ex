@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.HostSsh do
   @moduledoc """
-  What `symphony host ssh` runs: the system's `ssh`, with Symphony's key and no other
+  What `symphony host ssh` and `symphony host screenshot` run: the system's `ssh`, with Symphony's key and no other
   (`IdentitiesOnly`), the host key the VM reported and no other (`StrictHostKeyChecking`, a known
   hosts file of its own), and none of the person's own ssh configuration.
 
@@ -29,22 +29,47 @@ defmodule SymphonyElixir.HostSsh do
   @doc """
   Writes in `folder` what the launcher runs: `ssh` to `connection`
   (`t:SymphonyElixir.Infrastructure.OperatorSession.connection/0`), running `command` there, or a
-  shell when it is nil. `{:error, sentence}` when the key is not on this machine or a file can't be
+  shell when it is nil. With an `output_file`, what the command prints is kept there, once it has
+  succeeded, and the file's path is printed. `{:error, sentence}` when the key is not on this machine or a file can't be
   written.
   """
-  @spec hand_off(Path.t(), map(), String.t() | nil) :: :ok | {:error, String.t()}
-  def hand_off(folder, connection, command) do
+  @spec hand_off(Path.t(), map(), String.t() | nil, Path.t() | nil) :: :ok | {:error, String.t()}
+  def hand_off(folder, connection, command, output_file \\ nil) do
     known_hosts = Path.join(folder, "known_hosts")
 
     files = [
       {known_hosts, "#{connection.address} #{connection.host_key}\n"},
-      {Path.join(folder, "ssh.sh"), "exec " <> Enum.map_join([@ssh | arguments(connection, known_hosts, command)], " ", &shell_quote/1) <> "\n"},
+      {Path.join(folder, "ssh.sh"), ssh_script(Enum.map_join([@ssh | arguments(connection, known_hosts, command)], " ", &shell_quote/1), output_file)},
       {Path.join(folder, "session"), connection.session_id <> "\n"}
     ]
 
     if File.regular?(connection.key_file),
       do: Enum.reduce_while(files, :ok, &write/2),
       else: {:error, "Symphony's SSH key is not at #{connection.key_file} on this machine: run this on the machine Symphony runs on, as its user"}
+  end
+
+  # `symphony-agent screenshot` on the host, whose standard output is the picture. A VM provisioned before
+  # it has neither the command (its agent would start a second agent) nor the approval that keeps macOS's
+  # prompt off the desktop, and is left alone.
+  @screenshot_command "test -e /opt/symphony/screenshots-approved || { echo 'This VM is not set up for screenshots. One made before Symphony took them needs a recreate; a desktop user Symphony did not make is left as it is.' >&2; exit 1; }; " <>
+                        "exec sudo -n /opt/symphony/symphony-agent screenshot"
+
+  @doc "The command that prints a picture of the host's desktop."
+  @spec screenshot_command() :: String.t()
+  def screenshot_command, do: @screenshot_command
+
+  defp ssh_script(ssh, nil), do: "exec #{ssh}\n"
+
+  # A command that fails leaves the file there was, and its own status.
+  defp ssh_script(ssh, output_file) do
+    [partial, file] = Enum.map([output_file <> ".partial", output_file], &shell_quote/1)
+
+    """
+    trap 'rm -f -- "$partial"' EXIT
+    partial=#{partial}
+    #{ssh} > "$partial" || exit $?
+    mv -f -- "$partial" #{file} && printf '%s\\n' #{file}
+    """
   end
 
   defp write({path, content}, :ok) do

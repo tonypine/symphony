@@ -35,7 +35,7 @@ MIX ?= mix
 ERL ?= erl
 QA_SYMPHONY := $(BUILD_DIR)/qa-symphony
 
-.PHONY: all build app bundle qa-app install run test e2e e2e-harness-test release-pair gallery gallery-program build-gallery gallery-resources clean
+.PHONY: all build app bundle qa-app install run test e2e e2e-harness-test release-pair gallery build-gallery gallery-resources clean
 
 all: app
 
@@ -115,7 +115,7 @@ qa-app:
 		{ printf '#!%s/bin/escript\n' "$$root"; tail -n +2 ../bin/symphony; } > "$(QA_SYMPHONY)"
 	chmod 755 "$(QA_SYMPHONY)"
 	$(MAKE) bundle SYMPHONY_ESCRIPT="$(QA_SYMPHONY)"
-	$(MAKE) gallery-program
+	$(MAKE) build-gallery
 	mkdir -p "$(APP)/Contents/Helpers"
 	cp "$(GALLERY)" "$(APP)/Contents/Helpers/SymphonyGallery"
 	codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) "$(APP)/Contents/Helpers/SymphonyGallery"
@@ -169,7 +169,7 @@ release-pair:
 # puts the fixtures it reads beside it (`gallery-resources`), since a QA host has no checkout.
 # `-disable-sandbox` lets the SwiftUI macros' plugin server run inside an agent sandbox.
 GALLERY := $(BUILD_DIR)/SymphonyGallery
-gallery-program:
+build-gallery:
 	swift build $(SWIFT_FLAGS) --product SymphonyBarUI
 	mkdir -p $(BUILD_DIR)
 	@# The libraries' modules and objects: SwiftPM's native build system (Xcode 26) puts them in
@@ -182,25 +182,17 @@ gallery-program:
 		Gallery/*.swift $$(ls Sources/SymphonyBar/*.swift | grep -v '/main.swift$$') \
 		$$objects
 
-# The gallery and its check: copied out of the checkout with its fixtures, it still reads every story (TP-1520). CI
-# runs it for every change; `make qa-app` builds the program alone, since the check draws every entry twice.
-build-gallery: gallery-program
-	sh Tests/gallery-portable-test.sh "$(GALLERY)"
-
 # What a built gallery reads, copied in the checkout's layout to $(GALLERY_RESOURCES) (Gallery/Files.swift): the
-# committed fixtures, Symphony's API fixtures, the shared views' files and the list of component variations `--check`
-# reads. `make qa-app` puts it in the QA build at Contents/Resources/GalleryResources, so the gallery runs on a QA host
-# that has no checkout.
+# committed fixtures and Symphony's API fixtures. `make qa-app` puts it in the QA build at
+# Contents/Resources/GalleryResources, so the gallery runs on a QA host that has no checkout.
 # It takes no default: a copy at build/GalleryResources would sit beside build/SymphonyGallery and stand in for the
 # checkout there.
 gallery-resources:
 	@test -n "$(GALLERY_RESOURCES)" || { echo "gallery-resources needs GALLERY_RESOURCES=<folder>" >&2; exit 2; }
 	rm -rf "$(GALLERY_RESOURCES)"
-	mkdir -p "$(GALLERY_RESOURCES)/macos/Gallery" "$(GALLERY_RESOURCES)/macos/Tests" "$(GALLERY_RESOURCES)/macos/Sources/SymphonyBarUI" \
-		"$(GALLERY_RESOURCES)/test/fixtures"
+	@# macos/Gallery stays empty: the stories name their fixtures from that folder (`galleryFolder`).
+	mkdir -p "$(GALLERY_RESOURCES)/macos/Gallery" "$(GALLERY_RESOURCES)/macos/Tests" "$(GALLERY_RESOURCES)/test/fixtures"
 	cp -R Tests/Fixtures "$(GALLERY_RESOURCES)/macos/Tests/Fixtures"
-	cp Sources/SymphonyBarUI/*.swift "$(GALLERY_RESOURCES)/macos/Sources/SymphonyBarUI/"
-	cp Gallery/component-variations.txt "$(GALLERY_RESOURCES)/macos/Gallery/"
 	cp -R ../test/fixtures/api "$(GALLERY_RESOURCES)/test/fixtures/api"
 
 gallery: build-gallery

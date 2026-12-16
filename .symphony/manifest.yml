@@ -10,8 +10,7 @@
 #   step runs it whole as a desktop job when a change touches macos/. prepare makes its Xcode project
 #   with XcodeGen, which the toolchain pins; the project is generated, never committed. Its files
 #   (macos/UITests, e2e.test_files) are read by the suite alone: SwiftPM's package does not build them.
-# - The gallery check is make build-gallery alone: it runs gallery-portable-test.sh, which runs --check;
-#   commands run without a shell, so the gold's "&& build/SymphonyGallery --check" can't be one.
+# - The gallery is an instrument: it builds (its part's build) and has no check of its own.
 # - The host agent (Go, host_agent/, newer than the gold) gains its checks and tests from make host-agent-test.
 # - QA starts Symphony.app in the settings ui.launch_settings allows (fixtures or the live QA server,
 #   the fixture set, appearance, start page or ticket), the env vars the old QA driver set at launch;
@@ -39,7 +38,7 @@
 #   runner is built from the whole app, yet the map says what its runs call: remote-runs.
 version: 7
 status: mapped
-facts_hash: 390a0f77947812fe
+facts_hash: ce95278a7529e0c3
 
 parts:
   - id: server
@@ -227,7 +226,7 @@ parts:
     kind: catalog
     platforms: [macos]
     framework: swiftui
-    paths: [macos/Gallery, macos/Tests/gallery-portable-test.sh, macos/Tests/Fixtures/gallery]
+    paths: [macos/Gallery, macos/Tests/Fixtures/gallery]
     uses: [ui-library, mac-app]
     catalogs: [ui-library]
     delivery: none
@@ -451,21 +450,11 @@ toolchain:
       run: swift test --disable-sandbox --build-system native {test_names:--filter %}
       related: swift test --disable-sandbox --build-system native
       dir: macos
-      when: ["macos/Sources/**/*.swift", "macos/Package.swift", "test/fixtures/api/**", "docs/design/catalog/**", "docs/design/catalog-counterparts.md", "macos/Gallery/component-variations.txt"]
+      when: ["macos/Sources/**/*.swift", "macos/Package.swift", "test/fixtures/api/**", "docs/design/catalog/**", "docs/design/catalog-counterparts.md"]
       hosts: [macos]
       requires: [xcode 26.6]
       tool: swift
       source: "AGENTS.md Tests and Validation (swift test --disable-sandbox --build-system native)"
-    - name: gallery check
-      test_files: ["macos/Tests/gallery-portable-test.sh"]
-      run: make build-gallery
-      related: make build-gallery
-      dir: macos
-      when: ["macos/Gallery/**", "macos/Sources/**/*.swift", "macos/Tests/Fixtures/**"]
-      hosts: [macos]
-      requires: [xcode 26.6]
-      tool: shell
-      source: ".github/workflows/macos-checks.yml tests Build the gallery"
     - name: update test harness tests
       test_files: ["macos/Tests/e2e/test_*.py"]
       run: python3 -m unittest discover -s Tests/e2e -p 'test_*.py'

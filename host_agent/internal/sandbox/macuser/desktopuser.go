@@ -111,6 +111,8 @@ type DesktopState struct {
 	AtDesktop bool
 	// Locked: the desktop user is at the desktop behind the lock screen, so desktop jobs are refused.
 	Locked bool
+	// Unset: what of the desktop's settings could not be set (readyDesktop), nil when all are.
+	Unset error
 }
 
 // desktopPasswordLength is the random password's length, in letters and digits.
@@ -178,7 +180,7 @@ func (d *Driver) EnsureDesktopUser(ctx context.Context) (DesktopState, error) {
 		}
 		state.AutoLoginSet = true
 	}
-	if err := d.readyDesktop(ctx, user); err != nil {
+	if state.Unset, err = d.readyDesktop(ctx, user); err != nil {
 		return state, err
 	}
 	return d.atDesktop(ctx, state, user), nil

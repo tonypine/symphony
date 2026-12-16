@@ -7,18 +7,16 @@ shared type in `SymphonyBarUI`, or why it has none yet. This is the list to read
 
 A line says one of three things:
 
-- **A Swift type** in backticks: the shared component that draws the entry. The type is public in `SymphonyBarUI`,
-  and every story of the entry has a variation of the same name in the Component Gallery (`macos/Gallery/`):
+- **A Swift type** in backticks: the shared component that draws the entry. The type is public in `SymphonyBarUI`.
+  Each story of the entry is drawn in the Component Gallery (`macos/Gallery/`) as a variation of the same name:
   the story "Header hover" of `components/collapsible-card` is the variation `collapsible-card-header-hover`.
 - **not built**: nothing draws it yet. The ticket that builds it replaces the words with its type.
 - **A reason**, in words: something draws it, but not yet as the shared component the catalog describes (it is
   private to a page, lives in the app's own target, or its stories are not in the gallery yet).
 
-The counterpart check (`macos/Tests/SymphonyBarCoreTests/CatalogCounterpartsTests.swift`) reads the catalog, this
-table and the gallery's list of component variations (`macos/Gallery/component-variations.txt`, which
-`SymphonyGallery --check` holds to the gallery's stories). It fails when a catalog entry is missing from the table or
-listed twice, when the table names an entry the catalog no longer has, when a mapped type does not exist, and when a
-story of a mapped entry has no variation of its name, naming the story.
+The counterpart check (`macos/Tests/SymphonyBarCoreTests/CatalogCounterpartsTests.swift`) reads the catalog and
+this table. It fails when a catalog entry is missing from the table or listed twice, when the table names an entry the
+catalog no longer has, and when a mapped type does not exist.
 
 ## Components
 

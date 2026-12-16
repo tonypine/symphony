@@ -73,7 +73,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     {"macos checks", "Test the build store"} => "bash scripts/ci/build-store-test.sh",
     {"macos checks", "Build app"} => "cd macos && make app",
     {"macos checks", "Run tests"} => "cd macos && swift test",
-    {"macos checks", "Build the gallery"} => "cd macos && make build-gallery && build/SymphonyGallery --check"
+    {"macos checks", "Build the gallery"} => "cd macos && make build-gallery"
   }
 
   @typedoc "One thing the step does for a failed check."

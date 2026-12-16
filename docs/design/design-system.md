@@ -512,7 +512,7 @@ reads. Where a row and the catalog differ, the catalog is the design and the row
 What exists, entry by entry, is in [the catalog's Swift counterparts](catalog-counterparts.md): every component and
 section of the catalog with its shared type in `SymphonyBarUI`, or "not built", or why it has none yet. That table is
 the reference of what exists and what is still to build; the counterpart check holds it to the catalog and to the
-Component Gallery (TP-1511).
+shared types (TP-1511).
 
 | # | Component | Base | Parts | States | VoiceOver |
 | --- | --- | --- | --- | --- | --- |

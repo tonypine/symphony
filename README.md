@@ -398,6 +398,7 @@ symphony=~/Applications/Symphony.app/Contents/Resources/symphony
 "$symphony" host ssh symphony-host                      # a shell
 "$symphony" host ssh symphony-host -- sudo -n id -u     # one command, as ssh takes it
 "$symphony" host ssh "symphony-host (my-mac)"           # when two machines have a VM of that name
+"$symphony" host screenshot symphony-host desktop.png    # a picture of its desktop, with no prompt on it
 ```
 
 Test OpenRouter flows without a real key: `symphony openrouter-stub` serves a stub OpenRouter on
