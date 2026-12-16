@@ -130,8 +130,8 @@ shows the plan is wrong: an outcome nobody can prove inside the ticket's life, a
 longer fits what was built, a piece the plan missed. Write the whole plan (the facts' `plan` and
 `checks` with your changes: "reason", "shape", "layers", "summary", "text", "parts", "checks" and
 "size"), keep the `id` of every check that still stands so what was proved stays proved, and give a
-new check no `id`. A check you keep with the same `type` keeps every field you leave out of it as
-the facts show it. When you reword its `statement`, say again what proves it: the `action` and
+new check no `id`. Give a check you keep its `id` and its `type`, and leave out every field that does
+not change: it keeps them as the facts show them. When you reword its `statement`, say again what proves it: the `action` and
 `expect` of a `qa_step`, the `search` of a `removed` one. A `removed` check you give a new `search`
 takes only the `path` you give with it. `needs` is the app state a check needs; `state` in the facts
 is where the check stands, which you never write. The `reason` says what you changed and why, for
@@ -142,6 +142,8 @@ repository's `map`, the plan names the `parts` of it the change touches (a plan 
 them keeps the ones of the version before; when the facts' `plan` shows none, you name them), and a
 new QA check names the client it drives (`part`) and its `platform`, or Symphony refuses the plan.
 {{plan_rule}}
+
+{{plan_form}}
 
 The services (`services`). When the plan's checks need a service to be proved (a database, a
 cache, a queue), attach it: `services` is the whole list this ticket's runs start with, each a name

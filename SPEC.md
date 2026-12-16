@@ -748,7 +748,8 @@ it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `test
 that is its alone across versions (a new check gets an id no version used, and a check whose
 statement a version changed counts only the proofs and waivers recorded after that version; a check
 that keeps its id and `type` keeps every field a version leaves out of it, except that one whose
-statement changed says again what proves it, its `action` and `expect` or its `search`), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
+statement changed says again what proves it, its `action` and `expect` or its `search`; its `id` and
+`type` alone keep it whole), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
 `proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`, at most 30; asked for only against a map that places changes and Symphony can read: a refused manifest holds the repository's runs at the dispatch gate, never its plans) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design,

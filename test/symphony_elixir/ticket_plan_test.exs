@@ -510,6 +510,21 @@ defmodule SymphonyElixir.TicketPlanTest do
       refute Map.has_key?(walked, :platform)
     end
 
+    test "named by its id and type alone, is kept whole; with another id or type it says its kind and statement" do
+      clear = %{id: "c1", kind: "outcome", statement: "The bar is clear.", type: "test", proof: "test"}
+      gone = %{id: "c2", kind: "evidence", statement: "The old bar is gone.", type: "removed", proof: "search", search: "OldBar"}
+      {:ok, _v1} = rewrite([clear, gone])
+      before = TicketPlan.current(@issue_id).checks
+      assert {:ok, _v2} = rewrite([%{id: "c1", type: "test", proof: "test"}, %{id: "c2", type: "removed", proof: "search"}])
+      assert TicketPlan.current(@issue_id).checks == before
+
+      lacks = fn id, name -> "check #{id} has no `#{name}`: only a check kept by its `id` and its `type` may leave it out" end
+      refused = fn id -> {:error, {:invalid_plan, [lacks.(id, "kind"), lacks.(id, "statement")]}} end
+      assert rewrite([clear, %{id: "c9", type: "test", proof: "test"}]) == refused.("c3")
+      assert rewrite([%{id: "c1", type: "removed", proof: "search", search: "Bar"}]) == refused.("c1")
+      assert rewrite([%{id: "c2", type: "removed", proof: "search"}]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
+    end
+
     test "keeps where it is seen when it is reworded or judged by the design instead, and its client's platform with the client" do
       setting = %{source: "live", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "dark"}
       seen = %{setting: setting, walked_on: [%{path: "priv/qa_seed", holds: "present"}]}

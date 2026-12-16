@@ -63,8 +63,8 @@ defmodule SymphonyElixir.Conductor.Answer do
       on, `walked_on`: 1 to 20 `{"path": <repo-relative path of a seed or fixture file or
       directory>, "holds": "present" | "added"}` (`added`: the change adds that state). A
       repo-relative path is not absolute and holds no `~`, `./` or `..`; only its shape is checked.
-      Grooming's answer (`qa_setting: true`) must give both on every `qa_step` check; any turn's answer
-      that gives one in another shape is refused, with the field's path
+      Grooming's answer (`qa_setting: true`) must give both on every `qa_step` check, any other turn's on
+      a check with no `id`; one given in another shape is refused, with the field's path
       (`plan.checks[2].setting.appearance`). Other types carry neither. A `qa_step` check may also
       name the client of the repository's map it drives (`part`, a string) and the `platform` it is
       driven on (`web`, `ios`, `android`, `macos`, `windows` or `linux`; another value is refused);
@@ -75,7 +75,8 @@ defmodule SymphonyElixir.Conductor.Answer do
       holds a `title` (cut to 120) and an `ask` (at most 20,000), the sibling keys it waits `after`,
       a `repo`, and the `identifier` of a sub-ticket the ticket already has, which is adopted
       instead of created. A check keeps the `id` it gives and is left without one otherwise:
-      `SymphonyElixir.TicketPlan.write/4` names the checks. A sub-ticket with no `key` gets
+      `SymphonyElixir.TicketPlan.write/4` names the checks. One with an `id` needs only its `type`:
+      that function carries what it leaves out. Everything wrong with a plan is said in one refusal. A sub-ticket with no `key` gets
       `s<its place>`. With a question (`ask_person`) the plan is left unread: the person answers
       first. A Grooming answer holds a plan or a question; one with neither is refused, and so is
       a plan that misses this shape. Its `instructions` may be null.
@@ -671,18 +672,19 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp plan(plan, :ask, nil, _sub_tickets) when not is_map(plan), do: {:error, "`ask` is true, so the answer must hold the new `plan`"}
 
   defp plan(%{} = plan, _read, nil, {mode, qa_setting?}) do
-    with {:ok, shape} <- one_of(plan, "shape", @plan_shapes, "plan"),
-         layers = plan_layers(Map.get(plan, "layers")),
-         {:ok, summary} <- required_text(plan, "summary", @plan_summary_max, "plan"),
-         {:ok, text} <- required_whole(plan, "text", @plan_text_max, "plan"),
-         {:ok, checks} <- entries(Map.get(plan, "checks"), "plan.checks", TicketPlan.max_checks(), &check(&1, &2, qa_setting?)),
-         :ok <- with_outcome(checks),
-         {:ok, size} <- plan_size(Map.get(plan, "size")),
-         {:ok, sub_tickets} <- sub_tickets(Map.get(plan, "sub_tickets"), shape, mode),
-         {:ok, limits} <- limits(Map.get(plan, "limits")),
-         {:ok, parts} <- plan_parts(Map.get(plan, "parts")) do
-      read = %{shape: shape, layers: layers, summary: summary, text: text, checks: checks, size: size}
-      read = read |> put_present(:parts, parts) |> put_present(:limits, limits)
+    reads = [
+      shape: one_of(plan, "shape", @plan_shapes, "plan"),
+      summary: required_text(plan, "summary", @plan_summary_max, "plan"),
+      text: required_whole(plan, "text", @plan_text_max, "plan"),
+      checks: plan_checks(Map.get(plan, "checks"), qa_setting?),
+      size: plan_size(Map.get(plan, "size")),
+      limits: limits(Map.get(plan, "limits")),
+      parts: plan_parts(Map.get(plan, "parts"))
+    ]
+
+    with {:ok, read} <- all_read(reads),
+         {:ok, sub_tickets} <- sub_tickets(Map.get(plan, "sub_tickets"), read.shape, mode) do
+      read = Map.put(read, :layers, plan_layers(Map.get(plan, "layers")))
       plan = put_text(read, :reason, plan, @reason_max, "plan")
       {:ok, if(sub_tickets, do: Map.put(plan, :sub_tickets, sub_tickets), else: plan)}
     end
@@ -733,8 +735,15 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp limit(_limit, where), do: {:error, "`#{where}` must be an object with its `statement` and `because`"}
 
+  defp plan_checks(checks, qa_setting?) do
+    with {:ok, checks} <- entries(checks, "plan.checks", TicketPlan.max_checks(), &check(&1, &2, qa_setting?)),
+         :ok <- with_outcome(checks),
+         do: {:ok, checks}
+  end
+
+  # A check kept by its `id` may leave out its kind: `SymphonyElixir.TicketPlan.write/4` then knows it.
   defp with_outcome(checks) do
-    if Enum.any?(checks, &(&1.kind == "outcome")), do: :ok, else: {:error, "`plan.checks` holds no check of kind `outcome`"}
+    if Enum.any?(checks, &(Map.get(&1, :kind, "outcome") == "outcome")), do: :ok, else: {:error, "`plan.checks` holds no check of kind `outcome`"}
   end
 
   defp plan_size(%{"tokens" => tokens, "runs" => runs}) when is_integer(tokens) and tokens >= 0 and is_integer(runs) and runs >= 0,
@@ -742,24 +751,31 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp plan_size(_size), do: {:error, "`plan.size` must hold `tokens` and `runs`, both whole numbers"}
 
+  # Every field Symphony cannot take is named at once, so one more answer can put them all right.
   defp check(%{} = check, place, qa_setting?) do
     where = "plan.checks[#{place}]"
+    type = Map.get(check, "type")
+    kept? = kept?(check)
 
-    with {:ok, kind} <- one_of(check, "kind", @check_kinds, where),
-         {:ok, statement} <- required_whole(check, "statement", @check_statement_max, where),
-         {:ok, type} <- one_of(check, "type", CheckType.types(), where),
-         {:ok, texts} <- whole_texts(check, @check_texts, where),
-         {:ok, needs} <- whole_text(check, "needs", @check_walk_max, where),
-         :ok <- walkable(texts, type, where),
-         {:ok, searched} <- searched(Map.put_new(check, "search", nil), type, where),
-         {:ok, placed} <- placed(check, type, where, qa_setting?),
-         {:ok, driven} <- driven(check, type, where) do
-      %{kind: kind, statement: statement, type: type, proof: CheckType.proof(type)}
-      |> Map.merge(searched)
-      |> Map.merge(placed)
-      |> Map.merge(driven)
-      |> Map.merge(texts)
-      |> put_present(:state, needs)
+    reads = [
+      kind: if(kept? and is_nil(Map.get(check, "kind")), do: {:ok, nil}, else: one_of(check, "kind", @check_kinds, where)),
+      statement: check_statement(check, where, kept?),
+      type: one_of(check, "type", CheckType.types(), where),
+      texts: whole_texts(check, @check_texts, where),
+      state: whole_text(check, "needs", @check_walk_max, where),
+      walked: walkable(check, type, where),
+      searched: searched(Map.put_new(check, "search", nil), type, where),
+      placed: placed(check, type, where, qa_setting? or not kept?),
+      driven: driven(check, type, where)
+    ]
+
+    with {:ok, read} <- all_read(reads) do
+      %{type: type, proof: CheckType.proof(type)}
+      |> Map.merge(Map.take(read, [:kind, :statement, :state]))
+      |> Map.merge(read.searched)
+      |> Map.merge(read.placed)
+      |> Map.merge(read.driven)
+      |> Map.merge(read.texts)
       |> put_present(:size, if(Map.get(check, "size") in @check_sizes, do: Map.get(check, "size")))
       |> then(&{:ok, &1})
     end
@@ -767,23 +783,27 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   defp check(_check, place, _qa_setting?), do: {:error, "`plan.checks[#{place}]` must be an object"}
 
-  # A QA check is walked: it says what to do and what to expect. One that stands, named by its `id`,
-  # may leave them out: `SymphonyElixir.TicketPlan.write/4` carries the stored ones, and refuses it
-  # when there are none to carry.
-  defp walkable(%{id: _id}, "qa_step", _where), do: :ok
+  defp check_statement(check, where, true), do: whole_text(check, "statement", @check_statement_max, where)
+  defp check_statement(check, where, false), do: required_whole(check, "statement", @check_statement_max, where)
 
-  defp walkable(texts, "qa_step", where) do
-    case Enum.find([:action, :expect], &(not is_map_key(texts, &1))) do
-      nil -> :ok
-      field -> {:error, "`#{where}.#{field}` must be a non-blank string: a `qa_step` check says what to do and what to expect"}
-    end
+  # A check that stands is named by its `id` and may leave out what does not change:
+  # `SymphonyElixir.TicketPlan.write/4` carries the stored fields, and refuses the plan when there
+  # are none to carry.
+  defp kept?(check), do: is_binary(Map.get(check, "id")) and String.trim(check["id"]) != ""
+
+  # A QA check is walked: it says what to do and what to expect.
+  defp walkable(check, "qa_step", where) do
+    missing = if kept?(check), do: [], else: Enum.reject(["action", "expect"], &(optional_text(check, &1, @check_walk_max, where) != nil))
+
+    if missing == [],
+      do: {:ok, nil},
+      else: {:error, Enum.map_join(missing, "; ", &"`#{where}.#{&1}` must be a non-blank string: a `qa_step` check says what to do and what to expect")}
   end
 
-  defp walkable(_texts, _type, _where), do: :ok
+  defp walkable(_check, _type, _where), do: {:ok, nil}
 
   # A `removed` check names what Symphony searches the repository for, one line of literal text,
-  # and may name the path it searches under. One that stands, named by its `id`, may leave out the
-  # text, as `walkable/3` says.
+  # and may name the path it searches under. One that stands may leave out the text (`kept?/1`).
   defp searched(%{"id" => id, "search" => nil} = check, "removed", where) when is_binary(id) do
     with {:ok, path} <- search_path(Map.get(check, "path"), where), do: {:ok, put_present(%{}, :path, path)}
   end
@@ -822,8 +842,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp platform(_platform, where), do: {:error, "`#{where}.platform` must be one of #{Enum.join(@platforms, ", ")}"}
 
   # Where a QA check is walked (`setting`) and the state it is walked on (`walked_on`), in fixed
-  # shapes a reader takes as data. Grooming (`qa_setting?`) must give both; a later turn may leave
-  # them out of a check it keeps (`SymphonyElixir.TicketPlan.write/4` carries the stored ones).
+  # shapes a reader takes as data. Grooming (`qa_setting?`) and a new check must give both; a later
+  # turn may leave them out of a check it keeps (`SymphonyElixir.TicketPlan.write/4` carries the stored ones).
   # A field given is checked whatever the turn, and other kinds carry neither.
   defp placed(check, "qa_step", where, qa_setting?), do: placed(check, where, qa_setting?)
   # A design check may say where its screen is drawn, and never has to.
@@ -831,10 +851,10 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp placed(_check, _type, _where, _qa_setting?), do: {:ok, %{}}
 
   defp placed(check, where, required?) do
-    with {:ok, setting} <- given(check, "setting", where, required?, &setting/2),
-         {:ok, walked_on} <- given(check, "walked_on", where, required?, &walked_on/2) do
-      {:ok, %{} |> put_present(:setting, setting) |> put_present(:walked_on, walked_on)}
-    end
+    all_read(
+      setting: given(check, "setting", where, required?, &setting/2),
+      walked_on: given(check, "walked_on", where, required?, &walked_on/2)
+    )
   end
 
   defp given(check, field, where, required?, read) do
@@ -846,14 +866,15 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp setting(%{} = setting, where) do
-    with {:ok, source} <- one_of(setting, "source", @setting_sources, where),
-         {:ok, fixture} <- fixture(source, Map.get(setting, "fixture"), where),
-         {:ok, page} <- start(Map.get(setting, "page"), "#{where}.page"),
-         {:ok, window} <- window(Map.get(setting, "window"), "#{where}.window"),
-         {:ok, appearance} <- appearance(setting, where) do
-      setting = %{source: source, page: page} |> put_present(:window, window) |> put_present(:appearance, appearance)
-      {:ok, put_present(setting, :fixture, fixture)}
-    end
+    source = one_of(setting, "source", @setting_sources, where)
+
+    all_read(
+      source: source,
+      fixture: with({:ok, source} <- source, do: fixture(source, Map.get(setting, "fixture"), where)),
+      page: start(Map.get(setting, "page"), "#{where}.page"),
+      window: window(Map.get(setting, "window"), "#{where}.window"),
+      appearance: appearance(setting, where)
+    )
   end
 
   defp setting(_setting, where), do: {:error, "`#{where}` must be an object: its `source`, `page`, `window` and `appearance`"}
@@ -1036,15 +1057,21 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp entries([_ | _] = entries, _where, _max, read) do
     entries
     |> Enum.with_index(1)
-    |> Enum.reduce_while({:ok, []}, fn {entry, place}, {:ok, acc} ->
-      case read.(entry, place) do
-        {:ok, entry} -> {:cont, {:ok, acc ++ [entry]}}
-        {:error, _why} = refused -> {:halt, refused}
-      end
-    end)
+    |> Enum.map(fn {entry, place} -> {place, read.(entry, place)} end)
+    |> all_read()
+    |> then(fn read -> with {:ok, entries} <- read, do: {:ok, entries |> Enum.sort() |> Enum.map(&elem(&1, 1))} end)
   end
 
   defp entries(_entries, where, _max, _read), do: {:error, "`#{where}` must list at least one entry"}
+
+  # What each read gave, under its name, without the ones that gave nothing; or every reason one
+  # was refused, each once, in the order read.
+  defp all_read(reads) do
+    case for({_name, {:error, why}} <- reads, do: why) do
+      [] -> {:ok, for({name, {:ok, value}} <- reads, not is_nil(value), into: %{}, do: {name, value})}
+      reasons -> {:error, reasons |> Enum.uniq() |> Enum.join("; ")}
+    end
+  end
 
   # The key the sub-ticket entry gives, else its place's (`s2`).
   defp key(entry, place, where) do

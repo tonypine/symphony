@@ -32,7 +32,7 @@ defmodule SymphonyElixir.TicketPlan do
   # Where a `qa` check is walked and the state it is walked on.
   @placed_fields [:setting, :walked_on]
   # What a check kept by its id keeps across versions, its statement reworded or not (`carried/2`).
-  @surrounding_fields @placed_fields ++ [:state, :size, :story]
+  @surrounding_fields @placed_fields ++ [:kind, :state, :size, :story]
   # What a version keeps of the one before it when it leaves them out: the parts of the map it
   # touches and the limits it states.
   @kept_fields [:parts, :limits]
@@ -100,7 +100,8 @@ defmodule SymphonyElixir.TicketPlan do
   and with it what was recorded for that check; any other (no id, or one no version used) gets a
   new id that no version of the ticket ever used (`c1`, `c2`, and on from the highest ever used).
   A check that keeps an id and its type keeps what it leaves out of what the newest version holding
-  that id recorded, so a later turn that writes the checks again never drops it: where it is walked
+  that id recorded, so a later turn that writes the checks again never drops it: its `kind` and
+  `statement`, where it is walked
   (`setting`, `walked_on`), the app `state` it needs, its `size` and `story`, the client it drives
   (`part` with its `platform`) and, while its `statement` is the same, what proves it (`action`,
   `expect`, and `search` with its `path`: a check that gives another `search` gives its `path` too). A
@@ -161,6 +162,7 @@ defmodule SymphonyElixir.TicketPlan do
     {map, opts} = Keyword.pop(opts, :map)
 
     with :ok <- sized(payload),
+         :ok <- stated(payload, plan),
          {:ok, valid} <- Types.validate("plan.written", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
          refused = unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
@@ -202,6 +204,22 @@ defmodule SymphonyElixir.TicketPlan do
     plan = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1) |> kept(List.last(earlier))
     if ids_kept?, do: plan, else: plan |> identified(earlier) |> carried(earlier)
   end
+
+  # Only a check kept by its id and its type takes its kind and statement from the stored one. A
+  # plan `given` with kinds left out may turn out to hold no outcome, which only shows here.
+  defp stated(plan, given) do
+    checks = checks_of(plan)
+    missing = for check <- checks, name <- [:kind, :statement], is_nil(field(check, name)), do: {check_id(check), name}
+    kinds_left_out? = Enum.any?(checks_of(given), &is_nil(field(&1, :kind)))
+
+    cond do
+      missing != [] -> {:error, {:invalid_plan, Enum.map(missing, fn {id, name} -> "check #{id} has no `#{name}`: only a check kept by its `id` and its `type` may leave it out" end)}}
+      kinds_left_out? and Enum.all?(checks, &(field(&1, :kind) == "evidence")) -> {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
+      true -> :ok
+    end
+  end
+
+  defp checks_of(plan), do: for(%{} = check <- List.wrap(field(plan, :checks)), do: check)
 
   # The parts and limits of the version before, for a version that leaves them out.
   defp kept(plan, nil), do: plan
@@ -325,7 +343,7 @@ defmodule SymphonyElixir.TicketPlan do
   end
 
   defp carried_fields(check, before) do
-    @surrounding_fields ++
+    [:statement | @surrounding_fields] ++
       if(CheckType.of(check) == CheckType.of(before), do: driven_fields(check, before) ++ proving_fields(check, before), else: [])
   end
 
@@ -345,7 +363,10 @@ defmodule SymphonyElixir.TicketPlan do
     Enum.uniq(types) == [hd(types)] or Enum.sort(types) == ["design_match", "qa_step"]
   end
 
-  defp same_statement?(check, before), do: String.trim(to_string(field(check, :statement))) == String.trim(to_string(field(before, :statement)))
+  # A check that leaves its statement out keeps it.
+  defp same_statement?(check, before) do
+    is_nil(field(check, :statement)) or String.trim(to_string(field(check, :statement))) == String.trim(to_string(field(before, :statement)))
+  end
 
   defp keep_stored(check, before, name) do
     if is_nil(field(check, name)) and not is_nil(field(before, name)),

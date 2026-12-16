@@ -232,6 +232,10 @@ defmodule SymphonyElixir.Conductor do
   @powers_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "powers.md"]))
   @external_resource @powers_path
   @powers File.read!(@powers_path)
+  # How a plan is written, on every prompt that holds the powers.
+  @plan_form_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "plan_form.md"]))
+  @external_resource @plan_form_path
+  @plan_form File.read!(@plan_form_path)
   @grooming "grooming"
   # The reviewer's turn on a draft of the plan (`SymphonyElixir.Conductor.PlanTrace`): not a
   # configured junction, it is a step of Grooming.
@@ -1411,6 +1415,7 @@ defmodule SymphonyElixir.Conductor do
     |> String.replace("{{junction}}", junction)
     |> String.replace("{{junction_words}}", Map.get(@junction_words, junction, junction))
     |> String.replace("{{powers}}", @powers)
+    |> String.replace("{{plan_form}}", @plan_form)
     |> String.replace("{{sub_tickets_form}}", form(junction, facts))
     |> String.replace("{{waive_rule}}", Facts.waive_rule())
     |> String.replace("{{plan_rule}}", Facts.plan_rule())
