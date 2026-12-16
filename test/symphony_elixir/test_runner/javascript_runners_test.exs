@@ -116,4 +116,16 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
       assert failed.("math ends", [%{name: "%s ends", line: 3, computed: true} | picked.tests]) == nil
     end
   end
+
+  test "the tests a report says ran are named, skipped ones aside" do
+    report = Path.join(System.tmp_dir!(), "tests-run-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm(report) end)
+    File.write!(report, ~s(<testsuites><testcase classname="a" name="adds more"/><testcase name="ends"><skipped/></testcase><testcase name="x"><failure/></testcase></testsuites>))
+    assert Vitest.tests_run(%{report_path: report}) == ["a.adds more", "x"]
+
+    tests = for {name, status} <- [{"adds more", "passed"}, {"ends", "pending"}, {"x", "failed"}], do: %{"fullName" => name, "status" => status}
+    File.write!(report, Jason.encode!(%{"testResults" => [%{"assertionResults" => tests}]}))
+    assert Jest.tests_run(%{report_path: report}) == ["adds more", "x"]
+    assert Vitest.tests_run(%{report_path: report <> "-none"}) == []
+  end
 end

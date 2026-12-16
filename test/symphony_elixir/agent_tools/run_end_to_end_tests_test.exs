@@ -161,7 +161,9 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     many = Enum.map_join(1..22, "", &"Test Case '-[W.HomeTests test#{&1}]' failed (0.1 seconds).\n")
     opts = session(ctx, desktop_jobs: jobs([{65, @passed}, {65, many}]))
 
-    assert {true, %{"failed_tests" => ["HomeTests/testDrag"]}} = call(args(["HomeTests/testDrag"]), opts)
+    assert {true, %{"failed_tests" => ["HomeTests/testDrag"], "failed" => 1, "exit_status" => 65, "message" => message, "lines" => [_ | _]}} = call(args(["HomeTests/testDrag"]), opts)
+    assert message =~ "none of the tests counts as passed"
+    assert [%{"payload" => %{"failed" => 1, "failed_tests" => ["HomeTests/testDrag"]}}] = ReportBuffer.journal(ctx.buffer)
     assert {true, %{"failures" => failures, "more_failures" => "and 2 more", "failed_tests" => ["HomeTests"]}} = call(args(["HomeTests"]), opts)
     assert length(failures) == 20
   end

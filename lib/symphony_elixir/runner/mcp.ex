@@ -97,11 +97,16 @@ defmodule SymphonyElixir.Runner.Mcp do
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
   def session_options(spec, step_id, options \\ []) do
+    manifest = manifest(spec["manifest"])
+    host = Keyword.get_lazy(options, :host, &MachinePlatform.current/0)
+
     forwarding = %{
       step_id: step_id,
       run_api: Keyword.get(options, :run_api, RunApiClient),
       report_buffer: Keyword.get(options, :report_buffer, ReportBuffer),
       workspace: Keyword.get(options, :workspace),
+      manifest: manifest,
+      host: host,
       tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir(),
       evidence_folder: Keyword.get(options, :evidence_folder),
       on_question: Keyword.get(options, :on_question)
@@ -109,7 +114,7 @@ defmodule SymphonyElixir.Runner.Mcp do
 
     [
       forward_tool: &forward_tool(&1, &2, forwarding),
-      manifest: manifest(spec["manifest"]),
+      manifest: manifest,
       sandbox: :host_provided,
       run_id: spec["run_id"],
       run_kind: spec["kind"],
@@ -119,7 +124,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       base_branch: get_in(spec, ["repo", "base_branch"]) || "main",
       report_buffer: forwarding.report_buffer,
       secrets: secret_reader(spec),
-      host: Keyword.get_lazy(options, :host, &MachinePlatform.current/0),
+      host: host,
       settings: harness_settings(spec),
       run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"]),
@@ -266,7 +271,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   # recorded first (`RunTests.handoff_refusal/2`).
   defp code_step_handoff(%{"type" => "step.completed", "payload" => %{"step_id" => "code", "outcome" => outcome}}, forwarding)
        when outcome in ["passed", "skipped"],
-       do: RunTests.handoff_refusal(%{report_buffer: forwarding.report_buffer, workspace: forwarding[:workspace]}, nil)
+       do: RunTests.handoff_refusal(Map.take(forwarding, [:report_buffer, :workspace, :manifest, :host]), nil)
 
   defp code_step_handoff(_arguments, _forwarding), do: :ok
 

@@ -31,13 +31,25 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
     |> TestRunner.merge_results()
   end
 
+  @doc "The names of the tests the report at `path` says ran, skipped ones aside; `[]` when it is not one."
+  @spec tests_run(Path.t()) :: [String.t()]
+  def tests_run(path) do
+    with {:ok, xml} <- File.read(path), {:ok, cases} <- cases(xml) do
+      for %{outcome: outcome, name: name} <- cases, outcome != :skipped, do: name
+    else
+      _unreadable -> []
+    end
+  end
+
   @doc "The results of one JUnit XML report, or `:error` when it is not one."
   @spec parse(String.t()) :: {:ok, Adapter.results()} | :error
-  def parse(xml) when is_binary(xml) do
+  def parse(xml) when is_binary(xml), do: with({:ok, cases} <- cases(xml), do: {:ok, results(cases)})
+
+  defp cases(xml) do
     state = %{cases: [], case: nil, detail: nil}
 
     case :xmerl_sax_parser.stream(xml, event_fun: &event/3, event_state: state, external_entities: :none) do
-      {:ok, %{cases: cases}, _rest} -> {:ok, results(Enum.reverse(cases))}
+      {:ok, %{cases: cases}, _rest} -> {:ok, Enum.reverse(cases)}
       _not_xml -> :error
     end
   end

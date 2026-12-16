@@ -25,7 +25,7 @@ defmodule SymphonyElixir.CheckProof do
       `test_not_found`) and the newest run that was given its file passed and did not skip it. The
       runs are Symphony's own: a test step of the step list (`step.completed` of a machine step,
       with its `test_files` and `tests_skipped`) and a call of the `run_tests` tool (`tests.ran`,
-      with its `files`, `failed_files` and `skipped`; one of single tests names no `files` and proves
+      with its `files`, `failed_files`, `files_without_result` and `skipped`; one of single tests names no `files` and proves
       nothing, since a test may pass alone and fail beside its file's others). A run that failed the file is `failed`; one
       that skipped or excluded the test is `skipped`: the one the proof names, or every test of its
       file, when the run names the tests it left out (`tests_not_run`), else any test, since a skip
@@ -155,6 +155,13 @@ defmodule SymphonyElixir.CheckProof do
   defp run_fault(file, claim, runs, empty) do
     case runs |> Enum.filter(&(file in &1.files)) |> List.last() do
       nil -> {"never_ran", never_ran(file, empty)}
+      %{without_result: [_ | _] = without_result} = run -> if(file in without_result, do: {"never_ran", no_result(file, run)}, else: ended_fault(file, claim, run))
+      run -> ended_fault(file, claim, run)
+    end
+  end
+
+  defp ended_fault(file, claim, run) do
+    case run do
       %{failed: failed} = run when failed != [] -> if(file in failed, do: {"failed", "failed: #{run.by} failed `#{file}`."}, else: skipped(file, claim, run))
       run -> skipped(file, claim, run)
     end
@@ -185,6 +192,7 @@ defmodule SymphonyElixir.CheckProof do
       (name == nil or Regex.match?(~r/^:#{line}\b/, named) or (said != "" and (name == said or String.ends_with?(name, " " <> said))))
   end
 
+  defp no_result(file, run), do: "never ran: #{run.by}, the last to take `#{file}`, gave no result (its command timed out or did not start). Run it with `run_tests`."
   defp never_ran(file, nil), do: "never ran: no test step of Symphony and no `run_tests` call ran `#{file}`. Run it with `run_tests`."
   defp never_ran(file, reason), do: "never ran: #{reason}, so Symphony ran no test of `#{file}`."
 
@@ -211,6 +219,7 @@ defmodule SymphonyElixir.CheckProof do
       by: by,
       files: files,
       failed: field(payload, :failed_files) || [],
+      without_result: field(payload, :files_without_result) || [],
       skipped: field(payload, skipped) || 0,
       not_run: field(payload, :tests_not_run)
     }

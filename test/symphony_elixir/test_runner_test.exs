@@ -88,14 +88,24 @@ defmodule SymphonyElixir.TestRunnerTest do
 
     assert String.starts_with?(report, ctx.workspace)
 
-    assert outcome.counts == %{passed: 1, failed: 1, skipped: 0, excluded: 0}
+    # The command that broke is one failed test beside the other's.
+    assert outcome.counts == %{passed: 1, failed: 2, skipped: 0, excluded: 0}
     assert [%{test: "test fails (AppTest)", location: "test/app_test.exs:3"}] = outcome.failures
     assert outcome.duration_ms == 500
-    assert outcome.ran == ["test/app_test.exs"]
+    assert outcome.ran == ["test/app_test.exs", "macos/Tests/Core/ShiftTests.swift"]
 
     assert outcome.errors == [
-             %{runner: "swift tests", reason: "the tests did not run (exit status 1)", lines: ["error: emit-module command failed", "Shift.swift:3: error: cannot find 'x'"], ended: :failed}
+             %{
+               runner: "swift tests",
+               reason: "the tests did not run (exit status 1)",
+               lines: ["error: emit-module command failed", "Shift.swift:3: error: cannot find 'x'"],
+               ended: :failed,
+               exit_status: 1
+             }
            ]
+
+    assert outcome.broken == ["macos/Tests/Core/ShiftTests.swift"]
+    assert outcome.failed_files == ["test/app_test.exs", "macos/Tests/Core/ShiftTests.swift"]
 
     # Off its hosts a runner does not run; with nothing left, the tier is empty.
     assert {:empty, :changed} = TestRunner.run(toolchain([]), :changed, ["macos/Tests/Core/ShiftTests.swift"], opts)
@@ -205,12 +215,13 @@ defmodule SymphonyElixir.TestRunnerTest do
     passing = "Coverage below 100%\n2 tests, 0 failures\n"
 
     assert {:ok, outcome} = run.({:ok, {passing, 1}}, [@exunit])
-    assert %{counts: %{passed: 2}, duration_ms: duration_ms, errors: [error]} = outcome
+    assert %{counts: %{passed: 2, failed: 1}, failed_files: ["test/app_test.exs"], broken: ["test/app_test.exs"], duration_ms: duration_ms, errors: [error]} = outcome
+    assert error.exit_status == 1
     assert error.reason == "the command ended with exit status 1 and no failing test"
     assert error.ended == :failed
     assert is_integer(duration_ms)
 
-    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"], ended: :no_result}]}} =
+    assert {:ok, %{counts: nil, ran: [], files_without_result: ["test/app_test.exs"], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"], ended: :no_result}]}} =
              run.({:timeout, "compiling\n"}, [@exunit])
 
     assert {:ok, %{errors: [%{reason: "could not run: :enoent", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [@exunit])
@@ -230,7 +241,8 @@ defmodule SymphonyElixir.TestRunnerTest do
 
     before = Map.put(@exunit, "before", [%{"run" => "mix ecto.reset", "source" => "s"}])
 
-    assert {:ok, %{counts: nil, errors: [%{reason: "`mix ecto.reset` failed before the tests (exit status 1)", lines: ["no database"], ended: :failed}]}} =
+    assert {:ok,
+            %{counts: %{passed: 0, failed: 1}, broken: ["test/app_test.exs"], errors: [%{reason: "`mix ecto.reset` failed before the tests (exit status 1)", lines: ["no database"], ended: :failed}]}} =
              run.({:ok, {"no database\n", 1}}, [before])
 
     assert {:ok, %{errors: [%{reason: "`mix ecto.reset` stopped before the tests with no result", lines: ["waiting"], ended: :no_result}]}} =
@@ -380,7 +392,7 @@ defmodule SymphonyElixir.TestRunnerTest do
 
       failed = ~s({"Action":"output","Package":"a","Test":"TestInt","Output":"int_test.go:5: no"}\n{"Action":"fail","Package":"a","Test":"TestInt"}\n)
       assert {:ok, outcome} = run.(chain, [tests, behind_a_tag], {:ok, {failed, 1}})
-      assert TestRunner.failed_files(outcome) == [behind_a_tag]
+      assert outcome.failed_files == [behind_a_tag]
       # This machine, whichever it is, is none Go knows as `plan9`.
       plan9 = write!(ctx.workspace, "tools/a/a_plan9_test.go", "package a\n")
       assert TestRunner.not_built_here(chain, :changed, [plan9], host: :linux, workspace: ctx.workspace) == [plan9]
@@ -399,8 +411,8 @@ defmodule SymphonyElixir.TestRunnerTest do
     end
 
     test "is an error when a test file was, unless none of its tests is one the command runs", ctx do
-      error = %{runner: "exunit", reason: "the command passed and ran no test of the test files it was given", lines: ["0 tests, 0 failures"], ended: :failed}
-      assert {:ok, %{counts: nil, ran: [], errors: [^error]}} = passes(ctx, :changed, ["test/app_test.exs"], [@exunit], "0 tests, 0 failures\n")
+      error = %{runner: "exunit", reason: "the command passed and ran no test of the test files it was given", lines: ["0 tests, 0 failures"], ended: :failed, exit_status: 0}
+      assert {:ok, %{counts: %{passed: 0, failed: 1}, broken: ["test/app_test.exs"], errors: [^error]}} = passes(ctx, :changed, ["test/app_test.exs"], [@exunit], "0 tests, 0 failures\n")
 
       before = %{@swift | "before" => []}
       assert {:ok, %{errors: [%{ended: :failed}]}} = passes(ctx, :changed, ["macos/Tests/Core/ShiftTests.swift"], [before])

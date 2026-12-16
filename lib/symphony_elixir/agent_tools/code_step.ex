@@ -98,11 +98,12 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
   def round_events(context, ticket, type), do: recorded_this_round(ticket.issue_id, Map.get(context, :run_id), type)
 
   @doc """
-  Whether the `tests.ran` `event` failed `file`: the file is among its `failed_files`, or the run's
-  coverage check of what changed failed (`coverage_gap`), which fails every file it ran.
+  Whether `file` did not pass in the `tests.ran` `event`: it is among its `failed_files` or
+  `files_without_result`, or the run's coverage check of what changed failed (`coverage_gap`), which
+  fails every file it ran.
   """
   @spec failed_in?(map(), String.t()) :: boolean()
-  def failed_in?(%{payload: payload}, file), do: file in Map.get(payload, :failed_files, []) or Map.get(payload, :coverage_gap, []) != []
+  def failed_in?(%{payload: payload}, file), do: file in Map.get(payload, :failed_files, []) or file in Map.get(payload, :files_without_result, []) or Map.get(payload, :coverage_gap, []) != []
 
   defp code_step_report?(report), do: report["type"] == "step.started" and get_in(report, ["payload", "step_id"]) == @code_step
 

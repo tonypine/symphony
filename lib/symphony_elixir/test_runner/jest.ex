@@ -29,11 +29,19 @@ defmodule SymphonyElixir.TestRunner.Jest do
   def failed_test(failure, _file, tests), do: JavaScriptTests.failed_test(failure, tests)
 
   @impl true
-  def read_results(%{report_path: report_path, project_dir: project_dir}) do
-    with {:ok, text} <- File.read(report_path),
-         {:ok, %{} = report} <- Jason.decode(text) do
-      {:ok, parse(report, project_dir)}
-    else
+  def read_results(%{report_path: report_path, project_dir: project_dir}),
+    do: with({:ok, report} <- read_report(report_path), do: {:ok, parse(report, project_dir)})
+
+  @impl true
+  def tests_run(%{report_path: report_path}) do
+    with {:ok, report} <- read_report(report_path) do
+      for file <- Map.get(report, "testResults", []), %{"status" => status, "fullName" => name} <- Map.get(file, "assertionResults", []), status in ~w(passed failed), do: name
+    end
+  end
+
+  defp read_report(report_path) do
+    case with({:ok, text} <- File.read(report_path), do: Jason.decode(text)) do
+      {:ok, %{} = report} -> {:ok, report}
       _no_report -> :none
     end
   end

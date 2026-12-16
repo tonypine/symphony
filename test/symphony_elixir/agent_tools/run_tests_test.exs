@@ -40,7 +40,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
     runner = fn command, _dir, _env, _timeout_ms ->
       send(test_pid, {:ran, command})
-      {:ok, {Process.get(:test_output, @failing), 2}}
+      {:ok, {Process.get(:test_output, @failing), Process.get(:test_status, 2)}}
     end
 
     %{workspace: workspace, runner: runner}
@@ -69,7 +69,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       [arguments] = for reply <- replies, %{"name" => "mcp__symphony__run_tests", "input" => input} <- reply, do: input
       workspace = Path.expand("../../fixtures/remote_run_e2e/" <> fixture, __DIR__)
       {:ok, manifest} = workspace |> Path.join(".symphony/manifest.yml") |> File.read!() |> RepoManifest.parse()
-      Process.put(:test_output, "1 test, 0 failures")
+      ends!("1 test, 0 failures", 0)
       :ok = RunStore.clear()
       :ok = put_ticket_record(@issue_id, @repo_key)
 
@@ -110,7 +110,132 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
   # A change of the code, as an agent's edit makes.
   defp edit!(ctx, text), do: File.write!(Path.join(ctx.workspace, "lib/app.ex"), text)
-  defp passing!, do: Process.put(:test_output, "3 tests, 0 failures\n")
+  defp passing!, do: ends!("3 tests, 0 failures\n", 0)
+
+  defp ends!(output, status) do
+    Process.put(:test_output, output)
+    Process.put(:test_status, status)
+  end
+
+  defp handoff(session), do: RunTests.handoff_refusal(Map.new(session), %{issue_id: @issue_id, repo_key: @repo_key})
+
+  defp unproved(file) do
+    claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
+    for %{unproved: fault} <- SymphonyElixir.CheckProof.unproved([claim], RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]), fn _file -> true end), do: fault.reason
+  end
+
+  describe "a command that did not pass is no pass of anything it was given" do
+    test "one that failed with no failing test: a build error, a crash, an exit status its results do not explain", ctx do
+      a_file = %{"files" => ["test/a_test.exs"]}
+
+      for {output, status, passed} <- [{"** (CompileError) lib/app.ex:3\n", 1, 0}, {"2 tests, 0 failures\nSegmentation fault: 11\n", 139, 2}, {"0 tests, 0 failures\n", 0, 0}] do
+        passing!()
+        edit!(ctx, "works before #{status}")
+        assert {true, %{"failed" => 0}} = call(a_file, session(ctx))
+        assert unproved("test/a_test.exs") == []
+
+        ends!(output, status)
+        edit!(ctx, "broken by #{status}")
+        assert {true, %{"ran" => [], "passed" => ^passed, "failed" => 1, "failures" => [], "errors" => [error], "message" => message}} = call(a_file, session(ctx))
+        assert %{"exit_status" => ^status, "lines" => lines} = error
+        assert List.last(lines) == output |> String.split("\n", trim: true) |> List.last()
+        assert message =~ "no test of test/a_test.exs counts as passed"
+
+        assert %{files: ["test/a_test.exs"], failed_files: ["test/a_test.exs"], failed: 1, command_errors: ["exunit: " <> _why | printed]} = List.last(recorded())
+        assert printed == lines
+        assert {false, %{"error" => %{"message" => message}}} = call(a_file, session(ctx))
+        assert message =~ "test/a_test.exs failed"
+        assert {:refused, message} = handoff(session(ctx))
+        assert message =~ List.last(lines)
+        assert unproved("test/a_test.exs") == ["failed"]
+      end
+    end
+
+    test "one that gave no result: it ran out of time, or its tool is missing", ctx do
+      a_file = %{"files" => ["test/a_test.exs"]}
+
+      for {result, n} <- Enum.with_index([{:timeout, "compiling\n"}, {:ok, {"mix: command not found\n", 127}}, {:error, :enoent}]) do
+        edit!(ctx, "works before #{n}")
+        passing!()
+        assert {true, %{"failed" => 0}} = call(a_file, session(ctx))
+        edit!(ctx, "hangs #{n}")
+        hanging = session(ctx, test_command_runner: fn _command, _dir, _env, _timeout -> result end)
+        assert {true, %{"ran" => false, "recorded" => id, "message" => message, "errors" => [_why]}} = call(a_file, hanging)
+        assert is_binary(id)
+        assert message =~ "nothing counts as passed"
+        assert %{passed: 0, failed: 0, files: ["test/a_test.exs"], files_without_result: ["test/a_test.exs"], command_errors: [_reason | _lines]} = List.last(recorded())
+        assert {:refused, message} = handoff(session(ctx))
+        assert message =~ "A test command failed or gave no result"
+        assert unproved("test/a_test.exs") == ["never_ran"]
+
+        # It told nothing, so it may run again as it is.
+        assert {true, %{"failed" => 0}} = call(a_file, session(ctx))
+        assert handoff(session(ctx)) == :ok
+        assert unproved("test/a_test.exs") == []
+      end
+    end
+
+    test "a host that never has the tool does not hold the step for good", ctx do
+      missing = session(ctx, test_command_runner: fn _command, _dir, _env, _timeout -> {:ok, {"", 127}} end)
+
+      for _try <- 1..4 do
+        assert {true, %{"ran" => false}} = call(%{"files" => ["test/a_test.exs"]}, missing)
+      end
+
+      assert handoff(missing) == :ok
+    end
+
+    test "a single test is no pass either, and one beside a file that broke keeps its own result", ctx do
+      File.write!(Path.join(ctx.workspace, "test/a_test.exs"), ~s(test "adds", do: :ok\n))
+      one = %{"tests" => [%{"file" => "test/a_test.exs", "name" => "adds"}]}
+      ends!("** (EXIT) killed\n", 1)
+      assert {true, %{"failed" => 1, "errors" => [%{"exit_status" => 1}]}} = call(one, session(ctx))
+      assert [%{tests: ["test/a_test.exs: adds"], failed_tests: ["test/a_test.exs: adds"]}] = recorded()
+
+      edit!(ctx, "hangs")
+      hanging = session(ctx, test_command_runner: fn _command, _dir, _env, _timeout -> {:timeout, ""} end)
+      assert {true, %{"ran" => false}} = call(one, hanging)
+      assert %{tests: ["test/a_test.exs: adds"], tests_without_result: ["test/a_test.exs: adds"], failed_tests: []} = List.last(recorded())
+      assert {:refused, _message} = handoff(session(ctx))
+      passing!()
+      assert {true, %{"failed" => 0}} = call(one, session(ctx))
+      assert handoff(session(ctx)) == :ok
+    end
+  end
+
+  describe "nothing holds the code step that a call could not clear" do
+    test "a file that is a test file no more, holds no test or is not built here, and a test its file no longer declares", ctx do
+      go = %{"name" => "go tests", "test_files" => ["tools/*_test.go"], "run" => "go test ./... -run ^({test_names/|})$", "related" => "go vet ./...", "tool" => "go", "source" => "s"}
+      manifest = fn runners -> %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: runners}]} end
+      path = Path.join(ctx.workspace, "tools/a_test.go")
+      write!(ctx.workspace, "tools/a_test.go")
+      test_a = "func TestA(t *testing.T) {}\n"
+      fails = fn _command, _dir, _env, _timeout -> {:ok, {~s({"Action":"fail","Package":"x/tools","Test":"TestA"}\n), 1}} end
+      session = session(ctx, manifest: manifest.([go]), test_command_runner: fails)
+      whole = %{"files" => ["tools/a_test.go"]}
+      single = %{"tests" => [%{"file" => "tools/a_test.go", "name" => "TestA"}]}
+
+      for {args, held, released} <- [
+            {whole, "package a\n" <> test_a, "package a\n\nvar helper = 1\n"},
+            {whole, "package a\n\n" <> test_a, "//go:build integration\n\npackage a\n" <> test_a},
+            {single, "//go:build integration\n\npackage a\n" <> test_a, "//go:build integration\n\npackage a\n"}
+          ] do
+        machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
+        File.write!(path, held)
+        assert {true, %{"failed" => 1}} = call(args, session)
+        assert {:refused, _message} = handoff(session)
+        File.write!(path, released)
+        assert handoff(session) == :ok
+      end
+
+      machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
+      File.write!(path, "package a\n// again\n" <> test_a)
+      assert {true, %{"failed" => 1}} = call(whole, session)
+      assert {:refused, _message} = handoff(session)
+      assert handoff(Keyword.put(session, :manifest, manifest.([%{go | "test_files" => ["other/*_test.go"]}]))) == :ok
+    end
+  end
+
   defp recorded, do: for(%{payload: payload} <- RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]), do: payload)
 
   describe "a file runs again whenever something its result rests on changed" do
@@ -187,14 +312,20 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, _event} = end_code_step(session(ctx))
     end
 
-    test "a failure names its file by a path relative to its runner's directory or to the workspace; a failure naming none fails no file of a many-file call", ctx do
+    test "a failure names its file by its path, relative to its runner's directory or the workspace, or by its test; one that tells neither fails every file of its command", ctx do
       write!(ctx.workspace, "app/test/c_test.exs")
-      Process.put(:test_output, "  1) test x (CTest)\n     test/c_test.exs:4\n     boom\n\n  2) test y (Other)\n     nowhere\n\n3 tests, 2 failures\n")
+      files = ["app/test/c_test.exs", "test/a_test.exs", "test/b_test.exs"]
+      File.write!(Path.join(ctx.workspace, "test/b_test.exs"), ~s(test "y", do: :ok\n))
+      ends!("  1) test x (CTest)\n     test/c_test.exs:4\n     boom\n\n3 tests, 1 failure\n", 2)
+      assert {true, %{"failed" => 2}} = call(%{"files" => files}, session(ctx))
+      # The other runner's command printed the same, which names neither of its own two: both failed.
+      assert %{files: ran, failed_files: ran} = List.last(recorded())
+      assert Enum.sort(ran) == files
 
-      assert {true, %{"failed" => 4}} = call(%{"files" => ["app/test/c_test.exs", "test/b_test.exs"]}, session(ctx))
-
-      assert [%{payload: %{files: ran, failed_files: ["app/test/c_test.exs"]}}] = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
-      assert Enum.sort(ran) == ["app/test/c_test.exs", "test/b_test.exs"]
+      edit!(ctx, "again")
+      ends!("  1) test y (BTest)\n     nowhere\n\n3 tests, 1 failure\n", 2)
+      assert {true, %{"failed" => 1}} = call(%{"files" => tl(files)}, session(ctx))
+      assert %{failed_files: ["test/b_test.exs"]} = List.last(recorded())
     end
   end
 
@@ -244,7 +375,6 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     test "a failing test holds the step until it passes or fails a fourth time in a row; another file passing does not clear it", ctx do
       machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
       assert {true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
-      Process.put(:test_output, "3 tests, 0 failures\n")
       runner = fn _command, _dir, _env, _timeout_ms -> {:ok, {"3 tests, 0 failures\n", 0}} end
       assert {true, %{"failed" => 0}} = call(%{"files" => ["test/b_test.exs"]}, session(ctx, test_command_runner: runner))
 
@@ -335,25 +465,46 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, %{"failed_repeat" => 2}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
     end
 
-    test "a repeat that crashes with no result fails, with the counts of the one before", ctx do
+    test "a repeat that crashes fails, whatever the ones before it passed", ctx do
       session = repeating(ctx, [:passed, {:ok, {"** (EXIT) killed\n", 1}}])
 
-      assert {true, %{"failed_repeat" => 2, "repeats_passed" => 1, "passed" => 3, "errors" => [%{"lines" => ["** (EXIT) killed"]}]}} =
+      assert {true, %{"failed_repeat" => 2, "repeats_passed" => 1, "passed" => 0, "failed" => 1, "errors" => [%{"lines" => ["** (EXIT) killed"]}]}} =
                call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
 
-      assert [%{failed_repeat: 2, failed_files: ["test/a_test.exs"], passed: 3, failed: 0}] = recorded()
+      assert [%{failed_repeat: 2, failed_files: ["test/a_test.exs"], passed: 0, failed: 1}] = recorded()
     end
 
-    test "a repeat that runs out of time ends the call as no failure, and says how far it came", ctx do
+    test "a repeat that gives no result ends the call, says how far it came, and is a pass nowhere", ctx do
+      machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
+      a_file = %{"files" => ["test/a_test.exs"]}
+      assert {true, %{"failed" => 1}} = call(a_file, repeating(ctx, [:failed]))
+      assert {:refused, _held} = handoff(session(ctx))
+
       session = repeating(ctx, [:passed, {:timeout, ""}])
-      assert {true, %{"repeats_passed" => 1, "repeats_message" => message} = result} = call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
+      assert {true, %{"repeats_passed" => 1, "repeats_message" => message, "ran" => false} = result} = call(Map.put(a_file, "repeat", 3), session)
       assert message =~ "Repeat 2 of 3 reached no result"
       refute Map.has_key?(result, "failed_repeat")
-      assert [%{repeat: 3, repeats_passed: 1, failed_files: []}] = recorded()
-      # It proved less than was asked: it may run again.
-      assert {true, %{"repeats_passed" => 3}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
+      assert %{repeat: 3, repeats_passed: 1, passed: 0, files_without_result: ["test/a_test.exs"]} = List.last(recorded())
+      assert {:refused, _still_held} = handoff(session)
+      assert unproved("test/a_test.exs") == ["never_ran"]
 
-      assert {true, %{"recorded" => nil, "repeats_passed" => 0}} = call(%{"files" => ["test/b_test.exs"], "repeat" => 3}, repeating(ctx, [{:timeout, ""}]))
+      # It proved less than was asked: it may run again, once or as often.
+      assert {true, %{"failed" => 0}} = call(a_file, session)
+      assert handoff(session) == :ok
+      assert {true, %{"repeats_passed" => 3}} = call(Map.put(a_file, "repeat", 3), session)
+    end
+
+    test "with files and single tests in one call, each is judged by its own repeats", ctx do
+      File.write!(Path.join(ctx.workspace, "test/a_test.exs"), ~s(test "adds", do: :ok\n))
+      args = %{"files" => ["test/b_test.exs"], "tests" => [%{"file" => "test/a_test.exs", "name" => "adds"}], "repeat" => 3}
+      ended = fn broken, result -> fn command, _dir, _env, _timeout -> if command =~ broken, do: run_result(result), else: run_result(:passed) end end
+
+      assert {true, %{"failed_repeat" => 1}} = call(args, session(ctx, test_command_runner: ended.("b_test", {:ok, {"** (EXIT) killed\n", 1}})))
+      assert [%{files: ["test/b_test.exs"], failed_repeat: 1}, %{tests: [_adds], failed_tests: [], repeats_passed: 1} = single] = recorded()
+      refute Map.has_key?(single, :failed_repeat)
+      assert {true, %{"failed_repeat" => 1}} = call(args, session(ctx, test_command_runner: ended.("a_test", :failed)))
+      assert [_b, _a, %{failed_files: [], repeats_passed: 1} = whole, %{failed_tests: ["test/a_test.exs: adds"], failed_repeat: 1}] = recorded()
+      refute Map.has_key?(whole, :failed_repeat)
     end
 
     test "all repeats share the time of one call", ctx do
@@ -404,7 +555,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
     defp named(names, file \\ "test/a_test.exs"), do: %{"tests" => Enum.map(names, &%{"file" => file, "name" => &1})}
 
-    defp failing!(line, name), do: Process.put(:test_output, "  1) test #{name} (AppTest)\n     test/a_test.exs:#{line}\n     boom\n\n2 tests, 1 failure (1 excluded)\n")
+    defp failing!(line, name), do: ends!("  1) test #{name} (AppTest)\n     test/a_test.exs:#{line}\n     boom\n\n2 tests, 1 failure (1 excluded)\n", 2)
 
     test "a test runs alone, is recorded by its name and no file, and a failure's file and name go straight back", ctx do
       failing!(3, "ends")
@@ -473,20 +624,46 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert %{tests: [_adds, _ends], failed_tests: []} = tests_event.payload
 
       edit!(ctx, "broken")
-      Process.put(:test_output, "  1) test other (Other)\n     nowhere\n     boom\n\n2 tests, 1 failure\n")
+      ends!("  1) test other (Other)\n     nowhere\n     boom\n\n2 tests, 1 failure\n", 2)
       assert {true, %{"failures" => [failure]}} = call(named(["adds", "ends"]), ctx.picks)
       refute Map.has_key?(failure, "name")
       assert %{failed_tests: ["test/a_test.exs: adds", "test/a_test.exs: ends"]} = List.last(recorded())
     end
 
-    test "one kind that reaches no result leaves the other's counts; neither recorded, the answer says so", ctx do
-      runner = fn command, _dir, _env, _timeout -> {:ok, if(command =~ "b_test", do: {"** (CompileError) no\n", 1}, else: {"1 test, 0 failures\n", 0})} end
-      session = Keyword.put(ctx.picks, :test_command_runner, runner)
-      assert {true, %{"passed" => 1, "errors" => [_broken]}} = call(Map.put(named(["adds"]), "files", ["test/b_test.exs"]), session)
-      assert [%{tests: ["test/a_test.exs: adds"]}] = recorded()
+    test "a test that its file's run skipped, or may have, did not pass with it", ctx do
+      runs = fn output -> Keyword.put(ctx.picks, :test_command_runner, fn _command, _dir, _env, _timeout -> {:ok, {output, 0}} end) end
+      told = "not run: test/a_test.exs:3: ends\n3 tests, 0 failures, 1 excluded\n"
 
-      broken = Keyword.put(session, :test_command_runner, fn _command, _dir, _env, _timeout -> {:ok, {"** (CompileError) no\n", 1}} end)
-      assert {true, %{"ran" => false, "recorded" => nil}} = call(named(["ends"]), broken)
+      assert {true, _ran} = call(%{"files" => ["test/a_test.exs"]}, runs.(told))
+      assert {false, %{"error" => %{"message" => message}}} = call(named(["adds"]), runs.(told))
+      assert message =~ "test/a_test.exs: adds passed with its whole file"
+      assert {true, %{"ran_tests" => [%{"name" => "ends"}]}} = call(named(["ends"]), runs.("1 test, 0 failures\n"))
+
+      # A runner that names none of them leaves every test of the file in doubt.
+      edit!(ctx, "again")
+      assert {true, _ran} = call(%{"files" => ["test/a_test.exs"]}, runs.("3 tests, 0 failures, 1 excluded\n"))
+      assert {true, %{"ran_tests" => [%{"name" => "adds"}]}} = call(named(["adds"]), runs.("1 test, 0 failures\n"))
+
+      # Every test skipped is told as that, never as a pass.
+      edit!(ctx, "skips")
+      assert {true, _ran} = call(%{"files" => ["test/b_test.exs"]}, runs.("2 tests, 0 failures, 2 skipped\n"))
+      assert {false, %{"error" => %{"message" => message}}} = call(%{"files" => ["test/b_test.exs"]}, runs.(""))
+      assert message =~ "test/b_test.exs ran and every test was skipped"
+    end
+
+    test "a runner whose filter may run more than the test it was given says what ran", ctx do
+      write!(ctx.workspace, "web/a.test.js")
+      File.write!(Path.join(ctx.workspace, "web/a.test.js"), "test('more', f); test('adds more', f); test('ends', f);\n")
+      vitest = %{"name" => "web", "test_files" => ["web/*.test.js"], "run" => "npx vitest run {files}", "tool" => "vitest", "source" => "s"}
+
+      junit = fn command, _dir, _env, _timeout ->
+        [_flag, report] = Regex.run(~r/--outputFile=(\S+)/, command)
+        File.write!(report, ~s(<testsuites><testcase name="more"/><testcase name="adds more"/><testcase name="ends"><skipped/></testcase></testsuites>))
+        {:ok, {"", 0}}
+      end
+
+      session = session(ctx, manifest: %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [vitest]}]}, test_command_runner: junit)
+      assert {true, %{"passed" => 2, "ran_tests" => [%{"name" => "more"}], "tests_run" => ["more", "adds more"]}} = call(named(["more"], "web/a.test.js"), session)
     end
 
     test "the two kinds share the time of one call, also when the first ran out of it", ctx do
@@ -519,8 +696,11 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       end
 
       assert {"unknown_test", message} = refused.(named(["add"]))
-      assert message == ~s(test/a_test.exs holds no test named "add". It holds: adds; ends; starts.)
-      assert {"unknown_test", "test/b_test.exs holds no test named \"x\". It holds none Symphony can list."} = refused.(named(["x"], "test/b_test.exs"))
+
+      assert message ==
+               ~s|Symphony lists no test named "add" in test/a_test.exs. It lists: adds; ends; starts. A test another file makes (a shared suite, a macro) is not among them: give the file in `files` to run those.|
+
+      assert {"unknown_test", "Symphony lists no test named \"x\" in test/b_test.exs. It lists none there. " <> _run_whole} = refused.(named(["x"], "test/b_test.exs"))
       assert {"no_single_tests", "test/a.sh has no tests by name: its runner runs the whole file. Give it in `files`."} = refused.(named(["x"], "test/a.sh"))
 
       File.write!(Path.join(ctx.workspace, "test/b_test.exs"), "defmodule (")
@@ -533,7 +713,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       File.rename!(Path.join(ctx.workspace, "macos/Tests/AppTests.swift"), Path.join(ctx.workspace, "Tests/Core/AppTests.swift"))
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [swift]}]}
       assert {false, %{"error" => %{"message" => message}}} = call(named(["testA"], "Tests/Core/AppTests.swift"), Keyword.put(ctx.picks, :manifest, manifest))
-      assert message =~ "It holds: AppTests/testA. Not listed: any tests B inherits from Base. Give the file in `files` to run those."
+      assert message =~ "It lists: AppTests/testA. Not listed: any tests B inherits from Base. Give the file in `files` to run those."
 
       mac_only = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [%{swift | "hosts" => ["macos"]}]}]}
       assert {false, %{"error" => %{"reason" => "no_single_tests", "message" => message}}} = call(named(["AppTests/testA"], "Tests/Core/AppTests.swift"), Keyword.put(ctx.picks, :manifest, mac_only))
@@ -562,16 +742,6 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert {false, %{"error" => %{"reason" => "too_many_files", "message" => message}}} = call(%{"files" => files, "tests" => tests}, session(ctx))
     assert message == "run_tests takes at most 20 files and tests a call, and this one names 21. Run the tests of what you changed: the step list and CI run the full suite."
     assert {true, _ran} = call(%{"files" => ["test/a_test.exs" | files]}, session(ctx))
-  end
-
-  test "a runner that reaches no results is reported with its lines and recorded nowhere", ctx do
-    Process.put(:test_output, "== Compilation error in file lib/app.ex ==\n** (CompileError) lib/app.ex:3: undefined function x/0\n")
-
-    assert {true, %{"ran" => false, "recorded" => nil, "errors" => [%{"runner" => "exunit", "lines" => [_header, "** (CompileError) lib/app.ex:3: undefined function x/0"]}]}} =
-             call(%{"files" => ["test/a_test.exs"]}, session(ctx))
-
-    assert RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]) == []
-    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
   end
 
   test "it shows at most 20 failures", ctx do

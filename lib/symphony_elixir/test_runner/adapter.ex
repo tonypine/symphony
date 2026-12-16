@@ -149,7 +149,13 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   """
   @callback test_commands() :: [String.t()]
 
-  @optional_callbacks test_commands: 0, pick: 3, failed_test: 3
+  @doc """
+  The names of the tests the finished command ran, skipped ones aside, as the framework says them: for
+  one whose filter may run more than the tests it was given (`c:pick/3`), so `run_tests` can say so.
+  """
+  @callback tests_run(finished_command()) :: [String.t()]
+
+  @optional_callbacks test_commands: 0, pick: 3, failed_test: 3, tests_run: 1
   @optional_callbacks report_arguments: 1, tests_in: 2, built_source: 3, tests_not_run: 1, failures_in_output: 1
 
   @doc """

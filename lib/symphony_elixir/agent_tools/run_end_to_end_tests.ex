@@ -152,9 +152,12 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
       results ->
         failed_tests = failed_tests(tests, results.failed, status)
 
+        # A suite that failed with no failing test (a crash) is one failed test, as in `run_tests`.
+        failed = if results.failed == [] and status != 0, do: 1, else: length(results.failed)
+
         payload = %{
           passed: length(results.passed),
-          failed: length(results.failed),
+          failed: failed,
           skipped: length(results.skipped),
           duration_ms: duration_ms,
           scenario: call.scenario.id,
@@ -163,7 +166,8 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
         }
 
         recorded = CodeStep.record(context, call.ticket, "tests.ran", payload, call.workspace)
-        {:ok, response(results, XcodeOutput.messages(printed), tests, failed_tests, duration_ms, recorded)}
+        answer = response(results, XcodeOutput.messages(printed), tests, failed_tests, duration_ms, recorded)
+        {:ok, if(failed > length(results.failed), do: Map.merge(answer, suite_failed(status, printed)), else: answer)}
     end
   end
 
@@ -197,6 +201,15 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
       "recorded" => recorded
     }
     |> put_when(hidden != [], "more_failures", "and #{length(hidden)} more")
+  end
+
+  defp suite_failed(status, printed) do
+    %{
+      "failed" => 1,
+      "message" => "The suite failed as a whole, with no failing test (exit status #{status}): none of the tests counts as passed.",
+      "exit_status" => status,
+      "lines" => last_lines(printed)
+    }
   end
 
   defp no_result(message, printed), do: %{"ran" => false, "message" => message <> " Nothing was recorded.", "lines" => last_lines(printed)}

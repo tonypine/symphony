@@ -28,4 +28,7 @@ defmodule SymphonyElixir.TestRunner.Vitest do
 
   @impl true
   def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path])
+
+  @impl true
+  def tests_run(%{report_path: report_path}), do: JUnitReport.tests_run(report_path)
 end

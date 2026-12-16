@@ -472,6 +472,31 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Map.delete(remembered, "received_at") == event
   end
 
+  test "the code step's end is not held by a test of a file that no longer declares it, as the run's own manifest reads the file", context do
+    file = "tools/a_test.go"
+    File.mkdir_p!(Path.join(context.workspace, "tools"))
+    write = &File.write!(Path.join(context.workspace, file), "//go:build integration\n\npackage a\n" <> &1)
+    ReportBuffer.append("tests.ran", %{passed: 0, failed: 1, tests: ["#{file}: TestA"], failed_tests: ["#{file}: TestA"]}, nil, server: context.buffer)
+    runner = %{"name" => "go", "test_files" => ["tools/*_test.go"], "run" => "go test ./...", "tool" => "go", "source" => "test"}
+
+    spec = %{
+      "run_id" => "run-1",
+      "kind" => "implementation",
+      "manifest" => %{"version" => 5, "status" => "mapped", "facts_hash" => "0000000000000000", "products" => [], "toolchain" => %{"host" => "linux", "tests" => [runner]}}
+    }
+
+    forwarding = start_client(context, tool_result(Jason.encode!(%{"event" => %{}})))
+    options = [run_api: forwarding.run_api, report_buffer: context.buffer, workspace: context.workspace, host: :linux]
+    session = Mcp.session_options(spec, "code", options)
+    assert session[:manifest]
+    code_passed = %{"type" => "step.completed", "payload" => %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}}
+
+    write.("func TestA(t *testing.T) {}\n")
+    assert %{"success" => false} = session[:forward_tool].("ticket_record", code_passed)
+    write.("")
+    assert %{"success" => true} = session[:forward_tool].("ticket_record", code_passed)
+  end
+
   test "SY-60: the code step's end is refused before it is forwarded while the run's own last run_tests left a coverage gap", context do
     forwarding = start_client(context, tool_result(Jason.encode!(%{"event" => %{"id" => "event-1", "type" => "step.completed"}})))
     code_passed = %{"type" => "step.completed", "payload" => %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}}

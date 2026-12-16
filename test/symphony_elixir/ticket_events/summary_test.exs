@@ -210,6 +210,13 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert %{title: "Tests ran: 3 passed, coverage below 100%"} = render("tests.ran", %{passed: 3, failed: 0, coverage_gap: ["cover.changed: App 50.00%"]})
   end
 
+  test "a test run whose command broke or gave no result says so, its counts alone would not" do
+    assert render("tests.ran", %{passed: 3, failed: 1, command_errors: ["exunit: the command ended with exit status 139"]}).title == "Tests ran: 1 failed, 3 passed, a test command failed"
+
+    for key <- [:files_without_result, :tests_without_result],
+        do: assert(render("tests.ran", %{:passed => 0, :failed => 0, key => ["a"]}).title == "Tests ran: 0 passed, a test command gave no result")
+  end
+
   test "a test run that repeated its files says how its repeats went" do
     assert render("tests.ran", %{passed: 3, failed: 0, repeat: 20, repeats_passed: 20}).title == "Tests ran: 3 passed, 20 of 20 repeats passed"
     assert render("tests.ran", %{passed: 2, failed: 1, repeat: 20, repeats_passed: 6, failed_repeat: 7}).title == "Tests ran: 1 failed, 2 passed, repeat 7 of 20 failed"

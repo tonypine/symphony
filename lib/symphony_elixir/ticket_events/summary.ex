@@ -312,6 +312,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
       "#{count(payload, :passed) || 0} passed",
       skipped_count(count(payload, :skipped)),
       coverage_gap(field(payload, :coverage_gap)),
+      command_failure(payload),
       repeats(count(payload, :repeat), count(payload, :repeats_passed), count(payload, :failed_repeat))
     ]
 
@@ -820,6 +821,15 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   # A run whose coverage check of what changed failed with every test passed did not pass.
   defp coverage_gap([_ | _]), do: "coverage below 100%"
   defp coverage_gap(_none), do: nil
+
+  # A command that timed out, did not start, or failed with no failing test: its counts alone would read as a pass.
+  defp command_failure(payload) do
+    cond do
+      (field(payload, :files_without_result) || field(payload, :tests_without_result) || []) != [] -> "a test command gave no result"
+      (field(payload, :command_errors) || []) != [] -> "a test command failed"
+      true -> nil
+    end
+  end
 
   # What a call that repeated its files came to, after the counts of its last repeat.
   defp repeats(nil, _passed, _failed), do: nil

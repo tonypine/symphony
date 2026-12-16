@@ -541,6 +541,13 @@ defmodule SymphonyElixir.PhaseStepsTest do
       context = box_context(ctx, fn _command -> {:timeout, "compiling"} end)
       assert {:again, output} = run_box(context, "tests_changed")
       assert output =~ ~r/unit: stopped after \d+ s with no result/
+      assert [%{payload: %{outcome: "failed", test_files: [file], files_without_result: [file]}}] = events("step.completed")
+      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
+      passed = %{type: "tests.ran", payload: %{passed: 1, failed: 0, files: [file, "test/b_test.exs"], failed_files: []}}
+      unproved = fn claim -> SymphonyElixir.CheckProof.unproved([claim], [passed | events("step.completed")], fn _file -> true end) end
+      assert [%{unproved: %{reason: "never_ran", text: text}}] = unproved.(claim)
+      assert text =~ "gave no result"
+      assert unproved.(%{claim | rests_on: %{test: "test/b_test.exs"}}) == []
 
       RunStore.clear()
       runner = %{"name" => "unit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
@@ -548,6 +555,12 @@ defmodule SymphonyElixir.PhaseStepsTest do
       context = box_context(ctx, fn _command -> {:ok, {"** (CompileError) lib/a.ex:1\n", 1}} end, %{manifest: manifest})
       assert {:failed, output} = run_box(context, "tests_changed")
       assert output =~ "unit: the tests did not run (exit status 1)"
+      # What the step was given reads as failed, so an earlier pass of the file proves nothing any more.
+      assert [%{payload: %{outcome: "failed", test_files: [file], failed_files: [file], reason: reason}}] = events("step.completed")
+      assert reason =~ "unit: the tests did not run"
+      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
+      passed = %{type: "tests.ran", payload: %{passed: 1, failed: 0, files: [file], failed_files: []}}
+      assert [%{unproved: %{reason: "failed"}}] = SymphonyElixir.CheckProof.unproved([claim], [passed | events("step.completed")], fn _file -> true end)
     end
 
     test "the last failures' tier runs the test files the last run failed", ctx do

@@ -924,7 +924,9 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
   defp evidence_text("tests.ran", payload) do
     skipped = if is_integer(field(payload, :skipped)), do: ", #{field(payload, :skipped)} skipped", else: ""
-    "Tests ran: #{field(payload, :passed)} passed, #{field(payload, :failed)} failed#{skipped}"
+    errors = field(payload, :command_errors) || []
+    command = if errors != [], do: ". A test command did not pass: #{Enum.join(errors, " / ")}", else: ""
+    "Tests ran: #{field(payload, :passed)} passed, #{field(payload, :failed)} failed#{skipped}#{command}"
   end
 
   defp evidence_text("step.completed", payload) do
