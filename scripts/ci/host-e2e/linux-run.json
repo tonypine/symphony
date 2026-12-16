@@ -67,7 +67,7 @@
       "type": "tool_use",
       "name": "Bash",
       "input": {
-        "command": "! sh test/greet_test.sh && printf '#!/bin/sh\\n# Greets the name given, or the world.\\necho \"Hello, ${1:-world}!\"\\n# e2e: changed by the scripted agent\\n' > greet.sh && git add -A && git commit -qm 'feat: mark the greeting as changed and add its workflow'"
+        "command": "! sh test/greet_test.sh && ! bash -lc 'sh test/greet_test.sh' && ! sh -lc 'sh test/greet_test.sh' && ! mise exec -- sh test/greet_test.sh && printf '#!/bin/sh\\n# Greets the name given, or the world.\\necho \"Hello, ${1:-world}!\"\\n# e2e: changed by the scripted agent\\n' > greet.sh && git add -A && git commit -qm 'feat: mark the greeting as changed and add its workflow'"
       }
     }
   ],

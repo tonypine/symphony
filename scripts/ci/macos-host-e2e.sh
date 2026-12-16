@@ -20,7 +20,7 @@
 #      (an option unlocks the path) and the step pauses; the job answers through the control API
 #      (decide), the run takes the answer and resumes, and while that turn runs the job takes the
 #      answer back (Undo) and gives it again, which the host agent delivers to the runner; the edit
-#      is allowed, the agent's `mix test` is refused in its shell and told on the ticket, it writes a
+#      is allowed, the agent's `mix test` is refused in each of its shells and told on the ticket, it writes a
 #      file, runs `run_tests` on a whole file and on one test alone, and ends its step; the walk runs the
 #      manifest's test and e2e steps, and the next turn opens with the changed answer
 #      (question.answer_corrected); the run is stopped before the handoff's push;
@@ -472,8 +472,9 @@ BUILD
   $requests landed "$work/logs/model-requests.jsonl" 7 || fail "run_tests answered with a tool error"
   # It ran the file whole and its one test alone, which is an event of its own.
   stage "the single test ran alone" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"tests.ran\" and e[\"payload\"].get(\"tests\")==[\"test/greet_check.exs: greets the world\"] and e[\"payload\"].get(\"passed\")==1 for e in json.load(sys.stdin)[\"events\"]))'"
-  # The agent's Bash call starts with the manifest's test command: refused in its shell, told on the ticket.
-  stage "the agent's test command refused in its shell" "python3 -I $events | python3 -c 'import json,sys; sys.exit(not any(e[\"type\"]==\"agent.event\" and e[\"payload\"].get(\"kind\")==\"test_command_refused\" and e[\"payload\"].get(\"text\")==\"mix test\" for e in json.load(sys.stdin)[\"events\"]))'"
+  # The agent's Bash call starts with the manifest's test command, plain, from a login bash, zsh and sh (whose
+  # profile puts the system's folders first again) and through mise: each refused, and told on the ticket.
+  stage "the agent's test command refused in each of its shells" "python3 -I $events | python3 -c 'import json,sys; refused=sorted(e[\"payload\"][\"text\"] for e in json.load(sys.stdin)[\"events\"] if e[\"type\"]==\"agent.event\" and e[\"payload\"].get(\"kind\")==\"test_command_refused\"); sys.exit(refused!=[\"mise exec -- mix test\"]+4*[\"mix test\"])'"
   # The resumed Write, with the grant the answer gave, landed: no tool error, and the file is there.
   stage "the resumed Write landed" "$requests landed $work/logs/model-requests.jsonl 4 2>/dev/null && sudo test -f $sandbox_home/workspace/.github/workflows/greet.yml"
   $requests clean "$work/logs/model-requests.jsonl" || fail "the scripted model failed a request (a {{cwd}} with no working directory)"
