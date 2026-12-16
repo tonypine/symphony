@@ -225,7 +225,8 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       read_manifest = fn _clone, _head -> {:ok, %RepoManifest{version: 7, products: [app]}} end
       Process.put(:qa_live_playbook, %{kind: "macos_app", live: true, paths: [], prompt: "Drive the app."})
 
-      assert :ok = run(workspace, qa_policy: SymphonyElixir.QaVerificationSupport.LivePolicy, read_manifest: read_manifest)
+      policy = SymphonyElixir.QaVerificationSupport.LivePolicy
+      assert :ok = run(workspace, qa_policy: policy, read_manifest: read_manifest)
       assert_received {:qa_agent_run, _job, _settings}
     end
 

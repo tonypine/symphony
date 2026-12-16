@@ -613,6 +613,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The app at the size asked, before the start answers: the answer's `window` is the size it really
   # has, beside the size asked when the app or the screen did not give it. An app may answer before it
   # shows its window, so one that cannot be sized yet is asked again.
+  defp open_at(state, %{product: %{platform: :web}}, result, nil) do
+    {{:ok, Map.put(result, "window_note", "no size was named, so the page has the size of the browser's own window: the browser's choice, not Symphony's")}, state}
+  end
+
   defp open_at(state, _entry, result, nil), do: {{:ok, result}, state}
 
   defp open_at(state, entry, result, size) do
@@ -716,7 +720,8 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         {{:ok, result}, state} <- state |> request(entry, method, params) |> keep_report(entry) |> after_action(entry, method) do
+         acted = state |> request(entry, method, params) |> keep_report(entry),
+         {{:ok, result}, state} <- after_action(acted, entry, method) do
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
       {:answer, body, state} -> {body, state}
@@ -1262,7 +1267,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp draw_entry(state, primary, arguments) do
     product = primary.product
 
-    case {choose_catalog(product, arguments["catalog"]), WindowSizes.resolve_width(product, arguments["width"]), unnamed_appearance(arguments)} do
+    width = WindowSizes.resolve_width(product, arguments["width"])
+
+    case {choose_catalog(product, arguments["catalog"]), width, unnamed_appearance(arguments)} do
       {{:ok, _catalog}, {:ok, width}, nil} ->
         params = arguments |> Map.delete("catalog") |> Map.put("width", width)
         on_catalog(state, primary, {"ui_catalog_draw", arguments["catalog"]}, "catalog_draw", params)

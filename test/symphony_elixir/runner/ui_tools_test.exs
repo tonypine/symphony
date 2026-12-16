@@ -325,8 +325,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"mode" => "light", "restarted" => restarted}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
     assert restarted =~ "started again with the launch setting appearance light"
 
-    assert [{"appearance", _dark}, {"resize", size}, {"stop", _}, {"start", %{"target" => light, "window" => size}}, {"resize", size}, {"appearance", %{"mode" => "light"}}, {"resize", size}] =
-             fake |> FakeAdapter.calls() |> Enum.take(-7)
+    assert [{"appearance", _dark}, {"resize", size}, {"stop", _}, {"start", started} | shown] = fake |> FakeAdapter.calls() |> Enum.take(-7)
+    assert %{"target" => light, "window" => ^size} = started
+    assert [{"resize", ^size}, {"appearance", %{"mode" => "light"}}, {"resize", ^size}] = shown
 
     assert size == %{"width" => 1280, "height" => 800}, "started again, it keeps the size it had"
     assert light == %{target | "launch_arguments" => ["--appearance", "light"]}
@@ -415,6 +416,16 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       {%{"success" => true, "output" => output}, state} = UiTools.start_app(%{}, state)
       assert %{"state" => "running"} = started = Jason.decode!(output)
       refute Map.has_key?(started, "window")
+
+      named = new_state(context, [sized_app(launch_settings: %{"appearance" => appearance})], %{"app" => FixtureApp.start(evidence_directory: context.evidence)})
+      {%{"success" => true, "output" => output}, _state} = UiTools.start_app(%{"window" => "minimum"}, named)
+      assert Jason.decode!(output)["window"] == %{"width" => 1440, "height" => 900}
+
+      # A page then has the browser's own window, and the answer says so.
+      fake = fixture(context)
+      {%{"output" => output}, _state} = UiTools.start_app(%{}, new_state(context, [web("Web")], %{"Web" => fake}))
+      assert Jason.decode!(output)["window_note"] =~ "the size of the browser's own window"
+      refute "resize" in methods(fake) or Map.has_key?(fake |> FakeAdapter.calls() |> List.keyfind("start", 0) |> elem(1), "window")
 
       # An agent names both, whatever Symphony left open.
       assert refusal!(state, %{"window" => nil}) =~ "`window` is missing"
@@ -620,6 +631,31 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert [{"open", _}, {"resize", ^size}] = last.(2)
     {%{"mode" => "dark", "window" => ^size}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
     assert [{"appearance", _}, {"resize", ^size}] = last.(2)
+  end
+
+  test "an install leaves a stopped app stopped, and what the adapter refuses is answered as it is", context do
+    size = %{"width" => 1280, "height" => 800}
+    failed = {:error, :adapter_fault, "no such file"}
+
+    fake =
+      FakeAdapter.scripted([
+        {"hello", {:result, FakeAdapter.hello()}},
+        {"start", {:result, %{"state" => "running"}}},
+        {"resize", {:result, size}},
+        {"install", {:result, %{"installed" => "next"}}},
+        {"status", {:result, %{"state" => "stopped"}}},
+        {"install", failed},
+        {"open", failed}
+      ])
+
+    app = desktop("App", app: %App{builds: [%{name: "next", run: "true", artifact: "build/next"}]}, catalog: %Catalog{kind: :gallery})
+    state = new_state(context, [app], %{"App" => fake}, head_tree: fn _workspace -> {:ok, "tree"} end)
+    {_status, true, state} = call!(state, "ui_start_app")
+    {%{"installed" => "next"} = installed, true, state} = call!(state, "ui_install", %{"build" => "next"})
+    refute Map.has_key?(installed, "window")
+    {%{"error" => %{"detail" => "no such file"}}, false, state} = call!(state, "ui_install", %{"build" => "next"})
+    {%{"error" => %{"detail" => "no such file"}}, false, _state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+    assert methods(fake) == ["hello", "start", "resize", "install", "status", "install", "open"]
   end
 
   test "a ui.target build is built once and started as app_path; artifacts stay inside the workspace", context do
@@ -835,6 +871,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"detail" => detail}}, false, state} = call!(state, "ui_open", Map.merge(entry, @opened))
     assert detail =~ "has no window of its own" and not (detail =~ ~s("window"))
     {%{}, true, state} = call!(state, "ui_open", Map.put(entry, "appearance", "dark"))
+    {%{"state" => "running"}, true, state} = call!(state, "ui_relaunch")
     refute "resize" in methods(fake)
     {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_catalog_draw", entry)
     assert detail =~ ~s("width":"<px>")

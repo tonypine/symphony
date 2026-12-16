@@ -398,7 +398,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     end
 
     test "with no width to name, nothing is drawn and the step says why", ctx do
-      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, %{}, target: nil, left_to_app: [:window]))
+      driver = driver(ctx, %{}, target: nil, left_to_app: [:window])
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver)
       assert detail =~ "no check of the plan names a window size and the app declares no `minimum`"
       assert calls() == []
     end

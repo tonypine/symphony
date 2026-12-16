@@ -59,7 +59,11 @@ defmodule SymphonyElixir.UiToolsExercise do
           required(:opens_at) => {String.t() | map(), {pos_integer(), pos_integer()}} | {nil, nil},
           required(:sizes) => String.t(),
           required(:window) => {pos_integer(), pos_integer()} | nil,
-          required(:catalog) => %{required(:component) => String.t(), required(:state) => String.t(), optional(:opens_at) => {pos_integer(), pos_integer()}},
+          required(:catalog) => %{
+            required(:component) => String.t(),
+            required(:state) => String.t(),
+            optional(:opens_at) => {pos_integer(), pos_integer()}
+          },
           required(:builds) => %{build: String.t(), feed: String.t()},
           optional(:dropped) => String.t(),
           optional(:update) => %{status_item: String.t(), offer: map(), confirm: map(), versions: Path.t()},
@@ -577,8 +581,8 @@ defmodule SymphonyElixir.UiToolsExercise do
     [
       call("ui_catalog_draw", Map.put(entry, "appearance", "dark"), {:refused, ["`width` is missing", "Nothing was drawn"]}),
       call("ui_catalog_draw", Map.put(entry, "width", 1300), {:refused, ["`appearance` is missing", "Nothing was drawn"]}),
-      call("ui_open", Map.merge(entry, opened), {:refused, ["`appearance` is missing", "Nothing was opened", "For example ui_open"]}),
-      if(opened == %{}, do: [], else: call("ui_open", Map.put(entry, "appearance", "dark"), {:refused, ["`window` is missing", "Nothing was opened"]}))
+      call("ui_open", Map.merge(entry, opened), {:refused, ["`appearance` is missing", "Nothing was opened", "For example ui_open"]}, covers: "ui_open.catalog"),
+      if(opened == %{}, do: [], else: call("ui_open", Map.put(entry, "appearance", "dark"), {:refused, ["`window` is missing", "Nothing was opened"]}, covers: "ui_open.catalog"))
     ]
   end
 
