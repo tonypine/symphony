@@ -34,7 +34,10 @@ defmodule SymphonyElixir.TestRunner.Jest do
 
   @impl true
   def tests_run(%{report_path: report_path}) do
-    with {:ok, report} <- read_report(report_path), do: report |> Map.get("testResults", []) |> Enum.flat_map(&file_tests_run/1)
+    case read_report(report_path) do
+      {:ok, report} -> report |> Map.get("testResults", []) |> Enum.flat_map(&file_tests_run/1)
+      :none -> []
+    end
   end
 
   defp file_tests_run(file), do: for(%{"status" => status, "fullName" => name} <- Map.get(file, "assertionResults", []), status in ~w(passed failed), do: name)

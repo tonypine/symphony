@@ -594,6 +594,8 @@ defmodule SymphonyElixir.TestRunnerTest do
       of_file = fn file, status -> %{name: Path.join(ctx.workspace, file), assertionResults: [%{status: status, fullName: "adds", failureMessages: ["at #{file}:1"]}]} end
       assert passed(jest.([of_file.("a.test.js", "failed"), of_file.("b.test.js", "passed")])) == ["b.test.js"]
       assert %{files_without_result: ["b.test.js"]} = jest.([of_file.("a.test.js", "failed")])
+      # Stopped by `--bail`, or crashed, it writes no report.
+      assert %{broken: ^files, tests_run: []} = ended(ctx, "jest", "jest --bail {files}", files, {"FAIL ./a.test.js\n", 1})
     end
 
     test "a failure that is no test for certain fails every one of them, and none is said not to be reached", ctx do
