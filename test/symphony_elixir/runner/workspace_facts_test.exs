@@ -71,7 +71,7 @@ defmodule SymphonyElixir.Runner.WorkspaceFactsTest do
     # The next pass clears it, but for a file the repository tracks, whose removal a run would commit.
     File.write!(Path.join(workspace, "qa-evidence/README.md"), "kept")
     git!(workspace, ["add", "-f", "qa-evidence/README.md"])
-    git!(workspace, ["commit", "-qm", "a tracked file"])
+    git!(workspace, ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "a tracked file"])
     assert WorkspaceFacts.clear_evidence(workspace) == :ok
     assert File.ls!(Path.join(workspace, "qa-evidence")) == ["README.md"]
     assert git!(workspace, ["status", "--porcelain"]) == ""
