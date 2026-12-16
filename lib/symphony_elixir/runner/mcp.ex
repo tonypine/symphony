@@ -328,7 +328,8 @@ defmodule SymphonyElixir.Runner.Mcp do
          true <- Enum.any?(roots, &under?(canonical, &1)) || {:error, "it is outside the workspace and $TMPDIR (#{Enum.join(roots, ", ")})"},
          {:ok, %File.Stat{type: :regular, size: size}} when size <= @artifact_max_bytes <- File.lstat(expanded),
          {:ok, bytes} <- File.read(expanded) do
-      {:ok, %{"name" => Path.basename(expanded), "bytes" => bytes |> SecretRedaction.redact_file(secret_values) |> Base.encode64()}}
+      content = bytes |> SecretRedaction.redact_file(secret_values) |> Base.encode64()
+      {:ok, %{"name" => Path.basename(expanded), "bytes" => content}}
     else
       {:ok, %File.Stat{type: :regular}} -> {:error, "it is larger than #{@artifact_max_mb} MB"}
       {:ok, %File.Stat{}} -> {:error, "it is not a regular file"}

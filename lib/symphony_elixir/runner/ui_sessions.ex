@@ -368,7 +368,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def handle_call({:keep_files, entries}, _from, state) do
     {refused, state} = keep_named_files(state, entries)
     refused_files = Enum.map(refused, &elem(&1, 0))
-    kept = for entry <- entries, is_binary(entry), label = label(state, entry), is_map_key(state.kept_files, label), label not in refused_files, do: entry
+    kept? = fn label -> is_map_key(state.kept_files, label) and label not in refused_files end
+    kept = for entry <- entries, is_binary(entry), kept?.(label(state, entry)), do: entry
     {:reply, %{kept: kept, refused: refused}, told_idle(state)}
   end
 

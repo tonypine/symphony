@@ -184,7 +184,6 @@ defmodule SymphonyElixir.Runner.UiTools do
             evidence_directory: nil,
             open_session: nil,
             app_options: [],
-            secret_values: [],
             services_fault: nil,
             head_tree: nil,
             call_timeout_ms: @call_timeout_ms,
@@ -232,7 +231,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     app_options =
       [workspace: workspace, log_directory: QaEvidence.log_folder(evidence_directory), secrets: Keyword.get(options, :secrets, fn _name -> nil end), toolchain: Keyword.get(options, :toolchain)] ++
-        Keyword.get(options, :app_options, [])
+        Keyword.get(options, :app_options, []) ++ [secret_values: secret_values(options)]
 
     %__MODULE__{
       manifest: Keyword.fetch!(options, :manifest),
@@ -242,7 +241,6 @@ defmodule SymphonyElixir.Runner.UiTools do
       evidence_directory: evidence_directory,
       open_session: Keyword.fetch!(options, :open_session),
       app_options: app_options,
-      secret_values: secret_values(options),
       services_fault: Keyword.get(options, :services_fault),
       head_tree: Keyword.get(options, :head_tree, &read_head_tree/1),
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
@@ -1781,7 +1779,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # Every file the pass keeps passes here, so no secret the run was given goes to the ticket in one.
-  defp keep(state, evidence), do: %{state | evidence: [without_secrets(evidence, state.secret_values) | state.evidence]}
+  defp keep(state, evidence), do: %{state | evidence: [without_secrets(evidence, Keyword.fetch!(state.app_options, :secret_values)) | state.evidence]}
 
   defp without_secrets(evidence, []), do: evidence
   defp without_secrets(%{bytes: bytes} = evidence, values), do: %{evidence | bytes: SecretRedaction.redact_file(bytes, values)}
