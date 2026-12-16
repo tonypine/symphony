@@ -240,6 +240,135 @@ final class WindowBarAlignmentTests: XCTestCase {
         )
     }
 
+    // MARK: - In the window's shape
+
+    /// The page beside the sidebar, in a window's shape.
+    private enum ShapePage { case home, journal }
+
+    /// The window as `SymphonyWindowView` lays it out: the sidebar flush with the leading edge, beside it the page
+    /// column (the bar over the page) over the status line, from the window's top edge. Home's column is in a scroll
+    /// view, as Home draws it; the Journal's control bar sits above its list. The sidebar draws nothing, so the first
+    /// ink in the bar's band is the toggle's glyph.
+    private struct WindowShape: View {
+        let page: ShapePage
+        let sidebarShown: Bool
+
+        var body: some View {
+            let bar = DesignTokens.WindowBar.self
+            HStack(spacing: 0) {
+                Color.clear.frame(width: sidebarShown ? DesignTokens.Layout.sidebarWidth : DesignTokens.Layout.collapsedSidebarWidth)
+                VStack(spacing: 0) {
+                    WindowBarPage { edge in
+                        HStack(spacing: 0) {
+                            IconButton(bar.sidebarSymbol, help: "", size: bar.control) {}
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.leading, bar.leading(sidebarShown: sidebarShown, contentEdge: edge, glyphInset: WindowBarGlyph.toggleInset))
+                        .frame(height: bar.height)
+                    } page: {
+                        switch page {
+                        case .home:
+                            // Home sits under the Inbox's drawer, an inspector: AppKit hosts it in a split view.
+                            ScrollView { HomeColumn() }
+                                .inspector(isPresented: .constant(false)) { Color.clear }
+                        case .journal:
+                            VStack(spacing: 0) {
+                                ControlBar("Journal controls") { Text("Epic") }
+                                ScrollView { Color.clear.frame(height: 400) }
+                            }
+                        }
+                    }
+                    Color.clear.frame(height: DesignTokens.StatusLine.height)
+                }
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .environment(\.offscreenSnapshot, true)
+        }
+    }
+
+    /// The window `width` pt wide drawn by AppKit, once what it measured on its first pass has reached the bar.
+    private func windowImage(_ page: ShapePage, sidebarShown: Bool, width: CGFloat) throws -> (NSBitmapImageRep, CGFloat) {
+        let host = NSHostingView(rootView: WindowShape(page: page, sidebarShown: sidebarShown))
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 400)
+        // In a window, never shown: the inspector's split view resolves geometry across its hosting views only there,
+        // which is where a named coordinate space stopped resolving and the sidebar was counted twice.
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true)
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+        for _ in 0..<3 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return (rep, CGFloat(rep.pixelsWide) / width)
+    }
+
+    /// The first column, from the window's left edge, with ink in the rows `rows` (points from the top).
+    private func firstInk(_ rep: NSBitmapImageRep, scale: CGFloat, rows: ClosedRange<CGFloat>) -> CGFloat? {
+        for x in 0..<rep.pixelsWide {
+            for y in Int(rows.lowerBound * scale)...Int(rows.upperBound * scale) {
+                if let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.3 { return CGFloat(x) / scale }
+            }
+        }
+        return nil
+    }
+
+    /// In the window, with the sidebar open, the toggle's glyph starts where the page's content does, in window space.
+    private func assertWindowLinesUp(_ page: ShapePage, width: CGFloat, file: StaticString = #filePath, line: UInt = #line) throws {
+        let (rep, scale) = try windowImage(page, sidebarShown: true, width: width)
+        let bar = CGFloat(DesignTokens.WindowBar.height)
+        let glyph = try XCTUnwrap(firstInk(rep, scale: scale, rows: 8...(bar - 8)), "no toggle drawn", file: file, line: line)
+        let sidebar = CGFloat(DesignTokens.Layout.sidebarWidth)
+        let column = width - sidebar
+        let expected: CGFloat
+        let content: CGFloat?
+        switch page {
+        case .home:
+            let top = bar + CGFloat(DesignTokens.HomeQueue.pageTop)
+            content = firstInk(rep, scale: scale, rows: (top + 4)...(top + 16))
+            expected = sidebar + max(
+                CGFloat(DesignTokens.HomeQueue.gutter),
+                (column - CGFloat(DesignTokens.Layout.homeMaxWidth)) / 2 + CGFloat(DesignTokens.HomeQueue.gutter)
+            )
+        case .journal:
+            let top = bar + CGFloat(DesignTokens.ControlBar.pageGap)
+            content = firstInk(rep, scale: scale, rows: (top + 8)...(top + 16))
+            expected = sidebar + CGFloat(DesignTokens.ControlBar.pageInset)
+        }
+        let edge = try XCTUnwrap(content, "no page content drawn", file: file, line: line)
+        XCTAssertEqual(edge, expected, accuracy: 1, "the page's content starts at its own edge, right of the sidebar", file: file, line: line)
+        XCTAssertEqual(glyph, edge, accuracy: 1.5, "the toggle's glyph starts where the page's content does", file: file, line: line)
+    }
+
+    private static let narrowWindow = CGFloat(DesignTokens.Layout.minWindowWidth)
+    /// Wider than Home's column beside the sidebar, so Home centres it.
+    private static let wideWindow: CGFloat = 2560
+
+    func testInTheWindowBesideTheSidebarTheTogglesGlyphStartsWhereHomesSectionsDoNarrowAndWide() throws {
+        XCTAssertGreaterThan(Self.wideWindow - CGFloat(DesignTokens.Layout.sidebarWidth), CGFloat(DesignTokens.Layout.homeMaxWidth))
+        try assertWindowLinesUp(.home, width: Self.narrowWindow)
+        try assertWindowLinesUp(.home, width: Self.wideWindow)
+    }
+
+    func testInTheWindowBesideTheSidebarTheTogglesGlyphStartsWhereTheJournalsControlBarDoesNarrowAndWide() throws {
+        try assertWindowLinesUp(.journal, width: Self.narrowWindow)
+        try assertWindowLinesUp(.journal, width: Self.wideWindow)
+    }
+
+    func testInTheWindowWithTheSidebarFoldedTheTogglesGlyphClearsTheWindowsButtons() throws {
+        for page in [ShapePage.home, .journal] {
+            for width in [Self.narrowWindow, Self.wideWindow] {
+                let (rep, scale) = try windowImage(page, sidebarShown: false, width: width)
+                let glyph = try XCTUnwrap(firstInk(rep, scale: scale, rows: 8...36), "no toggle drawn")
+                let button = glyph - CGFloat(WindowBarGlyph.toggleInset)
+                XCTAssertGreaterThanOrEqual(button, CGFloat(DesignTokens.WindowBar.windowButtonsEnd), "\(page) at \(width) pt")
+            }
+        }
+    }
+
     // MARK: - The bar drags the window
 
     private func dragViews(in view: NSView) -> [NSView] {

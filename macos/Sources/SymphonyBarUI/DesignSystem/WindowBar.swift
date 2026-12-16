@@ -249,13 +249,16 @@ public struct BarGlass: View {
 /// The page column under the window bar (SY-46): the bar is the column's first row and the page the rest, so the page
 /// starts under the bar's hairline and nothing scrolls behind its controls. The bar is drawn in front of the page, so
 /// what hangs under it (Find a ticket's results) stays over the page. The page names its content edge with
-/// `pageContentEdge()`, measured from the column's leading edge; the bar gets the edge the shown page names (see
-/// `PageContentEdgeKey` for which one when it names several) to start the sidebar toggle's glyph there, and gets the
-/// pages' `--space-8` while the page names none.
+/// `pageContentEdge()`; the bar gets the edge the shown page names (see `PageContentEdgeKey` for which one when it names
+/// several), from the column's leading edge, to start the sidebar toggle's glyph there, and gets the pages' `--space-8`
+/// while the page names none. Both ends are measured in the window's space and the column's leading edge taken off: a
+/// named coordinate space does not resolve across the hosting views AppKit puts a page in (Home's Inbox drawer is an
+/// inspector, a split view), where it fell back to the window's space and counted the sidebar's width twice.
 public struct WindowBarPage<Bar: View, Page: View>: View {
     let bar: (Double) -> Bar
     let page: Page
-    @State private var contentEdge: Double?
+    @State private var reportedEdge: Double?
+    @State private var columnStart: Double = 0
 
     public init(@ViewBuilder bar: @escaping (Double) -> Bar, @ViewBuilder page: () -> Page) {
         self.bar = bar
@@ -264,15 +267,15 @@ public struct WindowBarPage<Bar: View, Page: View>: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            bar(contentEdge ?? DesignTokens.WindowBar.defaultContentEdge)
+            bar(reportedEdge.map { $0 - columnStart } ?? DesignTokens.WindowBar.defaultContentEdge)
                 .frame(height: DesignTokens.WindowBar.height)
                 .zIndex(1)
             page
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .onPreferenceChange(PageContentEdgeKey.self) { contentEdge = $0?.edge }
+                .onPreferenceChange(PageContentEdgeKey.self) { reportedEdge = $0?.edge }
         }
-        .coordinateSpace(.named(PageContentEdgeKey.space))
+        .onGeometryChange(for: Double.self) { Double($0.frame(in: .global).minX) } action: { columnStart = $0 }
     }
 }
 
@@ -284,7 +287,7 @@ public enum PageContentEdgeSource: Int, Comparable, Sendable {
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
-/// One content edge a shown view names, in the window bar page's space.
+/// One content edge a shown view names, in the window's space.
 struct PageContentEdge: Equatable {
     let source: PageContentEdgeSource
     let edge: Double
@@ -295,9 +298,6 @@ struct PageContentEdge: Equatable {
 /// control bar's, and among edges from the same source the first in the page's order (from the top) wins; nil when no
 /// shown view names one.
 struct PageContentEdgeKey: PreferenceKey {
-    /// The coordinate space the edge is measured in: the window bar page's column.
-    static let space = "window-bar-page"
-
     static let defaultValue: PageContentEdge? = nil
 
     static func reduce(value: inout PageContentEdge?, nextValue: () -> PageContentEdge?) {
@@ -307,14 +307,14 @@ struct PageContentEdgeKey: PreferenceKey {
     }
 }
 
-/// Names the leading edge of the view it modifies, in the window bar page's space, while it is shown.
+/// Names the leading edge of the view it modifies, in the window's space, while it is shown.
 private struct PageContentEdgeReporter: ViewModifier {
     let source: PageContentEdgeSource
     @State private var edge: Double?
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: Double.self) { Double($0.frame(in: .named(PageContentEdgeKey.space)).minX) } action: {
+            .onGeometryChange(for: Double.self) { Double($0.frame(in: .global).minX) } action: {
                 edge = $0
             }
             .preference(key: PageContentEdgeKey.self, value: edge.map { PageContentEdge(source: source, edge: $0) })
