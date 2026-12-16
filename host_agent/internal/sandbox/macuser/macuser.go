@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -223,7 +224,7 @@ type Driver struct {
 	// heartbeat says it. unclosed are the passes ended for a gone runner that are not closed or not checked (unclosed.go).
 	passesChanged func()
 	unclosedMu    sync.Mutex
-	unclosed      []unclosedPass
+	unclosed      *uisession.Unclosed
 	// runnerCleanups is closed once a ticket's runner that ended has had its user's processes
 	// stopped: the ticket's next StartRunner waits for it.
 	runnerCleanups map[string]chan struct{}
@@ -1227,7 +1228,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		if start.Ended != nil {
 			start.Ended()
 		}
-		d.endPassesOfGoneRunner(sessions)
+		d.unclosedPasses().End(sessions, sessions.Untold())
 	}()
 	return nil
 }
@@ -1347,7 +1348,10 @@ func (d *Driver) killUserProcesses(ctx context.Context, user account, prefix str
 		}
 		if !time.Now().Before(deadline) {
 			sort.Strings(still)
-			return fmt.Errorf("%s of %s still running %s after SIGKILL", strings.Join(still, ", "), user.name, killedWithin)
+			return uisession.StillRunning{
+				Programs: slices.Collect(maps.Values(before)),
+				Detail:   fmt.Sprintf("%s of %s still running %s after SIGKILL", strings.Join(still, ", "), user.name, killedWithin),
+			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -1360,7 +1364,7 @@ func (d *Driver) userProcesses(ctx context.Context, user account, prefix string)
 	// ps answers 1 when the user runs nothing.
 	out, err := d.run(ctx, d.Tools.Ps, "-ww", "-U", user.uid, "-o", "pid=,stat=,command=")
 	if err != nil && exitCode(err) != 1 {
-		return nil, fmt.Errorf("listing the processes of %s: %w", user.name, err)
+		return nil, uisession.NotChecked{Why: fmt.Sprintf("listing the processes of %s: %v", user.name, err)}
 	}
 	processes := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
@@ -1488,7 +1492,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		}
 		// Its sessions' connections went with it. The runner's own end does the same, for one this agent
 		// started; an agent started since ends them here.
-		go d.endPassesOfGoneRunner(sessions)
+		go d.unclosedPasses().End(sessions, sessions.Untold())
 		if err := d.deleteUser(ctx, user.name); err != nil {
 			return err
 		}

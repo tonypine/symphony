@@ -174,7 +174,7 @@ func TestAPassNoRunnerAskedAboutIsEndedAndToldByTheHost(t *testing.T) {
 		"closed":        {process: leaving{stops: []error{nil}}, want: []UntoldEnd{{Pass: "run-1"}}},
 		"not checked":   {process: leaving{stops: []error{nil}, unchecked: "no one looked"}, want: []UntoldEnd{{Pass: "run-1", Unchecked: "no one looked"}}},
 		"ends later":    {process: leaving{stops: []error{errors.New("pid 7 runs"), nil}}, want: []UntoldEnd{{Pass: "run-1"}}},
-		"ends at last":  {process: leaving{stops: []error{errors.New("a"), errors.New("pid 7 runs"), nil}}, want: []UntoldEnd{{Pass: "run-1", Left: errors.New("pid 7 runs")}, {Pass: "run-1"}}},
+		"ends at last":  {process: leaving{stops: []error{errors.New("a"), errors.New("pid 7 runs"), nil}}, want: []UntoldEnd{{Pass: "run-1", Left: StillRunning{Programs: []string{"adapter 0"}, Detail: "pid 7 runs"}}, {Pass: "run-1"}}},
 		"told a runner": {process: leaving{stops: []error{nil}, unchecked: "no one looked"}, asked: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -202,14 +202,48 @@ func TestAPassWhoseAdapterNeverStartedLeftNothing(t *testing.T) {
 	}
 }
 
-func TestAPassWhoseSessionDoesNotEndIsSaidNotClosed(t *testing.T) {
+// Nothing is known to run: the pass is not checked, which is no fault, and the host looks until it knows.
+func TestAPassWhoseSessionDoesNotEndInTimeIsSaidNotChecked(t *testing.T) {
 	within := endWithin
 	endWithin = 30 * time.Millisecond
 	t.Cleanup(func() { endWithin = within })
 	server := &Server{Launcher: &processTable{}}
 	ended := server.startOfSession("run-1")
-	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); !strings.Contains(body, `"closed":false`) || !strings.Contains(body, "a session of the pass had not ended") {
+	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); !strings.HasPrefix(body, `{"checked":false,"closed":true,`) || !strings.Contains(body, "a session of the pass had not ended") {
 		t.Fatal(body)
 	}
+	ended2 := server.startOfSession("run-2")
+	var told []UntoldEnd
+	server.passes["run-1"].told = true
+	server.EndUntold(time.Millisecond, func(end UntoldEnd) {
+		if told = append(told, end); len(told) == 1 {
+			ended2(nil, nil)
+		}
+	})
+	if len(told) != 2 || told[0].Left != nil || !strings.Contains(told[0].Unchecked, "had not ended") || told[1].Left != nil || told[1].Unchecked != "" {
+		t.Fatalf("told %+v", told)
+	}
 	ended(nil, nil)
+}
+
+// A look that ran out of time says what was still being looked at, and is no fault; nor is a process list that
+// could not be read. What is known to run beside them is one, and names them.
+func TestWhatWasNotLookedAtIsNoFault(t *testing.T) {
+	within := endWithin
+	endWithin = 50 * time.Millisecond
+	t.Cleanup(func() { endWithin = within })
+	slow := &Server{}
+	slow.startOfSession("run-1")(holding{hold: "the emulator", takes: 200 * time.Millisecond, looked: new(atomic.Int32)}, nil)
+	if _, body := endPass(slow, http.MethodPost, `{"pass_id":"run-1"}`); body != `{"checked":false,"closed":true,"detail":"the host was still looking at the emulator: context deadline exceeded"}` {
+		t.Fatal(body)
+	}
+	unread := NotChecked{Why: "the processes could not be listed"}
+	server := endedPass(t, leaving{stops: []error{unread}})
+	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); body != `{"checked":false,"closed":true,"detail":"the processes could not be listed"}` {
+		t.Fatal(body)
+	}
+	server = endedPass(t, leaving{stops: []error{errors.Join(unread, StillRunning{Programs: []string{"/QA"}, Detail: "QA (pid 7) still running"})}})
+	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); body != `{"checked":false,"closed":false,"detail":"QA (pid 7) still running\nthe processes could not be listed"}` {
+		t.Fatal(body)
+	}
 }

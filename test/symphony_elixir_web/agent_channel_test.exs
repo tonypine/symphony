@@ -147,7 +147,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       assert [
                %{
-                 "last_report" => %{"unclosed_passes" => [%{"pass_id" => "run-gone", "still_running" => true}, %{"pass_id" => "run-unchecked.qa-base"}]},
+                 "last_report" => %{"unclosed_passes" => [%{"pass_id" => "run-gone", "holds_desktop" => true}, %{"pass_id" => "run-unchecked.qa-base"}, %{"state" => "gone"}]},
                  "status" => "Desktop held: QA (pid 7, " <> _path
                }
              ] = hosts["hosts"]

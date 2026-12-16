@@ -624,7 +624,7 @@ func (offeringSandboxes) OperatorAccess() manifest.OperatorAccess {
 }
 
 func (s offeringSandboxes) UnclosedPasses() []manifest.UnclosedPass {
-	return []manifest.UnclosedPass{{PassID: "run-1", StillRunning: true, Detail: "QA (pid 7) still running"}}
+	return []manifest.UnclosedPass{{PassID: "run-1", State: manifest.PassStillRunning, Detail: "QA (pid 7) still running"}}
 }
 
 func (s offeringSandboxes) UnclosedPassesReported() {

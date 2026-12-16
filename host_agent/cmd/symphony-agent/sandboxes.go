@@ -214,6 +214,7 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) 
 		driver := docker.New(proxy)
 		driver.Log = logger
 		driver.CABundle = options.CABundle
+		driver.StateRoot = options.StateDir
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	case "darwin":
 		executable, err := os.Executable()

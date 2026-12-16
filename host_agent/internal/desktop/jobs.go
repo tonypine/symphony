@@ -53,8 +53,9 @@ type Job struct {
 	// build passed and made nothing to run.
 	Built func(argv []string) ([]string, error)
 	// Sweep, when set, ends what the desktop user still runs once the job holds the lock, before it
-	// opens anything (Sessions.SweepForJob): a job it fails does not run.
-	Sweep func() error
+	// opens anything (Sessions.SweepForJob): a job it fails does not run. What it answers runs when the
+	// command has ended, before the lock is given back.
+	Sweep func() (ended func(), err error)
 	// Open, when set, runs once the job holds the desktop lock, before the command: it opens what
 	// the job may reach (the sandbox's home, to the desktop user) and answers how to close it
 	// again, which runs when the command has ended, before the lock is given back. A job it fails
@@ -122,9 +123,11 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 	}
 	defer release()
 	if job.Sweep != nil {
-		if err := job.Sweep(); err != nil {
+		ended, err := job.Sweep()
+		if err != nil {
 			return Result{}, err
 		}
+		defer ended()
 	}
 	if job.Open != nil {
 		close, err := job.Open()

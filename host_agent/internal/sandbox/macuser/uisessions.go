@@ -217,14 +217,16 @@ func (d *Driver) sessions() *desktop.Sessions {
 			Launchd: desktopLaunchd{driver: d},
 		}
 		// What holds the desktop is in the host's report (UnclosedPasses), which goes at once.
-		d.Desktop.Lock.Changed = d.tellChanged
+		d.Desktop.Lock.Changed = func() { d.unclosedPasses().DesktopChanged() }
 	}
 	return d.desktopSessions
 }
 
 // SweepDesktop ends, at the agent's start, what a pass or a desktop job left on the desktop when the
-// agent before this one died.
-func (d *Driver) SweepDesktop(ctx context.Context) { d.sessions().SweepAtStart(ctx) }
+// agent before this one died, and says of the passes that agent had told what is so now.
+func (d *Driver) SweepDesktop(ctx context.Context) {
+	d.unclosedPasses().AgentStarted(d.sessions().SweepAtStart(ctx))
+}
 
 // consoleName is the name of the user at the desktop, "" when no one is.
 func (d *Driver) consoleName(ctx context.Context) (string, error) {

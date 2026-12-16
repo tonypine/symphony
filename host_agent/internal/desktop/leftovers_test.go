@@ -569,3 +569,23 @@ func started(t *testing.T, command *exec.Cmd) int {
 	})
 	return command.Process.Pid
 }
+
+// An app that keeps coming back under another pid holds the desktop all along: that is said once, and again
+// when another program holds it or nothing does. A pass asks by name all the while.
+func TestAHeldDesktopIsSaidByProgramNotByPid(t *testing.T) {
+	changes := 0
+	lock := &Lock{Path: filepath.Join(t.TempDir(), "lock"), Changed: func() { changes++ }}
+	held := func(processes ...Process) { lock.Block(stillRunning(processes, describe(processes)+" still running")) }
+	for pid := 7; pid < 12; pid++ {
+		held(Process{PID: pid, Path: "/tmp/QA"})
+	}
+	if changes != 1 || !strings.Contains(lock.BlockedBy().Error(), "pid 11") {
+		t.Fatalf("said %d times, held by %v", changes, lock.BlockedBy())
+	}
+	held(Process{PID: 12, Path: "/tmp/QA"}, Process{PID: 13, Path: "/tmp/Other"})
+	lock.Unblock()
+	lock.Unblock()
+	if changes != 3 {
+		t.Fatalf("said %d times", changes)
+	}
+}

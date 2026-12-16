@@ -1,11 +1,12 @@
 defmodule SymphonyElixir.RemoteRuns.UnclosedPasses do
   @moduledoc """
-  The QA passes a host ended by itself, their runner gone (a run cancelled, a runner that died), whose
-  app still runs on it or that no one could check, as the host's reports carry them (`unclosed_passes`:
-  `pass_id`, `still_running` and `detail`). The runner that would have said so on the ticket cannot, so
-  Symphony does: a note on the ticket of each pass's run, once for what it says, and one when what still
-  ran is gone. What still runs holds the host's desktop, so the host's own `status` says it too
-  (`held_by/1`), whoever left it and whether its run is known or not.
+  The QA passes a host ended by itself, their runner gone (a run cancelled, a runner that died), as the
+  host's reports carry them (`unclosed_passes`: `pass_id`, `state`, `holds_desktop`, `programs` and
+  `detail`). The runner that would have said so on the ticket cannot, so Symphony does, by the pass's
+  `state`: a note on the ticket of its run when its app still runs (`still_running`), when no one could
+  check (`not_checked`), and when what was said of it before is over (`gone`), each once. Gone is the
+  host's to say: a report that names a pass no more says nothing of it. What holds the host's desktop
+  stands in the host's own `status` too (`held_by/1`), whoever left it and whether its run is known or not.
   """
 
   require Logger
@@ -16,18 +17,30 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPasses do
   @base_suffix ".qa-base"
   @detail_max 2_000
   @held_by_max 200
+  @states ~w(still_running not_checked gone)
 
   @typedoc "A pass as a report carries it; `pass_id` is nil for what no pass the host knows left."
-  @type pass :: %{required(String.t()) => String.t() | boolean() | nil}
+  @type pass :: %{required(String.t()) => String.t() | boolean() | [String.t()] | nil}
 
   @doc "The `unclosed_passes` of a host's report; what is not a pass is dropped, nil when it has none."
   @spec read(term()) :: [pass()] | nil
   def read(passes) when is_list(passes) do
     read =
-      for %{} = pass <- passes, detail = field(pass, :detail), is_binary(detail) and detail != "" do
+      for %{} = pass <- passes,
+          detail = field(pass, :detail),
+          is_binary(detail) and detail != "",
+          field(pass, :state) in @states do
         pass_id = field(pass, :pass_id)
         pass_id = if is_binary(pass_id) and pass_id != "", do: pass_id
-        %{"pass_id" => pass_id, "still_running" => field(pass, :still_running) == true, "detail" => String.slice(detail, 0, @detail_max)}
+        programs = for program <- List.wrap(field(pass, :programs)), is_binary(program), do: program
+
+        %{
+          "pass_id" => pass_id,
+          "state" => field(pass, :state),
+          "holds_desktop" => field(pass, :holds_desktop) == true,
+          "programs" => programs,
+          "detail" => String.slice(detail, 0, @detail_max)
+        }
       end
 
     if read != [], do: read
@@ -40,7 +53,7 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPasses do
   @doc "What holds the desktop of a host whose last report is `last_report`, on one line; nil when nothing."
   @spec held_by(map() | nil) :: String.t() | nil
   def held_by(%{"unclosed_passes" => passes}) do
-    case for(%{"still_running" => true, "detail" => detail} <- passes, uniq: true, do: detail) do
+    case for(%{"holds_desktop" => true, "detail" => detail} <- passes, uniq: true, do: detail) do
       [] -> nil
       details -> details |> Enum.join("; ") |> String.split("\n", trim: true) |> Enum.join("; ") |> String.slice(0, @held_by_max)
     end
@@ -49,31 +62,40 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPasses do
   def held_by(_last_report), do: nil
 
   @doc """
-  Tells the tickets of `host`'s passes what its report says (see the moduledoc), `previous` being the
-  report before it. A note that could not be recorded is logged.
+  The programs that hold the desktop of a host whose last report is `last_report`, sorted: the same while one
+  keeps coming back under another pid.
   """
-  @spec tell(map(), map() | nil) :: :ok
-  def tell(%{last_report: last_report} = host, previous) do
+  @spec holding_programs(map() | nil) :: [String.t()]
+  def holding_programs(%{"unclosed_passes" => passes}),
+    do: for(%{"holds_desktop" => true, "programs" => programs} <- passes, program <- programs, uniq: true, do: program) |> Enum.sort()
+
+  def holding_programs(_last_report), do: []
+
+  @doc """
+  Tells the tickets of `host`'s passes what its last report says (see the moduledoc). A note that could not
+  be recorded is logged.
+  """
+  @spec tell(map()) :: :ok
+  def tell(%{last_report: %{"unclosed_passes" => passes}} = host) do
     name = Map.get(host, :name) || host.id
-    now = by_pass(last_report)
 
-    for {pass_id, %{"still_running" => still_running, "detail" => detail}} <- now do
-      if still_running do
-        note(pass_id, "left", "An app of this ticket's QA pass still runs on host #{name}, its runner gone: #{detail}. The host's desktop is given to no one until it is gone.")
-      else
-        note(pass_id, "unchecked", "Whether the app of this ticket's QA pass is closed on host #{name} was not checked, its runner gone: #{detail}")
-      end
-    end
-
-    for {pass_id, %{"still_running" => true}} <- by_pass(previous), not match?(%{^pass_id => %{"still_running" => true}}, now) do
-      note(pass_id, "gone", "The app this ticket's QA pass had left on host #{name} is gone.")
-    end
+    for %{"pass_id" => pass_id} = pass when is_binary(pass_id) <- passes,
+        do: note(pass_id, pass["state"], told(pass, name))
 
     :ok
   end
 
-  defp by_pass(%{"unclosed_passes" => passes}), do: for(%{"pass_id" => pass_id} = pass <- passes, is_binary(pass_id), into: %{}, do: {pass_id, pass})
-  defp by_pass(_last_report), do: %{}
+  def tell(_host), do: :ok
+
+  defp told(%{"state" => "still_running", "detail" => detail} = pass, name) do
+    held = if pass["holds_desktop"], do: " The host's desktop is given to no one until it is gone.", else: ""
+    "An app of this ticket's QA pass still runs on host #{name}, its runner gone: #{detail}.#{held}"
+  end
+
+  defp told(%{"state" => "not_checked", "detail" => detail}, name),
+    do: "Whether the app of this ticket's QA pass is closed on host #{name} was not checked, its runner gone: #{detail}"
+
+  defp told(%{"state" => "gone"}, name), do: "Nothing this ticket's QA pass had left on host #{name} runs any more."
 
   defp note(pass_id, what, text) do
     run_id = String.replace_suffix(pass_id, @base_suffix, "")

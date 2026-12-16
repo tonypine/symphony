@@ -69,11 +69,23 @@ func (s *Sessions) forgetJobs() {
 }
 
 // unloadJobs unloads the launchd jobs what held the desktop left: each one that was not loaded when it took
-// it, and each whose plist or program is where runs put theirs (RunFolders), whenever it was loaded. The
-// system's and an administrator's are left. One that could not be unloaded is logged: the app it starts
+// it and is now. The system's and an administrator's are left. With no record of the take nothing is: who
+// loaded a job is then not known, and it may be the user's own. One that could not be unloaded is logged: the app it starts
 // again keeps the desktop, named (sweep).
 func (s *Sessions) unloadJobs() {
 	if s.Launchd == nil {
+		return
+	}
+	var before []string
+	data, err := os.ReadFile(s.jobsFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &before)
+	}
+	if err != nil {
+		s.logf("desktop: the record of %s's launchd jobs: %v", s.User, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchdWithin)
@@ -83,15 +95,12 @@ func (s *Sessions) unloadJobs() {
 		s.logf("desktop: the launchd jobs of %s could not be listed: %v", s.User, err)
 		return
 	}
-	var before []string
-	data, err := os.ReadFile(s.jobsFile())
-	known := err == nil && json.Unmarshal(data, &before) == nil
 	for _, label := range labels {
-		if slices.Contains(before, label) || (!known && strings.HasPrefix(label, "com.apple.")) {
+		if slices.Contains(before, label) {
 			continue
 		}
 		job, loaded, err := s.Launchd.Describe(ctx, label)
-		if err == nil && loaded && (s.inRunFolder(job.Path) || s.inRunFolder(job.Program) || (known && !job.ofTheHost())) {
+		if err == nil && loaded && !job.ofTheHost() {
 			if err = s.Launchd.Unload(ctx, job); err == nil {
 				s.logf("desktop: unloaded launchd job %s of %s, loaded by what held the desktop (%s, program %s)", label, s.User, job.Path, job.Program)
 			}

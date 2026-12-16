@@ -23,7 +23,9 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPassesTest do
     host
   end
 
-  defp left(pass_id, detail \\ "QA (pid 7) still running"), do: %{"pass_id" => pass_id, "still_running" => true, "detail" => detail}
+  defp left(pass_id, detail \\ "QA (pid 7) still running"),
+    do: %{"pass_id" => pass_id, "state" => "still_running", "holds_desktop" => true, "programs" => ["/QA"], "detail" => detail}
+
   defp notes, do: for(%{payload: %{text: text}} = note <- TicketEvents.query("issue-1", types: ["note"], limit: :all), do: {note.run_id, text})
   defp desktop_changes, do: for(%{type: "infrastructure.host_desktop_changed", payload: payload} <- Infrastructure.events(), do: Map.get(payload, :held_by))
 
@@ -42,16 +44,33 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPassesTest do
     assert host_id |> report([left("run-1", "QA (pid 8) still running")]) |> Infrastructure.host_status() == "Desktop held: QA (pid 8) still running"
     assert length(notes()) == 1
 
-    host = report(host_id, nil)
+    host = report(host_id, [%{"pass_id" => "run-1", "state" => "gone", "detail" => "the host looked again"}])
     assert Infrastructure.host_status(host) == nil
-    assert {"run-1", "The app this ticket's QA pass had left on host mac-vm is gone."} in notes()
+    assert {"run-1", "Nothing this ticket's QA pass had left on host mac-vm runs any more."} in notes()
     assert length(notes()) == 2
-    assert length(desktop_changes()) - before == 3
+    # Held and free: the same app under another pid is no change.
+    assert length(desktop_changes()) - before == 2
+    report(host_id, nil)
+    assert length(notes()) == 2
+  end
+
+  test "a held desktop whose pass the host no longer names is still held: its ticket is not told the app is gone", %{host_id: host_id} do
+    :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id, kind: "qa", ticket: @ticket})
+    report(host_id, [left("run-1")])
+    assert host_id |> report([left(nil)]) |> Infrastructure.host_status() == "Desktop held: QA (pid 7) still running"
+    assert [{"run-1", _left}] = notes()
+  end
+
+  test "what holds no desktop is told on its ticket and leaves its host's status alone", %{host_id: host_id} do
+    :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id, kind: "qa", ticket: @ticket})
+    host = report(host_id, [%{"pass_id" => "run-1", "state" => "still_running", "detail" => "com.example (pid 7)"}])
+    assert notes() == [{"run-1", "An app of this ticket's QA pass still runs on host mac-vm, its runner gone: com.example (pid 7)."}]
+    assert Infrastructure.host_status(host) == nil
   end
 
   test "a pass no one could check is told on its ticket, and is no fault of its host", %{host_id: host_id} do
     :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id, kind: "qa", ticket: @ticket})
-    host = report(host_id, [%{"pass_id" => "run-1.qa-base", "still_running" => false, "detail" => "a person's account"}])
+    host = report(host_id, [%{"pass_id" => "run-1.qa-base", "state" => "not_checked", "detail" => "a person's account"}])
     assert notes() == [{"run-1", "Whether the app of this ticket's QA pass is closed on host mac-vm was not checked, its runner gone: a person's account"}]
     assert Infrastructure.host_status(host) == nil
   end
@@ -70,7 +89,9 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPassesTest do
   test "only what is a pass is read" do
     assert UnclosedPasses.read(nil) == nil
     assert UnclosedPasses.read([]) == nil
-    assert UnclosedPasses.read([7, %{"pass_id" => "run-1"}, %{"detail" => ""}]) == nil
-    assert UnclosedPasses.read([%{pass_id: "", detail: "x"}]) == [%{"pass_id" => nil, "still_running" => false, "detail" => "x"}]
+    assert UnclosedPasses.read([7, %{"pass_id" => "run-1"}, %{"detail" => ""}, %{"detail" => "x", "state" => "asleep"}]) == nil
+
+    assert UnclosedPasses.read([%{pass_id: "", state: "not_checked", programs: [7, "/QA"], detail: "x"}]) ==
+             [%{"pass_id" => nil, "state" => "not_checked", "holds_desktop" => false, "programs" => ["/QA"], "detail" => "x"}]
   end
 end

@@ -185,8 +185,11 @@ func (d *Driver) stopEmulator(ticket string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
 	user, found, err := d.lookup(ctx, userName(ticket))
-	if err != nil || !found {
-		return err
+	if err != nil {
+		return uisession.NotChecked{Why: err.Error()}
+	}
+	if !found {
+		return nil
 	}
 	return d.killUserProcesses(ctx, user, filepath.Join(d.AndroidSDK, "emulator")+"/")
 }
@@ -246,6 +249,7 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
 	home := d.home(l.ticket)
 	mark := uisession.SessionMark + "=" + uisession.NewSessionMark()
+	hiddenBefore := d.hiddenProcesses(user)
 	// Not tied to ctx: the adapter lives as long as its session, past the request that opened it.
 	command := exec.Command(d.Tools.Launchctl, argv...)
 	command.Dir = folder
@@ -271,7 +275,7 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 		return nil, err
 	}
 	process := &userProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, done: make(chan struct{}), started: make(chan struct{})}
-	process.endMarked = func() error { return d.endMarkedProcesses(user, mark) }
+	process.endMarked = func() error { return d.endMarkedProcesses(user, mark, hiddenBefore) }
 	go func() {
 		err := command.Wait()
 		stdout.Ended()

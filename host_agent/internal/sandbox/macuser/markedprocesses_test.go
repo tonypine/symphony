@@ -43,7 +43,7 @@ func TestWhatAnAdapterStartedDetachedIsEndedByItsSessionsMark(t *testing.T) {
 		}
 		return nil
 	}
-	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine"); err != nil {
+	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil); err != nil {
 		t.Fatal(err)
 	}
 	slices.Sort(killed)
@@ -56,11 +56,63 @@ func TestWhatAnAdapterStartedDetachedIsEndedByItsSessionsMark(t *testing.T) {
 	t.Cleanup(func() { killedWithin = within })
 	list(browser)
 	f.driver.Signal = func(int, syscall.Signal) error { return syscall.ESRCH }
-	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine"); err == nil || err.Error() != "pid 71 (/tmp/chromium) of symphony-sbx-sy-1 still running 50ms after SIGKILL" {
+	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil); err == nil || err.Error() != "pid 71 (/tmp/chromium) of symphony-sbx-sy-1 still running 50ms after SIGKILL" {
 		t.Fatalf("%v", err)
 	}
 	f.driver.Signal = func(int, syscall.Signal) error { return syscall.EPERM }
-	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine"); !errors.Is(err, syscall.EPERM) {
+	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// macOS hides the environment of a system or restricted program. One that no process of the user's tells the
+// parent of may be the session's: the end is then not checked, and it is named. One that ran before the session,
+// one a process that shows its own started, and macOS's own services are no one's to name.
+func TestAProcessWhoseEnvironmentIsHiddenIsSaidNotChecked(t *testing.T) {
+	f := newFixture(t)
+	user := account{name: "symphony-sbx-sy-1", uid: "501"}
+	list := func(lines ...string) {
+		if err := os.WriteFile(filepath.Join(f.state, "ps"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pid = 2000000000 // No process of this Mac has it: its program is the one listed.
+	before, runner := fmt.Sprintf("%d 1 S /bin/before", pid), fmt.Sprintf("%d 1 S /opt/runner HOME=/h", pid+1)
+	list(before, runner)
+	known := f.driver.hiddenProcesses(user)
+	list(before, runner, fmt.Sprintf("%d %d S /bin/zsh -c step", pid+2, pid+1), fmt.Sprintf("%d %d S /bin/sleep 9", pid+3, pid+2),
+		fmt.Sprintf("%d 1 S /usr/libexec/secd", pid+4))
+	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", known); err != nil {
+		t.Fatalf("named %v", err)
+	}
+	list(before, runner, fmt.Sprintf("%d 1 S /bin/sh -c serve", pid+5))
+	err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", known)
+	if want := fmt.Sprintf("macOS hides the environment of pid %d (/bin/sh) of symphony-sbx-sy-1, so whether the pass started it is not known", pid+5); !errors.As(err, new(uisession.NotChecked)) || err.Error() != want {
+		t.Fatalf("%v", err)
+	}
+}
+
+// This Mac's own ps hides the environment of /bin/sleep, left by a parent that ended: it is named.
+func TestThisMacsHiddenOrphanIsNamed(t *testing.T) {
+	f := newFixture(t)
+	f.driver.Tools.Ps = "/bin/ps"
+	me := account{name: "me", uid: strconv.Itoa(os.Getuid())}
+	known := f.driver.hiddenProcesses(me)
+	mark := uisession.SessionMark + "=" + uisession.NewSessionMark()
+	parent := exec.Command("/bin/sh", "-c", "/bin/sleep 60 >/dev/null 2>&1 & echo $!")
+	parent.Env = []string{mark}
+	parent.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out, err := parent.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	err = f.driver.endMarkedProcesses(me, mark, known)
+	if !errors.As(err, new(uisession.NotChecked)) || !strings.Contains(err.Error(), fmt.Sprintf("pid %d (/bin/sleep)", pid)) {
 		t.Fatalf("%v", err)
 	}
 }
@@ -79,7 +131,7 @@ func TestThisMacsProcessListShowsTheMark(t *testing.T) {
 	ended := make(chan struct{})
 	go func() { _ = command.Wait(); close(ended) }()
 	t.Cleanup(func() { _ = command.Process.Kill() })
-	if err := f.driver.endMarkedProcesses(account{name: "me", uid: strconv.Itoa(os.Getuid())}, mark); err != nil {
+	if err := f.driver.endMarkedProcesses(account{name: "me", uid: strconv.Itoa(os.Getuid())}, mark, f.driver.hiddenProcesses(account{name: "me", uid: strconv.Itoa(os.Getuid())})); err != nil {
 		t.Fatal(err)
 	}
 	select {

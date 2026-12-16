@@ -222,6 +222,7 @@ func setup(t *testing.T) fixture {
 	driver.AdapterRoot = filepath.Join(t.TempDir(), "adapters")
 	driver.RunnerRoot = filepath.Join(t.TempDir(), "runners")
 	driver.RuntimeRoot = filepath.Join(t.TempDir(), "runtimes")
+	driver.StateRoot = filepath.Join(t.TempDir(), "state")
 	driver.ProxyPort = 0
 	// Never the host's own firewall in a test.
 	driver.Firewall = filepath.Join(bin, "fake-iptables")

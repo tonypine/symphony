@@ -167,6 +167,8 @@ func (f *adapterFetcher) Fetch(ctx context.Context, adapter, tree string) (strin
 type adapterLauncher struct {
 	root      string
 	container string
+	// started is told a session's adapter runs.
+	started func()
 }
 
 // Launch starts the adapter with `docker exec -i` as the sandbox's user, marked (uisession.SessionMark),
@@ -209,6 +211,9 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 		stdout.Ended()
 		close(process.done)
 	}()
+	if l.started != nil {
+		l.started()
+	}
 	return process, nil
 }
 
@@ -299,7 +304,7 @@ func (p *adapterProcess) Stderr() string        { return p.stderr.String() }
 
 // Stop closes the adapter's stdin, which ends a protocol session, and waits a moment; then kills
 // its whole session in the container (killing the docker client alone would leave it running), and
-// answers each process of it that still runs.
+// answers each process of it that still runs, else why that is not known (uisession.NotChecked).
 func (p *adapterProcess) Stop() error {
 	_ = p.stdin.Close()
 	select {
@@ -318,10 +323,22 @@ func (p *adapterProcess) Stop() error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("ending the adapter's processes in %s: %w", p.container, err)
+		return uisession.NotChecked{Why: fmt.Sprintf("ending the adapter's processes in %s: %v", p.container, err)}
 	}
-	if still := strings.TrimSpace(string(left)); still != "" {
-		return fmt.Errorf("processes of the adapter still run in %s after SIGKILL: %s", p.container, strings.Join(strings.Fields(still), " "))
+	var still, unread []string
+	for _, line := range strings.Split(string(left), "\n") {
+		words := strings.Join(strings.Fields(line), " ")
+		if hidden, found := strings.CutPrefix(words, "unread "); found {
+			unread = append(unread, hidden)
+		} else if words != "" {
+			still = append(still, words)
+		}
+	}
+	if len(still) > 0 {
+		return fmt.Errorf("processes of the adapter still run in %s after SIGKILL: %s", p.container, strings.Join(still, " "))
+	}
+	if len(unread) > 0 {
+		return uisession.NotChecked{Why: fmt.Sprintf("the environment of %s in %s cannot be read, so whether the pass started it is not known", strings.Join(unread, ", "), p.container)}
 	}
 	return nil
 }
@@ -329,7 +346,8 @@ func (p *adapterProcess) Stop() error {
 // endSessionScript kills every process that carries the mark $1 in its environment, and those started by one
 // whose own environment cannot be read (a browser's sandboxed processes), waits up to 5 s for them to go, and
 // prints those that did not. Run again it finds them again. A child whose environment reads without the mark
-// was started to outlive the session (an emulator) and is left. It runs as the sandbox's user, whose
+// was started to outlive the session (an emulator) and is left. One of the user's whose environment cannot be
+// read and whose parent ended is printed after "unread": nothing tells whose it is. It runs as the sandbox's user, whose
 // processes it reads. A zombie runs nothing and is left out.
 const endSessionScript = `mark="$1"; found=" "; ` +
 	`has() { case "$found" in *" $1 "*) return 0 ;; esac; return 1; }; ` +
@@ -340,7 +358,10 @@ const endSessionScript = `mark="$1"; found=" "; ` +
 	`again=1; while [ "$again" = 1 ]; do again=0; for pid in $more; do ` +
 	`parent=$(ps -o ppid= -p "$pid" | tr -d ' '); if [ -n "$parent" ] && has "$parent" && ! has "$pid"; then add "$pid"; again=1; fi; done; done; }; ` +
 	`left() { for pid in $found; do ps -o stat=,pid=,args= -p "$pid" | grep -v '^Z'; done; }; ` +
-	`tries=0; while :; do look; still=$(left); [ -n "$still" ] || exit 0; ` +
+	`unread() { for pid in $more; do has "$pid" || ps -o ppid=,uid=,stat=,pid=,args= -p "$pid"; done | ` +
+	`while read -r parent user state rest; do case "$state" in Z*) continue ;; esac; ` +
+	`[ "$parent" = 1 ] && [ "$user" = "$(id -u)" ] && echo "unread $rest"; done; }; ` +
+	`tries=0; while :; do look; still=$(left); [ -n "$still" ] || { unread; exit 0; }; ` +
 	`[ $tries -lt 25 ] || { echo "$still"; exit 0; }; ` +
 	`kill -KILL $found 2>/dev/null; sleep 0.2; tries=$((tries + 1)); done`
 
@@ -370,7 +391,7 @@ func (d *Driver) serveAgentSocket(ticket string, spec sandbox.Spec) error {
 	image, limits := spec.Image, spec.Limits
 	server := &uisession.Server{
 		Fetcher:  d.fetcher(),
-		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket)},
+		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket), started: func() { d.watchRunner(ticket) }},
 		Services: appServices{ticket: ticket, limits: limits, images: images},
 		Runtimes: runtimeFiller{driver: d, image: image},
 		Log:      d.Log,

@@ -434,8 +434,8 @@ defmodule SymphonyElixir.Infrastructure do
   `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
   `status` and the end of its `output`), which ends a run whose runner is gone, or that the host
   does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`). It also
-  reports the QA passes it ended for a runner that is gone and whose app still runs or was not checked
-  (`unclosed_passes`), told on their tickets and in the host's status
+  reports the QA passes it ended for a runner that is gone and whose app still runs, was not checked or is
+  gone since (`unclosed_passes`), told on their tickets and in the host's status
   (`SymphonyElixir.RemoteRuns.UnclosedPasses`).
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
@@ -462,12 +462,10 @@ defmodule SymphonyElixir.Infrastructure do
   def report_host(host_id, report, credential_id \\ nil) when is_binary(host_id) and is_map(report) do
     now = now()
 
-    previous = Store.read(fn -> Store.get(Host, host_id) end)
-
     with {:ok, report} <- read_report(report),
          {:ok, host} <- fn -> record_report(host_id, report, credential_id, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
-      UnclosedPasses.tell(host, Map.get(previous, :last_report))
+      UnclosedPasses.tell(host)
       RunnerLoss.after_host_report(host, report.runs, now)
       :ok = notify_setup_steps(report.runs)
       :ok = AgentUpdate.after_report(host.id, now)
@@ -1758,13 +1756,12 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp host_vm_state_events(_machine, _host_vm, _now), do: []
 
-  # A host whose desktop is held, or free again, since its last report: an event, so a client showing the
-  # host reads its status again.
+  # A host whose desktop is held, held by another program or free again, since its last report: an event, so a
+  # client showing the host reads its status again. One that comes back under another pid is no change.
   defp desktop_events(host, last_report, now) do
-    case {UnclosedPasses.held_by(Map.get(host, :last_report)), UnclosedPasses.held_by(last_report)} do
-      {same, same} -> []
-      {_previous, held_by} -> [event("infrastructure.host_desktop_changed", put_present(%{host_id: host.id}, :held_by, held_by), now)]
-    end
+    if UnclosedPasses.holding_programs(Map.get(host, :last_report)) == UnclosedPasses.holding_programs(last_report),
+      do: [],
+      else: [event("infrastructure.host_desktop_changed", put_present(%{host_id: host.id}, :held_by, UnclosedPasses.held_by(last_report)), now)]
   end
 
   # A row and an event only when the report says something the last one did not.

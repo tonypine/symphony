@@ -68,13 +68,24 @@ type Report struct {
 	Error          string         `json:"error,omitempty"`
 }
 
-// UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) whose
-// app still runs on the host (StillRunning), Detail naming it, or that no one could check, Detail saying why.
+// UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what
+// the host says of it (State): its app still runs, Detail naming it and Programs the programs, the same from
+// one report to the next whatever their pids, and holding the host's desktop or not; no one could check,
+// Detail saying why; or what was said of it before is over, nothing of it left.
 type UnclosedPass struct {
-	PassID       string `json:"pass_id,omitempty"`
-	StillRunning bool   `json:"still_running"`
-	Detail       string `json:"detail"`
+	PassID       string   `json:"pass_id,omitempty"`
+	State        string   `json:"state"`
+	HoldsDesktop bool     `json:"holds_desktop,omitempty"`
+	Programs     []string `json:"programs,omitempty"`
+	Detail       string   `json:"detail"`
 }
+
+// The states of an UnclosedPass.
+const (
+	PassStillRunning = "still_running"
+	PassNotChecked   = "not_checked"
+	PassGone         = "gone"
+)
 
 // OperatorAccess is the SSH access the host's provisioning gave a person: the public key it lets in
 // and the host's own public key, which Symphony pins. A host that was not given it is not Provisioned; Error says why its access could not be read.

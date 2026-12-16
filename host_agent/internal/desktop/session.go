@@ -179,6 +179,7 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 		var closed func()
 		if err == nil && open != nil {
 			if closed, err = open(); err != nil {
+				s.forgetJobs()
 				release()
 				release, closed = nil, nil
 			}
@@ -280,7 +281,8 @@ func (s *Sessions) settle(end *passEnd) error {
 
 // AwaitEnd waits until every session of pass has ended and its leftovers were swept, and answers
 // what is so now: unchecked is why no one looked for what it left ("" when the sweep did), and err what
-// still runs, swept again at this call. Asked again, it answers again.
+// still runs, or that it could not be listed (uisession.NotChecked), swept again at this call. Asked again,
+// it answers again. An end that is not there by ctx's is unchecked: nothing is known to run.
 func (s *Sessions) AwaitEnd(ctx context.Context, pass string) (unchecked string, err error) {
 	waitedForSweep := false
 	for {
@@ -304,7 +306,7 @@ func (s *Sessions) AwaitEnd(ctx context.Context, pass string) (unchecked string,
 		select {
 		case <-waited:
 		case <-ctx.Done():
-			return "", fmt.Errorf("its sessions had not ended: %w", ctx.Err())
+			return fmt.Sprintf("its sessions had not ended, or the desktop's sweep after them: %v", ctx.Err()), nil
 		}
 		if held == nil {
 			// What a sweep this call waited for found is as it is now; an older one's is looked at again.

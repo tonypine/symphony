@@ -115,16 +115,49 @@ func TestALaunchdJobLoadedDuringAPassIsUnloadedAtItsEnd(t *testing.T) {
 	}
 	// A job a person loads between passes is no pass's.
 	launchd.load(LaunchdJob{Label: "com.example.person", Path: "/Users/symphony-desktop/Library/LaunchAgents/b.plist", Program: "/opt/b"})
-	if err := sessions.SweepForJob(); err != nil {
+	ended, err := sessions.SweepForJob()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(launchd.unloaded) != 2 {
 		t.Fatalf("unloaded %v", launchd.unloaded)
 	}
+	// A desktop job's own is unloaded at its end, and what a person loads after it is not the job's.
+	launchd.load(LaunchdJob{Label: "jobs", Path: "/Users/symphony-desktop/Library/LaunchAgents/j.plist"})
+	ended()
+	launchd.load(LaunchdJob{Label: "after", Path: "/Users/symphony-desktop/Library/LaunchAgents/c.plist"})
+	if _, err := sessions.SweepForJob(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(launchd.unloaded, []string{passesJob.Label, "submitted", "jobs"}) {
+		t.Fatalf("unloaded %v", launchd.unloaded)
+	}
 }
 
-// The agent that started the pass died: the next one knows which jobs the pass loaded, and which programs are
-// a run's even when it does not.
+// A job that was there at the take is no pass's, wherever its plist and program are: the desktop user's home is
+// where a run's apps put theirs, and where the user's own are.
+func TestALaunchdJobThatWasThereAtTheTakeIsLeft(t *testing.T) {
+	standing := LaunchdJob{Label: "com.example.standing", Path: "/Users/symphony-desktop/Library/LaunchAgents/s.plist"}
+	launchd := &fakeLaunchd{jobs: []LaunchdJob{standing}}
+	sessions, _ := launchdSessions(t, launchd)
+	sessions.RunFolders = append(sessions.RunFolders, "/Users/symphony-desktop/")
+	for _, pass := range []string{"pass-1", "pass-2"} {
+		session, err := sessions.Start(context.Background(), echoing(pass))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = session.Close()
+		if unchecked, err := sessions.AwaitEnd(context.Background(), pass); unchecked != "" || err != nil {
+			t.Fatalf("%q %v", unchecked, err)
+		}
+	}
+	if len(launchd.unloaded) != 0 {
+		t.Fatalf("unloaded %v", launchd.unloaded)
+	}
+}
+
+// The agent that started the pass died: the next one knows which jobs the pass loaded by the record of the take.
+// Without one who loaded a job is not known, so none is unloaded.
 func TestAnAgentStartedAgainUnloadsWhatThePassBeforeItLoaded(t *testing.T) {
 	launchd := &fakeLaunchd{jobs: []LaunchdJob{provisioned}}
 	before, _ := launchdSessions(t, launchd)
@@ -137,9 +170,9 @@ func TestAnAgentStartedAgainUnloadsWhatThePassBeforeItLoaded(t *testing.T) {
 		t.Fatalf("unloaded %v, held by %v", launchd.unloaded, after.Lock.BlockedBy())
 	}
 
-	launchd.load(passesJob, LaunchdJob{Label: "run", Path: "(submitted by smd.3)", Program: "/Users/symphony-sbx-sy-1/QA.app/agent"})
+	launchd.load(passesJob, LaunchdJob{Label: "run", Path: "/Users/symphony-sbx-sy-1/a.plist"})
 	after.SweepAtStart(context.Background())
-	if !slices.Equal(launchd.unloaded, []string{passesJob.Label, "run"}) {
+	if !slices.Equal(launchd.unloaded, []string{passesJob.Label}) {
 		t.Fatalf("unloaded %v", launchd.unloaded)
 	}
 }
@@ -151,14 +184,14 @@ func TestALaunchdJobThatCannotBeUnloadedIsSaid(t *testing.T) {
 	sessions, logged := launchdSessions(t, launchd)
 	sessions.rememberJobs()
 	launchd.load(LaunchdJob{Label: "stuck", Path: "/Users/symphony-sbx-sy-1/a.plist", Program: "/Users/symphony-sbx-sy-1/QA"})
-	if err := sessions.SweepForJob(); err == nil || !strings.Contains(err.Error(), "/Users/symphony-sbx-sy-1/QA) still running") {
+	if _, err := sessions.SweepForJob(); err == nil || !strings.Contains(err.Error(), "/Users/symphony-sbx-sy-1/QA) still running") {
 		t.Fatalf("%v", err)
 	}
 	if !strings.Contains(logged.String(), "launchd job stuck of symphony-desktop could not be unloaded: bootout: Input/output error") {
 		t.Fatal(logged.String())
 	}
 	launchd.fails = errors.New("no domain")
-	_ = sessions.SweepForJob()
+	_, _ = sessions.SweepForJob()
 	sessions.rememberJobs()
 	for _, want := range []string{"could not be listed: no domain", "at the take are not known: no domain"} {
 		if !strings.Contains(logged.String(), want) {

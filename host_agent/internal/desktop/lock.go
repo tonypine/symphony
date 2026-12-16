@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // DefaultLockPath is the host's desktop lock, shared with QA's runner on the host.
@@ -32,7 +34,8 @@ type Lock struct {
 	// Holder names who takes the lock, as the file says it while held.
 	Holder string
 
-	// Changed, when set, is told each time the desktop starts or stops being blocked, or by something else.
+	// Changed, when set, is told each time the desktop starts or stops being blocked, or is by another
+	// program; the same program under another pid is no change.
 	Changed func()
 
 	mu      sync.Mutex
@@ -46,16 +49,9 @@ func (l *Lock) Block(reason error) {
 	before := l.blocked
 	l.blocked = reason
 	l.mu.Unlock()
-	if changed := describeError(before) != describeError(reason); changed && l.Changed != nil {
+	if !uisession.SameHold(before, reason) && l.Changed != nil {
 		l.Changed()
 	}
-}
-
-func describeError(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 // Unblock has Take wait for the lock again.

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -93,11 +92,12 @@ func (s *Server) startOfSession(pass string) func(process Process, left error) {
 
 // passFindings is what the end of a pass has found so far.
 type passFindings struct {
-	mu        sync.Mutex
-	unchecked []string
-	// still is what runs, by what was asked: an adapter's own processes, or what it holds.
-	still map[string]string
-	order []string
+	mu sync.Mutex
+	// still is what runs and unchecked why no one looked, by what was asked: an adapter's own processes, or
+	// what it holds.
+	still     map[string]error
+	unchecked map[string]string
+	order     []string
 	// asking is what is being looked at now.
 	asking string
 }
@@ -112,26 +112,40 @@ func (f *passFindings) found(what, unchecked string, left error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asking = ""
-	if unchecked != "" && !slices.Contains(f.unchecked, unchecked) {
-		f.unchecked = append(f.unchecked, unchecked)
-	}
 	if !slices.Contains(f.order, what) {
 		f.order = append(f.order, what)
 	}
 	delete(f.still, what)
+	delete(f.unchecked, what)
+	whys, left := notChecked(left)
+	if unchecked != "" {
+		whys = append([]string{unchecked}, whys...)
+	}
+	if len(whys) > 0 {
+		f.unchecked[what] = strings.Join(whys, "; ")
+	}
 	if left != nil {
-		f.still[what] = left.Error()
+		f.still[what] = left
 	}
 }
 
-// answer is what was found, with what the limit cut short when it passed.
+// answer is what was found. When the limit cut the look short (cut), what was still being looked at was not
+// checked: nothing is known to run there.
 func (f *passFindings) answer(cut error) (unchecked string, left error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var still []string
+	var still, programs, unlooked []string
 	for _, what := range f.order {
-		if text := f.still[what]; text != "" && !slices.Contains(still, text) {
-			still = append(still, text)
+		if err := f.still[what]; err != nil && !slices.Contains(still, err.Error()) {
+			still = append(still, err.Error())
+			if named := programsNamed(err); len(named) > 0 {
+				programs = append(programs, named...)
+			} else {
+				programs = append(programs, what)
+			}
+		}
+		if why := f.unchecked[what]; why != "" && !slices.Contains(unlooked, why) {
+			unlooked = append(unlooked, why)
 		}
 	}
 	if cut != nil {
@@ -139,19 +153,20 @@ func (f *passFindings) answer(cut error) (unchecked string, left error) {
 		if asking == "" {
 			asking = "what the pass left"
 		}
-		still = append(still, fmt.Sprintf("the host was still looking at %s: %v", asking, cut))
+		unlooked = append(unlooked, fmt.Sprintf("the host was still looking at %s: %v", asking, cut))
 	}
-	if len(still) > 0 {
-		return "", errors.New(strings.Join(still, "\n"))
+	if len(still) == 0 {
+		return strings.Join(unlooked, "; "), nil
 	}
-	return strings.Join(f.unchecked, "; "), nil
+	slices.Sort(programs)
+	return "", StillRunning{Programs: slices.Compact(programs), Detail: strings.Join(append(still, unlooked...), "\n")}
 }
 
 // endOfPass waits until no session of pass lives, and answers why no one looked for what it left ("" when
 // the host did) and what still runs now: an adapter whose Stop left something is stopped again, and each
 // thing the pass's adapters hold is looked at once, however many sessions the pass had. Once ctx ends it
-// answers what is known by then, and what it was looking at.
-func (s *Server) endOfPass(ctx context.Context, pass string) (unchecked string, left error) {
+// answers what is known by then, and what it was looking at (cut).
+func (s *Server) endOfPass(ctx context.Context, pass string) (unchecked string, left error, cut bool) {
 	s.mu.Lock()
 	sessions := s.passes[pass]
 	var idle chan struct{}
@@ -160,31 +175,36 @@ func (s *Server) endOfPass(ctx context.Context, pass string) (unchecked string, 
 	}
 	s.mu.Unlock()
 	if sessions == nil {
-		return "this agent holds no record of the pass (it started since)", nil
+		return "this agent holds no record of the pass (it started since)", nil, false
 	}
 	select {
 	case <-idle:
 	case <-ctx.Done():
-		return "", fmt.Errorf("a session of the pass had not ended: %w", ctx.Err())
+		return fmt.Sprintf("a session of the pass had not ended: %v", ctx.Err()), nil, true
 	}
-	findings := &passFindings{still: map[string]string{}}
-	looked := make(chan struct{})
+	findings := &passFindings{still: map[string]error{}, unchecked: map[string]string{}}
+	looked := make(chan bool, 1)
 	go func() {
-		defer close(looked)
 		// One end looks at a time: an adapter is stopped again by one at most.
 		s.ending.Lock()
 		defer s.ending.Unlock()
-		s.lookAtPass(ctx, sessions, findings)
+		looked <- s.lookAtPass(ctx, sessions, findings)
 	}()
 	select {
-	case <-looked:
-		return findings.answer(nil)
+	case whole := <-looked:
+		if whole {
+			unchecked, left = findings.answer(nil)
+			// What ran out of time while it was asked said so itself: it is not known yet.
+			return unchecked, left, ctx.Err() != nil
+		}
 	case <-ctx.Done():
-		return findings.answer(ctx.Err())
 	}
+	unchecked, left = findings.answer(ctx.Err())
+	return unchecked, left, true
 }
 
-func (s *Server) lookAtPass(ctx context.Context, sessions *passSessions, findings *passFindings) {
+// lookAtPass looks at everything the pass left, and answers whether it did before ctx ended.
+func (s *Server) lookAtPass(ctx context.Context, sessions *passSessions, findings *passFindings) (whole bool) {
 	s.mu.Lock()
 	processes := slices.Clone(sessions.processes)
 	s.mu.Unlock()
@@ -201,7 +221,7 @@ func (s *Server) lookAtPass(ctx context.Context, sessions *passSessions, finding
 	}
 	for _, ender := range enders {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		findings.ask(ender.PassHold())
 		unchecked, err := ender.AwaitPassEnd(ctx)
@@ -212,11 +232,12 @@ func (s *Server) lookAtPass(ctx context.Context, sessions *passSessions, finding
 			continue
 		}
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		process.left = process.Stop()
 		findings.found(fmt.Sprintf("adapter %d", at), "", process.left)
 	}
+	return true
 }
 
 func (s *Server) serveEnd(writer http.ResponseWriter, request *http.Request) {
@@ -237,7 +258,7 @@ func (s *Server) serveEnd(writer http.ResponseWriter, request *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), endWithin)
 	defer cancel()
-	unchecked, left := s.endOfPass(ctx, asked.PassID)
+	unchecked, left, _ := s.endOfPass(ctx, asked.PassID)
 	answer := map[string]any{"closed": left == nil, "checked": left == nil && unchecked == ""}
 	switch {
 	case left != nil:
@@ -267,9 +288,19 @@ type UntoldEnd struct {
 
 // EndUntold ends, once the runner is gone, every pass it was not answered about, as serveEnd does: it
 // waits until each one's sessions, whose connections went with the runner, have ended, and looks at what
-// they left now. Each is told to ended, a pass with something left again every `every` until it has none.
+// they left now. Each is told to ended, a pass with something left, or whose look the limit cut short, again
+// every `every` until it has none.
 func (s *Server) EndUntold(every time.Duration, ended func(UntoldEnd)) {
+	s.endPasses(s.Untold(), every, ended)
+}
+
+// Untold takes the passes no runner was answered about, for endPasses: each is taken once.
+func (s *Server) Untold() []string {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	var passes []string
 	for pass, sessions := range s.passes {
 		if !sessions.told {
@@ -277,16 +308,19 @@ func (s *Server) EndUntold(every time.Duration, ended func(UntoldEnd)) {
 			passes = append(passes, pass)
 		}
 	}
-	s.mu.Unlock()
 	slices.Sort(passes)
+	return passes
+}
+
+func (s *Server) endPasses(passes []string, every time.Duration, ended func(UntoldEnd)) {
 	for _, pass := range passes {
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), endWithin)
-			unchecked, left := s.endOfPass(ctx, pass)
+			unchecked, left, cut := s.endOfPass(ctx, pass)
 			cancel()
 			s.logf("ui session: pass %s, its runner gone, ended by the host: unchecked %q, left %v", pass, unchecked, left)
 			ended(UntoldEnd{Pass: pass, Unchecked: unchecked, Left: left})
-			if left == nil {
+			if left == nil && !cut {
 				break
 			}
 			time.Sleep(every)

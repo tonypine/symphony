@@ -88,3 +88,36 @@ func TestTheEndOfASessionFindsWhatTheAdapterStartedDetached(t *testing.T) {
 		}
 	}
 }
+
+// A process whose environment cannot be read and whose parent ended may be the session's: it is printed as
+// unread, not passed over, and left alone.
+func TestTheEndOfASessionNamesAnOrphanWhoseEnvironmentCannotBeRead(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("a process of one's own hides its environment there only by a call of its own (prctl)")
+	}
+	parent := exec.Command("sh", "-c", "sleep 60 > /dev/null 2>&1 & echo $!")
+	parent.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out, err := parent.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	proc := t.TempDir()
+	if err := os.Mkdir(filepath.Join(proc, strconv.Itoa(pid)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, strconv.Itoa(pid), "environ"), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	said, err := exec.Command("sh", "-c", strings.ReplaceAll(endSessionScript, "/proc", proc), "stop", uisession.SessionMark+"=mine").Output()
+	if want := fmt.Sprintf("unread %d sleep 60", pid); err != nil || strings.Join(strings.Fields(string(said)), " ") != want {
+		t.Fatalf("%q %v", said, err)
+	}
+	if syscall.Kill(pid, 0) != nil {
+		t.Fatal("what may be another's was killed")
+	}
+}

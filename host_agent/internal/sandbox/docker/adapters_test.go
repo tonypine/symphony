@@ -415,6 +415,13 @@ func TestWhatASessionLeftIsLookedForAgainAtThePassesEnd(t *testing.T) {
 			t.Fatalf("looked for %q, launched %v", mark, launch)
 		}
 	}
+	// One that may be another's is no fault, and the pass is not said to be checked.
+	if err := os.WriteFile(left, []byte("unread  72 /opt/hidden\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if body := end(); !strings.HasPrefix(body, `{"checked":false,"closed":true,`) || !strings.Contains(body, "the environment of 72 /opt/hidden in ") {
+		t.Fatal(body)
+	}
 	if err := os.Remove(left); err != nil {
 		t.Fatal(err)
 	}

@@ -257,7 +257,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert HostVm.status(%{kind: "host", last_reported_at: ago(10)}, nil, @now) == nil
 
       # A desktop still held is the status of a host that says so now, with a machine or without one.
-      held = %{"unclosed_passes" => [%{"pass_id" => nil, "still_running" => true, "detail" => "QA (pid 7) still running"}]}
+      held = %{"unclosed_passes" => [%{"pass_id" => nil, "state" => "still_running", "holds_desktop" => true, "detail" => "QA (pid 7) still running"}]}
       assert HostVm.status(Map.put(host, :last_report, held), machine, @now) == "Desktop held: QA (pid 7) still running"
       assert HostVm.status(%{kind: "host", last_reported_at: ago(10), last_report: held}, nil, @now) == "Desktop held: QA (pid 7) still running"
       assert HostVm.status(%{kind: "host", last_reported_at: ago(900), last_report: held}, nil, @now) == nil

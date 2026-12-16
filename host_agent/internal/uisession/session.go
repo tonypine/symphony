@@ -104,7 +104,8 @@ type Process interface {
 	// Stdout is the adapter's standard output: the protocol's answers.
 	Stdout() io.Reader
 	// Stop ends the adapter and everything it started, and waits for it. Its error names what it
-	// could not end. Stopped again, it looks again: what is gone since is no error.
+	// could not end (StillRunning, or any other error), and what it could not look for (NotChecked).
+	// Stopped again, it looks again: what is gone since is no error.
 	Stop() error
 	// Wait waits for the adapter to end on its own.
 	Wait() error

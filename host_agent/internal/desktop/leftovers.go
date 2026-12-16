@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // Process is one process of the desktop user: its pid and the path of its executable.
@@ -49,6 +51,9 @@ func UserProcesses(user string) func(ctx context.Context) ([]Process, error) {
 		return processesOf(parsePIDs(string(out)), os.Getpid(), execPath), nil
 	}
 }
+
+// ExecutablePath is the path of pid's executable as the kernel holds it.
+func ExecutablePath(pid int) (string, error) { return execPath(pid) }
 
 // parsePIDs reads ps's one pid per line.
 func parsePIDs(out string) []int {
@@ -199,7 +204,7 @@ func (s *Sessions) sweep(keptAlive map[string]bool) (comeBack []Process, unswept
 		}
 	}
 	if len(passes) > 0 {
-		return nil, "", fmt.Errorf("%s still running: started again under another pid each time it was ended", describe(passes))
+		return nil, "", stillRunning(passes, describe(passes)+" still running: started again under another pid each time it was ended")
 	}
 	if len(others) > 0 {
 		s.logf("desktop: processes of %s that start again each time they are ended are left: %s", s.User, describe(others))
@@ -208,7 +213,7 @@ func (s *Sessions) sweep(keptAlive map[string]bool) (comeBack []Process, unswept
 }
 
 func (s *Sessions) notListable(err error) error {
-	return fmt.Errorf("the processes of %s could not be listed: %w", s.User, err)
+	return uisession.NotChecked{Why: fmt.Sprintf("the processes of %s could not be listed: %v", s.User, err)}
 }
 
 func (s *Sessions) inRunFolder(path string) bool {
@@ -216,26 +221,36 @@ func (s *Sessions) inRunFolder(path string) bool {
 }
 
 // SweepForJob ends what the desktop user still runs before a desktop job that has just taken the lock
-// opens anything (Job.Sweep): its error refuses the job, as it refuses a pass.
-func (s *Sessions) SweepForJob() error {
+// opens anything (Job.Sweep): its error refuses the job, as it refuses a pass. The function it answers runs
+// at the job's end, before the lock is given back: the launchd jobs loaded during it are unloaded.
+func (s *Sessions) SweepForJob() (ended func(), err error) {
 	if _, _, err := s.sweep(nil); err != nil {
-		return fmt.Errorf("the desktop is still held: %w", err)
+		return nil, fmt.Errorf("the desktop is still held: %w", err)
 	}
 	s.rememberJobs()
-	return nil
+	return func() {
+		s.sweeping.Lock()
+		defer s.sweeping.Unlock()
+		s.unloadJobs()
+		s.forgetJobs()
+	}, nil
 }
 
 // SweepAtStart ends what a pass or a desktop job of an agent that died left on the desktop, before this
 // agent gives it to anyone: what will not end keeps the desktop, named to every take, until it is gone.
-// A lock held by another program (a CI job on this Mac) is left to it: the next take sweeps.
-func (s *Sessions) SweepAtStart(ctx context.Context) {
+// A lock held by another program (a CI job on this Mac) is left to it: the next take sweeps. It answers
+// whether it looked.
+func (s *Sessions) SweepAtStart(ctx context.Context) (looked bool) {
 	release, err := s.Lock.Take(ctx)
 	if err != nil {
 		s.logf("desktop: not swept at the agent's start: %v", err)
-		return
+		return false
 	}
 	end := &passEnd{done: make(chan struct{})}
 	s.finish("the agent's start", end, release)
+	end.mu.Lock()
+	defer end.mu.Unlock()
+	return end.unswept == ""
 }
 
 // killedWithin is how long a process has to be gone once it was sent KILL.
@@ -272,10 +287,18 @@ func (s *Sessions) killAndCheck(processes []Process, signal func(int, syscall.Si
 					text += fmt.Sprintf("; the signal to pid %d failed: %v", process.PID, err)
 				}
 			}
-			return nil, errors.New(text)
+			return nil, stillRunning(still, text)
 		}
 		time.Sleep(leftoverPoll)
 	}
+}
+
+func stillRunning(processes []Process, detail string) error {
+	programs := make([]string, len(processes))
+	for at, process := range processes {
+		programs[at] = process.Path
+	}
+	return uisession.StillRunning{Programs: programs, Detail: detail}
 }
 
 // describe names processes: "Symphony (pid 12, /path/Symphony), ...".

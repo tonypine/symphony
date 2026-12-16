@@ -98,7 +98,11 @@ stat) cat "$state/console" 2> /dev/null || echo symphony-desktop; exit 0 ;;
 pkill) exit 1 ;;
 # The port's holder: <root>/s/lsof and <root>/s/ps say it; none listens without them.
 lsof) [ -f "$state/lsof-fails" ] && exit 2; cat "$state/lsof" 2> /dev/null || exit 1; exit 0 ;;
-ps) cat "$state/ps" 2> /dev/null || exit 1; exit 0 ;;
+ps)
+  [ -f "$state/ps" ] || exit 1
+  # Only -E shows the environments, the fields after each command written NAME=value here.
+  case "$1" in -E*) cat "$state/ps" ;; *) sed -E 's/ [A-Z_]+=[^ ]*//g' "$state/ps" ;; esac
+  exit 0 ;;
 xcodebuild) printf 'Xcode 26.1\nBuild version 17B55\n'; exit 0 ;;
 launchctl)
   case "$*" in *"/swift -")

@@ -4,6 +4,7 @@ package macuser
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // returningApp is an app of a pass that starts again under another pid each time it is ended, until gone.
@@ -145,7 +147,7 @@ func TestACancelledRunsPassIsEndedCheckedAndToldByTheHost(t *testing.T) {
 
 			await(t, "the pass's app was not told", func() bool { return len(f.driver.UnclosedPasses()) > 0 })
 			passes := f.driver.UnclosedPasses()
-			if len(passes) != 1 || passes[0].PassID != "run-1" || !passes[0].StillRunning || !strings.Contains(passes[0].Detail, path+") still running") {
+			if len(passes) != 1 || passes[0].PassID != "run-1" || passes[0].State != manifest.PassStillRunning || !passes[0].HoldsDesktop || !strings.Contains(passes[0].Detail, path+") still running") {
 				t.Fatalf("unclosed %+v", passes)
 			}
 			// A report does not end it: it is said as long as it is so, and no one is given the desktop.
@@ -168,7 +170,14 @@ func TestACancelledRunsPassIsEndedCheckedAndToldByTheHost(t *testing.T) {
 			}
 
 			app.run("")
-			await(t, "a desktop with nothing left is still said to be held", func() bool { return len(f.driver.UnclosedPasses()) == 0 })
+			await(t, "a pass whose app is gone is not told so", func() bool {
+				passes := f.driver.UnclosedPasses()
+				return len(passes) == 1 && passes[0].PassID == "run-1" && passes[0].State == manifest.PassGone
+			})
+			f.driver.UnclosedPassesReported()
+			if passes := f.driver.UnclosedPasses(); len(passes) != 0 {
+				t.Fatalf("said again: %+v", passes)
+			}
 			free, cancelFree := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancelFree()
 			release, err := f.driver.Desktop.Lock.Take(free)
@@ -183,18 +192,68 @@ func TestACancelledRunsPassIsEndedCheckedAndToldByTheHost(t *testing.T) {
 	}
 }
 
-// What holds the desktop is the host's to say whoever left it; a pass no one could check is said until a
-// report carried it.
-func TestAHostSaysWhatHoldsItsDesktopAndOnceWhatNoOneCouldCheck(t *testing.T) {
+// What holds the desktop is the host's to say whoever left it.
+func TestAHostSaysWhatHoldsItsDesktop(t *testing.T) {
 	f := newFixture(t)
-	f.driver.unclosed = []unclosedPass{{UnclosedPass: manifest.UnclosedPass{PassID: "run-1", Detail: "a person's account"}}}
-	f.driver.UnclosedPassesReported()
-	if got := f.driver.UnclosedPasses(); len(got) != 1 {
-		t.Fatalf("a pass no report carried was dropped: %+v", got)
-	}
-	f.driver.UnclosedPassesReported()
-	f.driver.Desktop.Lock.Block(os.ErrPermission)
-	if got := f.driver.UnclosedPasses(); !reflect.DeepEqual(got, []manifest.UnclosedPass{{StillRunning: true, Detail: "permission denied"}}) {
+	f.driver.Desktop.Lock.Block(uisession.StillRunning{Programs: []string{"/tmp/QA"}, Detail: "QA (pid 7) still running"})
+	if got := f.driver.UnclosedPasses(); !reflect.DeepEqual(got, []manifest.UnclosedPass{{State: manifest.PassStillRunning, HoldsDesktop: true, Programs: []string{"/tmp/QA"}, Detail: "QA (pid 7) still running"}}) {
 		t.Fatalf("%+v", got)
 	}
+	f.driver.Desktop.Lock.Block(uisession.NotChecked{Why: "they could not be listed"})
+	if got := f.driver.UnclosedPasses(); len(got) != 1 || got[0].State != manifest.PassNotChecked || !got[0].HoldsDesktop {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// The agent is started again while the app of a pass it had ended still holds the desktop: the pass is still
+// named with it, is never said to be gone while it runs, and is once it is gone.
+func TestAnAgentStartedAgainStillSaysWhosePassHoldsTheDesktop(t *testing.T) {
+	again := unclosedAgainEvery
+	unclosedAgainEvery = time.Hour
+	t.Cleanup(func() { unclosedAgainEvery = again })
+	f := newFixture(t)
+	app := &returningApp{pid: 100}
+	path := f.driver.home(ticket) + "/QA.app/QA"
+	app.run(path)
+	kept := []manifest.UnclosedPass{
+		{PassID: "run-1", State: manifest.PassStillRunning, HoldsDesktop: true, Programs: []string{path}, Detail: "QA (pid 99) still running"},
+		{PassID: "run-2", State: manifest.PassStillRunning, Programs: []string{"emulator"}, Detail: "pid 5 (emulator) still running"},
+	}
+	data, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(f.driver.unclosedPasses().File), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.driver.unclosedPasses().File, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.driver.DesktopProcesses = app.list
+	f.driver.sessions().Signal = app.signal
+	f.driver.sessions().LeftoverGrace = 10 * time.Millisecond
+
+	f.driver.SweepDesktop(context.Background())
+	passes := f.driver.UnclosedPasses()
+	if len(passes) != 2 {
+		t.Fatalf("%+v", passes)
+	}
+	byPass := map[string]manifest.UnclosedPass{}
+	for _, pass := range passes {
+		byPass[pass.PassID] = pass
+	}
+	if held := byPass["run-1"]; held.State != manifest.PassStillRunning || !held.HoldsDesktop || strings.Contains(held.Detail, "pid 99") {
+		t.Fatalf("%+v", held)
+	}
+	// What it left elsewhere no one can look for any more.
+	if other := byPass["run-2"]; other.State != manifest.PassNotChecked {
+		t.Fatalf("%+v", other)
+	}
+	f.driver.UnclosedPassesReported()
+
+	app.run("")
+	await(t, "the pass whose app is gone is not told so", func() bool {
+		passes := f.driver.UnclosedPasses()
+		return len(passes) == 1 && passes[0].PassID == "run-1" && passes[0].State == manifest.PassGone
+	})
 }

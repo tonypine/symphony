@@ -199,7 +199,8 @@ desktop and again before it gives it back, every `symphony-desktop` process outs
 which a process sets itself; the agent's own process is never one) is ended, TERM then KILL: an app the adapter opened
 through Launch Services is not in the adapter's process group, and must not live on into the next
 ticket's home. A launchd job the desktop user did not have when the pass took the desktop is unloaded
-first, its plist in the user's `Library/LaunchAgents` removed: it would start its app again. While
+first, its plist in the user's `Library/LaunchAgents` removed: it would start its app again. One that was
+there at the take is left, and so is every one when the take's record is lost. While
 something will not end, the desktop is given to no one and not offered to placement, and the host's
 status and its report name it. While the pass holds the
 desktop, `symphony-desktop` holds the sandbox's home, as it does for a desktop job, so the adapter
