@@ -93,6 +93,9 @@ to `registry.yml`.
   window's picture leaves out. A platform that cannot tell the window from the screen declares
   `ui_look.window` `limited`, and one with no screen around it `ui_look.screen` `unsupported`: never
   answer another picture than the one asked for without saying so.
+- An action reaches the element as it is now. An app that builds a row again gives it a new element
+  in the platform's eyes: a handle whose element was built again is resolved anew, or answers
+  `stale`, and a new find or look never answers a handle bound to the element that is gone.
 - A handle is valid for one view. After the view changes, the old handle answers `stale`; so does
   one whose element left the view (a closed menu's item, a removed row). `not_found` is a locator
   nothing matches, never a handle.

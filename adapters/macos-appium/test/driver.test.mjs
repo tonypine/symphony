@@ -36,14 +36,22 @@ function findByXPath(world, xpath) {
   const path = query === "." ? app.path : `${app.path}${query.replace(/^\./, "")}`;
   const atPath = query.startsWith("/") || query.startsWith("./") || query === "." ? nodeAt(app, path) : null;
   const node = atPath && (attribute === undefined || atPath.attributes[attribute] === quoted.slice(1, -1)) ? atPath : null;
-  return node ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
+  return node ? { [ELEMENT_KEY]: idOfNode(world, node) } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
+}
+
+// A node's element id: a new one each time the app built its element again (world.rebuilt, by path).
+function idOfNode(world, node) {
+  const rebuilt = world.rebuilt[node.path];
+  return rebuilt ? `id:${node.path}#${rebuilt}` : `id:${node.path}`;
 }
 
 // The element an id stands for, as WebDriverAgentMac resolves a cached element: gone from the view,
-// it is stale.
+// or built again, it is stale, in the words ci-macos answered.
 function elementNode(world, elementId) {
-  const node = nodeAt(parseSource(world.source), elementId.replace(/^id:/, ""));
-  if (!node) throw Object.assign(new Error(`The element identified by "${elementId}" is not present on the current view`), { name: "stale element reference" });
+  const node = nodeAt(parseSource(world.source), elementId.replace(/^id:/, "").replace(/#\d+$/, ""));
+  if (!node || idOfNode(world, node) !== elementId) {
+    throw new Error(`The element ""save" Button" identified by "${elementId}" is not present on the current view (No matches found for Identity Binding). Make sure the current view is the expected one`);
+  }
   return node;
 }
 
@@ -82,6 +90,7 @@ function fakeSession(world) {
     execute: async (method, args) => {
       if (method === "macos: keys" && args.keys.some((key) => typeof key === "string" && Array.from(key).length > 1))
         throw new Error("Input key is too long. Use XCUIElement.typeText to type text");
+      if (args.elementId) elementNode(world, args.elementId);
       world.executed.push([method, args]);
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
@@ -113,7 +122,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
   // lookups are the host's app lookups, each [name, bundle id, options]; appPidFails makes appPid's
   // listing fail as host.appPid does, with an environment_fault.
-  const world = { lookups: [], source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], elementFinds: [], sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
+  const world = { lookups: [], source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], elementFinds: [], rebuilt: {}, sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows ?? [{ isMain: true, rect: frameOf(flatten(parseSource(world.source)).find((node) => node.type === "Window")) }], "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async (bundleId, options) => {
@@ -303,6 +312,30 @@ test("an element found is clicked by its id; after a view change its handle is s
   await driver.open({ location: "qa-fixture://other" });
   assert.deepEqual(world.executed.at(-1), ["macos: deepLink", { url: "qa-fixture://other", bundleId: target.bundle_id }]);
   await assert.rejects(driver.click({ target: { handle: save.handle } }), (error) => error.code === "stale");
+});
+
+// On ci-macos a sidebar row rebuilt by its page's change was clicked four times by the id of the
+// element it had been: each click missed, though a find before it matched the row.
+test("an element the app builds again is acted on as it is now, by its old handle and by a new find", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  await driver.click({ target: { handle: save.handle } });
+
+  world.rebuilt[BUTTON] = 1;
+  await driver.click({ target: { handle: save.handle } });
+  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: `id:${BUTTON}#1` }]);
+  world.rebuilt[BUTTON] = 2;
+  const [found] = (await driver.find({ test_id: "save" })).elements;
+  await driver.hover({ target: { handle: found.handle } });
+  assert.deepEqual(world.executed.at(-1), ["macos: hover", { elementId: `id:${BUTTON}#2` }]);
+
+  // Built again between the action's find and the action.
+  world.answers["macos: click"] = () => {
+    world.rebuilt[BUTTON] = 3;
+    elementNode(world, `id:${BUTTON}#2`);
+  };
+  await assert.rejects(driver.click({ target: { handle: found.handle } }), (error) => error.code === "stale" && /Identity Binding/.test(error.message));
 });
 
 test("a find describes the first FIND_LIMIT elements one page source matched, and says more matched", async () => {

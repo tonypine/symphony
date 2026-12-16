@@ -53,11 +53,12 @@ function attributeOf(node, name) {
   return name === "class" ? node.type : (node.attributes[name] ?? null);
 }
 
-// An XPath found as UiAutomator2 finds it: the path, narrowed by one attribute.
+// An XPath found as UiAutomator2 finds it: the path, narrowed by one attribute. world.rebuilt marks
+// the ids of elements the app built again.
 function findByXPath(world, xpath) {
   const [, path, attribute, quoted] = /^(.*?)(?:\[@([\w-]+)=("[^"]*"|'[^']*')\])?$/.exec(xpath);
   const node = flatten(parseSource(world.source)).find((each) => each.path === path);
-  return node && (attribute === undefined || node.attributes[attribute] === quoted.slice(1, -1)) ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element" };
+  return node && (attribute === undefined || node.attributes[attribute] === quoted.slice(1, -1)) ? { [ELEMENT_KEY]: `id:${node.path}${world.rebuilt}` } : { error: "no such element" };
 }
 
 // A WebdriverIO session stand-in, recording the UiAutomator2 methods the driver calls.
@@ -116,7 +117,7 @@ function fakeSession(world) {
 
 async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], night: "no", stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [] };
+  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), rebuilt: "", sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], night: "no", stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [] };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -254,6 +255,19 @@ test("a view change waits until the app's windows stop changing, so what is foun
   const [save] = (await driver.find({ test_id: "save" })).elements;
   await driver.click({ target: { handle: save.handle } });
   assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }]);
+});
+
+test("an element the app builds again is acted on as it is now once a look shows it again", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const saveOf = (element) => (element.test_id === "save" ? element : (element.children ?? []).map(saveOf).find(Boolean));
+  const save = saveOf((await driver.look({ target: "screen" })).tree);
+  await driver.click({ target: { handle: save.handle } });
+
+  world.rebuilt = "#1";
+  const again = saveOf((await driver.look({ target: "screen" })).tree);
+  await driver.click({ target: { handle: again.handle } });
+  assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}#1` }]);
 });
 
 test("a find is one UiAutomator2 XPath, from the root or from the element within, and reads no page source", async () => {

@@ -152,8 +152,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let qaRootFolder = null;
   let stops = 0;
   let generation = 0;
-  // What each handle of the view stands for: a node's path and identifier, and its element id once
-  // an action needed it.
+  // What each handle of the view stands for: a node's path, its identifier and the XPath that finds it.
   let handles = [];
   let lookHandles = new Map();
   let report = [];
@@ -229,7 +228,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return `${generation}.${handles.length - 1}`;
   }
 
-  // A node's handle: one per node of the view, bound to its element when an action first needs it.
+  // A node's handle: one per node of the view.
   function lookHandleOf(node) {
     if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path, identifier: node.attributes.identifier ?? null }));
     return lookHandles.get(node.path);
@@ -261,22 +260,21 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return entry;
   }
 
-  // The WebDriver element id a handle stands for: found by its XPath the first time, then kept.
+  // The WebDriver element id a handle stands for now, found for each action and never kept: an app
+  // that builds a row again gives it a new element, and WebDriverAgentMac goes on answering that the
+  // id of the old one is not in the view.
   async function elementIdOf(handle) {
     const entry = entryOf(handle);
-    if (!entry.elementId) {
-      const findAt = async (query) =>
-        idOfFound(
-          await bounded(running().findElement("xpath", query)).catch((error) => {
-            if (error.code === "not_found") return null;
-            throw error;
-          }),
-        );
-      const id = (await findAt(entry.query)) ?? (entry.identifier ? await findAt(boundQueryOf(nodeOf(handle, await source()))) : null);
-      if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
-      entry.elementId = id;
-    }
-    return entry.elementId;
+    const findAt = async (query) =>
+      idOfFound(
+        await bounded(running().findElement("xpath", query)).catch((error) => {
+          if (error.code === "not_found") return null;
+          throw error;
+        }),
+      );
+    const id = (await findAt(entry.query)) ?? (entry.identifier ? await findAt(boundQueryOf(nodeOf(handle, await source()))) : null);
+    if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
+    return id;
   }
 
   // The element id WebdriverIO answers a find with; a miss answers an error value, not a throw.
