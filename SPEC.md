@@ -3600,7 +3600,8 @@ the one that runs when it is on the same build in the same launch settings (its 
 appearance are changed as it runs) and no step changed what neither sets again (rotation, font scale, reduced
 motion, a catalog entry opened in it), else a launch of its own. An app that does not draw the appearance it
 is switched to as it runs MUST be recorded as a failure, on the ticket and for the review, whatever its fresh launch shows. A step that does not pass on an app an earlier
-step drove MUST run once more on a fresh launch, whose answer counts, and both runs MUST be on the ticket.
+step drove MUST run once more on a fresh launch, and both runs MUST be on the ticket. The second run's answer
+counts, but where the first answered `fail` the review judges both.
 Its prompt MUST name only the PID of an app running when it starts. The plan
 MUST brief every walkthrough step the pass walks, else it is refused and asked again. The `review`
 step, which every QA playbook's list MUST have, gives the verdict in the `qa_verdict` contract, or
