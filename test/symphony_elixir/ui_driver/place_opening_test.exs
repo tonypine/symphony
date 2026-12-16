@@ -37,7 +37,10 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
 
   # An app that shows elements and says a report: `answer` overrides a call's answer, and state keeps the calls.
   defp session(answer, extra \\ %{}) do
-    request = fn method, params, calls -> {answer.(method, params, calls) || default(method, params), [{method, params} | calls]} end
+    request = fn method, params, calls ->
+      {answer.(method, params, calls) || default(method, params), [{method, params} | calls]}
+    end
+
     Map.merge(%{places: @places, request: request, shown_within_ms: 30, poll_ms: 1}, extra)
   end
 
@@ -47,7 +50,12 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
 
   defp open(name, values, answer) do
     destination = %{(@places |> Map.fetch!(name) |> Places.example()) | name: name}
-    destination = if values == %{}, do: destination, else: with({:ok, filled} <- Places.resolve_among(@places, "app", name, values), do: filled)
+
+    destination =
+      if values == %{},
+        do: destination,
+        else: with({:ok, filled} <- Places.resolve_among(@places, "app", name, values), do: filled)
+
     PlaceOpening.open(destination, session(answer), [])
   end
 
@@ -83,7 +91,8 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
 
     assert {{:gap, %{}}, _calls} = open("sheet", %{}, fn method, _params, _calls -> if method == "click", do: {:gap, %{}} end)
     assert {{:fault, %{}}, _calls} = open("home", %{}, fn method, _params, _calls -> if method == "find", do: {:fault, %{}} end)
-    assert {{:fault, %{}}, _calls} = open("sheet", %{}, fn method, params, _calls -> if method == "find" and params["test_id"] == "add", do: {:fault, %{}} end)
+    lost = fn method, params, _calls -> if method == "find" and params["test_id"] == "add", do: {:fault, %{}} end
+    assert {{:fault, %{}}, _calls} = open("sheet", %{}, lost)
     assert {{:fault, %{}}, _calls} = open("ticket", %{}, fn method, _params, _calls -> if method == "status", do: {:fault, %{}} end)
   end
 
@@ -114,7 +123,8 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
 
   test "the place that shows is the one on top, its params read from the report, or known from its opening" do
     shown = fn report ->
-      {answer, _calls} = PlaceOpening.showing(session(fn method, _params, _calls -> if method == "status", do: {:ok, %{"report" => report}} end), [])
+      said = fn method, _params, _calls -> if method == "status", do: {:ok, %{"report" => report}} end
+      {answer, _calls} = PlaceOpening.showing(session(said), [])
       answer
     end
 
@@ -123,12 +133,15 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     assert shown.(%{"ticket" => "x"}) == {:ok, [%{"place" => "sheet"}]}
     assert shown.(%{"ticket" => "12", "sheet" => "pause"}) == {:ok, [%{"place" => "sheet"}]}
 
-    row = Places.from_document("row", %{"description" => "r", "params" => %{"id" => %{"pattern" => ".+", "example" => "1"}}, "open" => %{"url" => "/{id}"}, "proof" => %{"test_id" => "row-{id}"}})
-    on_row = fn known -> PlaceOpening.showing(session(fn _method, _params, _calls -> nil end, %{places: %{"row" => row}, known: known}), []) |> elem(0) end
+    of_row = %{"params" => %{"id" => %{"pattern" => ".+", "example" => "1"}}, "proof" => %{"test_id" => "row-{id}"}}
+    row = Places.from_document("row", Map.merge(of_row, %{"description" => "r", "open" => %{"url" => "/{id}"}}))
+    rows = fn known -> session(fn _method, _params, _calls -> nil end, %{places: %{"row" => row}, known: known}) end
+    on_row = fn known -> known |> rows.() |> PlaceOpening.showing([]) |> elem(0) end
     assert on_row.(nil) == {:ok, []}
     assert on_row.(%{name: "row", values: %{"id" => "4"}}) == {:ok, [%{"place" => "row", "params" => %{"id" => "4"}}]}
 
-    assert {{:fault, %{}}, _calls} = PlaceOpening.showing(session(fn method, _params, _calls -> if method == "find", do: {:fault, %{}} end), [])
+    gone = fn method, _params, _calls -> if method == "find", do: {:fault, %{}} end
+    assert {{:fault, %{}}, _calls} = PlaceOpening.showing(session(gone), [])
     looped = Map.new(@places, fn {name, place} -> {name, %{place | over: if(name == "home", do: "sheet", else: "home")}} end)
     assert PlaceOpening.under("sheet", looped) == ["home", "sheet"]
   end
@@ -145,7 +158,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
 
     test "opens each from another, and a proof that also holds elsewhere fails its place" do
       held = fn name -> {:ok, [{name, %{}}, {"home", %{}}]} end
-      assert {outcomes, ["ticket", "home", "sheet", "ticket"]} = check(["home", "sheet", "ticket"], held) |> then(fn {outcomes, names} -> {outcomes, ["ticket" | tl(["x" | names])]} end)
+      assert {outcomes, ["home", "sheet", "ticket"]} = check(["home", "sheet", "ticket"], held)
       assert [%{place: "home", problem: problem}, %{place: "sheet", problem: nil}, %{place: "ticket", problem: nil}] = outcomes
       assert problem =~ "its proof also holds on `ticket`"
     end
@@ -160,7 +173,11 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     end
 
     test "an app's only place is opened from wherever it starts" do
-      app = %{open: fn _destination, opens -> {{:ok, %{}}, opens + 1} end, holding: fn _destination, opens -> {{:ok, []}, opens} end}
+      app = %{
+        open: fn _destination, opens -> {{:ok, %{}}, opens + 1} end,
+        holding: fn _destination, opens -> {{:ok, []}, opens} end
+      }
+
       assert {[%{place: "home", problem: nil}], 1} = PlaceCheck.run(["home"], Map.take(@places, ["home"]), app, 0)
     end
   end

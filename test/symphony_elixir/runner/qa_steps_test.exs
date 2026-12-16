@@ -118,7 +118,8 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       assert options[:places_reached].(["macos/Sources/SymphonyBar/AuditView.swift"], own) == ["audit"]
       assert "home" in options[:places_reached].([], %{own | products: []})
       assert "home" in options[:places_reached].([], nil)
-      assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, nil)[:places_reached].([], nil) == []
+      of_no_app = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, nil)
+      assert of_no_app[:places_reached].([], nil) == []
 
       mac = Enum.find(own.products, &(&1.name == "mac-app"))
       assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}} = QaSteps.driven_app(mac)

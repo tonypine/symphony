@@ -66,8 +66,11 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
     for {name, value} <- picks, reduce: %{} do
       named ->
         case settings[name] do
-          %{directory: directory} when is_binary(directory) and is_binary(value) -> put_folder(named, name, folder_in(directory, value))
-          _closed_or_unknown -> Map.put(named, name, value)
+          %{directory: directory} when is_binary(directory) and is_binary(value) ->
+            put_folder(named, name, folder_in(directory, value))
+
+          _closed_or_unknown ->
+            Map.put(named, name, value)
         end
     end
   end

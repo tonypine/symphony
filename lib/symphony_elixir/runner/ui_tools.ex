@@ -201,10 +201,10 @@ defmodule SymphonyElixir.Runner.UiTools do
             call_timeout_ms: @call_timeout_ms,
             catalog_draw_timeout_ms: {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms},
             wait_poll_ms: @wait_poll_ms,
-            window_wait_ms: @window_wait_ms,
-            redraw_wait_ms: @redraw_wait_ms,
-            place_shown_ms: @place_shown_ms,
-            opened_places: %{},
+            # How long a window has to open, a switched appearance to be drawn and a place's proof to show.
+            waits: %{window_ms: @window_wait_ms, redraw_ms: @redraw_wait_ms, place_ms: @place_shown_ms},
+            # The place opened last, by product, and what failed to open, by product and place.
+            places: %{opened: %{}, failures: %{}},
             sessions: %{},
             windows: %{},
             appearances: %{},
@@ -216,7 +216,6 @@ defmodule SymphonyElixir.Runner.UiTools do
             gaps: [],
             faults: %{},
             app_failures: %{},
-            place_failures: %{},
             built: MapSet.new(),
             launched: %{},
             installed: MapSet.new(),
@@ -261,9 +260,11 @@ defmodule SymphonyElixir.Runner.UiTools do
       call_timeout_ms: Keyword.get(options, :call_timeout_ms, @call_timeout_ms),
       catalog_draw_timeout_ms: Keyword.get(options, :catalog_draw_timeout_ms, {@catalog_draw_timeout_ms, @catalog_draw_entry_timeout_ms}),
       wait_poll_ms: Keyword.get(options, :wait_poll_ms, @wait_poll_ms),
-      window_wait_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms),
-      redraw_wait_ms: Keyword.get(options, :redraw_wait_ms, @redraw_wait_ms),
-      place_shown_ms: Keyword.get(options, :place_shown_ms, @place_shown_ms)
+      waits: %{
+        window_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms),
+        redraw_ms: Keyword.get(options, :redraw_wait_ms, @redraw_wait_ms),
+        place_ms: Keyword.get(options, :place_shown_ms, @place_shown_ms)
+      }
     }
   end
 
@@ -375,8 +376,8 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @doc "What the pass's host could not give its products (`t:fault/0`), by product name, every kind each met."
   @spec faults(t()) :: [fault()]
-  def faults(%__MODULE__{faults: faults, app_failures: app_failures, place_failures: place_failures}) do
-    unopened = Enum.group_by(place_failures, fn {{product, _place}, _fault} -> product end, &elem(&1, 1))
+  def faults(%__MODULE__{faults: faults, app_failures: app_failures, places: %{failures: unopened}}) do
+    unopened = Enum.group_by(unopened, fn {{product, _place}, _fault} -> product end, &elem(&1, 1))
     products = [faults, app_failures, unopened] |> Enum.flat_map(&Map.keys/1) |> Enum.uniq() |> Enum.sort()
 
     for product <- products, fault <- Map.get(faults, product, []) ++ List.wrap(app_failures[product]) ++ Map.get(unopened, product, []) do
@@ -517,7 +518,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_find", arguments, state) do
     case locator_problem("ui_find", arguments, []) do
-      nil -> on_current(state, "ui_find", [], fn entry, state -> state |> act(entry, "find", arguments, nil) |> with_nearest_names(entry, arguments) end)
+      nil -> on_current(state, "ui_find", [], &find_told(&2, &1, arguments))
       detail -> {{:error, "invalid_params", detail}, state}
     end
   end
@@ -566,8 +567,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
       {[], entry} ->
         case Places.resolve(entry.product, arguments["place"], arguments["params"]) do
-          {:ok, destination} -> on_session(state, entry, "ui_open", way_variants(destination), &open_place(&2, &1, destination))
-          {:error, detail} -> {{:error, "invalid_params", "#{detail} Nothing was opened."}, state}
+          {:ok, destination} ->
+            on_session(state, entry, "ui_open", way_variants(destination), &open_place(&2, &1, destination))
+
+          {:error, detail} ->
+            {{:error, "invalid_params", "#{detail} Nothing was opened."}, state}
         end
     end
   end
@@ -577,28 +581,21 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     case run("ui_open", Map.take(arguments, ~w(place params)), state) do
       {{:ok, opened}, state} ->
-        {{:ok, %{"opened" => opened}}, %{state | place_failures: Map.delete(state.place_failures, asked)}}
+        {{:ok, %{"opened" => opened}}, %{state | places: Map.update!(state.places, :failures, &Map.delete(&1, asked))}}
 
       {failed, state} ->
         {code, detail} = failure_of(failed)
         {picture, state} = picture_of_what_shows(state)
         fault = %{"kind" => "place", "detail" => "#{code}: #{detail}" <> if(picture, do: " Picture of what shows: #{picture}.", else: "")}
-        state = %{state | place_failures: Map.put(state.place_failures, asked, fault)}
+        state = put_in(state.places.failures[asked], fault)
         {{:ok, %{"failed" => put_present(%{"code" => code, "detail" => detail}, "picture", picture)}}, state}
     end
   end
 
   defp run("ui_places", _arguments, state) do
     case state.sessions[state.primary] do
-      nil ->
-        no_session(state)
-
-      entry ->
-        on_session(state, entry, "ui_places", [], fn entry, state ->
-          with {{:ok, shown}, state} <- PlaceOpening.showing(place_session(state, entry), state) do
-            {{:ok, %{"product" => entry.product.name, "places" => Places.list(entry.product), "showing" => shown}}, state}
-          end
-        end)
+      nil -> no_session(state)
+      entry -> on_session(state, entry, "ui_places", [], &list_places(&2, &1))
     end
   end
 
@@ -872,7 +869,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp open_at(state, entry, result, size) do
     case Capabilities.status(entry.capabilities, "ui_resize") do
       {:unsupported, reason} -> {{:ok, Map.put(result, "window_note", "the window has the size the app opens at: #{reason}")}, state}
-      _sizes -> open_at(state, entry, result, size, System.monotonic_time(:millisecond) + state.window_wait_ms)
+      _sizes -> open_at(state, entry, result, size, System.monotonic_time(:millisecond) + state.waits.window_ms)
     end
   end
 
@@ -949,7 +946,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp redrawn(state, entry, before, result) do
     with {{:ok, before}, state} <- compared(state, entry, before, []),
-         deadline = System.monotonic_time(:millisecond) + state.redraw_wait_ms,
+         deadline = System.monotonic_time(:millisecond) + state.waits.redraw_ms,
          {:ok, state} <- await_redraw(state, entry, {before, before, result}, deadline) do
       {:ok, state}
     else
@@ -992,7 +989,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         do: "its window was still changing",
         else: "its window looks as it did in #{was}: it does not follow the system's appearance while it runs, or something in it (a setting it stored, its launch) keeps another"
 
-    "#{entry.product.name} was switched to #{mode}, and #{state.redraw_wait_ms} ms later #{what}."
+    "#{entry.product.name} was switched to #{mode}, and #{state.waits.redraw_ms} ms later #{what}."
   end
 
   # The route is the primary app's. Coming back to it from another product's catalog, which the same
@@ -1017,6 +1014,13 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp way_variants(%{open: %{"request" => _request}}), do: ["ui_open.request"]
   defp way_variants(_destination), do: []
 
+  defp list_places(state, %{product: product} = entry) do
+    with {{:ok, shown}, state} <- PlaceOpening.showing(place_session(state, entry), state),
+         do: {{:ok, %{"product" => product.name, "places" => Places.list(product), "showing" => shown}}, state}
+  end
+
+  defp find_told(state, entry, locator), do: state |> act(entry, "find", locator, nil) |> with_nearest_names(entry, locator)
+
   # The app as it runs, in the place's launch settings, then the place: opened and proved by the code
   # every platform shares, over the adapter's own calls.
   defp open_place(state, entry, destination) do
@@ -1024,7 +1028,7 @@ defmodule SymphonyElixir.Runner.UiTools do
          {{:ok, restarted}, state} <- in_settings(state, entry, destination.place.launch_settings),
          entry = state.sessions[entry.product.name],
          {{:ok, opened}, state} <- PlaceOpening.open(destination, place_session(state, entry), state) do
-      {{:ok, Map.merge(opened, restarted)}, %{state | opened_places: Map.put(state.opened_places, entry.product.name, destination)}}
+      {{:ok, Map.merge(opened, restarted)}, put_in(state.places.opened[entry.product.name], destination)}
     end
   end
 
@@ -1032,8 +1036,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     %{
       places: Places.declared(entry.product),
       request: fn method, params, state -> request(state, entry, method, params) end,
-      known: state.opened_places[entry.product.name],
-      shown_within_ms: state.place_shown_ms,
+      known: state.places.opened[entry.product.name],
+      shown_within_ms: state.waits.place_ms,
       poll_ms: state.wait_poll_ms
     }
   end
@@ -1061,9 +1065,10 @@ defmodule SymphonyElixir.Runner.UiTools do
          {:ok, launch} <- LaunchSettings.resolve(product, picks, state.workspace),
          {{:ok, _stopped}, state} <- request(state, entry, "stop", %{}),
          {:ok, entry, app_path, state} <- open_on_build(state, product),
-         {:ok, entry, result, state} <- start_app(state, entry, own_catalog(product), app_path, {picks, launch, window}),
+         opening = {picks, launch, window},
+         {:ok, entry, result, state} <- start_app(state, entry, own_catalog(product), app_path, opening),
          {{:ok, _opened}, state} <- open_at(state, entry, result, window) do
-      {{:ok, %{"restarted" => why}}, %{state | opened_places: Map.delete(state.opened_places, product.name)}}
+      {{:ok, %{"restarted" => why}}, %{state | places: Map.update!(state.places, :opened, &Map.delete(&1, product.name))}}
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
@@ -1081,7 +1086,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       names
       |> Enum.group_by(&Places.settings(places[&1]))
       |> joined_by_the_first()
-      |> Enum.flat_map_reduce(state, fn {settings, names}, state -> check_group(state, product, {settings, names}, arguments) end)
+      |> Enum.flat_map_reduce(state, &check_group(&2, product, &1, arguments))
 
     problems = Map.new(checked, &{&1.place, &1.problem})
     answers = for name <- names, do: put_present(%{"place" => name}, "problem", problems[name])

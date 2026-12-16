@@ -411,7 +411,9 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       driver = driver(ctx, %{"check_places" => {:ok, checked}}, command: git, product: "app", places_reached: reached)
       assert QaStepDriver.call_tool(driver, "qa_check_places", %{}) == {:ok, checked}
       assert_received {:reached, ["macos/Home.swift"], nil}
-      assert_received {:ui, :head, false, "check_places", %{"product" => "app", "places" => ["home"], "window" => %{"width" => 1400, "height" => 900}, "settings" => %{"appearance" => "dark"}}}
+      assert_received {:ui, :head, false, "check_places", asked}
+      assert %{"product" => "app", "places" => ["home"], "settings" => %{"appearance" => "dark"}} = asked
+      assert asked["window"] == %{"width" => 1400, "height" => 900}
       assert_received {:ui, :head, false, "ui_stop_app", %{}}
 
       none = driver(ctx, %{}, command: git, places_reached: fn _files, _base -> [] end)

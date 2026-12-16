@@ -1963,9 +1963,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp app_line(state), do: around_text(state, :not_launched, [])
 
   # What the session drives and with what, and the places it can open by name.
-  defp driven_text(%{job: %{app: %{product: product, platform: platform, adapter: adapter, places: places}}} = state) do
-    driven = around_text(state, :driven, product: product, platform: platform, adapter: adapter)
-    if places == %{}, do: driven, else: driven <> "\n" <> around_text(state, :places, places: places |> Places.describe_all() |> Enum.map_join("\n", &"- #{&1}"))
+  defp driven_text(%{job: %{app: %{} = app}} = state) do
+    driven = around_text(state, :driven, product: app.product, platform: app.platform, adapter: app.adapter)
+    listed = app.places |> Places.describe_all() |> Enum.map_join("\n", &"- #{&1}")
+    if listed == "", do: driven, else: driven <> "\n" <> around_text(state, :places, places: listed)
   end
 
   defp driven_text(_state), do: ""
@@ -2206,9 +2207,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp with_unplaced(result, unplaced) do
     targets = Enum.map(unplaced, & &1.target)
     review_steps = Enum.reject(Map.get(result, :steps, []), &marked_name?(Map.get(&1, :name), targets))
-    steps = for %{target: target, why: why, evidence: evidence} <- unplaced, do: %{name: PlanCheck.step_name(target), status: @blocked, details: why, evidence: evidence}
+
+    steps =
+      for %{target: target, why: why, evidence: evidence} <- unplaced,
+          do: %{name: PlanCheck.step_name(target), status: @blocked, details: why, evidence: evidence}
+
     result = Map.put(result, :steps, review_steps ++ steps)
-    if result.verdict == :fail and Enum.any?(review_steps, &(&1.status == "fail")), do: result, else: Map.merge(result, %{verdict: :blocked, reason: hd(unplaced).why})
+
+    if result.verdict == :fail and Enum.any?(review_steps, &(&1.status == "fail")),
+      do: result,
+      else: Map.merge(result, %{verdict: :blocked, reason: hd(unplaced).why})
   end
 
   defp marked_name?(name, targets), do: Enum.any?(targets, &PlanCheck.names_step?(name, &1))

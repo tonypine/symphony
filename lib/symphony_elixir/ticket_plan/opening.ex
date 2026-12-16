@@ -58,7 +58,8 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   def unknown_starts(checks, kept_ids, clients, folders) do
     for %{setting: %{} = setting} = check <- checks,
         %Product{} = product <- clients.(check),
-        reason <- unknown_place(check, setting, product, kept_ids) ++ unknown_fixture(check, setting, product, kept_ids, folders),
+        unknown = unknown_place(check, setting, product, kept_ids),
+        reason <- unknown ++ unknown_fixture(check, setting, product, kept_ids, folders),
         uniq: true,
         do: reason
   end
@@ -165,7 +166,7 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   defp with_window_name(check, _map), do: check
 
   @doc "What the part's app declares to open in and on, by platform: `window_sizes`, `appearances` and `places`, each left out when it declares none."
-  @spec declared(RepoManifest.t(), Part.t()) :: %{optional(:window_sizes) => map(), optional(:appearances) => map(), optional(:places) => map()}
+  @spec declared(RepoManifest.t(), Part.t()) :: %{optional(:window_sizes | :appearances | :places) => map()}
   def declared(%RepoManifest{} = map, %Part{id: id, platforms: platforms}) do
     products =
       for platform <- platforms,

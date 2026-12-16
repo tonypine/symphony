@@ -75,8 +75,10 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   defp take_step(%{"open" => name}, session, state), do: session.places |> Map.fetch!(name) |> Places.example() |> open(session, state)
   defp take_step(%{"key" => key}, session, state), do: session.request.("key", key, state)
   defp take_step(%{"click" => locator}, session, state), do: act_on(locator, session, state, &{"click", %{"target" => &1}})
-  defp take_step(%{"type" => %{"target" => locator, "text" => text}}, session, state), do: act_on(locator, session, state, &{"type", %{"target" => &1, "text" => text, "replace" => true}})
   defp take_step(%{"wait_for" => locator}, session, state), do: await_visible(locator, session, state, deadline(session))
+
+  defp take_step(%{"type" => %{"target" => locator, "text" => text}}, session, state),
+    do: act_on(locator, session, state, &{"type", %{"target" => &1, "text" => text, "replace" => true}})
 
   # An element found may leave the view before the act reaches it (a list that loads): it is looked up again, once.
   defp act_on(locator, session, state, call, tries \\ 2) do
@@ -91,15 +93,21 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   end
 
   defp await_visible(locator, session, state, deadline) do
-    case find_visible(locator, session, state) do
-      {{:ok, %{} = element}, state} ->
-        {{:ok, element}, state}
+    case until(deadline, session, state, &find_visible(locator, session, &1), &match?({{:ok, nil}, _state}, &1)) do
+      {{:ok, nil}, state} -> {{:error, "not_found", "nothing matching #{Jason.encode!(locator)} shows"}, state}
+      found_or_failed -> found_or_failed
+    end
+  end
 
-      {{:ok, nil}, state} ->
-        if past?(deadline), do: {{:error, "not_found", "nothing matching #{Jason.encode!(locator)} shows"}, state}, else: again(session, fn -> await_visible(locator, session, state, deadline) end)
+  # Reads until what it reads is no longer `not_yet?`, or the deadline passed: the last one read.
+  defp until(deadline, session, state, read, not_yet?) do
+    {_answer, state} = last = read.(state)
 
-      failed ->
-        failed
+    if not_yet?.(last) and System.monotonic_time(:millisecond) < deadline do
+      Process.sleep(Map.get(session, :poll_ms, @poll_ms))
+      until(deadline, session, state, read, not_yet?)
+    else
+      last
     end
   end
 
@@ -113,12 +121,8 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
 
   ## The proof
 
-  defp await_proof(proof, session, state, deadline) do
-    case proof_holds(proof, session, state) do
-      {false, state} -> if past?(deadline), do: {false, state}, else: again(session, fn -> await_proof(proof, session, state, deadline) end)
-      held_or_failed -> held_or_failed
-    end
-  end
+  defp await_proof(proof, session, state, deadline),
+    do: until(deadline, session, state, &proof_holds(proof, session, &1), &match?({false, _state}, &1))
 
   # All that the proof names: what the app says of itself first, which costs least.
   defp proof_holds(proof, session, state) do
@@ -150,12 +154,6 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   defp said(value), do: to_string(value)
 
   defp deadline(session), do: System.monotonic_time(:millisecond) + Map.get(session, :shown_within_ms, @shown_within_ms)
-  defp past?(deadline), do: System.monotonic_time(:millisecond) >= deadline
-
-  defp again(session, read) do
-    Process.sleep(Map.get(session, :poll_ms, @poll_ms))
-    read.()
-  end
 
   ## Which place shows
 
@@ -177,14 +175,15 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
     places = session.places |> Map.values() |> Enum.sort_by(& &1.name)
     reports? = Enum.any?(places, &is_map_key(&1.proof, "report"))
 
-    with {{:ok, report}, state} <- if(reports?, do: read_report(session, state), else: {{:ok, %{}}, state}) do
-      Enum.reduce_while(places, {{:ok, []}, state}, fn place, {{:ok, held}, state} ->
-        case place_holds(place, report, session, state) do
-          {{true, values}, state} -> {:cont, {{:ok, held ++ [{place.name, values}]}, state}}
-          {false, state} -> {:cont, {{:ok, held}, state}}
-          failed -> {:halt, failed}
-        end
-      end)
+    with {{:ok, report}, state} <- if(reports?, do: read_report(session, state), else: {{:ok, %{}}, state}),
+         do: Enum.reduce_while(places, {{:ok, []}, state}, &add_held(&1, &2, report, session))
+  end
+
+  defp add_held(place, {{:ok, held}, state}, report, session) do
+    case place_holds(place, report, session, state) do
+      {{true, values}, state} -> {:cont, {{:ok, held ++ [{place.name, values}]}, state}}
+      {false, state} -> {:cont, {{:ok, held}, state}}
+      failed -> {:halt, failed}
     end
   end
 

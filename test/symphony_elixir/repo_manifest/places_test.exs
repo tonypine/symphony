@@ -136,7 +136,8 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
 
   test "a change reaches the places it declares anew or otherwise, and those whose screen it touches" do
     app = product(%{"ticket" => @ticket, "home" => @home, "board" => Map.put(@home, "parts", ["core"])})
-    manifest = %RepoManifest{version: 7, parts: [%Part{id: "core", kind: :library, paths: ["core"]}, %Part{id: "app", kind: :client, paths: ["macos"]}]}
+    core = %Part{id: "core", kind: :library, paths: ["core"]}
+    manifest = %RepoManifest{version: 7, parts: [core, %Part{id: "app", kind: :client, paths: ["macos"]}]}
     reached = &Places.reached(manifest, app, &1, &2)
 
     assert reached.(app.ui.places, ["docs/a.md"]) == []

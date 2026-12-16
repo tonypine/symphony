@@ -60,7 +60,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
   import ExUnit.Assertions
 
   alias SymphonyElixir.RepoManifest.Places
-  alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Element, NearestNames, PlaceCheck, PlaceOpening, Protocol, Session}
+  alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Element, NearestNames, PlaceCheck, PlaceOpening}
+  alias SymphonyElixir.UiDriver.{Protocol, Session}
 
   @call_timeout_ms 30_000
   @bounded_timeout_ms 2_000

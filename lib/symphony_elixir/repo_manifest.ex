@@ -26,7 +26,8 @@ defmodule SymphonyElixir.RepoManifest do
 
   alias SymphonyElixir.{Config, GitConfigCommands, RunKind}
   alias SymphonyElixir.RemoteRuns.RepoClone
-  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Places, Product, Reach, Scenario, Schema, Upgrade, WindowSizes}
+  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Places, Product, Reach, Scenario, Schema, Upgrade}
+  alias SymphonyElixir.RepoManifest.WindowSizes
 
   @manifest_path ".symphony/manifest.yml"
   @coding_kinds RunKind.coding_kinds()

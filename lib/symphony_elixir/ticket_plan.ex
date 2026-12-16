@@ -203,7 +203,8 @@ defmodule SymphonyElixir.TicketPlan do
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
-         :ok <- coherent(valid, reasons(unstated) ++ unmapped(valid, earlier, map) ++ unopened(valid, earlier, map, folders)),
+         unreachable = unmapped(valid, earlier, map) ++ unopened(valid, earlier, map, folders),
+         :ok <- coherent(valid, reasons(unstated) ++ unreachable),
          do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
   end
 

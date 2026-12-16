@@ -62,8 +62,17 @@ defmodule SymphonyElixir.Runner.QaSteps do
   end
 
   @doc "What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives it and its places; nil for no app."
-  @spec driven_app(Product.t() | nil) :: %{product: String.t(), platform: atom(), adapter: String.t(), places: map()} | nil
-  def driven_app(%Product{ui: %Product.Ui{}} = product), do: %{product: product.name, platform: product.platform, adapter: QaProducts.adapter_name(product), places: Places.declared(product)}
+  @spec driven_app(Product.t() | nil) ::
+          %{product: String.t(), platform: atom(), adapter: String.t(), places: map()} | nil
+  def driven_app(%Product{ui: %Product.Ui{}} = product) do
+    %{
+      product: product.name,
+      platform: product.platform,
+      adapter: QaProducts.adapter_name(product),
+      places: Places.declared(product)
+    }
+  end
+
   def driven_app(_no_app), do: nil
 
   @doc """
@@ -173,12 +182,14 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   defp places_reached(_manifest, nil, _changed_files, _base), do: []
 
-  defp places_reached(manifest, driven, changed_files, base) do
-    base_places =
-      with %RepoManifest{products: products} <- base, do: products |> driven_product_in(driven) |> then(&if(&1, do: Places.declared(&1), else: %{}))
+  defp places_reached(manifest, driven, changed_files, base),
+    do: Places.reached(manifest, driven, base_places(base, driven), changed_files)
 
-    Places.reached(manifest, driven, base_places, changed_files)
+  defp base_places(%RepoManifest{products: products}, driven) do
+    if product = driven_product_in(products, driven), do: Places.declared(product), else: %{}
   end
+
+  defp base_places(_none, _driven), do: nil
 
   defp driven_product_in(products, %Product{name: name, platform: platform}) do
     with %Product{} = product <- Enum.find(products, &(&1.name == name)), do: Product.get_on_platform(product, platform)

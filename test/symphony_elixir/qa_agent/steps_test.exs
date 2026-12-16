@@ -11,6 +11,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.{PngFixture, QaPages, StorePassServices, TicketEvents}
   alias SymphonyElixir.QaAgent.{PlanCheck, StepPrompts, Steps}
+  alias SymphonyElixir.RepoManifest.Places
   alias SymphonyElixir.Runner.{QaEvidence, UiTools}
 
   @issue_id "issue-qa-steps"
@@ -1889,9 +1890,24 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       tools = Application.get_env(:symphony_elixir, @tools)
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_open_place", opened))
       File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app"))
-      setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", place: %{name: "ticket", params: %{"id" => "SHOP-410"}}, window: %{width: 1440, height: 900}, appearance: "dark"}
-      document = %{"description" => "A ticket", "params" => %{"id" => %{"pattern" => ".+", "example" => "SHOP-1"}}, "launch_settings" => %{"environment" => "fixture", "page" => "tickets"}}
-      place = SymphonyElixir.RepoManifest.Places.from_document("ticket", Map.merge(document, %{"open" => %{"request" => %{}}, "proof" => %{"test_id" => "t"}}))
+
+      setting = %{
+        source: "fixture",
+        fixture: "macos/Tests/Fixtures/director-app",
+        place: %{name: "ticket", params: %{"id" => "SHOP-410"}},
+        window: %{width: 1440, height: 900},
+        appearance: "dark"
+      }
+
+      document = %{
+        "description" => "A ticket",
+        "params" => %{"id" => %{"pattern" => ".+", "example" => "SHOP-1"}},
+        "launch_settings" => %{"environment" => "fixture", "page" => "tickets"},
+        "open" => %{"request" => %{}},
+        "proof" => %{"test_id" => "t"}
+      }
+
+      place = Places.from_document("ticket", document)
       steps = for step <- walkthrough(numbers), do: if(step.number == placed, do: Map.merge(step, %{check_id: "c1", setting: setting}), else: step)
       app = %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"ticket" => place}}
       run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, app: app})
@@ -1951,7 +1967,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       hand_on_the_app()
       failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
       answers(%{"plan" => [{:write, plan([1, 2])}], "walk_2" => [{:write, failed}], "review" => [{:verdict, @pass}]})
-      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = placed_pass(ctx, {:seq, [{:ok, %{"opened" => %{}}}, {:ok, @not_shown}]}, [1, 2], 2)
+      opened = {:seq, [{:ok, %{"opened" => %{}}}, {:ok, @not_shown}]}
+      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = placed_pass(ctx, opened, [1, 2], 2)
       assert reason =~ "place_not_shown"
       ids = Enum.map(turns(), & &1.id)
       assert "walk_2" in ids

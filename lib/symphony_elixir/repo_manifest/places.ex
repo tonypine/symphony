@@ -50,7 +50,13 @@ defmodule SymphonyElixir.RepoManifest.Places do
         }
 
   @typedoc "One place asked for: the place, its `open` and `proof` filled with the `values` of its params."
-  @type destination :: %{place: place(), name: String.t(), values: %{optional(String.t()) => String.t()}, open: map(), proof: proof()}
+  @type destination :: %{
+          place: place(),
+          name: String.t(),
+          values: %{optional(String.t()) => String.t()},
+          open: map(),
+          proof: proof()
+        }
 
   @doc "The product's places, by name; none for a product that declares none."
   @spec declared(Product.t()) :: %{optional(String.t()) => place()}
@@ -82,7 +88,8 @@ defmodule SymphonyElixir.RepoManifest.Places do
   def resolve(%Product{} = product, name, values), do: product |> declared() |> resolve_among(product.name, name, values)
 
   @doc "`resolve/3` among `places`, the ones `owner` (a product's or a part's name) declares."
-  @spec resolve_among(%{optional(String.t()) => place()}, String.t(), term(), term()) :: {:ok, destination()} | {:error, String.t()}
+  @spec resolve_among(%{optional(String.t()) => place()}, String.t(), term(), term()) ::
+          {:ok, destination()} | {:error, String.t()}
   def resolve_among(places, owner, name, _values) when places == %{},
     do: {:error, "#{owner} declares no places (ui.places in .symphony/manifest.yml), so #{inspect(name)} is none of them."}
 
@@ -113,7 +120,8 @@ defmodule SymphonyElixir.RepoManifest.Places do
     for {name, place} <- product |> declared() |> Enum.sort() do
       params = Map.new(place.params, fn {param, declared} -> {param, Map.take(declared, ["description", "example"])} end)
 
-      for {key, value} <- [{"params", params}, {"launch_settings", place.launch_settings}], value != %{}, into: %{"place" => name, "description" => place.description}, do: {key, value}
+      needs = for {key, value} <- [{"params", params}, {"launch_settings", place.launch_settings}], value != %{}, do: {key, value}
+      Map.new([{"place", name}, {"description", place.description} | needs])
     end
   end
 
@@ -156,13 +164,8 @@ defmodule SymphonyElixir.RepoManifest.Places do
 
   defp fill(place, values) do
     values = Map.new(values, fn {name, value} -> {name, to_string(value)} end)
-
-    open =
-      Map.new(place.open, fn {way, how} ->
-        in_way = if way in @encoded_ways, do: Map.new(values, fn {name, value} -> {name, URI.encode(value, &URI.char_unreserved?/1)} end), else: values
-        {way, filled(how, in_way)}
-      end)
-
+    encoded = Map.new(values, fn {name, value} -> {name, URI.encode(value, &URI.char_unreserved?/1)} end)
+    open = Map.new(place.open, fn {way, how} -> {way, filled(how, if(way in @encoded_ways, do: encoded, else: values))} end)
     %{place: place, name: place.name, values: values, open: open, proof: filled(place.proof, values)}
   end
 
@@ -253,26 +256,29 @@ defmodule SymphonyElixir.RepoManifest.Places do
 
   # The place recorded steps start from opens with no params and in the same settings, and never comes back round.
   defp step_problems(name, places) do
-    for start <- starts(places[name]) do
-      cond do
-        not is_map_key(places, start) ->
-          "open/steps: #{start} is no place of the app"
-
-        (places[start]["params"] || %{}) != %{} ->
-          "open/steps: #{start} takes params, and a step opens a place without any"
-
-        (lacked = Map.to_list(places[start]["launch_settings"] || %{}) -- Map.to_list(places[name]["launch_settings"] || %{})) != [] ->
-          "open/steps: #{start} needs the launch settings #{Enum.map_join(lacked, ", ", fn {setting, value} -> "#{setting} #{value}" end)}, and #{name} does not name them"
-
-        name in started_from(start, places, []) ->
-          "open/steps: #{name} starts from #{start}, which comes back to it"
-
-        true ->
-          nil
-      end
-    end
-    |> Enum.reject(&is_nil/1)
+    for start <- starts(places[name]), problem = start_problem(start, name, places), do: "open/steps: #{problem}"
   end
+
+  defp start_problem(start, name, places) do
+    cond do
+      not is_map_key(places, start) ->
+        "#{start} is no place of the app"
+
+      is_map_key(places[start], "params") ->
+        "#{start} takes params, and a step opens a place without any"
+
+      (lacked = needed_settings(places[start]) -- needed_settings(places[name])) != [] ->
+        "#{start} needs the launch settings #{Enum.join(lacked, ", ")}, and #{name} does not name them"
+
+      name in started_from(start, places, []) ->
+        "#{name} starts from #{start}, which comes back to it"
+
+      true ->
+        nil
+    end
+  end
+
+  defp needed_settings(place), do: for({setting, value} <- place["launch_settings"] || %{}, do: "#{setting} #{value}")
 
   defp starts(%{"open" => %{"steps" => steps}}), do: for(%{"open" => start} <- steps, do: start)
   defp starts(_place), do: []

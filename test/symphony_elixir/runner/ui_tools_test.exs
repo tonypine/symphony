@@ -335,7 +335,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert opens.() == before
 
       stopped = new_state(context, [placed_app()], %{"Web" => fake})
-      for {tool, arguments} <- [{"ui_open", %{"place" => "home"}}, {"ui_places", %{}}], do: assert({%{"error" => %{"code" => "no_session"}}, false, _state} = call!(stopped, tool, arguments))
+
+      for {tool, arguments} <- [{"ui_open", %{"place" => "home"}}, {"ui_places", %{}}] do
+        assert {%{"error" => %{"code" => "no_session"}}, false, _state} = call!(stopped, tool, arguments)
+      end
     end
 
     test "one that needs a launch setting the app runs without starts it again in it, and says so, once", context do
@@ -387,7 +390,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     test "Symphony's own check opens each in the settings it needs, one start for those alike, and names what failed", context do
       fake = fixture(context)
       state = new_state(context, [placed_app()], %{"Web" => fake}, place_shown_ms: 60)
-      check = fn names, state -> UiTools.check_places(%{"product" => "Web", "places" => names, "window" => %{"width" => 1280, "height" => 800}}, state) end
+      checked = %{"product" => "Web", "window" => %{"width" => 1280, "height" => 800}}
+      check = fn names, state -> UiTools.check_places(Map.put(checked, "places", names), state) end
       assert {%{"output" => output, "success" => true}, state} = check.(["home", "nowhere", "other"], state)
       assert [%{"place" => "home"} = home, %{"place" => "nowhere", "problem" => problem}, %{"place" => "other", "problem" => shared}] = Jason.decode!(output)["checked"]
       refute Map.has_key?(home, "problem")
@@ -408,7 +412,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     test "Symphony's own check starts the app once for places that need no settings beside those that do", context do
       fake = fixture(context)
       state = new_state(context, [placed_app()], %{"Web" => fake}, place_shown_ms: 60)
-      check = fn names, state -> UiTools.check_places(%{"product" => "Web", "places" => names, "window" => %{"width" => 1280, "height" => 800}}, state) end
+      checked = %{"product" => "Web", "window" => %{"width" => 1280, "height" => 800}}
+      check = fn names, state -> UiTools.check_places(Map.put(checked, "places", names), state) end
       assert {%{"success" => true}, state} = check.(["home", "busy"], state)
       assert starts(fake) == 1
       assert {%{"success" => true}, _state} = check.(["busy"], state)
@@ -457,8 +462,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     test "a name nothing matches keeps the adapter's words when the screen cannot be read", context do
+      missing = {:error, :not_found, "nothing is named Pay"}
+
       state =
-        answering(context, %{"click" => [{:error, :not_found, "nothing is named Pay"}], "find" => [{:error, :not_found, "nothing is named Pay"}], "look" => [{:error, :adapter_fault, "no tree"}]})
+        answering(context, %{"click" => [missing], "find" => [missing], "look" => [{:error, :adapter_fault, "no tree"}]})
 
       assert {%{"error" => %{"code" => "not_found", "detail" => "nothing is named Pay" <> _rest}}, false, _state} = call!(state, "ui_click", %{"target" => %{"role" => "button", "name" => "Pay"}})
     end

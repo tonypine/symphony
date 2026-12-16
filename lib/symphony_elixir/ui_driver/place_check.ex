@@ -65,19 +65,17 @@ defmodule SymphonyElixir.UiDriver.PlaceCheck do
       {{:ok, held}, state} ->
         allowed = [name | PlaceOpening.under(name, places)]
         not_its_own = for {other, _values} <- held, other not in allowed, do: other
-
-        told =
-          Enum.reduce(not_its_own, problems, fn other, problems ->
-            if other in names,
-              do: add(problems, other, "its proof also holds on `#{name}`, so it does not tell the place apart"),
-              else: add(problems, name, "the proof of `#{other}` also holds on it, so that one does not tell the two apart")
-          end)
-
-        {told, state}
+        {Enum.reduce(not_its_own, problems, &add_shared(&2, &1, name, names)), state}
 
       {failed, state} ->
         {add(problems, name, "the app was on it, and the other places' proofs could not be read: #{describe(failed)}"), state}
     end
+  end
+
+  defp add_shared(problems, other, name, names) do
+    if other in names,
+      do: add(problems, other, "its proof also holds on `#{name}`, so it does not tell the place apart"),
+      else: add(problems, name, "the proof of `#{other}` also holds on it, so that one does not tell the two apart")
   end
 
   # A place keeps the first thing found wrong with it.

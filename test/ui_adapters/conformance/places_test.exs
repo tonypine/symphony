@@ -42,7 +42,8 @@ defmodule SymphonyElixir.UiAdapters.PlacesTest do
     window = if is_map_key(product.ui.window_sizes, "minimum"), do: "minimum"
     settings = if is_map_key(product.ui.launch_settings, "appearance"), do: %{"appearance" => "dark"}, else: %{}
     started = System.monotonic_time(:millisecond)
-    %{"output" => output, "success" => success} = UiSessions.check_places(pass, %{"product" => name, "places" => names, "window" => window, "settings" => settings})
+    asked = %{"product" => name, "places" => names, "window" => window, "settings" => settings}
+    %{"output" => output, "success" => success} = UiSessions.check_places(pass, asked)
     GenServer.stop(pass, :normal, :infinity)
 
     assert success, output

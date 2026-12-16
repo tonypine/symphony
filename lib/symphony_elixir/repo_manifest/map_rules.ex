@@ -94,7 +94,8 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   @spec tree_findings(map(), [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()})) :: [finding()]
   def tree_findings(document, files, read_file) do
     workflows = workflow_problems(document, files) ++ job_problems(document, files, read_file)
-    others = workflows ++ stale_claims(document, files) ++ draw_problems(document) ++ appearance_problems(document) ++ Places.tree_problems(document, files)
+    of_apps = draw_problems(document) ++ appearance_problems(document) ++ Places.tree_problems(document, files)
+    others = workflows ++ stale_claims(document, files) ++ of_apps
     ownership_findings(claims(document), files, document) ++ Enum.map(others, &{:problem, &1})
   end
 

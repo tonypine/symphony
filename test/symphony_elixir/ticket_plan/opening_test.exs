@@ -13,7 +13,8 @@ defmodule SymphonyElixir.TicketPlan.OpeningTest do
     }
 
     places = for {name, place} <- Map.take(all, places), into: %{}, do: {name, Places.from_document(name, place)}
-    %Product{name: "app", kind: :client, platform: :macos, ui: %Product.Ui{places: places, launch_settings: %{"data" => @fixtures}}}
+    ui = %Product.Ui{places: places, launch_settings: %{"data" => @fixtures}}
+    %Product{name: "app", kind: :client, platform: :macos, ui: ui}
   end
 
   defp unknown(setting, extra \\ %{}, app \\ app(), kept \\ []) do

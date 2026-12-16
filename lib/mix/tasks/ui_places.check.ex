@@ -31,16 +31,20 @@ defmodule Mix.Tasks.UiPlaces.Check do
   def run(args) do
     {opts, arguments} = OptionParser.parse!(args, strict: @switches)
 
-    with [adapter] <- arguments, true <- Adapter.valid_name?(adapter), product when is_binary(product) <- opts[:product] do
-      names = names(adapter, product, opts)
-
-      cond do
-        opts[:list] -> Mix.shell().info("places=" <> Jason.encode!(if(names == :all, do: ["all"], else: names)))
-        names == [] -> Mix.shell().info("The change reaches no place of #{product}.")
-        true -> check(adapter, names, opts)
-      end
+    with [adapter] <- arguments,
+         true <- Adapter.valid_name?(adapter),
+         product when is_binary(product) <- opts[:product] do
+      answer(adapter, product, names(adapter, product, opts), opts)
     else
       _wrong -> Mix.raise("usage: mix ui_places.check <adapter> --product <product> [--places <place>,...] [--base <commit>] [--list]")
+    end
+  end
+
+  defp answer(adapter, product, names, opts) do
+    cond do
+      opts[:list] -> Mix.shell().info("places=" <> Jason.encode!(if(names == :all, do: ["all"], else: names)))
+      names == [] -> Mix.shell().info("The change reaches no place of #{product}.")
+      true -> check(adapter, names, opts)
     end
   end
 
@@ -65,10 +69,15 @@ defmodule Mix.Tasks.UiPlaces.Check do
         Mix.raise("ui_places.check: #{name} is no product of .symphony/manifest.yml that #{adapter} drives")
 
       product ->
-        base_places =
-          with {:ok, manifest} <- RepoManifest.read(".", base), do: manifest |> product(name, adapter) |> then(&if(&1, do: Places.declared(&1), else: %{})), else: (_unread -> nil)
+        Places.reached(manifest, product, base_places(base, name, adapter), changed_files(base))
+    end
+  end
 
-        Places.reached(manifest, product, base_places, changed_files(base))
+  # Nil when the base's manifest cannot be read: every place is then a new one.
+  defp base_places(base, name, adapter) do
+    case RepoManifest.read(".", base) do
+      {:ok, manifest} -> if product = product(manifest, name, adapter), do: Places.declared(product), else: %{}
+      _unread -> nil
     end
   end
 
@@ -80,8 +89,12 @@ defmodule Mix.Tasks.UiPlaces.Check do
   end
 
   defp product(manifest, name, adapter) do
-    with %Product{} = product <- Enum.find(manifest.products, &(&1.name == name)),
-         do: product.ui_by_platform |> Map.keys() |> Enum.map(&Product.get_on_platform(product, &1)) |> Enum.find(&(QaProducts.adapter_name(&1) == adapter))
+    on_platforms =
+      for %Product{name: ^name} = product <- manifest.products,
+          {platform, _ui} <- product.ui_by_platform,
+          do: Product.get_on_platform(product, platform)
+
+    Enum.find(on_platforms, &(QaProducts.adapter_name(&1) == adapter))
   end
 
   defp changed_files(base) do

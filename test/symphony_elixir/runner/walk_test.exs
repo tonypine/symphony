@@ -1685,7 +1685,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
         case step do
           "plan" ->
-            answer.("plan", %{needs_app: true, walk: [%{step: 1, where: "Other", do: "Open it", expect: "It shows", screenshots: []}], screens: []})
+            brief = %{step: 1, where: "Other", do: "Open it", expect: "It shows", screenshots: []}
+            answer.("plan", %{needs_app: true, walk: [brief], screens: []})
 
           "walk_1" ->
             %{"success" => true, "output" => places} = call.("ui_places", %{})
@@ -1703,7 +1704,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
       steps = Enum.filter(Phases.default_qa_steps("macos_app"), &(&1.id in ~w(build plan launch walk))) ++ [review_step()]
       setting = %{source: "live", place: %{name: "other", params: %{}}, window: %{width: 1440, height: 900}}
       walked = %{number: 1, text: "1. Open it.", check_id: "c1", setting: setting}
-      spec = stepped_spec(context, steps, %{playbooks: [%{kind: "macos_app", live: true, prompt: "Intro."}], journey: %{source: "the plan", text: "1. Open it.", steps: [walked]}})
+      journey = %{source: "the plan", text: "1. Open it.", steps: [walked]}
+      playbooks = [%{kind: "macos_app", live: true, prompt: "Intro."}]
+      spec = stepped_spec(context, steps, %{playbooks: playbooks, journey: journey})
       places = Map.take(FixtureApp.fixture()["places"], ["home", "other"])
       ui = %{"app_id" => "http://web.test", "target" => %{"test_id_attribute" => "data-cy"}, "places" => places, "launch_settings" => launch_settings()}
       site = %{"id" => "web", "kind" => "client", "platforms" => ["web"], "paths" => ["**"], "delivery" => "deploy", "source" => "package.json", "ui" => %{"web" => ui}}
