@@ -222,7 +222,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine["id"])
 
       assert %{"host" => %{"recovery" => %{"step" => "restart", "by" => "director"}}} = ok!("/hosts/#{host.id}/restart", %{})
-      # Its agent has not said what lives on it: refused with what the person has to confirm, as the hosts say.
+      enrolled = %{enrolled_at: DateTime.to_iso8601(DateTime.utc_now())}
+      enrol = fn -> with {:ok, host} <- Store.update(Host, host.id, enrolled, DateTime.utc_now()), do: {:ok, host, []} end
+      {:ok, _host, []} = Store.write(enrol)
+      # Its agent enrolled and has not said what lives on it: refused with what the person has to confirm, as the hosts say.
       refused = "/hosts/#{host.id}/recreate" |> control(%{}) |> json_response(409)
       assert %{"error" => %{"code" => "recreate_erases", "message" => message}} = refused
       [shown] = for %{"recreate_erases" => erases} when erases != nil <- json_response(get(build_conn(), "/api/v1/infrastructure/hosts"), 200)["hosts"], do: erases

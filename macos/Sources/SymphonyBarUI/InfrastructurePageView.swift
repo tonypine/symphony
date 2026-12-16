@@ -376,9 +376,11 @@ struct InfrastructureHostLine: View {
                         .fixedSize()
                         .accessibilityLabel("Recreate \(host.name)")
                         .qaPart("recreate")
-                        .confirmationDialog(host.recreateConfirmation, isPresented: $confirmingRecreate) {
+                        .confirmationDialog("Recreate the host VM from its image?", isPresented: $confirmingRecreate) {
                             Button(host.recreateConfirmTitle, role: .destructive) { actions.recreateHost(host.id, host.recreateErases != nil) }
                                 .directorButton(.destructiveFilled)
+                        } message: {
+                            Text(host.recreateConfirmation)
                         }
                 }
             }

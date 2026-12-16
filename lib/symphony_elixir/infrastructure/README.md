@@ -317,7 +317,7 @@ the step's event), never the agent:
   a VM that never reported, its first boot) → `vm.restart` on the machine's command stream;
 - still silent 300 s after the restart → `vm.recreate` once, only when nothing but runs lives on it: the run sandboxes the host held recorded as lost
   (`lost_run_ids`), each run ended with a `run.finished` of outcome `lost`, as its runner's own end would be;
-- something else lives on it, or its agent never said what does → the VM is kept
+- something else lives on it, or its agent enrolled and never said what does → the VM is kept
   (`infrastructure.host_vm_kept`, once, with what it holds) and reads `Silent after restart`;
 - then nothing more until the host reports from an agent started after the step (`agent_started_at`), which
   ends the episode (`infrastructure.host_recovered`).
@@ -335,7 +335,7 @@ a `person.action` (`restart_host`, `recreate_host`) on the infrastructure stream
 **What a recreate erases** (`HostContents`, `HostVm.recreate_erases/1`): the environments Symphony has on the
 host, and every container and named volume its agent reports (`contents`), whoever started them; a ticket's
 sandbox is not among them. The last report counts however old, and a host that has not said is not an empty
-one. The hosts read gives it as a sentence (`recreate_erases`), as does a machine's report answer (`host_vm`).
+one, unless its agent never enrolled: nothing was put on that one. The hosts read gives it as a sentence (`recreate_erases`), as does a machine's report answer (`host_vm`).
 A person's Recreate that erases something is refused with it (`409` `recreate_erases`) unless the request says
 `confirmed`, which the Mac app sends only when its confirmation named it. A recreate the machine has not taken
 is withdrawn once the VM reports again. `vm.reconfigure` keeps the disk, so it erases nothing.

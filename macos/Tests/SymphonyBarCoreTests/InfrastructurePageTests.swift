@@ -131,10 +131,10 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(vm.recreateErases, "symphony-host holds cycle-dev (2 containers, 1 volume). A recreate erases all of it, data included.")
         XCTAssertEqual(
             vm.recreateConfirmation,
-            "Recreate the host VM from its image? The sandboxes on it are lost.\n\nsymphony-host holds cycle-dev (2 containers, 1 volume). A recreate erases all of it, data included."
+            "The sandboxes on it are lost.\n\nsymphony-host holds cycle-dev (2 containers, 1 volume). A recreate erases all of it, data included."
         )
         XCTAssertEqual(vm.recreateConfirmTitle, "Erase and Recreate")
-        XCTAssertEqual(offline.recreateConfirmation, "Recreate the host VM from its image? The sandboxes on it are lost.")
+        XCTAssertEqual(offline.recreateConfirmation, "The sandboxes on it are lost.")
         XCTAssertEqual(offline.recreateConfirmTitle, "Recreate")
 
         // A host VM whose machine isn't in the read stays in its place.

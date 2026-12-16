@@ -91,7 +91,7 @@ public struct InfrastructurePage: Equatable {
 
         /// What Recreate… asks: the engine's sentence when more than the sandboxes goes.
         public var recreateConfirmation: String {
-            ["Recreate the host VM from its image? The sandboxes on it are lost.", recreateErases].compactMap { $0 }.joined(separator: "\n\n")
+            ["The sandboxes on it are lost.", recreateErases].compactMap { $0 }.joined(separator: "\n\n")
         }
 
         /// The button that confirms it.

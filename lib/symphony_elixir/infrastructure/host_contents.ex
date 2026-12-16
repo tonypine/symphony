@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
   recreate ends its run as lost, and its ticket goes on.
 
   The last report counts however old: a silent host is the one a recreate is asked for. A host whose agent
-  has not said what lives on it is not an empty one.
+  has not said what lives on it is not an empty one, unless it never enrolled: nothing was put on that one.
   """
 
   alias SymphonyElixir.Infrastructure.{Compose, Entity}
@@ -33,7 +33,9 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
   lives on it.
   """
   @spec recreate_erases(Entity.record(), [Entity.record()]) :: String.t() | nil
-  def recreate_erases(host, environments) do
+  def recreate_erases(host, environments), do: if(Map.get(host, :enrolled_at), do: erases(host, environments))
+
+  defp erases(host, environments) do
     contents = get_in(Map.get(host, :last_report) || %{}, ["contents"])
     reported = (contents || %{})["projects"] || []
     names = Enum.map(reported, & &1["name"])

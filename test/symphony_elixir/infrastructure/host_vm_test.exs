@@ -26,7 +26,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   # One whose agent said that nothing but runs lives on it.
   defp host_vm!(machine, contents \\ %{"projects" => []}) do
     {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine.id)
-    set!(host, %{last_report: %{"contents" => contents}})
+    set!(host, %{enrolled_at: DateTime.to_iso8601(DateTime.utc_now()), last_report: %{"contents" => contents}})
   end
 
   defp silent!(host, recovery \\ nil) do
@@ -400,6 +400,19 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       refute_receive {CommandStream, :command, %{type: "vm.recreate"}}, 50
       assert Infrastructure.recreate_erases(get(host)) == "symphony-host holds mayor-profile-production. A recreate erases all of it, data included."
       assert Infrastructure.recreate_erases(get(machine)) == nil
+    end
+
+    test "a host VM whose agent never enrolled holds nothing: it is recreated, whoever asks" do
+      machine = machine!()
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine.id)
+      assert Infrastructure.recreate_erases(get(host)) == nil
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+      made = DateTime.utc_now() |> DateTime.add(-3_600) |> DateTime.to_iso8601()
+      host = %{silent!(host, "restart") | last_reported_at: nil, created_at: made}
+      {:ok, _, []} = Store.write(fn -> with :ok <- :mnesia.write({Host.table(), host.id, host}), do: {:ok, host, []} end)
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      assert_receive {CommandStream, :command, %{type: "vm.recreate"}}
+      assert {:ok, _} = Infrastructure.recover_host_vm(host.id, :recreate, "director")
     end
 
     test "a person's Recreate that erases more than runs is refused with what, until confirmed; a Restart is not" do
