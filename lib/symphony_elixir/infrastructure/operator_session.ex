@@ -1,12 +1,17 @@
 defmodule SymphonyElixir.Infrastructure.OperatorSession do
   @moduledoc """
-  A person's SSH session on a macOS host VM, as root through `sudo` (`symphony host ssh`): for
-  diagnosing the VM, never for deploying to it.
+  A person's session on a host, as root (`symphony host ssh`): for an operator's hand on it, never how
+  Symphony itself deploys.
 
-  Symphony does not carry the session: the CLI runs the system's `ssh` with what `start/4` answers,
+  On a macOS host VM it is SSH, through `sudo`. Symphony does not carry it: the CLI runs the system's `ssh` with what `start/4` answers,
   the VM's address (its machine's last report), its SSH host key (its own agent's last report, so a
   recreated VM needs no trust on first use) and the file of Symphony's key
   (`SymphonyElixir.Infrastructure.OperatorKey`), never the key.
+
+  A Linux host sits behind its machine's NAT and takes no connection, so a session there is one command,
+  never a shell, and Symphony carries it: down the host agent's command stream, with its streams through
+  `SymphonyElixir.Infrastructure.HostCommand`, for 30 minutes unless the person gives another limit (a day at
+  most). Its end is recorded by that module, with why (`cause`) when the command did not end by itself.
 
   Each use is on the infrastructure ledger, on its host: `infrastructure.operator_session_started`
   (who, and the command as given or `interactive`) is written by the call that answers the
@@ -15,17 +20,21 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   could not be reached: such a session has no recorded end, which does not say it is open. The command's text is kept as it is: a secret does not belong
   in one.
 
-  A refusal is `{:operator_session_refused, sentence}`, the sentence a person reads. A VM that no
-  longer reports is not refused: that is when a person needs the session.
+  A refusal is `{:operator_session_refused, sentence}`, the sentence a person reads. A Mac's VM that no
+  longer reports is not refused: that is when a person needs the session. A Linux host whose agent is
+  not connected, or is older than host commands, is.
   """
 
-  alias SymphonyElixir.{Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{Entity, Host, OperatorKey, Store}
+  alias SymphonyElixir.{HostSsh, Infrastructure, TicketEvents}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostCommand, OperatorKey, Store}
 
   @user "symphony-operator"
   @interactive "interactive"
   @command_max 10_000
   @person_max 200
+  @linux_architectures ~w(amd64 arm64)
+  @usual_limit_seconds 1_800
+  @limit_max_seconds 86_400
   @started "infrastructure.operator_session_started"
   @ended "infrastructure.operator_session_ended"
   # In place of the access of a VM being made, until its agent reports it.
@@ -43,25 +52,97 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
           key_file: Path.t()
         }
 
+  @typedoc "A command Symphony carries to a Linux host: the CLI runs its streams through Symphony."
+  @type carried :: %{
+          session_id: String.t(),
+          host_id: String.t(),
+          name: String.t(),
+          carried: true,
+          time_limit_seconds: pos_integer()
+        }
+
   @doc """
   Records that `person` opens a session on the host named `wanted` (its id, its name, or its name
   with its machine's: `symphony-host (tony-mac)`) to run `command` (nil: an interactive one), and
-  answers how to reach it.
+  answers how to reach it; on a Linux host, starts the command, for `time_limit_seconds` at most.
   """
-  @spec start(String.t(), String.t() | nil, String.t(), DateTime.t()) :: {:ok, connection()} | {:error, term()}
-  def start(wanted, command, person, %DateTime{} = now) when is_binary(wanted) and is_binary(person) do
+  @spec start(String.t(), String.t() | nil, String.t(), DateTime.t(), pos_integer() | nil) ::
+          {:ok, connection() | carried()} | {:error, term()}
+  def start(wanted, command, person, %DateTime{} = now, time_limit_seconds) when is_binary(wanted) and is_binary(person) do
     with :ok <- recordable("command", command || @interactive, @command_max),
-         :ok <- recordable("person", person, @person_max),
-         {:ok, public_key} <- OperatorKey.public_key(),
+         :ok <- recordable("person", person, @person_max) do
+      if linux?(wanted),
+        do: start_carried(wanted, command, person, now, time_limit_seconds),
+        else: start_ssh(wanted, command, person, now, time_limit_seconds)
+    end
+  end
+
+  defp linux?(wanted) do
+    Store.read(fn -> match?({:ok, %{agent_arch: arch}} when arch in @linux_architectures, find(Store.all(Host), wanted)) end)
+  end
+
+  defp start_carried(wanted, command, person, now, time_limit_seconds) do
+    with {:ok, time_limit_seconds} <- time_limit(time_limit_seconds),
+         {:ok, carried, _events} <- Store.write(fn -> record_carried(wanted, command, person, time_limit_seconds, now) end) do
+      request = carried |> Map.take([:session_id, :host_id, :time_limit_seconds]) |> Map.put(:command, command)
+
+      case HostCommand.start(request) do
+        :ok -> {:ok, carried}
+        {:error, cause} -> refuse(cause)
+      end
+    end
+  end
+
+  defp time_limit(nil), do: {:ok, @usual_limit_seconds}
+  defp time_limit(seconds) when is_integer(seconds) and seconds in 1..@limit_max_seconds, do: {:ok, seconds}
+  defp time_limit(_seconds), do: refuse("The time limit is from 1 second to 24 hours.")
+
+  defp record_carried(wanted, command, person, time_limit_seconds, now) do
+    hosts = Store.all(Host)
+
+    with {:ok, host} <- find(hosts, wanted),
+         name = full_name(host, hosts),
+         :ok <- takes_commands(host, name, command) do
+      session_id = Entity.new_id("ssh", now)
+      payload = %{host_id: host.id, session_id: session_id, person: person, command: command}
+      carried = %{session_id: session_id, host_id: host.id, name: name, carried: true, time_limit_seconds: time_limit_seconds}
+      {:ok, carried, [event(@started, payload, now)]}
+    end
+  end
+
+  defp takes_commands(host, name, command) do
+    cond do
+      command == nil ->
+        refuse("#{name} is a Linux host, which takes one command at a time, not a shell: symphony host ssh #{inspect(host.id)} -- <command>.")
+
+      command == HostSsh.screenshot_command() ->
+        refuse("#{name} is a Linux host with no desktop to take a picture of.")
+
+      get_in(Map.get(host, :last_report) || %{}, ["host_commands"]) != true ->
+        refuse("#{name}'s agent is older than host commands: update the agent. It updates itself once the host has no run going.")
+
+      not CommandStream.connected?(host.id) ->
+        refuse("#{name}'s agent is not connected to Symphony (it last reported at #{host.last_reported_at}): try again once it is.")
+
+      true ->
+        :ok
+    end
+  end
+
+  defp start_ssh(_wanted, _command, _person, _now, time_limit_seconds) when time_limit_seconds != nil,
+    do: refuse("Only a command on a Linux host takes a time limit.")
+
+  defp start_ssh(wanted, command, person, now, nil) do
+    with {:ok, public_key} <- OperatorKey.public_key(),
          {:ok, connection, _events} <- Store.write(fn -> record_start(wanted, command || @interactive, person, public_key, now) end) do
       {:ok, connection}
     end
   end
 
-  @doc "Records that session `session_id` ended with `exit_status`, once."
-  @spec finish(String.t(), non_neg_integer(), DateTime.t()) :: :ok | {:error, term()}
-  def finish(session_id, exit_status, %DateTime{} = now) when is_binary(session_id) and is_integer(exit_status) and exit_status >= 0 do
-    with {:ok, :ok, _events} <- Store.write(fn -> record_end(session_id, exit_status, now) end), do: :ok
+  @doc "Records that session `session_id` ended with `exit_status`, once, and `cause` when its command did not end by itself."
+  @spec finish(String.t(), non_neg_integer(), DateTime.t(), String.t() | nil) :: :ok | {:error, term()}
+  def finish(session_id, exit_status, %DateTime{} = now, cause \\ nil) when is_binary(session_id) and is_integer(exit_status) and exit_status >= 0 do
+    with {:ok, :ok, _events} <- Store.write(fn -> record_end(session_id, exit_status, cause, now) end), do: :ok
   end
 
   @typedoc """
@@ -76,7 +157,8 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
           started_at: DateTime.t(),
           end_recorded: boolean(),
           ended_at: DateTime.t() | nil,
-          exit_status: non_neg_integer() | nil
+          exit_status: non_neg_integer() | nil,
+          cause: String.t() | nil
         }
 
   @doc "Every session on the ledger, the latest first."
@@ -91,7 +173,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   defp session(started, ended) do
     started.payload
     |> Map.take([:session_id, :host_id, :person, :command])
-    |> Map.merge(%{started_at: started.at, end_recorded: ended != nil, ended_at: ended && ended.at, exit_status: ended && ended.payload.exit_status})
+    |> Map.merge(%{started_at: started.at, end_recorded: ended != nil, ended_at: ended && ended.at, exit_status: ended && ended.payload.exit_status, cause: ended && Map.get(ended.payload, :cause)})
   end
 
   @doc """
@@ -172,16 +254,18 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
     end
   end
 
-  defp record_end(session_id, exit_status, now) do
+  defp record_end(session_id, exit_status, cause, now) do
     case Enum.find(list(), &(&1.session_id == session_id)) do
       nil -> {:error, {:not_found, session_id}}
-      %{ended_at: nil, host_id: host_id} -> {:ok, :ok, [ended(host_id, session_id, exit_status, now)]}
+      %{ended_at: nil, host_id: host_id} -> {:ok, :ok, [ended(host_id, session_id, exit_status, cause, now)]}
       _ended -> refuse("That session's end is already recorded.")
     end
   end
 
-  defp ended(host_id, session_id, exit_status, now),
-    do: event(@ended, %{host_id: host_id, session_id: session_id, exit_status: exit_status}, now)
+  defp ended(host_id, session_id, exit_status, cause, now) do
+    payload = %{host_id: host_id, session_id: session_id, exit_status: exit_status}
+    event(@ended, if(cause, do: Map.put(payload, :cause, String.slice(cause, 0, 500)), else: payload), now)
+  end
 
   defp find(hosts, wanted) do
     case Enum.filter(hosts, &(wanted in [&1.id, Map.get(&1, :name), full_name(&1, hosts)])) do
@@ -215,7 +299,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   end
 
   defp mac_host_vm(%{agent_arch: arch}, name, _hosts) when is_binary(arch) and arch != "darwin-arm64",
-    do: refuse("#{name} is not a Mac's host VM: Symphony opens sessions on those only.")
+    do: refuse("#{name} is neither a Mac's host VM nor a Linux host: Symphony opens sessions on those only.")
 
   defp mac_host_vm(_host, _name, _hosts), do: :ok
 

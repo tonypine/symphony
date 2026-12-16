@@ -8,7 +8,7 @@ defmodule SymphonyElixir.StateSecrets do
 
   | Path | What it opens |
   | --- | --- |
-  | `control_token` | every control move a person makes |
+  | `control_token` | every control move a person makes, and root on every Linux host (`symphony host ssh <host> -- <command>`) |
   | `erlang_cookie` | code execution in the engine, so every other secret |
   | `secret_key_base` | the web endpoint's signed sessions |
   | `github_webhook_secret` | webhook deliveries made to look like GitHub's |

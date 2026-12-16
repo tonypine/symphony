@@ -13,6 +13,9 @@ defmodule SymphonyElixir.HostSsh do
   status.
   """
 
+  alias SymphonyElixir.Infrastructure.{AgentBinary, Cloudflared}
+  alias SymphonyElixir.Paths
+
   @handoff_env "SYMPHONY_HOST_SSH_HANDOFF"
   @ssh "/usr/bin/ssh"
   @connect_seconds 15
@@ -76,6 +79,35 @@ defmodule SymphonyElixir.HostSsh do
     case File.write(path, content) do
       :ok -> {:cont, :ok}
       {:error, reason} -> {:halt, {:error, "Could not write #{path}: #{:file.format_error(reason)}"}}
+    end
+  end
+
+  @doc """
+  Writes in `folder` what the launcher runs for the command of session `session_id`, which Symphony at
+  `control_url` carries to a Linux host: the host agent's `carry-host-command`, this machine's build of
+  it, with the person's own streams. The BEAM can't give it those: it reads a pipe only whole and recodes
+  a terminal's bytes. `session.json` names the file the control token is in, never the token: the folder
+  is not one agents are kept from (`SymphonyElixir.StateSecrets`).
+  """
+  @spec hand_off_carried(Path.t(), String.t(), String.t()) :: :ok | {:error, String.t()}
+  def hand_off_carried(folder, session_id, control_url) do
+    platform = Cloudflared.platform()
+
+    case AgentBinary.path(String.replace_prefix(platform, "linux-", "")) do
+      {:ok, agent} ->
+        session = Path.join(folder, "session.json")
+        command = Enum.map_join([agent, "carry-host-command", session], " ", &shell_quote/1)
+
+        files = [
+          {session, Jason.encode!(%{control_url: control_url, token_file: Paths.control_token_file(), session_id: session_id})},
+          {Path.join(folder, "ssh.sh"), "exec #{command}\n"},
+          {Path.join(folder, "session"), session_id <> "\n"}
+        ]
+
+        Enum.reduce_while(files, :ok, &write/2)
+
+      {:error, _none} ->
+        {:error, "This build of Symphony holds no host agent for #{platform}, which carries the command's streams: make host-agent builds it"}
     end
   end
 

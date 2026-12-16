@@ -60,8 +60,8 @@ defmodule SymphonyElixir.ControlClientTest do
     opts = default_opts(self(), 200, %{"session_id" => "ssh_1"})
     path = "http://127.0.0.1:9999/api/v1/control/infrastructure/hosts/ssh_sessions"
 
-    assert {:ok, %{session_id: "ssh_1"}} = ControlClient.start_operator_session("lab", nil, "tony", opts)
-    assert_received {:posted, ^path, %{host: "lab", command: nil, person: "tony"}, "test-token"}
+    assert {:ok, %{session_id: "ssh_1"}} = ControlClient.start_operator_session("lab", nil, "tony", 90, opts)
+    assert_received {:posted, ^path, %{host: "lab", command: nil, person: "tony", time_limit_seconds: 90}, "test-token"}
 
     ended = path <> "/ssh%2F1/end"
     assert {:ok, _recorded} = ControlClient.finish_operator_session("ssh/1", 3, opts)

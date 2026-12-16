@@ -109,7 +109,7 @@ parts:
   - id: vm-sandbox
     kind: runtime
     platforms: [linux]
-    paths: [images/run]
+    paths: [images/run, images/base, scripts/base-image.sh]
     delivery: publish
     source: "images/run/Dockerfile"
   - id: host-agent
@@ -493,6 +493,12 @@ toolchain:
       when: ["scripts/ci/apt-install.sh"]
       tool: shell
       source: ".github/workflows/backend-ci.yml coverage Test the apt install retry"
+    - name: base images script test
+      test_files: ["scripts/ci/base-image-test.sh"]
+      run: bash scripts/ci/base-image-test.sh
+      when: ["scripts/base-image.sh", "images/base/images.txt", "images/run/Dockerfile"]
+      tool: shell
+      source: ".github/workflows/backend-ci.yml coverage Test the reading of the base images"
     - name: sweep failures report test
       test_files: ["scripts/ci/sweep-failures-test.sh"]
       run: sh scripts/ci/sweep-failures-test.sh
@@ -769,6 +775,13 @@ ci:
     workflow: .github/workflows/run-image.yml
     job: run-image
     source: ".github/workflows/run-image.yml run-image"
+  - name: base-images
+    trigger: "push: paths: images/base/**, scripts/base-image.sh, .github/workflows/base-images.yml (copies once per version)"
+    boxes: [none]
+    parts: [vm-sandbox]
+    workflow: .github/workflows/base-images.yml
+    job: base-images
+    source: ".github/workflows/base-images.yml base-images"
 
 unmapped:
   - what: previous release's symphony.yml load check (scripts/ci/previous-release-config-check.sh bin/symphony)
