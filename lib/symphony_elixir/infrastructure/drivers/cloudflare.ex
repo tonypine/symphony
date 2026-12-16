@@ -337,7 +337,8 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   What `name` holds in the zone: `:none`, the CNAME Symphony made with `comment` (`{:own, id}`), or a
   refusal naming the record someone else made.
   """
-  @spec own_record(input(), String.t(), String.t(), String.t()) :: {:ok, :none | {:own, String.t()}} | {:refused, String.t()}
+  @spec own_record(input(), String.t(), String.t(), String.t()) ::
+          {:ok, :none | {:own, String.t()}} | {:refused, String.t()}
   def own_record(input, zone_id, name, comment) do
     case call(input, :get, "/zones/#{zone_id}/dns_records", params: [name: name]) do
       {:ok, []} ->
@@ -368,11 +369,14 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
     record = %{type: "CNAME", name: name, content: target, proxied: true, comment: comment}
 
     with {:ok, found} <- own_record(input, zone_id, name, comment),
-         {method, path} = with({:own, id} <- found, do: {:patch, "/#{id}"}, else: (:none -> {:post, ""})),
+         {method, path} = claim_request(found),
          {:ok, id} <- write_cname(input, method, "/zones/#{zone_id}/dns_records" <> path, record) do
       {:ok, %{id: id, created: found == :none}}
     end
   end
+
+  defp claim_request(:none), do: {:post, ""}
+  defp claim_request({:own, id}), do: {:patch, "/" <> id}
 
   defp write_cname(input, method, path, record) do
     case call(input, method, path, json: record) do

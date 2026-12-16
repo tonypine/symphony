@@ -29,7 +29,8 @@ defmodule SymphonyElixir.RepoManifest do
 
   alias SymphonyElixir.{Config, GitConfigCommands, RunKind}
   alias SymphonyElixir.RemoteRuns.RepoClone
-  alias SymphonyElixir.RepoManifest.{Deploy, MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade, WindowSizes}
+  alias SymphonyElixir.RepoManifest.{Deploy, MapRules, Ownership, Part, Product, Reach, Scenario}
+  alias SymphonyElixir.RepoManifest.{Schema, Upgrade, WindowSizes}
 
   @manifest_path ".symphony/manifest.yml"
   @coding_kinds RunKind.coding_kinds()
@@ -90,7 +91,15 @@ defmodule SymphonyElixir.RepoManifest do
   @type shared :: %{paths: [String.t()], reaches: [String.t()]}
 
   @enforce_keys [:version]
-  defstruct version: 7, toolchains: [], parts: [], connections: [], scenarios: [], shared: [], products: [], deploy: nil, raw: %{}
+  defstruct version: 7,
+            toolchains: [],
+            parts: [],
+            connections: [],
+            scenarios: [],
+            shared: [],
+            products: [],
+            deploy: nil,
+            raw: %{}
 
   @type t :: %__MODULE__{
           version: 7,

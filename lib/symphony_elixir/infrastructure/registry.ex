@@ -103,8 +103,10 @@ defmodule SymphonyElixir.Infrastructure.Registry do
   end
 
   defp token(response, %{"username" => username, "token" => password}) do
+    basic = "Basic " <> Base.encode64(username <> ":" <> password)
+
     with {:ok, realm, params} <- challenge(response),
-         {:ok, %{status: 200, body: body}} <- get(realm, [{"authorization", "Basic " <> Base.encode64(username <> ":" <> password)}], params),
+         {:ok, %{status: 200, body: body}} <- get(realm, [{"authorization", basic}], params),
          {:ok, answer} <- decode(body),
          token when is_binary(token) <- answer["token"] || answer["access_token"] || {:error, :unreadable} do
       {:ok, token}

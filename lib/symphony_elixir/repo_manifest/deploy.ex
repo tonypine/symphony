@@ -44,16 +44,17 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   @spec from_document(map()) :: t() | nil
   def from_document(%{"deploy" => %{"services" => services} = deploy}) do
     %__MODULE__{
-      services:
-        Map.new(services, fn {name, service} ->
-          {name, %Service{name: name, image: service["image"], port: service["port"], env: service["env"] || %{}, needs: service["needs"] || []}}
-        end),
+      services: Map.new(services, fn {name, service} -> {name, service(name, service)} end),
       public: deploy["public"],
       migrate: with(%{"service" => service, "command" => command} <- deploy["migrate"], do: %{service: service, command: command})
     }
   end
 
   def from_document(_document), do: nil
+
+  defp service(name, %{"image" => image, "port" => port} = service) do
+    %Service{name: name, image: image, port: port, env: service["env"] || %{}, needs: service["needs"] || []}
+  end
 
   @doc "What is wrong with a document's `deploy` block beyond its schema (see the moduledoc), each naming its place."
   @spec problems(map()) :: [String.t()]
@@ -78,7 +79,11 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
 
   # Every app service `names` need, at any depth.
   defp needed(deploy, names, seen) do
-    next = for name <- names, %Service{needs: needs} <- [deploy.services[name]], need <- needs, need not in seen, uniq: true, do: need
+    next =
+      for name <- names, %Service{} = service <- [deploy.services[name]], need <- service.needs, need not in seen, uniq: true do
+        need
+      end
+
     if next == [], do: seen, else: needed(deploy, next, seen ++ next)
   end
 

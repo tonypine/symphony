@@ -31,7 +31,8 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
 
   test "a manifest with no deploy block deploys nothing; public and migrate may be left out" do
     assert {:ok, %RepoManifest{deploy: nil}} = RepoManifest.from_document(Map.delete(document(@deploy), "deploy"))
-    assert {:ok, %RepoManifest{deploy: %Deploy{public: nil, migrate: nil}}} = RepoManifest.from_document(document(%{"services" => %{"api" => @api}}))
+    only_api = document(%{"services" => %{"api" => @api}})
+    assert {:ok, %RepoManifest{deploy: %Deploy{public: nil, migrate: nil}}} = RepoManifest.from_document(only_api)
   end
 
   test "a service named and not declared is refused, at its place" do
