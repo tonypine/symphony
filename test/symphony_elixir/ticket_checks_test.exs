@@ -177,6 +177,22 @@ defmodule SymphonyElixir.TicketChecksTest do
     assert states() == %{"c1" => :proved, "c2" => :open}
   end
 
+  test "a check given another type starts unproved: a test's proof says nothing of what QA is now asked to see (SY-46)" do
+    plan!()
+    {:ok, _proved} = TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "test"}, head_sha: "abc1234", at: at(1))
+    {:ok, _proved} = TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c2", by: "qa"}, head_sha: "abc1234", at: at(1))
+
+    # c1 is walked now; c2, written before types, is given the type it reads as.
+    walked = Map.merge(@outcome, %{type: "qa_step", proof: "qa", action: "Open the page", expect: "The plan"})
+    typed = %{@walk | kind: "evidence"} |> Map.put(:type, "qa_step")
+    plan!(%{@plan | reason: "It is false in the app.", by: "recalibration", checks: [walked, typed]}, [])
+    assert states() == %{"c1" => :open, "c2" => :proved}
+
+    {:ok, again} = TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c1", by: "qa"}, head_sha: "abc1234")
+    assert again.idempotency == "check.proved:c1:v2:abc1234"
+    assert states()["c1"] == :proved
+  end
+
   test "a proof Symphony found not to hold is reopened: the check is open, with why, until it is proved anew" do
     plan!()
     agent = {:agent, "run-1", "implementation"}

@@ -746,7 +746,7 @@ came `from`), `plan.written` (machine only: one version of a groomed ticket's pl
 it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `tests`, `tooling`,
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
-statement a version changed counts only the proofs and waivers recorded after that version; a check
+statement or type a version changed counts only the proofs and waivers recorded after that version; a check
 that keeps its id and `type` keeps every field a version leaves out of it, except that one whose
 statement changed says again what proves it, its `action` and `expect` or its `search`; its `id` and
 `type` alone keep it whole), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
