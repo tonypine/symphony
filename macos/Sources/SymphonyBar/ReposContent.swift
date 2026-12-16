@@ -126,7 +126,7 @@ struct ReposSheets: ViewModifier {
                 if let addRepo = model.addRepo {
                     Group {
                         if addRepo.editing == nil {
-                            AddRepoView(model: addRepo) { model.addRepo = nil }
+                            AddRepoView(model: addRepo) { model.addRepo = nil }.componentGroup(named: QAElementNames.addRepoSheet)
                         } else {
                             EditRepoSheet(model: addRepo) { model.addRepo = nil }
                         }

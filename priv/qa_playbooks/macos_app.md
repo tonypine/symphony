@@ -66,6 +66,9 @@ The window and its pages' section lists:
   is current.
 - `section-<title>`: a row of a page's section list (Settings' sections), such as
   `section-notifications`; `selected` while it is current.
+- `page-<id>`: a page of the window as it is drawn, such as `page-audit`; `page-overview` is Home.
+- `add-repo-sheet`: the Add Repo sheet, open over Repos.
+- `pause-sheet`: the Pause Dispatch sheet.
 
 The Inbox (Home's drawer) and every decision to answer:
 - `inbox-drawer`: the drawer; parts `title`, `close`.

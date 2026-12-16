@@ -187,6 +187,12 @@ public enum QAElementNames {
     /// A row of a page's own section list (Settings' sections) by its title: `section-notifications`.
     public static func section(_ title: String) -> String { "section-" + slug(title) }
 
+    /// A page of the window as it is drawn, its content under its bar: `page-audit`, `page-overview` for Home.
+    public static func page(_ view: SymphonyView) -> String { "page-\(view.rawValue)" }
+    public static let pullRequestPage = "page-pull-request"
+    public static let addRepoSheet = "add-repo-sheet"
+    public static let pauseSheet = "pause-sheet"
+
     // The Inbox (Home's drawer).
     public static let inboxDrawer = "inbox-drawer"
     public static func inboxReview(_ ticket: String) -> String { "inbox-review-\(ticket)" }
@@ -263,6 +269,9 @@ public enum QAElementNames {
         Entry("epic-slot-done-<slot>", "An epic slot card's done sub-tickets"),
         Entry("sidebar-<title>", "A row of the window's sidebar by its title, such as sidebar-home; selected while it is current"),
         Entry("section-<title>", "A row of a page's section list (Settings' sections) by its title; selected while it is current"),
+        Entry("page-<id>", "A page of the window as it is drawn, such as page-audit; page-overview is Home"),
+        Entry(addRepoSheet, "The Add Repo sheet, open over Repos"),
+        Entry(pauseSheet, "The Pause Dispatch sheet"),
         Entry(inboxDrawer, "The Inbox drawer beside Home", parts: ["title", "close"]),
         Entry("inbox-review-<ticket>", "The Inbox item the drawer shows, by its ticket", parts: ["header", "badges", "title", "actions"]),
         Entry("inbox-action-<title>", "One of the Inbox item's action buttons by its title, such as inbox-action-send-decision"),

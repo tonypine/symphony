@@ -228,13 +228,13 @@ parts:
             effect:
               env:
                 SYMPHONY_BAR_QA_OPEN_TICKET: "{value}"
-        # Where QA opens the app (SymphonyBarCore/QAOpenRequest.swift reads the request), each proved by what the app reports.
+        # Where QA opens the app (SymphonyBarCore/QAOpenRequest.swift reads the request), each proved by its drawn page or sheet and what the app reports.
         places:
           home:
             description: "Home: the slots and the queue"
             test_data: {environment: fixture, api_fixtures: home-queue}
             open: {request: {page: overview}}
-            proof: {report: {page: overview, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-overview, report: {page: overview, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/HomeView.swift, macos/Sources/SymphonyBarUI/HomeQueueCards.swift, macos/Sources/SymphonyBarUI/HomeRecentlyDone.swift]
           inbox:
             description: "The Inbox's drawer, open over Home"
@@ -246,19 +246,19 @@ parts:
             description: "The Pause Dispatch sheet, open over Home"
             test_data: {environment: fixture, api_fixtures: home-queue}
             open: {request: {page: overview, sheet: pause}}
-            proof: {report: {page: overview, ticket: null, sheet: pause}}
+            proof: {test_id: pause-sheet, report: {page: overview, ticket: null, sheet: pause}}
             files: [macos/Sources/SymphonyBar/TicketsView.swift]
           journal:
             description: "Journal"
             test_data: {environment: fixture, api_fixtures: journal}
             open: {request: {page: journal}}
-            proof: {report: {page: journal, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-journal, report: {page: journal, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/JournalView.swift, macos/Sources/SymphonyBarUI/JournalSection.swift]
           initiatives:
             description: "Work, on Initiatives, as it first opens"
             test_data: {environment: fixture, api_fixtures: initiative-story}
             open: {request: {page: initiatives}}
-            proof: {report: {page: initiatives, ticket: null, pull_request: null, sheet: null, item: null}}
+            proof: {test_id: page-initiatives, report: {page: initiatives, ticket: null, pull_request: null, sheet: null, item: null}}
             files: [macos/Sources/SymphonyBar/InitiativesView.swift]
           initiative:
             description: "Initiatives, with one epic picked"
@@ -272,7 +272,7 @@ parts:
             description: "Work, on Tickets: the table of every ticket"
             test_data: {environment: fixture, api_fixtures: tickets}
             open: {request: {page: tickets}}
-            proof: {report: {page: tickets, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-tickets, report: {page: tickets, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/TicketsView.swift, macos/Sources/SymphonyBarUI/TicketsTableView.swift]
           ticket:
             description: "A ticket's page"
@@ -288,67 +288,67 @@ parts:
               id: {description: "the repo's key and the number", pattern: "[a-z0-9-]+#[0-9]+", example: "symphony#448"}
             test_data: {environment: fixture, api_fixtures: pull-request}
             open: {request: {pull_request: "{id}"}}
-            proof: {report: {pull_request: "{id}", sheet: null}}
+            proof: {test_id: page-pull-request, report: {pull_request: "{id}", sheet: null}}
             files: [macos/Sources/SymphonyBar/PullRequestPageView.swift]
           quality:
             description: "Insights, on Quality"
             test_data: {environment: fixture, api_fixtures: insights}
             open: {request: {page: quality}}
-            proof: {report: {page: quality, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-quality, report: {page: quality, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/QualityView.swift, macos/Sources/SymphonyBar/InsightsView.swift]
           usage:
             description: "Insights, on Usage"
             test_data: {environment: fixture, api_fixtures: insights}
             open: {request: {page: usage}}
-            proof: {report: {page: usage, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-usage, report: {page: usage, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/UsageView.swift, macos/Sources/SymphonyBar/InsightsView.swift]
           shipped:
             description: "Insights, on Shipped"
             test_data: {environment: fixture, api_fixtures: shipped}
             open: {request: {page: shipped, tab: shipped}}
-            proof: {report: {page: shipped, ticket: null, pull_request: null, sheet: null, tab: shipped}}
+            proof: {test_id: page-shipped, report: {page: shipped, ticket: null, pull_request: null, sheet: null, tab: shipped}}
             files: [macos/Sources/SymphonyBar/ShippedView.swift]
           learnings:
             description: "Insights, on Shipped's Learnings"
             test_data: {environment: fixture, api_fixtures: shipped}
             open: {request: {page: shipped, tab: learnings}}
-            proof: {report: {page: shipped, ticket: null, pull_request: null, sheet: null, tab: learnings}}
+            proof: {test_id: page-shipped, report: {page: shipped, ticket: null, pull_request: null, sheet: null, tab: learnings}}
             files: [macos/Sources/SymphonyBar/ShippedView.swift]
           audit:
             description: "Factory, on Audit"
             test_data: {environment: fixture, api_fixtures: audit}
             open: {request: {page: audit}}
-            proof: {report: {page: audit, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-audit, report: {page: audit, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/AuditView.swift]
           setup:
             description: "Factory, on Setup"
             test_data: {environment: fixture, api_fixtures: setup}
             open: {request: {page: setup}}
-            proof: {report: {page: setup, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-setup, report: {page: setup, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/SetupView.swift, "macos/Sources/SymphonyBar/GitHubUpdates*.swift"]
           repos:
             description: "Factory, on Repos"
             test_data: {environment: fixture, api_fixtures: repos-page}
             open: {request: {page: repos}}
-            proof: {report: {page: repos, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-repos, report: {page: repos, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/ReposContent.swift, macos/Sources/SymphonyBar/ReposPageHost.swift, macos/Sources/SymphonyBarUI/ReposPageView.swift, macos/Sources/SymphonyBarUI/RepoInfrastructureView.swift]
           add_repo:
             description: "The Add Repo sheet, open over Repos"
             test_data: {environment: fixture, api_fixtures: repos-page}
             open: {request: {page: repos, sheet: add-repo}}
-            proof: {report: {page: repos, ticket: null, sheet: add-repo}}
+            proof: {test_id: add-repo-sheet, report: {page: repos, ticket: null, sheet: add-repo}}
             files: [macos/Sources/SymphonyBar/AddRepoView.swift]
           runs:
             description: "Factory, on Runs"
             test_data: {environment: fixture, api_fixtures: home-queue}
             open: {request: {page: runs}}
-            proof: {report: {page: runs, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-runs, report: {page: runs, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/RunsPageContent.swift, macos/Sources/SymphonyBarUI/RunsPageView.swift]
           providers:
             description: "Factory, on Providers, as it first opens"
             test_data: {environment: fixture, api_fixtures: providers}
             open: {request: {page: providers}}
-            proof: {report: {page: providers, ticket: null, pull_request: null, sheet: null, item: null}}
+            proof: {test_id: page-providers, report: {page: providers, ticket: null, pull_request: null, sheet: null, item: null}}
             files: [macos/Sources/SymphonyBar/ProvidersPageContent.swift, macos/Sources/SymphonyBarUI/ProvidersPageView.swift]
           provider:
             description: "Providers, with one provider picked"
@@ -362,7 +362,7 @@ parts:
             description: "Factory, on Diagnostics"
             test_data: {environment: fixture, api_fixtures: home-queue}
             open: {request: {page: diagnostics}}
-            proof: {report: {page: diagnostics, ticket: null, pull_request: null, sheet: null}}
+            proof: {test_id: page-diagnostics, report: {page: diagnostics, ticket: null, pull_request: null, sheet: null}}
             files: [macos/Sources/SymphonyBar/SymphonyWindowView.swift]
           settings:
             description: "Settings, on one of its sections"
@@ -370,7 +370,7 @@ parts:
               section: {description: "the section", pattern: "symphony|notifications|updates|agents|tickets|connections|review|infrastructure|records|environment", example: notifications}
             test_data: {environment: fixture, api_fixtures: home-queue}
             open: {request: {page: settings, tab: "{section}"}}
-            proof: {report: {page: settings, ticket: null, pull_request: null, sheet: null, tab: "{section}"}}
+            proof: {test_id: page-settings, report: {page: settings, ticket: null, pull_request: null, sheet: null, tab: "{section}"}}
             files: ["macos/Sources/SymphonyBar/Settings*.swift", macos/Sources/SymphonyBar/PhasesSection.swift, macos/Sources/SymphonyBar/ConductorSection.swift, macos/Sources/SymphonyBar/InfrastructureContent.swift, macos/Sources/SymphonyBarUI/InfrastructurePageView.swift]
   - id: gallery
     kind: catalog
