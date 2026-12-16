@@ -122,10 +122,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          {:ok, base} <- merge_base(state),
          {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_draw_args(state, base),
          {:ok, head} <- head_pictures(driver, state, width),
-         {:ok, base_drawn} <- base_pictures(state, base, base_form, width) do
-      compared = compare(head, base_drawn)
-      files = save(state.workspace, head, compared.changed ++ compared.new)
-
+         :ok <- all_read("change", Map.new(head, fn {name, path} -> {name, File.read(path)} end)),
+         {:ok, base_drawn} <- base_pictures(state, base, base_form, width),
+         :ok <- all_read("base", base_drawn),
+         compared = compare(head, base_drawn),
+         {:ok, files} <- save(state.workspace, head, compared.changed ++ compared.new) do
       changes = %{
         "base" => base,
         "appearances" => state.catalog_appearances,
@@ -494,9 +495,21 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   # The base's pictures are read before its sessions stop, as its directory goes with them.
   defp read_all(drawn), do: Map.new(drawn, fn {name, path} -> {name, File.read(path)} end)
 
+  # A picture that was drawn and can't be read, as one that never came back from the host, would
+  # leave the comparison with nobody told: the step fails and names it.
+  defp all_read(side, pictures), do: none_lost("the #{side}'s", for({name, {:error, reason}} <- pictures, do: {name, reason}))
+
+  defp none_lost(_whose, []), do: :ok
+
+  defp none_lost(whose, lost) do
+    reasons = lost |> Enum.map(fn {_name, reason} -> to_string(:file.format_error(reason)) end) |> Enum.uniq() |> Enum.join(", ")
+    names = lost |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> named_first()
+    gallery_failed("#{length(lost)} of #{whose} pictures were drawn and could not be read or kept (#{reasons}): #{names}")
+  end
+
   defp compare(head, base) do
     common = head |> Map.keys() |> Enum.filter(&Map.has_key?(base, &1)) |> Enum.sort()
-    changed = Enum.reject(common, &same?(File.read(Map.fetch!(head, &1)), Map.fetch!(base, &1)))
+    changed = Enum.reject(common, &same?(File.read!(Map.fetch!(head, &1)), elem(Map.fetch!(base, &1), 1)))
 
     %{
       changed: changed,
@@ -507,9 +520,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   # The same bytes, or else the same decoded pixels, is the same picture.
-  defp same?({:ok, bytes}, {:ok, bytes}), do: true
+  defp same?(bytes, bytes), do: true
 
-  defp same?({:ok, head}, {:ok, base}) do
+  defp same?(head, base) do
     with {:ok, head} <- Png.decode(head),
          {:ok, base} <- Png.decode(base) do
       Map.take(head, [:width, :height, :rgba]) == Map.take(base, [:width, :height, :rgba])
@@ -518,13 +531,13 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp same?(_head, _base), do: false
-
   defp save(workspace, head, names) do
     directory = Path.join(workspace, @evidence_dir)
     File.mkdir_p!(directory)
 
-    for name <- names, :ok <- [File.cp(Map.fetch!(head, name), Path.join(directory, name))], do: Path.join(@evidence_dir, name)
+    copied = for name <- names, do: {name, File.cp(Map.fetch!(head, name), Path.join(directory, name))}
+
+    with :ok <- all_read("change", copied), do: {:ok, Enum.map(names, &Path.join(@evidence_dir, &1))}
   end
 
   defp merge_base(state) do

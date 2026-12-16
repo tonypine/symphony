@@ -61,6 +61,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   can name the fix.
   """
 
+  require Logger
+
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
   alias SymphonyElixir.Runner.{AppEnvironment, UiPictureTarget}
@@ -1426,17 +1428,21 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp bring_back(%{fetch_evidence: fetch}, path, relative) do
-    with false <- File.exists?(path),
-         {:ok, _inside} <- Path.safe_relative(relative),
-         {:ok, contents} <- fetch.(relative) do
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, contents)
-    end
-
+    unless File.exists?(path), do: fetch_to(path, fetch, relative)
     :ok
   end
 
   defp bring_back(_entry, _path, _relative), do: :ok
+
+  defp fetch_to(path, fetch, relative) do
+    with {:ok, _inside} <- Path.safe_relative(relative),
+         {:ok, contents} <- fetch.(relative) do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, contents)
+    else
+      refused -> Logger.warning("A file the UI adapter wrote on the host was not brought back: file=#{relative} reason=#{inspect(refused)}")
+    end
+  end
 
   defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
 
