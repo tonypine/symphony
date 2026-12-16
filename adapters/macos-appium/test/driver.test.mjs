@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createDriver, pngSize } from "../lib/driver.mjs";
 import { shownEntry } from "../lib/catalog.mjs";
 import { AdapterError } from "../lib/errors.mjs";
@@ -10,6 +12,7 @@ import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
 import { flatten, frameOf, nodeAt, parseSource } from "../lib/source_model.mjs";
+import { createSystemAppearance } from "../lib/system_appearance.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -168,8 +171,8 @@ const reportingTarget = { ...target, qa_root: qaRoot };
 test("start opens a Mac2 session on the prebuilt WebDriverAgentMac, launching the app with its arguments", async () => {
   const { driver, world } = await fixture();
 
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
 
   assert.equal(world.serversStarted, 1, "the servers start once, for the adapter's life");
   const { capabilities, hostname } = world.sessions[0];
@@ -259,7 +262,7 @@ test("a target naming its executable runs only as that program, never as the app
   assert.deepEqual(world.killed, [4242], "the app that started in its place is ended");
 
   world.executable = "/Applications/QaFixture.app/Contents/Helpers/SymphonyGallery";
-  assert.deepEqual(await driver.start({ target: gallery }), { state: "running" });
+  assert.deepEqual(await driver.start({ target: gallery }), { state: "running", appearance: "light" });
 });
 
 test("a target without a bundle id is invalid", async () => {
@@ -497,13 +500,14 @@ function globalDefaults(world, style) {
   world.themeChanges = 0;
   world.toolAnswers = {
     "/usr/bin/defaults": async ([verb, , , value]) => {
-      if (verb === "read") return world.globalStyle === null ? Promise.reject(new Error("does not exist")) : `${world.globalStyle}\n`;
+      if (verb === "read") return world.globalStyle === null ? Promise.reject(Object.assign(new Error("does not exist"), { code: 1 })) : `${world.globalStyle}\n`;
       if (verb === "write") world.globalStyle = value;
       if (verb === "delete") world.globalStyle = null;
       return "";
     },
     "/usr/bin/osascript": async ([, , , script]) => {
       if (world.themeFails) throw new Error("SkyLight cannot be loaded");
+      if (/SLSGetAppearanceThemeLegacy/.test(script)) return `${world.darkTheme}\n`;
       world.darkTheme = /SLSSetAppearanceThemeLegacy\(true\)/.test(script);
       world.themeChanges += 1;
       return "";
@@ -558,7 +562,54 @@ test("an appearance that cannot be switched fails, and one not put back fails th
   world.instances = [77];
   world.unkillable = 77;
   await assert.rejects(driver.stop(), (error) => /still running.*pid 77.*not put back to light/s.test(error.detail));
-  await driver.close();
+  await assert.rejects(driver.close(), (error) => /not put back to light/.test(error.detail));
+  assert.equal(world.stopped, 1, "the rest is closed first");
+});
+
+test("bin/end-app's look puts back what an adapter that was killed left, and says what it could not", async () => {
+  const { driver, world, previousAppearanceFile } = await fixture();
+  globalDefaults(world, null);
+  const left = () => createSystemAppearance({ runTool: (file, args) => world.toolAnswers[file](args), previousAppearanceFile }).leftChanged();
+  assert.equal(await left(), null);
+  assert.equal(world.themeChanges, 0, "with nothing recorded the desktop is left alone");
+
+  await driver.start({ target, appearance: "dark" });
+  // The adapter is killed here: neither its stop nor its close runs.
+  world.themeFails = true;
+  assert.equal(await left(), "the desktop's appearance was not put back to light: the desktop's appearance theme could not be set: SkyLight cannot be loaded");
+  world.themeFails = false;
+  const osascript = world.toolAnswers["/usr/bin/osascript"];
+  world.toolAnswers["/usr/bin/osascript"] = async (args) => (/SLSSet/.test(args[3]) ? "" : osascript(args));
+  world.darkTheme = true;
+  assert.equal(await left(), "the desktop's appearance was not put back to light: it is still dark", "the setting alone is not what apps draw");
+  world.toolAnswers["/usr/bin/osascript"] = osascript;
+  assert.equal(await left(), null);
+  assert.deepEqual([world.globalStyle, world.darkTheme], [null, false]);
+  await assert.rejects(readFile(previousAppearanceFile), (error) => error.code === "ENOENT");
+});
+
+test("a desktop whose appearance cannot be told is no answer", async () => {
+  const { driver, world, previousAppearanceFile } = await fixture();
+  globalDefaults(world, null);
+  await driver.start({ target, appearance: "dark" });
+  const defaults = world.toolAnswers["/usr/bin/defaults"];
+  world.toolAnswers["/usr/bin/defaults"] = async (args) => (args[0] === "read" ? Promise.reject(new Error("timed out")) : defaults(args));
+  const left = () => createSystemAppearance({ runTool: (file, args) => world.toolAnswers[file](args), previousAppearanceFile }).leftChanged();
+  await assert.rejects(left(), (error) => error.detail === "the desktop's appearance could not be read: timed out");
+});
+
+// bin/end-app as the host runs it, a real process. With nothing it can read as a record it touches no desktop.
+test("bin/end-app answers on stdout, and a record it cannot read is an error", async () => {
+  const home = await mkdtemp(join(tmpdir(), "macos-end-app-"));
+  const script = fileURLToPath(new URL("../bin/end-app", import.meta.url));
+  const ended = () => new Promise((resolve) => execFile(script, ["{}"], { env: { HOME: home, PATH: process.env.PATH } }, (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr })));
+  assert.deepEqual(await ended(), { status: 0, stdout: '{"closed":true}\n', stderr: "" });
+  const folder = join(home, "Library", "Application Support", "symphony-macos-appium");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "previous-appearance.json"), "torn");
+  const unread = await ended();
+  assert.equal(unread.status, 1);
+  assert.match(unread.stderr, /^macos-appium: .*previous-appearance\.json does not read: .*JSON/);
 });
 
 test("start puts back the appearance an adapter that was killed left, and leaves one whose adapter still runs", async () => {
@@ -566,7 +617,7 @@ test("start puts back the appearance an adapter that was killed left, and leaves
   globalDefaults(world, "Dark");
   // The app's adapter of the same pass, which still runs.
   await writeFile(previousAppearanceFile, JSON.stringify({ style: null, adapter: 4242 }));
-  await driver.start({ target });
+  assert.equal((await driver.start({ target })).appearance, "dark", "the desktop's own");
   assert.equal(world.globalStyle, "Dark");
 
   world.alive = false;
@@ -1088,7 +1139,7 @@ test("sample keeps the report under the evidence directory; close stops the serv
   await driver.start({ target });
 
   const { report } = await driver.sample({ seconds: 1 });
-  assert.deepEqual(world.ran[0], ["/usr/bin/sample", "4242", "1", "-file", join(evidenceDirectory, report)]);
+  assert.deepEqual(world.ran.find(([file]) => file === "/usr/bin/sample"), ["/usr/bin/sample", "4242", "1", "-file", join(evidenceDirectory, report)]);
 
   await driver.close();
   assert.equal(world.stopped, 1);

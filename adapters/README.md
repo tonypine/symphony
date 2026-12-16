@@ -25,7 +25,7 @@ The folder holds:
 | File | What it is |
 |---|---|
 | `bin/adapter` | The executable Symphony starts. It speaks the protocol on stdin and stdout: JSON-RPC 2.0, one object per line. Pictures and reports are files it writes under `$UI_EVIDENCE_DIR`, named by a path relative to it. Its stderr is not read. |
-| `bin/end-app` | Only for an adapter whose app outlives its processes (an app in an emulator, which stays). Once the session has ended, however it did, the host agent runs it with the session's target as its one argument and the environment `bin/adapter` had: it ends the app, asks the device whether one of its processes still runs, and prints `{"closed": true}` or `{"closed": false, "detail": "<what still runs>"}`. A device that does not answer is a non-zero exit with why on stderr, never `closed`. |
+| `bin/end-app` | For an adapter that leaves something its processes' end does not: an app in an emulator, which stays, or a setting it changed (the Mac's appearance). Once the session has ended, however it did, the host agent runs it with the session's target as its one argument and the environment `bin/adapter` had: it ends the app or puts the setting back, asks the platform whether that is so, and prints `{"closed": true}` or `{"closed": false, "detail": "<what still runs, or is not as it was>"}`. A platform that does not answer is a non-zero exit with why on stderr, never `closed`. A macOS host runs it at its agent's start too, for a pass whose agent died. |
 | `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
 | `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
 | `capabilities.json` | What the adapter can do (`priv/ui_driver/capabilities.schema.json`). |
@@ -100,6 +100,8 @@ to `registry.yml`.
   `lib/protocol.mjs`), with `more: true` when others matched too: ask the platform for no more
   than that where its query can stop early, and read their attributes with its bulk call where it
   has one.
+- `start` answers the `appearance` the app opened in, the one it was given or the platform's own: the
+  runner puts the app back in it when another product of the pass, or an earlier step, changed it.
 - Errors from the closed list only: `stale`, `not_found`, `timeout`, `gap`, `environment_fault`,
   `app_crashed`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
   `data.detail`, never as a type or a code.

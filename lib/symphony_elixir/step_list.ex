@@ -114,7 +114,7 @@ defmodule SymphonyElixir.StepList do
   @doc """
   Why `step`, not empty (`empty_reason/2`), does not run for `files` (the changed files, relative
   to the workspace) on the run's host: no entry of its box applies to them; nil when it runs or is
-  empty. `opts`: `:host` (`:linux` or `:macos`, default the toolchain's), `:workspace` (whose test
+  empty. `opts`: `:host` (required: the run's host, `:linux` or `:macos`), `:workspace` (whose test
   files are read, `SymphonyElixir.TestRunner.planned_commands/4`) and `:last_failures` (the test
   files the last run failed). A step of Symphony's own or an agent step is never the
   manifest's to skip. It is cut to what the step's event takes (`StepAnswer.reason/1`).
@@ -156,7 +156,7 @@ defmodule SymphonyElixir.StepList do
 
   defp applying_commands(%Step{} = step, toolchain, files, opts) do
     for {box, cost} <- checks(step),
-        entry <- StaticChecks.entries(toolchain, box, files, host: Keyword.get(opts, :host), cost: cost),
+        entry <- StaticChecks.entries(toolchain, box, files, host: Keyword.fetch!(opts, :host), cost: cost),
         do: entry["check"] || entry["fix"] || entry["run"]
   end
 

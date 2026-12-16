@@ -76,6 +76,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
         run_id: "run-steps",
         workspace: ctx.workspace,
         changes: @changed,
+        host: :linux,
         sink: SymphonyElixir.PhaseSteps.LocalSink,
         command_runner: runner(results),
         on_step: &send(parent, {:notice, &1})

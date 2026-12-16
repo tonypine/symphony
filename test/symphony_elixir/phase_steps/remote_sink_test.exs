@@ -72,7 +72,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
                  RemoteSink.keep_ui_evidence(context, evidence ++ [%{kind: :report, label: "gone.ips", path: Path.join(directory, "gone.ips")}])
       end)
 
-    assert log =~ "Runner could not read gone.ips"
+    assert log =~ "Runner could not keep gone.ips: no such file or directory"
 
     entries = ReportBuffer.unacked(buffer)
     assert Enum.map(entries, & &1["type"]) == List.duplicate("note", 7)
@@ -84,12 +84,30 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
              "QA report: sample-1.weird_extension!",
              "QA environment fault: Symphony.app: no grant (missing accessibility-grant)",
              "QA pass: not checked",
-             "QA report: gone.ips"
+             "QA pass: the QA report gone.ips could not be kept: no such file or directory"
            ]
 
     assert Enum.map(entries, &get_in(&1, ["artifact_meta", "kind"])) == ["screenshot", "report", "report", "log", nil, nil, nil]
     assert Enum.map(entries, &get_in(&1, ["artifact_meta", "extension"])) == [".png", ".json", ".json", ".txt", nil, nil, nil]
     assert Base.decode64!(Enum.at(entries, 1)["artifact"]) == ~s({"role":"window"})
+  end
+
+  test "a file of the pass Symphony would refuse, or that stayed on its host, is named on the ticket with why", %{context: context, buffer: buffer} do
+    context = put_in(context.ticket_context.artifact_max_bytes, 10)
+
+    files = [
+      %{kind: :report, label: "long.md", bytes: "more than ten bytes"},
+      %{kind: :picture, label: "broken.png", bytes: "no png"},
+      %{kind: :picture, label: "look-2.png", path: "/nowhere", lost: "it was not brought back from the host: :timeout"}
+    ]
+
+    capture_log(fn -> assert RemoteSink.keep_ui_evidence(context, files) == [] end)
+
+    assert Enum.map(ReportBuffer.unacked(buffer), & &1["payload"]["text"]) == [
+             "QA pass: the QA report long.md could not be kept: it is larger than a ticket's file may be",
+             "QA pass: the QA picture broken.png could not be kept: its bytes are not of a type the ticket keeps",
+             "QA pass: the QA picture look-2.png could not be kept: it was not brought back from the host: :timeout"
+           ]
   end
 
   test "a type the Run API does not take fails loudly instead of being buffered", %{context: context, buffer: buffer} do

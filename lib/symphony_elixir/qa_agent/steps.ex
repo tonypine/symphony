@@ -37,7 +37,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   - `symphony:qa_gallery`: the Component Gallery pictures the change changed
     (the driver's gallery changes): the gallery of the change's app and the gallery of its base's
     app each draw every entry in one run, at the QA target, and the pictures are compared by their
-    pixels. The changed and new ones are copied into `qa-evidence/`, put on the ticket's history as
+    pixels. The changed and new ones are copied into the pass's evidence folder, put on the ticket's history as
     one `evidence` event, and handed to the design check's session, named in its prompt; a removed
     one is listed and not judged. A step that could not draw or compare (no build of the base, a
     gallery that failed) fails with its reason, and never hands the design check every entry. A base
@@ -46,7 +46,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     no picture changed and the plan names none of the app's screens to judge (`screens`), the
     design check is skipped, saying so, and no session starts for it;
   - `symphony:qa_quit`: `qa_quit_app` for every app the pass launched;
-  - `symphony:qa_attach`: the evidence files the steps named and wrote under `qa-evidence/`, with
+  - `symphony:qa_attach`: the evidence files in the pass's evidence folder, the ones the steps named kept on the ticket, with
     any named but missing; the pass keeps them with its other files when it ends, as before.
 
   A failed machine step goes to its `on_fail` step; one with none ends the pass `blocked` with its
@@ -152,6 +152,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
   alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
+  alias SymphonyElixir.Runner.QaEvidence
   alias SymphonyElixir.Walkthrough
 
   @plan "plan"
@@ -185,7 +186,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
   @no_appearance_named " No check names an appearance, so the app is in the one it opens in by itself: when it declares several, " <>
                          "judge what you judge in each of them, naming it in `ui_start_app`."
   @nothing_changed "no Component Gallery picture changed and the plan names none of the app's screens to judge"
-  @evidence_dir "qa-evidence"
   # Built from the step statuses and the driver's tools (`PromptTerms`), as the prompts around it are.
   @judged_rule PromptTerms.build!(
                  "lib/symphony_elixir/qa_agent/steps.ex: the judged rule",
@@ -220,7 +220,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
                     fresh_again:
                       "This is the step's second run. The first drove an app that stayed open from the step before it and did not pass, so Symphony " <>
                         "launched the app anew for this one, and this run's answer is the one that counts. Judge it from the start, and end the name of " <>
-                        "every file you write under `qa-evidence/` with `-fresh`, so the first run's files are kept.",
+                        "every file you write under `{{evidence_folder}}/` with `-fresh`, so the first run's files are kept.",
                     launch_failed:
                       "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
                         "Start it with `ui_start_app` at the step's window size (`window`) and in its launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
@@ -239,7 +239,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
                     no_verdict: "no verdict was recorded with `qa_verdict`, and {{why}}"
                   ],
                   fn {key, text} ->
-                    {key, PromptTerms.build!("lib/symphony_elixir/qa_agent/steps.ex: the #{key} text", text, PromptTerms.terms(statuses: @statuses), keep: ~w(pid where health relaunch why path))}
+                    {key,
+                     PromptTerms.build!("lib/symphony_elixir/qa_agent/steps.ex: the #{key} text", text, PromptTerms.terms(statuses: @statuses),
+                       keep: [QaEvidence.marker_name() | ~w(pid where health relaunch why path)]
+                     )}
                   end
                 )
 
@@ -340,6 +343,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       services: Keyword.fetch!(opts, :qa_pass_services),
       job: job,
       worktree: worktree,
+      evidence_folder: Keyword.fetch!(opts, :qa_evidence_folder),
       opts: opts,
       settings: AgentTmpDir.allow_write(qa_settings, tmp_dir),
       tmp_dir: tmp_dir,
@@ -358,9 +362,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
       gallery: nil,
       launch: nil,
       session: nil,
-      # The start of the app the last session drove, and what of this step's answer runs again on a
-      # fresh launch (`runs_again/3`).
-      driven: nil,
+      # The start of the launch step's app until a session is given one, and what of this step's answer
+      # runs again on a fresh launch (`runs_again/3`).
+      undriven: nil,
       again: nil,
       sessions: %{},
       offsets: %{},
@@ -530,49 +534,20 @@ defmodule SymphonyElixir.QaAgent.Steps do
       launch: if(match?({:failed, _output}, state.launch), do: state.launch)
     }
 
-    keep_evidence(state)
-
     case state.services.put_pass(state.context, pass) do
       :ok -> :ok
       {:error, reason} -> Logger.warning("QA pass of #{state.job.issue.identifier} could not keep where it stands: #{inspect(reason)}")
     end
   end
 
-  defp forget_pass(state) do
-    File.rm_rf(kept_evidence_dir(state))
-    state.services.delete_pass(state.context)
-  end
-
-  # The evidence the finished steps wrote under `qa-evidence/` is kept beside the worktree, as a
-  # pass starts with that folder cleared, and is put back when the pass goes on after a restart.
-  defp kept_evidence_dir(state), do: state.worktree <> ".kept-evidence"
-
-  defp keep_evidence(state) do
-    copy_evidence(Path.join(state.worktree, @evidence_dir), kept_evidence_dir(state))
-  end
-
-  defp put_back_evidence(state) do
-    copy_evidence(kept_evidence_dir(state), Path.join(state.worktree, @evidence_dir))
-  end
-
-  defp copy_evidence(from, to) do
-    for file <- Path.wildcard(Path.join(from, "**"), match_dot: false), File.regular?(file) do
-      target = Path.join(to, Path.relative_to(file, from))
-
-      if not File.exists?(target) or File.stat!(target).size != File.stat!(file).size do
-        File.mkdir_p!(Path.dirname(target))
-        File.cp!(file, target)
-      end
-    end
-
-    :ok
-  end
+  defp forget_pass(state), do: state.services.delete_pass(state.context)
 
   # A pass whose last run Symphony's restart stopped (`PassServices.restart_interrupted?/2`), on the same
   # commit and list, goes on at the step after the last one that ended, with the results of the
   # steps already done; the step the restart stopped mid-step runs again, and no step that ended does.
   # The app the earlier run launched is gone with its QA session, so the build and launch steps run
-  # again first when the next step drives the app. Anything else starts the list from the top.
+  # again first when the next step drives the app. Its evidence folder is the ticket's, so its files are
+  # there. Anything else starts the list from the top, with that folder empty.
   defp restore(state) do
     with %{} = pass <- state.services.get_pass(state.context),
          true <- pass.sha == Map.get(state.job, :sha) and pass.listed == Enum.map(state.listed, & &1.id),
@@ -580,12 +555,12 @@ defmodule SymphonyElixir.QaAgent.Steps do
          %Step{} = next <- Enum.find(pass.steps, &(&1.id == pass.next)) do
       Logger.info("QA pass of #{state.job.issue.identifier} goes on at step #{next.id} after Symphony's restart")
       state = restored(state, pass)
-      put_back_evidence(state)
       state = if pass.launched and (pass.recheck != nil or MapSet.member?(state.app_steps, next.id) or runs?(next, @gallery)), do: relaunch(state), else: state
       {state, if(pass.recheck, do: {:recheck, pass.recheck, next}, else: next)}
     else
       _none ->
         forget_pass(state)
+        QaEvidence.clear(state.evidence_folder)
         {state, List.first(state.steps)}
     end
   end
@@ -660,7 +635,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp machine_passed(state, step) do
     cond do
-      runs?(step, @launch) -> %{state | launch: {:launched, Process.get(@app_key)}}
+      runs?(step, @launch) -> %{state | launch: {:launched, Process.get(@app_key)}, undriven: Process.get(@app_key)["pid"]}
       runs?(step, @quit) -> forget_app(state)
       runs?(step, @gallery) -> %{state | gallery: Process.delete(@gallery_key)}
       true -> state
@@ -780,20 +755,17 @@ defmodule SymphonyElixir.QaAgent.Steps do
     Enum.join(["at the QA target" | appearances] ++ for(width <- List.wrap(changes["width"]), do: "#{width} px wide"), ", ")
   end
 
-  # One `evidence` event holds the pictures to judge, as a `qa_gallery` call's does.
   defp record_pictures(_state, %{"files" => []}), do: ""
 
-  defp record_pictures(state, %{"files" => files} = changes) do
-    caption =
-      "Gallery pictures the change changed (#{length(changes["changed"])}) or added (#{length(changes["new"])}), " <>
-        "drawn by Symphony #{drawn_at(changes)}, for the design check"
-
-    case state.services.keep_pictures(state.context, files, caption) do
-      {:ok, kept} when kept == length(files) -> ""
-      {:ok, kept} -> "#{length(files) - kept} of the pictures could not be kept on the ticket's history; they are in #{@evidence_dir}/.\n"
-      {:error, reason} -> "The pictures could not be put on the ticket's history (#{inspect(reason)}); they are in #{@evidence_dir}/.\n"
+  defp record_pictures(state, %{"files" => files}) do
+    case keep_files(state, files) do
+      [] -> ""
+      refused -> "#{length(refused)} of the pictures could not be kept on the ticket's history; they are in #{state.evidence_folder}/:\n#{refused_lines(refused)}"
     end
   end
+
+  defp keep_files(state, entries), do: driver_module(state).keep_files(Keyword.get(state.opts, :qa_driver), entries)
+  defp refused_lines(refused), do: Enum.map_join(refused, "", fn {file, why} -> "- #{file}: #{why}\n" end)
 
   # -- each session's app ---------------------------------------------------------
 
@@ -802,11 +774,27 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp session_app(state, step, launch \\ %{}) do
     if MapSet.member?(state.app_steps, step.id) and not command_line?(state, walk_brief(state, step)) do
       session = launch_session(state, session_setting(state, step), launch)
-      %{state | session: session, driven: with({:launched, %{pid: pid}} <- session, do: pid)}
+      %{record_app_failure(state, step, session) | session: session, undriven: nil}
     else
       %{state | session: nil}
     end
   end
+
+  # An app that did not draw the appearance it was switched to as it ran fails, whatever its fresh
+  # launch shows: the review reads it as an answer of its own.
+  defp record_app_failure(state, step, {:launched, %{app_failure: detail}}) when is_binary(detail) do
+    answer = %{
+      "status" => "fail",
+      "expected" => "the app draws light or dark again when the system is switched while it runs",
+      "actual" => detail,
+      "details" => "Symphony switched it for #{step.title}, then launched it anew in that appearance for the step",
+      "evidence" => []
+    }
+
+    %{state | answers: state.answers ++ [{%{step | id: step.id <> "_app", title: "The running app, switched to another appearance"}, answer}]}
+  end
+
+  defp record_app_failure(state, _step, _session), do: state
 
   # The step's setting, from its plan check; a group's is its first step's.
   defp session_setting(state, step) do
@@ -824,8 +812,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
          :ok <- Process.sleep(Keyword.get(state.opts, :qa_launch_settle_ms, @launch_settle_ms)),
          {:ok, health} <- tool(state, "qa_check_app", %{"pid" => pid, "page" => "launch"}),
          :ok <- running(state, pid, health) do
-      # One no session drove since its launch (the launch step's own) is where its launch put it.
-      reused? = launched["reused"] == true and state.driven == pid
+      # The launch step's own app, which no session was given yet, is where its launch put it. Any other
+      # that ran before this session was driven by one, whoever started it.
+      reused? = launched["reused"] == true and pid != state.undriven
 
       {:launched,
        %{
@@ -835,7 +824,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
          page: start_phrase(state, page),
          health: health,
          reused?: reused?,
-         not_reused: launched["not_reused"]
+         not_reused: launched["not_reused"],
+         app_failure: launched["app_failure"]
        }}
     else
       {:error, error} -> {:failed, String.trim(tool_error(error))}
@@ -894,32 +884,32 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  # The files the steps named as evidence and wrote under `qa-evidence/`; the pass keeps them with
-  # its other files when it ends (`SymphonyElixir.QaAgent`).
+  # The files in the pass's evidence folder, the ones the steps named as evidence kept on the ticket
+  # (a file the `ui_*` tools wrote is there already), as the folder goes when the pass ends.
   defp attach(state) do
-    written = evidence_files(state.worktree)
-
-    named =
-      for {_step, answer} <- state.answers, entry <- List.wrap(Map.get(answer, "evidence")), is_binary(entry), uniq: true, do: String.replace_prefix(entry, "./", "")
-
+    written = evidence_files(state.evidence_folder)
+    entries = for {_step, answer} <- state.answers, entry <- List.wrap(Map.get(answer, "evidence")), is_binary(entry), do: entry
+    named = entries |> Enum.map(&QaEvidence.path_in(state.evidence_folder, &1)) |> Enum.uniq()
     missing = Enum.reject(named, &(&1 in written or String.starts_with?(&1, "http")))
+    refused = for {file, why} <- keep_files(state, entries), file not in missing, do: {file, why}
 
     output =
-      "Evidence under #{@evidence_dir}/ (#{length(written)} files):\n" <>
+      "Evidence under #{state.evidence_folder}/ (#{length(written)} files):\n" <>
         Enum.map_join(written, "", &"- #{&1}\n") <>
-        if(missing == [], do: "", else: "Named as evidence but not written:\n" <> Enum.map_join(missing, "", &"- #{&1}\n"))
+        if(missing == [], do: "", else: "Named as evidence but not written:\n" <> Enum.map_join(missing, "", &"- #{&1}\n")) <>
+        if(refused == [], do: "", else: "Could not be kept on the ticket's history:\n" <> refused_lines(refused))
 
     {:ok, {output, 0}}
   end
 
-  defp evidence_files(worktree) do
-    root = Path.join(worktree, @evidence_dir)
-
-    root
+  # The app environment's and the adapters' logs are theirs, no step's evidence.
+  defp evidence_files(folder) do
+    folder
     |> Path.join("**")
     |> Path.wildcard(match_dot: false)
     |> Enum.filter(&File.regular?/1)
-    |> Enum.map(&Path.join(@evidence_dir, Path.relative_to(&1, root)))
+    |> Enum.map(&Path.relative_to(&1, folder))
+    |> Enum.reject(&(String.starts_with?(&1, "adapter-logs/") or &1 =~ ~r/\Aapp-[^\/]*\.log\z/))
     |> Enum.sort()
   end
 
@@ -963,7 +953,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     }
 
     {state, outcome} = state |> session_app(fresh, %{"fresh" => true}) |> start_agent_step(fresh)
-    {%{state | answers: counted(first, state.answers, step, walked)}, if(step.on_fail, do: outcome, else: :passed)}
+    {%{state | answers: both_runs(first, state.answers, step, walked)}, if(step.on_fail, do: outcome, else: :passed)}
   end
 
   # The second run of `step`, a conversation of its own. Of a walk, it walks the checks that did not pass.
@@ -980,13 +970,21 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp fresh_id(id), do: id <> "_fresh"
 
-  # The answers that count: the second run's for what it ran again. One that gave none leaves the
-  # first's, and its step's result says that it gave none.
-  defp counted(first, [], _step, _walked), do: first
+  # Both runs' answers, whole, for the review: the second's count for what it ran again, and the
+  # first's of those say so in their title. A second run that gave none leaves the first's as they are,
+  # and its step's result says that it gave none.
+  defp both_runs(first, [], _step, _walked), do: first
 
-  defp counted(first, again, step, walked) do
+  defp both_runs(first, again, step, walked) do
     numbers = Enum.map(walked, & &1.number)
-    Enum.reject(first, fn {answered, answer} -> answered.id == step.id and (walked == [] or not is_map_key(answer, "step") or answer["step"] in numbers) end) ++ again
+
+    named =
+      Enum.map(first, fn {answered, answer} ->
+        ran_again? = answered.id == step.id and (walked == [] or not is_map_key(answer, "step") or answer["step"] in numbers)
+        if ran_again?, do: {%{answered | title: "#{answered.title}, first run, on an app that stayed open"}, answer}, else: {answered, answer}
+      end)
+
+    named ++ again
   end
 
   # What of `answer` (nil: the step gave none Symphony takes) did not pass on an app another session
@@ -1018,6 +1016,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp app_reason(%{session: {:launched, %{not_reused: why}}}) when is_binary(why), do: "The app that ran could not be handed on, and was started again: #{why}"
+  defp app_reason(%{session: {:launched, %{app_failure: detail}}}) when is_binary(detail), do: "The app failed before this step, and was started again for it: #{detail}"
   defp app_reason(_state), do: nil
 
   defp with_app_reason(fields, state) do
@@ -1450,6 +1449,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     {:ok, tracker} = Agent.start_link(fn -> %{tokens: QaAgent.empty_tokens(), session_id: nil} end)
 
     session_opts = session_opts(state, step, profile)
+    prompt = QaEvidence.fill_prompt(prompt, state.evidence_folder)
 
     try do
       result =
@@ -1646,7 +1646,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     """
     This turn is one step of a QA pass Symphony runs as a list of steps; other turns run the rest.
     #{@judged_rule}
-    Write every file under `#{@evidence_dir}/` in this worktree or under `$TMPDIR`. Never start an
+    Write every file under `{{evidence_folder}}/` or under `$TMPDIR`. Never start an
     emulator, a simulator or a device tool yourself. Ending your turn ends the step: stop every
     process you started, and leave nothing running in the background.\
     """
@@ -2015,7 +2015,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # `checks`, for `SymphonyElixir.QaVerification` to prove (`TicketJourney.record_walked/4`). A
   # design check that gave no answer Symphony took is not there, and proves nothing.
   defp with_design(result, state) do
-    case Enum.find(state.answers, fn {step, _answer} -> step.id in design_check_ids() end) do
+    # The last: a second run's is the one that counts.
+    case Enum.find(Enum.reverse(state.answers), fn {step, _answer} -> step.id in design_check_ids() end) do
       {_step, %{"status" => status} = answer} when is_binary(status) ->
         checks = for id <- List.wrap(answer["checks"]), is_binary(id), do: String.trim(id)
         Map.put(result, :design, %{status: status, checks: checks, details: Map.get(answer, "details")})

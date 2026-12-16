@@ -472,7 +472,7 @@ defmodule SymphonyElixir.UiToolsExercise do
     [
       call("ui_write_workspace_file", %{"path" => note, "content" => "made-up text\n"}),
       call("ui_write_workspace_file", %{"path" => Path.join(@folder, "copy.txt"), "from" => note}),
-      call("ui_write_workspace_file", %{"path" => "../outside.txt", "content" => "x"}, {:refused, ["inside the workspace"]}),
+      call("ui_write_workspace_file", %{"path" => "../outside.txt", "content" => "x"}, {:refused, ["inside the pass's evidence folder"]}),
       call("ui_keep_file", %{"path" => note}),
       call("ui_keep_file", %{}, {:refused, ["ui_keep_file takes a path"]}),
       call("ui_keep_file", %{"path" => "/etc/hosts"}, {:refused, ["outside the workspace"]})

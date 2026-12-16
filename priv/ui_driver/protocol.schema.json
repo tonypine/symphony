@@ -238,7 +238,17 @@
         }
       }
     },
-    "start_result": { "$ref": "#/definitions/app_status" },
+    "start_result": {
+      "type": "object",
+      "required": ["state"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["running", "not_responding", "crashed", "stopped"] },
+        "crash_reports": { "type": "array", "items": { "$ref": "#/definitions/relative_path" } },
+        "detail": { "type": "string" },
+        "appearance": { "enum": ["light", "dark"], "description": "The appearance the app opened in: the one the start names, else the platform's. It is left out by a platform with none." }
+      }
+    },
     "stop_params": { "$ref": "#/definitions/no_params" },
     "stop_result": { "$ref": "#/definitions/app_status" },
     "status_params": { "$ref": "#/definitions/no_params" },

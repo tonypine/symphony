@@ -42,7 +42,7 @@ defmodule SymphonyElixir.QaAgent.Report do
   read on a `macos_app` pass with a `live` server, and why: a header line), `:tokens`,
   `:runtime_seconds`, `:follow_ups`, `:verdict_retries`, `:escalated`, `:fix_attempt`/`:max_fix_attempts`
   and `:artifacts` (the files the pass kept, `t:SymphonyElixir.QaAgent.artifacts/0`: a step's
-  evidence that is a `qa-evidence/` path the pass kept shows its artifact id beside it).
+  evidence that names a file the pass kept shows its artifact id beside it).
 
   A run on the head of a branch also passes `:ref` (the branch the commit heads, in place of a PR),
   `:target_issue` (the identifier of the verification ticket `:target_state` applies to) and

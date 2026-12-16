@@ -200,6 +200,17 @@ defmodule SymphonyElixir.PromptBuilder do
   @spec two_parts(String.t(), String.t()) :: String.t()
   def two_parts(shared, own) when is_binary(shared) and is_binary(own), do: after_static(own, shared)
 
+  @doc """
+  `prompt` with `opening` at the top of its own part, this turn's message. Text put before the whole
+  prompt would land in the shared part, which the Claude harness sends as the system prompt: a
+  resumed session keeps its first turn's, so the agent would never read it.
+  """
+  @spec open_message(String.t(), String.t()) :: String.t()
+  def open_message(prompt, opening) when is_binary(prompt) and is_binary(opening) do
+    {shared, own} = split(prompt)
+    after_static(opening <> own, shared)
+  end
+
   @doc "`prompt` as `agent_module` takes it: in its two parts for the Claude harness, which splits them, and as one text (`join/1`) for any other."
   @spec for_harness(module(), String.t()) :: String.t()
   def for_harness(SymphonyElixir.ClaudeCode.AppServer, prompt) when is_binary(prompt), do: prompt

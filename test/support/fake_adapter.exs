@@ -162,7 +162,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
   `follows_appearance` (false keeps the app's look through an appearance switch, as an app that
-  stored its own), `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
+  stored its own), `desktop` (an Agent that holds the appearance, shared by the adapters of one Mac), `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
   1,000), `find_limit` (the most elements a find describes; nil describes them all, a broken
   adapter), `textbox_named_by_value` (true names Name by its typed text, a broken adapter) and
   `match` (`:prefix` makes a find match the start of a value, a broken adapter).
@@ -207,13 +207,15 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   @doc "Starts a fake adapter serving the fixture app."
   def start(opts \\ []) do
+    {:ok, own_desktop} = Agent.start_link(fn -> "light" end)
+
     state = %{
       capabilities: Keyword.get(opts, :capabilities, FakeAdapter.capabilities()),
       evidence_directory: Keyword.fetch!(opts, :evidence_directory),
       stale_handles: Keyword.get(opts, :stale_handles, true),
       honour_gaps: Keyword.get(opts, :honour_gaps, true),
       follows_appearance: Keyword.get(opts, :follows_appearance, true),
-      system_appearance: "light",
+      desktop: Keyword.get(opts, :desktop, own_desktop),
       drawn_appearance: "light",
       crowd_limit: Keyword.get(opts, :crowd_limit),
       find_limit: Keyword.get(opts, :find_limit, Protocol.find_limit()),
@@ -283,10 +285,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("start", %{"target" => target} = params, state) do
-    state = %{state | system_appearance: Map.get(params, "appearance", state.system_appearance)}
-    state = %{state | drawn_appearance: state.system_appearance}
+    if mode = params["appearance"], do: switch(state, mode)
+    state = %{state | drawn_appearance: system_appearance(state)}
     started = state |> Map.merge(fresh_app()) |> Map.merge(%{running: true, generation: state.generation + 1, attribute: Map.get(target, "test_id_attribute", "data-testid")})
-    {{:result, %{"state" => "running"}}, started}
+    {{:result, %{"state" => "running", "appearance" => system_appearance(state)}}, started}
   end
 
   defp answer("stop", _params, state), do: {{:result, %{"state" => "stopped"}}, %{state | running: false}}
@@ -307,7 +309,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("open", %{"location" => location}, state), do: {{:error, :not_found, "no page at #{location}"}, state}
   defp answer("open", %{"back" => true}, %{history: []} = state), do: {{:error, :not_found, "there is no earlier page in this tab's history"}, state}
   defp answer("open", %{"back" => true}, %{history: [previous | earlier]} = state), do: {{:result, %{}}, %{next_view(state, previous) | history: earlier}}
-  defp answer("open", %{"component" => component, "state" => entry}, state), do: {{:result, %{}}, next_view(state, "catalog #{component} #{entry}")}
+
+  defp answer("open", %{"component" => component, "state" => entry} = params, state) do
+    if mode = params["appearance"], do: switch(state, mode)
+    {{:result, %{}}, next_view(state, "catalog #{component} #{entry}")}
+  end
 
   # Every other tool waits for the dialog's answer; the look stands for them.
   defp answer("look", _params, %{dialog_open: open} = state) when open != false,
@@ -317,7 +323,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     with {:ok, tree} <- subtree(params, state) do
       frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
       {width, height} = {max(round(frame["width"]), 1), max(round(frame["height"]), 1)}
-      {picture, state} = write_file(state, "look", "png", blank_picture(width, height, state.drawn_appearance))
+      drawn_in = if state.follows_appearance, do: system_appearance(state), else: state.drawn_appearance
+      {picture, state} = write_file(state, "look", "png", blank_picture(width, height, drawn_in))
       {{:result, %{"picture" => picture, "picture_size" => %{"width" => width, "height" => height}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}, state}
     end
     |> reply(state)
@@ -422,11 +429,11 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("resize", %{"width" => width, "height" => height}, state), do: {{:result, %{"width" => width, "height" => height}}, state}
 
   defp answer("appearance", %{"mode" => mode} = params, state) do
-    result = %{"mode" => mode, "was" => state.system_appearance}
-    drawn = if state.follows_appearance, do: mode, else: state.drawn_appearance
+    result = %{"mode" => mode, "was" => system_appearance(state)}
+    switch(state, mode)
     motion = if params["reduced_motion"], do: "Motion: reduced", else: "Motion: full"
     motion = if is_map_key(params, "reduced_motion"), do: motion, else: state.motion_text
-    {{:result, result}, %{state | system_appearance: mode, drawn_appearance: drawn, motion_text: motion}}
+    {{:result, result}, %{state | motion_text: motion}}
   end
 
   defp answer("catalog_list", _params, state), do: {{:result, %{"entries" => [%{"component" => "Button", "states" => ["default", "pressed"]}]}}, state}
@@ -531,6 +538,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     {report, state} = write_file(state, "sample", "txt", "fixture")
     {{:result, %{"report" => report}}, state}
   end
+
+  defp system_appearance(%{desktop: desktop}), do: Agent.get(desktop, & &1)
+  defp switch(%{desktop: desktop}, mode), do: Agent.update(desktop, fn _was -> mode end)
 
   defp request_matches?(request, params) do
     String.upcase(Map.get(params, "method", request["method"])) == request["method"] and

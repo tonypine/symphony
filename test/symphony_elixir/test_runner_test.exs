@@ -72,7 +72,7 @@ defmodule SymphonyElixir.TestRunnerTest do
       end)
 
     files = ["test/app_test.exs", "macos/Tests/Core/ShiftTests.swift", "lib/app.ex"]
-    opts = [workspace: ctx.workspace, command_runner: runner, report_dir: ctx.workspace]
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: runner, report_dir: ctx.workspace]
 
     assert {:ok, outcome} = TestRunner.run(toolchain([]), :changed, files, [host: :macos] ++ opts)
 
@@ -104,7 +104,7 @@ defmodule SymphonyElixir.TestRunnerTest do
 
   test "a runner with none of the given tests under its dir never runs: only `:wider` runs a whole suite", ctx do
     runner = recording(fn _command -> {:ok, {"", 0}} end)
-    opts = [workspace: ctx.workspace, command_runner: runner, host: :macos]
+    opts = [host: :macos, workspace: ctx.workspace, command_runner: runner]
 
     # Its `when` matched, but `swift test` with no test names would run every test.
     assert TestRunner.run(toolchain([]), :changed, ["macos/Sources/Core/Shift.swift"], opts) == {:empty, :changed}
@@ -120,7 +120,7 @@ defmodule SymphonyElixir.TestRunnerTest do
   test "a runner whose tool Symphony has no reader for passes or fails by its exit status", ctx do
     runner = recording(fn _command -> {:ok, {"checking\nFAIL: retry count\n", 1}} end)
 
-    opts = [workspace: ctx.workspace, command_runner: runner]
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: runner]
     assert {:ok, %{counts: %{passed: 0, failed: 1}, failures: [failure], ran: ["scripts/apt-test.sh"], errors: []}} = TestRunner.run(toolchain([]), :changed, ["scripts/apt-test.sh"], opts)
     assert %{test: "script test", location: nil, lines: lines} = failure
 
@@ -129,25 +129,25 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert [{"sh scripts/apt-test.sh", _dir, _env}] = ran()
 
     passing = fn _command, _dir, _env, _timeout -> {:ok, {"ok\n", 0}} end
-    assert {:ok, %{counts: %{passed: 1, failed: 0}, failures: []}} = TestRunner.run(toolchain([]), :changed, ["scripts/apt-test.sh"], workspace: ctx.workspace, command_runner: passing)
+    assert {:ok, %{counts: %{passed: 1, failed: 0}, failures: []}} = TestRunner.run(toolchain([]), :changed, ["scripts/apt-test.sh"], host: :linux, workspace: ctx.workspace, command_runner: passing)
   end
 
   test ":related runs each runner's `related` on the changed source files; with none in the manifest it is empty", ctx do
     runner = recording(fn _command -> {:ok, {"3 tests, 0 failures\n", 0}} end)
 
     assert {:ok, %{counts: %{passed: 3}, ran: []}} =
-             TestRunner.run(toolchain([]), :related, ["lib/app.ex", "test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+             TestRunner.run(toolchain([]), :related, ["lib/app.ex", "test/app_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: runner)
 
     assert [{"mix test --stale lib/app.ex", _dir, _env}] = ran()
 
-    assert {:empty, :related} = TestRunner.run(toolchain(tests: [@script]), :related, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner)
-    assert {:empty, :related} = TestRunner.run(toolchain([]), :related, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+    assert {:empty, :related} = TestRunner.run(toolchain(tests: [@script]), :related, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner)
+    assert {:empty, :related} = TestRunner.run(toolchain([]), :related, ["test/app_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: runner)
   end
 
   test ":wider runs the toolchain's wider runs whose paths changed; :last_failures reruns the files that failed last", ctx do
     wider = [%{"run" => "mix test", "when" => ["lib/orchestrator/**"], "source" => "s"}]
     runner = recording(fn _command -> {:ok, {"1 test, 0 failures\n", 0}} end)
-    opts = [workspace: ctx.workspace, command_runner: runner]
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: runner]
 
     assert {:ok, %{counts: %{passed: 1}, ran: []}} = TestRunner.run(toolchain(wider: wider), :wider, ["lib/orchestrator/state.ex"], opts)
     assert [{"mix test", _dir, _env}] = ran()
@@ -162,7 +162,9 @@ defmodule SymphonyElixir.TestRunnerTest do
     covered = Map.put(@exunit, "coverage", true)
     runner = fn _command, _dir, _env, _timeout_ms -> {:ok, {"Coverage below 100%\n2 tests, 0 failures\n", 1}} end
 
-    assert {:ok, %{counts: %{passed: 2}, errors: [error]} = outcome} = TestRunner.run(toolchain(tests: [covered]), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+    assert {:ok, %{counts: %{passed: 2}, errors: [error]} = outcome} =
+             TestRunner.run(toolchain(tests: [covered]), :changed, ["test/app_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: runner)
+
     assert error.reason == "every test passed, and the runner's coverage check of what changed failed (exit status 1)"
     # Marked as the coverage gap it is, with the lines it printed (SY-60).
     assert error.coverage_gap
@@ -176,14 +178,14 @@ defmodule SymphonyElixir.TestRunnerTest do
     end
 
     assert {:ok, %{failures: [%{location: "test/app_test.exs:3", unsteady: true}], errors: []}} =
-             TestRunner.run(toolchain([]), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+             TestRunner.run(toolchain([]), :changed, ["test/app_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: runner)
   end
 
   test "the secrets the toolchain and the runner name are read into its environment; one with no value leaves it unrun", ctx do
     with_secret = Map.put(@exunit, "secrets", ["API_KEY"])
     runner = recording(fn _command -> {:ok, {"2 tests, 0 failures\n", 0}} end)
     secrets = %{"API_KEY" => "api-value", "DB_URL" => "db-value"}
-    opts = [workspace: ctx.workspace, command_runner: runner, secrets: &Map.get(secrets, &1)]
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: runner, secrets: &Map.get(secrets, &1)]
 
     assert {:ok, %{counts: %{passed: 2}, errors: []}} = TestRunner.run(toolchain(tests: [with_secret], secrets: ["DB_URL"]), :changed, ["test/app_test.exs"], opts)
     assert [{"mix test test/app_test.exs" <> _flags, _dir, env}] = ran()
@@ -199,7 +201,7 @@ defmodule SymphonyElixir.TestRunnerTest do
   end
 
   test "a command that fails with no failing test, times out, cannot start or cannot expand says so", ctx do
-    run = fn answer, tests -> TestRunner.run(toolchain(tests: tests), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: fn _c, _d, _e, _t -> answer end) end
+    run = fn answer, tests -> TestRunner.run(toolchain(tests: tests), :changed, ["test/app_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: fn _c, _d, _e, _t -> answer end) end
     passing = "Coverage below 100%\n2 tests, 0 failures\n"
 
     assert {:ok, outcome} = run.({:ok, {passing, 1}}, [@exunit])
@@ -259,7 +261,7 @@ defmodule SymphonyElixir.TestRunnerTest do
           {:ok, {"", 0}}
       end)
 
-    opts = [workspace: ctx.workspace, command_runner: runner, timeout_ms: 20]
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: runner, timeout_ms: 20]
 
     assert {:ok, %{counts: nil, errors: errors}} = TestRunner.run(toolchain(tests: [slow_before, script]), :changed, ["test/app_test.exs"], opts)
 
@@ -273,21 +275,21 @@ defmodule SymphonyElixir.TestRunnerTest do
     timing_out = fn _command, _dir, _env, _timeout_ms -> {:timeout, ""} end
 
     assert {:ok, %{errors: [%{reason: "stopped after 2 s with no result"}]}} =
-             TestRunner.run(toolchain(tests: [@exunit]), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: timing_out, timeout_ms: 1_500)
+             TestRunner.run(toolchain(tests: [@exunit]), :changed, ["test/app_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: timing_out, timeout_ms: 1_500)
   end
 
   test "a file path that needs quoting is quoted for the shell", ctx do
     runner = recording(fn _command -> {:error, :stopped} end)
-    TestRunner.run(toolchain([]), :changed, ["test/it's_test.exs"], workspace: ctx.workspace, command_runner: runner)
+    TestRunner.run(toolchain([]), :changed, ["test/it's_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: runner)
     assert [{"mix test 'test/it'\\''s_test.exs'", _dir, _env}] = ran()
     assert TestRunner.timeout_ms() == 600_000
   end
 
   test "test_file? says whether a file is a test of one of the runners on this host" do
-    assert TestRunner.test_file?(toolchain([]), "test/app_test.exs")
-    refute TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift")
+    assert TestRunner.test_file?(toolchain([]), "test/app_test.exs", :linux)
+    refute TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift", :linux)
     assert TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift", :macos)
-    refute TestRunner.test_file?(toolchain([]), "lib/app.ex")
+    refute TestRunner.test_file?(toolchain([]), "lib/app.ex", :linux)
   end
 
   describe "what a tier picks" do
@@ -297,7 +299,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     # The commands `files` run in `tier`, with `tests` the manifest's runners, each ending well.
     defp picked(ctx, tier, files, tests, extra \\ []) do
       runner = recording(fn _command -> {:ok, {"1 test, 0 failures\n", 0}} end)
-      opts = [workspace: ctx.workspace, machine: @linux, host: :macos] ++ extra
+      opts = [host: :macos, workspace: ctx.workspace, machine: @linux] ++ extra
       ran = TestRunner.run(toolchain(tests: tests), tier, files, [command_runner: runner] ++ opts)
       planned = TestRunner.planned_commands(toolchain(tests: tests), tier, files, opts)
       commands = for {command, _dir, _env} <- ran(), command != "make fixtures", do: String.replace(command, ~r/ --parallel.*$/, "")
@@ -352,7 +354,7 @@ defmodule SymphonyElixir.TestRunnerTest do
       windows = write!(ctx.workspace, "tools/a/a_windows_test.go", "package a\n\nfunc TestA(t *testing.T) {}\n")
       tests = write!(ctx.workspace, "tools/a/a_test.go", "package a\n\nfunc TestA(t *testing.T) {}\n")
       chain = toolchain(tests: [%{@go | "run" => "go test ./..."}])
-      opts = [workspace: ctx.workspace, machine: @linux]
+      opts = [host: :linux, workspace: ctx.workspace, machine: @linux]
       pass = fn _command, _dir, _env, _timeout -> {:ok, {~s({"Action":"pass","Package":"a","Test":"TestA"}), 0}} end
 
       assert {:ok, %{ran: [^tests], not_built_here: [^windows]}} = TestRunner.run(chain, :changed, [tests, windows], [command_runner: pass] ++ opts)
@@ -381,7 +383,7 @@ defmodule SymphonyElixir.TestRunnerTest do
       assert TestRunner.failed_files(outcome) == [behind_a_tag]
       # This machine, whichever it is, is none Go knows as `plan9`.
       plan9 = write!(ctx.workspace, "tools/a/a_plan9_test.go", "package a\n")
-      assert TestRunner.not_built_here(chain, :changed, [plan9], workspace: ctx.workspace) == [plan9]
+      assert TestRunner.not_built_here(chain, :changed, [plan9], host: :linux, workspace: ctx.workspace) == [plan9]
     end
   end
 

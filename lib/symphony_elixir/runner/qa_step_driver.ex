@@ -9,7 +9,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       output, and is stopped too (`ui_stop_app`), so nothing it started outlives the step.
     * `qa_launch_app`: `ui_start_app`, which hands on an app that runs on the same build in the same
       launch settings (`reused` in the answer); one that does not run, runs in others, or could not be
-      handed on (`not_reused` says why) is stopped, whoever started it, and started anew, and so is any
+      handed on (`not_reused` says why, `app_failure` what the app did not do: draw the appearance it was
+      switched to) is stopped, whoever started it, and started anew, and so is any
       with `fresh: true`. It starts with the arguments the product declares as launch settings (`environment`, `api_fixtures`,
       `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is
       left out. Its `pid` is the driver's count of the starts, so a session is told which start it
@@ -38,7 +39,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   (`no_base`, which `qa_gallery` answers too, for the plan). A change whose own name none is refused before anything
   starts, told to merge the base branch or to change its manifest. The pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
-  changed or are new are copied into `qa-evidence/` for the design check.
+  changed or are new are copied into the pass's evidence folder (`gallery/`), for the design check.
 
   Options of `start_link/1`: `ui_sessions` (the pass's), `product` (the product the pass drives,
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
@@ -58,7 +59,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   alias SymphonyElixir.Runner.UiSessions
   alias SymphonyElixir.Runner.UiTools
 
-  @evidence_dir "qa-evidence"
+  # Where in the pass's evidence folder the Gallery pictures to judge are.
+  @gallery_folder "gallery"
   @manifest_path ".symphony/manifest.yml"
   # What a comparison names of the entries that were not drawn: under the 2,000 characters a failed
   # step keeps of its output.
@@ -104,6 +106,10 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     answer
   end
 
+  @doc "Keeps on the ticket the files `entries` name (`UiSessions.keep_files/2`): the ones it could not keep, each with why."
+  @spec keep_files(t(), [String.t()]) :: [UiSessions.refused_file()]
+  def keep_files(driver, entries), do: driver |> Agent.get(& &1.ui_sessions) |> UiSessions.keep_files(entries)
+
   @doc "The app the pass started and has not stopped, by its start's number."
   @spec launched_pids(t()) :: [pos_integer()]
   def launched_pids(driver), do: driver |> Agent.get(& &1.running) |> List.wrap()
@@ -132,7 +138,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          {:ok, base_drawn} <- base_pictures(state, base, base_form, width),
          :ok <- all_read("base", base_drawn),
          compared = compare(head, base_drawn),
-         {:ok, files} <- save(state.workspace, head, compared.changed ++ compared.new) do
+         {:ok, files} <- save(state, head, compared.changed ++ compared.new) do
       changes = %{
         "base" => base,
         "appearances" => state.catalog_appearances,
@@ -179,10 +185,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         state = stop_running(state)
         launched(state, settings, start_arguments, start(state, start_arguments))
 
-      {:not_reused, why} ->
+      {told, why} ->
         state = stop_running(state)
-        started = with {:ok, started} <- start(state, start_arguments), do: {:ok, Map.put(started, "not_reused", why)}
-        launched(state, settings, start_arguments, started)
+        launched(state, settings, start_arguments, state |> start(start_arguments) |> after_hand_on(told, why))
     end
   end
 
@@ -222,12 +227,16 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       case start(state, start_arguments) do
         {:ok, started} -> {:ok, started}
         {:error, {:qa_tool, "app_running", _other_settings_or_build}} -> :start_anew
-        {:error, {:qa_tool, code, detail}} -> {:not_reused, "#{code}: #{detail}"}
+        {:error, {:qa_tool, "app_not_redrawn", detail}} -> {"app_failure", detail}
+        {:error, {:qa_tool, code, detail}} -> {"not_reused", "#{code}: #{detail}"}
       end
     else
       :start_anew
     end
   end
+
+  defp after_hand_on({:ok, started}, told, why), do: {:ok, Map.put(started, told, why)}
+  defp after_hand_on({:error, {:qa_tool, code, detail}}, _told, why), do: {:error, {:qa_tool, code, "#{detail} (the app that ran before it: #{why})"}}
 
   # What `qa_launch_app` answers of the app `started`: the one that ran, handed on, or a new start,
   # with why the one that ran was not handed on when it should have been.
@@ -247,7 +256,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp launch_answer(state, start, settings, start_arguments, started) do
     %{"pid" => start, "root" => 1}
     |> Map.merge(Map.take(settings, ["environment"]))
-    |> Map.merge(Map.take(started, ["window", "window_note", "not_reused"]))
+    |> Map.merge(Map.take(started, ["window", "window_note", "not_reused", "app_failure"]))
     |> Map.merge(for(note <- [left_to_app_note(state, start_arguments)], note != "", into: %{}, do: {"opening_note", note}))
   end
 
@@ -579,13 +588,13 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp save(workspace, head, names) do
-    directory = Path.join(workspace, @evidence_dir)
+  defp save(state, head, names) do
+    directory = state.ui_sessions |> UiSessions.evidence_directory() |> Path.join(@gallery_folder)
     File.mkdir_p!(directory)
 
     copied = for name <- names, do: {name, File.cp(Map.fetch!(head, name), Path.join(directory, name))}
 
-    with :ok <- all_read("change", copied), do: {:ok, Enum.map(names, &Path.join(@evidence_dir, &1))}
+    with :ok <- all_read("change", copied), do: {:ok, Enum.map(names, &Path.join(directory, &1))}
   end
 
   defp merge_base(state) do

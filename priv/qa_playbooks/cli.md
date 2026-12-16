@@ -33,7 +33,7 @@ Judge the change only by what the commands do.
    with one invalid input (missing file, bad flag, malformed config) and check that
    the error is clear and the exit status is non-zero.
 4. For each command record the exact command line, its exit status and the relevant
-   output. Append them to `qa-evidence/cli-transcript.md` (under the checkout's root) as fenced
+   output. Append them to `{{evidence_folder}}/cli-transcript.md` as fenced
    blocks:
 
    ```text
@@ -44,7 +44,7 @@ Judge the change only by what the commands do.
 
 5. Compare what you saw with the acceptance criteria. Any mismatch between the
    documented or expected behaviour and the actual output is a failing step.
-6. Keep `qa-evidence/cli-transcript.md` as the steps' evidence: keep it with `ui_keep_file` and
+6. Keep `{{evidence_folder}}/cli-transcript.md` as the steps' evidence: keep it with `ui_keep_file` and
    put the path it answers in each step's `evidence` list.
 
 Do not run long-lived services (`symphony` without a subcommand starts the

@@ -67,7 +67,7 @@ test("start sets the target's test id attribute before the first page opens", as
   const playwright = fakePlaywright();
   const driver = await driverWith(playwright);
 
-  assert.deepEqual(await driver.start({ target: { base_url: "http://127.0.0.1:4173", test_id_attribute: "data-cy" } }), { state: "running" });
+  assert.deepEqual(await driver.start({ target: { base_url: "http://127.0.0.1:4173", test_id_attribute: "data-cy" } }), { state: "running", appearance: "light" });
 
   const names = playwright.calls.map(([name]) => name);
   assert.deepEqual(playwright.calls[0], ["setTestIdAttribute", "data-cy"]);

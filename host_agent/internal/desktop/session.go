@@ -65,6 +65,10 @@ type Sessions struct {
 	// Launchd, when set, is User's launchd, whose jobs a sweep unloads when what held the desktop loaded
 	// them (launchdjobs.go).
 	Launchd Launchd
+	// PutBack, when set, puts back what a pass's adapters changed of the desktop itself (its appearance)
+	// and left, no adapter running any more, and checks it: it answers why that is not known ("" when it
+	// looked), and what is still changed (uisession.StillRunning). It runs at the end of every sweep.
+	PutBack func(ctx context.Context) (unchecked string, err error)
 	// Log, when set, says why the desktop stays held after a pass, and when it is given back.
 	Log *log.Logger
 

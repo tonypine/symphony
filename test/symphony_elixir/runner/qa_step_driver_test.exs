@@ -35,6 +35,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       {:stop, :normal, %{faults: []}, state}
     end
 
+    def handle_call({:keep_files, entries}, _from, state), do: {:reply, Enum.map(entries, &{&1, "no such file or directory"}), state}
+
     def handle_call({:call_tool, name, arguments}, _from, state), do: answer(state, true, name, arguments)
     def handle_call({:start_app, arguments}, _from, state), do: answer(state, :left_to_app, "ui_start_app", arguments)
     def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
@@ -93,6 +95,10 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
     {:ok, driver} = QaStepDriver.start_link(options)
     driver
+  end
+
+  test "the files a step names are the pass's to keep, and the ones it could not keep come back with why", ctx do
+    assert QaStepDriver.keep_files(driver(ctx, %{}), ["gone.png"]) == [{"gone.png", "no such file or directory"}]
   end
 
   defp calls, do: calls([])
@@ -156,7 +162,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     test "a launch hands on the app that runs in the same settings, and starts any other anew, counting the starts", ctx do
       running = {:ok, %{"state" => "running"}}
       other = {:error, "app_running", "it runs in other launch settings"}
-      starts = [running, {:ok, %{"state" => "running", "reused" => true}}, other, running, {:error, "app_not_redrawn", "it stayed light"}, running, running]
+      starts = [running, {:ok, %{"state" => "running", "reused" => true}}, other, running, {:error, "timeout", "no answer"}, running, running]
       answers = %{"ui_app_status" => [{:error, "no_session", "none"}, running], "ui_start_app" => starts}
       driver = driver(ctx, answers, launch_settings: ~w(environment api_fixtures page))
 
@@ -183,7 +189,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert ["ui_app_status", "ui_start_app", "ui_stop_app", "ui_start_app"] = for({:head, true, name, _arguments} <- calls(), do: name)
 
       # One that should have been handed on and could not be: the launch says why.
-      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:ok, %{"pid" => 3, "root" => 1, "not_reused" => "app_not_redrawn: it stayed light"}}
+      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) == {:ok, %{"pid" => 3, "root" => 1, "not_reused" => "timeout: no answer"}}
       _calls = calls()
 
       # Asked for a fresh one, whatever runs.
@@ -198,9 +204,18 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       refute Map.has_key?(started, "window")
     end
 
-    test "over the pass's own sessions, the same process serves two launches until a setting differs or it ends", ctx do
+    test "an app that could not be handed on, and does not start anew either, fails the launch with both reasons", ctx do
+      starts = [{:error, "timeout", "no answer"}, {:error, "app_not_started", "port taken"}]
+      driver = driver(ctx, %{"ui_app_status" => [{:ok, %{"state" => "running"}}], "ui_start_app" => starts})
+
+      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{}) ==
+               {:error, {:qa_tool, "app_not_started", "port taken (the app that ran before it: timeout: no answer)"}}
+    end
+
+    # A launch on the pass's own sessions, over a fake adapter that serves `fixture`'s app.
+    defp launches_over_sessions(ctx, fixture \\ []) do
       evidence = Path.join(ctx.root, "evidence")
-      adapter = FixtureApp.start(evidence_directory: evidence)
+      adapter = FixtureApp.start([evidence_directory: evidence] ++ fixture)
       effect = %{env: %{}, arguments: ["--page", "{value}"], route: nil}
       none = %{env: %{}, arguments: [], route: nil}
 
@@ -219,13 +234,51 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}], products: [product]}
       options = [manifest: manifest, workspace: ctx.workspace, evidence_directory: evidence, open_session: open_session]
-      {:ok, sessions} = UiSessions.start_link(options)
+      {:ok, sessions} = UiSessions.start_link([wait_poll_ms: 10, redraw_wait_ms: 60] ++ options)
       no_base = fn _checkout, _manifest -> {:error, :no_base} end
       options = [ui_sessions: sessions, target: {1400, 900}, appearance: "dark", workspace: ctx.workspace]
       {:ok, driver} = QaStepDriver.start_link([open_base: no_base] ++ options)
+      on_exit(fn -> if Process.alive?(sessions), do: UiSessions.close(sessions) end)
+      %{adapter: adapter, sessions: sessions, launch: fn arguments -> QaStepDriver.call_tool(driver, "qa_launch_app", arguments) end}
+    end
+
+    test "an app that reads its appearance only at its launch fails by name each time it is handed on in the other one", ctx do
+      %{launch: launch} = launches_over_sessions(ctx, follows_appearance: false)
+      assert {:ok, %{"pid" => 1}} = launch.(%{"page" => "home", "appearance" => "light"})
+
+      for {appearance, pid, before} <- [{"dark", 2, "light"}, {"light", 3, "dark"}] do
+        assert {:ok, %{"pid" => ^pid, "app_failure" => why} = launched} = launch.(%{"page" => "home", "appearance" => appearance})
+        assert why =~ "Web was switched to #{appearance}, and 60 ms later its window looks as it did in #{before}"
+        refute Map.has_key?(launched, "reused")
+      end
+    end
+
+    test "what a step changed that a start does not set again has the next step's app launched anew, and its own appearance put back", ctx do
+      %{adapter: adapter, sessions: sessions, launch: launch} = launches_over_sessions(ctx)
+      page = %{"page" => "home", "appearance" => "light"}
+      assert {:ok, %{"pid" => 1}} = launch.(page)
+
+      changes = [
+        {"ui_device", %{"rotation" => "landscape"}},
+        {"ui_device", %{"font_scale" => 2}},
+        {"ui_appearance", %{"mode" => "light", "reduced_motion" => true}}
+      ]
+
+      for {{tool, change}, pid} <- Enum.with_index(changes, 2) do
+        _changed = UiSessions.call_tool(sessions, tool, change)
+        assert {:ok, %{"pid" => ^pid} = launched} = launch.(page)
+        refute Map.has_key?(launched, "reused")
+        assert {:ok, %{"pid" => ^pid, "reused" => true}} = launch.(page)
+      end
+
+      assert Enum.count(FakeAdapter.calls(adapter), &(elem(&1, 0) == "start")) == 4
+    end
+
+    test "over the pass's own sessions, the same process serves two launches until a setting differs or it ends", ctx do
+      %{adapter: adapter, launch: launched} = launches_over_sessions(ctx)
 
       launch = fn arguments ->
-        {:ok, launched} = QaStepDriver.call_tool(driver, "qa_launch_app", arguments)
+        {:ok, launched} = launched.(arguments)
         {launched["pid"], launched["reused"] == true}
       end
 
@@ -240,7 +293,6 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert launch.(%{"page" => "inbox"}) == {3, false}
       assert launch.(%{"page" => "inbox", "fresh" => true}) == {4, false}
       assert starts.() == 4
-      UiSessions.close(sessions)
     end
 
     test "what no check names is left to the app, and the start's record says so", ctx do
@@ -400,13 +452,13 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
                "new" => ["new-default-1.png"],
                "removed" => ["gone-default-1.png"],
                "same" => ["button-default-1.png"],
-               "files" => ["qa-evidence/button-hover-state-1.png", "qa-evidence/new-default-1.png"]
+               "files" => for(name <- ["button-hover-state-1.png", "new-default-1.png"], do: Path.join([ctx.root, "head-evidence", "gallery", name]))
              }
 
       checkout = ctx.workspace <> ".qa-base"
       assert_received {:checkout, ^checkout}
       assert_received {:open_base, ^checkout}
-      assert File.read!(Path.join(ctx.workspace, "qa-evidence/new-default-1.png")) == blue
+      assert File.read!(Path.join(ctx.root, "head-evidence/gallery/new-default-1.png")) == blue
 
       recorded = calls()
       # Nothing Symphony drew is kept as the pass's evidence.
@@ -545,7 +597,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         assert {:ok, %{"no_base" => told}} = QaStepDriver.call_tool(driver, "qa_gallery", %{})
         assert {:ok, %{"changed" => [], "new" => ["button-default-1.png"], "files" => [file], "no_base" => ^told}} = QaStepDriver.gallery_changes(driver)
         assert String.starts_with?(told, why)
-        assert File.exists?(Path.join(ctx.workspace, file))
+        assert File.exists?(file)
       end
     end
 
@@ -699,7 +751,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert detail =~ "1 of the base's #{words}"
 
       # Nor is one that could not be kept as evidence.
-      kept = Path.join([ctx.workspace, "qa-evidence", "a-default-1.png"])
+      kept = Path.join([ctx.root, "head-evidence", "gallery", "a-default-1.png"])
       File.rm_rf!(kept)
       File.mkdir_p!(kept)
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = compared.(head, base)

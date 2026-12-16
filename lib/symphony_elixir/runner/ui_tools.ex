@@ -31,8 +31,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   `ui_wait_for`, `ui_measure` and `ui_write_workspace_file` are the runner's own: built from `find` and `read`
   and file writes, every wait bounded here. So is `ui_keep_file`, which keeps a file the agent wrote
-  in the workspace or under `$TMPDIR` (a command-line transcript, say) as the pass's evidence, as a
-  picture or a report, by the path it answers. `ui_upload` reads the workspace files
+  in the pass's evidence folder, the workspace or under `$TMPDIR` (a command-line transcript, say) as the pass's evidence, as a
+  picture or a report, by the path it answers. `ui_write_workspace_file` writes in the evidence folder
+  (`SymphonyElixir.Runner.QaEvidence`), never in the clone. `ui_upload` reads the files of both
   they hand the app here, as `SymphonyElixir.WorkspaceFile` checks them (a regular file of at most
   1 MB, with no symlink on the way and no other hard link, read through one descriptor), and send
   their bytes and MIME type, as the adapter may run on another host.
@@ -64,9 +65,10 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   require Logger
 
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
-  alias SymphonyElixir.Runner.{AppEnvironment, UiPictureTarget, UiRedraw}
+  alias SymphonyElixir.Runner.{AppEnvironment, QaEvidence, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol, Session}
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceFile
@@ -161,16 +163,19 @@ defmodule SymphonyElixir.Runner.UiTools do
   @typedoc """
   What the pass keeps as evidence (`SymphonyElixir.PhaseSteps.RemoteSink.keep_ui_evidence/2`): a
   `picture`, a `tree` or a `report` file, the `gaps` list so far, an environment `fault`,
-  or a `note` the ticket should hold that is no fault.
+  or a `note` the ticket should hold that is no fault. A file the adapter wrote on its host that did
+  not come back is `lost`, with why.
   """
   @type evidence :: %{
           required(:kind) => :picture | :tree | :report | :gaps | :fault | :note,
           required(:label) => String.t(),
           optional(:path) => Path.t(),
+          optional(:lost) => String.t(),
           optional(:bytes) => binary()
         }
 
   defstruct manifest: nil,
+            host: nil,
             subjects: [],
             workspace: nil,
             evidence_directory: nil,
@@ -185,6 +190,9 @@ defmodule SymphonyElixir.Runner.UiTools do
             redraw_wait_ms: @redraw_wait_ms,
             sessions: %{},
             windows: %{},
+            appearances: %{},
+            altered: %{},
+            earlier_logs: %{},
             current: nil,
             primary: nil,
             environments: %{},
@@ -201,7 +209,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   @type t :: %__MODULE__{}
 
   @doc """
-  The pass's state. Options: `manifest` (`t:SymphonyElixir.RepoManifest.t/0`), `workspace`,
+  The pass's state. Options: `manifest` (`t:SymphonyElixir.RepoManifest.t/0`), `host` (the platform
+  the pass is on, `SymphonyElixir.MachinePlatform`, this machine's by default), `workspace`,
   `evidence_directory` (where adapters write pictures and the app environment its logs),
   `open_session` (`Product.t() -> opened()`, `SymphonyElixir.Runner.UiSessions.open_session/2`),
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
@@ -223,6 +232,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     %__MODULE__{
       manifest: Keyword.fetch!(options, :manifest),
+      host: Keyword.get_lazy(options, :host, &MachinePlatform.current/0),
       subjects: Keyword.get(options, :subjects, []),
       workspace: workspace,
       evidence_directory: evidence_directory,
@@ -241,10 +251,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   @doc """
   The QA tools, as MCP tool specs. The pictures and reports the adapters write are paths relative
   to the pass's `evidence_directory`, which the descriptions of `ui_look` and `ui_sample` name, so
-  the agent can read them.
+  the agent can read them, as do those of the tools that write, keep or send a file of it.
   """
   @spec tools(Path.t()) :: [map()]
-  def tools(evidence_directory), do: for(name <- @tool_names, do: name |> tool_spec() |> name_evidence_directory(evidence_directory))
+  def tools(evidence_directory) do
+    for name <- @tool_names do
+      name |> tool_spec() |> name_evidence_directory(evidence_directory) |> QaEvidence.fill_prompt(evidence_directory)
+    end
+  end
 
   defp name_evidence_directory(%{"name" => name} = spec, directory) when name in ["ui_look", "ui_sample"],
     do: Map.update!(spec, "description", &(&1 <> " Its file is a path relative to #{directory}: read #{directory}/<path>."))
@@ -470,6 +484,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     timeout_ms = if arguments["follow_update"], do: (arguments["wait_seconds"] || @follow_wait_default_s) * 1_000 + @follow_slack_ms
 
     on_current(state, "ui_relaunch", Protocol.asked_variants("relaunch", arguments), fn entry, state ->
+      # The app's own log begins again with it.
+      state = %{state | earlier_logs: Map.new(state.earlier_logs, fn {name, logs} -> {name, if(name == entry.product.name, do: %{logs | entries: 0}, else: logs)} end)}
       state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry) |> sized_again(entry)
     end)
   end
@@ -500,7 +516,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_open", %{"route" => route}, state) when is_binary(route) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      entry -> on_session(%{state | current: state.primary}, entry, "ui_open", [], &request(&2, &1, "open", %{"location" => route}))
+      entry -> on_session(state, entry, "ui_open", [], &open_route(&2, &1, route))
     end
   end
 
@@ -530,7 +546,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_logs", _arguments, state) do
     on_current(state, "ui_logs", [], fn entry, state ->
       case request(state, entry, "logs", %{}) do
-        {{:ok, %{"entries" => entries}}, state} -> {{:ok, %{"entries" => entries ++ environment_log_entries(state)}}, state}
+        {{:ok, %{"entries" => entries}}, state} -> {{:ok, %{"entries" => this_starts_logs(state, entry, entries)}}, state}
         other -> other
       end
     end)
@@ -651,6 +667,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {:ok, product} <- primary_product(arguments, state),
          {:ok, picks, launch} <- launch_settings(state, product, arguments),
          {:ok, window} <- opening.(product, arguments, picks),
+         :ok <- as_launched(state, product),
          {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch, window}) do
       %{state | primary: product.name, current: product.name} |> open_at(entry, result, window) |> made_ready(entry, picks)
     else
@@ -658,6 +675,23 @@ defmodule SymphonyElixir.Runner.UiTools do
       {:halt, body, state} -> {body, state}
     end
   end
+
+  # A running app the pass changed in what a start does not set again (its size and its light or dark it
+  # does) is not the one a launch gives: it is started anew, which sets all of it.
+  defp as_launched(state, %{name: name}) do
+    change = state.altered[name]
+
+    # A build installed over it has its own words (`start_session/4`).
+    if change == nil or state.sessions[name] == nil or name in state.installed,
+      do: :ok,
+      else: {:error, "app_running", "#{name} is running with #{change} since its launch: stop it with ui_stop_app, then start it"}
+  end
+
+  defp altered(state, name, change), do: %{state | altered: Map.put(state.altered, name, change)}
+
+  defp altered_by(state, %{product: %{name: name}}, "device", _arguments), do: altered(state, name, "its device's rotation or font scale changed")
+  defp altered_by(state, %{product: %{name: name}}, "appearance", %{"reduced_motion" => _asked}), do: altered(state, name, "reduced motion changed")
+  defp altered_by(state, _entry, _method, _arguments), do: state
 
   # How whoever starts the app opens it: the size of its window, when it has one of its own, and the
   # appearance, when it declares one. Neither has a default, so a call without is refused before
@@ -789,12 +823,12 @@ defmodule SymphonyElixir.Runner.UiTools do
   # The appearance is the platform's own switch (the desktop's setting, the browser's colour scheme,
   # the device's night mode), and the app goes on running. The answer waits until the app has drawn it:
   # its window's picture is another one, and then holds still. One that stays as it was does not follow
-  # the system, and the call fails saying so.
+  # the system: the platform is put back, so a second call looks again, and the call fails saying so.
   defp set_appearance(state, entry, action, picture) do
     with {{:ok, before}, state} <- window_picture(state, entry),
          {{:ok, result}, state} <- act(state, entry, "appearance", action, nil),
          {:ok, state} <- redrawn(state, entry, before, result) do
-      answer = {{:ok, result}, state}
+      answer = {{:ok, result}, now_in(state, entry.product, result["mode"])}
       if picture, do: with_view(answer, entry, picture), else: answer
     end
   end
@@ -802,9 +836,27 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp redrawn(state, _entry, _before, %{"mode" => mode, "was" => mode}), do: {:ok, state}
 
   defp redrawn(state, entry, before, result) do
-    with {{:ok, before}, state} <- compared(state, entry, before, []) do
-      await_redraw(state, entry, {before, before, result}, System.monotonic_time(:millisecond) + state.redraw_wait_ms)
+    with {{:ok, before}, state} <- compared(state, entry, before, []),
+         deadline = System.monotonic_time(:millisecond) + state.redraw_wait_ms,
+         {:ok, state} <- await_redraw(state, entry, {before, before, result}, deadline) do
+      {:ok, state}
+    else
+      {failed, state} -> put_appearance_back(state, entry, result["was"], failed)
     end
+  end
+
+  defp put_appearance_back(state, entry, was, failed) do
+    case {failed, request(state, entry, "appearance", %{"mode" => was})} do
+      {{:error, code, detail}, {{:ok, _put_back}, state}} -> {{:error, code, "#{detail} It was put back to #{was}."}, state}
+      {{:error, code, detail}, {{:error, _code, why}, state}} -> {{:error, code, "#{detail} It could not be put back to #{was}: #{why}"}, state}
+      {{:error, _code, _detail}, {fault_or_gap, state}} -> {fault_or_gap, state}
+      {fault_or_gap, {_put_back, state}} -> {fault_or_gap, state}
+    end
+  end
+
+  defp await_redraw_after_wait(state, entry, pictures, deadline) do
+    Process.sleep(state.wait_poll_ms)
+    await_redraw(state, entry, pictures, deadline)
   end
 
   defp await_redraw(state, entry, {before, last, result}, deadline) do
@@ -817,7 +869,7 @@ defmodule SymphonyElixir.Runner.UiTools do
       cond do
         redrawn? and not UiRedraw.differ?(last, now) -> {:ok, state}
         late? -> {{:error, "app_not_redrawn", not_redrawn(state, entry, result, redrawn?)}, state}
-        true -> Process.sleep(state.wait_poll_ms) && await_redraw(state, entry, {before, now, result}, deadline)
+        true -> await_redraw_after_wait(state, entry, {before, now, result}, deadline)
       end
     end
   end
@@ -831,14 +883,38 @@ defmodule SymphonyElixir.Runner.UiTools do
     "#{entry.product.name} was switched to #{mode}, and #{state.redraw_wait_ms} ms later #{what}."
   end
 
+  # The route is the primary app's. Coming back to it from another product's catalog, which the same
+  # platform may show in another appearance, it is brought forward and put in its own first. Failing
+  # that, the other product stays the current one, so a later call tries again.
+  defp open_route(state, entry, route) do
+    back? = state.current != state.primary
+    forward = if back?, do: sized_again({{:ok, %{}}, state}, entry), else: {{:ok, %{}}, state}
+
+    with {{:ok, _size}, state} <- forward,
+         {{:ok, _switched}, state} <- in_appearance(state, entry, back? && appearance_of(state, entry.product).now) do
+      request(%{state | current: state.primary}, entry, "open", %{"location" => route})
+    end
+  end
+
+  # Each product's appearance: the one it was launched in and the one it is in now, nil when neither
+  # whoever opened it nor its platform said.
+  defp appearance_of(state, product), do: Map.get(state.appearances, product.name, %{at_launch: nil, now: nil})
+
+  defp launched_in(state, product, mode), do: %{state | appearances: Map.put(state.appearances, product.name, %{at_launch: mode, now: mode})}
+
+  defp now_in(state, product, mode), do: %{state | appearances: Map.put(state.appearances, product.name, %{appearance_of(state, product) | now: mode})}
+
   # The app's window now, as its picture's bytes, for a comparison: never kept as evidence.
   defp window_picture(state, entry) do
     with {{:ok, %{"picture" => picture}}, state} <- request(state, entry, "look", %{"target" => "window", "depth" => 1}) do
       path = Path.join(state.evidence_directory, picture)
       bring_back(entry, path, picture)
 
-      case File.read(path) do
-        {:ok, bytes} -> File.rm(path) && {{:ok, bytes}, state}
+      picture_read = File.read(path)
+      _removed = File.rm(path)
+
+      case picture_read do
+        {:ok, bytes} -> {{:ok, bytes}, state}
         {:error, reason} -> unreadable_picture(state, entry, reason)
       end
     end
@@ -878,7 +954,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         acted = state |> request(entry, method, params) |> keep_report(entry),
+         acted = state |> altered_by(entry, method, arguments) |> request(entry, method, params) |> keep_report(entry),
          {{:ok, result}, state} <- after_action(acted, entry, method) do
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
@@ -1127,19 +1203,29 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # A reused app was opened at its window's size first, which brings it to the front: then it is in the
-  # appearance asked for, and what it asked its server for before this start is left behind, so
-  # `ui_requests` answers this start's alone.
+  # appearance asked for, else the one it was launched in, and what it asked its server for before
+  # this start is left behind, so `ui_requests` answers this start's alone, as `ui_logs` does.
   defp made_ready({{:ok, %{"reused" => true} = result}, state}, entry, picks) do
-    with {{:ok, _switched}, state} <- in_appearance(state, entry, picks["appearance"]),
-         {{:ok, _earlier}, state} <- take_requests(state, entry) do
+    appearance = picks["appearance"] || appearance_of(state, entry.product).at_launch
+
+    with {{:ok, _switched}, state} <- in_appearance(state, entry, appearance),
+         {{:ok, _earlier}, state} <- take_requests(state, entry),
+         {{:ok, _left}, state} <- leave_earlier_logs(state, entry) do
       {{:ok, result}, state}
     end
   end
 
   defp made_ready(answer, _entry, _picks), do: answer
 
-  defp in_appearance(state, _entry, nil), do: {{:ok, %{}}, state}
-  defp in_appearance(state, entry, mode), do: set_appearance(state, entry, %{"mode" => mode}, nil)
+  defp in_appearance(state, _entry, none) when none in [nil, false], do: {{:ok, %{}}, state}
+
+  defp in_appearance(state, entry, mode) do
+    case Capabilities.status(entry.capabilities, "ui_appearance") do
+      # No one switched it, so it is in the one it was launched in.
+      {:unsupported, _reason} -> {{:ok, %{}}, state}
+      _switched -> set_appearance(state, entry, %{"mode" => mode}, nil)
+    end
+  end
 
   defp take_requests(state, %{product: product} = entry) do
     kept? = product.platform == :web or match?(%{"request_logs" => [_log | _logs]}, product.ui && product.ui.target[:qa_root])
@@ -1148,9 +1234,19 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch, window}) do
     target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
-    state = %{state | launched: Map.put(state.launched, product.name, launched_as(state, product, picks))}
+
+    state = %{
+      state
+      | launched: Map.put(state.launched, product.name, launched_as(state, product, picks)),
+        altered: Map.delete(state.altered, product.name),
+        earlier_logs: Map.delete(state.earlier_logs, product.name)
+    }
+
     params = %{"target" => target} |> put_present("window", window_params(window)) |> put_present("appearance", picks["appearance"])
-    state |> request(entry, "start", params) |> continue_with(entry)
+
+    with {:ok, entry, result, state} <- state |> request(entry, "start", params) |> continue_with(entry) do
+      {:ok, entry, result, launched_in(state, product, picks["appearance"] || result["appearance"])}
+    end
   end
 
   defp window_params(nil), do: nil
@@ -1324,13 +1420,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp desktop_environment(_state, _product), do: nil
 
   defp workspace_value(state, value) do
-    with {:ok, relative} <- workspace_path(value, "value"),
-         path = Path.join(state.workspace, relative),
-         true <- File.exists?(path) do
-      path
-    else
-      _not_a_workspace_path -> value
-    end
+    path = Path.join(state.workspace, value)
+    in_workspace? = value != "" and Path.type(value) == :relative and ".." not in Path.split(value)
+    if in_workspace? and File.exists?(path), do: path, else: value
   end
 
   defp build_artifacts(state, %{app: %{builds: builds}}) do
@@ -1546,13 +1638,13 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp catalog_not_chosen(state, _primary, _tool, {:error, code, detail}), do: {{:error, code, detail}, state}
 
   defp open_catalog_entry(%{} = state, %{product: %{name: name}} = primary, %{product: catalog_name}, opened) when catalog_name in [nil, name],
-    do: on_session(%{state | current: name}, primary, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, opened))
+    do: on_session(%{state | current: name}, primary, "ui_open", ["ui_open.catalog"], &open_entry_at_size(altered(&2, name, "a catalog entry opened in it"), &1, opened))
 
   defp open_catalog_entry(state, primary, %{product: catalog_name} = catalog, opened), do: open_catalog_product(state, primary, catalog_name, catalog, opened)
 
   defp open_entry_at_size(state, entry, {entry_params, size}) do
     case request(state, entry, "open", entry_params) do
-      {{:ok, opened}, state} -> open_at(state, entry, opened, size)
+      {{:ok, opened}, state} -> state |> now_in(entry.product, entry_params["appearance"]) |> open_at(entry, opened, size)
       failed -> failed
     end
   end
@@ -1576,11 +1668,12 @@ defmodule SymphonyElixir.Runner.UiTools do
       else: {:error, "cross_host", "#{other.name} runs on a #{other_host} host and this pass on a #{primary_host} one: a pass does not span hosts."}
   end
 
+  # A product whose app names no host, and that is no desktop app, runs on the one the pass is on.
   defp host(state, product) do
     cond do
       product.app && product.app.host -> product.app.host
       AppEnvironment.desktop_app?(product) -> :macos
-      true -> RepoManifest.host_kind(state.manifest)
+      true -> state.host
     end
   end
 
@@ -1649,14 +1742,16 @@ defmodule SymphonyElixir.Runner.UiTools do
   # on the host is brought into the directory first.
   defp keep_file(state, entry, kind, relative) do
     path = Path.join(state.evidence_directory, relative)
-    bring_back(entry, path, relative)
-    keep(state, %{kind: kind, label: relative, path: path})
+    file = %{kind: kind, label: relative, path: path}
+
+    case bring_back(entry, path, relative) do
+      :ok -> keep(state, file)
+      {:error, why} -> keep(state, Map.put(file, :lost, why))
+    end
   end
 
-  defp bring_back(%{fetch_evidence: fetch}, path, relative) do
-    unless File.exists?(path), do: fetch_to(path, fetch, relative)
-    :ok
-  end
+  # An error says why the file is not here, for the ticket to tell.
+  defp bring_back(%{fetch_evidence: fetch}, path, relative), do: if(File.exists?(path), do: :ok, else: fetch_to(path, fetch, relative))
 
   defp bring_back(_entry, _path, _relative), do: :ok
 
@@ -1666,18 +1761,20 @@ defmodule SymphonyElixir.Runner.UiTools do
       File.mkdir_p!(Path.dirname(path))
       File.write!(path, contents)
     else
-      refused -> Logger.warning("A file the UI adapter wrote on the host was not brought back: file=#{relative} reason=#{inspect(refused)}")
+      refused ->
+        Logger.warning("A file the UI adapter wrote on the host was not brought back: file=#{relative} reason=#{inspect(refused)}")
+        {:error, "it was not brought back from the host: #{inspect(refused)}"}
     end
   end
 
   defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
 
-  # A file the agent wrote, inside the workspace or `$TMPDIR` and at most `@kept_file_max_bytes`,
-  # kept as a picture (by its extension) or a report, labelled by its path in the workspace (else
-  # its name under `$TMPDIR`). The read is `WorkspaceFile`'s: one descriptor, no link followed, no
+  # A file the agent wrote, inside the evidence folder, the workspace or `$TMPDIR` and at most
+  # `@kept_file_max_bytes`, kept as a picture (by its extension) or a report, labelled by its path in
+  # the one of them that holds it. The read is `WorkspaceFile`'s: one descriptor, no link followed, no
   # other hard link, a regular file within the limit.
   defp keep_agent_file(state, path) do
-    with {:ok, label, root} <- agent_file(state.workspace, path),
+    with {:ok, label, root} <- agent_file(state, path),
          {:ok, %{bytes: bytes}} <- WorkspaceFile.read(root, label, @kept_file_max_bytes, "path") do
       kind = if String.downcase(Path.extname(label)) in @picture_extensions, do: :picture, else: :report
       {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: bytes})}
@@ -1687,19 +1784,25 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # A file under the workspace or $TMPDIR, reached through no symbolic link below that root: a link
-  # would let the path name a file outside both while it reads as inside.
-  defp agent_file(workspace, path) do
-    absolute = Path.expand(path, workspace)
-
-    case Enum.find([Path.expand(workspace), Path.expand(System.tmp_dir!())], &inside?(absolute, &1)) do
+  # A file under the evidence folder, the workspace or $TMPDIR, reached through no symbolic link below
+  # that root: a link would let the path name a file outside them while it reads as inside.
+  defp agent_file(state, path) do
+    case rooted(path, [state.evidence_directory, state.workspace, System.tmp_dir!()], state) do
       nil ->
-        {:error, "#{path} is outside the workspace and $TMPDIR"}
+        {:error, "#{path} is outside the workspace, $TMPDIR and the pass's evidence folder"}
 
-      root ->
-        label = Path.relative_to(absolute, root)
+      {label, root} ->
         if linked?(root, Path.split(label)), do: {:error, "#{path} goes through a symbolic link"}, else: {:ok, label, root}
     end
+  end
+
+  # `path` as a path in the first of `roots` that holds it, with that root. A relative one is the
+  # evidence folder's file when it has it, else the workspace's.
+  defp rooted(path, roots, state) do
+    in_folder = Path.expand(path, state.evidence_directory)
+    absolute = if File.exists?(in_folder), do: in_folder, else: Path.expand(path, state.workspace)
+    root = roots |> Enum.map(&Path.expand/1) |> Enum.find(&inside?(absolute, &1))
+    if root, do: {Path.relative_to(absolute, root), root}
   end
 
   defp inside?(path, directory), do: String.starts_with?(path, directory <> "/")
@@ -1734,10 +1837,32 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp environment_of(state, name), do: state.environments |> Map.get(name) |> List.wrap()
 
-  defp environment_log_entries(state) do
-    for environment <- Map.values(state.environments),
-        {product, line} <- AppEnvironment.log_lines(environment, @log_lines),
-        do: %{"level" => "info", "text" => line, "source" => "app:#{product}"}
+  # What the app and its environment logged since the last `ui_start_app`: what a reused app logged
+  # before it is an earlier step's (`leave_earlier_logs/2`).
+  defp this_starts_logs(state, %{product: %{name: name}}, entries) do
+    earlier = Map.get(state.earlier_logs, name, %{entries: 0, lines: %{}})
+
+    environment =
+      for environment <- Map.values(state.environments),
+          {product, line} <- AppEnvironment.log_lines(environment, @log_lines, earlier.lines),
+          do: %{"level" => "info", "text" => line, "source" => "app:#{product}"}
+
+    Enum.drop(entries, earlier.entries) ++ environment
+  end
+
+  defp leave_earlier_logs(state, %{product: %{name: name}} = entry) do
+    lines = state.environments |> Map.values() |> Enum.map(&AppEnvironment.log_line_counts/1) |> Enum.reduce(%{}, &Map.merge/2)
+
+    with {{:ok, %{"entries" => entries}}, state} <- logged(state, entry) do
+      {{:ok, %{}}, %{state | earlier_logs: Map.put(state.earlier_logs, name, %{entries: length(entries), lines: lines})}}
+    end
+  end
+
+  defp logged(state, entry) do
+    case Capabilities.status(entry.capabilities, "ui_logs") do
+      {:unsupported, _reason} -> {{:ok, %{"entries" => []}}, state}
+      _logs -> request(state, entry, "logs", %{})
+    end
   end
 
   # The build (and the feed's build, when asked) is made once per tree, then installed.
@@ -1892,11 +2017,13 @@ defmodule SymphonyElixir.Runner.UiTools do
     }
   end
 
+  # The file is the pass's, so it goes to its evidence folder, never to the clone, and is answered by
+  # its whole path, which the app opens.
   defp write_workspace_file(state, arguments) do
-    with {:ok, path} <- workspace_path(arguments["path"], "path"),
+    with {:ok, path} <- evidence_path(state, arguments["path"]),
          {:ok, contents} <- workspace_file_contents(state, arguments),
-         :ok <- File.mkdir_p(Path.dirname(Path.join(state.workspace, path))),
-         :ok <- File.write(Path.join(state.workspace, path), contents) do
+         :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(path, contents) do
       {{:ok, %{"written" => path}}, state}
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -1906,16 +2033,25 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp workspace_file_contents(_state, %{"content" => content}) when is_binary(content), do: {:ok, content}
 
-  defp workspace_file_contents(state, %{"from" => from}) do
-    with {:ok, %{bytes: bytes}} <- WorkspaceFile.read(state.workspace, from, @max_file_bytes, "from"), do: {:ok, bytes}
+  defp workspace_file_contents(state, %{"from" => from}) when is_binary(from) do
+    roots = [state.evidence_directory, state.workspace, System.tmp_dir!()]
+    with {:ok, %{bytes: bytes}} <- read_from(state, from, roots), do: {:ok, bytes}
   end
 
   defp workspace_file_contents(_state, _arguments), do: {:error, "invalid_params", "ui_write_workspace_file takes content, or from: a file in the workspace"}
 
-  # A workspace file handed to the app (WorkspaceFile's checks), its bytes in base64, as the
+  # Each read through `WorkspaceFile`'s checks, in the root that holds it.
+  defp read_from(state, from, roots) do
+    case rooted(from, roots, state) do
+      nil -> {:error, "invalid_params", "from must be a path inside the workspace or the pass's evidence folder: #{from}"}
+      {path, root} -> WorkspaceFile.read(root, path, @max_file_bytes, "from")
+    end
+  end
+
+  # A file of the workspace or the evidence folder handed to the app, its bytes in base64, as the
   # adapter may run on another host, and its MIME type from its extension.
-  defp workspace_file(state, path, field) do
-    with {:ok, %{name: name, bytes: bytes}} <- WorkspaceFile.read(state.workspace, path, @max_file_bytes, field) do
+  defp workspace_file(state, path) do
+    with {:ok, %{name: name, bytes: bytes}} <- read_from(state, path, [state.evidence_directory, state.workspace]) do
       {:ok, %{name: name, content_base64: Base.encode64(bytes), mime_type: MIME.from_path(name)}}
     end
   end
@@ -1927,7 +2063,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp add_upload_file(state, path, {:ok, files}) do
-    with {:ok, file} <- workspace_file(state, path, "from"),
+    with {:ok, file} <- workspace_file(state, path),
          {:ok, name} <- device_file_name(file.name) do
       {:cont, {:ok, [%{"name" => name, "content_base64" => file.content_base64, "mime_type" => file.mime_type} | files]}}
     else
@@ -1935,13 +2071,16 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp workspace_path(path, field) when is_binary(path) and path != "" do
-    if Path.type(path) == :relative and ".." not in Path.split(path),
-      do: {:ok, path},
-      else: {:error, "invalid_params", "#{field} must be a path inside the workspace: #{path}"}
+  # Where in the evidence folder a file is written: a path in it, or its whole path.
+  defp evidence_path(state, path) when is_binary(path) and path != "" do
+    whole = Path.expand(path, state.evidence_directory)
+
+    if inside?(whole, Path.expand(state.evidence_directory)),
+      do: {:ok, whole},
+      else: {:error, "invalid_params", "path must be a path inside the pass's evidence folder: #{path}"}
   end
 
-  defp workspace_path(_path, field), do: {:error, "invalid_params", "#{field} must be a path inside the workspace"}
+  defp evidence_path(_state, _path), do: {:error, "invalid_params", "path must be a path inside the pass's evidence folder"}
 
   ## Tool specs
 
@@ -2172,7 +2311,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_keep_file",
-        "Keep a file you wrote in the workspace or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most #{div(@kept_file_max_bytes, 1_048_576)} MB. Pictures the ui_ tools take are kept already. Answers the path to name in a step's evidence.",
+        "Keep a file you wrote in {{evidence_folder}}/ or under $TMPDIR (a command-line transcript, a log, a picture) as the pass's evidence, at most #{div(@kept_file_max_bytes, 1_048_576)} MB. Pictures the ui_ tools take are kept already. Answers the path to name in a step's evidence.",
         %{"path" => %{"type" => "string"}},
         ["path"]
       )
@@ -2210,7 +2349,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_write_workspace_file",
-        "Write a file in the workspace, the app environment's root (a fixture, a seed, a file the app opens by its path): its content, or a copy of another workspace file (from).",
+        "Write a file in {{evidence_folder}}/ (a fixture, a seed, a file the app opens by its path): its content, or a copy of another workspace file (from).",
         %{
           "path" => %{"type" => "string"},
           "content" => %{"type" => "string"},
@@ -2223,10 +2362,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_upload",
-        "Give the app files you wrote in the workspace: to a file input, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
+        "Give the app files you wrote in {{evidence_folder}}/: to a file input, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
         %{
           "target" => Map.put(@target, "description", "The file input or the drop zone: a handle or a locator."),
-          "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files, relative to the workspace."}
+          "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files' paths."}
         },
         ["from"]
       )

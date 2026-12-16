@@ -51,7 +51,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   end
 
   defp session(ctx, extra \\ []) do
-    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", test_command_runner: ctx.runner, manifest: @manifest]
+    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", host: :linux, test_command_runner: ctx.runner, manifest: @manifest]
     |> Keyword.merge(extra)
   end
 

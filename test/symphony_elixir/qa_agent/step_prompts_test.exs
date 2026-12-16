@@ -74,7 +74,7 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
       assert codes == PromptTerms.codes()
     end
 
-    test "the macOS step prompts and playbook are built: every tool the runner serves is listed, and no marker is left" do
+    test "the macOS step prompts and playbook are built: every tool the runner serves is listed, and no marker but the evidence folder's is left" do
       listed = Enum.map_join(UiTools.tool_names(), ", ", &"`#{&1}`")
       playbook = Selection.playbooks(%{playbooks: %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}}) |> Enum.find(&(&1.kind == "macos_app"))
 
@@ -82,8 +82,10 @@ defmodule SymphonyElixir.QaAgent.StepPromptsTest do
         assert text =~ listed, "#{name} does not list the runner's tools"
       end
 
-      for id <- ~w(plan walk design_check review), do: refute(StepPrompts.prompt("macos_app", id) =~ "{{", id)
-      refute playbook.prompt =~ "{{"
+      # The runner fills that one.
+      left = &String.replace(&1, "{{evidence_folder}}", "")
+      for id <- ~w(plan walk design_check review), do: refute(left.(StepPrompts.prompt("macos_app", id)) =~ "{{", id)
+      refute left.(playbook.prompt) =~ "{{"
     end
   end
 end

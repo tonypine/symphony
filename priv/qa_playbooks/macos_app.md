@@ -125,7 +125,7 @@ what the step proves, and then on fixtures unless it needs the round trip:
   seeded data. A step that used both
   (a look checked on a fixture, then a move made live) names both.
 - A step whose state no committed fixture has is a finding: say so in `findings`, so a fixture is
-  committed for the next pass. Never build one under `qa-evidence/` to prove a step.
+  committed for the next pass. Never build one under `{{evidence_folder}}/` to prove a step.
 - A step that needs the round trip on a pass with no live server is {{status:unprovable}}, with that
   reason in its `details`: "needs the live server; this pass reads fixtures only". Never prove it
   from a fixture. On a stepped pass Symphony marks such a step itself before any session (from its
@@ -148,7 +148,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   target (one appearance, one window size) and another appearance or size only when its own ticket
   is about it, whatever an entry below names.
 - **Update fixtures:** for an update's state in the Symphony window, pass a committed fixture as
-  `api_fixtures`, never one you build under `qa-evidence/`.
+  `api_fixtures`, never one you build under `{{evidence_folder}}/`.
   `macos/Tests/Fixtures/director-app/update-paused` has dispatch paused for an update to v9.9.9
   with two agent runs finishing, and `macos/Tests/Fixtures/director-app/update-paused-idle` has
   the same pause with nothing running. When a step needs an update state no fixture
@@ -473,7 +473,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
 - **Setup (TP-910):** pass `macos/Tests/Fixtures/director-app/setup` as `api_fixtures`. Its
   state has one error, `Team TP has no "Needs Decision" label` (**Create Label…**), and one
   warning, `symphony.yml sets auto_review.enabled, which is deprecated` (**Remove…**). Before
-  Remove, copy the fixture's `config/symphony.yml` to `qa-evidence/`, `ui_write_workspace_file` it, and type
+  Remove, copy the fixture's `config/symphony.yml` to `{{evidence_folder}}/`, `ui_write_workspace_file` it, and type
   the returned path into Settings' config field: Remove edits that file, and `symphony check`
   passes on it before and after.
   - Sidebar: **Setup** between Repos and Diagnostics with a red badge of 1; Overview's Needs
@@ -508,7 +508,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     launch, so judge the light welcome from the Component Gallery's `setup-first-launch` story in light
     alone until a launch can start from a fresh QA root (TP-1121). That a first launch without
     errors, or a later launch with errors, opens nothing is proved by `SetupOnStartTests`.
-  - Then pass `macos/Tests/Fixtures/director-app/add-repo-setup` as `api_fixtures`. Copy its `config/symphony.yml` to `qa-evidence/`, `ui_write_workspace_file` it, and type
+  - Then pass `macos/Tests/Fixtures/director-app/add-repo-setup` as `api_fixtures`. Copy its `config/symphony.yml` to `{{evidence_folder}}/`, `ui_write_workspace_file` it, and type
     the returned path into Settings' config field. Add `acme/widgets` (GitHub URL, key `widgets`),
     pick `QA Project`, and on WORKFLOW.md pick **Don't create one now**.
   - Review's **Route** line reads "Project ID p1 · team QA"; after **Connect**, the file's
@@ -587,7 +587,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
     shows and nothing is sent. **Cancel** closes the sheet.
   - Step 7: start the app with `macos/Tests/Fixtures/director-app/github-updates-add-repo`
     (instant updates on). Copy its
-    `config/symphony.yml` to `qa-evidence/`, `ui_write_workspace_file` it, type the path into Settings' config
+    `config/symphony.yml` to `{{evidence_folder}}/`, `ui_write_workspace_file` it, type the path into Settings' config
     field, then add `acme/widgets` as for Add Repo's Check setup above. The step indicator ends
     with "Instant updates" and stays on one line on every page: acme/widgets has no WORKFLOW.md, so
     the sheet has six steps, and the indicator shows the steps done by their tick alone and the

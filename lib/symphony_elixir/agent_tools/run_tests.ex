@@ -7,7 +7,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   `files` are plain paths relative to the workspace: each must be a file there, with no `..`, and a
   test file of a test runner the repository's manifest names (`manifest` in the session context,
-  `SymphonyElixir.RepoManifest`); they run as the manifest's `changed` tier. A file whose last run passed runs once per round of the run's
+  `SymphonyElixir.RepoManifest`) and its runner's `hosts` allow this machine (`host` in the context,
+  `SymphonyElixir.MachinePlatform`); they run as the manifest's `changed` tier. A file whose last run passed runs once per round of the run's
   `code` step (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of
   the step `code` this run recorded, else at the run's `run.started`. A file whose last run in the
   round failed may run again, #{@reruns_after_failure} more times, so the fix can be checked. A call
@@ -240,6 +241,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp run_changed(toolchain, files, workspace, context, opts) do
     runner_opts = [
       workspace: workspace,
+      host: Map.fetch!(context, :host),
       command_runner: Keyword.get(opts, :test_command_runner),
       report_dir: Map.get(context, :agent_tmp_dir),
       secrets: Map.get(context, :secrets),
@@ -255,7 +257,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       refusal(
         "no_test_runner",
         "No test runner of the repository's manifest runs #{Enum.join(files, ", ")} on this host. " <>
-          "run_tests looked for a `toolchain.tests` entry that takes the file (`test_files`), runs on a #{toolchain.host} host (`hosts`) and has the file under its `dir`. " <>
+          "run_tests looked for a `toolchain.tests` entry that takes the file (`test_files`), runs on a #{context.host} host (`hosts`) and has the file under its `dir`. " <>
           "The manifest's runners: #{runners(toolchain)}. Call manifest_check to see them as Symphony reads them."
       )
     else

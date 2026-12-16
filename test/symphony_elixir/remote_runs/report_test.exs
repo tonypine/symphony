@@ -336,6 +336,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         changes: %{changed: [], existing: [], tests: []},
         steps: steps,
         manifest: manifest,
+        host: :linux,
         sink: PhaseSteps.RemoteSink,
         report_buffer: buffer,
         run_api: client[:name],

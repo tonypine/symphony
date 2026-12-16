@@ -981,9 +981,8 @@ joined by `; `. The log line names the kind too (`Dispatch pause active kind=bui
   rechecks, the quit and the evidence) is one piece, with a boundary before and after it.
 - At each boundary the pass keeps where it stands in the run store: its list as walked so far, the
   step it goes on at, each finished step's result and answer (the plan, the walk results, the design
-  check), its sessions and tokens, and a copy of the evidence under `qa-evidence/`, kept beside the
-  worktree. A new pass of the ticket on the same commit and list, whose last run Symphony's restart
-  ended (an update's restart in every mode, a plain Restart, Update Now Anyway), goes on at that
+  check), its sessions and tokens; its evidence folder is the ticket's, so it stays. A new pass of
+  the ticket on the same commit and list, whose last run Symphony's restart ended (an update's restart in every mode, a plain Restart, Update Now Anyway), goes on at that
   step with those results and evidence, and its findings ledger is the ticket's as before; no step
   that ended is walked again. The app under test was gone with its QA session, so when the next step
   drives it the build and launch steps run again first. A step a person interrupted mid-way with
@@ -1072,20 +1071,24 @@ made in a task the orchestrator does not wait for, and the event keeps the time 
 transcript the store refuses (over the size cap, not JSON lines, gone) leaves the event without
 one, logged once; the run still records exactly one `run.ended`.
 
-On a host a pass works in the ticket's own clone, which keeps `qa-evidence/` after it. That folder is
-Symphony's, never the ticket's work: every run MUST have the clone's git ignore it before its first
-step, so no commit or push takes it and no fact of the run's end counts it, and a pass
-of any kind MUST start with it cleared of all but the files the repository tracks there, so nothing of
-an earlier pass is its evidence; only a pass that resumes a lost runner's agent session keeps it.
+On a host a pass works in the ticket's own clone, and writes nothing there. Every file of it (the
+pictures and reports of the QA tools, the Gallery pictures to judge, what its agents write, the files
+the app is given to open) goes to the pass's evidence folder, one per ticket, beside the clone in the
+sandbox user's home, where the sandbox user, the agent's own tools and, on a macOS host, the desktop
+user's app reach it. The prompts name the folder by a placeholder the runner fills. A pass starts with
+it empty; only a pass that goes on after a lost or restarted run keeps it. The folder MUST be removed
+when the pass ended, once its files are on the ticket; a run that was stopped or lost, or that a usage
+limit ended, leaves it for the pass that goes on.
 
-A QA pass keeps its files and records what it found. Before its worktree is removed, every regular
-file it wrote under `qa-evidence/` is copied into the artifact store (`screenshot` for PNG and JPEG,
-otherwise `log`, `report` or `file`; a symlink is never followed), with each file it uploaded with
-`linear_attach_file` (the upload's URL kept as the artifact's `linear_url` projection) and, for a
-Claude Code session, its transcript, located as for a `run.ended` with the worktree as the working
-directory. A file the store refuses (a symlink, one over the size cap) is skipped and logged. A step's
-or finding's evidence entry names an artifact when it is a `qa-evidence/` path the pass kept or a
-Linear URL of a file it uploaded; any other entry (a CI run's URL) names none and stays as written.
+A QA pass keeps its files and records what it found. The picture, tree and report of each QA tool are
+put in the artifact store as they are made, and every file an answer or the verdict names as evidence
+before the folder goes, with each file it uploaded with `linear_attach_file` (the upload's URL kept as
+the artifact's `linear_url` projection) and, for a Claude Code session, its transcript, located as for
+a `run.ended` with the clone as the working directory. A file that could not be kept (gone, a symlink,
+one over the size cap, one that did not come back from the host) is named on the ticket with why. A
+step's or finding's evidence entry names an artifact when it is the path the pass kept a file under
+(by its path in the folder; a pass of an earlier build named it by a `qa-evidence/` path) or a Linear
+URL of a file it uploaded; any other entry (a CI run's URL) names none and stays as written.
 Before the pass's `verdict.recorded`, whatever its outcome, the QA run (`agent`, run kind `qa`)
 writes one `evidence` per step that cites evidence, captioned `<step>: <status>` with the artifacts
 its entries name and the step's answer as its `result` (its `status` and, as `actual`, what QA saw), and one for the transcript, captioned "QA session transcript", keyed
@@ -2517,7 +2520,8 @@ say an app is closed when no one looked. An app still running MUST keep the host
 job until it is gone, one that starts again under another pid each time it is ended included; meanwhile the host MUST NOT
 offer its desktop to placement. A launchd job of the desktop user that was not loaded when the pass took the desktop MUST be
 unloaded at its end, and no other: one that was loaded then, or whose take is not known, is left wherever it is from. What an adapter started MUST be found by a mark of its session in its environment, never by its name; an
-app in an emulator, which stays, is ended and asked for on its device. A pass whose runner is gone before it asked (a
+app in an emulator, which stays, is ended and asked for on its device. The desktop's appearance a pass changed MUST be put back and
+checked at the pass's end and at the agent's start, and one that is not MUST be said and keep the desktop as an app does. A pass whose runner is gone before it asked (a
 cancelled run, a runner that crashed) MUST be ended and checked the same way by its host, of either kind, which reports what
 still runs, was not checked or is gone since (`unclosed_passes`), by the pass's name after its agent started again too: Symphony
 notes each on the ticket of the pass's run, says gone only when the host does, and the host's `status` reads `Desktop held: …`
@@ -3583,7 +3587,9 @@ recorded under the QA run's `run_id`. Its machine steps run the QA pass's own co
 them. Its agent steps are turns with the QA tool scope, each ending with its answer file. Each
 agent step that drives the app MUST get an app in its walkthrough step's plan setting when it has one:
 the one that runs when it is on the same build in the same launch settings (its window's size and its
-appearance are changed as it runs), else a launch of its own. A step that does not pass on an app an earlier
+appearance are changed as it runs) and no step changed what neither sets again (rotation, font scale, reduced
+motion, a catalog entry opened in it), else a launch of its own. An app that does not draw the appearance it
+is switched to as it runs MUST be recorded as a failure, on the ticket and for the review, whatever its fresh launch shows. A step that does not pass on an app an earlier
 step drove MUST run once more on a fresh launch, whose answer counts, and both runs MUST be on the ticket.
 Its prompt MUST name only the PID of an app running when it starts. The plan
 MUST brief every walkthrough step the pass walks, else it is refused and asked again. The `review`

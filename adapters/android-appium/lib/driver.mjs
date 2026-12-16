@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
+import { createNightMode } from "./night_mode.mjs";
 import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -85,14 +86,13 @@ function fingerPath(point, distance, size, screen) {
   return { ...across, [start]: from, [size]: Math.max(1, to - from) };
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS, appEndMs = APP_END_MS, stage = (line) => process.stderr.write(`${line}\n`) }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS, appEndMs = APP_END_MS }) {
   let density = null;
   let browser = null;
   let emulator = null;
   let target = null;
   let pid = null;
-  // The emulator's night mode at the first start (putNightModeBack).
-  let nightFound = null;
+  const nightMode = createNightMode((args) => host.deviceShell(emulator, args));
   let stops = 0;
   let generation = 0;
   // What each handle of the view stands for: an element id, or a look's node until its first use.
@@ -364,6 +364,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     if (ending) await Promise.race([ending.deleteSession().catch(() => {}), pause(SESSION_END_MS)]);
   }
 
+  // Ends the app and puts the night mode back, each whatever becomes of the other: what failed, as one
+  // error, else null.
+  async function notEnded() {
+    const failed = [];
+    await endApp().catch((error) => failed.push(error));
+    if (emulator) await nightMode.restore().catch((error) => failed.push(error));
+    if (failed.length < 2) return failed[0] ?? null;
+    return new AdapterError(failed[0].code ?? "adapter_fault", failed.map((error) => error.detail ?? error.message).join("; "));
+  }
+
   // Stops the app and waits until its process is gone: one that stays is an error naming it.
   async function endApp() {
     pid = null;
@@ -381,28 +391,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   async function resetDevice() {
     await host.deviceShell(emulator, ["settings", "put", "system", "user_rotation", "0"]);
     await host.deviceShell(emulator, ["settings", "put", "system", "font_scale", "1.0"]);
-  }
-
-  // Light or dark is the emulator's night mode: the one it had at the first start is put back when the
-  // app stops, and checked.
-  async function nightMode() {
-    const answer = String(await host.deviceShell(emulator, ["cmd", "uimode", "night"]));
-    const night = /Night mode: (\w+)/.exec(answer)?.[1];
-    if (!night) throw new AdapterError("environment_fault", `the emulator did not tell its night mode: ${answer.trim()}`);
-    return night;
-  }
-
-  async function switchAppearance(mode) {
-    const was = (await nightMode()) === "yes" ? "dark" : "light";
-    if (was !== mode) await host.deviceShell(emulator, ["cmd", "uimode", "night", mode === "dark" ? "yes" : "no"]);
-    return was;
-  }
-
-  async function putNightModeBack() {
-    if (!nightFound || (await nightMode()) === nightFound) return;
-    await host.deviceShell(emulator, ["cmd", "uimode", "night", nightFound]);
-    const now = await nightMode();
-    if (now !== nightFound) throw new AdapterError("environment_fault", `the emulator's night mode was not put back to ${nightFound}: it is still ${now}`);
   }
 
   async function findPid() {
@@ -536,8 +524,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       emulator = started.emulator;
       present ??= new Set([...(await host.installedPackages(emulator))].map(host.packageOfLine));
       await resetDevice();
-      nightFound ??= await nightMode();
-      await switchAppearance(appearance);
+      await nightMode.switchTo(appearance);
       if (target.app_path && installedFrom !== target.app_path) {
         await installArtifact(target.app_path);
         installedFrom = target.app_path;
@@ -585,17 +572,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       await findPid();
       newView();
       await settled();
-      return { state: "running" };
+      return { state: "running", appearance };
     },
 
     async stop() {
       stops += 1;
-      try {
-        await endApp();
-      } finally {
-        await endSession();
-      }
-      await putNightModeBack();
+      const left = await notEnded();
+      await endSession();
+      if (left) throw left;
       return { state: "stopped" };
     },
 
@@ -738,7 +722,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
     async appearance({ mode }) {
       await running();
-      const was = await switchAppearance(mode);
+      const was = await nightMode.switchTo(mode);
       newView();
       await settled();
       return { mode, was };
@@ -778,9 +762,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     },
 
     // The session's installs leave with it: the apps it installed that the emulator did not hold
-    // when it started are uninstalled, and the files it put into Downloads are removed.
+    // when it started are uninstalled, and the files it put into Downloads are removed. What did not end,
+    // or was not put back, is said once the rest is closed.
     async close() {
-      await endApp().catch((error) => stage(`close: ${error.message}`));
+      const left = await notEnded();
       await endSession();
       if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
       if (emulator && downloads.size > 0) await host.removeDownloads(emulator, [...downloads]);
@@ -790,6 +775,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       await servers.stop();
       // Read last, once Appium is down: reading the log drives nothing on the device.
       if (emulator && logsDirectory) await host.keepDeviceLog(emulator, join(logsDirectory, "logcat.log")).catch(() => {});
+      if (left) throw left;
     },
   };
 }

@@ -486,22 +486,6 @@ defmodule SymphonyElixir.UiAdapterConformance do
     end
   end
 
-  # The process of the app that shows the catalog entry `opened`, in its appearance: the fixture's texts tell.
-  defp shown_by(session, test_id, opened) do
-    text = fn id ->
-      %{"elements" => [element | _rest]} = call!(session, "find", %{"test_id" => id})
-      "#{element["value"]} #{element["name"]}"
-    end
-
-    entry = "#{opened["component"]} #{opened["state"]}"
-    assert text.(test_id) =~ entry, "the app shows #{text.(test_id)}, not #{entry}"
-    said = text.("appearance")
-    shown = if said =~ "appearance=NSAppearanceNameDarkAqua", do: "dark", else: "light"
-    assert shown == opened["appearance"], "#{entry} is in another appearance than #{opened["appearance"]}: #{said}"
-    [_said, process] = Regex.run(~r/process=(\d+)/, said)
-    process
-  end
-
   defp tool_works(session, context, "ui_catalog_draw") do
     {"catalog_draw", %{"entries" => [entry]} = params} = request(session, context, "ui_catalog_draw")
     missing = %{"component" => "NoSuchComponent", "state" => "default", "appearance" => "dark"}
@@ -622,6 +606,18 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp tool_works(session, context, tool), do: check(tool, :supported, ok!(tool, exercise(session, context, tool)), context)
+
+  # The process of the app that shows the catalog entry `opened`, in its appearance: the fixture's texts tell.
+  defp shown_by(session, test_id, opened) do
+    text = fn id -> read!(session, find!(session, %{"test_id" => id})).text end
+    entry = "#{opened["component"]} #{opened["state"]}"
+    assert text.(test_id) =~ entry, "the app shows #{text.(test_id)}, not #{entry}"
+    said = text.("appearance")
+    shown = if said =~ "appearance=NSAppearanceNameDarkAqua", do: "dark", else: "light"
+    assert shown == opened["appearance"], "#{entry} is in another appearance than #{opened["appearance"]}: #{said}"
+    [_said, process] = Regex.run(~r/process=(\d+)/, said)
+    process
+  end
 
   defp upload_shown!(session, files, test_id, name) do
     target = %{"handle" => find!(session, %{"test_id" => test_id}).handle}

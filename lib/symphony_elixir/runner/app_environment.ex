@@ -306,13 +306,22 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     end
   end
 
-  @doc "The last `count` lines each started product printed, oldest first, with the product's name; secrets redacted."
-  @spec log_lines(t(), pos_integer()) :: [{String.t(), String.t()}]
-  def log_lines(%__MODULE__{started: started}, count) do
+  @doc """
+  The last `count` lines each started product printed, oldest first, with the product's name; secrets
+  redacted. Its first `earlier` lines (`log_line_counts/1`, taken before) are left out.
+  """
+  @spec log_lines(t(), pos_integer(), %{String.t() => non_neg_integer()}) :: [{String.t(), String.t()}]
+  def log_lines(%__MODULE__{started: started}, count, earlier \\ %{}) do
     for product <- started,
-        line <- product |> redacted_log() |> String.split("\n", trim: true) |> Enum.take(-count),
+        line <- product |> lines() |> Enum.drop(Map.get(earlier, product.product, 0)) |> Enum.take(-count),
         do: {product.product, line}
   end
+
+  @doc "How many lines each started product has printed so far, by its name: `log_lines/3`'s `earlier`."
+  @spec log_line_counts(t()) :: %{String.t() => non_neg_integer()}
+  def log_line_counts(%__MODULE__{started: started}), do: Map.new(started, &{&1.product, length(lines(&1))})
+
+  defp lines(started), do: started |> redacted_log() |> String.split("\n", trim: true)
 
   @doc "What started product `name` printed, secrets redacted (empty for a product not started)."
   @spec log_contents(t(), String.t()) :: String.t()

@@ -40,7 +40,7 @@ How to drive the app:
   or this prompt says to wait or settle, wait for an element the page must show. Never sleep in your
   shell: the harness blocks it, and a step that says the app was healthy after a wait quotes
   `ui_app_status`.
-- A file the app must open: write it under `qa-evidence/` or `$TMPDIR`, call `ui_write_workspace_file`, and
+- A file the app must open: write it under `{{evidence_folder}}/` or `$TMPDIR`, call `ui_write_workspace_file`, and
   give the app the `path` it returns. A git checkout: `ui_write_workspace_file`.
 - What the app sent or read from its API, POSTs and GETs alike: `ui_requests` after the
   action, with `method` or `path` to narrow it.
@@ -97,7 +97,7 @@ Answer with:
 - `expected`: what the brief said must be true.
 - `actual`: what you saw.
 - `details`: the actions you took, the environment, and the tool output that bears on it.
-- `evidence`: the screenshot paths under `qa-evidence/` (with any `ui_look` picture and `ui_sample`
+- `evidence`: the screenshot paths under `{{evidence_folder}}/` (with any `ui_look` picture and `ui_sample`
   report).
 - `measures` (only when you measured something, such as a size from `ui_measure`): one object per
   measured value, `{"name": what you measured, "value": the number, "unit": `px` for a length,

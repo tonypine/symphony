@@ -142,10 +142,32 @@ const notListed = "this host does not list its desktop user's processes"
 // anything (keptAlive, the paths a sweep at the take answered), and its program is not where runs and
 // their apps put theirs (RunFolders). It is left, and logged.
 //
-// unswept says why nothing was looked for (NotSwept), "" when the sweep looked.
+// Once they are gone, what an adapter changed of the desktop itself and did not put back is (PutBack),
+// whether it was killed or failed at it: its error is what is still not as it was, and holds the desktop
+// as a process does.
+//
+// unswept says why something was not looked for (NotSwept, PutBack), "" when the sweep looked at all.
 func (s *Sessions) sweep(keptAlive map[string]bool) (comeBack []Process, unswept string, err error) {
 	s.sweeping.Lock()
 	defer s.sweeping.Unlock()
+	comeBack, unswept, err = s.endLeftovers(keptAlive)
+	if err != nil || s.PutBack == nil {
+		return comeBack, unswept, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), putBackWithin)
+	defer cancel()
+	unchecked, err := s.PutBack(ctx)
+	if unchecked != "" {
+		s.logf("desktop: %s", unchecked)
+		unswept = strings.TrimPrefix(unswept+"; "+unchecked, "; ")
+	}
+	return comeBack, unswept, err
+}
+
+// putBackWithin bounds Sessions.PutBack.
+const putBackWithin = 15 * time.Second
+
+func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, unswept string, err error) {
 	if s.Processes == nil {
 		return nil, notListed, nil
 	}

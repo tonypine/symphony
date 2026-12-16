@@ -53,6 +53,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   alias SymphonyElixir.QaAgent.PromptTerms
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Reach
+  alias SymphonyElixir.Runner.QaEvidence
   alias SymphonyElixir.TicketJourney
 
   @skip_label "qa:skip"
@@ -75,7 +76,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
                        text = File.read!(Path.join(@source_root, kind <> ".md"))
 
                        if kind in @built_prompt_kinds,
-                         do: {kind, PromptTerms.build!("priv/qa_playbooks/#{kind}.md", text, PromptTerms.terms())},
+                         do: {kind, PromptTerms.build!("priv/qa_playbooks/#{kind}.md", text, PromptTerms.terms(), keep: [QaEvidence.marker_name()])},
                          else: {kind, text}
                      end)
 

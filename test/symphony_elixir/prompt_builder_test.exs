@@ -1514,6 +1514,14 @@ defmodule SymphonyElixir.PromptBuilderTest do
       assert String.starts_with?(rework, "This run:\n\n- This rework run reads")
     end
 
+    test "a turn's opening goes to the top of its own part, never into the part the system prompt carries" do
+      prompt = PromptBuilder.two_parts("shared", "this turn")
+
+      assert prompt |> PromptBuilder.open_message("Read this first. ") |> PromptBuilder.split() == {"shared", "Read this first. this turn"}
+      assert PromptBuilder.open_message("one text", "Read this first. ") == "Read this first. one text"
+      assert PromptBuilder.open_message(prompt, "") == prompt
+    end
+
     test "a harness that takes one text gets the two parts one after the other, with no marker" do
       {:ok, workflow} = Workflow.load(Path.expand("../../WORKFLOW.md", __DIR__))
       opts = [workflow: workflow, prompt_mode: :issue, agent_kind: "codex"]

@@ -86,12 +86,13 @@ defmodule SymphonyElixir.StaticChecks do
 
   @doc """
   The entries of `box` that apply to `files` (relative to the workspace), see the moduledoc.
-  `opts`: `:host` (`:linux` or `:macos`, default the toolchain's), `:cost` (`"fast"` or
+  `opts`: `:host` (required: the platform of the machine the checks run on,
+  `SymphonyElixir.MachinePlatform`), `:cost` (`"fast"` or
   `"slow"`, default any) and `:fix?` (which command of an entry runs, default false).
   """
   @spec entries(Toolchain.t(), box(), [String.t()], keyword()) :: [map()]
-  def entries(%Toolchain{} = toolchain, box, files, opts \\ []) when box in @boxes do
-    host = Atom.to_string(Keyword.get(opts, :host) || toolchain.host)
+  def entries(%Toolchain{} = toolchain, box, files, opts) when box in @boxes do
+    host = opts |> Keyword.fetch!(:host) |> Atom.to_string()
     cost = Keyword.get(opts, :cost)
     fix? = Keyword.get(opts, :fix?, false)
 
@@ -143,7 +144,7 @@ defmodule SymphonyElixir.StaticChecks do
 
   @doc """
   Runs the entries of `box` that apply to `files` (see the moduledoc). `opts`: `:workspace`
-  (required), `:host` and `:cost` (as `entries/4`), `:fix?` (default false), `:secrets` (reads the
+  (required), `:host` (required) and `:cost` (as `entries/4`), `:fix?` (default false), `:secrets` (reads the
   value of a secret the toolchain or the entry names, bound into its command's environment; a name
   with no value leaves the entry unrun; none by default, `SymphonyElixir.ProjectFiles.secrets_env/2`), `:command_runner`
   (`t:SymphonyElixir.TestRunner.command_runner/0`, default the workspace's step command runner)
