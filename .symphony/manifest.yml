@@ -485,6 +485,9 @@ toolchain:
       run: go test -race ./...
       related: go test -race ./...
       dir: host_agent
+      # As in CI, on Linux only: a run's sandbox on a Mac starts no ps and shares no folder between
+      # users, which tests of the Mac's own sandbox do.
+      hosts: [linux]
       tool: go
       source: "Makefile host-agent-test (go test -race ./...)"
     - name: shared test helpers

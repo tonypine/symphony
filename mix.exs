@@ -22,6 +22,8 @@ defmodule SymphonyElixir.MixProject do
             "test/symphony_elixir/remote_runs/qa_pass_test.exs",
             "test/symphony_elixir/remote_runs/qa_pass_verdicts_test.exs"
           ],
+          # A steer a host never took is recorded where the run's API hears of it.
+          "lib/symphony_elixir/conductor/steer.ex" => ["test/symphony_elixir_web/run_api_test.exs"],
           # GitHub's report on a waiting run is decided from the watcher's ingest, which its tests drive.
           "lib/symphony_elixir/remote_runs/finished_run.ex" => ["test/symphony_elixir/pr_watch/ingest_test.exs"],
           # The code step's hold on failed tests runs in the run_tests tool's own tests.

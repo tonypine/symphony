@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.WalkTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{AgentProcesses, McpServer, PhaseSteps, RepoManifest, StepList}
+  alias SymphonyElixir.{AgentProcesses, McpServer, PhaseSteps, PromptBuilder, RepoManifest, StepList}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Harnesses.ToolSession
@@ -111,7 +111,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     spec = %{
       "run_id" => "run-1",
       "kind" => "implementation",
-      "prompt" => "Change the README.",
+      # In two parts, as the Claude harness gets it: the first goes out as the system prompt.
+      "prompt" => PromptBuilder.two_parts("Rules every ticket shares.", "Change the README."),
       "ticket" => %{"repo_key" => "repo", "issue_id" => "issue-1", "identifier" => "TP-1"},
       "repo" => %{"git_url" => origin, "base_commit" => base_commit, "branch" => "tp-1-change"},
       "manifest" => manifest,
@@ -545,12 +546,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     assert_receive {:turn, next_step, _session, steered_prompt}, 10_000
     assert next_step != "code"
-    assert steered_prompt =~ ~r/\AGuidance from the Conductor/
-    assert steered_prompt =~ "<conductor_guidance>\nKeep the README to one line.\n</conductor_guidance>"
-    assert steered_prompt =~ "Change the README."
+    # A resumed session keeps its first turn's system prompt, so the steer has to open the message.
+    assert {"Rules every ticket shares.", message} = PromptBuilder.split(steered_prompt)
+    assert message =~ ~r/\AGuidance from the Conductor/
+    assert message =~ "<conductor_guidance>\nKeep the README to one line.\n</conductor_guidance>"
+    assert message =~ "Change the README."
 
     assert Task.await(task, 20_000) == {:done, :handed_off}
-    refute_received {:turn, _later_step, _session, "Guidance from the Conductor" <> _rest}
+    {:messages, messages} = Process.info(self(), :messages)
+    for {:turn, _later_step, _session, prompt} <- messages, do: refute(prompt =~ "Guidance from the Conductor")
   end
 
   test "a stop mid-step ends the walk at that step, commits its work in the sandbox only and reports the run stopped with the clone's facts", context do
@@ -1735,8 +1739,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:turn_prompt, resumed}
     refute resumed =~ "The person changed an answer"
     assert_received {:turn_prompt, corrected}
-    assert corrected =~ "Redo what depended on the earlier answer"
-    assert corrected =~ "Question: Which layout?\n\nPicked: B\n\nAnswer: Use B\n\nAnswer taken back: Use A"
+    assert {"Rules every ticket shares.", message} = PromptBuilder.split(corrected)
+    assert message =~ "Redo what depended on the earlier answer"
+    assert message =~ "Question: Which layout?\n\nPicked: B\n\nAnswer: Use B\n\nAnswer taken back: Use A"
 
     assert [%{"question_id" => "q-1", "delivery_id" => "q-1:1"}] =
              for(%{"type" => "question.answer_corrected", "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: payload)
