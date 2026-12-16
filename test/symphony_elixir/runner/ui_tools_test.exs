@@ -287,6 +287,48 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert ["hello", "start", "open", "resize", "look", "status", "catalog_list", "status", "open", "resize"] = methods(gallery_fake)
   end
 
+  describe "each product's appearance, on the one desktop they share," do
+    defp app_and_gallery(context, app_options \\ []) do
+      {:ok, desktop} = Agent.start_link(fn -> "light" end)
+      gallery = %Catalog{kind: :gallery, product: "Gallery", launch_args: ["--follow", "{request}"]}
+      fakes = %{"App" => fixture(context, [desktop: desktop] ++ app_options), "Gallery" => fixture(context, desktop: desktop)}
+      state = new_state(context, [desktop("App", catalog: gallery), desktop("Gallery", kind: :catalog)], fakes)
+      {%{"state" => "running"}, true, state} = call!(%{state | redraw_wait_ms: 60}, "ui_start_app", %{"product" => "App"})
+      {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+      assert Agent.get(desktop, & &1) == "dark"
+      {desktop, fakes["App"], state}
+    end
+
+    test "is put back when the app is the current one again, before its route opens", context do
+      {desktop, app, state} = app_and_gallery(context)
+      {%{}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
+      assert Agent.get(desktop, & &1) == "light"
+      size = %{"width" => 1280, "height" => 800}
+      calls = app |> FakeAdapter.calls() |> Enum.drop(3)
+      assert [{"resize", ^size}, {"look", _}, {"appearance", %{"mode" => "light"}}, {"look", _} | _] = calls
+      assert List.last(calls) == {"open", %{"location" => "/other"}}
+
+      # The app's own switch is the one it comes back to.
+      {_switched, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default", "appearance" => "light"}))
+      {%{}, true, _state} = call!(state, "ui_open", %{"route" => "/"})
+      assert Agent.get(desktop, & &1) == "dark"
+    end
+
+    test "that the app does not draw again fails each return to it, and the gallery stays the current one", context do
+      {_desktop, _app, state} = app_and_gallery(context)
+      # The app's window no longer changes with the desktop.
+      state = %{state | redraw_wait_ms: 0}
+
+      for _return <- 1..2, reduce: state do
+        state ->
+          {%{"error" => %{"code" => "app_not_redrawn"}}, false, state} = call!(state, "ui_open", %{"route" => "/"})
+          assert state.current == "Gallery"
+          state
+      end
+    end
+  end
+
   test "ui_start_app starts the app in the launch settings the product allows, and refuses others", context do
     File.mkdir_p!(Path.join(context.workspace, "fixtures/director/busy"))
     effect = fn fields -> Map.merge(%{env: %{}, arguments: [], route: nil}, fields) end

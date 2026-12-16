@@ -171,8 +171,8 @@ const reportingTarget = { ...target, qa_root: qaRoot };
 test("start opens a Mac2 session on the prebuilt WebDriverAgentMac, launching the app with its arguments", async () => {
   const { driver, world } = await fixture();
 
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
 
   assert.equal(world.serversStarted, 1, "the servers start once, for the adapter's life");
   const { capabilities, hostname } = world.sessions[0];
@@ -262,7 +262,7 @@ test("a target naming its executable runs only as that program, never as the app
   assert.deepEqual(world.killed, [4242], "the app that started in its place is ended");
 
   world.executable = "/Applications/QaFixture.app/Contents/Helpers/SymphonyGallery";
-  assert.deepEqual(await driver.start({ target: gallery }), { state: "running" });
+  assert.deepEqual(await driver.start({ target: gallery }), { state: "running", appearance: "light" });
 });
 
 test("a target without a bundle id is invalid", async () => {
@@ -617,7 +617,7 @@ test("start puts back the appearance an adapter that was killed left, and leaves
   globalDefaults(world, "Dark");
   // The app's adapter of the same pass, which still runs.
   await writeFile(previousAppearanceFile, JSON.stringify({ style: null, adapter: 4242 }));
-  await driver.start({ target });
+  assert.equal((await driver.start({ target })).appearance, "dark", "the desktop's own");
   assert.equal(world.globalStyle, "Dark");
 
   world.alive = false;
@@ -1139,7 +1139,7 @@ test("sample keeps the report under the evidence directory; close stops the serv
   await driver.start({ target });
 
   const { report } = await driver.sample({ seconds: 1 });
-  assert.deepEqual(world.ran[0], ["/usr/bin/sample", "4242", "1", "-file", join(evidenceDirectory, report)]);
+  assert.deepEqual(world.ran.find(([file]) => file === "/usr/bin/sample"), ["/usr/bin/sample", "4242", "1", "-file", join(evidenceDirectory, report)]);
 
   await driver.close();
   assert.equal(world.stopped, 1);

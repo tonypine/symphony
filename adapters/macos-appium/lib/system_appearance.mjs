@@ -107,6 +107,9 @@ export function createSystemAppearance({ runTool, previousAppearanceFile, alive 
   }
 
   return {
+    // The mode the desktop is in.
+    mode: async () => modeOf(await readStyle()),
+
     // Switches the user's appearance to mode (dark or light), recording the one found first, and
     // answers the mode it was in.
     async switchTo(mode) {

@@ -100,6 +100,8 @@ to `registry.yml`.
   `lib/protocol.mjs`), with `more: true` when others matched too: ask the platform for no more
   than that where its query can stop early, and read their attributes with its bulk call where it
   has one.
+- `start` answers the `appearance` the app opened in, the one it was given or the platform's own: the
+  runner puts the app back in it when another product of the pass, or an earlier step, changed it.
 - Errors from the closed list only: `stale`, `not_found`, `timeout`, `gap`, `environment_fault`,
   `app_crashed`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
   `data.detail`, never as a type or a code.

@@ -585,7 +585,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       await findPid();
       newView();
       await settled();
-      return { state: "running" };
+      return { state: "running", appearance };
     },
 
     async stop() {

@@ -185,6 +185,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             redraw_wait_ms: @redraw_wait_ms,
             sessions: %{},
             windows: %{},
+            appearances: %{},
             current: nil,
             primary: nil,
             environments: %{},
@@ -500,7 +501,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_open", %{"route" => route}, state) when is_binary(route) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      entry -> on_session(%{state | current: state.primary}, entry, "ui_open", [], &request(&2, &1, "open", %{"location" => route}))
+      entry -> on_session(state, entry, "ui_open", [], &open_route(&2, &1, route))
     end
   end
 
@@ -794,7 +795,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {{:ok, before}, state} <- window_picture(state, entry),
          {{:ok, result}, state} <- act(state, entry, "appearance", action, nil),
          {:ok, state} <- redrawn(state, entry, before, result) do
-      answer = {{:ok, result}, state}
+      answer = {{:ok, result}, now_in(state, entry.product, result["mode"])}
       if picture, do: with_view(answer, entry, picture), else: answer
     end
   end
@@ -842,6 +843,27 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     "#{entry.product.name} was switched to #{mode}, and #{state.redraw_wait_ms} ms later #{what}."
   end
+
+  # The route is the primary app's. Coming back to it from another product's catalog, which the same
+  # platform may show in another appearance, it is brought forward and put in its own first. Failing
+  # that, the other product stays the current one, so a later call tries again.
+  defp open_route(state, entry, route) do
+    back? = state.current != state.primary
+    forward = if back?, do: sized_again({{:ok, %{}}, state}, entry), else: {{:ok, %{}}, state}
+
+    with {{:ok, _size}, state} <- forward,
+         {{:ok, _switched}, state} <- in_appearance(state, entry, back? && appearance_of(state, entry.product).now) do
+      request(%{state | current: state.primary}, entry, "open", %{"location" => route})
+    end
+  end
+
+  # Each product's appearance: the one it was launched in and the one it is in now, nil when neither
+  # whoever opened it nor its platform said.
+  defp appearance_of(state, product), do: Map.get(state.appearances, product.name, %{at_launch: nil, now: nil})
+
+  defp launched_in(state, product, mode), do: %{state | appearances: Map.put(state.appearances, product.name, %{at_launch: mode, now: mode})}
+
+  defp now_in(state, product, mode), do: %{state | appearances: Map.put(state.appearances, product.name, %{appearance_of(state, product) | now: mode})}
 
   # The app's window now, as its picture's bytes, for a comparison: never kept as evidence.
   defp window_picture(state, entry) do
@@ -1150,7 +1172,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp made_ready(answer, _entry, _picks), do: answer
 
-  defp in_appearance(state, _entry, nil), do: {{:ok, %{}}, state}
+  defp in_appearance(state, _entry, none) when none in [nil, false], do: {{:ok, %{}}, state}
   defp in_appearance(state, entry, mode), do: set_appearance(state, entry, %{"mode" => mode}, nil)
 
   defp take_requests(state, %{product: product} = entry) do
@@ -1162,7 +1184,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
     state = %{state | launched: Map.put(state.launched, product.name, launched_as(state, product, picks))}
     params = %{"target" => target} |> put_present("window", window_params(window)) |> put_present("appearance", picks["appearance"])
-    state |> request(entry, "start", params) |> continue_with(entry)
+
+    with {:ok, entry, result, state} <- state |> request(entry, "start", params) |> continue_with(entry) do
+      {:ok, entry, result, launched_in(state, product, picks["appearance"] || result["appearance"])}
+    end
   end
 
   defp window_params(nil), do: nil
@@ -1564,7 +1589,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp open_entry_at_size(state, entry, {entry_params, size}) do
     case request(state, entry, "open", entry_params) do
-      {{:ok, opened}, state} -> open_at(state, entry, opened, size)
+      {{:ok, opened}, state} -> state |> now_in(entry.product, entry_params["appearance"]) |> open_at(entry, opened, size)
       failed -> failed
     end
   end

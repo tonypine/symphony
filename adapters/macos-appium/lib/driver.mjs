@@ -763,6 +763,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       if (requestFile) await rm(requestFile, { force: true });
       await endInstances(target.bundle_id);
       await (appearance ? systemAppearance.switchTo(appearance) : systemAppearance.restoreAfterKilled());
+      const openedIn = appearance ?? (await systemAppearance.mode());
       stage(`start ${target.bundle_id}: waiting for the servers`);
       const { appiumPort, wdaUrl } = await servers.get();
       stage(`start ${target.bundle_id}: requesting a Mac2 session`);
@@ -809,7 +810,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       newView();
       const launched = (await host.appInstances(target.bundle_id, { stage: sayOnce })).find((instance) => instance.pid === pid);
       stage(`start ${target.bundle_id}: running as pid ${pid} from ${launched?.path ?? "an unknown path"}`);
-      return { state: "running" };
+      return { state: "running", appearance: openedIn };
     },
 
     async stop() {

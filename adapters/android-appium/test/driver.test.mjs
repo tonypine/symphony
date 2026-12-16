@@ -171,8 +171,8 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
 test("start opens a UiAutomator2 session on the sandbox's emulator, launching the app by package and activity", async () => {
   const { driver, world } = await fixture();
 
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
 
   assert.equal(world.serversStarted, 1, "the servers start once, for the adapter's life");
   const { capabilities, hostname, port } = world.sessions[0];

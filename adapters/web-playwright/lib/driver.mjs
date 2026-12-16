@@ -363,7 +363,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         throw new AdapterError("app_crashed", "the app was stopped while it started");
       }
       browser = launched;
-      return openApp();
+      return { ...(await openApp()), appearance: media.colorScheme ?? UNSET_COLOUR_SCHEME };
     },
 
     async stop() {
