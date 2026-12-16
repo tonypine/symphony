@@ -144,7 +144,10 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
 
     # A test of the class ran only in the two class runs, and another class is its own: both may run.
     assert {true, %{"ran" => ["HomeTests/testFold", "OtherTests"]}} =
-             call(args(["HomeTests/testFold", "OtherTests"]), session(ctx, desktop_jobs: jobs([{0, @passed}])))
+             call(
+               args(["HomeTests/testFold", "OtherTests"]),
+               session(ctx, desktop_jobs: jobs([{0, String.replace(@passed, "testDrag", "testFold") <> "Test Case '-[W.OtherTests testA]' passed (0.1 seconds).\n"}]))
+             )
   end
 
   test "a class passes only when the class ran whole and passed, not when one of its tests did", ctx do
@@ -162,22 +165,31 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     opts = session(ctx, desktop_jobs: jobs([{65, @passed}, {65, many}]))
 
     assert {true, %{"failed_tests" => ["HomeTests/testDrag"], "failed" => 1, "exit_status" => 65, "message" => message, "lines" => [_ | _]}} = call(args(["HomeTests/testDrag"]), opts)
-    assert message =~ "none of the tests counts as passed"
+    assert message =~ "none of them counts as passed"
     assert [%{"payload" => %{"failed" => 1, "failed_tests" => ["HomeTests/testDrag"]}}] = ReportBuffer.journal(ctx.buffer)
     assert {true, %{"failures" => failures, "more_failures" => "and 2 more", "failed_tests" => ["HomeTests"]}} = call(args(["HomeTests"]), opts)
     assert length(failures) == 20
   end
 
-  test "a call that reaches no result answers why with the last lines and records nothing", ctx do
+  defp recorded(ctx), do: for(%{"type" => "tests.ran", "payload" => payload} <- ReportBuffer.journal(ctx.buffer), do: payload)
+
+  test "a call that reaches no result says why with the exit status and the last lines, and is recorded; no limit counts it", ctx do
     no_test = "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.0 (0.0) seconds\n** TEST EXECUTE SUCCEEDED **\n"
     opts = session(ctx, desktop_jobs: jobs([{0, no_test}, {65, "error: build failed\n"}, {:timeout, "slow\n"}]))
 
-    assert {true, %{"ran" => false, "message" => message, "lines" => [_ | _]}} = call(args(["HomeTests/testNope"]), opts)
-    assert message =~ "ran no test"
-    assert {true, %{"ran" => false, "message" => message, "lines" => ["error: build failed"]}} = call(args(["HomeTests/testNope"]), opts)
-    assert message =~ "exit status 65"
-    assert {true, %{"ran" => false, "message" => message}} = call(args(["HomeTests/testNope"]), opts)
-    assert message =~ "no result within 30 minutes"
+    for {said, status, failed, last} <- [{"ran no test", 0, 1, "** TEST EXECUTE SUCCEEDED **"}, {"exit status 65", 65, 1, "error: build failed"}, {"no result within 30 minutes", nil, 0, "slow"}] do
+      assert {true, %{"ran" => false, "message" => message, "no_result" => ["HomeTests/testNope"], "recorded" => "runner:run-1:" <> _seq} = answer} = call(args(["HomeTests/testNope"]), opts)
+      assert message =~ said
+      assert answer["exit_status"] == status
+      assert List.last(answer["lines"]) == last
+
+      assert %{"passed" => 0, "failed" => ^failed, "scenario" => "app-home", "tests" => tests, "tests_without_result" => tests, "failed_tests" => [], "command_errors" => errors} =
+               List.last(recorded(ctx))
+
+      assert tests == ["HomeTests/testNope"]
+      assert hd(errors) =~ "app-home: " and hd(errors) =~ said
+      assert List.last(errors) == last
+    end
 
     for _call <- 1..3, do: assert_received({:job, _workspace, _scenarios})
 
@@ -186,17 +198,42 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTestsTest do
     assert {true, %{"ran" => false, "message" => message}} = call(args(["HomeTests/testNope"]), opts)
     assert message =~ "prepare failed" and message =~ "exited 127"
     refute_received {:job, _workspace, _scenarios}
+    assert %{"failed" => 1, "command_errors" => ["app-home: The manifest's prepare failed" <> _why | _lines]} = List.last(recorded(ctx))
 
-    assert ReportBuffer.journal(ctx.buffer) == []
+    # Four calls without a result spent none of its runs.
+    assert {true, %{"failed_tests" => ["HomeTests/testDrag"]}} = call(args(["HomeTests/testNope", "HomeTests/testDrag"]), session(ctx, desktop_jobs: jobs([{65, @failed}])))
   end
 
-  test "a host that cannot run the job, or a prepare that cannot start, is refused with why", ctx do
+  test "a test the suite's output does not show is no pass beside one that failed or passed, and may run again", ctx do
+    both = args(["HomeTests/testDrag", "OtherTests/testLate", "OtherTests"])
+    crashed = @failed <> "Test Case '-[W.OtherTests testEarly]' passed (0.1 seconds).\n"
+    assert {true, answer} = call(both, session(ctx, desktop_jobs: jobs([{137, crashed}])))
+    assert %{"ran" => ["HomeTests/testDrag"], "no_result" => ["OtherTests/testLate", "OtherTests"], "exit_status" => 137, "message" => message, "lines" => [_ | _]} = answer
+    assert message =~ "does not show a pass of OtherTests/testLate, OtherTests"
+    assert [%{"failed" => 1, "failed_tests" => ["HomeTests/testDrag"], "tests_without_result" => ["OtherTests/testLate", "OtherTests"], "command_errors" => [_ | _]}] = recorded(ctx)
+
+    skipped = "Test Case '-[W.OtherTests testLate]' skipped (0.1 seconds).\n"
+    opts = session(ctx, desktop_jobs: jobs([{0, skipped}]))
+    assert {true, %{"ran" => false, "message" => message, "no_result" => [_late]}} = call(args(["OtherTests/testLate"]), opts)
+    assert message =~ "Every test was skipped"
+    assert %{"failed" => 0, "passed" => 0, "tests_without_result" => ["OtherTests/testLate"]} = List.last(recorded(ctx))
+
+    # A name no test has, beside one that passed; the suite's own end tells a class ran.
+    late = "Test Case '-[W.OtherTests testLate]' passed (0.1 seconds).\n"
+    assert {true, %{"no_result" => ["OtherTests/testNope"]}} = call(args(["OtherTests/testNope", "OtherTests/testLate"]), session(ctx, desktop_jobs: jobs([{0, late}])))
+    assert {true, %{"passed_before" => ["OtherTests/testLate"], "ran" => ["OtherTests"]}} = call(args(["OtherTests/testLate", "OtherTests"]), session(ctx, desktop_jobs: jobs([{0, late}])))
+  end
+
+  test "a host that cannot run the job, or a prepare that cannot start, is refused with why, and on the ticket", ctx do
     assert {"could_not_run", message} = refused(args(["HomeTests"]), session(ctx, desktop_jobs: jobs([{:could_not_run, "the host refused it", ""}])))
     assert message =~ "the host refused it"
+    assert [%{"failed" => 0, "tests_without_result" => ["HomeTests"], "command_errors" => [why]}] = recorded(ctx)
+    assert why =~ "the host refused it"
 
     no_shell = fn _command, _directory, _env, _timeout_ms -> {:error, :enoent} end
     assert {"could_not_run", message} = refused(args(["HomeTests"]), session(ctx, desktop_jobs: jobs([]), test_command_runner: no_shell))
     assert message =~ "could not start"
+    assert length(recorded(ctx)) == 2
   end
 
   test "without a command runner the prepare commands run in the workspace's shell", ctx do

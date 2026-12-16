@@ -22,10 +22,13 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   passed runs once per round of the run's `code` step (`SymphonyElixir.AgentTools.CodeStep`); one
   whose last run in the round failed may run #{@reruns_after_failure} more times. A test's runs are
   every run of it in any form: itself, its class, or for a class any test of it, so naming it another
-  way never gets around the limit; a class passed only when it ran whole and passed. A call that reached
-  results records them on the ticket as `tests.ran`, with its `scenario`, the `tests` it ran and the
-  `failed_tests` among them; one that reached none (a build error, a prepare that failed, no test of
-  that name) answers the last lines it printed and records nothing.
+  way never gets around the limit; a class passed only when it ran whole and passed. Every call that
+  started is recorded on the ticket as `tests.ran`, with its `scenario`, the `tests` it was given and the
+  `failed_tests` among them. The ones that reached no result are its `tests_without_result`: all of them
+  after a build error, a prepare that failed, a run that skipped them all, a timeout or a host that could not run the job, and the ones
+  the suite's output does not show a pass of when others ran (a crash, a skipped test, a name no test has). They did not pass, count
+  for no limit and may run again; `command_errors` says why, with the exit status and the end of the output,
+  and so does the answer. A command that ended and reached no test counts as one failed, as in `run_tests`.
   """
 
   alias SymphonyElixir.AgentTools.CodeStep
@@ -56,7 +59,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
           "the manifest's prepare commands, then the scenario's XCUITest line with `-only-testing` for each test, as a desktop job of the macOS host, building incrementally. " <>
           "Only XCUITest suites that need the desktop, and only in a run on a macOS host. " <>
           "A test runs once per round of the code step, unless its last run in the round failed: then you may run it again, up to #{@reruns_after_failure} more times, to check your fix. " <>
-          "Returns the counts and the failing tests with their messages, never the full output, and records the result on the ticket as `tests.ran`.",
+          "Returns the counts and the failing tests with their messages, never the full output, names the tests that reached no result (`no_result`) with the exit status and the last lines, and records the result on the ticket as `tests.ran`.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -103,14 +106,23 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     deadline = System.monotonic_time(:millisecond) + @timeout_ms
     started = System.monotonic_time(:millisecond)
 
+    ran = Map.merge(call, %{tests: round.run, context: context, started: started})
+
     answer =
       with {:ok, _prepared} <- EndToEndTests.run_prepare(context.manifest, shell(opts, call.workspace), deadline, ""),
            {:ok, [{_scenario, status, printed}], _output} <- call.jobs.(%{workspace: call.workspace}, [only(call.scenario, call.target, round.run)], deadline) do
-        judge(status, printed, round.run, System.monotonic_time(:millisecond) - started, call, context)
+        {:ok, judge(status, printed, ran)}
       else
-        {:prepare_failed, reason, output} -> {:ok, no_result("The manifest's prepare failed before the tests ran: #{reason}. Fix it and call run_e2e_tests again.", output)}
-        {:timeout, output} -> {:ok, no_result("The tests gave no result within #{div(@timeout_ms, 60_000)} minutes.", output)}
-        {:could_not_run, why, _output} -> refusal("could_not_run", "The end-to-end tests could not run: #{why}.")
+        {:prepare_failed, reason, output} ->
+          {:ok, no_result(ran, 1, "The manifest's prepare failed before the tests ran: #{reason}.", "Fix it and call run_e2e_tests again.", output)}
+
+        {:timeout, output} ->
+          {:ok, no_result(ran, 0, "The tests gave no result within #{div(@timeout_ms, 60_000)} minutes.", "Call run_e2e_tests again with fewer tests, or fix what hangs.", output)}
+
+        {:could_not_run, why, output} ->
+          reason = "The end-to-end tests could not run: #{why}."
+          _recorded = no_result(ran, 0, reason, "", output)
+          refusal("could_not_run", reason)
       end
 
     with {:ok, answer} <- answer, do: {:ok, with_round(answer, round)}
@@ -141,35 +153,77 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     end
   end
 
-  defp judge(status, printed, tests, duration_ms, call, context) do
+  defp judge(status, printed, ran) do
     case XcodeOutput.results(printed) do
+      %{passed: [], failed: [], skipped: [_ | _]} when status == 0 ->
+        no_result(ran, 0, "Every test was skipped (exit status 0), which proves nothing.", "Give them what they need to run.", printed, status)
+
       %{passed: [], failed: []} when status == 0 ->
-        {:ok, no_result("It ran no test: no test of the #{call.scenario.id} suite has the names given. Name them `<Class>/<test>` as the test files declare them.", printed)}
+        named = "no test of the #{ran.scenario.id} suite has the names given"
+        no_result(ran, 1, "It ran no test (exit status 0): #{named}.", "Name them `<Class>/<test>` as the test files declare them.", printed, status)
 
       %{passed: [], failed: []} ->
-        {:ok, no_result("No test reached a result (exit status #{status}): fix what the lines say and call run_e2e_tests again.", printed)}
+        no_result(ran, 1, "No test reached a result (exit status #{status}).", "Fix what the lines say and call run_e2e_tests again.", printed, status)
 
       results ->
-        failed_tests = failed_tests(tests, results.failed, status)
-
-        # A suite that failed with no failing test (a crash) is one failed test, as in `run_tests`.
-        failed = if results.failed == [] and status != 0, do: 1, else: length(results.failed)
-
-        payload = %{
-          passed: length(results.passed),
-          failed: failed,
-          skipped: length(results.skipped),
-          duration_ms: duration_ms,
-          scenario: call.scenario.id,
-          tests: tests,
-          failed_tests: failed_tests
-        }
-
-        recorded = CodeStep.record(context, call.ticket, "tests.ran", payload, call.workspace)
-        answer = response(results, XcodeOutput.messages(printed), tests, failed_tests, duration_ms, recorded)
-        {:ok, if(failed > length(results.failed), do: Map.merge(answer, suite_failed(status, printed)), else: answer)}
+        ended(results, status, printed, ran)
     end
   end
+
+  defp ended(results, status, printed, ran) do
+    failed_tests = failed_tests(ran.tests, results.failed, status)
+    not_passed = Enum.reject(ran.tests -- failed_tests, &passed?(&1, results, status))
+
+    # A suite that failed with no failing test (a crash) is one failed test, as in `run_tests`.
+    suite_failed? = results.failed == [] and status != 0
+    failed = if suite_failed?, do: 1, else: length(results.failed)
+    reason = if suite_failed? or not_passed != [], do: not_passed_reason(suite_failed?, not_passed, status)
+
+    counts = %{passed: length(results.passed), failed: failed, skipped: length(results.skipped), failed_tests: failed_tests}
+    recorded = record(ran, counts, not_passed, reason, printed)
+
+    results
+    |> response(XcodeOutput.messages(printed), %{ran | tests: ran.tests -- not_passed}, failed_tests, recorded)
+    |> Map.put("failed", failed)
+    |> put_when(not_passed != [], "no_result", not_passed)
+    |> put_when(reason != nil, "message", "#{reason}: none of them counts as passed.")
+    |> put_when(reason != nil, "exit_status", status)
+    |> put_when(reason != nil, "lines", last_lines(printed))
+  end
+
+  defp not_passed_reason(true, _not_passed, status), do: "The suite failed as a whole, with no failing test (exit status #{status})"
+
+  defp not_passed_reason(false, not_passed, status),
+    do: "The suite ended with exit status #{status}, and its output does not show a pass of #{Enum.join(not_passed, ", ")}"
+
+  # A test the output says passed, or a class some test of which did when the suite ended by itself: 65 is
+  # how `xcodebuild test` ends when a test failed.
+  defp passed?(test, results, status) do
+    one_test? = String.contains?(test, "/")
+    Enum.any?(results.passed, &named?(&1, test)) and (one_test? or status in [0, 65])
+  end
+
+  # A call whose tests reached no result, on the ticket and as the answer says it. `failed` is 1 for a command that ended.
+  defp no_result(ran, failed, reason, next, printed, status \\ nil) do
+    recorded = record(ran, %{passed: 0, failed: failed, skipped: 0, failed_tests: []}, ran.tests, reason, printed)
+
+    %{"ran" => false, "message" => String.trim("#{reason} #{next}"), "no_result" => ran.tests, "lines" => last_lines(printed), "recorded" => recorded}
+    |> put_when(status != nil, "exit_status", status)
+  end
+
+  defp record(ran, counts, without_result, reason, printed) do
+    errors = if reason, do: [%{runner: ran.scenario.id, reason: reason, lines: last_lines(printed)}], else: []
+
+    payload =
+      counts
+      |> Map.merge(%{duration_ms: duration_ms(ran), scenario: ran.scenario.id, tests: ran.tests})
+      |> put_when(without_result != [], :tests_without_result, without_result)
+      |> put_when(errors != [], :command_errors, CodeStep.command_errors(errors))
+
+    CodeStep.record(ran.context, ran.ticket, "tests.ran", payload, ran.workspace)
+  end
+
+  defp duration_ms(ran), do: System.monotonic_time(:millisecond) - ran.started
 
   # The tests given whose run failed: a class with any failing test in it. A suite that failed with
   # no failing test named fails every test given.
@@ -187,32 +241,21 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     end
   end
 
-  defp response(results, messages, tests, failed_tests, duration_ms, recorded) do
+  defp response(results, messages, ran, failed_tests, recorded) do
     {shown, hidden} = Enum.split(results.failed, @failure_limit)
 
     %{
-      "ran" => tests,
+      "ran" => ran.tests,
       "passed" => length(results.passed),
       "failed" => length(results.failed),
       "skipped" => length(results.skipped),
-      "duration_ms" => duration_ms,
+      "duration_ms" => duration_ms(ran),
       "failures" => Enum.map(shown, &%{"test" => &1, "message" => Map.get(messages, &1)}),
       "failed_tests" => failed_tests,
       "recorded" => recorded
     }
     |> put_when(hidden != [], "more_failures", "and #{length(hidden)} more")
   end
-
-  defp suite_failed(status, printed) do
-    %{
-      "failed" => 1,
-      "message" => "The suite failed as a whole, with no failing test (exit status #{status}): none of the tests counts as passed.",
-      "exit_status" => status,
-      "lines" => last_lines(printed)
-    }
-  end
-
-  defp no_result(message, printed), do: %{"ran" => false, "message" => message <> " Nothing was recorded.", "lines" => last_lines(printed)}
 
   defp last_lines(printed) do
     printed |> String.split(["\r\n", "\n"]) |> Enum.reject(&(String.trim(&1) == "")) |> Enum.take(-@printed_lines)
@@ -326,23 +369,21 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
 
   # A test's runs this round are the runs that ran it in any form: itself, its class, or (for a class)
   # any test of the class, so naming a test another way never gets around the limit. Its last such
-  # run proves it passed only when it ran the whole of it (itself or its class) and nothing of it failed.
+  # run proves it passed only when it ran the whole of it (itself or its class) and nothing of it failed
+  # or gave no result. A run in which it reached no result is none of those the limit counts.
   defp rerun_verdict(test, runs) do
-    case Enum.filter(runs, &overlaps_any?(test, Map.get(&1.payload, :tests, []))) do
-      [] ->
-        :ok
+    last = runs |> Enum.filter(&overlaps_any?(test, given(&1))) |> List.last()
+    reached = Enum.count(runs, &overlaps_any?(test, given(&1) -- without_result(&1)))
 
-      earlier ->
-        last = List.last(earlier)
-        passed? = Enum.any?(Map.get(last.payload, :tests, []), &covers?(&1, test)) and not overlaps_any?(test, Map.get(last.payload, :failed_tests, []))
-
-        cond do
-          passed? -> :passed
-          length(earlier) > @reruns_after_failure -> :spent
-          true -> :ok
-        end
+    cond do
+      last != nil and Enum.any?(given(last), &covers?(&1, test)) and not overlaps_any?(test, Map.get(last.payload, :failed_tests, []) ++ without_result(last)) -> :passed
+      reached > @reruns_after_failure -> :spent
+      true -> :ok
     end
   end
+
+  defp given(run), do: Map.get(run.payload, :tests, [])
+  defp without_result(run), do: Map.get(run.payload, :tests_without_result, [])
 
   defp overlaps_any?(test, tests), do: Enum.any?(tests, &(covers?(&1, test) or covers?(test, &1)))
 
