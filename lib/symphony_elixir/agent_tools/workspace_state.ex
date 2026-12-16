@@ -14,7 +14,7 @@ defmodule SymphonyElixir.AgentTools.WorkspaceState do
 
   @doc """
   The state of the `workspace`, whose run has started `services_started` services; nil when git cannot
-  read it (a folder that is no checkout of its own), and a caller cannot then tell two states apart.
+  read it (a folder that is no checkout of its own) or a submodule has changes of its own, and a caller cannot then tell two states apart.
   """
   @spec read(Path.t(), non_neg_integer()) :: String.t() | nil
   def read(workspace, services_started) do
@@ -45,15 +45,35 @@ defmodule SymphonyElixir.AgentTools.WorkspaceState do
         {"GIT_ALTERNATE_OBJECT_DIRECTORIES", Path.expand(objects, workspace)}
       ]
 
-      # The index's copy spares git the files it knows are unchanged; a new checkout has none.
-      _copied = File.cp(Path.expand(index, workspace), Path.join(scratch, "index"))
-      with {:ok, _none} <- git(workspace, ["add", "--all"], env), do: git(workspace, ["write-tree"], env)
+      _copied = copy_index(Path.expand(index, workspace), Path.join(scratch, "index"))
+
+      with {:ok, _none} <- git(workspace, ["add", "--all"], env),
+           :ok <- submodules_clean(workspace, env),
+           do: git(workspace, ["write-tree"], env)
+    end
+  end
+
+  # The index's copy spares git the files it knows are unchanged; a new checkout has none. It keeps the
+  # index's own time: git reads again a file as new as its index, whose edit may have left its size and
+  # its time as they were, and a newer index would say the file is known.
+  defp copy_index(index, copy) do
+    with {:ok, %{mtime: written_at}} <- File.stat(index, time: :posix), :ok <- File.cp(index, copy), do: File.touch(copy, written_at)
+  end
+
+  # A checkout inside the workspace is one commit of the tree: changes it has not committed are in no tree.
+  defp submodules_clean(workspace, env) do
+    with {:ok, entries} <- git_output(workspace, ["status", "--porcelain=2", "--untracked-files=no", "--ignore-submodules=none"], env) do
+      if Regex.match?(~r/^[12u] \S+ S.(?:M.|.U) /m, entries), do: {:error, "a submodule has changes of its own"}, else: :ok
     end
   end
 
   defp git(workspace, args, env \\ []) do
+    with {:ok, output} <- git_output(workspace, args, env), do: {:ok, output |> String.split("\n", trim: true) |> List.last() |> to_string()}
+  end
+
+  defp git_output(workspace, args, env) do
     case System.cmd("git", GitConfigCommands.subcommand_args(args), cd: workspace, env: env, stderr_to_stdout: true) do
-      {output, 0} -> {:ok, output |> String.split("\n", trim: true) |> List.last() |> to_string()}
+      {output, 0} -> {:ok, output}
       {output, _status} -> {:error, output}
     end
   end
