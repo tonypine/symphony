@@ -78,7 +78,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
     folder = System.fetch_env!("UI_ADAPTER_DIRECTORY")
     {:ok, fixture} = Adapter.fixture(folder, System.get_env("UI_ADAPTER_FIXTURE", Adapter.default_fixture()))
     {:ok, capabilities} = Capabilities.load(Adapter.capabilities_path(folder))
-    evidence_directory = Path.join(System.tmp_dir!(), "ui-conformance-#{adapter}-#{System.unique_integer([:positive])}")
+    evidence_directory = Path.join(Application.fetch_env!(:symphony_elixir, :kept_tmp_dir), "ui-conformance-#{adapter}-#{System.pid()}-#{System.unique_integer([:positive])}")
     # An adapter keeps its own logs only when adapter-logs is there (adapters/README.md).
     File.mkdir_p!(Path.join(evidence_directory, "adapter-logs"))
 

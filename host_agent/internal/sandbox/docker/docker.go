@@ -434,9 +434,9 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 	d.passesChanged = start.Ended
 	before := d.agentServers[box.Key]
 	d.agentMu.Unlock()
-	if connection, err := d.dialControl(ctx, box.Key); err == nil {
-		connection.Close()
-	} else {
+	if runs, err := d.runnerRuns(ctx, box.Key); err != nil {
+		return fmt.Errorf("whether the sandbox's last runner still runs: %w", err)
+	} else if !runs {
 		// The runner before this one is gone: its passes are taken before this one opens any.
 		go d.unclosedPasses().End(before, before.Untold())
 	}

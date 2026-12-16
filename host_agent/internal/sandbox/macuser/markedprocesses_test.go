@@ -82,8 +82,25 @@ func TestAProcessWhoseEnvironmentIsHiddenIsSaidNotChecked(t *testing.T) {
 	list(before, runner)
 	known := f.driver.hiddenProcesses(user)
 	list(before, runner, fmt.Sprintf("%d %d S /bin/zsh -c step", pid+2, pid+1), fmt.Sprintf("%d %d S /bin/sleep 9", pid+3, pid+2),
-		fmt.Sprintf("%d 1 S /usr/libexec/secd", pid+4))
+		// What launchd started for the host: a job of the user's whose plist the host holds, wherever its program
+		// is, and an XPC service of the system's, which no domain of the user's lists.
+		fmt.Sprintf("%d 1 S /System/Cryptexes/App/usr/libexec/agent", pid+4),
+		fmt.Sprintf("%d 1 S /Library/Developer/PrivateFrameworks/A.framework/XPCServices/a.xpc/Contents/MacOS/a", pid+6))
+	launchctl := func(path string) {
+		script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n'print user/501') printf 'user/501 = {\\n\\tservices = {\\n\\t\\t %d - \\tcom.example.a\\n\\t}\\n}\\n' ;;\n"+
+			"'print user/501/com.example.a') printf '{\\n\\tpath = %s\\n}\\n' ;;\n*) exit 113 ;;\nesac\n", pid+4, path)
+		if err := os.WriteFile(f.driver.Tools.Launchctl, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launchctl("/System/Volumes/Preboot/Cryptexes/App/System/Library/LaunchAgents/a.plist")
 	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", known); err != nil {
+		t.Fatalf("named %v", err)
+	}
+	// A job the pass loaded is not the host's, though the program it runs is.
+	list(before, fmt.Sprintf("%d 1 S /bin/sh -c serve", pid+4))
+	launchctl("/Users/symphony-sbx-sy-1/Library/LaunchAgents/a.plist")
+	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", known); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("pid %d (/bin/sh)", pid+4)) {
 		t.Fatalf("named %v", err)
 	}
 	list(before, runner, fmt.Sprintf("%d 1 S /bin/sh -c serve", pid+5))
@@ -132,6 +149,16 @@ func TestThisMacsHiddenOrphanIsNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	// Nothing known from before: launchd tells this Mac's own services by itself.
+	f.driver.Tools.Launchctl = "/bin/launchctl"
+	err = f.driver.endMarkedProcesses(me, mark, nil)
+	if err != nil {
+		for _, service := range []string{"/System/Library/", "/usr/libexec/", "/usr/sbin/"} {
+			if strings.Contains(err.Error(), "("+service) {
+				t.Errorf("a service of macOS is named: %v", err)
+			}
+		}
+	}
 	err = f.driver.endMarkedProcesses(me, mark, known)
 	if !errors.As(err, new(uisession.NotChecked)) || !strings.Contains(err.Error(), fmt.Sprintf("pid %d (/bin/sleep)", pid)) {
 		t.Fatalf("%v", err)

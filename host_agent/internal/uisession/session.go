@@ -140,7 +140,6 @@ type Server struct {
 	sessions sync.WaitGroup
 	// passes are the sessions of each pass the server had, live and ended, for its end (end.go).
 	passes map[string]*passSessions
-	ending sync.Mutex
 }
 
 // ServeHTTP opens a session: a POST to Path with a Request; anything else is refused.

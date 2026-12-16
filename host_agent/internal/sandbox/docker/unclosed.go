@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
@@ -10,16 +11,12 @@ import (
 )
 
 // A sandbox's runner is started with `docker exec -d`, so nothing tells the agent it ended. A pass's runner
-// is watched from its first session on: gone (it answers on its control socket no more), the host ends the
-// passes it never asked about.
+// is watched from its first session on: once its process is gone, the host ends the passes it never asked about.
 
-// runnerAskedEvery is how often a runner with UI sessions is looked for; runnerGoneAfter looks in a row
-// without it, it is gone.
-var runnerAskedEvery = 2 * time.Second
+// runnerAskedEvery is how often the process of a runner with UI sessions is looked for.
+var runnerAskedEvery = 5 * time.Second
 
 var unclosedAgainEvery = uisession.UntoldAgainEvery
-
-const runnerGoneAfter = 3
 
 // unclosedPasses are the QA passes this host ended for a runner that is gone, for its reports.
 func (d *Driver) unclosedPasses() *uisession.Unclosed {
@@ -61,7 +58,8 @@ func (d *Driver) watchRunner(ticket string) {
 	d.watched[server] = true
 	d.agentMu.Unlock()
 	go func() {
-		for missed := 0; missed < runnerGoneAfter; {
+		unasked := false
+		for {
 			time.Sleep(runnerAskedEvery)
 			d.agentMu.Lock()
 			served := d.agentServers[ticket] == server
@@ -70,16 +68,39 @@ func (d *Driver) watchRunner(ticket string) {
 				// The sandbox is removed, its sessions with it.
 				break
 			}
-			if connection, err := d.dialControl(context.Background(), ticket); err == nil {
-				connection.Close()
-				missed = 0
-			} else {
-				missed++
+			runs, err := d.runnerRuns(context.Background(), ticket)
+			if err != nil {
+				if !unasked && d.Log != nil {
+					d.Log.Printf("ui session: whether the runner of %s still runs is not known: %v", ticket, err)
+				}
+			} else if !runs {
+				break
 			}
+			unasked = err != nil
 		}
 		d.agentMu.Lock()
 		delete(d.watched, server)
 		d.agentMu.Unlock()
 		d.unclosedPasses().End(server, server.Untold())
 	}()
+}
+
+// runnerRuns asks the sandbox's container whether the runner's process is there, by the control socket it was
+// started with (StartRunner). A socket that refuses is no proof it is gone: one that is frozen, or busy, fills
+// its backlog. An error says the container could not be asked.
+func (d *Driver) runnerRuns(ctx context.Context, ticket string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
+	defer cancel()
+	container, err := d.inspect(ctx, ticket)
+	if err != nil {
+		return false, err
+	}
+	if container == nil || container.State.Status != "running" {
+		return false, nil
+	}
+	processes, err := run(ctx, nil, nil, "top", containerName(ticket), "-eo", "pid,args")
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(string(processes), " --control "+controlDir+"/"+controlSocket), nil
 }

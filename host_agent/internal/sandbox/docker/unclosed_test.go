@@ -2,7 +2,6 @@ package docker
 
 import (
 	"context"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,20 +42,12 @@ func TestAPassWhoseRunnerCrashedIsEndedCheckedAndToldByALinuxHost(t *testing.T) 
 	told := make(chan struct{}, 100)
 	f.driver.passesChanged = func() { told <- struct{}{} }
 
-	// The runner answers on its control socket, as long as it lives.
-	control, err := net.Listen("unix", filepath.Join(f.control, box.Key, controlSocket))
-	if err != nil {
+	// The runner's process is there, frozen: nothing answers on its control socket. Nor is a container that
+	// cannot be asked a proof that it is gone.
+	runner := filepath.Join(f.state, "runner")
+	if err := os.WriteFile(runner, []byte("40 /opt/symphony/runners/x/bin/beam.smp -extra start --spec /tmp/s --control /run/symphony/control.sock\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		for {
-			connection, err := control.Accept()
-			if err != nil {
-				return
-			}
-			connection.Close()
-		}
-	}()
 	connection, _ := openSession(t, filepath.Join(f.control, box.Key, "agent.sock"),
 		`{"adapter":"android-appium","tree":"`+adapterTree+`","target":{"app_package":"com.example"},"pass_id":"run-1"}`)
 	time.Sleep(10 * runnerAskedEvery)
@@ -64,9 +55,22 @@ func TestAPassWhoseRunnerCrashedIsEndedCheckedAndToldByALinuxHost(t *testing.T) 
 		t.Fatalf("a live runner's pass was ended: %+v", passes)
 	}
 
+	topFails := filepath.Join(f.state, "top-fails")
+	if err := os.WriteFile(topFails, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// It dies, and its side of the session with it.
-	control.Close()
+	if err := os.Remove(runner); err != nil {
+		t.Fatal(err)
+	}
 	connection.Close()
+	time.Sleep(10 * runnerAskedEvery)
+	if passes := f.driver.UnclosedPasses(); len(passes) != 0 {
+		t.Fatalf("told gone by a container that did not answer: %+v", passes)
+	}
+	if err := os.Remove(topFails); err != nil {
+		t.Fatal(err)
+	}
 	await := func(state, detail string) {
 		t.Helper()
 		select {

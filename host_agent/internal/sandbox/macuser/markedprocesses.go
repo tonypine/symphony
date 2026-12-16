@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,7 +32,7 @@ func (d *Driver) endMarkedProcesses(user account, mark string, known map[int]str
 	if signal == nil {
 		signal = syscall.Kill
 	}
-	found := map[int]string{}
+	found, lookedTwice := map[int]string{}, false
 	deadline := time.Now().Add(killedWithin)
 	for {
 		running, hidden, err := d.markedProcesses(ctx, user, mark, found)
@@ -39,13 +40,20 @@ func (d *Driver) endMarkedProcesses(user account, mark string, known map[int]str
 			return uisession.NotChecked{Why: err.Error()}
 		}
 		if len(running) == 0 {
+			ofHostService := d.hostServices(ctx, user)
 			for pid, program := range hidden {
-				if known[pid] == program || d.systemService(pid, program) {
+				if known[pid] == program || startedByMacOS(pid, program) || ofHostService(pid) {
 					delete(hidden, pid)
 				}
 			}
 			if len(hidden) == 0 {
 				return nil
+			}
+			// One may end by itself meanwhile: only what stays is named.
+			if !lookedTwice {
+				lookedTwice = true
+				time.Sleep(100 * time.Millisecond)
+				continue
 			}
 			return uisession.NotChecked{Why: fmt.Sprintf("macOS hides the environment of %s of %s, so whether the pass started it is not known", strings.Join(namedProcesses(hidden), ", "), user.name)}
 		}
@@ -74,16 +82,50 @@ func namedProcesses(processes map[int]string) []string {
 	return named
 }
 
-// serviceFolders hold the programs macOS itself runs for a user, on demand, with no environment to read:
-// none is an adapter's to start. An app of the system (/System/Applications) is.
-var serviceFolders = []string{"/System/Library/", "/System/iOSSupport/", "/usr/libexec/", "/usr/sbin/"}
+// hostFolders hold what only macOS and an administrator put on the host. The data volume is under /System too,
+// with everything a user writes.
+var hostFolders = []string{"/System/", "/Library/", "/usr/", "/bin/", "/sbin/"}
 
-// systemService: the program pid runs, as the kernel holds it, is one of macOS's own services.
-func (d *Driver) systemService(pid int, program string) bool {
+const dataVolume = "/System/Volumes/Data/"
+
+func ofTheHost(path string) bool {
+	return !strings.HasPrefix(path, dataVolume) && !strings.HasPrefix(path, "/usr/local/") &&
+		slices.ContainsFunc(hostFolders, func(folder string) bool { return strings.HasPrefix(path, folder) })
+}
+
+// hostServices are the processes that launchd runs for the host in user's domains: its jobs whose plist the host
+// holds, by pid to label, read when the first is asked for.
+func (d *Driver) hostServices(ctx context.Context, user account) func(pid int) bool {
+	running := sync.OnceValue(func() map[int][]string {
+		running := map[int][]string{}
+		for _, domain := range []string{"user/" + user.uid, "gui/" + user.uid} {
+			// A domain that cannot be read (gui, for a user who is not logged in) tells of no job: what it runs is named.
+			out, _ := d.run(ctx, d.Tools.Launchctl, "print", domain)
+			for _, service := range servicesOf(string(out)) {
+				if service.pid != 0 {
+					running[service.pid] = append(running[service.pid], domain+"/"+service.label)
+				}
+			}
+		}
+		return running
+	})
+	return func(pid int) bool {
+		return slices.ContainsFunc(running()[pid], func(job string) bool {
+			described, err := d.run(ctx, d.Tools.Launchctl, "print", job)
+			return err == nil && ofTheHost(describedJob(job, string(described)).Path)
+		})
+	}
+}
+
+// startedByMacOS: the program pid runs, as the kernel holds it, is one no adapter starts: one of
+// /System/Library, or an XPC service or an extension the host holds, which launchd alone starts, in the domain
+// of the process that asked for it, where no list shows it.
+func startedByMacOS(pid int, program string) bool {
 	if path, err := desktop.ExecutablePath(pid); err == nil {
 		program = path
 	}
-	return slices.ContainsFunc(serviceFolders, func(folder string) bool { return strings.HasPrefix(program, folder) })
+	return strings.HasPrefix(program, "/System/Library/") ||
+		(ofTheHost(program) && (strings.Contains(program, ".xpc/Contents/") || strings.Contains(program, ".appex/Contents/")))
 }
 
 // hiddenProcesses are user's processes whose environment macOS hides, as they run now: what a session that

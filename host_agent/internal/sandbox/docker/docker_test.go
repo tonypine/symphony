@@ -64,6 +64,7 @@ case "$1 $2" in
 "volume create"|"volume rm") exit 0 ;;
 esac
 case "$1" in
+top) printf 'PID COMMAND\n1 sleep infinity\n'; cat "$state/runner" 2> /dev/null; [ ! -f "$state/top-fails" ]; exit $? ;;
 create)
   name=""; previous=""
   for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done

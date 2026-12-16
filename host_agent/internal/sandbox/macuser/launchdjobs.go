@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
@@ -27,7 +28,7 @@ func (l desktopLaunchd) domain(ctx context.Context) (string, error) {
 	return "gui/" + user.uid, nil
 }
 
-// Labels reads the domain's services: between "services = {" and its closing brace, one a line, the label last.
+// Labels reads the domain's services.
 func (l desktopLaunchd) Labels(ctx context.Context) ([]string, error) {
 	domain, err := l.domain(ctx)
 	if err != nil {
@@ -37,18 +38,39 @@ func (l desktopLaunchd) Labels(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, services, found := strings.Cut(string(out), "\n\tservices = {\n")
-	if !found {
+	services := servicesOf(string(out))
+	if services == nil {
 		return nil, errors.New("launchctl print " + domain + " lists no services")
 	}
-	services, _, _ = strings.Cut(services, "\n\t}")
-	var labels []string
-	for _, line := range strings.Split(services, "\n") {
-		if fields := strings.Fields(line); len(fields) >= 3 {
-			labels = append(labels, fields[len(fields)-1])
-		}
+	labels := make([]string, len(services))
+	for at, service := range services {
+		labels[at] = service.label
 	}
 	return labels, nil
+}
+
+// launchdService is a job a domain lists, and its process, 0 when it runs none.
+type launchdService struct {
+	pid   int
+	label string
+}
+
+// servicesOf are the jobs `launchctl print <domain>` lists: one a line, the pid first and the label last. nil
+// when it lists none.
+func servicesOf(domain string) []launchdService {
+	_, listed, found := strings.Cut(domain, "\n\tservices = {\n")
+	if !found {
+		return nil
+	}
+	listed, _, _ = strings.Cut(listed, "\n\t}")
+	services := []launchdService{}
+	for _, line := range strings.Split(listed, "\n") {
+		if fields := strings.Fields(line); len(fields) >= 3 {
+			pid, _ := strconv.Atoi(fields[0])
+			services = append(services, launchdService{pid: pid, label: fields[len(fields)-1]})
+		}
+	}
+	return services
 }
 
 func (l desktopLaunchd) Describe(ctx context.Context, label string) (desktop.LaunchdJob, bool, error) {
@@ -63,8 +85,13 @@ func (l desktopLaunchd) Describe(ctx context.Context, label string) (desktop.Lau
 	if err != nil {
 		return desktop.LaunchdJob{}, false, err
 	}
+	return describedJob(label, string(out)), true, nil
+}
+
+// describedJob is label's job as `launchctl print <domain>/<label>` describes it.
+func describedJob(label, described string) desktop.LaunchdJob {
 	job := desktop.LaunchdJob{Label: label}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(described, "\n") {
 		if path, found := strings.CutPrefix(line, "\tpath = "); found {
 			job.Path = path
 		}
@@ -72,7 +99,7 @@ func (l desktopLaunchd) Describe(ctx context.Context, label string) (desktop.Lau
 			job.Program = program
 		}
 	}
-	return job, true, nil
+	return job
 }
 
 // launchdNoSuchJob is launchctl's exit status for a job that is not loaded ("Could not find service").

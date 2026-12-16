@@ -247,3 +247,58 @@ func TestWhatWasNotLookedAtIsNoFault(t *testing.T) {
 		t.Fatal(body)
 	}
 }
+
+// A pass opened again under its name (a base opened twice, a run started again) is the later runner's: what it has
+// is ended and told when that one is gone too, and not while it lives.
+func TestAPassOpenedAgainIsTheLaterRunnersToEnd(t *testing.T) {
+	server := endedPass(t, leaving{stops: []error{nil}})
+	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); body != `{"checked":true,"closed":true}` {
+		t.Fatal(body)
+	}
+	again := server.startOfSession("run-1")
+	var looked atomic.Int32
+	again(holding{hold: "the base", looked: &looked, leaving: leaving{stops: []error{nil}}}, nil)
+	ended := 0
+	server.EndUntold(time.Millisecond, func(UntoldEnd) { ended++ })
+	if ended != 1 || looked.Load() != 1 {
+		t.Fatalf("told %d times, looked %d", ended, looked.Load())
+	}
+
+	// The host still ends what an earlier runner left as a later one opens the pass: it leaves it alone.
+	left := StillRunning{Programs: []string{"/QA"}, Detail: "QA still running"}
+	held := holding{hold: "the desktop", looked: new(atomic.Int32), leaving: leaving{stops: []error{nil}, held: left}}
+	server = &Server{}
+	server.startOfSession("run-2")(held, nil)
+	ends := make(chan UntoldEnd, 1000)
+	go server.EndUntold(time.Millisecond, func(end UntoldEnd) { ends <- end })
+	if first := <-ends; first.Left == nil {
+		t.Fatalf("%+v", first)
+	}
+	server.startOfSession("run-2")
+	time.Sleep(50 * time.Millisecond)
+	for len(ends) > 0 {
+		<-ends
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(ends) != 0 {
+		t.Fatalf("a live runner's pass was told: %+v", <-ends)
+	}
+}
+
+// One pass whose app will not go keeps no other from being ended and told.
+func TestEachPassIsEndedWhateverTheOthersDo(t *testing.T) {
+	server := &Server{}
+	stuck := holding{hold: "the desktop", takes: 10 * time.Second, looked: new(atomic.Int32)}
+	server.startOfSession("run-1")(stuck, nil)
+	server.startOfSession("run-1.qa-base")(holding{hold: "the desktop", looked: new(atomic.Int32)}, nil)
+	ends := make(chan UntoldEnd, 10)
+	go server.EndUntold(time.Millisecond, func(end UntoldEnd) { ends <- end })
+	select {
+	case end := <-ends:
+		if end.Pass != "run-1.qa-base" || end.Left != nil || end.Unchecked != "" {
+			t.Fatalf("%+v", end)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the base was not ended while its run's app is looked at")
+	}
+}

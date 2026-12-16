@@ -49,9 +49,11 @@ type passSessions struct {
 	live      int
 	idle      chan struct{}
 	processes []*endedProcess
-	// told: the runner was answered how the pass ended. One it never asks about (a run cancelled, a
-	// runner killed) is the host's to end and tell (EndUntold).
+	// told: the runner was answered how the pass ended, or the host took it to end and tell, its runner gone
+	// (a run cancelled, a runner killed: EndUntold). A session opened since makes it the runner's again.
 	told bool
+	// ending keeps two looks at the pass apart: an adapter is stopped again by one at most.
+	ending sync.Mutex
 }
 
 // endedProcess is an adapter whose session ended, and what its last Stop could not end.
@@ -77,6 +79,7 @@ func (s *Server) startOfSession(pass string) func(process Process, left error) {
 		sessions.idle = make(chan struct{})
 	}
 	sessions.live++
+	sessions.told = false
 	return func(process Process, left error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -185,9 +188,8 @@ func (s *Server) endOfPass(ctx context.Context, pass string) (unchecked string, 
 	findings := &passFindings{still: map[string]error{}, unchecked: map[string]string{}}
 	looked := make(chan bool, 1)
 	go func() {
-		// One end looks at a time: an adapter is stopped again by one at most.
-		s.ending.Lock()
-		defer s.ending.Unlock()
+		sessions.ending.Lock()
+		defer sessions.ending.Unlock()
 		looked <- s.lookAtPass(ctx, sessions, findings)
 	}()
 	select {
@@ -312,20 +314,45 @@ func (s *Server) Untold() []string {
 	return passes
 }
 
+// endPasses ends each of passes beside the others, so one that is not closed keeps none of them waiting, and
+// answers once each is. ended is told from several goroutines.
 func (s *Server) endPasses(passes []string, every time.Duration, ended func(UntoldEnd)) {
+	var ending sync.WaitGroup
 	for _, pass := range passes {
-		for {
-			ctx, cancel := context.WithTimeout(context.Background(), endWithin)
-			unchecked, left, cut := s.endOfPass(ctx, pass)
-			cancel()
-			s.logf("ui session: pass %s, its runner gone, ended by the host: unchecked %q, left %v", pass, unchecked, left)
-			ended(UntoldEnd{Pass: pass, Unchecked: unchecked, Left: left})
-			if left == nil && !cut {
-				break
-			}
-			time.Sleep(every)
+		ending.Add(1)
+		go func() {
+			defer ending.Done()
+			s.endUntoldPass(pass, every, ended)
+		}()
+	}
+	ending.Wait()
+}
+
+func (s *Server) endUntoldPass(pass string, every time.Duration, ended func(UntoldEnd)) {
+	for ; ; time.Sleep(every) {
+		// Opened again by a later runner, the pass is that one's until it is told, or gone too: what it has now
+		// is no one's leftover.
+		if !s.isTold(pass) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), endWithin)
+		unchecked, left, cut := s.endOfPass(ctx, pass)
+		cancel()
+		if !s.isTold(pass) {
+			continue
+		}
+		s.logf("ui session: pass %s, its runner gone, ended by the host: unchecked %q, left %v", pass, unchecked, left)
+		ended(UntoldEnd{Pass: pass, Unchecked: unchecked, Left: left})
+		if left == nil && !cut {
+			return
 		}
 	}
+}
+
+func (s *Server) isTold(pass string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.passes[pass].told
 }
 
 // NewSessionMark is a value of SessionMark for a new session.
