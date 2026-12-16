@@ -981,7 +981,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     }
 
     {state, outcome} = state |> session_app(fresh, %{"fresh" => true}) |> start_agent_step(fresh)
-    {%{state | answers: counted(first, state.answers, step, walked)}, if(step.on_fail, do: outcome, else: :passed)}
+    {%{state | answers: both_runs(first, state.answers, step, walked)}, if(step.on_fail, do: outcome, else: :passed)}
   end
 
   # The second run of `step`, a conversation of its own. Of a walk, it walks the checks that did not pass.
@@ -998,13 +998,21 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp fresh_id(id), do: id <> "_fresh"
 
-  # The answers that count: the second run's for what it ran again. One that gave none leaves the
-  # first's, and its step's result says that it gave none.
-  defp counted(first, [], _step, _walked), do: first
+  # Both runs' answers, whole, for the review: the second's count for what it ran again, and the
+  # first's of those say so in their title. A second run that gave none leaves the first's as they are,
+  # and its step's result says that it gave none.
+  defp both_runs(first, [], _step, _walked), do: first
 
-  defp counted(first, again, step, walked) do
+  defp both_runs(first, again, step, walked) do
     numbers = Enum.map(walked, & &1.number)
-    Enum.reject(first, fn {answered, answer} -> answered.id == step.id and (walked == [] or not is_map_key(answer, "step") or answer["step"] in numbers) end) ++ again
+
+    named =
+      Enum.map(first, fn {answered, answer} ->
+        ran_again? = answered.id == step.id and (walked == [] or not is_map_key(answer, "step") or answer["step"] in numbers)
+        if ran_again?, do: {%{answered | title: "#{answered.title}, first run, on an app that stayed open"}, answer}, else: {answered, answer}
+      end)
+
+    named ++ again
   end
 
   # What of `answer` (nil: the step gave none Symphony takes) did not pass on an app another session
@@ -2034,7 +2042,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # `checks`, for `SymphonyElixir.QaVerification` to prove (`TicketJourney.record_walked/4`). A
   # design check that gave no answer Symphony took is not there, and proves nothing.
   defp with_design(result, state) do
-    case Enum.find(state.answers, fn {step, _answer} -> step.id in design_check_ids() end) do
+    # The last: a second run's is the one that counts.
+    case Enum.find(Enum.reverse(state.answers), fn {step, _answer} -> step.id in design_check_ids() end) do
       {_step, %{"status" => status} = answer} when is_binary(status) ->
         checks = for id <- List.wrap(answer["checks"]), is_binary(id), do: String.trim(id)
         Map.put(result, :design, %{status: status, checks: checks, details: Map.get(answer, "details")})

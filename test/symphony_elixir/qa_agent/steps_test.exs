@@ -1853,7 +1853,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "a step that does not pass on an app another session drove runs once more on a fresh launch, which counts, and both are told", ctx do
       hand_on_the_app()
-      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
+      failed = %{status: "fail", actual: "A sheet covers the page", details: "The save sheet stayed up", evidence: ["qa-evidence/sheet.png"]}
+      failed = Map.merge(FakeAgent.pass_answer(), failed)
       walks = %{"walk_1" => [{:write, FakeAgent.pass_answer()}], "walk_2" => [{:write, failed}]}
       answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
 
@@ -1882,11 +1883,13 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert second.title =~ "again on a fresh launch"
       refute Map.has_key?(second, :reason)
 
-      # The review reads the answer that counts, and the first run among how each step ended.
+      # The review reads both answers whole, the first named as such, and how each step ended.
       assert prompts["review"] =~ "): passed: fail: A sheet covers the page. It did not pass on an app that stayed open"
       [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
-      refute answers =~ "A sheet covers the page"
-      assert answers =~ "walk_2_fresh"
+      [first, second_answer] = answers |> String.split("walk_2_fresh", parts: 2)
+      assert first =~ "first run, on an app that stayed open"
+      for told <- ["A sheet covers the page", "The save sheet stayed up", "qa-evidence/sheet.png"], do: assert(first =~ told)
+      assert second_answer =~ "again on a fresh launch"
       assert ended =~ "`walk_2_fresh`"
     end
 
@@ -1942,7 +1945,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       refute prompts["walk_2_3_fresh"] =~ "Step 2: open page 2."
       [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
       assert answers =~ "walkthrough step 2"
-      refute answers =~ "No card is left"
+      assert answers =~ ~r/walkthrough step 3, first run, on an app that stayed open.*No card is left/s
+      refute answers =~ "walkthrough step 2, first run"
       assert ended =~ "blocked: No card is left. It did not pass on an app that stayed open from the step before (walkthrough step 3)"
 
       hand_on_the_app()
