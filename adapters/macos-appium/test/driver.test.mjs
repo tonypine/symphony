@@ -131,7 +131,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     kill: (pid) => {
       world.killed.push(pid);
       world.alive = false;
-      world.instances = world.instances.filter((each) => each !== pid);
+      world.instances = world.instances.filter((each) => each !== pid || each === world.unkillable);
     },
     run: async (file, args, options) => {
       world.ran.push([file, ...args]);
@@ -155,7 +155,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     return fakeSession(world);
   };
   const stages = [];
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports, instancesEndMs: 50 });
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
@@ -216,6 +216,16 @@ test("start and stop end every running copy of the app, not only the one launche
   await driver.stop();
   assert.deepEqual(world.killed.slice(2).sort(), [1600, 4242]);
   assert.deepEqual(world.instances, []);
+});
+
+test("a copy that outlives its KILL is an error naming it, at a stop and at a start", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.instances = [1600];
+  world.unkillable = 1600;
+  const named = (error) => error.code === "adapter_fault" && error.detail === `${target.bundle_id} is still running 0.05 s after it was killed (pid 1600)`;
+  await assert.rejects(driver.stop(), named);
+  await assert.rejects(driver.start({ target }), named);
 });
 
 // The lookups that read a failed listing as "not running" say so, through the driver's stage, once a

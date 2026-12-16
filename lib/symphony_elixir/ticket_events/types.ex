@@ -1534,6 +1534,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [previous_state: :string] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.host_desktop_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string],
+      optional: [held_by: {:string, 200}] ++ @signal,
+      idempotency: :writer
+    },
     "infrastructure.operator_session_started" => %{
       writers: [:machine],
       run_kinds: [],

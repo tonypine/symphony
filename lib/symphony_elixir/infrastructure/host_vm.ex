@@ -50,7 +50,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVmSettings, OperatorSession, Secret, Store}
-  alias SymphonyElixir.RemoteRuns.{Placement, Report}
+  alias SymphonyElixir.RemoteRuns.{Placement, Report, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
   # The VM's name on the machine and its host's name in Symphony.
@@ -166,7 +166,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   The status a person reads for `host` (its `machine` for a host VM, nil otherwise): "Machine
   offline" for a silent machine, and for a silent host VM of one; "Restart failed" or "Recreate
   failed" when the machine's agent could not carry out the step; "Restarting host" or "Recreating
-  host" while a recovery step waits; nil otherwise (its heartbeat says the rest).
+  host" while a recovery step waits; "Desktop held: " and what holds it, while the app of a QA pass that
+  ended still runs on a host that reports; nil otherwise (its heartbeat says the rest).
   """
   @spec status(map(), map() | nil, DateTime.t()) :: String.t() | nil
   def status(%{kind: "machine"} = machine, _machine, now), do: if(reporting?(machine, now), do: nil, else: "Machine offline")
@@ -178,11 +179,21 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       match?(%{"step" => "recreate", "failed" => _error}, Map.get(host, :recovery)) -> "Recreate failed"
       match?(%{"step" => "restart"}, Map.get(host, :recovery)) -> "Restarting host"
       match?(%{"step" => "recreate"}, Map.get(host, :recovery)) -> "Recreating host"
-      true -> settings_status(Map.get(machine, :vm_settings_change), host)
+      true -> settings_status(Map.get(machine, :vm_settings_change), host) || desktop_status(host, now)
     end
   end
 
-  def status(_host, nil, _now), do: nil
+  def status(host, nil, now), do: desktop_status(host, now)
+
+  # What a silent host last said of its desktop is not told as current.
+  defp desktop_status(host, now) do
+    with true <- reporting?(host, now),
+         held_by when is_binary(held_by) <- UnclosedPasses.held_by(Map.get(host, :last_report)) do
+      "Desktop held: " <> held_by
+    else
+      _silent_or_free -> nil
+    end
+  end
 
   # The VM's settings change: waiting for its runs, applied, or failed.
   defp settings_status(%{"failed" => _reason}, _host), do: "Settings failed"

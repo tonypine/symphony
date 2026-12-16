@@ -73,22 +73,24 @@ func (d *Driver) UseExistingDesktopUser(name string) {
 }
 
 // leftoverDesktopProcesses lists the desktop user's processes for a pass to end (DesktopProcesses),
-// only while the user is one the agent made (the comment above): for any other user it lists none.
-// It is nil, no sweep at all, for a user named with UseExistingDesktopUser.
-func (d *Driver) leftoverDesktopProcesses() func(ctx context.Context) ([]desktop.Process, error) {
+// only while the user is one the agent made (the comment above): for any other user it lists none and
+// says so (desktop.NotSwept), so a pass's end never passes for looked at.
+func (d *Driver) leftoverDesktopProcesses(ctx context.Context) ([]desktop.Process, error) {
 	d.desktopMu.Lock()
 	existing := d.existingDesktopUser
 	d.desktopMu.Unlock()
-	if existing || d.DesktopProcesses == nil {
-		return nil
+	name := d.desktopUserName()
+	if existing {
+		return nil, desktop.NotSwept{Why: "the desktop user " + name + " was given to the agent as it is: what else runs as it is not the agent's to list or end"}
 	}
-	return func(ctx context.Context) ([]desktop.Process, error) {
-		ours, err := d.madeByAgentUser(ctx, d.desktopUserName())
-		if err != nil || !ours {
-			return nil, err
-		}
-		return d.DesktopProcesses(ctx)
+	ours, err := d.madeByAgentUser(ctx, name)
+	if err != nil {
+		return nil, err
 	}
+	if !ours {
+		return nil, desktop.NotSwept{Why: "the desktop user " + name + " is not one the agent knows it made: what else runs as it is not the agent's to list or end"}
+	}
+	return d.DesktopProcesses(ctx)
 }
 
 // DesktopUserName is the user desktop jobs run as: DesktopUser, or the one UseExistingDesktopUser

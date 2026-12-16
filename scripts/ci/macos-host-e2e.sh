@@ -29,7 +29,8 @@
 #   5b. while the step waits for its answer (the sandbox lives), open a relayed macOS UI session on
 #      the sandbox's desktop socket, as a QA pass's runner does (scripts/ci/host-e2e/ui_session.py):
 #      the agent runs the cached adapter as the desktop user, which says hello, starts by its
-#      path an app the sandbox's user built in its home, as a QA pass starts its run's build, and looks; the look's picture is read back through the agent's evidence endpoint; once it ends,
+#      path an app the sandbox's user built in its home, as a QA pass starts its run's build, and looks; the look's picture is read back through the agent's evidence endpoint; once the agent
+#      answers that the pass is closed,
 #      nothing the pass started is left (app, adapter, servers, WebDriverAgentMac's runner, Appium
 #      home) and the desktop user's own processes, the GitHub runner among them, live on;
 #   6. assert, from the agent's log, the run's reports and the sandbox: the sandbox user, the
@@ -420,7 +421,7 @@ BUILD
   # wrapper would hold the lock the agent waits for. The timeout is room for that wait.
   sudo python3 -I "$repo/scripts/ci/host-e2e/ui_session.py" --socket "$desktop_socket" --tree "$adapter_tree" \
     --bundle-id "$session_app_id" --app-path "$session_app" --pass "$ui_pass" --picture "$work/logs/ui-session-look.png" --timeout 1800 >&2 \
-    || fail "the relayed macOS UI session (hello, start the sandbox's own build by its path, look, its picture read back)"
+    || fail "the relayed macOS UI session (hello, start the sandbox's own build by its path, look, its picture read back, the pass closed)"
   sudo grep -q "ui session: adapter macos-appium at $adapter_tree started for pass $ui_pass" "$agent_log" \
     || fail "the agent's log names no UI session of macos-appium at $adapter_tree for $ui_pass"
   evidence_owner="$(sudo sh -c "stat -f %Su /var/db/symphony-ui-evidence/*/$ui_pass")"
@@ -436,10 +437,9 @@ BUILD
   pass_evidence="$(sudo sh -c "ls -d /var/db/symphony-ui-evidence/*/$ui_pass")"
   sudo "$node_bin" "$adapter_folder/bin/leftovers.mjs" --expect-records --wait 60 "$pass_evidence" \
     || fail "the UI session's pass left what its adapter started or made (named above)"
-  # The app and the adapter itself, by this pass's adapter folder.
+  # The app and the adapter itself, by this pass's adapter folder: gone already, as the agent said.
   pass_own="$session_app/|$adapter_folder/bin/adapter"
-  deadline=$(($(date +%s) + 60))
-  while left="$(pgrep -U "$desktop_user" -lf "$pass_own")" && [ "$(date +%s)" -lt "$deadline" ]; do sleep 2; done
+  left="$(pgrep -U "$desktop_user" -lf "$pass_own" || true)"
   [ -z "$left" ] || fail "the UI session's pass left its app or adapter running: $left"
   log "stage passed: the UI session's pass left nothing"
   [ "$(id -un)" != "$desktop_user" ] || pgrep -U "$desktop_user" -f Runner.Listener >/dev/null \

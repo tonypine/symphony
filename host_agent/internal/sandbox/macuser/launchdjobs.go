@@ -1,0 +1,125 @@
+//go:build !windows
+
+package macuser
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
+)
+
+// desktopLaunchd is the desktop user's launchd, its gui domain, asked with launchctl.
+type desktopLaunchd struct{ driver *Driver }
+
+// domain is the desktop user's, "" when the user is not there.
+func (l desktopLaunchd) domain(ctx context.Context) (string, error) {
+	user, found, err := l.driver.lookup(ctx, l.driver.desktopUserName())
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", errors.New("this host has no " + l.driver.desktopUserName() + " user")
+	}
+	return "gui/" + user.uid, nil
+}
+
+// Labels reads the domain's services.
+func (l desktopLaunchd) Labels(ctx context.Context) ([]string, error) {
+	domain, err := l.domain(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "print", domain)
+	if err != nil {
+		return nil, err
+	}
+	services := servicesOf(string(out))
+	if services == nil {
+		return nil, errors.New("launchctl print " + domain + " lists no services")
+	}
+	labels := make([]string, len(services))
+	for at, service := range services {
+		labels[at] = service.label
+	}
+	return labels, nil
+}
+
+// launchdService is a job a domain lists, and its process, 0 when it runs none.
+type launchdService struct {
+	pid   int
+	label string
+}
+
+// servicesOf are the jobs `launchctl print <domain>` lists: one a line, the pid first and the label last. nil
+// when it lists none.
+func servicesOf(domain string) []launchdService {
+	_, listed, found := strings.Cut(domain, "\n\tservices = {\n")
+	if !found {
+		return nil
+	}
+	listed, _, _ = strings.Cut(listed, "\n\t}")
+	services := []launchdService{}
+	for _, line := range strings.Split(listed, "\n") {
+		if fields := strings.Fields(line); len(fields) >= 3 {
+			pid, _ := strconv.Atoi(fields[0])
+			services = append(services, launchdService{pid: pid, label: fields[len(fields)-1]})
+		}
+	}
+	return services
+}
+
+func (l desktopLaunchd) Describe(ctx context.Context, label string) (desktop.LaunchdJob, bool, error) {
+	domain, err := l.domain(ctx)
+	if err != nil {
+		return desktop.LaunchdJob{}, false, err
+	}
+	out, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "print", domain+"/"+label)
+	if exitCode(err) == launchdNoSuchJob {
+		return desktop.LaunchdJob{}, false, nil
+	}
+	if err != nil {
+		return desktop.LaunchdJob{}, false, err
+	}
+	return describedJob(label, string(out)), true, nil
+}
+
+// describedJob is label's job as `launchctl print <domain>/<label>` describes it.
+func describedJob(label, described string) desktop.LaunchdJob {
+	job := desktop.LaunchdJob{Label: label}
+	for _, line := range strings.Split(described, "\n") {
+		if path, found := strings.CutPrefix(line, "\tpath = "); found {
+			job.Path = path
+		}
+		if program, found := strings.CutPrefix(line, "\tprogram = "); found {
+			job.Program = program
+		}
+	}
+	return job
+}
+
+// launchdNoSuchJob is launchctl's exit status for a job that is not loaded ("Could not find service").
+const launchdNoSuchJob = 113
+
+// Unload stops the job, and removes the plist an app put into the desktop user's LaunchAgents, which would
+// load it again at the next login.
+func (l desktopLaunchd) Unload(ctx context.Context, job desktop.LaunchdJob) error {
+	domain, err := l.domain(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "bootout", domain+"/"+job.Label); err != nil && exitCode(err) != launchdNoSuchJob {
+		return err
+	}
+	if filepath.Dir(job.Path) != filepath.Join(l.driver.HomeRoot, l.driver.desktopUserName(), "Library", "LaunchAgents") {
+		return nil
+	}
+	if err := os.Remove(job.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}

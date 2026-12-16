@@ -60,9 +60,32 @@ type Report struct {
 	// runner is gone. Symphony ends a run whose runner is gone, and a run of the host it does not
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
 	// says nothing of its runs.
-	Runs  []Run  `json:"runs"`
-	Error string `json:"error,omitempty"`
+	Runs []Run `json:"runs"`
+	// UnclosedPasses are the QA passes whose apps are not known to be closed and whose runner was not
+	// told (it is gone), and what holds the host's desktop now. Symphony tells each on its run's ticket,
+	// and what still runs on the host.
+	UnclosedPasses []UnclosedPass `json:"unclosed_passes,omitempty"`
+	Error          string         `json:"error,omitempty"`
 }
+
+// UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what
+// the host says of it (State): its app still runs, Detail naming it and Programs the programs, the same from
+// one report to the next whatever their pids, and holding the host's desktop or not; no one could check,
+// Detail saying why; or what was said of it before is over, nothing of it left.
+type UnclosedPass struct {
+	PassID       string   `json:"pass_id,omitempty"`
+	State        string   `json:"state"`
+	HoldsDesktop bool     `json:"holds_desktop,omitempty"`
+	Programs     []string `json:"programs,omitempty"`
+	Detail       string   `json:"detail"`
+}
+
+// The states of an UnclosedPass.
+const (
+	PassStillRunning = "still_running"
+	PassNotChecked   = "not_checked"
+	PassGone         = "gone"
+)
 
 // OperatorAccess is the SSH access the host's provisioning gave a person: the public key it lets in
 // and the host's own public key, which Symphony pins. A host that was not given it is not Provisioned; Error says why its access could not be read.

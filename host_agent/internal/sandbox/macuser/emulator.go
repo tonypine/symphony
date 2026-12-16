@@ -5,6 +5,7 @@ package macuser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -116,7 +117,10 @@ func (d *Driver) startAndroidSession(ticket string, start func() (*userProcess, 
 		if d.androidSessions[holder] > 0 {
 			return nil, fmt.Errorf("%s: sandbox %s holds this Mac's emulator; a Mac runs one Android session at a time", capacity.CapabilityAndroidEmulator, holder)
 		}
-		_ = os.Remove(d.androidMark(holder))
+		// A mark no session holds is of an emulator that would not end, or that a dead agent left.
+		if err := d.releaseAndroid(holder); err != nil {
+			return nil, fmt.Errorf("%s: sandbox %s's emulator still holds it: %w", capacity.CapabilityAndroidEmulator, holder, err)
+		}
 	}
 	process, err := start()
 	if err != nil {
@@ -131,38 +135,63 @@ func (d *Driver) startAndroidSession(ticket string, start func() (*userProcess, 
 		d.androidSessions = map[string]int{}
 	}
 	d.androidSessions[ticket]++
-	process.onExit = func() { d.endAndroidSession(ticket) }
+	process.onExit = func() error { return d.endAndroidSession(ticket) }
+	process.endAgain = func() error { return d.endEmulatorAgain(ticket) }
 	close(process.started)
 	return process, nil
 }
 
 // endAndroidSession counts one of ticket's Android sessions out; after its last, the sandbox
-// user's emulator is stopped and the mark released.
-func (d *Driver) endAndroidSession(ticket string) {
+// user's emulator is stopped and the mark released. An emulator that would not end keeps the mark,
+// and is named.
+func (d *Driver) endAndroidSession(ticket string) error {
 	d.androidMu.Lock()
 	defer d.androidMu.Unlock()
 	d.androidSessions[ticket]--
 	if d.androidSessions[ticket] > 0 {
-		return
+		return nil
 	}
 	delete(d.androidSessions, ticket)
-	d.stopEmulator(ticket)
+	return d.releaseAndroid(ticket)
+}
+
+// endEmulatorAgain tries once more what the end of ticket's last Android session could not do, unless a
+// later session of the ticket holds the emulator.
+func (d *Driver) endEmulatorAgain(ticket string) error {
+	d.androidMu.Lock()
+	defer d.androidMu.Unlock()
+	if d.androidSessions[ticket] > 0 {
+		return nil
+	}
+	return d.releaseAndroid(ticket)
+}
+
+// releaseAndroid stops the sandbox user's emulator, then gives its mark back; an emulator that still
+// runs keeps the mark. The caller holds androidMu.
+func (d *Driver) releaseAndroid(ticket string) error {
+	if err := d.stopEmulator(ticket); err != nil {
+		if d.Log != nil {
+			d.Log.Printf("stopping %s's emulator: %v", ticket, err)
+		}
+		return err
+	}
 	_ = os.Remove(d.androidMark(ticket))
+	return nil
 }
 
 // stopEmulator kills the sandbox user's processes run from the SDK's emulator folder (the
-// emulator and its QEMU), which the adapter started apart from itself.
-func (d *Driver) stopEmulator(ticket string) {
+// emulator and its QEMU), which the adapter started apart from itself, and checks they are gone.
+func (d *Driver) stopEmulator(ticket string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
 	user, found, err := d.lookup(ctx, userName(ticket))
-	if err != nil || !found {
-		return
+	if err != nil {
+		return uisession.NotChecked{Why: err.Error()}
 	}
-	// pkill answers 1 when nothing matched.
-	if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid, "-f", filepath.Join(d.AndroidSDK, "emulator")+"/"); err != nil && exitCode(err) != 1 && d.Log != nil {
-		d.Log.Printf("stopping %s's emulator: %v", ticket, err)
+	if !found {
+		return nil
 	}
+	return d.killUserProcesses(ctx, user, filepath.Join(d.AndroidSDK, "emulator")+"/")
 }
 
 // SweepAndroidMarks clears, at the agent's start and before it reports, every Android mark no live
@@ -178,8 +207,8 @@ func (d *Driver) SweepAndroidMarks(ctx context.Context) {
 				continue
 			}
 		}
-		d.stopEmulator(ticket)
-		_ = os.Remove(mark)
+		// One that would not end keeps its mark, logged: the next Android session tries again.
+		_ = d.releaseAndroid(ticket)
 	}
 }
 
@@ -219,10 +248,12 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 	argv := append([]string{"asuser", user.uid}, d.AsUser...)
 	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
 	home := d.home(l.ticket)
+	mark := uisession.SessionMark + "=" + uisession.NewSessionMark()
+	hiddenBefore := d.hiddenProcesses(user)
 	// Not tied to ctx: the adapter lives as long as its session, past the request that opened it.
 	command := exec.Command(d.Tools.Launchctl, argv...)
 	command.Dir = folder
-	command.Env = append(d.adapterEnvironment(home, session.EvidenceDir, d.androidSDKPath()...), temporaryEnv(filepath.Join(home, ".tmp"))...)
+	command.Env = append(d.adapterEnvironment(home, session.EvidenceDir, d.androidSDKPath()...), append(temporaryEnv(filepath.Join(home, ".tmp")), mark)...)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
@@ -244,13 +275,15 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 		return nil, err
 	}
 	process := &userProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, done: make(chan struct{}), started: make(chan struct{})}
+	process.endMarked = func() error { return d.endMarkedProcesses(user, mark, hiddenBefore) }
 	go func() {
 		err := command.Wait()
 		stdout.Ended()
 		// onExit is set, if at all, before started closes.
 		<-process.started
+		process.leftError = process.endMarked()
 		if process.onExit != nil {
-			process.onExit()
+			process.leftError = errors.Join(process.leftError, process.onExit())
 		}
 		process.waitErr = err
 		close(process.done)
@@ -277,7 +310,12 @@ type userProcess struct {
 	waitErr error
 	// started closes once the launcher has set onExit, which runs as the process ends.
 	started chan struct{}
-	onExit  func()
+	onExit  func() error
+	// leftError is what onExit could not end, and endAgain how Stop, called again, tries it once more.
+	leftError error
+	endAgain  func() error
+	// endMarked ends what the adapter started wherever it put itself: a browser, detached.
+	endMarked func() error
 }
 
 func (p *userProcess) Stdin() io.WriteCloser { return p.stdin }
@@ -286,15 +324,27 @@ func (p *userProcess) Wait() error           { <-p.done; return p.waitErr }
 func (p *userProcess) Stderr() string        { return p.stderr.String() }
 
 // Stop closes the adapter's stdin, which ends a protocol session, and waits a moment; then kills
-// its process group. The emulator it started in a session of its own stays: it is the sandbox's.
+// its process group. The emulator it started in a session of its own is onExit's to stop: Stop
+// answers what it could not end.
 func (p *userProcess) Stop() error {
+	select {
+	case <-p.done:
+		if p.leftError != nil {
+			p.leftError = p.endMarked()
+			if p.endAgain != nil {
+				p.leftError = errors.Join(p.leftError, p.endAgain())
+			}
+		}
+		return p.leftError
+	default:
+	}
 	_ = p.stdin.Close()
 	select {
 	case <-p.done:
-		return nil
+		return p.leftError
 	case <-time.After(stopGrace):
 	}
 	_ = syscall.Kill(-p.command.Process.Pid, syscall.SIGKILL)
 	<-p.done
-	return nil
+	return p.leftError
 }

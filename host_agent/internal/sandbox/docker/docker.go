@@ -58,6 +58,8 @@ type Driver struct {
 	// RuntimeRoot is the host's runtime cache (runtimes.go): the repositories' runtimes, installed
 	// once per host, mounted read-only in every sandbox as mise's shared installs.
 	RuntimeRoot string
+	// StateRoot is the agent's own state folder: what it keeps past its end (unclosed.go).
+	StateRoot string
 	// Firewall is the host's iptables, which fences each sandbox network in.
 	Firewall string
 	// AdapterRoot holds a folder per UI adapter and tree, mounted read-only at
@@ -95,6 +97,13 @@ type Driver struct {
 	agentServers   map[string]*uisession.Server
 	serviceImages  map[string]*serviceImages
 	adapterFetcher *adapterFetcher
+	// passesChanged tells the agent to report (RunStart.Ended, as the last start gave it), and watched are
+	// the servers whose runner is watched (unclosed.go).
+	passesChanged func()
+	watched       map[*uisession.Server]bool
+
+	unclosedOnce sync.Once
+	unclosed     *uisession.Unclosed
 }
 
 // The sandbox's side of its mounts.
@@ -122,6 +131,7 @@ func New(proxy *egress.Proxy) *Driver {
 		ProxyPort:   3128,
 		RunnerRoot:  "/var/cache/symphony-runners",
 		RuntimeRoot: "/var/cache/symphony-runtimes",
+		StateRoot:   "/var/lib/symphony-agent",
 		Firewall:    "iptables",
 		AdapterRoot: "/var/cache/symphony-adapters",
 		KVMDevice:   "/dev/kvm",
@@ -420,6 +430,16 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	d.agentMu.Lock()
+	d.passesChanged = start.Ended
+	before := d.agentServers[box.Key]
+	d.agentMu.Unlock()
+	if runs, err := d.runnerRuns(ctx, box.Key); err != nil {
+		return fmt.Errorf("whether the sandbox's last runner still runs: %w", err)
+	} else if !runs {
+		// The runner before this one is gone: its passes are taken before this one opens any.
+		go d.unclosedPasses().End(before, before.Untold())
+	}
 	container := containerName(box.Key)
 	written, err := run(ctx, nil, start.Spec, "exec", "-i", container, "sh", "-c", `umask 077 && f=$(mktemp) && cat > "$f" && echo "$f"`)
 	if err != nil {

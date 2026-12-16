@@ -235,13 +235,10 @@ func TestAServiceWithNoHealthcheckIsReadyOnlyOnceItsPortAnswers(t *testing.T) {
 	f := setup(t)
 	shortBounds(t, time.Minute, 5*time.Second)
 	closed := filepath.Join(f.state, "closed-postgres")
-	if err := os.WriteFile(closed, nil, 0o644); err != nil {
+	// It opens once a probe was refused, not after a time: the first probe may come late on a busy machine.
+	if err := os.WriteFile(closed, []byte("once"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		_ = os.Remove(closed)
-	}()
 	err := (appServices{ticket: "formbricks-SY-1", limits: slot, images: testImages}).Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16", Port: 5432}})
 	if err != nil {
 		t.Fatal(err)

@@ -78,7 +78,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   Keeps a QA pass's evidence (`t:SymphonyElixir.Runner.UiTools.evidence/0`): each picture, element
   tree, report file and gap list as an artifact (`screenshot` for a picture, `report` for a tree and
   the gap list, `log` for a report file) carried by one `note` naming it, and an environment fault
-  as a `note` alone. A file the runner cannot read, or bytes Symphony would refuse, are set aside
+  or a plain note as a `note` alone. A file the runner cannot read, or bytes Symphony would refuse, are set aside
   with a warning, as `keep_artifact/3` does, and the note is still recorded. Answers the ids of the
   artifacts it kept, in order.
   """
@@ -89,6 +89,11 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
   defp keep_one_evidence(context, %{kind: :fault, label: label}) do
     _recorded = record_event(context, "note", %{text: note_text("QA environment fault: ", label)}, [])
+    []
+  end
+
+  defp keep_one_evidence(context, %{kind: :note, label: label}) do
+    _recorded = record_event(context, "note", %{text: note_text("QA pass: ", label)}, [])
     []
   end
 

@@ -30,6 +30,9 @@ import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative
 const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
 const SESSION_END_MS = 5_000;
+// How long a stopped app's process has to be gone, and how often it is looked for.
+const APP_END_MS = 5_000;
+const APP_END_POLL_MS = 100;
 const SETTLE_MS = 300;
 // A distance scroll's swipe speed, in pixels a second: slow enough that the list does not fling on
 // past the distance asked once the finger lifts (UiAutomator2's default flings it several times
@@ -82,7 +85,7 @@ function fingerPath(point, distance, size, screen) {
   return { ...across, [start]: from, [size]: Math.max(1, to - from) };
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS, appEndMs = APP_END_MS, stage = (line) => process.stderr.write(`${line}\n`) }) {
   let density = null;
   let browser = null;
   let emulator = null;
@@ -359,9 +362,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     if (ending) await Promise.race([ending.deleteSession().catch(() => {}), pause(SESSION_END_MS)]);
   }
 
+  // Stops the app and waits until its process is gone: one that stays is an error naming it.
   async function endApp() {
-    if (emulator && target) await host.forceStop(emulator, target.app_package);
     pid = null;
+    if (!emulator || !target) return;
+    await host.endApp(emulator, target.app_package, { withinMs: appEndMs, pollMs: APP_END_POLL_MS });
   }
 
   // The device as every session starts it: upright, the default font scale, light.
@@ -560,8 +565,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
     async stop() {
       stops += 1;
-      await endApp();
-      await endSession();
+      try {
+        await endApp();
+      } finally {
+        await endSession();
+      }
       return { state: "stopped" };
     },
 
@@ -747,7 +755,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     // The session's installs leave with it: the apps it installed that the emulator did not hold
     // when it started are uninstalled, and the files it put into Downloads are removed.
     async close() {
-      await endApp();
+      await endApp().catch((error) => stage(`close: ${error.message}`));
       await endSession();
       if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
       if (emulator && downloads.size > 0) await host.removeDownloads(emulator, [...downloads]);

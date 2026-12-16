@@ -62,7 +62,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
       %{kind: :tree, label: "look-1.tree.json", bytes: ~s({"role":"window"})},
       %{kind: :gaps, label: "gaps.json", bytes: ~s([{"gap":"ui_resize"}])},
       %{kind: :report, label: "sample-1.weird_extension!", bytes: "sampled"},
-      %{kind: :fault, label: "Symphony.app: no grant (missing accessibility-grant)"}
+      %{kind: :fault, label: "Symphony.app: no grant (missing accessibility-grant)"},
+      %{kind: :note, label: "not checked"}
     ]
 
     log =
@@ -74,7 +75,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert log =~ "Runner could not read gone.ips"
 
     entries = ReportBuffer.unacked(buffer)
-    assert Enum.map(entries, & &1["type"]) == List.duplicate("note", 6)
+    assert Enum.map(entries, & &1["type"]) == List.duplicate("note", 7)
 
     assert Enum.map(entries, & &1["payload"]["text"]) == [
              "QA picture: look-1.png",
@@ -82,11 +83,12 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
              "QA gap list: gaps.json",
              "QA report: sample-1.weird_extension!",
              "QA environment fault: Symphony.app: no grant (missing accessibility-grant)",
+             "QA pass: not checked",
              "QA report: gone.ips"
            ]
 
-    assert Enum.map(entries, &get_in(&1, ["artifact_meta", "kind"])) == ["screenshot", "report", "report", "log", nil, nil]
-    assert Enum.map(entries, &get_in(&1, ["artifact_meta", "extension"])) == [".png", ".json", ".json", ".txt", nil, nil]
+    assert Enum.map(entries, &get_in(&1, ["artifact_meta", "kind"])) == ["screenshot", "report", "report", "log", nil, nil, nil]
+    assert Enum.map(entries, &get_in(&1, ["artifact_meta", "extension"])) == [".png", ".json", ".json", ".txt", nil, nil, nil]
     assert Base.decode64!(Enum.at(entries, 1)["artifact"]) == ~s({"role":"window"})
   end
 

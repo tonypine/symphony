@@ -7,7 +7,8 @@ defmodule SymphonyElixir.RunnerTest do
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner
-  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket, ReportBuffer, RunApiClient, Steers, Walk}
+  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket, ReportBuffer, RunApiClient, Steers}
+  alias SymphonyElixir.Runner.{UiSessions, Walk}
 
   @fake_run_token "run-token-test-not-a-real-token"
   @fake_claude_token "sk-ant-oat-test-not-a-real-token"
@@ -141,6 +142,11 @@ defmodule SymphonyElixir.RunnerTest do
 
     runner_options = Keyword.merge(options(context, unavailable), walk: walk, delivery_wait_ms: 50)
     capture_log(fn -> assert Runner.run(argv(context), runner_options) == {:ended, {:walked, {:done, :handed_off}}} end)
+  end
+
+  test "a stopped walk has the time its pass's close may take, its harness's exit (10 s) and its services' removal (30 s)" do
+    assert Runner.waits([]).stop_ms >= UiSessions.longest_close_ms() + 10_000 + 30_000
+    assert Runner.waits(stop_wait_ms: 50) == %{stop_ms: 50, stop_delivery_ms: 50, delivery_ms: :infinity}
   end
 
   for {line, waits} <- [{~s({"type":"stop"}), [stop_wait_ms: 50]}, {~s({"type":"cancel"}), []}] do

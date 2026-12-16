@@ -207,10 +207,11 @@ class FakeAgent:
 
     PICTURE = ui_session.PNG_SIGNATURE + b"picture"
 
-    def __init__(self, refuse=False, ended_after=None, null_result_for=None):
+    def __init__(self, refuse=False, ended_after=None, null_result_for=None, left_running=None):
         self.dir = tempfile.mkdtemp(dir="/tmp")
         self.path = os.path.join(self.dir, "desktop.sock")
         self.refuse, self.ended_after, self.null_result_for = refuse, ended_after, null_result_for
+        self.left_running, self.ended = left_running, []
         self.requests, self.methods, self.evidence = [], [], []
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(self.path)
@@ -231,6 +232,12 @@ class FakeAgent:
             line = rest  # what came after the head: the POST's body, then the protocol's lines
             if headers.get("content-length"):
                 body = ui_session.read_body(connection, headers, rest)
+                if headers["request-line"] == "POST /run/ui-session/end HTTP/1.1":
+                    self.ended.append(json.loads(body))
+                    answer = {"closed": self.left_running is None, "checked": True, "detail": self.left_running}
+                    encoded = json.dumps(answer).encode()
+                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(encoded), encoded))
+                    return
                 self.requests.append(json.loads(body))
                 line = rest[len(body):]
                 if self.refuse:
@@ -306,6 +313,13 @@ class UiSessionTest(unittest.TestCase):
         self.assertEqual([method for method, _params in agent.methods], ["hello", "start", "look", "stop"])
         self.assertEqual(agent.methods[1][1], {"target": SESSION_TARGET})
         self.assertEqual(agent.evidence[0]["request-line"], "GET /run/ui-session/evidence?pass=e2e-pass&name=look-1.png HTTP/1.1")
+        self.assertEqual(agent.ended, [{"pass_id": "e2e-pass"}])
+
+    def test_an_app_the_agent_says_still_runs_fails_the_session_by_name(self):
+        agent = FakeAgent(left_running="TextEdit (pid 7) still running")
+        self.addCleanup(agent.close)
+        with self.assertRaisesRegex(ui_session.SessionFailed, r"^the pass is not closed: TextEdit \(pid 7\) still running$"):
+            self.session(agent)
 
     def test_a_refused_session_names_the_agents_answer(self):
         agent = FakeAgent(refuse=True)

@@ -137,7 +137,7 @@ export async function prepareQaRootFolder(target) {
   return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, edgeRestMs = EDGE_REST_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, edgeRestMs = EDGE_REST_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS, instancesEndMs = INSTANCES_END_MS }) {
   let browser = null;
   let target = null;
   // What host lookups say of themselves (a Launch Services listing that failed), each distinct line
@@ -440,14 +440,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // Ends every running copy of bundleId, not only the one this driver launched, and waits until
   // Launch Services lists none: XCTest launches an app by bundle id and waits for the copy it asked
   // for, so one left running (another registered build, or one a deep link opened) holds the next
-  // launch until it times out.
+  // launch until it times out. A copy that outlives its KILL is an error naming it.
   async function endInstances(bundleId) {
-    const deadline = Date.now() + INSTANCES_END_MS;
+    const deadline = Date.now() + instancesEndMs;
     let running = await host.appPids(bundleId, { stage: sayOnce });
     while (running.length > 0) {
       stage(`end ${bundleId}: ending pid ${running.join(", ")}`);
       running.forEach((each) => host.kill(each));
-      if (Date.now() >= deadline) return;
+      if (Date.now() >= deadline) throw new AdapterError("adapter_fault", `${bundleId} is still running ${instancesEndMs / 1000} s after it was killed (pid ${running.join(", ")})`);
       await pause(SETTLE_MS / 3);
       running = await host.appPids(bundleId, { stage: sayOnce });
     }

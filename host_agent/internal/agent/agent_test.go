@@ -612,7 +612,10 @@ func TestAHostWithoutASandboxDriverReportsNoSlots(t *testing.T) {
 }
 
 // offeringSandboxes are sandboxes that offer a run more than their kind.
-type offeringSandboxes struct{ *sandboxes }
+type offeringSandboxes struct {
+	*sandboxes
+	passesReported *int
+}
 
 func (offeringSandboxes) Capabilities() map[string]string { return map[string]string{"node": "24"} }
 
@@ -620,12 +623,23 @@ func (offeringSandboxes) OperatorAccess() manifest.OperatorAccess {
 	return manifest.OperatorAccess{Provisioned: true, AuthorizedKey: "ssh-ed25519 AAAAkey", HostKey: "ssh-ed25519 AAAAhost"}
 }
 
+func (s offeringSandboxes) UnclosedPasses() []manifest.UnclosedPass {
+	return []manifest.UnclosedPass{{PassID: "run-1", State: manifest.PassStillRunning, Detail: "QA (pid 7) still running"}}
+}
+
+func (s offeringSandboxes) UnclosedPassesReported() {
+	if s.passesReported != nil {
+		*s.passesReported++
+	}
+}
+
 // A host reports what its sandboxes offer, which places the runs that require it.
 func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
 	a, _ := setup(t, fake, &docker{})
 	a.HostKind = "linux"
-	a.Sandboxes = offeringSandboxes{&sandboxes{}}
+	passesReported := 0
+	a.Sandboxes = offeringSandboxes{&sandboxes{}, &passesReported}
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -633,6 +647,10 @@ func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 	last := fake.reports[len(fake.reports)-1]
 	if last.Capacity == nil || last.Capacity.Capabilities["node"] != "24" {
 		t.Fatalf("capacity %+v", last.Capacity)
+	}
+	// And the passes whose apps it does not know to be closed, told once a report took them.
+	if len(last.UnclosedPasses) != 1 || last.UnclosedPasses[0].PassID != "run-1" || passesReported != len(fake.reports) {
+		t.Fatalf("unclosed %+v, %d taken of %d", last.UnclosedPasses, passesReported, len(fake.reports))
 	}
 	// And how a person's SSH session reaches it.
 	if last.OperatorAccess == nil || !last.OperatorAccess.Provisioned || last.OperatorAccess.HostKey != "ssh-ed25519 AAAAhost" {

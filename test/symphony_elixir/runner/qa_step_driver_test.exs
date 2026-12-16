@@ -22,6 +22,14 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
     @impl true
     def handle_call(:evidence_directory, _from, state), do: {:reply, state.directory, state}
+
+    def handle_call(:pass_result, _from, state), do: {:reply, %{faults: []}, state}
+
+    def handle_call(:close, _from, state) do
+      send(state.test, {:ui, state.label, false, "close", %{}})
+      {:stop, :normal, %{faults: []}, state}
+    end
+
     def handle_call({:call_tool, name, arguments}, _from, state), do: answer(state, true, name, arguments)
     def handle_call({:start_app, arguments}, _from, state), do: answer(state, :left_to_app, "ui_start_app", arguments)
     def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
@@ -342,7 +350,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       # Both catalogs are listed on the pass's product, the change's and the base's.
       assert {:head, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
       assert {:base, false, "ui_catalog_list", %{"product" => "Symphony.app"}} in recorded
-      assert {:base, false, "ui_stop_app", %{}} in recorded
+      assert List.last(recorded) == {:base, false, "close", %{}}
       # The change's app is gone before the base's starts: they hold one desktop in turn.
       assert ["ui_stop_app", "ui_start_app", "ui_stop_app"] = for({:head, false, name, _arguments} <- recorded, name in ~w(ui_start_app ui_stop_app), do: name)
       assert recorded |> Enum.drop_while(&(elem(&1, 0) == :head)) |> Enum.all?(&(elem(&1, 0) == :base))

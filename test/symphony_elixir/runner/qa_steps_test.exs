@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Product, Toolchain}
   alias SymphonyElixir.RepoManifest.Product.{Catalog, Ui}
-  alias SymphonyElixir.Runner.{QaSteps, UiSessions}
+  alias SymphonyElixir.Runner.{QaSteps, ReportBuffer, UiSessions, Walk}
 
   test "the driver takes the pass's target, and the base's catalog is drawn by a pass of sessions of its own" do
     checkout = Path.join(System.tmp_dir!(), "qa-steps-base-#{System.unique_integer([:positive])}")
@@ -16,7 +16,8 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     {:ok, manifest} = RepoManifest.from_document(document)
     spec = %{"run_id" => "run-base", "manifest" => document}
     context = %{ui_sessions: self(), workspace: "/w", base_branch: "dev", manifest: manifest, spec: spec}
-    context = Map.merge(context, %{run_id: "run-base", agent_socket: nil})
+    {:ok, buffer} = ReportBuffer.start_link(directory: Path.join(checkout, "reports"), name: nil)
+    context = Map.merge(context, %{run_id: "run-base", agent_socket: nil, report_buffer: buffer, walker: self()})
 
     assert {:ok, "web"} = QaSteps.pass_product(manifest, [])
     options = QaSteps.driver_options(context, %{qa_target: %{window: %{width: 1440, height: 900}, appearance: "light"}}, "web")
@@ -27,7 +28,16 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     assert {:ok, sessions} = options[:open_base].(checkout, ["--shot-list", "{list}"])
     assert UiSessions.pass_result(sessions).evidence == []
     assert options[:product] == "web"
-    GenServer.stop(sessions)
+    assert options[:close_base].(sessions).faults == []
+
+    # What it could not close, or check, is the ticket's: the base's app would hold the desktop the change's needs.
+    assert options[:close_base].(sessions).faults == []
+    context = Map.put(context, :ui_sessions_options, end_pass: fn -> {:not_closed, "App (pid 7)"} end)
+    close_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: "light"}}, "web")[:close_base]
+    assert [%{kind: "not_closed"}] = close_base.(sessions).faults
+
+    assert ["QA pass: whether the app is closed was not checked: " <> _why, "QA environment fault: the pass: " <> _fault] =
+             Enum.map(ReportBuffer.journal(buffer), & &1["payload"]["text"])
   end
 
   describe "the pass's product" do
@@ -90,7 +100,7 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       two = manifest([gallery, app])
 
       context = %{ui_sessions: self(), workspace: "/w", base_branch: "main", manifest: two, spec: %{}}
-      context = Map.merge(context, %{run_id: "run", agent_socket: nil})
+      context = Map.merge(context, %{run_id: "run", agent_socket: nil, walker: self()})
       assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:product] == "mac-app"
       assert QaSteps.pages(two, "mac-app") == ["home", "inbox"]
 
@@ -102,8 +112,12 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       context = %{context | manifest: own, spec: %{"manifest" => %{}}}
       open_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:open_base]
       assert {:ok, sessions} = open_base.(System.tmp_dir!(), ["--draw", "{list}"])
+      assert_received {Walk, :base_sessions, ^sessions}, "the walker knows them, to close them if the pass ends first"
       of_base = :sys.get_state(sessions).tools.manifest
-      GenServer.stop(sessions)
+      close_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:close_base]
+      assert %{faults: []} = close_base.(sessions)
+      refute Process.alive?(sessions)
+      assert_received {Walk, :base_sessions, nil}, "and that they are closed"
       assert [%{draw_args: ["--draw", "{list}"]}] = QaSteps.driven_product(of_base, "mac-app").catalogs
       drop_draw_args = fn manifest -> for product <- manifest.products, do: %{product | catalogs: Enum.map(product.catalogs, &%{&1 | draw_args: []})} end
       assert drop_draw_args.(of_base) == drop_draw_args.(own)

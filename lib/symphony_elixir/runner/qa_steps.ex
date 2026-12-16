@@ -159,7 +159,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       catalog_appearances: catalog_appearances(appearance, driven),
       workspace: context.workspace,
       base_branch: context.base_branch,
-      open_base: &open_base(context, product, &1, &2)
+      open_base: &open_base(context, product, &1, &2),
+      close_base: &close_base(context, &1)
     ]
   end
 
@@ -170,16 +171,38 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   # The base's app as the pass's manifest starts it, its catalog drawn with the base's own `draw_args`.
   defp open_base(context, product, checkout, draw_args) do
-    UiSessions.start_link(
+    [
+      # The walker closes these too when the pass is ended before its driver did.
+      owner: context.walker,
+      announce: &send(context.walker, {Walk, :base_sessions, &1}),
       manifest: draw_catalog_with(context.manifest, product, draw_args),
       workspace: checkout,
       evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}#{@base_suffix}"),
       adapters: List.wrap(context.spec["adapters"]),
       secrets: Mcp.secret_reader(context.spec),
-      toolchain: Prepare.toolchain(context.spec["manifest"]),
-      agent_socket: context.agent_socket,
-      pass_id: context.run_id <> @base_suffix
-    )
+      toolchain: Prepare.toolchain(context.spec["manifest"])
+    ]
+    |> Keyword.merge(base_pass(context))
+    |> UiSessions.start()
+  end
+
+  defp close_base(context, base_sessions) do
+    result = UiSessions.close(base_sessions, base_pass(context))
+    send(context.walker, {Walk, :base_sessions, nil})
+    result
+  end
+
+  @doc false
+  # What the base's sessions are started and closed with. Only what its host could not do or check is the ticket's: an
+  # app of the base left running holds the desktop the change's app needs next.
+  @spec base_pass(map()) :: keyword()
+  def base_pass(context) do
+    Keyword.take(Map.get(context, :ui_sessions_options, []), [:end_pass, :close_waits_ms]) ++
+      [
+        agent_socket: context.agent_socket,
+        pass_id: context.run_id <> @base_suffix,
+        keep_evidence: fn evidence -> RemoteSink.keep_ui_evidence(context, Enum.filter(evidence, &(&1.kind in [:fault, :note]))) end
+      ]
   end
 
   defp draw_catalog_with(%RepoManifest{products: products} = manifest, name, draw_args) do

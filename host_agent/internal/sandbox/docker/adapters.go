@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -166,19 +167,22 @@ func (f *adapterFetcher) Fetch(ctx context.Context, adapter, tree string) (strin
 type adapterLauncher struct {
 	root      string
 	container string
+	// started is told a session's adapter runs.
+	started func()
 }
 
-// Launch starts the adapter with `docker exec -i` as the sandbox's user, in a session of its own
-// whose id it writes to a file, so it and everything it starts (a browser) can be ended together.
+// Launch starts the adapter with `docker exec -i` as the sandbox's user, marked (uisession.SessionMark),
+// so it and everything it starts (a browser, which puts itself in a session of its own) can be ended
+// together.
 func (l adapterLauncher) Launch(ctx context.Context, folder string, session uisession.Request) (uisession.Process, error) {
 	relative, err := filepath.Rel(l.root, folder)
 	if err != nil || strings.HasPrefix(relative, "..") || strings.Contains(relative, "/") {
 		return nil, fmt.Errorf("%s is not an adapter in the cache", folder)
 	}
-	pidFile := "/tmp/symphony-ui-session-" + strconv.FormatInt(time.Now().UnixNano(), 36) + ".pid"
+	mark := uisession.NewSessionMark()
 	executable := adaptersDir + "/" + relative + "/bin/adapter"
 	command := exec.Command("docker", "exec", "-i", "-u", sandboxUser, "-w", adaptersDir+"/"+relative, l.container,
-		"setsid", "sh", "-c", adapterScript, "adapter", pidFile, session.EvidenceDir, executable)
+		"setsid", "sh", "-c", adapterScript, "adapter", mark, session.EvidenceDir, executable)
 	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
 		return nil, err
@@ -198,23 +202,35 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	if err != nil {
 		return nil, err
 	}
-	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, container: l.container, pidFile: pidFile, done: make(chan struct{})}
+	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, container: l.container, mark: mark, done: make(chan struct{}), inEmulator: strings.HasPrefix(session.Adapter, "android-")}
+	if _, err := os.Stat(filepath.Join(folder, "bin", "end-app")); err == nil {
+		process.endApp, process.target = filepath.Join(filepath.Dir(executable), "end-app"), string(session.Target)
+	}
 	go func() {
 		process.waitErr = command.Wait()
 		stdout.Ended()
 		close(process.done)
 	}()
+	if l.started != nil {
+		l.started()
+	}
 	return process, nil
 }
 
-// adapterScript writes its session's id, then runs the adapter ($3) with only the allow-listed part
-// of the sandbox's environment, as SymphonyElixir.UiDriver.Adapter starts one: PATH, HOME, TMPDIR,
-// LANG and LC_*, and UI_EVIDENCE_DIR ($2). The container's own (its proxy, a run's credentials
-// passed to the runner) never reaches it.
-const adapterScript = `echo $$ > "$1"; evidence="$2" executable="$3"; set --; ` +
-	`for name in PATH HOME TMPDIR LANG $(env | sed -n 's/^\(LC_[A-Za-z0-9_]*\)=.*/\1/p'); do ` +
-	`eval "[ -n \"\${$name+set}\" ] && set -- \"\$@\" \"$name=\$$name\""; done; ` +
-	`exec env -i "$@" UI_EVIDENCE_DIR="$evidence" "$executable"`
+// adapterScript runs the adapter ($3) with only the allow-listed part of the sandbox's environment, as
+// SymphonyElixir.UiDriver.Adapter starts one: PATH, HOME, TMPDIR, LANG and LC_*, with UI_EVIDENCE_DIR ($2)
+// and its session's mark ($1). The container's own (its proxy, a run's credentials passed to the runner)
+// never reaches it.
+const adapterScript = `mark="$1" evidence="$2" executable="$3"; set --; ` + keepEnvironment +
+	`exec env -i "$@" ` + uisession.SessionMark + `="$mark" UI_EVIDENCE_DIR="$evidence" "$executable"`
+
+// keepEnvironment makes the arguments the allow-listed variables that are set, as NAME=value.
+const keepEnvironment = `for name in PATH HOME TMPDIR LANG $(env | sed -n 's/^\(LC_[A-Za-z0-9_]*\)=.*/\1/p'); do ` +
+	`eval "[ -n \"\${$name+set}\" ] && set -- \"\$@\" \"$name=\$$name\""; done; `
+
+// endAppScript runs an adapter's bin/end-app ($1) on its session's target ($2) with the environment the
+// adapter had.
+const endAppScript = `executable="$1" target="$2"; set --; ` + keepEnvironment + `exec env -i "$@" "$executable" "$target"`
 
 // stderrDrainGrace is how long an adapter's stderr is read past its end.
 const stderrDrainGrace = time.Second
@@ -226,10 +242,60 @@ type adapterProcess struct {
 	stdout    io.Reader
 	stderr    *uisession.Tail
 	container string
-	pidFile   string
+	mark      string
 	done      chan struct{}
 	waitErr   error
+	// inEmulator: the adapter's app runs in the sandbox's Android emulator, which stays warm past the
+	// session, where Stop ends nothing. endApp is the adapter's bin/end-app in the container, "" when it
+	// has none, and target the session's, which names the app.
+	inEmulator bool
+	endApp     string
+	target     string
 }
+
+// PassHold is the app the adapter's session drove, in the sandbox's emulator.
+func (p *adapterProcess) PassHold() string {
+	if !p.inEmulator && p.endApp == "" {
+		return "the adapter's processes"
+	}
+	return "the app in the sandbox's Android emulator (" + p.target + ")"
+}
+
+// AwaitPassEnd has an adapter whose app runs apart from it, in the sandbox's Android emulator, which
+// stays, end that app and ask the device whether it is gone (its bin/end-app: adapters/README.md). It is
+// unchecked when the device does not answer, and for an adapter that does not ask it.
+func (p *adapterProcess) AwaitPassEnd(ctx context.Context) (unchecked string, err error) {
+	if p.endApp == "" {
+		if p.inEmulator {
+			return "its adapter has no bin/end-app, so the Android device was not asked whether the app is gone", nil
+		}
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, endAppWithin)
+	defer cancel()
+	answer, err := run(ctx, nil, nil, "exec", "-u", sandboxUser, p.container, "sh", "-c", endAppScript, "end-app", p.endApp, p.target)
+	if isMissing(err) {
+		// The sandbox is removed, the emulator with it.
+		return "", nil
+	}
+	var ended struct {
+		Closed bool   `json:"closed"`
+		Detail string `json:"detail"`
+	}
+	if err == nil {
+		err = json.Unmarshal(answer, &ended)
+	}
+	if err != nil {
+		return "the Android device did not say whether the app is gone: " + err.Error(), nil
+	}
+	if !ended.Closed {
+		return "", errors.New("in the sandbox's Android emulator, " + ended.Detail)
+	}
+	return "", nil
+}
+
+// endAppWithin bounds an adapter's bin/end-app, whose own questions to the device are shorter.
+const endAppWithin = 25 * time.Second
 
 func (p *adapterProcess) Stdin() io.WriteCloser { return p.stdin }
 func (p *adapterProcess) Stdout() io.Reader     { return p.stdout }
@@ -237,7 +303,8 @@ func (p *adapterProcess) Wait() error           { <-p.done; return p.waitErr }
 func (p *adapterProcess) Stderr() string        { return p.stderr.String() }
 
 // Stop closes the adapter's stdin, which ends a protocol session, and waits a moment; then kills
-// its whole session in the container (killing the docker client alone would leave it running).
+// its whole session in the container (killing the docker client alone would leave it running), and
+// answers each process of it that still runs, else why that is not known (uisession.NotChecked).
 func (p *adapterProcess) Stop() error {
 	_ = p.stdin.Close()
 	select {
@@ -246,14 +313,57 @@ func (p *adapterProcess) Stop() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
-	kill := `[ -f "$1" ] && kill -KILL -- "-$(cat "$1")" 2>/dev/null; rm -f "$1"`
-	_, _ = run(ctx, nil, nil, "exec", p.container, "sh", "-c", kill, "stop", p.pidFile)
+	left, err := run(ctx, nil, nil, "exec", "-u", sandboxUser, p.container, "sh", "-c", endSessionScript, "stop", uisession.SessionMark+"="+p.mark)
 	if p.command.Process != nil {
 		_ = p.command.Process.Kill()
 	}
 	<-p.done
+	if isMissing(err) {
+		// The sandbox is removed, and everything in it.
+		return nil
+	}
+	if err != nil {
+		return uisession.NotChecked{Why: fmt.Sprintf("ending the adapter's processes in %s: %v", p.container, err)}
+	}
+	var still, unread []string
+	for _, line := range strings.Split(string(left), "\n") {
+		words := strings.Join(strings.Fields(line), " ")
+		if hidden, found := strings.CutPrefix(words, "unread "); found {
+			unread = append(unread, hidden)
+		} else if words != "" {
+			still = append(still, words)
+		}
+	}
+	if len(still) > 0 {
+		return fmt.Errorf("processes of the adapter still run in %s after SIGKILL: %s", p.container, strings.Join(still, " "))
+	}
+	if len(unread) > 0 {
+		return uisession.NotChecked{Why: fmt.Sprintf("the environment of %s in %s cannot be read, so whether the pass started it is not known", strings.Join(unread, ", "), p.container)}
+	}
 	return nil
 }
+
+// endSessionScript kills every process that carries the mark $1 in its environment, and those started by one
+// whose own environment cannot be read (a browser's sandboxed processes), waits up to 5 s for them to go, and
+// prints those that did not. Run again it finds them again. A child whose environment reads without the mark
+// was started to outlive the session (an emulator) and is left. One of the user's whose environment cannot be
+// read and whose parent ended is printed after "unread": nothing tells whose it is. It runs as the sandbox's user, whose
+// processes it reads. A zombie runs nothing and is left out.
+const endSessionScript = `mark="$1"; found=" "; ` +
+	`has() { case "$found" in *" $1 "*) return 0 ;; esac; return 1; }; ` +
+	`add() { has "$1" || found="$found$1 "; }; ` +
+	`look() { more=" "; for folder in /proc/[0-9]*; do pid="${folder#/proc/}"; ` +
+	`if environment=$(tr '\0' '\n' 2>/dev/null < "$folder/environ"); then ` +
+	`if printf '%s\n' "$environment" | grep -qxF "$mark"; then add "$pid"; fi; else more="$more$pid "; fi; done 2>/dev/null; ` +
+	`again=1; while [ "$again" = 1 ]; do again=0; for pid in $more; do ` +
+	`parent=$(ps -o ppid= -p "$pid" | tr -d ' '); if [ -n "$parent" ] && has "$parent" && ! has "$pid"; then add "$pid"; again=1; fi; done; done; }; ` +
+	`left() { for pid in $found; do ps -o stat=,pid=,args= -p "$pid" | grep -v '^Z'; done; }; ` +
+	`unread() { for pid in $more; do has "$pid" || ps -o ppid=,uid=,stat=,pid=,args= -p "$pid"; done | ` +
+	`while read -r parent user state rest; do case "$state" in Z*) continue ;; esac; ` +
+	`[ "$parent" = 1 ] && [ "$user" = "$(id -u)" ] && echo "unread $rest"; done; }; ` +
+	`tries=0; while :; do look; still=$(left); [ -n "$still" ] || { unread; exit 0; }; ` +
+	`[ $tries -lt 25 ] || { echo "$still"; exit 0; }; ` +
+	`kill -KILL $found 2>/dev/null; sleep 0.2; tries=$((tries + 1)); done`
 
 // serveAgentSocket has the ticket's agent socket answer UI sessions, app services and runtime
 // fills (with the spec's image, as Create's fill), once; the services are held to the spec's
@@ -281,9 +391,10 @@ func (d *Driver) serveAgentSocket(ticket string, spec sandbox.Spec) error {
 	image, limits := spec.Image, spec.Limits
 	server := &uisession.Server{
 		Fetcher:  d.fetcher(),
-		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket)},
+		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket), started: func() { d.watchRunner(ticket) }},
 		Services: appServices{ticket: ticket, limits: limits, images: images},
 		Runtimes: runtimeFiller{driver: d, image: image},
+		Log:      d.Log,
 	}
 	if err := server.Listen(filepath.Join(d.ControlRoot, ticket, agentSocket)); err != nil {
 		return fmt.Errorf("the agent socket: %w", err)

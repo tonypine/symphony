@@ -309,7 +309,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     const closing = browser;
     browser = context = page = null;
     openDialog = null;
-    if (closing) await closing.close().catch(() => {});
+    if (!closing) return;
+    try {
+      // Answers once the browser's process ended.
+      await closing.close();
+    } catch (error) {
+      // A browser that had already gone is closed.
+      if (closing.isConnected()) throw new AdapterError("adapter_fault", `the browser did not close: ${error?.message ?? error}`);
+    }
   }
 
   const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));

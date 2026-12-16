@@ -55,9 +55,12 @@ defmodule SymphonyElixir.Runner do
   @run_token_variable "SYMPHONY_RUN_TOKEN"
   @ca_bundle_variable "SSL_CERT_FILE"
   @symphony_not_https "Symphony's address is not HTTPS; a sandbox reaches Symphony only over HTTPS"
-  @stop_wait_ms 30_000
+  # A stopped walk closes its QA pass (`UiSessions.longest_close_ms/0`), then waits for its harness (10 s)
+  # and for its app services' removal (30 s), and reports its end: what it has for all but the first.
+  @stop_wait_past_close_ms 60_000
+  @stop_delivery_wait_ms 30_000
   # An ended run's reports are awaited until Symphony takes or refuses them, never a timer: a stop
-  # from the host agent bounds the wait to @stop_wait_ms, a cancel ends it.
+  # from the host agent bounds the wait to @stop_delivery_wait_ms, a cancel ends it.
   @delivery_wait_ms :infinity
 
   @typedoc "How a run ends."
@@ -83,10 +86,11 @@ defmodule SymphonyElixir.Runner do
   client (after the egress proxy's), `walk` (walks the spec
   in the calling process, `Walk.run/2` by default), `walk_options` (more options for `Walk.run/2`),
   `stop_wait_ms`, how long a stopped walk may
-  take to end before it is killed, and how long its last reports may then take to reach Symphony
-  (30 seconds by default each), and `delivery_wait_ms`, how long an ended walk's last reports may
+  take to end before it is killed (by default longer than all it closes may take: `UiSessions.longest_close_ms/0` and a minute),
+  `stop_delivery_wait_ms`, how long a stopped run's last reports may take to reach Symphony (30 seconds
+  by default, `stop_wait_ms` when that is shorter), and `delivery_wait_ms`, how long an ended walk's last reports may
   take to reach Symphony before the run ends without them (until Symphony takes or refuses them by
-  default; a stop meanwhile bounds the wait to `stop_wait_ms`, a cancel ends it), and
+  default; a stop meanwhile bounds the wait to `stop_delivery_wait_ms`, a cancel ends it), and
   `set_tool_homes`, which points the run's tools at folders of the sandbox user's home
   (`ToolHomes.set/0` by default). `close_apps` stops the apps of the QA pass a walk that was killed (a
   cancel, a crash, a stop that did not end in time) may have left running, before the runner
@@ -145,13 +149,24 @@ defmodule SymphonyElixir.Runner do
   defp walk_to_the_end(supervisor, {owner, reference}, run_id, walk, options) do
     walker = spawn_link(fn -> send(owner, {reference, {:walked, walk.()}}) end)
 
-    waits = %{
-      stop_ms: Keyword.get(options, :stop_wait_ms, @stop_wait_ms),
-      delivery_ms: Keyword.get(options, :delivery_wait_ms, @delivery_wait_ms),
-      close_apps: Keyword.get(options, :close_apps, &AppEnvironment.close_owned/0)
-    }
-
+    waits = options |> waits() |> Map.put(:close_apps, Keyword.get(options, :close_apps, &AppEnvironment.close_owned/0))
     await_end(supervisor, reference, walker, waits, run_id)
+  end
+
+  @doc """
+  How long the runner waits, in ms, `options` over the defaults (`run/2`): for a stopped walk to end
+  (`stop_ms`, longer than all it closes may take), then for its last reports (`stop_delivery_ms`), and for
+  an ended walk's (`delivery_ms`).
+  """
+  @spec waits(keyword()) :: %{stop_ms: timeout(), stop_delivery_ms: timeout(), delivery_ms: timeout()}
+  def waits(options) do
+    stop_ms = Keyword.get(options, :stop_wait_ms, UiSessions.longest_close_ms() + @stop_wait_past_close_ms)
+
+    %{
+      stop_ms: stop_ms,
+      stop_delivery_ms: Keyword.get(options, :stop_delivery_wait_ms, min(stop_ms, @stop_delivery_wait_ms)),
+      delivery_ms: Keyword.get(options, :delivery_wait_ms, @delivery_wait_ms)
+    }
   end
 
   defp await_end(supervisor, reference, walker, waits, run_id) do
@@ -200,7 +215,7 @@ defmodule SymphonyElixir.Runner do
         report_stopped(run_id)
     end
 
-    await_delivered(reference, min(waits.delivery_ms, waits.stop_ms), waits)
+    await_delivered(reference, min(waits.delivery_ms, waits.stop_delivery_ms), waits)
     :stopped
   end
 
@@ -232,7 +247,7 @@ defmodule SymphonyElixir.Runner do
   end
 
   # The walk's last reports, `run.finished` among them, reach Symphony before the runner exits, for
-  # up to `wait_ms`. The host agent is heard meanwhile: a stop leaves them `stop_ms` more at most,
+  # up to `wait_ms`. The host agent is heard meanwhile: a stop leaves them `stop_delivery_ms` more at most,
   # a cancel ends the wait, so a run whose reports Symphony does not take still ends when told to.
   defp await_delivered(reference, wait_ms, waits) do
     runner = self()
@@ -255,7 +270,7 @@ defmodule SymphonyElixir.Runner do
         :ok
 
       {^reference, :stopped} ->
-        await_delivery(reference, delivery, min(wait_ms, waits.stop_ms), waits)
+        await_delivery(reference, delivery, min(wait_ms, waits.stop_delivery_ms), waits)
 
       {^reference, :cancelled} ->
         end_delivery(delivery)

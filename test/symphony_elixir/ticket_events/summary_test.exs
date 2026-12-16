@@ -178,6 +178,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.operator_session_ended", %{host_id: "hst_2", session_id: "ssh_1", exit_status: 0}, [], %{title: "SSH session ended", detail: "Exit status 0"}},
     {"infrastructure.host_silent", %{host_id: "hst_1", last_reported_at: "2026-12-09T10:00:00Z"}, [], %{title: "Host silent", detail: "Last reported at 2026-12-09T10:00:00Z"}},
     {"infrastructure.host_heard_again", %{host_id: "hst_1", silent_at: "2026-12-09T10:04:00Z"}, [], %{title: "Host heard again", detail: "Silent since 2026-12-09T10:04:00Z"}},
+    {"infrastructure.host_desktop_changed", %{host_id: "hst_1", held_by: "QA (pid 7) still running"}, [], %{title: "Host desktop held", detail: "QA (pid 7) still running"}},
     {"infrastructure.host_vm_state_changed", %{machine_id: "hst_1", state: "off", previous_state: "running"}, [], %{title: "Host VM off", detail: "Was running"}},
     {"rule.action", %{rule: "PR watcher R22", action: "rerun", text: "A check failed on PR #741: Symphony reran it once"}, [],
      %{title: "Reran the failed checks", detail: "A check failed on PR #741: Symphony reran it once"}},
@@ -207,6 +208,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   test "SY-60: a test run whose coverage check failed says so, its tests all passed" do
     assert %{title: "Tests ran: 3 passed, coverage below 100%"} = render("tests.ran", %{passed: 3, failed: 0, coverage_gap: ["cover.changed: App 50.00%"]})
+  end
+
+  test "a host's desktop nothing holds any more reads as free" do
+    assert %{title: "Host desktop free again"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1"})
   end
 
   test "a setup step with no name still reads as one" do
@@ -804,6 +809,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_silent", %{host_id: "hst_1", last_reported_at: "2026-12-09T10:00:00Z"}},
       {"infrastructure.host_heard_again", %{host_id: "hst_1", silent_at: "2026-12-09T10:04:00Z"}},
       {"infrastructure.host_vm_state_changed", %{machine_id: "hst_1", state: "running"}},
+      {"infrastructure.host_desktop_changed", %{host_id: "hst_1"}},
       {"note.read", %{note_id: "evt_1", run_id: "run_4"}},
       {"run.dispatched", %{run_id: "run_4", host_id: "hst_1", kind: "implementation"}},
       {"reach.traced", %{head: "abc", parts: [], passes: [], decision: "skip"}},

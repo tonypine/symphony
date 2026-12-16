@@ -64,6 +64,7 @@ case "$1 $2" in
 "volume create"|"volume rm") exit 0 ;;
 esac
 case "$1" in
+top) printf 'PID COMMAND\n1 sleep infinity\n'; cat "$state/runner" 2> /dev/null; [ ! -f "$state/top-fails" ]; exit $? ;;
 create)
   name=""; previous=""
   for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
@@ -136,12 +137,13 @@ update) exit 0 ;;
 exec)
   case "$*" in
   *"/dev/tcp/"*)
-    # A connect from the sandbox to a service's port: refused while $state/closed-<name> exists.
+    # A connect from the sandbox to a service's port: refused while $state/closed-<name> exists, or once
+    # when that says "once".
     name=""; previous=""
     for argument; do name="$previous"; previous="$argument"; done
     [ -f "$state/probe-restarting" ] && { rm -f "$state/probe-restarting"; echo "Error response from daemon: Container symphony-sbx is restarting, wait until the container is running" >&2; exit 1; }
     [ -f "$state/no-bash" ] && { echo 'OCI runtime exec failed: exec: "bash": executable file not found in $PATH' >&2; exit 127; }
-    [ -f "$state/closed-$name" ] && { printf 'bash: connect: Connection refused\nbash: line 1: /dev/tcp/%s/%s: Connection refused\n' "$name" "$last" >&2; exit 1; }
+    [ -f "$state/closed-$name" ] && { [ "$(cat "$state/closed-$name")" = once ] && rm -f "$state/closed-$name"; printf 'bash: connect: Connection refused\nbash: line 1: /dev/tcp/%s/%s: Connection refused\n' "$name" "$last" >&2; exit 1; }
     exit 0 ;;
   *" setsid "*)
     # The adapter's script runs here in an environment like a container's, with a secret in it;
@@ -150,7 +152,13 @@ exec)
     [ -n "$FAKE_ADAPTER_EXEC" ] || exec cat
     exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
       sh -c "$4" adapter "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC" ;;
+  *" stop SYMPHONY_UI_SESSION="*)
+    # The end of an adapter's processes prints those that still run.
+    cat "$state/adapter-left" 2> /dev/null; exit 0 ;;
   *" kill "*) exit 0 ;;
+  *" end-app "*)
+    # The adapter's bin/end-app, in the sandbox: $state/end-app says its answer, else it fails.
+    cat "$state/end-app" 2> /dev/null && exit 0; echo "android-appium: device offline" >&2; exit 1 ;;
   *" -i "*) cat > "$state/spec"; echo /tmp/tmp.spec; exit 0 ;;
   *" -d "*)
     previous=""
@@ -215,6 +223,7 @@ func setup(t *testing.T) fixture {
 	driver.AdapterRoot = filepath.Join(t.TempDir(), "adapters")
 	driver.RunnerRoot = filepath.Join(t.TempDir(), "runners")
 	driver.RuntimeRoot = filepath.Join(t.TempDir(), "runtimes")
+	driver.StateRoot = filepath.Join(t.TempDir(), "state")
 	driver.ProxyPort = 0
 	// Never the host's own firewall in a test.
 	driver.Firewall = filepath.Join(bin, "fake-iptables")
