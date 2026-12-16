@@ -69,6 +69,7 @@ export function pngSize(bytes) {
 }
 
 export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS }) {
+  let density = null;
   let browser = null;
   let emulator = null;
   let target = null;
@@ -324,12 +325,18 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     return `${prefix}-${process.pid}-${pictures}.${extension}`;
   }
 
+  // The screen's pixels per px of the app's layout, asked once: the emulator keeps it.
+  async function pixelDensity() {
+    density ??= await host.screenDensity(emulator);
+    return density;
+  }
+
   async function screenshot() {
     const bytes = Buffer.from(await bounded((await running()).takeScreenshot()), "base64");
     const name = await evidenceFile("look", "png");
     await writeFile(join(evidenceDirectory, name), bytes);
     const screen = pngSize(bytes);
-    return { picture: name, ...screen, frame: { x: 0, y: 0, ...screen } };
+    return { picture: name, picture_size: screen, pixel_density: await pixelDensity(), frame: { x: 0, y: 0, ...screen } };
   }
 
   async function endSession() {
@@ -460,6 +467,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   }
 
   return {
+    // Not a method of the protocol: what inLayoutPx (layout_px.mjs) converts the screen's pixels with.
+    pixelDensity,
+
     async start({ target: appTarget }) {
       if (!appTarget.app_package || !appTarget.app_activity) throw new AdapterError("invalid_params", "an Android target names its app's app_package and app_activity");
       const stopsBefore = stops;

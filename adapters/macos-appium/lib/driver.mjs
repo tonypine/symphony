@@ -89,6 +89,15 @@ const EDGE_STILL = 2;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 2_000;
 const LINE_POINTS = 16;
+// XCTest answers a scroll or a drag before the app has drawn what it did, so the view is read until
+// it changed and two reads agree: within SETTLED_WITHIN_MS, and for CHANGE_WAIT_MS at most while it
+// is as it was, when the act changed nothing.
+const CHANGE_WAIT_MS = 1_500;
+const SETTLED_WITHIN_MS = 5_000;
+const SETTLE_POLL_MS = 50;
+// How long a drag rests over its target before it lets go, as a person does: the app shows where the
+// row would land and takes the drop there. The end-to-end tests' drag (HomeTests.swift) rests so.
+const DROP_HOLD_MS = 500;
 const FOLLOW_WAIT_SECONDS = 60;
 const QUIT_WAIT_MS = 10_000;
 // XCUIApplication.State.notRunning; unknown is 0, the running states are above it.
@@ -123,7 +132,7 @@ export async function prepareQaRootFolder(target) {
   return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
   // What host lookups say of themselves (a Launch Services listing that failed), each distinct line
@@ -157,7 +166,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let feed = null;
   let relaunchStandIn = null;
   let relaunchRequests = null;
-  let screenScale = null;
+  let screenDensity = null;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -311,13 +320,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return `${prefix}-${process.pid}-${pictures}.${extension}`;
   }
 
-  // Screenshot pixels per screen point: the driver works in points, the picture is in pixels. The
-  // screen keeps its scale, so one screenshot's width tells it for the adapter's life.
-  async function pixelsPerPoint(pictureWidth) {
-    if (screenScale) return screenScale;
-    const width = pictureWidth ?? pngSize(Buffer.from(await bounded(running().takeScreenshot()), "base64")).width;
-    screenScale = await host.screenWidthPoints().then((points) => (points ? width / points : 1));
-    return screenScale;
+  // The screen's pixels per point, the px an app is laid out in. The driver and the protocol speak
+  // points; only a picture is in pixels. The screen keeps its density, so one screenshot's width
+  // tells it for the adapter's life.
+  async function densityOfScreen(pictureWidth) {
+    screenDensity ??= await host.screenWidthPoints().then((points) => (points ? pictureWidth / points : 1));
+    return screenDensity;
   }
 
   // A picture of one region of the screen (frame, in points), of all of it when there is none, and
@@ -325,18 +333,17 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function screenshot(frame) {
     const whole = Buffer.from(await bounded(running().takeScreenshot()), "base64");
     const screen = pngSize(whole);
-    const scale = await pixelsPerPoint(screen.width);
+    const density = await densityOfScreen(screen.width);
     const cut = frame
-      ? cropPng(whole, { x: frame.x * scale, y: frame.y * scale, width: frame.width * scale, height: frame.height * scale })
+      ? cropPng(whole, { x: frame.x * density, y: frame.y * density, width: frame.width * density, height: frame.height * density })
       : { bytes: whole, x: 0, y: 0, ...screen };
     const name = await evidenceFile("look", "png");
     await writeFile(join(evidenceDirectory, name), cut.bytes);
     return {
       picture: name,
-      width: cut.width,
-      height: cut.height,
-      frame: { x: cut.x / scale, y: cut.y / scale, width: cut.width / scale, height: cut.height / scale },
-      pixels_per_unit: scale,
+      frame: { x: cut.x / density, y: cut.y / density, width: cut.width / density, height: cut.height / density },
+      pixel_density: density,
+      picture_size: { width: cut.width, height: cut.height },
     };
   }
 
@@ -344,8 +351,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // screen shows it whole and at the same place each time.
   async function centerWindow({ width, height }) {
     const screen = pngSize(Buffer.from(await bounded(running().takeScreenshot()), "base64"));
-    const scale = await pixelsPerPoint(screen.width);
-    const before = (screenSide, side) => Math.max(0, Math.round((screenSide / scale - side) / 2));
+    const density = await densityOfScreen(screen.width);
+    const before = (screenSide, side) => Math.max(0, Math.round((screenSide / density - side) / 2));
     await execute("macos: adjustWindow", { x: before(screen.width, width), y: before(screen.height, height) });
   }
 
@@ -520,19 +527,45 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return { path: area.path, frame: frameOf(area), texts: shownTexts(area) };
   }
 
-  // How far the content moved between two looks at the area: by the first text both show once.
+  // How far the content moved between two looks at the area: the shift most of the texts both show
+  // once made, none when none of them moved, so a heading that stays in place does not hide it; null
+  // when no text shows in both.
   function movedBetween(before, after) {
     const once = (texts) => new Map(texts.filter((each) => texts.filter((other) => other.text === each.text).length === 1).map((each) => [each.text, each.frame]));
     const earlier = once(before.texts);
+    const shifts = new Map();
+    let shared = false;
     for (const [text, frame] of once(after.texts)) {
-      if (earlier.has(text)) return { x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y };
+      if (!earlier.has(text)) continue;
+      shared = true;
+      const moved = { x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y };
+      if (moved.x === 0 && moved.y === 0) continue;
+      const key = `${Math.round(moved.x)},${Math.round(moved.y)}`;
+      shifts.set(key, { moved, texts: (shifts.get(key)?.texts ?? 0) + 1 });
     }
-    return null;
+    return [...shifts.values()].sort((first, second) => second.texts - first.texts)[0]?.moved ?? (shared ? { x: 0, y: 0 } : null);
   }
+
+  // What `read` answers once the app has drawn an act's result, told by `drawn` (a look's
+  // signature): not as it was before the act, unless it stays so for CHANGE_WAIT_MS, and twice alike.
+  async function settledAfter(before, read, drawn) {
+    const started = Date.now();
+    let last = await read();
+    for (;;) {
+      await pause(SETTLE_POLL_MS);
+      const next = await read();
+      const waited = Date.now() - started;
+      const unchanged = drawn(next) === drawn(before) && waited < changeWaitMs;
+      if ((!unchanged && drawn(next) === drawn(last)) || waited >= SETTLED_WITHIN_MS) return next;
+      last = next;
+    }
+  }
+
+  // Where everything the app shows is, and what it says: what a drop changes.
+  const placesOf = (root) => JSON.stringify(flatten(root).map((node) => [describe(node).name, describe(node).text, Math.round(frameOf(node).x), Math.round(frameOf(node).y)]));
 
   const signature = (look) => JSON.stringify(look.texts.map((each) => [each.text, Math.round(each.frame.x), Math.round(each.frame.y)]));
 
-  // XCTest answers a scroll once the app is idle again, so the page source read next shows it.
   async function scrollBy(where, area, x, y) {
     const at = where.point ? where.point : center(area.frame);
     await execute("macos: scroll", { x: at.x, y: at.y, deltaX: -x, deltaY: -y });
@@ -541,7 +574,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function scrollDelta(where, x, y) {
     const before = await areaNow(where);
     await scrollBy(where, before, x, y);
-    const moved = movedBetween(before, await areaNow(where, before.path));
+    const moved = movedBetween(before, await settledAfter(before, () => areaNow(where, before.path), signature));
     return moved ? { moved } : {};
   }
 
@@ -636,10 +669,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   return {
-    // Not a method of the protocol: the scale inPixels (protocol.mjs) puts the driver's points in
-    // the screenshot's pixels with.
-    pixelsPerPoint: () => pixelsPerPoint(),
-
     async start({ target: appTarget }) {
       if (!appTarget.bundle_id) throw new AdapterError("invalid_params", "a macOS target names its app's bundle_id");
       host.checkScreenCapture(await host.grants());
@@ -797,7 +826,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     // One mouse drag as W3C pointer actions, which XCTest posts as HID events: pressed at from,
-    // held for hold_ms, moved to to in `steps` moves, released there. Points are the screen's, as
+    // held for hold_ms, moved to to in `steps` moves, rested there for DROP_HOLD_MS and released, and
+    // answered once the app has drawn the drop. Points are the screen's, as
     // WebDriverAgentMac takes a "viewport" action's x and y: it posts them as they are. The app's
     // element has no frame to take them from (its rect is CGRectNull, which WebDriverAgentMac
     // cannot answer: "Invalid number value (infinite) in JSON write").
@@ -812,10 +842,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         { type: "pointerDown", button: 0 },
         { type: "pause", duration: holdMs },
         ...Array.from({ length: steps }, (_each, step) => moveTo((step + 1) / steps, DRAG_MOVE_MS)).flat(),
+        { type: "pause", duration: DROP_HOLD_MS },
         { type: "pointerUp", button: 0 },
       ];
+      const before = await source();
       await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));
       await bounded(running().releaseActions()).catch(() => {});
+      await settledAfter(before, source, placesOf);
       return { via: "hid", moves: steps };
     },
 

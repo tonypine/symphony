@@ -85,6 +85,7 @@ function fakeSession(world) {
     performActions: async (actions) => {
       for (const source of actions) refuseAsXCTest(source.actions);
       world.executed.push(["actions", actions]);
+      world.answers.actions?.(actions);
     },
     elementSendKeys: async (elementId, text) => world.executed.push(["send keys", { elementId, text }]),
     releaseActions: async () => world.executed.push(["release actions"]),
@@ -102,7 +103,7 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000 } = {}) {
+async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000, changeWaitMs = 5 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
@@ -151,7 +152,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     return fakeSession(world);
   };
   const stages = [];
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, previousAppearanceFile, crashReports });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, changeWaitMs, previousAppearanceFile, crashReports });
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
@@ -408,7 +409,7 @@ test("look keeps the screen under the evidence directory and merges the app's re
   await writeFile(join(root, "reports", "4242.json"), JSON.stringify({ version: 1, elements: [{ name: "queue-row-TP-1", frame: { x: 10, y: 20, w: 100, h: 40 }, visible: true, selected: true, focused: false }] }));
 
   const plain = await driver.look({ target: "screen" });
-  assert.deepEqual([plain.width, plain.height], [2880, 1800]);
+  assert.deepEqual(plain.picture_size, { width: 2880, height: 1800 });
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, plain.picture))), { width: 2880, height: 1800 });
 
   const merged = await driver.look({ target: "screen", app_report: true });
@@ -550,7 +551,7 @@ test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in s
   const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
   assert.deepEqual(actions.slice(0, 4), [{ type: "pointerMove", duration: 2, origin: "viewport", x: 160, y: 135 }, { type: "pause", duration: 1 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
   assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
-  assert.deepEqual(actions.slice(-3), [{ type: "pointerMove", duration: 20, origin: "viewport", x: 220, y: 270 }, { type: "pause", duration: 1 }, { type: "pointerUp", button: 0 }]);
+  assert.deepEqual(actions.slice(-4), [{ type: "pointerMove", duration: 20, origin: "viewport", x: 220, y: 270 }, { type: "pause", duration: 1 }, { type: "pause", duration: 500 }, { type: "pointerUp", button: 0 }]);
 
   // The holds the conformance cases asked for on ci-macos, where the moves' offsets clashed.
   for (const hold of [150, 200]) assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: hold }), { via: "hid", moves: 30 });
@@ -588,6 +589,25 @@ test("a scroll by points or lines answers how far the content moved; an edge scr
   assert.deepEqual([top.at_edge, top.visible.first], [true, "Row 1"]);
 
   await assert.rejects(driver.scroll({ target: { point: { x: 5, y: 5 } }, to: "top" }), (error) => error.code === "not_found");
+});
+
+// On a 4,000-element window XCTest answered a scroll of three lines before the app had drawn it, and
+// moved said 0 while the content moved 48.
+test("a scroll and a drag answer once the app has drawn them, and a heading that stays does not hide how far the rows moved", async () => {
+  const { driver, world } = await fixture({ changeWaitMs: 400 });
+  await driver.start({ target });
+  const heading = '<XCUIElementTypeStaticText identifier="" value="Heading" enabled="true" x="120" y="220" width="200" height="20"/>';
+  const render = (offset) => {
+    const rows = Array.from({ length: 4 }, (_each, index) => `<XCUIElementTypeStaticText identifier="" value="Row ${index + 1}" enabled="true" x="120" y="${280 + index * 10 - offset}" width="200" height="10"/>`).join("");
+    world.source = SOURCE.replace(/<XCUIElementTypeScrollView([^>]*)>[\s\S]*<\/XCUIElementTypeScrollView>/, `<XCUIElementTypeScrollView$1>${heading}${rows}</XCUIElementTypeScrollView>`);
+  };
+  render(0);
+  world.answers["macos: scroll"] = () => void setTimeout(() => render(30), 50);
+  assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, y: 30 }), { moved: { x: 0, y: 30 } });
+
+  world.answers.actions = () => setTimeout(() => render(0), 50);
+  await driver.drag({ from: { point: { x: 150, y: 250 } }, to: { point: { x: 150, y: 300 } } });
+  assert.match(world.source, /Row 1" enabled="true" x="120" y="280"/, "the drop was drawn when the drag answered");
 });
 
 // On ci-macos an edge scroll of a 200-row List ran 13 rounds past the suite's 30 s call bound.
@@ -629,8 +649,8 @@ test("look at a crop keeps the region at full resolution, and says which region 
   world.picture = encodePng({ width: 40, height: 20, colour: 2, rows });
   world.screenPoints = 20;
 
-  const { picture, width, height, frame, pixels_per_unit: scale } = await driver.look({ target: "crop", crop: { x: 2, y: 1, width: 5, height: 4 }, depth: 1 });
-  assert.deepEqual([width, height, scale], [10, 8, 2], "40 pixels over a 20-point screen: 2 pixels a point");
+  const { picture, picture_size: size, frame, pixel_density: density } = await driver.look({ target: "crop", crop: { x: 2, y: 1, width: 5, height: 4 }, depth: 1 });
+  assert.deepEqual([size, density], [{ width: 10, height: 8 }, 2], "40 pixels over a 20-point screen: 2 pixels a point");
   assert.deepEqual(frame, { x: 2, y: 1, width: 5, height: 4 });
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, picture))), { width: 10, height: 8 });
   const clamped = await driver.look({ target: "crop", crop: { x: 18, y: -1, width: 10, height: 4 }, depth: 1 });
@@ -657,7 +677,7 @@ test("look at the window shows the front window alone, with an attached sheet an
   );
   const look = await driver.look({ target: "window", depth: 1 });
   assert.deepEqual(look.frame, { x: 20, y: 20, width: 100, height: 50 }, "the sheet reaches 10 below the window, the submenu 20 to its right");
-  assert.deepEqual([look.width, look.height], [200, 100]);
+  assert.deepEqual(look.picture_size, { width: 200, height: 100 });
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, look.picture))), { width: 200, height: 100 });
   assert.deepEqual(look.not_shown, [
     { role: "dialog", name: "Status", frame: { x: 180, y: 80, width: 10, height: 10 } },

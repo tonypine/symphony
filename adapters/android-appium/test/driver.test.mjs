@@ -129,6 +129,7 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
       world.running = true;
     },
     deviceShell: async (_emulator, args) => world.shell.push(args.join(" ")),
+    screenDensity: async () => 2.5,
     apksOf,
     installApks: async (_emulator, appPackage, apks) => world.installed.push([appPackage, ...apks]),
     uninstallPackages: async (_emulator, packages) => world.uninstalled.push(...packages),
@@ -290,7 +291,7 @@ test("look writes the screenshot under the evidence directory, with the tree, wh
   const { driver, evidenceDirectory } = await fixture();
   await driver.start({ target });
   const look = await driver.look({ target: "screen" });
-  assert.deepEqual([look.width, look.height], [1080, 2400]);
+  assert.deepEqual([look.picture_size, look.pixel_density], [{ width: 1080, height: 2400 }, 2.5]);
   assert.deepEqual(look.frame, { x: 0, y: 0, width: 1080, height: 2400 });
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, look.picture))), { width: 1080, height: 2400 });
   assert.equal(look.tree.role, "window");

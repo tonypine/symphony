@@ -355,6 +355,14 @@ export async function deviceShell(emulator, args, adbTool = adb) {
   await adbTool(emulator, ["shell", ...args], { timeout: 10_000 });
 }
 
+// The screen's pixels per dp, the px an app is laid out in: 160 dots an inch is one to one.
+export async function screenDensity(emulator, adbTool = adb) {
+  const answer = String(await adbTool(emulator, ["shell", "wm", "density"], { timeout: 10_000 }));
+  const dots = (/Override density: (\d+)/.exec(answer) ?? /Physical density: (\d+)/.exec(answer))?.[1];
+  if (!dots) throw new AdapterError("adapter_fault", `the emulator did not tell its screen's density: ${answer.trim()}`);
+  return Number(dots) / 160;
+}
+
 // The emulator's shared Downloads, where the system file picker lists files: the only folder
 // upload to downloads writes. A reinstall wipes app data, not Downloads.
 export const DOWNLOADS = "/sdcard/Download";

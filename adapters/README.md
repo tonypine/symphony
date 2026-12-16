@@ -70,12 +70,12 @@ to `registry.yml`.
 ## What it answers
 
 - Elements in the protocol's element model: a role from the closed list (mapped from the platform's,
-  ARIA as the reference), name, test id, text, value, states, frame in pixels of the adapter's own screenshot, and a handle.
-- Pixels only: every coordinate, frame, size and distance on the wire is in pixels of the
-  adapter's own screenshot (protocol.schema.json, units), so a frame cut out of a look's picture
-  shows its element. A driver that works in another unit (Mac points, CSS pixels) is wrapped in
-  `inPixels` (lib/protocol.mjs), which converts at the wire and nowhere else. A look answers
-  `pixels_per_unit`, how many pixels that unit takes, so an agent can compare a design's value.
+  ARIA as the reference), name, test id, text, value, states, frame in layout px, and a handle.
+- Layout px only: every coordinate, frame, size and distance on the wire is in the px the app is laid
+  out in (protocol.schema.json, units): a Mac's point, a CSS px, Android's dp. Density is stated
+  apart: a look's picture keeps the screen's full resolution, `pixel_density` says how many of the
+  screen's pixels one px takes, and `picture_size` is the file's own. A driver that works in the
+  screen's pixels converts at its wire and nowhere else (android-appium's `lib/layout_px.mjs`).
 - A picture shows its `target`, always given: `window` (the app's window, with the sheets, popovers
   and menus open on it), `crop` (the region in `crop`, at full resolution) or `screen` (everything).
   `frame` is the region of the screen it shows, and `not_shown` lists what the app has open that a
@@ -242,8 +242,8 @@ driver gives each sandbox the device and its group). Why it offers none is logge
 `/opt/symphony/android-sdk`. A run of an Android product tries, in order: a Windows host's Linux VM
 (Hyper-V), an OrbStack Linux VM, then a Mac (`RepoManifest.placement/2`,
 `RemoteRuns.Placement.pick_in_order/3`). With hosts but no emulator it is held as "No host with
-android-emulator"; with no host taking runs at all, as `no_host`. Frames are in the screen's
-pixels, the picture's own.
+android-emulator"; with no host taking runs at all, as `no_host`. The screen's density is the
+emulator's (`wm density` over 160), which `lib/layout_px.mjs` converts with.
 
 ## Ship it
 

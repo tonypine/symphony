@@ -340,10 +340,6 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   return {
-    // Not a method of the protocol: the scale inPixels (protocol.mjs) puts the page's CSS pixels in
-    // the screenshot's pixels with.
-    pixelsPerCssPixel: () => answered(running().evaluate(() => window.devicePixelRatio)),
-
     async start({ target: appTarget }) {
       const stopsBefore = stops;
       await closeBrowser();
@@ -506,10 +502,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const viewport = page.viewportSize();
       const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
-      const scale = await answered(page.evaluate(() => window.devicePixelRatio));
+      const density = await answered(page.evaluate(() => window.devicePixelRatio));
       const name = await picture("look", pictured === "crop" ? { clip: frame } : {});
-      const inPictures = (length) => Math.max(1, Math.round(length * scale));
-      return { picture: name, width: inPictures(frame.width), height: inPictures(frame.height), frame, pixels_per_unit: scale, tree: toWire(tree) };
+      const inPictures = (length) => Math.max(1, Math.round(length * density));
+      return { picture: name, frame, pixel_density: density, picture_size: { width: inPictures(frame.width), height: inPictures(frame.height) }, tree: toWire(tree) };
     },
 
     async find({ role, name, test_id: testId, text, within }) {

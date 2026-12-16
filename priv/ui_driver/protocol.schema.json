@@ -2,12 +2,12 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://symphony.local/ui-driver/protocol/1",
   "title": "Symphony UI driver protocol",
-  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 takes a target on every look, screen, window or crop, and answers the frame its picture shows, where 3 always took the whole screen, and takes catalog_draw's width in pixels). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
+  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 speaks the px an app is laid out in, density apart (units), takes a target on every look, screen, window or crop, where 3 always took the whole screen, and answers the frame its picture shows, the file's picture_size and the pixel_density). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
   "protocol": 4,
   "oldest_protocol": 4,
   "handshake": "hello",
   "call_budget_ms": 20000,
-  "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height, catalog_draw's width) is in pixels of the adapter's own screenshot of the screen, whatever unit the platform works in (Mac points times the backing scale, CSS pixels times devicePixelRatio, Android's pixels as they are), counted from the screen's top left corner; on a headless browser, which has no screen, from the page's. Only the adapter converts. A look's picture may show a part of the screen: its frame says which, so the pixel (x, y) of the picture is the point (frame.x + x, frame.y + y).",
+  "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height, catalog_draw's width) is in layout px, the px the app is laid out in, on every platform: a Mac's point, a browser's CSS px, Android's dp. It is counted from the screen's top left corner; on a headless browser, which has no screen, from the page's. Density is a fact of its own, never mixed in: a look's picture keeps the screen's full resolution, its pixel_density says how many of the screen's pixels one px takes each way, and its picture_size is the file's own. Coordinates come from frames, never from measuring the picture file.",
   "call_budget": "Symphony bounds every call at 30 s. A call that loops (an edge scroll, a reveal, a wait for what an action opens) starts no native call once call_budget_ms have passed since it started, and answers what it reached: an edge scroll at_edge false, a reveal timeout. No call sleeps a fixed time between its rounds: each round waits on what it reads.",
   "cancel": { "method": "$/cancel", "description": "A notification (no id, no answer) Symphony sends when it gives up waiting for a request: params {id}, the request's id. The adapter runs no more of that call: a request not yet started is answered timeout without running, and one in progress sends no more of its native calls." },
   "ended": { "method": "$/ended", "description": "A notification (no id, no answer) the host agent that relays an adapter's stdio writes as the stream's last line when the adapter ended on its own, never the adapter: params {status, stderr}, how the adapter's process ended (\"exited with status 1\", \"was killed by signal 9 (killed)\") and the last of what it wrote on its standard error. Symphony says both in the adapter_gone error of the calls the stream's end answers." },
@@ -75,7 +75,7 @@
     "state": { "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible"] },
     "frame": {
       "type": "object",
-      "description": "In pixels of the adapter's own screenshot (units).",
+      "description": "In layout px (units).",
       "required": ["x", "y", "width", "height"],
       "additionalProperties": false,
       "properties": {
@@ -114,7 +114,7 @@
     },
     "elements": { "type": "array", "items": { "$ref": "#/definitions/element" } },
     "target": {
-      "description": "A handle, or a point in pixels of the adapter's own screenshot.",
+      "description": "A handle, or a point in layout px (units).",
       "oneOf": [
         { "type": "object", "required": ["handle"], "additionalProperties": false, "properties": { "handle": { "$ref": "#/definitions/handle" } } },
         { "type": "object", "required": ["point"], "additionalProperties": false, "properties": { "point": { "$ref": "#/definitions/point" } } }
@@ -274,7 +274,7 @@
     },
     "look_result": {
       "type": "object",
-      "required": ["picture", "width", "height", "frame", "tree"],
+      "required": ["picture", "picture_size", "pixel_density", "frame", "tree"],
       "additionalProperties": false,
       "properties": {
         "frame": { "$ref": "#/definitions/frame", "description": "The region of the screen the picture shows." },
@@ -288,10 +288,15 @@
             "properties": { "role": { "$ref": "#/definitions/role" }, "name": { "type": ["string", "null"] }, "frame": { "$ref": "#/definitions/frame" } }
           }
         },
-        "pixels_per_unit": { "type": "number", "exclusiveMinimum": 0, "description": "The pixels of one unit the platform's designs are written in: a Mac point, a CSS pixel." },
+        "pixel_density": { "type": "number", "exclusiveMinimum": 0, "description": "How many of the screen's pixels one px takes each way: 2 on a Mac's Retina screen." },
         "picture": { "$ref": "#/definitions/relative_path" },
-        "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 },
+        "picture_size": {
+          "type": "object",
+          "description": "The picture file's own size, in the screen's pixels: the frame's times pixel_density.",
+          "required": ["width", "height"],
+          "additionalProperties": false,
+          "properties": { "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }
+        },
         "tree": { "$ref": "#/definitions/element" }
       }
     },
@@ -383,7 +388,7 @@
     "scroll_result": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What the scroll did, when the adapter can tell: how far the content moved (pixels, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
+      "description": "What the scroll did, when the adapter can tell: how far the content moved (in px, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
       "properties": {
         "moved": { "$ref": "#/definitions/point" },
         "at_edge": { "type": "boolean" },

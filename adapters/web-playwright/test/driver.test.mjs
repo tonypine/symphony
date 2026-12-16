@@ -122,18 +122,18 @@ test("an evaluate the page never answers is a bounded timeout naming the page as
   });
 });
 
-test("look at the window is the viewport; at a crop, the part of it inside the viewport; each says the region it shows, in pixels", async () => {
-  // The page's scale when asked for it, else its tree.
+test("look at the window is the viewport; at a crop, the part of it inside the viewport; each says the region it shows, the screen's density and the file's size", async () => {
+  // The page's density when asked for it, else its tree.
   const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : { id: 1, role: "window", name: null, test_id: null, text: null, value: null, states: [], frame: { x: 0, y: 0, width: 1280, height: 800 } });
   const playwright = fakePlaywright({ evaluate });
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://app.test" } });
 
   const whole = await driver.look({ target: "window" });
-  assert.deepEqual([whole.width, whole.height, whole.pixels_per_unit], [2560, 1600, 2]);
+  assert.deepEqual([whole.picture_size, whole.pixel_density], [{ width: 2560, height: 1600 }, 2]);
   assert.deepEqual(whole.frame, { x: 0, y: 0, width: 1280, height: 800 });
   const cropped = await driver.look({ target: "crop", crop: { x: 1200, y: -10, width: 200, height: 60 } });
-  assert.deepEqual([cropped.width, cropped.height], [160, 100]);
+  assert.deepEqual(cropped.picture_size, { width: 160, height: 100 });
   assert.deepEqual(cropped.frame, { x: 1200, y: 0, width: 80, height: 50 });
   assert.deepEqual(playwright.calls.filter(([name]) => name === "screenshot").map(([, clip]) => clip), [null, cropped.frame]);
   await assert.rejects(driver.look({ target: "crop", crop: { x: 1300, y: 0, width: 10, height: 10 } }), (error) => error.code === "not_found");
