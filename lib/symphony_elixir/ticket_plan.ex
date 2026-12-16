@@ -31,7 +31,7 @@ defmodule SymphonyElixir.TicketPlan do
   @machine_fields [:signal, :signal_details]
   # Where a `qa` check is walked and the state it is walked on.
   @placed_fields [:setting, :walked_on]
-  @placed_why %{setting: " (its `source`, `page`, `window` and `appearance`)", walked_on: " (each seed or fixture `path` and what it `holds`)"}
+  @placed_why %{setting: " (its `source`, its `place` or `page`, its `window` and `appearance`)", walked_on: " (each seed or fixture `path` and what it `holds`)"}
   # What a check kept by its id keeps across versions, its statement reworded or not (`carried/2`).
   @surrounding_fields @placed_fields ++ [:kind, :state, :size, :story]
   # What a version keeps of the one before it when it leaves them out: the parts of the map it
@@ -133,7 +133,11 @@ defmodule SymphonyElixir.TicketPlan do
 
   A check new to the plan whose `setting` names no `window` or no `appearance` is refused, with the
   sizes and appearances its client declares on the map (`SymphonyElixir.TicketPlan.Opening`): neither
-  has a default. A window of a declared size is stored with its name. A stored plan whose checks name
+  has a default. Of a client that declares places on the map, a new check whose `setting` names no
+  `place` is refused too, and so is any check that names a place or a param the client does not declare,
+  or a new one that names a fixture folder that is neither in the repository nor added by the change, each with the valid
+  ones (`SymphonyElixir.TicketPlan.Opening.unknown_starts/4`; `folders:` lists a directory's, the base
+  branch's when left out). A window of a declared size is stored with its name. A stored plan whose checks name
   none still runs: the QA pass reads them as the app's `minimum` (`SymphonyElixir.Runner.QaTarget`).
 
   Outcomes bind: a version that removes an `outcome` check of the version before it, or changes
@@ -161,6 +165,7 @@ defmodule SymphonyElixir.TicketPlan do
     binding = if new_ask? or change?, do: [], else: history
 
     {map, opts} = Keyword.pop(opts, :map)
+    {folders, opts} = Keyword.pop(opts, :folders, &RepoManifest.folders_at_base(repo_key, &1))
 
     {payload, unstated} = stated(payload, plan, earlier)
 
@@ -168,7 +173,7 @@ defmodule SymphonyElixir.TicketPlan do
          {:ok, valid} <- Types.validate("plan.written", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
          refused = reasons(unstated) ++ unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
-         refused = changed_outcomes(valid, binding, unstated) ++ refused ++ unopened(valid, earlier, map),
+         refused = changed_outcomes(valid, binding, unstated) ++ refused ++ unopened(valid, earlier, map, folders),
          :ok <- coherent(valid, refused),
          {:ok, event} <- TicketEvents.record(repo_key, issue_id, "plan.written", valid, opts) do
       TicketProjection.changed(repo_key, issue_id)
@@ -192,12 +197,13 @@ defmodule SymphonyElixir.TicketPlan do
     earlier = for %Event{payload: payload} <- events(issue_id, "plan.drafted"), do: payload
     payload = versioned(plan, earlier, false)
     {map, opts} = Keyword.pop(opts, :map)
+    {folders, opts} = Keyword.pop(opts, :folders, &RepoManifest.folders_at_base(repo_key, &1))
     {payload, unstated} = stated(payload, plan, earlier)
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
-         :ok <- coherent(valid, reasons(unstated) ++ unmapped(valid, earlier, map) ++ unopened(valid, earlier, map)),
+         :ok <- coherent(valid, reasons(unstated) ++ unmapped(valid, earlier, map) ++ unopened(valid, earlier, map, folders)),
          do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
   end
 
@@ -255,10 +261,13 @@ defmodule SymphonyElixir.TicketPlan do
   end
 
   # A check new to the plan that QA opens an app for names the window's size and the appearance it
-  # opens in, by the rule QA opens it by (`Opening.unnamed/3`). Symphony's own writes of a drafted or
+  # opens in, by the rule QA opens it by (`Opening.unnamed/3`), and starts from a place and on data the
+  # app has (`Opening.unknown_starts/4`). Symphony's own writes of a drafted or
   # stored plan name no map and no new check.
-  defp unopened(plan, earlier, map) do
-    plan.checks |> Enum.filter(&CheckType.placed?/1) |> Opening.unnamed(kept_ids(plan, earlier), Opening.clients(plan, map))
+  defp unopened(plan, earlier, map, folders) do
+    checks = Enum.filter(plan.checks, &CheckType.placed?/1)
+    {kept_ids, clients} = {kept_ids(plan, earlier), Opening.clients(plan, map)}
+    Opening.unnamed(checks, kept_ids, clients) ++ Opening.unknown_starts(checks, kept_ids, clients, folders)
   end
 
   # Against the repository's map: the plan names parts, all the map's, and each QA check names a

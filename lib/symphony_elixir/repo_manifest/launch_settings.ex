@@ -56,6 +56,35 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   end
 
   @doc """
+  `picks` with each directory setting's value as its folder's name: a plan and a brief name a fixture
+  folder by its path in the repository. The directory itself names no folder, so it is left to the app.
+  """
+  @spec with_folder_names(Product.t(), map()) :: map()
+  def with_folder_names(%Product{} = product, picks) do
+    settings = settings(product)
+
+    for {name, value} <- picks, reduce: %{} do
+      named ->
+        case settings[name] do
+          %{directory: directory} when is_binary(directory) and is_binary(value) -> put_folder(named, name, folder_in(directory, value))
+          _closed_or_unknown -> Map.put(named, name, value)
+        end
+    end
+  end
+
+  defp put_folder(named, _name, ""), do: named
+  defp put_folder(named, name, folder), do: Map.put(named, name, folder)
+
+  defp folder_in(directory, value) do
+    value = String.trim_trailing(value, "/")
+    if value == directory, do: "", else: String.replace_prefix(value, directory <> "/", "")
+  end
+
+  @doc "The directories whose folders `product`'s app can be started on, each once: its directory settings'."
+  @spec directories(Product.t()) :: [String.t()]
+  def directories(%Product{} = product), do: for({_name, %{directory: directory}} <- Enum.sort(settings(product)), is_binary(directory), uniq: true, do: directory)
+
+  @doc """
   The lines naming `product`'s launch settings for a prompt, one per setting: its name, what it
   chooses and the values it takes. Empty for a product with none.
   """

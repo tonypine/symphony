@@ -4,12 +4,12 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
   shows, over the core methods every UI adapter has (`open`, `find`, `click`, `type`, `key`, `status`),
   so each platform opens, proves, answers and fails alike. An adapter never learns of a place.
 
-  `open/4` takes the place's one way (a location, a request the app reads, or its recorded steps), then
+  `open/3` takes the place's one way (a location, a request the app reads, or its recorded steps), then
   reads the proof until it is on screen: what opened it never counts as proof, the app's own answer
   included. Its errors are an adapter's code when the way itself failed, and `place_not_shown` when the
   way worked and the proof did not show; both say what was expected and what shows instead.
 
-  `showing/3` reads every place's proof. A param in a proof's `report` field is read back from the
+  `showing/2` reads every place's proof. A param in a proof's `report` field is read back from the
   report, so a record's page is told with its id; one that only an element names is known for the
   place opened last (`known`).
 
@@ -92,9 +92,14 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
 
   defp await_visible(locator, session, state, deadline) do
     case find_visible(locator, session, state) do
-      {{:ok, %{} = element}, state} -> {{:ok, element}, state}
-      {{:ok, nil}, state} -> if past?(deadline), do: {{:error, "not_found", "nothing matching #{Jason.encode!(locator)} shows"}, state}, else: again(session, fn -> await_visible(locator, session, state, deadline) end)
-      failed -> failed
+      {{:ok, %{} = element}, state} ->
+        {{:ok, element}, state}
+
+      {{:ok, nil}, state} ->
+        if past?(deadline), do: {{:error, "not_found", "nothing matching #{Jason.encode!(locator)} shows"}, state}, else: again(session, fn -> await_visible(locator, session, state, deadline) end)
+
+      failed ->
+        failed
     end
   end
 

@@ -140,6 +140,19 @@ defmodule SymphonyElixir.RepoManifest do
 
   def read_at_base(_repo_key), do: nil
 
+  @doc "The folders in `directory` of `repo_key`'s base branch, by name; nil when they cannot be read."
+  @spec folders_at_base(String.t() | nil, String.t()) :: [String.t()] | nil
+  def folders_at_base(repo_key, directory) when is_binary(repo_key) do
+    with {:ok, clone} <- RepoClone.path(repo_key),
+         {:ok, listed} <- git(clone, ["ls-tree", "-d", "--name-only", "origin/" <> Config.base_branch(repo_key), directory <> "/"]) do
+      listed |> String.split("\n", trim: true) |> Enum.map(&Path.basename/1)
+    else
+      _not_read -> nil
+    end
+  end
+
+  def folders_at_base(_repo_key, _directory), do: nil
+
   defp fetched_base(clone, base) do
     :ok = RepoClone.fetch_base(clone, base)
     read_base(clone, base, :fetched)

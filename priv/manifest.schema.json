@@ -1154,7 +1154,7 @@
               "null"
             ]
           },
-          "description": "macos, with target.qa_root.element_report: fields of the report's state and the value each has; null for one that must be absent."
+          "description": "What the app says of itself, and the value each field has; null for one that must be absent. web: the page's path (with its query) and title. macos, with target.qa_root.element_report: the single values of the report's state."
         }
       }
     },

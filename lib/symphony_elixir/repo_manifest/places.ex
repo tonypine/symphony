@@ -106,6 +106,20 @@ defmodule SymphonyElixir.RepoManifest.Places do
   @spec describe_all(%{optional(String.t()) => place()}) :: [String.t()]
   def describe_all(places), do: for({_name, place} <- Enum.sort(places), do: describe(place))
 
+  @doc "The places as `ui_places` answers them, in their names' order: name, what it is, its params with an example each, and the launch settings it needs."
+  @spec list(Product.t()) :: [map()]
+  def list(%Product{} = product) do
+    for {name, place} <- product |> declared() |> Enum.sort() do
+      params = Map.new(place.params, fn {param, declared} -> {param, Map.take(declared, ["description", "example"])} end)
+
+      for {key, value} <- [{"params", params}, {"launch_settings", place.launch_settings}], value != %{}, into: %{"place" => name, "description" => place.description}, do: {key, value}
+    end
+  end
+
+  @doc "The launch settings the check starts the app in for a place: those it needs, and those that hold its examples."
+  @spec settings(place()) :: %{optional(String.t()) => String.t()}
+  def settings(place), do: Map.merge(place.test_data, place.launch_settings)
+
   defp describe(%{params: params} = place) when params == %{}, do: "`#{place.name}`: #{place.description}"
   defp describe(place), do: "`#{place.name}`: #{place.description} (params #{describe_params(place)})"
 
@@ -168,7 +182,9 @@ defmodule SymphonyElixir.RepoManifest.Places do
 
   # Each `ui` of the map with places: where its places are, and its platform.
   defp uis(document) do
-    for {%{} = part, index} <- Enum.with_index(document["parts"] || []), {platform, %{"places" => _places} = ui} <- Enum.sort(part["ui"] || %{}), do: {"#/parts/#{index}/ui/#{platform}/places", ui, platform}
+    for {%{} = part, index} <- Enum.with_index(document["parts"] || []),
+        {platform, %{"places" => _places} = ui} <- Enum.sort(part["ui"] || %{}),
+        do: {"#/parts/#{index}/ui/#{platform}/places", ui, platform}
   end
 
   defp place_problems(name, place, ui, platform, part_ids) do
@@ -177,7 +193,7 @@ defmodule SymphonyElixir.RepoManifest.Places do
       step_problems(name, ui["places"]) ++
       setting_problems(place, ui) ++
       over_problems(name, place, ui["places"]) ++
-      proof_problems(place, ui) ++
+      proof_problems(place, ui, platform) ++
       for(part <- place["parts"] || [], part not in part_ids, do: "parts: #{part} is no part's id")
   end
 
@@ -216,14 +232,24 @@ defmodule SymphonyElixir.RepoManifest.Places do
     end
   end
 
-  # The place recorded steps start from opens with no params, and never comes back round.
+  # The place recorded steps start from opens with no params and in the same settings, and never comes back round.
   defp step_problems(name, places) do
     for start <- starts(places[name]) do
       cond do
-        not is_map_key(places, start) -> "open/steps: #{start} is no place of the app"
-        (places[start]["params"] || %{}) != %{} -> "open/steps: #{start} takes params, and a step opens a place without any"
-        name in reached(start, places, []) -> "open/steps: #{name} starts from #{start}, which comes back to it"
-        true -> nil
+        not is_map_key(places, start) ->
+          "open/steps: #{start} is no place of the app"
+
+        (places[start]["params"] || %{}) != %{} ->
+          "open/steps: #{start} takes params, and a step opens a place without any"
+
+        (lacked = Map.to_list(places[start]["launch_settings"] || %{}) -- Map.to_list(places[name]["launch_settings"] || %{})) != [] ->
+          "open/steps: #{start} needs the launch settings #{Enum.map_join(lacked, ", ", fn {setting, value} -> "#{setting} #{value}" end)}, and #{name} does not name them"
+
+        name in reached(start, places, []) ->
+          "open/steps: #{name} starts from #{start}, which comes back to it"
+
+        true ->
+          nil
       end
     end
     |> Enum.reject(&is_nil/1)
@@ -244,7 +270,10 @@ defmodule SymphonyElixir.RepoManifest.Places do
     picked = for key <- ["launch_settings", "test_data"], {name, value} <- Enum.sort(place[key] || %{}), problem = setting_problem(settings, name, value), do: "#{key}/#{name}: #{problem}"
 
     clashing =
-      for {name, value} <- Enum.sort(place["test_data"] || %{}), other = (place["launch_settings"] || %{})[name], other != value, do: "test_data/#{name}: launch_settings has it as #{other}, not #{value}"
+      for {name, value} <- Enum.sort(place["test_data"] || %{}),
+          other = (place["launch_settings"] || %{})[name],
+          other != value,
+          do: "test_data/#{name}: launch_settings has it as #{other}, not #{value}"
 
     picked ++ clashing
   end
@@ -265,11 +294,17 @@ defmodule SymphonyElixir.RepoManifest.Places do
   defp over_problems(_name, %{"over" => under}, places) when not is_map_key(places, under), do: ["over: #{under} is no place of the app"]
   defp over_problems(_name, _place, _places), do: []
 
-  defp proof_problems(%{"proof" => %{"report" => _fields}}, ui) do
+  # A page says its path and title by itself; a Mac app what its own report says; a device app nothing.
+  defp proof_problems(%{"proof" => %{"report" => fields}}, _ui, "web") do
+    for field <- Enum.sort(Map.keys(fields)), field not in ["path", "title"], do: "proof/report/#{field}: a web page reports its path and its title"
+  end
+
+  defp proof_problems(%{"proof" => %{"report" => _fields}}, ui, "macos") do
     if get_in(ui, ["target", "qa_root", "element_report"]) == nil, do: ["proof/report: the app writes no report: target.qa_root names no element_report"], else: []
   end
 
-  defp proof_problems(_place, _ui), do: []
+  defp proof_problems(%{"proof" => %{"report" => _fields}}, _ui, platform), do: ["proof/report: a #{platform} app reports nothing of itself: name an element"]
+  defp proof_problems(_place, _ui, _platform), do: []
 
   @doc """
   What is wrong with the places of a manifest's `document` against `files`, the files the repository

@@ -53,7 +53,9 @@ defmodule SymphonyElixir.Conductor.Answer do
       stands, named by its `id`, may leave out the `search`, the `action` and the `expect`:
       `SymphonyElixir.TicketPlan.write/4` carries the stored ones. A `qa_step` check also says, in fixed shapes read as data, where it is
       walked, `setting`: `{"source": "fixture" | "live", "fixture": <the repo-relative path of the
-      fixture directory, only with "fixture">, "page": <where the walk starts: `{"view": <a page of
+      fixture directory, only with "fixture">, "place": <where the walk starts: `{"name": <a place the
+      check's client declares on the map>, "params": {<its params, texts by name>}}`; whether the client
+      has it is `SymphonyElixir.TicketPlan.write/4`'s to check>, or, of a client that declares none, "page": <where the walk starts: `{"view": <a page of
       the window, by the name or title `SymphonyElixir.QaPages.named/1` reads, stored as
       its name>}`, `{"ticket": <a ticket's identifier, stored upper case>}`, or both, a ticket's
       page over a page; free text is refused>, "window":
@@ -227,7 +229,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   @path_max 300
   @path_rule ~s[ (not absolute, and no "~", "./" or ".." in it)]
   @placed_why %{
-    "setting" => "where it is walked: its `source`, `page`, `window` and `appearance`",
+    "setting" => "where it is walked: its `source`, its `place` or `page`, its `window` and `appearance`",
     "walked_on" => "the state it is walked on: each seed or fixture path and what it `holds`"
   }
   # Far over what a real sub-ticket is asked: the whole ask is what its runs build from.
@@ -884,13 +886,35 @@ defmodule SymphonyElixir.Conductor.Answer do
     all_read(
       source: source,
       fixture: with({:ok, source} <- source, do: fixture(source, Map.get(setting, "fixture"), where)),
-      page: start(Map.get(setting, "page"), "#{where}.page"),
+      place: place(setting, where),
+      page: page(setting, where),
       window: window(Map.get(setting, "window"), "#{where}.window"),
       appearance: appearance(setting, where)
     )
   end
 
-  defp setting(_setting, where), do: {:error, "`#{where}` must be an object: its `source`, `page`, `window` and `appearance`"}
+  defp setting(_setting, where), do: {:error, "`#{where}` must be an object: its `source`, its `place` or `page`, its `window` and `appearance`"}
+
+  # Where the walk starts: a place the client declares, by name, with its params, else a page. Only
+  # the shape is read here; the map says which places there are.
+  defp place(%{"place" => place, "page" => page}, where) when not is_nil(place) and not is_nil(page),
+    do: {:error, "`#{where}` names a `place` and a `page`: a walk starts from one, the `place`"}
+
+  defp place(%{"place" => %{"name" => name} = place}, where) when is_binary(name) do
+    params = place["params"] || %{}
+
+    if Map.keys(place) -- ["name", "params"] == [] and is_map(params) and Enum.all?(params, fn {_name, value} -> is_binary(value) end),
+      do: {:ok, put_present(%{name: name}, :params, if(params != %{}, do: params))},
+      else: {:error, place_shape(where)}
+  end
+
+  defp place(%{"place" => place}, where) when not is_nil(place), do: {:error, place_shape(where)}
+  defp place(_setting, _where), do: {:ok, nil}
+
+  defp place_shape(where), do: ~s[`#{where}.place` must be {"name": <a place of the check's client>, "params": {<its params, each a text, by name>}}]
+
+  defp page(%{"place" => place}, _where) when not is_nil(place), do: {:ok, nil}
+  defp page(setting, where), do: start(setting["page"], "#{where}.page")
 
   # Where the walk starts, as data: a page of the window (`view`), a ticket's page (`ticket`), or
   # a ticket's page over a page (both). Free text is not read here: a stored plan's is
