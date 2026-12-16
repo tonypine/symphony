@@ -22,7 +22,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   (`redecide_awaiting/1`), and once its wait reached its bound (`SymphonyElixir.CiWait.limit_ms/0`,
   an hour from its first `run.awaiting`): a run still undecided then is parked, as a run that
   changed nothing is. The bound is read from the record, so a restart keeps it: startup parks a run
-  whose wait passed its bound while Symphony was stopped. A newer run of the ticket ends the wait.
+  whose wait passed its bound while Symphony was stopped. A newer run of the ticket ends the wait, and
+  so does a person's or the Conductor's move of the ticket, or a person's Start: what comes after the
+  run is decided then (`taken_over?/2`).
   While a run waits, its ticket is not dispatched (`SymphonyElixir.Dispatch.HostRunHold`), and a
   decision tells the orchestrator, which dispatches the ticket's next run at once
   (`SymphonyElixir.Orchestrator.request_refresh/2`).
@@ -51,7 +53,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @qa_kinds [:qa, "qa"]
 
   defguardp ticket?(repo_key, issue_id) when is_binary(repo_key) and is_binary(issue_id)
-  @types ~w(run.dispatched run.finished run.awaiting run.decided)
+  @take_overs ~w(ticket.moved run.started_by_person)
+  @types ~w(run.dispatched run.finished run.awaiting run.decided) ++ @take_overs
   # A Linear failure that names no reset is tried again after this long.
   @linear_retry_ms 60_000
 
@@ -242,14 +245,14 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   @doc """
   The newest run of the ticket `issue_id` while it waits, with when its wait started (`since`) and
-  on what (`reason`, `head`): its newest `run.awaiting` is open, no `run.decided` closed it and no
-  newer run started. nil when the ticket has none, and when its events cannot be read.
+  on what (`reason`, `head`): its newest `run.awaiting` is open, no `run.decided` closed it, no newer
+  run started and no one moved or started the ticket since the run ended. nil when the ticket has none, and when its events cannot be read.
   """
   @spec awaiting_of(String.t()) :: finished() | nil
   def awaiting_of(issue_id) when is_binary(issue_id) do
     with events when is_list(events) <- TicketEvents.query(issue_id, types: @types, limit: :all),
          run_id when is_binary(run_id) <- newest_run(events),
-         false <- decided?(events, run_id),
+         false <- decided?(events, run_id) or taken_over?(events, run_id),
          %{} = waiting <- newest(events, "run.awaiting", run_id),
          %{} = run_finished <- newest(events, "run.finished", run_id) do
       %{
@@ -288,7 +291,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     end
   end
 
-  # The run is still the ticket's newest and nothing decided it yet.
+  # The run is still the ticket's newest, and nothing and no one decided what comes after it yet.
   defp still_open(%{issue_id: issue_id, run_id: run_id}) do
     case TicketEvents.query(issue_id, types: @types, limit: :all) do
       events when is_list(events) -> open_or_closed(events, run_id)
@@ -297,7 +300,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   end
 
   defp open_or_closed(events, run_id) do
-    if newest_run(events) in [run_id, nil] and not decided?(events, run_id), do: :open, else: :closed
+    superseded = newest_run(events) not in [run_id, nil] or taken_over?(events, run_id)
+    if superseded or decided?(events, run_id), do: :closed, else: :open
   end
 
   # A run parked already whose note Linear refused is decided by posting that note: its park stands.
@@ -467,6 +471,15 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   end
 
   defp decided?(events, run_id), do: newest(events, "run.decided", run_id) != nil
+
+  # The ticket was moved, or its next run started by a person, after the run ended: that is the
+  # decision, so the run holds the ticket no longer and no bound parks it in the phase it moved to.
+  defp taken_over?(events, run_id) do
+    case newest(events, "run.finished", run_id) do
+      nil -> false
+      finished -> Enum.any?(events, &(&1.type in @take_overs and &1.seq > finished.seq))
+    end
+  end
 
   defp newest(events, type, run_id), do: events |> Enum.filter(&(&1.type == type and field(&1.payload, :run_id) == run_id)) |> List.last()
 

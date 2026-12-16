@@ -353,12 +353,36 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       end)
     end
 
+    test "ends when the ticket is moved or started after the run: neither the gate nor the bound holds it in the phase it moved to (SY-46)" do
+      # A move made before the run ended decides nothing about its end.
+      take_over!("ticket.moved", %{from: "Todo", to: "In Progress"})
+      finished = finish_awaiting!(runner_opts: [wait_bound_ms: 200])
+      assert {_reason, :host_run_awaiting} = HostRunHold.reason("issue-progress")
+
+      take_over!("ticket.moved", %{from: "In Progress", to: "Code Review"})
+
+      assert HostRunHold.reason("issue-progress") == nil
+      assert FinishedRun.decide(finished, github: ProgressGitHub, wait_bound_ms: 0) == :skipped
+      refute_receive {:memory_tracker_comment, "issue-progress", _note}, 600
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+    end
+
+    test "ends when a person starts the ticket's next run, one on this Mac included" do
+      finish_awaiting!()
+      take_over!("run.started_by_person", %{by: "director"})
+      assert FinishedRun.awaiting() == []
+    end
+
     test "ends its bound when a newer run of the ticket took over" do
       finish_awaiting!(runner_opts: [wait_bound_ms: 200])
       newer_run!()
 
       refute_receive {:memory_tracker_comment, "issue-progress", _note}, 600
     end
+  end
+
+  defp take_over!(type, payload) do
+    {:ok, _event} = TicketEvents.record("default", "issue-progress", type, payload, actor: %{kind: :person, name: "Director"})
   end
 
   defp newer_run! do

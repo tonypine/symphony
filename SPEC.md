@@ -5414,7 +5414,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
   ends (`ends_on` `next_run`: CI passed or failed on the head, the pull request closed, review
-  comments to answer) holds nothing: the ticket's phase dispatches that run.
+  comments to answer) holds nothing: the ticket's phase dispatches that run. A move of the ticket by a
+  person or the Conductor, or a person's Start, after the run ended MUST end its wait: it neither
+  holds the ticket nor parks it in the phase it moved to.
 - A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome
   `lost`, applied as a runner's own report is: the spec is forgotten, the gate lifts and the run
   fails as any failed run does.
