@@ -94,4 +94,11 @@ defmodule SymphonyElixir.RemoteRuns.UnclosedPassesTest do
     assert UnclosedPasses.read([%{pass_id: "", state: "not_checked", programs: [7, "/QA"], detail: "x"}]) ==
              [%{"pass_id" => nil, "state" => "not_checked", "holds_desktop" => false, "programs" => ["/QA"], "detail" => "x"}]
   end
+
+  test "a host whose report names no pass is held by nothing" do
+    held = %{"unclosed_passes" => [%{"pass_id" => "run-1", "holds_desktop" => true, "detail" => "QA (pid 7)\nstill running"}]}
+    assert UnclosedPasses.held_by(held) == "QA (pid 7); still running"
+    assert UnclosedPasses.held_by(%{"status" => "live"}) == nil
+    assert UnclosedPasses.held_by(nil) == nil
+  end
 end
