@@ -183,8 +183,9 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
   # The system's own python3, which a login shell's profile puts before any wrapper.
   if File.exists?("/usr/bin/python3") do
     test "a login shell of `sh`, whose profile puts the system's programs first, refuses a test command too", ctx do
-      both = ["sh -lc", "sh -l -c", "sh -eu -o noglob -lc", "sh -leo noglob -c", "env sh -lc"]
-      of_bash = ["sh --login -c", "sh -eu -o pipefail -lc", "sh -leo pipefail -c"]
+      # No `-u` or `-e`: they end the shell in a profile that reads an unset variable (as Ubuntu's may, under dash).
+      both = ["sh -lc", "sh -l -c", "sh -C -o noglob -lc", "sh -lCo noglob -c", "env sh -lc"]
+      of_bash = ["sh --login -c", "sh -C -o pipefail -lc", "sh -lCo pipefail -c"]
 
       each_sh(ctx, both, of_bash, fn started, start ->
         result = run(ctx, ["/bin/bash", "-c", "#{start} 'python3 -m unittest discover'"])
