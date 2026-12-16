@@ -601,6 +601,7 @@ defmodule SymphonyElixir.RunnerTest do
       control_path: context.socket,
       api_url: "https://symphony.test/run-api/run-1",
       run_token: fn -> @fake_run_token end,
+      secret_values: fn -> [] end,
       on_end: fn _outcome -> :ok end
     ]
 
