@@ -1149,6 +1149,36 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert_pass_left_the_clone(context, stepped_spec(context, [review_step()]), turn)
     end
 
+    test "without the run's secrets: a file that is not text and holds one is refused, and a secret too short to look for is named", context do
+      unique = System.unique_integer([:positive])
+      [token, flag] = names = ["WALK_TOKEN_#{unique}", "WALK_FLAG_#{unique}"]
+      System.put_env(%{token => "tok-123456", flag => "true"})
+      on_exit(fn -> Enum.each(names, &System.delete_env/1) end)
+      spec = put_in(qa_spec(context, []), ["manifest", "toolchain", "secrets"], names)
+      folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
+      {:ok, {_name, trace}} = :zip.create(~c"trace.zip", [{~c"trace.txt", "token=tok-123456"}], [:memory, uncompress: :all])
+
+      turn = fn "qa_pass", _prompt, session, _turn_options ->
+        %{call: call} = session.options[:runner_tools]
+        for name <- ["trace.zip", "named.zip"], do: File.write!(Path.join(folder, name), trace)
+        assert %{"success" => false, "output" => refused} = call.("ui_keep_file", %{"path" => "trace.zip"})
+        assert refused =~ "trace.zip is not kept: it holds the value of one of the run's secrets"
+        step = %{"name" => "Open it", "status" => "pass", "details" => "shown", "evidence" => ["named.zip"]}
+        tool!(call, "qa_verdict", %{"verdict" => "pass", "summary" => "Saved.", "steps" => [step]})
+        record_step(session, "qa_pass", %{outcome: "passed"})
+      end
+
+      {^folder, options} = evidence_options(context, turn)
+      capture_log(fn -> assert Walk.run(spec, options) == {:done, :handed_off} end)
+
+      assert [{short, false} | notes] = notes(context)
+      assert short =~ "too short to be taken out" and String.ends_with?(short, ": #{flag}")
+
+      for name <- ["trace.zip", "named.zip"] do
+        assert Enum.any?(notes, fn {text, file?} -> text =~ "#{name} could not be kept: it holds the value of one of the run's secrets" and not file? end)
+      end
+    end
+
     test "leave the ticket's next run its own work alone to commit", context do
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
 

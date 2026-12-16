@@ -34,4 +34,22 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
     values = values(%{"FIRST" => "abcdefgh", "SECOND" => "efghijkl", "LONGER" => "abcdefgh-1", "WORD" => "redacted"})
     assert SecretRedaction.redact("abcdefghijkl, abcdefgh-1, abcdefgh", values) == "[redacted], [redacted], [redacted]"
   end
+
+  test "a file that is not text goes as it is, and is refused when it holds a value; a text goes without it" do
+    values = values(%{"TOKEN" => "tok-123456"})
+    picture = <<0x89, "PNG\r\n", 0x1A, "\n">>
+
+    for start <- [picture, "%PDF-1.7\n", "PK" <> <<3, 4, 0, 0>>, <<255, 254>>] do
+      assert SecretRedaction.redact_file(start <> "seen", values) == {:ok, start <> "seen"}
+      assert {:error, "it holds the value of one of the run's secrets, which cannot be taken out" <> _} = SecretRedaction.redact_file(start <> "tok-123456", values)
+    end
+
+    assert SecretRedaction.redact_file("é: tok-123456", values) == {:ok, "é: [redacted]"}
+  end
+
+  test "a secret too short to look for is left in a text, and named" do
+    held = %{"FLAG" => " true\n", "TOKEN" => "tok-123456", "EMPTY" => "\n"}
+    assert SecretRedaction.redact("true: tok-123456", values(held)) == "true: [redacted]"
+    assert SecretRedaction.too_short(["FLAG", "TOKEN", "EMPTY", "NONE", "FLAG"], &held[&1]) == ["FLAG"]
+  end
 end

@@ -65,7 +65,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
   alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
-  alias SymphonyElixir.Runner.{UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{SecretRedaction, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.UsageLimit
 
@@ -122,6 +122,8 @@ defmodule SymphonyElixir.Runner.Walk do
 
     task =
       Task.async(fn ->
+        tell_short_secrets(context)
+
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
@@ -135,6 +137,18 @@ defmodule SymphonyElixir.Runner.Walk do
       end)
 
     supervise(task, @prepare_step, context)
+  end
+
+  # Before anything the run starts is given a secret: what prints a value this short puts it on the ticket.
+  defp tell_short_secrets(%{spec: spec} = context) do
+    case SecretRedaction.too_short(RepoManifest.secret_names(spec["manifest"]), Mcp.secret_reader(spec)) do
+      [] ->
+        :ok
+
+      names ->
+        text = "These secrets are too short to be taken out of what this run puts on the ticket, so a file or a message may show their values: #{Enum.join(names, ", ")}"
+        RemoteSink.record_event(context, "note", %{text: text}, [])
+    end
   end
 
   # A pass starts with its evidence folder empty, but one that resumes a lost runner's agent session

@@ -34,8 +34,9 @@ defmodule SymphonyElixir.Runner.Mcp do
       file under the run's workspace, the sandbox's `$TMPDIR`, `System.tmp_dir/0`, or a QA pass's evidence folder, at most
       #{@artifact_max_mb} MB), reads it, and sends its name and bytes in place of the path (`artifact_files`,
       `SymphonyElixir.RemoteRuns.ForwardedTools`), the values of the run's secrets taken out of it
-      (`SymphonyElixir.Runner.SecretRedaction`). A path it refuses is the tool's own
-      `invalid_artifact` refusal, naming the folders, and nothing is sent.
+      (`SymphonyElixir.Runner.SecretRedaction`). A path it refuses (one outside the folders, or a
+      file that is not text and holds such a value) is the tool's own `invalid_artifact` refusal,
+      naming why, and nothing is sent.
   """
 
   alias SymphonyElixir.AgentTools.RunTests
@@ -327,9 +328,9 @@ defmodule SymphonyElixir.Runner.Mcp do
     with {:ok, canonical} <- PathSafety.canonicalize(expanded),
          true <- Enum.any?(roots, &under?(canonical, &1)) || {:error, "it is outside the workspace and $TMPDIR (#{Enum.join(roots, ", ")})"},
          {:ok, %File.Stat{type: :regular, size: size}} when size <= @artifact_max_bytes <- File.lstat(expanded),
-         {:ok, bytes} <- File.read(expanded) do
-      content = bytes |> SecretRedaction.redact_file(secret_values) |> Base.encode64()
-      {:ok, %{"name" => Path.basename(expanded), "bytes" => content}}
+         {:ok, bytes} <- File.read(expanded),
+         {:ok, content} <- SecretRedaction.redact_file(bytes, secret_values) do
+      {:ok, %{"name" => Path.basename(expanded), "bytes" => Base.encode64(content)}}
     else
       {:ok, %File.Stat{type: :regular}} -> {:error, "it is larger than #{@artifact_max_mb} MB"}
       {:ok, %File.Stat{}} -> {:error, "it is not a regular file"}
