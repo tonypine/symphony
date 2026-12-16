@@ -6213,7 +6213,7 @@ Scoped GitHub tool extension contract:
   A failure whose file the results do not tell MUST fail every file of its
   command. A file or a test beside a failed one MUST count as passed only when the results show its tests
   ran or the command's end says the whole run completed; any other MUST be named as with no result. A test that failed earlier in the round and that a
-  later run skipped, or may have, MUST be named in that run's answer and record (`failed_then_skipped`), for
+  later run is known to have skipped, with no pass between, MUST be named in that run's answer and record (`failed_then_skipped`), for
   the reviewer. A test MUST NOT be refused as passed with its file when that run may have skipped it. The tool MUST run the whole target when it cannot name all of a file's tests, and MUST NOT count a
   file the host does not build, or may not build, as run.
   With `repeat` (2 to 50) it MUST run them that many times within the time of one call, changed or not,

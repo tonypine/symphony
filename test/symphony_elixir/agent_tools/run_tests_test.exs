@@ -187,7 +187,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert [%{failed_tests: ["test/a_test.exs: adds"]}] = recorded()
 
       # Named by its runner, as `mix cover.changed` does; another test skipped is not it.
-      for {line, said} <- [{"not run: test/a_test.exs:4: adds", ["test/a_test.exs: adds"]}, {"not run: test/a_test.exs:5: ends", nil}, {"not run: test/a_test.exs", ["test/a_test.exs: adds"]}] do
+      for {line, said} <- [{"not run: test/a_test.exs:4: adds", ["test/a_test.exs: adds"]}, {"not run: test/a_test.exs", ["test/a_test.exs: adds"]}, {"not run: test/a_test.exs:5: ends", nil}] do
         edit!(ctx, line)
         ends!(line <> "\n2 tests, 0 failures, 1 skipped\n", 0)
         assert {true, answer} = call(a_file, session(ctx))
@@ -197,10 +197,14 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         if said, do: assert(answer["skipped_message"] =~ "Failed earlier in this round and skipped now: test/a_test.exs: adds")
       end
 
-      # Only counted: it may be it, and is when nothing passed.
+      # Only counted, it is not known to be it: never named, until it runs alone and nothing passes.
+      edit!(ctx, "fails again")
+      ends!(String.replace(@failing, ", 1 skipped", ""), 2)
+      assert {true, %{"failed" => 1}} = call(a_file, session(ctx))
       edit!(ctx, "counted")
       ends!("2 tests, 0 failures, 1 skipped\n", 0)
-      assert {true, %{"failed_then_skipped" => ["test/a_test.exs: adds (maybe: 1 skipped, which the runner does not name)"]}} = call(a_file, session(ctx))
+      assert {true, answer} = call(a_file, session(ctx))
+      refute Map.has_key?(answer, "failed_then_skipped")
       ends!("1 test, 0 failures, 1 skipped\n", 0)
       assert {true, %{"failed_then_skipped" => ["test/a_test.exs: adds"]}} = call(%{"tests" => [%{"file" => "test/a_test.exs", "name" => "adds"}]}, session(ctx))
       assert %{tests: ["test/a_test.exs: adds"], failed_then_skipped: ["test/a_test.exs: adds"]} = List.last(recorded())
@@ -209,6 +213,39 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
       assert {true, answer} = call(a_file, session(ctx))
       refute Map.has_key?(answer, "failed_then_skipped")
+    end
+
+    test "a test that passed since it failed is never said to be skipped after its failure", ctx do
+      File.write!(Path.join(ctx.workspace, "test/a_test.exs"), "\n\n\ntest \"adds\", do: :ok\ntest \"ends\", do: :ok\n")
+      a_file = %{"files" => ["test/a_test.exs"]}
+      adds = %{"tests" => [%{"file" => "test/a_test.exs", "name" => "adds"}]}
+      ends_excluded = "not run: test/a_test.exs:5: ends\n"
+      adds_skipped = "not run: test/a_test.exs:4: adds\n2 tests, 0 failures, 1 skipped\n"
+      other_fails = "  1) test ends (AppTest)\n     test/a_test.exs:5\n     no\n\n2 tests, 1 failure\n"
+
+      # Each pass, and whether it forgets the failure: what a run does not say is no pass.
+      for {name, args, {output, status}, forgets?} <- [
+            {"its whole file", a_file, {"2 tests, 0 failures\n", 0}, true},
+            {"its whole file, another test excluded for good", a_file, {ends_excluded <> "1 test, 0 failures (1 excluded)\n", 0}, true},
+            {"its whole file, one of its tests skipped", a_file, {"2 tests, 0 failures, 1 skipped\n", 0}, false},
+            {"its file, where another test fails", a_file, {other_fails, 2}, true},
+            {"its file, which broke", a_file, {"** (CompileError)\n", 1}, false},
+            {"another file", %{"files" => ["test/b_test.exs"]}, {"2 tests, 0 failures\n", 0}, false},
+            {"alone", adds, {"1 test, 0 failures\n", 0}, true}
+          ] do
+        machine_event!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"})
+        ends!(@failing, 2)
+        edit!(ctx, name <> " fails")
+        assert {true, %{"failed" => 1}} = call(a_file, session(ctx)), name
+        edit!(ctx, name <> " passes")
+        ends!(output, status)
+        assert {true, answer} = call(args, session(ctx)), name
+        refute Map.has_key?(answer, "failed_then_skipped"), name
+        edit!(ctx, name <> " is skipped")
+        ends!(adds_skipped, 0)
+        assert {true, answer} = call(a_file, session(ctx)), name
+        assert Map.has_key?(answer, "failed_then_skipped") != forgets?, name
+      end
     end
 
     # What a command of two files ended as, against what reads it: the proof of a check by each file, what holds

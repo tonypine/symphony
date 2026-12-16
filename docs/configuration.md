@@ -4300,7 +4300,9 @@ they are. So is a file beside one whose tests failed: it passes only when the re
 ends when it ran everything (ExUnit's one summary and status 2, `unittest`'s one `Ran` line and status 1).
 `mix cover.changed` names the files that ran whole itself (`ran: <file>`, or `ran: every test file`). It runs
 the tests of every change, not only the files it is given: a failure in another test file is that file's,
-which joins the call's `ran` and `failed_files`.
+which joins the call's `ran` and `failed_files`. A failure's file is always the failed test's own, by what the
+results or the test's name say, never the helper's it failed in. When that cannot be told, every file the
+command was given counts as failed.
 Any other is not reached, as after a crash: the answer names it in `no_result`, with the command's exit
 status and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
 on the `tests.ran` keeps why, with the end of what the command printed. A test step of the step list
@@ -4313,7 +4315,8 @@ single test checks no coverage, so any non-zero exit of one is a failure.
 
 A test that failed earlier in the round and is skipped now no longer holds the step, and is told: the answer
 names it in `failed_then_skipped` and the `tests.ran` keeps it, which the ticket's timeline and the reviewer's
-evidence say. A runner that only counts what it skips makes it a "maybe". A whole-file run records the failed
+evidence say. It is named only when it is sure: its runner names it as skipped or excluded, or it ran alone and
+nothing passed. A runner that only counts what it skips names nobody, and a later pass forgets the failure. A whole-file run records the failed
 tests its results name for certain as `failed_tests` for this.
 
 A new test file runs like any other before it is tracked. A file must be a file in the workspace, with

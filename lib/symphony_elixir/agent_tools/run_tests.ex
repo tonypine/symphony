@@ -646,7 +646,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   defp record_files(outcome, repeats, call) do
     failed = for failure <- outcome.failures, {_file, _test} = test <- [TestRunner.failed_test(call.toolchain, failure, outcome.ran, call.workspace)], uniq: true, do: key(test)
-    skipped = failed_then_skipped(outcome, failed, call, fn key -> Enum.any?(outcome.ran, &String.starts_with?(key, &1 <> ": ")) end)
+    skipped = failed_then_skipped(outcome, call, &(&1 not in failed and named_skipped?(outcome.not_run, &1)))
 
     payload =
       outcome
@@ -668,7 +668,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
     failed = outcome |> failed_tests(ran, call) |> Enum.map(&key/1)
     ran = Enum.map(ran, &key/1)
-    skipped = failed_then_skipped(outcome, failed, call, &(&1 in ran))
+    # Run alone with nothing passed, whatever did not fail was skipped.
+    skipped = failed_then_skipped(outcome, call, &(&1 in ran and &1 not in failed and outcome.counts.passed == 0))
 
     payload =
       outcome
@@ -680,28 +681,47 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     {CodeStep.record(call.context, call.ticket, "tests.ran", payload, call.workspace), skipped}
   end
 
-  # The tests among those that ran (`ran?`) that failed earlier in the round and this run skipped, or may have
-  # when its runner only counts what it skips: a test that is skipped to pass is for the reviewer to see.
-  defp failed_then_skipped(outcome, failed, call, ran?) do
-    counts = outcome.counts || %{skipped: 0, excluded: 0}
+  # The tests that failed last earlier in the round and that this run skipped for certain (`skipped?`): a test that is
+  # skipped to pass is for the reviewer to see. A runner that only counts what it skips names none.
+  defp failed_then_skipped(%{counts: %{skipped: skipped, excluded: excluded}}, call, skipped?) when skipped + excluded > 0 do
+    call.context
+    |> CodeStep.round_events(call.ticket, "tests.ran")
+    |> Enum.reject(&Map.has_key?(&1.payload, :scenario))
+    |> Enum.reduce([], fn %{payload: payload} = run, failed ->
+      Enum.uniq(Enum.reject(failed, &passed_in?(run, &1)) ++ Map.get(payload, :failed_tests, []))
+    end)
+    |> Enum.filter(skipped?)
+    |> Enum.take(@names_limit)
+  end
 
-    if counts.skipped + counts.excluded == 0 do
-      []
-    else
-      earlier = for run <- CodeStep.round_events(call.context, call.ticket, "tests.ran"), not is_map_key(run.payload, :scenario), key <- Map.get(run.payload, :failed_tests, []), uniq: true, do: key
+  defp failed_then_skipped(_none_skipped, _call, _skipped?), do: []
 
-      for key <- Enum.take(Enum.filter(earlier -- failed, ran?), @names_limit), said = skipped_in(key, outcome, counts), do: said
+  # Whether the run says for certain that the test `key` passed: it ran, and is none of what failed or was skipped.
+  defp passed_in?(%{payload: payload} = run, key) do
+    cond do
+      key in Map.get(payload, :failed_tests, []) or key in Map.get(payload, :tests_without_result, []) -> false
+      key in tests_of(run) -> Map.get(payload, :skipped, 0) == 0
+      true -> passed_with_file?(run, key |> String.split(": ", parts: 2) |> hd(), key)
     end
   end
 
-  defp skipped_in(key, %{not_run: [_ | _] = not_run}, _counts) do
-    [file, name] = String.split(key, ": ", parts: 2)
-    if Enum.any?(not_run, &(&1.file == file and (&1[:name] == nil or String.slice("#{file}: #{&1.name}", 0, @key_max) == key or &1.name == name))), do: key
+  defp passed_with_file?(%{payload: payload} = run, file, key) do
+    all_failed_named? = length(Map.get(payload, :failed_tests, [])) == payload.failed
+    left_out? = Map.get(payload, :skipped, 0) > 0 and (not is_map_key(payload, :tests_not_run) or named_skipped?(payload.tests_not_run, key))
+
+    file in files_of(run) and file not in Map.get(payload, :files_without_result, []) and
+      (all_failed_named? or not CodeStep.failed_in?(run, file)) and not left_out?
   end
 
-  # Nothing passed, so whatever did not fail was skipped.
-  defp skipped_in(key, _outcome, %{passed: 0}), do: key
-  defp skipped_in(key, _outcome, counts), do: String.slice(key, 0, @key_max - 80) <> " (maybe: #{counts.skipped + counts.excluded} skipped, which the runner does not name)"
+  # Whether the runner names the test `key` among those it skipped or excluded, or its whole file.
+  defp named_skipped?(not_run, key) do
+    [file, name] = String.split(key, ": ", parts: 2)
+
+    Enum.any?(not_run || [], fn left_out ->
+      [left_out_file, left_out_name] = for field <- [:file, :name], do: Map.get(left_out, field, left_out[Atom.to_string(field)])
+      left_out_file == file and (left_out_name in [nil, name] or String.slice("#{file}: #{left_out_name}", 0, @key_max) == key)
+    end)
+  end
 
   # The tests of a command that failed as a whole, and the ones its failures are: each one the results do
   # not name for certain is any of the tests that ran.
