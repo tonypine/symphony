@@ -100,7 +100,7 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       assert source.diff =~ "- Step Write the code: passed [head 01234567]"
       assert source.diff =~ "- Tests ran: 12 passed, 0 failed, 1 skipped [head 01234567]"
       assert source.diff =~ "- Tests ran: 3 passed, 1 failed\n"
-      assert source.diff =~ "- Tests ran: 0 passed, 1 failed. A test command did not pass: exunit: the tests did not run (exit status 1) / boom\n"
+      assert source.diff =~ "- Tests ran: 0 passed, 1 failed. A test command did not pass: exunit: the tests did not run (exit status 1)\n"
       assert source.diff =~ "- Tests ran: 2 passed, 0 failed. The coverage check of what changed failed: 1 module below 100%. Failed earlier in the round and skipped now: test/a_test.exs: adds\n"
       assert source.diff =~ "- Evidence: The page renders. (proves step 2 with page_test.exs) [head 01234567]"
       assert source.diff =~ "- Evidence: A screenshot.\n"
@@ -111,6 +111,33 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       assert source.diff =~ "- Check c2 proved by qa\n"
       assert source.diff =~ "Validation evidence count: 12"
       assert source.review_coverage.validation_evidence_count == 12
+    end
+
+    test "cuts the oldest evidence, never the newest, and gives a broken command one line" do
+      repo = changed_repo!("feature.txt", "ok\n")
+      record = fn payload -> {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "tests.ran", payload, actor: {:agent, "run-ctx", "implementation"}) end
+      errors = ["exunit: the tests did not run (exit status 1)" | List.duplicate(String.duplicate("<", 490), 19)]
+      for _run <- 1..5, do: record.(%{passed: 0, failed: 1, command_errors: errors})
+
+      record.(%{passed: 2, failed: 0, skipped: 1, failed_then_skipped: ["test/a_test.exs: adds"]})
+      assert {:ok, source} = Context.build(issue(), repo, "origin/main..HEAD", [], git_fun(repo))
+      assert source.review_coverage.validation_evidence_count == 6
+      refute source.diff =~ "&lt;&lt;"
+      refute source.diff =~ "older left out"
+
+      # Long ones, each longer still as the prompt writes it, fill the block.
+      note = fn number -> "#{number} " <> String.duplicate("<", 990) end
+      for number <- 1..12, do: {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "note", %{text: note.(number)}, actor: {:agent, "run-ctx", "implementation"})
+      record.(%{passed: 2, failed: 0, skipped: 1, failed_then_skipped: ["test/z_test.exs: last"]})
+
+      assert {:ok, source} = Context.build(issue(), repo, "origin/main..HEAD", [], git_fun(repo))
+      assert source.diff =~ "- Tests ran: 2 passed, 0 failed, 1 skipped. Failed earlier in the round and skipped now: test/z_test.exs: last\n"
+      assert source.diff =~ "- Note: 12 &lt;"
+      refute source.diff =~ "- Note: 1 &lt;"
+      refute source.diff =~ "test/a_test.exs: adds"
+      shown = source.review_coverage.validation_evidence_count
+      assert shown in 4..6
+      assert source.diff =~ "(#{19 - shown} older left out)\n"
     end
 
     test "says which proofs no longer count, since their check is open again" do

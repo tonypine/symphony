@@ -24,6 +24,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   @evidence_types ["evidence", "tests.ran", "step.completed", "note", "check.proved"]
   @max_evidence_items 40
   @evidence_text_limit 20_000
+  @left_out_line_max 40
   @lock_files ~w[
     Cargo.lock
     Gemfile.lock
@@ -907,12 +908,32 @@ defmodule SymphonyElixir.ReviewAgent.Context do
     items =
       for(%Event{} = event <- List.wrap(TicketEvents.query(issue_id, types: @evidence_types, limit: :all)), do: event)
       |> Enum.map(&(evidence_line(&1) <> overtaken(&1, open)))
-      |> Enum.take(-@max_evidence_items)
 
-    %{items: items, text: present_linear(Enum.join(items, "\n"), &PromptSafety.linear_block(&1, "ticket_validation_evidence", @evidence_text_limit))}
+    shown = newest_that_fit(Enum.take(items, -@max_evidence_items))
+    left_out = length(items) - length(shown)
+    lines = if left_out > 0, do: ["(#{left_out} older left out)" | shown], else: shown
+    %{items: shown, text: present_linear(Enum.join(lines, "\n"), &evidence_block/1)}
   end
 
   defp validation_evidence(_issue_id), do: %{items: [], text: ""}
+
+  defp evidence_block(text), do: PromptSafety.linear_block(text, "ticket_validation_evidence", @evidence_text_limit)
+
+  # The block cuts its end, where the newest are: the oldest give way instead. Each is measured as the block writes it.
+  defp newest_that_fit(items) do
+    tags = String.length(evidence_block("-")) - 1
+    room = @evidence_text_limit - @left_out_line_max
+
+    {shown, _room} =
+      items
+      |> Enum.reverse()
+      |> Enum.reduce_while({[], room}, fn item, {shown, room} ->
+        room = room - (String.length(evidence_block(item)) - tags) - 1
+        if room >= 0 or shown == [], do: {:cont, {[item | shown], room}}, else: {:halt, {shown, room}}
+      end)
+
+    shown
+  end
 
   defp evidence_line(%Event{type: type, payload: payload, head_sha: head}) do
     "- " <> evidence_text(type, payload) <> head_suffix(head)
@@ -925,7 +946,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   defp evidence_text("tests.ran", payload) do
     skipped = if is_integer(field(payload, :skipped)), do: ", #{field(payload, :skipped)} skipped", else: ""
     errors = field(payload, :command_errors) || []
-    command = if errors != [], do: ". A test command did not pass: #{Enum.join(errors, " / ")}", else: ""
+    command = if errors != [], do: ". A test command did not pass: #{hd(errors)}", else: ""
     gap = if (field(payload, :coverage_gap) || []) != [], do: ". The coverage check of what changed failed: #{List.last(field(payload, :coverage_gap))}", else: ""
     was_failing = field(payload, :failed_then_skipped) || []
     then_skipped = if was_failing != [], do: ". Failed earlier in the round and skipped now: #{Enum.join(was_failing, "; ")}", else: ""
