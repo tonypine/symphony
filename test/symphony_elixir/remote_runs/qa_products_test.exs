@@ -35,7 +35,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert section =~ "  - Catalog: a gallery, drawn by symphony-gallery. List its components and states with `ui_catalog_list`"
 
     assert Enum.map(QaProducts.gaps("macos-appium"), & &1.tool) ==
-             ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_logs ui_look.app_report ui_open.back ui_requests ui_select ui_tabs ui_upload ui_upload.downloads)
+             ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_logs ui_look.app_report ui_open.back ui_open.request ui_requests ui_select ui_tabs ui_upload ui_upload.downloads)
   end
 
   test "a product's QA root lifts the limited gaps of the parts it names, and only those" do

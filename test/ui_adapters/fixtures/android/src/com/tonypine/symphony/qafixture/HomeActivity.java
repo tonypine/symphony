@@ -9,11 +9,15 @@ import android.view.ContextMenu;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 
 /**
@@ -24,6 +28,8 @@ import android.widget.TextView;
  * <p>The crowd is one container of 1,800 lines stacked on one point, then a button Collapse crowd
  * that reads Expand crowd once clicked: a find within the container reaches an element after more
  * than 1,000 siblings.
+ *
+ * <p>Size is a spinner of Small and Large, and Density a radio group of Regular and Compact.
  *
  * <p>The view has no action bar and keeps clear of the system bars: targeting API 35 makes the window
  * edge to edge, so without the bars' insets as padding the top of the page (Save) lies under the
@@ -85,8 +91,31 @@ public final class HomeActivity extends Activity {
     page.addView(status);
     page.addView(items, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEMS_HEIGHT_DP)));
     page.addView(hang);
+    page.addView(size());
+    page.addView(density());
     page.addView(crowd());
     setContentView(page);
+  }
+
+  private Spinner size() {
+    Spinner size = new Spinner(this);
+    size.setId(R.id.size);
+    size.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[] {"Small", "Large"}));
+    return size;
+  }
+
+  private RadioGroup density() {
+    RadioGroup density = new RadioGroup(this);
+    density.setId(R.id.density);
+    density.setOrientation(LinearLayout.HORIZONTAL);
+    for (String name : new String[] {"Regular", "Compact"}) {
+      RadioButton button = new RadioButton(this);
+      button.setId(View.generateViewId());
+      button.setText(name);
+      density.addView(button);
+    }
+    density.check(density.getChildAt(0).getId());
+    return density;
   }
 
   /** The crowd: its lines lie under its button, which is drawn last and so takes the taps. */

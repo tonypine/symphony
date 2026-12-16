@@ -37,6 +37,7 @@ defmodule SymphonyElixir.UiAdapters.ConformanceTest do
   test("an action says whether the screen changed", %{context: context}, do: Cases.tells_changes(context))
   test("an element the app builds again is acted on as it is now", %{context: context}, do: Cases.rebuilt_element(context))
   test("a click that opens a menu or a modal dialog answers", %{context: context}, do: Cases.click_opens(context))
+  test("a control that holds a choice reads what is chosen", %{context: context}, do: Cases.chosen_value(context))
   test("error semantics: a stale handle after a view change", %{context: context}, do: Cases.stale_handle(context))
   test("error semantics: a bounded timeout", %{context: context}, do: Cases.bounded_timeout(context))
   test("error semantics: every declared gap answers gap", %{context: context}, do: Cases.declared_gaps(context))

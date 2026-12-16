@@ -5,7 +5,8 @@ import AppKit
 // sets the status text (`status`) from Ready to Saved, a Name field (`name`), a list of 30 items (`items`) taller than
 // its scroll area, and a button (`hang`) that blocks the app for three seconds. Beside it, a
 // button (`rebuild`) the app builds again at each click, reading how many times it did (Rebuilt 0), as a SwiftUI list
-// does with a row; a pop-up button (`options`) whose menu holds Small and Large, the one picked
+// does with a row; a segmented control (`density`), a slider (`volume`, at 4 of 10) and a stepper (`count`, at 2);
+// a pop-up button (`options`) whose menu holds Small and Large, the one picked
 // read in `status`; and a button (`ask`) that asks in a
 // modal alert (OK, Cancel). At `qa-fixture://other`: another view.
 // A status-bar item (`qa-status-item`) and a main menu stand in for the menu bar, the window is resizable, and with
@@ -30,6 +31,9 @@ final class ConformancePad: NSObject {
     var rebuild = NSButton(title: "Rebuilt 0", target: nil, action: nil)
     var rebuilds = 0
     let options = NSPopUpButton(frame: .zero, pullsDown: false)
+    let density = NSSegmentedControl(labels: ["Regular", "Compact"], trackingMode: .selectOne, target: nil, action: nil)
+    let volume = NSSlider(value: 4, minValue: 0, maxValue: 10, target: nil, action: nil)
+    let count = NSStepper()
     let ask = NSButton(title: "Ask", target: nil, action: nil)
     let items = NSScrollView()
     let appearance = NSTextField(labelWithString: "")
@@ -83,6 +87,12 @@ final class ConformancePad: NSObject {
         options.target = self
         options.action = #selector(picked(_:))
         options.setAccessibilityIdentifier("options")
+        density.selectedSegment = 0
+        density.setAccessibilityIdentifier("density")
+        volume.setAccessibilityIdentifier("volume")
+        volume.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        count.integerValue = 2
+        count.setAccessibilityIdentifier("count")
         ask.target = self
         ask.action = #selector(asked(_:))
         ask.setAccessibilityIdentifier("ask")
@@ -121,7 +131,7 @@ final class ConformancePad: NSObject {
         updateStatus.setAccessibilityIdentifier("update-status")
         updater = FixtureUpdater { [weak self] text in self?.updateStatus.stringValue = text }
 
-        let view = NSStackView(views: [save, status, name, NSStackView(views: [hang, rebuild, options, ask]), items, appearance, version, checkUpdate, updateStatus, catalogEntry])
+        let view = NSStackView(views: [save, status, name, NSStackView(views: [hang, rebuild, options, ask]), NSStackView(views: [density, volume, count]), items, appearance, version, checkUpdate, updateStatus, catalogEntry])
         view.orientation = .vertical
         view.alignment = .leading
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)

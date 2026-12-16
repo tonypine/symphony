@@ -40,6 +40,10 @@ defmodule SymphonyElixir.UiAdapterConformance do
   dialog that keeps the app to itself (the `button` that opens it, and the button that
   `answers` it).
 
+  Every fixture names its `choices`: controls that hold a choice, each with its locator (`control`), what
+  it `shows` at the start, and, for one that takes another, how it is picked (`select`, an option's
+  label, or the `clicks` in order) and what it reads `then`.
+
   Every fixture names `places`, as a product's manifest does (`ui.<platform>.places`): `home`, `other`
   proved by what only it shows, and `saved`, recorded steps that open `home` and click Save. A fixture
   whose app reads its requests from a file (`target.qa_root.open_request`) names two it knows: an
@@ -883,11 +887,38 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   def click_opens(_context), do: :ok
 
+  @doc """
+  A control that holds a choice (a select, a pop-up button, a segmented control, a radio group, a
+  slider, a stepper) reads what is chosen as its `value`, before and after another is picked.
+  """
+  def chosen_value(%{fixture: %{"choices" => [_choice | _others] = choices}} = context) do
+    with_app(context, fn session ->
+      for %{"control" => control, "shows" => shows} = choice <- choices do
+        assert_chosen(session, control, shows)
+        pick(session, choice)
+        assert_chosen(session, control, Map.get(choice, "then", shows))
+      end
+    end)
+  end
+
+  defp pick(session, %{"select" => option, "control" => control}) do
+    call!(session, "select", %{"target" => %{"handle" => find!(session, control).handle}, "values" => [option]})
+  end
+
+  defp pick(session, %{"clicks" => clicks}), do: Enum.each(clicks, &click_found!(session, &1))
+  defp pick(_session, _shown_only), do: :ok
+
+  defp assert_chosen(session, control, chosen) do
+    settle!(fn -> find!(session, control).value == chosen end, "#{inspect(control)} does not read #{inspect(chosen)}, chosen in it", fn ->
+      "its value reads #{inspect(find!(session, control).value)}"
+    end)
+  end
+
   defp click_found!(session, locator) do
     found = settle_value!(fn -> found_one(session, locator) end, "nothing matched #{inspect(locator)}")
     started = System.monotonic_time(:millisecond)
     call!(session, "click", %{"target" => %{"handle" => found.handle}})
-    IO.puts("click_opens: a click on #{inspect(locator)} answered in #{System.monotonic_time(:millisecond) - started} ms")
+    IO.puts("a click on #{inspect(locator)} answered in #{System.monotonic_time(:millisecond) - started} ms")
   end
 
   @doc """

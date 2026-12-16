@@ -25,7 +25,7 @@ import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { createNightMode } from "./night_mode.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, chosenItemXpathOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -290,7 +290,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   // One element as the protocol's, from its own attributes and rect.
   async function nativeElement(elementId) {
     const [attributes, rect] = await Promise.all([nativeAttributes(elementId), rectOf(elementId)]);
-    return describeNative(attributes, rect);
+    return withChosenItem(describeNative(attributes, rect), attributes, elementId);
+  }
+
+  // A spinner's or a radio group's element, its value the text of the item chosen in it, which its own
+  // attributes don't have: one more call, for those alone.
+  async function withChosenItem(element, attributes, elementId) {
+    const query = chosenItemXpathOf(attributes);
+    if (query === null) return element;
+    const [chosen] = (await bounded((await running()).findElementsFromElement(elementId, "xpath", query))) ?? [];
+    return chosen ? { ...element, value: (await nativeFound(chosen)).attributes.text } : element;
   }
 
   // One element a find answered, as the protocol's: from the attributes the answer carries, else
@@ -306,7 +315,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
   async function describeFound(found) {
     const { attributes, rect } = await nativeFound(found);
-    return { ...describeNative(attributes, rect), handle: handleFor({ elementId: idOfFound(found) }) };
+    const element = await withChosenItem(describeNative(attributes, rect), attributes, idOfFound(found));
+    return { ...element, handle: handleFor({ elementId: idOfFound(found) }) };
   }
 
   // The first `limit` elements a find's fields match, from the root or from an element, each with

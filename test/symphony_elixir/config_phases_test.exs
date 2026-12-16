@@ -272,6 +272,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
       assert Enum.map(steps, &{&1.id, &1.mode}) == [
                {"pre_checks", "machine"},
                {"build", "machine"},
+               {"places", "machine"},
                {"plan", "orchestrated"},
                {"launch", "machine"},
                {"walk", "orchestrated"},
@@ -301,7 +302,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
       assert {:ok, system} = parse(%{"qa" => %{"stepped" => true}})
       assert Phases.qa_stepped?(system.phases)
       assert Phases.steps(system.phases, :qa) == []
-      assert length(Phases.qa_steps(system.phases, "macos_app")) == 10
+      assert length(Phases.qa_steps(system.phases, "macos_app")) == 11
     end
 
     test "a playbook's list replaces its default, and an orchestrated step with no prompt takes Symphony's own" do

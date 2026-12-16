@@ -10,7 +10,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   alias SymphonyElixir.UiDriver.{Capabilities, FakeAdapter, Protocol, Session}
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 
-  @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
+  @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_places ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_write_workspace_file
                  ui_device ui_sample ui_keep_file ui_upload ui_dialog ui_select ui_tabs)

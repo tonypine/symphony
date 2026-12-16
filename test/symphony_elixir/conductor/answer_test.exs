@@ -986,8 +986,8 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
     test "Grooming's QA check with no setting, or a malformed one, is refused with the field it misses" do
       for {qa, why} <- [
-            {Map.delete(@qa, "setting"), "`plan.checks[2].setting` is missing: a `qa_step` check says where it is walked: its `source`, `page`, `window` and `appearance`"},
-            {Map.put(@qa, "setting", "the tickets page"), "`plan.checks[2].setting` must be an object: its `source`, `page`, `window` and `appearance`"},
+            {Map.delete(@qa, "setting"), "`plan.checks[2].setting` is missing: a `qa_step` check says where it is walked: its `source`, its `place` or `page`, its `window` and `appearance`"},
+            {Map.put(@qa, "setting", "the tickets page"), "`plan.checks[2].setting` must be an object: its `source`, its `place` or `page`, its `window` and `appearance`"},
             {in_setting(%{"source" => "staging"}), "`plan.checks[2].setting.source` must be one of fixture, live"},
             {in_setting(%{"fixture" => nil}), "`plan.checks[2].setting.fixture` must be the repo-relative path of the fixture directory"},
             {in_setting(%{"fixture" => "/Users/me/fixtures"}), "`plan.checks[2].setting.fixture` must be the repo-relative path"},

@@ -211,6 +211,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "files" => %{"input" => "attach", "drop" => "drop", "shows" => "attached"},
       "dialog" => %{"opens" => "delete", "shows" => "answer"},
       "select" => %{"target" => "size", "option" => "Large", "value" => "l"},
+      "choices" => [%{"control" => %{"test_id" => "size"}, "shows" => "Small", "select" => "Large", "then" => "Large"}],
       "tab_link" => "other-tab",
       "rebuilt" => "rebuild",
       "opens" => %{"menu" => %{"button" => "options", "item" => "Large"}, "modal" => %{"button" => "ask", "answers" => "OK"}},

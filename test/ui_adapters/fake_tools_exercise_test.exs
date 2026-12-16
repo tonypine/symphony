@@ -7,7 +7,7 @@ defmodule SymphonyElixir.UiAdapters.FakeToolsExerciseTest do
 
   alias SymphonyElixir.McpServer
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.{Places, Product}
   alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
   alias SymphonyElixir.UiDriver.{Capabilities, FakeAdapter, Session}
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
@@ -27,6 +27,7 @@ defmodule SymphonyElixir.UiAdapters.FakeToolsExerciseTest do
     window: {1280, 800},
     catalog: %{component: "Button", state: "default"},
     builds: %{build: "pair", feed: "feed"},
+    places: {"other", "home"},
     routes: ["/", "/other"],
     uploads: [%{"test_id" => "attach"}],
     dialog: %{"test_id" => "delete"},
@@ -52,7 +53,8 @@ defmodule SymphonyElixir.UiAdapters.FakeToolsExerciseTest do
     end
 
     builds = for name <- ["pair", "feed"], do: %{name: name, run: "true", artifact: "build/#{name}"}
-    ui = %Ui{target: %{base_url: "http://fixture.test", test_id_attribute: "data-cy"}}
+    places = for name <- ["home", "other"], into: %{}, do: {name, Places.from_document(name, FixtureApp.fixture()["places"][name])}
+    ui = %Ui{target: %{base_url: "http://fixture.test", test_id_attribute: "data-cy"}, places: places}
     app = %App{builds: builds}
     web = %Product{name: "web", kind: :client, platform: :web, ui: ui, app: app, catalogs: [%Catalog{kind: :storybook}]}
     {:ok, loaded} = Capabilities.parse(capabilities)

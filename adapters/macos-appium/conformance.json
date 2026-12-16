@@ -53,6 +53,12 @@
       },
       "catalog_shows": "catalog-entry",
       "rebuilt": "rebuild",
+      "choices": [
+        {"control": {"test_id": "options"}, "shows": "Small", "clicks": [{"test_id": "options"}, {"role": "menuitem", "name": "Large"}], "then": "Large"},
+        {"control": {"test_id": "density"}, "shows": "Regular", "clicks": [{"role": "tab", "name": "Compact"}], "then": "Compact"},
+        {"control": {"test_id": "volume"}, "shows": "4"},
+        {"control": {"test_id": "count"}, "shows": "2"}
+      ],
       "opens": {
         "menu": {
           "button": "options",

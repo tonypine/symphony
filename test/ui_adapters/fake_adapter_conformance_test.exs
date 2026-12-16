@@ -142,6 +142,7 @@ defmodule SymphonyElixir.UiAdapters.FakeAdapterConformanceTest do
     Cases.pixels(context)
     Cases.rebuilt_element(context)
     Cases.click_opens(context)
+    Cases.chosen_value(context)
     Cases.declared_gaps(context)
     Cases.bounded_timeout(context)
   end

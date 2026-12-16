@@ -117,7 +117,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       send(Application.fetch_env!(:symphony_elixir, :qa_steps_test_recipient), {:tool, driver, tool, args})
       tools = Application.get_env(:symphony_elixir, :qa_steps_test_tools, %{})
 
-      case Map.get(tools, tool, {:ok, %{}}) do
+      case Map.get(tools, tool, {:ok, default(tool)}) do
         {:seq, [result | [_ | _] = rest]} ->
           Application.put_env(:symphony_elixir, :qa_steps_test_tools, Map.put(tools, tool, {:seq, rest}))
           result
@@ -129,6 +129,10 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
           result
       end
     end
+
+    # The places the change reaches, opened with no agent: none.
+    defp default("qa_check_places"), do: %{"checked" => []}
+    defp default(_tool), do: %{}
 
     def launched_pids(_driver), do: [4242]
     # Keeps on the ticket what is in the pass's evidence folder, and refuses what is not. A file named
@@ -352,6 +356,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert Enum.map(completed, &{&1.payload.step_id, &1.payload.outcome}) == [
                {"pre_checks", "passed"},
                {"build", "passed"},
+               {"places", "passed"},
                {"plan", "passed"},
                {"launch", "passed"},
                {"walk_1", "passed"},
