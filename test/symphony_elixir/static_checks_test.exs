@@ -174,11 +174,11 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     runner =
       recording(fn "./slow.sh" ->
-        Process.sleep(30)
+        Process.sleep(600)
         {:timeout, ""}
       end)
 
-    deadline = System.monotonic_time(:millisecond) + 20
+    deadline = System.monotonic_time(:millisecond) + 500
 
     assert %{ran: [], findings: [], unrun: [%{check: "slow", reason: "stopped: no result within " <> _}, %{check: "next", reason: "not reached: the time for the checks ran out before it started"}]} =
              StaticChecks.run(toolchain(lint: lint), :lint, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner, deadline: deadline)

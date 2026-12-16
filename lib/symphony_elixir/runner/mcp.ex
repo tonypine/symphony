@@ -253,7 +253,9 @@ defmodule SymphonyElixir.Runner.Mcp do
   @doc "Runs the forwarded tool `name` with `arguments` through the Run API (see the moduledoc)."
   @spec forward_tool(String.t(), map(), forwarding()) :: tool_result()
   def forward_tool(@question_tool, arguments, forwarding) do
-    case arguments |> question(forwarding.step_id) |> without_secrets(forwarding) |> RunApiClient.ask_question(forwarding.run_api) do
+    question = arguments |> question(forwarding.step_id) |> without_secrets(forwarding)
+
+    case RunApiClient.ask_question(question, forwarding.run_api) do
       {:ok, %{"question_id" => question_id} = asked} ->
         # The step pauses on it either way; an answer it already has resumes the step at once.
         on_question = Map.get(forwarding, :on_question)
