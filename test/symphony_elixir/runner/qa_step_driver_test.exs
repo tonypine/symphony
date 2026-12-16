@@ -168,7 +168,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       answers = %{"ui_app_status" => [{:error, "no_session", "none"}, running], "ui_start_app" => starts}
       driver = driver(ctx, answers, launch_settings: ~w(environment api_fixtures page))
 
-      arguments = %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "appearance" => "light", "page" => "inbox", "ticket" => ""}
+      arguments = %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/x", "page" => "inbox", "ticket" => ""}
       assert QaStepDriver.call_tool(driver, "qa_launch_app", arguments) == {:ok, %{"pid" => 1, "root" => 1, "environment" => "fixture"}}
 
       assert [
@@ -204,6 +204,18 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert {:ok, %{"pid" => 1}} = QaStepDriver.call_tool(phone, "qa_launch_app", %{})
       assert {:head, true, "ui_start_app", started} = List.last(calls())
       refute Map.has_key?(started, "window")
+    end
+
+    test "a launch that names a setting the app does not declare is refused by name, and nothing is started", ctx do
+      driver = driver(ctx, %{}, launch_settings: ~w(data page))
+
+      assert QaStepDriver.call_tool(driver, "qa_launch_app", %{"data" => "shop", "api_fixtures" => "shop", "appearance" => nil}) ==
+               {:error, {:qa_tool, "setting_not_declared", "the app declares no launch setting `api_fixtures`, so it was not started: it takes `data`, `page`"}}
+
+      none = driver(ctx, %{}, launch_settings: [])
+      assert {:error, {:qa_tool, "setting_not_declared", why}} = QaStepDriver.call_tool(none, "qa_launch_app", %{"data" => "shop"})
+      assert why == "the app declares no launch setting `data`, so it was not started"
+      assert calls() == []
     end
 
     test "an app that could not be handed on, and does not start anew either, fails the launch with both reasons", ctx do
@@ -418,6 +430,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       none = driver(ctx, %{}, command: git, places_reached: fn _files, _base -> [] end)
       assert QaStepDriver.call_tool(none, "qa_check_places", %{}) == {:ok, %{"checked" => []}}
+      assert QaStepDriver.call_tool(none, "qa_reached_places", %{}) == {:ok, %{"places" => []}}
+      assert QaStepDriver.call_tool(driver, "qa_reached_places", %{}) == {:ok, %{"places" => ["home"]}}
       refute_received {:ui, :head, false, "check_places", _arguments}
 
       broken = driver(ctx, %{}, command: fn "git", _arguments, _directory -> {"fatal: no base\n", 128} end)
@@ -426,6 +440,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       assert {:error, {:qa_tool, "qa_places_failed", detail}} = QaStepDriver.call_tool(broken, "qa_check_places", %{})
       assert detail =~ "what the change reaches could not be read (git merge-base): fatal: no base"
+      assert {:error, {:qa_tool, "qa_places_failed", ^detail}} = QaStepDriver.call_tool(broken, "qa_reached_places", %{})
     end
 
     test "any other tool is not a host's, and an answer the driver cannot read is a failed call", ctx do

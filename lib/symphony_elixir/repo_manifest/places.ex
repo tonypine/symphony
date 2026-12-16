@@ -20,7 +20,7 @@ defmodule SymphonyElixir.RepoManifest.Places do
   """
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Ownership, Product}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Ownership, Product}
 
   # The one way only these platforms' apps open.
   @way_platforms %{"url" => ["web"], "deep_link" => ["android", "ios", "macos"], "request" => ["macos"]}
@@ -74,11 +74,16 @@ defmodule SymphonyElixir.RepoManifest.Places do
       test_data: document["test_data"] || %{},
       open: open,
       over: document["over"],
-      proof: proof,
+      proof: with_decoded_path(proof),
       files: document["files"] || [],
       parts: document["parts"] || []
     }
   end
+
+  # A page's path is compared decoded, and a param's value is a text of its own: only what the manifest
+  # itself writes may be encoded.
+  defp with_decoded_path(%{"report" => %{"path" => path} = report} = proof) when is_binary(path), do: %{proof | "report" => %{report | "path" => URI.decode(path)}}
+  defp with_decoded_path(proof), do: proof
 
   @doc """
   The place `name` of `product` with its params filled with `values`, ready to open. Refused in words a
@@ -131,18 +136,43 @@ defmodule SymphonyElixir.RepoManifest.Places do
 
   @doc """
   Why a check set on `setting` cannot start from `place`: the place opens only in launch settings that
-  are other data than the check's own. nil when they agree. `folders` are the ones the app's fixtures are in.
+  are not the check's own: other data (a folder of fixtures on a live check too), another appearance or
+  another page. nil when they agree. `settings` are the ones the app declares.
   """
-  @spec setting_conflict(place(), map(), [String.t()]) :: String.t() | nil
-  def setting_conflict(%{name: name, launch_settings: needed}, setting, folders) do
-    source = Map.get(setting, :source)
-    fixture = setting |> Map.get(:fixture) |> then(&if(is_binary(&1), do: String.trim_trailing(&1, "/")))
-    data = needed["api_fixtures"]
+  @spec setting_conflict(place(), map(), LaunchSettings.declared()) :: String.t() | nil
+  def setting_conflict(%{name: name, launch_settings: needed}, setting, settings) do
+    picked = picked(setting, settings)
+    against = for {key, value} <- Enum.sort(needed), other = other_value(key, value, picked, setting, settings), do: {"#{key} #{value}", other}
+
+    if against != [] do
+      {needed, set_on} = Enum.unzip(against)
+      "`#{name}` opens only in #{Enum.join(needed, " and ")}, and the check is set on #{set_on |> Enum.uniq() |> Enum.join(" and ")}"
+    end
+  end
+
+  # What the check's setting starts the app in, by the app's own settings' names. A fixture none of them
+  # holds is refused where the check is, whatever its place.
+  defp picked(setting, settings) do
+    data =
+      case setting do
+        %{source: source} when is_binary(source) -> LaunchSettings.for_data(settings, setting)
+        _no_source -> {:ok, %{}}
+      end
+
+    data = with {:error, _why} <- data, do: {:ok, %{}}
+    start = if is_map(setting[:page]), do: setting.page, else: %{}
+    opening = %{"appearance" => Map.get(setting, :appearance), "page" => start[:view], "ticket" => start[:ticket]}
+    opening |> Map.reject(fn {_name, value} -> value == nil end) |> Map.merge(elem(data, 1))
+  end
+
+  # What the check is set on where the place needs `value`, when it is something else.
+  defp other_value(key, value, picked, setting, settings) do
+    folder = LaunchSettings.folder_name(settings, key, value)
 
     cond do
-      needed["environment"] not in [nil, source] and source != nil -> "`#{name}` opens only in environment #{needed["environment"]}, and the check is set on #{source}"
-      data == nil or fixture == nil or fixture in [data | Enum.map(folders, &Path.join(&1, data))] -> nil
-      true -> "`#{name}` opens only in api_fixtures #{data}, and the check is set on #{fixture}"
+      is_map_key(picked, key) -> if LaunchSettings.folder_name(settings, key, picked[key]) != folder, do: picked[key]
+      match?(%{directory: directory} when is_binary(directory), settings[key]) and Map.get(setting, :source) == "live" -> "live"
+      true -> nil
     end
   end
 

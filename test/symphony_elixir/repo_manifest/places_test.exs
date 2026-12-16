@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Part, Places, Product}
+  alias SymphonyElixir.RepoManifest.{Ownership, Part, Places, Product}
 
   @ticket %{
     "description" => "A ticket's page",
@@ -157,14 +157,45 @@ defmodule SymphonyElixir.RepoManifest.PlacesTest do
     assert Places.tree_problems(document, ["macos/Home.swift"]) == ["#/parts/1/ui/macos/places_opened_by: macos/Open*.swift matches no file of the repository"]
   end
 
+  # What takes a request (`QAOpenRequest`, `QAWindowPlaces`) and what says where the app is
+  # (`QAElementReport.State`, which the proofs read) open and prove every place, wherever they are used.
+  test "Symphony's own map has each source of its app that opens a place, or says which shows, in places_opened_by" do
+    {:ok, %RepoManifest{products: products}} = ".symphony/manifest.yml" |> File.read!() |> RepoManifest.parse()
+    %{ui: %{places_opened_by: opened_by}} = Enum.find(products, &(&1.name == "mac-app"))
+
+    opening =
+      for file <- Path.wildcard("macos/Sources/**/*.swift"),
+          code = file |> File.read!() |> String.replace(~r{//.*}, ""),
+          code =~ ~r/\b(QAOpenRequest|QAWindowPlaces|struct QAElementReport|QAElementReport\.State)\b/,
+          do: file
+
+    assert "macos/Sources/SymphonyBar/SymphonyWindowController.swift" in opening
+    assert for(file <- opening, not Enum.any?(opened_by, &Ownership.matches?(&1, file)), do: file) == []
+  end
+
   test "a check's data that is not the place's own is a conflict, in words" do
-    {_name, ticket} = place("ticket", Map.put(@ticket, "launch_settings", %{"environment" => "fixture", "api_fixtures" => "shop"}))
-    conflict = &Places.setting_conflict(ticket, &1, ["fixtures"])
+    needed = %{"environment" => "fixture", "data" => "shop", "appearance" => "dark", "page" => "tickets"}
+    {_name, ticket} = place("ticket", Map.put(@ticket, "launch_settings", needed))
+    closed = %{description: "x", values: %{}, pattern: nil, directory: nil, effect: nil}
+    folder = %{closed | values: nil, directory: "fixtures"}
+    settings = %{"environment" => closed, "appearance" => closed, "page" => closed, "data" => folder, "texts" => %{folder | directory: "texts"}}
+    conflict = &Places.setting_conflict(ticket, &1, settings)
     assert conflict.(%{source: "fixture", fixture: "fixtures/shop/"}) == nil
     assert conflict.(%{source: "fixture", fixture: "shop"}) == nil
-    assert conflict.(%{source: "live"}) == "`ticket` opens only in environment fixture, and the check is set on live"
-    assert conflict.(%{source: "fixture", fixture: "fixtures/other"}) == "`ticket` opens only in api_fixtures shop, and the check is set on fixtures/other"
+    assert conflict.(%{source: "live"}) == "`ticket` opens only in data shop and environment fixture, and the check is set on live"
+    assert conflict.(%{source: "fixture", fixture: "fixtures/other"}) == "`ticket` opens only in data shop, and the check is set on fixtures/other"
+    # The directory itself is the app's default data, which is not the place's.
+    assert conflict.(%{source: "fixture", fixture: "fixtures"}) == "`ticket` opens only in data shop, and the check is set on fixtures"
+    # Another folder of data is beside the place's, not in its way.
+    assert conflict.(%{source: "fixture", fixture: "texts/pt"}) == nil
+    # What else the check is set on, a page as data alone, and a check that names no data yet.
+    assert conflict.(%{appearance: "light", page: %{view: "home"}}) == "`ticket` opens only in appearance dark and page tickets, and the check is set on light and home"
+    assert conflict.(%{appearance: "dark", page: %{view: "tickets", ticket: "T-1"}}) == nil
+    assert conflict.(%{page: "Home"}) == nil
+    # A place that needs a fixture is not opened on the live server, in an app with no `environment` either.
+    {_name, stocked} = place("ticket", Map.put(@ticket, "launch_settings", %{"data" => "shop"}))
+    assert Places.setting_conflict(stocked, %{source: "live"}, %{"data" => folder}) == "`ticket` opens only in data shop, and the check is set on live"
     {_name, home} = place("home", @home)
-    assert Places.setting_conflict(home, %{source: "live"}, []) == nil
+    assert Places.setting_conflict(home, %{source: "live"}, %{}) == nil
   end
 end

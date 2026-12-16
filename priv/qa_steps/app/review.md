@@ -9,7 +9,7 @@ Do not fail a pass for:
 
 - behaviour or data the checks do not state and that is not a visible flaw of the interface: that
   is a remark in the step's `details`;
-- something that looks wrong only because the fixture does not hold what a real Symphony always
+- something that looks wrong only because the fixture does not hold what the app's real server always
   serves: name the fixture and the missing data in the step's `details`, and judge the step on
   what the check asks. When the pull request itself changes that fixture or the code that serves
   it, the fault is the change's and is a defect;
@@ -68,7 +68,10 @@ Rules Symphony keeps on the verdict:
   a {{status:fail}} when this change declares that place or changes its screen's files: a finding
   that names the place and why, as that step says.
 - A step whose app Symphony could not put on its place is {{status:blocked}} with the
-  `environment fault` as its `details`: never a finding about the change.
+  `environment fault` as its `details`. Only when its answer says the change touches files that reach
+  that place may the change be what broke it: when it is, the step is a {{status:fail}} with a finding
+  that names the place and what showed instead. Otherwise it is never a finding about the change: Symphony
+  keeps the text of one you raise with the fault, and does not count it.
 - A QA harness fault (an `environment_fault` answer, or a click refused because of another app)
   makes the verdict {{status:blocked}} with the tool's message as `reason`.
 - A pass judges screens at the window size each was opened at, and names it. A hang or a crash a

@@ -3939,7 +3939,8 @@ that sets only `stepped` or `playbooks` under `phases.qa` needs no `steps`. A pl
 checked as any list is, every load error naming its key (`phases.qa.playbooks.<kind>.steps…`), and
 must have an orchestrated step `review`, which gives the verdict. Only a playbook's list may run the
 QA pass's own commands (below). A playbook's orchestrated step that sets no `prompt` takes
-Symphony's prompt for its id, `priv/qa_steps/<kind>/<id>.md`, when there is one.
+Symphony's prompt for its id, when there is one: `priv/qa_steps/app/<id>.md` for `macos_app`, `web` and
+`android_app`, `priv/qa_steps/<kind>/<id>.md` for another kind.
 
 Each step is recorded on the ticket's history under the QA run's `run_id`, so the Director's
 timeline shows the pass live. A step's answer rides on its own `step.completed` as structured fields
@@ -3956,8 +3957,8 @@ launch settings the product declares (`environment`, `api_fixtures`, `appearance
 `ui_stop_app`, `qa_open_place` a `ui_open` of one of the app's places, `qa_check_places` the check of
 the places the change reaches, and `qa_gallery` a `ui_catalog_list`, with no app started when the gallery's own program
 answers; the gallery's pictures are drawn with the
-product's catalog, on the change and on its base. The agent steps' prompts are the host's
-(`priv/qa_steps/<kind>_host/`):
+product's catalog, on the change and on its base. A setting `qa_launch_app`
+is asked for and the product does not declare is refused, and the step ends as an environment fault:
 
 - `symphony:qa_pre_checks`: the steps a recorded test proves, proved as recorded (nothing is read from CI);
 - `symphony:qa_places`: the app's named places (the manifest's `places`) the change reaches, by a
@@ -3977,8 +3978,8 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
   built from a checkout of its own, as its own manifest says) each draw every entry and state, in one run of the gallery,
-  each named its width, the QA target's, and its appearance, the QA target's (every one the app
-  declares when no check names one), and the pictures are paired
+  each named its width, the QA target's, and its appearance, the QA target's (light and dark for `web` and
+  `android_app`, and every one the app declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
   and not judged. The pictures to judge are copied into the pass's evidence folder, kept on the
   ticket, and named in the design check's prompt, which calls `qa_gallery` for
@@ -4016,7 +4017,10 @@ step's) gets the app in it: `environment: live`, or `environment: fixture` with 
 when the app declares places (`{"name": "ticket", "params": {"id": "SHOP-410"}}`): Symphony opens it
 and reads its proof on screen before the session starts. An app another step drove that does not get
 there is started anew once; one that still does not ends the step as an environment fault with the
-place, what is shown and a picture, with no session. An app with no places starts on the check's `page`. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
+place, what is shown and a picture, with no session. What the review raises on such a step is a finding,
+and fails the pass, only when the change touches files that reach the place; else the pass is blocked and
+the text is kept with the fault. The fixture goes in the directory setting that holds its folder, by the
+name the app declares (`api_fixtures` is the Mac app's); one no setting holds is the same fault. An app with no places starts on the check's `page`. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
 that page of the window (`qa_launch_app`'s `page`), `{"ticket": "SHOP-410"}` that ticket's page
 (`ticket`), and both the ticket's page over that page, so a check about a ticket's page starts on it
 with no navigation. Grooming writes it that way, and an answer that gives free text is refused with
@@ -4084,11 +4088,17 @@ The mechanical rules are the pass's as before: each turn's timeout (`auto_review
 `execution.limits.tokens_per_issue` (counted across every turn of the pass). A stepped pass does not
 count its turns against `auto_review.max_turns`: its list bounds them.
 
-The default list of an app's playbook (`macos_app`, `web` and `android_app` share one), used when
-`stepped` is on and the file doesn't set `phases.qa.playbooks.<kind>` (its prompts are
+The default `macos_app` list, used when
+`stepped` is on and the file doesn't set `phases.qa.playbooks.macos_app` (its prompts are
 `priv/qa_steps/app/*.md`, each with only the playbook rules its step needs; the plan alone reads the
-playbook's screen rules). An app with no catalog of components skips the Gallery step. So each step
-that names a place is put there by code before its session, on every platform alike. Those prompts and
+playbook's screen rules). `web` and `android_app` have no default list yet: no real pass of either has
+been walked in steps, so theirs stays one agent session, which opens the app's places with the same
+`ui_open` and `ui_places`. The list below works for them as it is: give it under
+`phases.qa.playbooks.web.steps` (or `android_app`) to walk their passes in steps. Once a real pass of each
+is proved, the kind joins `@stepped_by_default` (`SymphonyElixir.Config.Schema.Phases`), and the Mac app's
+`PhaseDefaults.steppedByDefault` with it. An app with no catalog of components skips the Gallery step. Each step
+that names a place is put there by code before its session, on every platform alike. The design check
+judges the QA target's appearance, and light and dark for `web` and `android_app`, as their playbooks ask. Those prompts and
 the built-in `macos_app` playbook are built when Symphony compiles: their step statuses and the QA
 tools they list come from one definition each, and a prompt that names a QA tool the driver does not
 serve, a status outside the list or a window size by hand does not compile. The window size a session

@@ -23,6 +23,13 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
     assert PlanFacts.fixtures(ctx.worktree, []) == "- Fixtures: the app declares no folder of fixtures."
   end
 
+  test "names the launch setting each folder of fixtures goes in, and nothing for an app with none" do
+    folder = %{description: "x", values: nil, pattern: nil, directory: "fixtures", effect: nil}
+    settings = %{"data" => folder, "texts" => %{folder | directory: "texts"}, "page" => %{folder | directory: nil, pattern: ".+"}}
+    assert PlanFacts.fixture_settings(settings) == "- The launch setting that starts the app on a fixture: `data` (a folder of `fixtures`), `texts` (a folder of `texts`)."
+    assert PlanFacts.fixture_settings(%{}) == ""
+  end
+
   test "lists a directory of directories as one fixture per child, and any other directory as one, with their files", ctx do
     write!(ctx.fixtures, "director-app/home/api/v1/state.json")
     write!(ctx.fixtures, "director-app/home/api/v1/home.json")

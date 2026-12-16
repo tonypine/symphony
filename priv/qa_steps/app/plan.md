@@ -22,8 +22,8 @@ in the code. Then answer:
   the facts comes with its `Setting`: the source (a fixture directory or the live server), the place
   or the page, the window size and the appearance its ticket's plan walks it in. Use that setting as
   given and never work it out: the brief's `where` starts on that place or page (Symphony opens a
-  place and checks that it shows before the session starts), and its `launch` names that source
-  (`environment: live`, or `environment: fixture` with that directory as `api_fixtures`), that
+  place and checks that it shows before the session starts), and its `launch` names that source (the
+  launch settings the facts give beside it), that
   appearance and that window size, even when they differ from the QA target. Only a step
   whose facts say it has no setting is worked out as below, on fixtures. Each brief is an object:
   - `step`: the walkthrough step's number;
@@ -31,9 +31,9 @@ in the code. Then answer:
     of its place when the app has one (listed in the facts), else by the actions;
   - `launch`: how the app is launched for it. Symphony launches the app for each walk session in
     the step's setting (its source, page, appearance and window size) before the session starts, so
-    for a step with a setting name it as given. For a step with no setting: `api_fixtures` (a fixture directory
-    the facts list, whose files hold what the step needs), `page` (one of the pages the facts
-    list), `appearance` (only for the exception below), `environment` (`fixture` or `live`), and
+    for a step with a setting name it as given. For a step with no setting: the launch setting the facts name for
+    fixtures (with a fixture directory the facts list, whose files hold what the step needs), `page` (one of the pages the facts
+    list), `appearance` (only for the exception below), `environment` (`fixture` or `live`, when the app has it), and
     the window size to set when it is not the QA target;
   - `do`: the actions, in order, as a person would take them. A drag names where it starts and where
     it drops (the walk turn drags with `ui_drag`). A wait names the element it waits for (the walk
@@ -44,7 +44,7 @@ in the code. Then answer:
     than the app shows: before you expect a value on screen because the fixture holds it, find what
     says the app shows it (the check, the design, or the view's code). Where you find nothing,
     expect what the check states and no more. Name the elements a step acts on, reaches or measures
-    by their QA names, as the screen rules give them (`queue-row-TP-12`, `done-row-TP-12:title`):
+    by their QA names, as the screen rules give them (such as `queue-row-TP-12`, `done-row-TP-12:title`), else by role and name:
     the walk turn lists them with `ui_find`, brings one into view with `ui_scroll` and measures a
     size, a gap or an alignment between two with `ui_measure`, from the frames the app reports. The
     page shown, a selection or a focus is read from the app's `app_state`. Other positions and order
@@ -59,8 +59,8 @@ in the code. Then answer:
   - `needs` (optional): what the step needs that a pass may lack, as a list of objects, each in one
     of three shapes: `{"kind": "tool", "name": "<tool name>"}` for a QA tool the step cannot be
     walked without (one the driver's tools, listed in the facts, do not include), `{"kind": "fixture_page", "fixture": "<directory>", "page":
-    "<page>"}` for a page of a committed fixture (the directory by its path in the checkout, such
-    as `macos/Tests/Fixtures/director-app/update-paused`, or by its name, such as `update-paused`),
+    "<page>"}` for a page of a committed fixture (the directory by its path in the checkout, or by
+    its name),
     `{"kind": "server"}` for the live server. Name
     every such need, including one the facts below say the pass lacks.
   Never invent a fixture or a stub: use the ones the rules and facts name.

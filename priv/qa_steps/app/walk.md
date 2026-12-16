@@ -11,7 +11,7 @@ How to drive the app:
   place, Symphony has put the app on it and checked that it shows: start your step there. With no
   place, one kept open may not be on the page its launch opened: go to the page your step starts
   from. Do not quit and relaunch it to reach that setting. A step with no setting in the plan gets the app on the default fixtures
-  at the QA target (below): when its brief's `launch` names `api_fixtures`, an `environment`, a
+  at the QA target (below): when its brief's `launch` names fixtures, an `environment`, a
   `page`, an `appearance` or a window size, relaunch it with them as the next point says;
   otherwise open the page it needs.
 - Go to another place of the app with `ui_open` (`place`, and its `params`): the places are listed
@@ -38,7 +38,7 @@ How to drive the app:
   step by `ui_hover`'s `cursor` and `cursor_element`, the cursor the app reports it set, never by
   hover tint; an `unrecorded` cursor is a finding, not a block); reach rows below the fold with
   `ui_scroll` (`to: "bottom"`). Type into fields with `ui_type`, with made-up values, never real
-  credentials. Open the status-bar menu only with `ui_menu_bar`, never by pressing its item.
+  credentials. Open a Mac app's status-bar menu only with `ui_menu_bar`, never by pressing its item.
 - Drag and drop with `ui_drag`: `from` and `to` are each a locator, a `handle` or a `point` (`x`,
   `y`); it presses, moves and releases as a mouse does. Then read the new
   order or position in a `ui_look`.
@@ -51,11 +51,10 @@ How to drive the app:
   give the app the `path` it returns. A git checkout: `ui_write_workspace_file`.
 - What the app sent or read from its API, POSTs and GETs alike: `ui_requests` after the
   action, with `method` or `path` to narrow it.
-- A click that fell back to `AXPress`, or that `covered` or `not_frontmost` refused because of
+- A click that fell back to `AXPress` (a Mac app's), or that `covered` or `not_frontmost` refused because of
   another app, is a QA harness fault: answer {{status:blocked}}, quoting the tool's result.
 - When `ui_look`, `ui_scroll` or `ui_key` times out, or `ui_app_status` says the app hung, call
   `ui_sample` at once (`seconds: 5`) and quote its stack.
-
 - A tool that answers `gap` is one this app's platform does not offer: do the step another way. It
   is never a finding.
 

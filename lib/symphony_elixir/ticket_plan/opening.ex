@@ -87,13 +87,16 @@ defmodule SymphonyElixir.TicketPlan.Opening do
     fixture = String.trim_trailing(fixture, "/")
 
     cond do
-      directories == [] or check.id in kept_ids or fixture in directories or added?(check, fixture) -> []
-      directory = Enum.find(directories, &(Path.dirname(fixture) == &1)) -> missing_folder(check, fixture, folders.(directory))
-      true -> ["check #{check.id}'s `setting.fixture` #{fixture} is not a folder #{product.name} can be started on: those are in #{Enum.join(directories, ", ")}"]
+      check.id in kept_ids or fixture in directories -> []
+      directory = Enum.find(directories, &(Path.dirname(fixture) == &1)) -> if added?(check, fixture), do: [], else: missing_folder(check, fixture, folders.(directory))
+      true -> ["check #{check.id}'s `setting.fixture` #{fixture} is not a folder #{product.name} can be started on: #{startable_on(directories)}"]
     end
   end
 
   defp unknown_fixture(_check, _setting, _product, _kept_ids, _folders), do: []
+
+  defp startable_on([]), do: "it declares no launch setting that takes one, so the check's source is `live`"
+  defp startable_on(directories), do: "those are in #{Enum.join(directories, ", ")}"
 
   defp missing_folder(_check, _fixture, nil), do: []
 
@@ -209,7 +212,7 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   defp choices(:appearance, product), do: ": #{LaunchSettings.appearance_choices(product)}"
 
   defp conflict(check, place, product) do
-    why = Places.setting_conflict(place, check.setting, LaunchSettings.directories(product))
+    why = Places.setting_conflict(place, check.setting, LaunchSettings.settings(product))
     if why, do: ["check #{check.id}'s `setting`: #{why}"], else: []
   end
 end

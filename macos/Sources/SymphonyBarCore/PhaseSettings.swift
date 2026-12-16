@@ -60,6 +60,10 @@ public struct QAPlaybookKind: Hashable, Identifiable, Comparable {
 
     public var id: String { rawValue }
 
+    /// Where Symphony keeps its own prompts for the steps of this playbook's pass (`SymphonyElixir.QaAgent.StepPrompts`): one
+    /// folder for every app, whatever its platform.
+    public var promptFolder: String { "priv/qa_steps/" + ([.macosApp, .web, .androidApp].contains(self) ? "app" : rawValue) }
+
     public var title: String {
         switch self {
         case .macosApp: return "macOS app"
@@ -440,10 +444,14 @@ public enum PhaseDefaults {
         "symphony:qa_pre_checks", "symphony:qa_build", "symphony:qa_places", "symphony:qa_launch", "symphony:qa_gallery", "symphony:qa_quit", "symphony:qa_attach",
     ]
 
-    /// A QA playbook's default list, as `Config.Schema.Phases.default_qa_steps/1` gives it: one list for the apps of every
-    /// platform, none for the others. Its orchestrated steps leave the prompt to Symphony (`priv/qa_steps/app/<id>.md`).
+    /// The playbooks whose default is a step list (`@stepped_by_default`): `web` and `android_app` stay one agent session
+    /// until a real pass of each has been walked in steps.
+    public static let steppedByDefault: Set<QAPlaybookKind> = [.macosApp]
+
+    /// A QA playbook's default list, as `Config.Schema.Phases.default_qa_steps/1` gives it: none for one whose pass is
+    /// one agent session. Its orchestrated steps leave the prompt to Symphony (`priv/qa_steps/app/<id>.md`).
     public static func qaSteps(for playbook: QAPlaybookKind) -> [PhaseStep] {
-        guard [.macosApp, .web, .androidApp].contains(playbook) else { return [] }
+        guard steppedByDefault.contains(playbook) else { return [] }
         let judged = [
             AnswerField(name: "status"), AnswerField(name: "expected"), AnswerField(name: "actual"), AnswerField(name: "details"),
             AnswerField(name: "evidence", type: .list),
@@ -668,7 +676,7 @@ public enum PhasePreview {
             return commands + PhaseDefaults.ciOnlyChecks.map { "   - can only be proved by CI: \($0.name) (\($0.why))\n" }.joined()
         case .orchestrated:
             if let playbook, step.prompt.trimmingWhitespace().isEmpty {
-                return "   - prompt: Symphony's own (`priv/qa_steps/\(playbook.rawValue)/\(step.stepID).md`)\n" + answer(step)
+                return "   - prompt: Symphony's own (`\(playbook.promptFolder)/\(step.stepID).md`)\n" + answer(step)
             }
             return "   - prompt:\n" + step.prompt.components(separatedBy: "\n").map { "     > \($0)\n" }.joined() + answer(step)
         case .delegated:

@@ -12,13 +12,13 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
       `needs` (`needs_shape/1`), a list of objects in a fixed shape: `{"kind": "tool", "name":
       "qa_drag"}` for a QA driver tool, `{"kind": "fixture_page", "fixture": "<directory>",
       "page": "<page>"}` for a page of a committed fixture (the directory by its path in the
-      checkout, or by its name among the state fixtures in `macos/Tests/Fixtures/director-app`), `{"kind": "server"}` for the live
+      checkout, or by its name in a folder the app declares for fixtures), `{"kind": "server"}` for the live
       server. A tool the driver does not offer, a fixture directory that is absent, or the server on
       a pass without one marks the step.
 
   The pass's facts (`t:facts/0`) are the QA driver's tool names (`opts[:qa_tools]` of `SymphonyElixir.QaAgent.Steps.run/6`),
   whether the pass runs the live server (its `macos_app` playbook marked `live: true`,
-  `SymphonyElixir.QaPolicy`), why not, and the worktree the fixtures are read from.
+  `SymphonyElixir.QaPolicy`), why not, the worktree the fixtures are read from and the folders the app declares for them.
 
   A marked step reaches the verdict as a step Symphony settled (`verdict_step/1`): status
   `unprovable`, its `details` what it needed, and `needs` set, so `SymphonyElixir.QaVerification`
@@ -28,12 +28,14 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
   @status "unprovable"
   @kinds ~w(tool fixture_page server)
 
-  # Where a fixture named by its bare directory name (`update-paused`, as the QA rules and
-  # docs/configuration.md name one) lives: the Director's committed state fixtures.
-  @state_fixtures "macos/Tests/Fixtures/director-app"
-
-  @typedoc "What the pass has: the driver's tools, whether it runs the live server (and why not), and its worktree."
-  @type facts :: %{tools: [String.t()], live: boolean(), live_reason: String.t() | nil, worktree: Path.t()}
+  @typedoc "What the pass has: the driver's tools, whether it runs the live server (and why not), its worktree and the app's folders of fixtures."
+  @type facts :: %{
+          tools: [String.t()],
+          live: boolean(),
+          live_reason: String.t() | nil,
+          worktree: Path.t(),
+          fixture_folders: [String.t()]
+        }
 
   @typedoc "A walked step Symphony marked: the step, and what it needed that the pass lacks, one sentence each."
   @type marked :: %{number: integer(), target: map(), needs: [String.t()]}
@@ -167,15 +169,15 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
   defp missing_fixture(fixture, page, facts) do
     fixture = fixture |> String.trim() |> String.trim_trailing("/")
 
-    if fixture_dir?(facts.worktree, fixture),
+    if fixture_dir?(facts, fixture),
       do: [],
       else: ["the fixture `#{fixture}`#{page_note(page)}, which this pass's worktree does not hold"]
   end
 
-  # A fixture is named by its path in the checkout (`macos/Tests/Fixtures/director-app/running`)
-  # or by its directory's name among the state fixtures (`running`).
-  defp fixture_dir?(worktree, fixture) do
-    File.dir?(Path.join(worktree, fixture)) or File.dir?(Path.join([worktree, @state_fixtures, fixture]))
+  # A fixture is named by its path in the checkout, or by its directory's name in one of the folders the
+  # app's launch settings take fixtures from.
+  defp fixture_dir?(%{worktree: worktree, fixture_folders: folders}, fixture) do
+    Enum.any?([fixture | Enum.map(folders, &Path.join(&1, fixture))], &File.dir?(Path.join(worktree, &1)))
   end
 
   defp page_note(page) when is_binary(page), do: " (page #{String.trim(page)})"

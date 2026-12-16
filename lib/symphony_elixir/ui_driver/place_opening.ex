@@ -134,7 +134,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
 
   defp report_holds(wanted, session, state) do
     case read_report(session, state) do
-      {{:ok, report}, state} -> {Enum.all?(wanted, fn {field, value} -> said(field, report[field]) == said(field, value) end), state}
+      {{:ok, report}, state} -> {Enum.all?(wanted, fn {field, value} -> said(field, report[field]) == value end), state}
       failed -> failed
     end
   end
@@ -150,8 +150,9 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
     with {{:ok, status}, state} <- session.request.("status", %{}, state), do: {{:ok, status["report"] || %{}}, state}
   end
 
-  # A report may say a number where the manifest, whose params are texts, says its digits. A page's path
-  # is read decoded: the address a param went into is encoded, and the browser may write it either way.
+  # What a report says of a field, as the place's proof writes it. A report may say a number where the
+  # manifest, whose params are texts, says its digits. A page's path is read decoded, once: the address a
+  # param went into is encoded, and the proof is not (`Places.from_document/2`).
   defp said(_field, nil), do: nil
 
   defp said(@path, value), do: URI.decode(value)
@@ -220,7 +221,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
 
   # The params a report's fields give, when every field the proof names is as it says.
   defp match_report(%{proof: %{"report" => wanted}, params: params}, report) do
-    matches = Enum.map(wanted, fn {name, template} -> match_field(said(name, template), said(name, report[name]), params) end)
+    matches = Enum.map(wanted, fn {name, template} -> match_field(template, said(name, report[name]), params) end)
     if :error in matches, do: :error, else: one_value_each(for {:ok, found} <- matches, do: found)
   end
 

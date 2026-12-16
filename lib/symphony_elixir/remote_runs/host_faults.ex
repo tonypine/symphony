@@ -20,7 +20,7 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
       component).
 
     * A place a check starts from that Symphony could not put the app on (a `place` fault, the detail naming
-      what was expected and what showed): Symphony's, never a finding about the change.
+      what was expected and what showed): Symphony's. A pass that failed on a place the change reaches keeps its verdict.
 
     * A port the app's server needs, held on the host by a process Symphony could not stop (a
       `port` fault, `{:qa_host_fault, "port", product, detail}`, the detail naming the port and the

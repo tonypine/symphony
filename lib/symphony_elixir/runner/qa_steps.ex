@@ -20,7 +20,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   """
 
   alias SymphonyElixir.PhaseSteps.RemoteSink
-  alias SymphonyElixir.QaAgent.{PassServices, Selection, Steps}
+  alias SymphonyElixir.QaAgent.{PassServices, Selection, StepPrompts, Steps}
   alias SymphonyElixir.RemoteRuns.{QaProducts, SteppedQa}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach}
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   @doc """
   What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives
-  it, its places, whether a catalog shows its components, and the folders its fixtures are in; nil for no app.
+  it, its places, whether a catalog shows its components, and the launch settings it declares; nil for no app.
   """
   @spec driven_app(Product.t() | nil) ::
           %{
@@ -72,7 +72,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
             adapter: String.t(),
             places: map(),
             catalog?: boolean(),
-            fixture_folders: [String.t()]
+            launch_settings: LaunchSettings.declared()
           }
           | nil
   def driven_app(%Product{ui: %Product.Ui{}} = product) do
@@ -82,7 +82,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       adapter: QaProducts.adapter_name(product),
       places: Places.declared(product),
       catalog?: product.catalogs != [],
-      fixture_folders: LaunchSettings.directories(product)
+      launch_settings: LaunchSettings.settings(product)
     }
   end
 
@@ -167,7 +167,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   The options of the pass's driver (`QaStepDriver.start_link/1`) in the walk's `context` for `job`:
   its UI sessions, the product it drives (`product`, `pass_product/2` of the walk's manifest and passes), the
   job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app,
-  the appearances its catalog is drawn in (the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
+  the appearances its catalog is drawn in (those its playbook has the design judged in, else the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
   (`open_base`, on the base's manifest it is given), whose pictures are compared, not kept.
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
@@ -185,7 +185,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       places_reached: &places_reached(context.manifest, driven, &1, &2),
       catalog_program?: UiTools.catalog_program?(context.manifest, product),
       catalog_draw_args: if(driven, do: Enum.flat_map(driven.catalogs, & &1.draw_args), else: []),
-      catalog_appearances: catalog_appearances(appearance, driven),
+      catalog_appearances: with([] <- StepPrompts.design_appearances(job), do: catalog_appearances(appearance, driven)),
       workspace: context.workspace,
       base_branch: context.base_branch,
       open_base: &open_base(context, &1, &2),

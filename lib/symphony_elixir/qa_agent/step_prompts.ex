@@ -66,6 +66,19 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
   @spec app_kinds() :: [String.t()]
   def app_kinds, do: @app_kinds
 
+  # The appearances a playbook has every screen's design judged in, whatever the QA target's: the two its
+  # `Design check` names. A playbook that is not here is judged at the target alone.
+  @design_appearances %{"web" => ~w(light dark), "android_app" => ~w(light dark)}
+
+  @doc "The appearances the playbooks of `job` have its design check judge, with the QA target's; none when they ask for the target's alone."
+  @spec design_appearances(map()) :: [String.t()]
+  def design_appearances(job) do
+    case job |> Map.get(:playbooks, []) |> Enum.flat_map(&Map.get(@design_appearances, Map.get(&1, :kind), [])) do
+      [] -> []
+      asked -> Enum.uniq(asked ++ List.wrap(job[:qa_target][:appearance]))
+    end
+  end
+
   @doc """
   The screen rules of an app's playbook text `playbook` (for `macos_app`, the element names, the servers and
   stand-ins, the fixtures and what each screen shows, and the signed release pair), which only the

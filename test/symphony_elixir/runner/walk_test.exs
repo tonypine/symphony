@@ -70,6 +70,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     git!(root, ["init", "-q", "--bare", "-b", "main", origin])
     git!(seed, ["init", "-q", "-b", "main"])
     File.write!(Path.join(seed, "README.md"), "base\n")
+    File.mkdir_p!(Path.join(seed, "fixtures/shop"))
+    File.write!(Path.join(seed, "fixtures/shop/orders.json"), "[]\n")
     commit!(seed, "base")
     git!(seed, ["push", "-q", origin, "main"])
     base_commit = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
@@ -1069,6 +1071,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     defp evidence_options(context, script) do
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
       fake = FixtureApp.start(evidence_directory: folder)
+      send(self(), {:app, fake})
 
       open_session = fn _product ->
         {:ok, session} = Session.open(fake.connect)
@@ -1663,11 +1666,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
       Map.put(spec, "qa", %{"stepped" => %{"pass" => blob}})
     end
 
-    # What a walk step's setting is started in.
+    # A site's own settings: its data is a folder of `fixtures`, by a name that is not Symphony's.
     defp launch_settings do
-      %{
-        "environment" => %{"description" => "The data", "values" => %{"live" => %{}}}
-      }
+      %{"data" => %{"description" => "The shop's data", "directory" => "fixtures", "effect" => %{"route" => "/?data={value}"}}}
     end
 
     defp review_step do
@@ -1702,8 +1703,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
       end
 
       # The list every app's pass walks, on the web here.
-      steps = Enum.reject(Phases.default_qa_steps("web"), &(&1.id == "review")) ++ [review_step()]
-      setting = %{source: "live", place: %{name: "other", params: %{}}, window: %{width: 1440, height: 900}}
+      steps = Enum.reject(Phases.app_qa_steps("web"), &(&1.id == "review")) ++ [review_step()]
+      setting = %{source: "fixture", fixture: "fixtures/shop", place: %{name: "other", params: %{}}, window: %{width: 1440, height: 900}}
       walked = %{number: 1, text: "1. Open it.", check_id: "c1", setting: setting}
       journey = %{source: "the plan", text: "1. Open it.", steps: [walked]}
       playbooks = [%{kind: "web", prompt: "Intro."}]
@@ -1721,6 +1722,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert_received {:walked, prompt, %{"showing" => showing}}
       assert "other" in Enum.map(showing, & &1["place"])
       assert prompt =~ "Symphony put it on the place your step starts from"
+      # On the check's fixture, in the setting the site declares for it.
+      assert prompt =~ "in this step's setting: on the fixture `fixtures/shop`"
+      assert_received {:app, fake}
+      assert "/?data=fixtures/shop" in for({"start", started} <- FakeAdapter.calls(fake), do: started["target"]["start_route"])
       assert prompt =~ "You drive web on web, through the `ui_*` tools, which its web-playwright adapter answers."
 
       assert_received {:stepped_turn, prompt, options}

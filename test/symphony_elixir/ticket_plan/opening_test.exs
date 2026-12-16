@@ -13,7 +13,8 @@ defmodule SymphonyElixir.TicketPlan.OpeningTest do
     }
 
     places = for {name, place} <- Map.take(all, places), into: %{}, do: {name, Places.from_document(name, place)}
-    ui = %Product.Ui{places: places, launch_settings: %{"data" => @fixtures}}
+    settings = %{"data" => @fixtures, "environment" => %{@fixtures | directory: nil, values: %{}}}
+    ui = %Product.Ui{places: places, launch_settings: settings}
     %Product{name: "app", kind: :client, platform: :macos, ui: ui}
   end
 
@@ -38,13 +39,20 @@ defmodule SymphonyElixir.TicketPlan.OpeningTest do
     assert folder =~ "fixtures/gone is not in the repository, and its `walked_on` does not say the change adds it: fixtures holds busy, quiet"
     assert [elsewhere] = unknown(%{place: %{name: "home"}, fixture: "seed/busy"})
     assert elsewhere =~ "is not a folder app can be started on: those are in fixtures"
+
+    # Nor one the change adds where no launch setting reads it, or any of an app that takes none.
+    added = %{walked_on: [%{path: "seed/busy/state.json", holds: "added"}]}
+    assert unknown(%{place: %{name: "home"}, fixture: "seed/busy"}, added) == [elsewhere]
+    none = put_in(app().ui.launch_settings, %{})
+    assert [refused] = unknown(%{place: %{name: "home"}, fixture: "fixtures/busy"}, %{}, none)
+    assert refused =~ "is not a folder app can be started on: it declares no launch setting that takes one, so the check's source is `live`"
   end
 
   test "a check set on other data than its place opens in is refused" do
-    of_place = put_in(app().ui.places["home"].launch_settings, %{"environment" => "fixture"})
+    of_place = put_in(app().ui.places["home"].launch_settings, %{"environment" => "fixture", "data" => "busy"})
     checks = [%{id: "c1", setting: %{place: %{name: "home"}, source: "live"}}]
     unknown = Opening.unknown_starts(checks, [], fn _check -> [of_place] end, fn _directory -> nil end)
-    assert unknown == ["check c1's `setting`: `home` opens only in environment fixture, and the check is set on live"]
+    assert unknown == ["check c1's `setting`: `home` opens only in data busy and environment fixture, and the check is set on live"]
   end
 
   test "what is not asked: a place of a check kept from before, one of a client with none, a folder the change adds or no one could list" do

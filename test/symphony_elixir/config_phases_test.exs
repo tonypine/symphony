@@ -263,7 +263,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
   end
 
   describe "QA's stepped passes" do
-    test "are off by default, and a file with no phases.qa has the app's default list, one for every platform" do
+    test "are off by default, and a file with no phases.qa has the macos_app default list, and no other app's" do
       assert {:ok, system} = SystemSchema.parse(symphony(%{}))
 
       refute Phases.qa_stepped?(system.phases)
@@ -293,7 +293,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
       assert by_id["plan"].answer["screens"] == "list"
       refute Map.has_key?(by_id["plan"].answer, "gallery")
       assert Phases.qa_steps(system.phases, "cli") == []
-      for kind <- ["web", "android_app"], do: assert(Phases.qa_steps(system.phases, kind) == steps)
+      for kind <- ["web", "android_app"], do: assert(Phases.qa_steps(system.phases, kind) == [])
       assert "symphony:qa_build" in Phases.qa_commands()
       assert "symphony:qa_gallery" in Phases.qa_commands()
     end
@@ -303,6 +303,24 @@ defmodule SymphonyElixir.ConfigPhasesTest do
       assert Phases.qa_stepped?(system.phases)
       assert Phases.steps(system.phases, :qa) == []
       assert length(Phases.qa_steps(system.phases, "macos_app")) == 11
+    end
+
+    test "web and Android walk the app's list once the file gives it to them, with Symphony's prompts" do
+      listed =
+        for step <- Phases.app_qa_steps("web") do
+          command = with [%Command{run: run}] <- step.command, do: run
+          fields = %{"id" => step.id, "title" => step.title, "mode" => step.mode, "command" => command, "timeout_ms" => step.timeout_ms, "on_fail" => step.on_fail}
+          agent = %{"session" => step.session, "effort" => step.effort, "model" => step.model, "repeat" => step.repeat, "answer" => step.answer}
+          fields |> Map.merge(agent) |> Map.reject(fn {_key, value} -> value in [nil, [], %{}] end)
+        end
+
+      assert {:ok, system} = parse(%{"qa" => %{"stepped" => true, "playbooks" => Map.new(["web", "android_app"], &{&1, %{"steps" => listed}})}})
+
+      for kind <- ["web", "android_app"] do
+        steps = Phases.qa_steps(system.phases, kind)
+        assert Enum.map(steps, & &1.id) == Enum.map(Phases.app_qa_steps("macos_app"), & &1.id)
+        assert Enum.find(steps, &(&1.id == "walk")).prompt =~ "You walk one step of the ticket's user walkthrough"
+      end
     end
 
     test "a playbook's list replaces its default, and an orchestrated step with no prompt takes Symphony's own" do

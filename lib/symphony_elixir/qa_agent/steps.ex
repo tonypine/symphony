@@ -95,11 +95,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
   launch (of a group, only the walkthrough steps that did not pass): the first run's
   `step.completed` says why it runs again, the second run's answer is the one that counts (where the first
   answered `fail`, the review judges both), and the review is told of both. A walk step whose plan check has a `setting` (for a group, its first step's: the group
-  shares one screen and state) is launched in it: `environment: live`, or `environment: fixture`
-  with the fixture as `api_fixtures`; its `appearance`; its `place`, which Symphony's own code opens and proves
+  shares one screen and state) is launched in it: its source in `environment`, when the app
+  declares one, and its fixture in the directory setting that holds the folder, by the app's own name for it
+  (`LaunchSettings.for_data/2`; none that holds it is an environment fault); its `appearance`; its `place`, which Symphony's own code opens and proves
   before the session (`qa_open_place`): no session starts until the place shows, an app another session
   drove is launched anew once when it does not, and a step whose place still does not show ends as an
-  environment fault, `blocked` with what was expected, what showed and its picture, never a finding about the change. A
+  environment fault, `blocked` with what was expected, what showed and its picture. What the review raises on it is a finding only when the change reaches the place
+  (`qa_reached_places`); else its text is kept with the fault. A
   setting written before places has a `page`, the start as data
   (`SymphonyElixir.QaPages.start/1`: a page of the window as `page`, a ticket as `ticket`,
   both for a ticket's page over a page), opened at launch, and a plan's free text from before it
@@ -159,7 +161,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
   alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
-  alias SymphonyElixir.RepoManifest.Places
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Places}
   alias SymphonyElixir.Runner.{QaEvidence, SecretRedaction}
   alias SymphonyElixir.Walkthrough
 
@@ -210,6 +212,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
                )
   @blocked "blocked"
   @environment_fault "environment fault"
+  # The codes a start answers when the app cannot take the settings asked: no session can do better.
+  @setting_refusals ["setting_not_declared", "invalid_params"]
   # The single statuses the text around the prompts names, refused at compile time when not in the list.
   @blocked_status PromptTerms.build!("lib/symphony_elixir/qa_agent/steps.ex: a step not judged", "{{status:blocked}}", PromptTerms.terms(statuses: @statuses))
   @unprovable_status PromptTerms.build!(
@@ -249,7 +253,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
                     not_launched: "The app: Symphony has not started it for this step; start it with `ui_start_app` when the step needs it.",
                     relaunch_by_brief:
                       "When your brief's `launch` (in the design check, the briefs' fixtures) names another state " <>
-                        "(`api_fixtures`, `environment`, a page, an appearance or a window size), stop it with `ui_stop_app` and call " <>
+                        "(other fixtures, an `environment`, a page, an appearance or a window size), stop it with `ui_stop_app` and call " <>
                         "`ui_start_app` with those launch settings, the window size (`window`) and the appearance named: the brief's, or the QA target's. " <>
                         "Otherwise use it as it is and open the page the step needs.",
                     relaunch_in_setting:
@@ -407,7 +411,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # What the pass has, for Symphony's own check of its plan (`PlanCheck`): the QA driver's tools,
-  # whether it runs the live server (and why not), and the worktree the fixtures are read from. A
+  # whether it runs the live server (and why not), and the worktree and folders the fixtures are read from. A
   # macOS app has it when the plan asks for it (`SymphonyElixir.QaPolicy`); any other app has no
   # fixtures-only mode, and starts with the server it needs.
   defp pass_facts(job, worktree, opts) do
@@ -417,7 +421,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
       tools: Keyword.fetch!(opts, :qa_tools),
       live: Map.get(app, :live) == true or Map.get(app, :kind) not in [nil, "macos_app"],
       live_reason: Map.get(app, :live_reason),
-      worktree: worktree
+      worktree: worktree,
+      fixture_folders: job |> declared_settings() |> LaunchSettings.directories()
     }
   end
 
@@ -851,22 +856,22 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp launch_session(state, setting, launch) do
-    case place_conflict(state, setting) do
-      nil -> launch_in(state, setting, launch)
+    with {:ok, args, page} <- launch_args(state, setting),
+         nil <- place_conflict(state, setting) do
+      launch_in(state, setting, {Map.merge(args, launch), page}, launch)
+    else
+      {:error, why} -> {:unplaced, %{"code" => "invalid_params", "detail" => why}}
       why -> {:unplaced, %{"code" => "invalid_params", "detail" => why}}
     end
   end
 
   # A check whose data is not the place's own starts on neither: each would be the other's override.
-  defp place_conflict(%{job: %{app: %{places: places}} = job}, %{place: %{name: name}} = setting) when is_map_key(places, name),
-    do: Places.setting_conflict(places[name], setting, fixture_folders(job))
+  defp place_conflict(%{job: %{app: %{places: places}} = job} = state, %{place: %{name: name}} = setting) when is_map_key(places, name),
+    do: Places.setting_conflict(places[name], Map.put(setting, :page, page_start(state, Map.get(setting, :page))), declared_settings(job))
 
   defp place_conflict(_state, _setting), do: nil
 
-  defp launch_in(state, setting, launch) do
-    {args, page} = launch_args(state, setting)
-    args = Map.merge(args, launch)
-
+  defp launch_in(state, setting, {args, page}, launch) do
     with {:ok, %{"pid" => pid} = launched} <- tool(state, "qa_launch_app", args),
          :ok <- Process.sleep(Keyword.get(state.opts, :qa_launch_settle_ms, @launch_settle_ms)),
          {:ok, health} <- tool(state, "qa_check_app", %{"pid" => pid, "page" => "launch"}),
@@ -891,13 +896,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
       # What an earlier session left in the app may be why it did not get there: one fresh start settles it.
       {:not_there, true, _failed} -> launch_session(state, setting, %{"fresh" => true})
       {:not_there, false, failed} -> {:unplaced, failed}
-      {:error, error} -> not_launched(setting, String.trim(tool_error(error)))
+      {:error, error} -> not_launched(setting, error)
     end
   end
 
   # A step that starts from a place has its app put there by Symphony, or runs no session.
-  defp not_launched(%{place: %{}}, why), do: {:unplaced, %{"detail" => why}}
-  defp not_launched(_setting, why), do: {:failed, why}
+  # So has one the app could not take the setting of: a session would start it in another.
+  defp not_launched(%{}, {:qa_tool, code, why}) when code in @setting_refusals, do: {:unplaced, %{"code" => code, "detail" => why}}
+  defp not_launched(%{place: %{}}, error), do: {:unplaced, %{"detail" => String.trim(tool_error(error))}}
+  defp not_launched(_setting, error), do: {:failed, String.trim(tool_error(error))}
 
   defp put_on_place(state, %{place: %{name: name} = place}, reused?) do
     case tool(state, "qa_open_place", %{"place" => name, "params" => Map.get(place, :params, %{})}) do
@@ -916,23 +923,25 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp start_phrase(state, start), do: state.services.page_start_text(state.job, start)
 
   # `qa_launch_app`'s arguments for a setting, and where its page opens the app.
-  defp launch_args(_state, nil), do: {%{}, nil}
+  defp launch_args(_state, nil), do: {:ok, %{}, nil}
 
   defp launch_args(state, %{} = setting) do
-    page = state.services.page_start(state.job, Map.get(setting, :page))
-
-    args =
-      case setting do
-        %{source: "live"} -> %{"environment" => "live"}
-        %{source: "fixture", fixture: fixture} -> %{"environment" => "fixture", "api_fixtures" => fixture}
-      end
-      |> Map.merge(appearance_args(setting))
-      |> Map.merge(window_args(setting))
-      |> Map.merge(page_args(page))
-      |> Map.merge(place_settings(state, setting))
-
-    {args, page}
+    with {:ok, data} <- LaunchSettings.for_data(declared_settings(state.job), setting) do
+      page = page_start(state, Map.get(setting, :page))
+      others = [appearance_args(setting), window_args(setting), page_args(page), place_settings(state, setting)]
+      {:ok, Enum.reduce(others, data, &Map.merge(&2, &1)), page}
+    end
   end
+
+  # Where a setting's page opens the app at launch: only what the app declares a launch setting for.
+  defp page_start(state, page) do
+    declared = declared_settings(state.job)
+    start = for {key, value} <- state.services.page_start(state.job, page) || %{}, [name] = Map.keys(page_args(%{key => value})), is_map_key(declared, name), into: %{}, do: {key, value}
+    if start != %{}, do: start
+  end
+
+  defp declared_settings(%{app: %{launch_settings: settings}}), do: settings
+  defp declared_settings(_job), do: %{}
 
   # The launch settings the step's place cannot open without: the app starts in them, so opening it
   # starts nothing again. They are no other data than the setting's (`place_conflict/2`).
@@ -1029,29 +1038,54 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  # The step whose app could not be put on its place runs no session: it ends failed on the ticket with
-  # the cause, and its checks are not judged (`blocked`), for the host to mend and never the change.
+  # The step whose app could not be put on its place, or started in its setting, runs no session: it
+  # ends failed on the ticket with the cause, and its checks are not judged (`blocked`). When the change
+  # reaches that place, it may be what broke it, so the review may raise it (`with_unplaced/2`).
   defp end_unplaced(state, step, failed) do
     walked = Map.get(state.checks, step.id, [])
-    %{setting: %{place: place}} = hd(walked).target
-    expected = "Symphony to put the app on the place #{place_text(place)}, where the step starts"
+    setting = hd(walked).target.setting
+    reach = change_reaches(state, setting)
     why = String.trim("#{@environment_fault}: #{failed["code"]} #{failed["detail"]}")
     evidence = List.wrap(failed["picture"])
 
     answers =
       for check <- walked do
         {%{step | title: "walkthrough step #{check.number}"},
-         %{"step" => check.number, "status" => @blocked, "expected" => expected, "actual" => why, "details" => "No session walked it: the app was not where it starts.", "evidence" => evidence}}
+         %{
+           "step" => check.number,
+           "status" => @blocked,
+           "expected" => start_expected(setting),
+           "actual" => why,
+           "details" => "No session walked it: the app was not where it starts. #{reach_text(reach)}",
+           "evidence" => evidence
+         }}
       end
 
     reason = StepPayload.reason(why)
     PhaseSteps.record_turn_started(step, state.context)
     PhaseSteps.record_turn_completed(step, state.context, Map.merge(%{outcome: "failed", returns_to: returns_to(state, step)}, reason), 0)
-    unplaced = for check <- walked, do: %{target: check.target, why: why, evidence: evidence}
+    unplaced = for check <- walked, do: %{target: check.target, why: why, evidence: evidence, reach: reach}
     before = Enum.reject(state.unplaced, &walks?(state, step, &1.target))
     state = %{state | answers: state.answers ++ answers, unplaced: before ++ unplaced, again: nil, session: nil}
     {add_result(state, step, "failed", why), :passed}
   end
+
+  defp start_expected(%{place: place}), do: "Symphony to put the app on the place #{place_text(place)}, where the step starts"
+  defp start_expected(_setting), do: "Symphony to start the app in the step's setting"
+
+  # Whether the change touches what the step's start place is made of, or what opens it.
+  defp change_reaches(state, %{place: %{name: name}}) do
+    case tool(state, "qa_reached_places", %{}) do
+      {:ok, %{"places" => names}} -> if name in names, do: :reached, else: :not_reached
+      {:error, error} -> {:unknown, String.trim(tool_error(error))}
+    end
+  end
+
+  defp change_reaches(_state, _setting), do: :not_reached
+
+  defp reach_text(:reached), do: "The change touches files that reach this place, so it may be what broke it."
+  defp reach_text(:not_reached), do: "The change touches no file that reaches its start, so it is no finding about the change."
+  defp reach_text({:unknown, why}), do: "Whether the change reaches its start could not be read (#{why}), so it is no finding about the change."
 
   defp place_text(%{name: name} = place) do
     case Map.get(place, :params, %{}) do
@@ -1940,12 +1974,29 @@ defmodule SymphonyElixir.QaAgent.Steps do
     [
       app_line(state),
       driven_text(state),
+      appearances_text(state),
       "The app's screens the plan names (windows, sheets, panels and menus to judge in the running app):\n" <> json(Map.get(plan, "screens", [])),
       gallery_pictures(state.gallery),
       "The plan's briefs, for the screens and fixtures to use:\n" <> json(Map.get(plan, "walk", [])),
       state.services.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode, :conductor])
     ]
+    |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
+  end
+
+  # The appearances the design check judges: those the app's playbook asks for, else the QA target's.
+  defp appearances_text(%{job: job}) do
+    case {StepPrompts.design_appearances(job), job[:qa_target][:appearance]} do
+      {[], nil} ->
+        ""
+
+      {[], appearance} ->
+        "The appearance to judge: #{appearance}, the QA target's."
+
+      {asked, _target} ->
+        "The appearances to judge: #{Enum.join(asked, " and ")}, as the app's playbook asks." <>
+          if(is_map_key(declared_settings(job), "appearance"), do: "", else: " The app declares no appearance, so it may have no dark one.")
+    end
   end
 
   # The plan's design checks this check judges, by id: its answer's `checks` names those it judged,
@@ -2018,16 +2069,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
       ". The plan gives this step no setting, so Symphony opened it at the pass's target." <> if(target[:appearance], do: "", else: @no_appearance_named)
   end
 
-  defp where_text(_state, %{setting: %{place: place} = setting}) do
-    Enum.join(["on #{place_text(place)}, in this step's setting: #{source_text(setting)}" | opening_texts(setting)], ", ") <> "."
+  defp where_text(state, %{setting: %{place: place} = setting}) do
+    Enum.join(["on #{place_text(place)}, in this step's setting: #{source_text(state, setting)}" | opening_texts(setting)], ", ") <> "."
   end
 
-  defp where_text(_state, %{setting: setting, reused?: true}) do
-    Enum.join(["in this step's setting: #{source_text(setting)}" | opening_texts(setting)], ", ") <> "."
+  defp where_text(state, %{setting: setting, reused?: true}) do
+    Enum.join(["in this step's setting: #{source_text(state, setting)}" | opening_texts(setting)], ", ") <> "."
   end
 
-  defp where_text(_state, %{setting: setting, page: page}) do
-    Enum.join(["in this step's setting: #{source_text(setting)}", page_text(page, Map.get(setting, :page)) | opening_texts(setting)], ", ") <> "."
+  defp where_text(state, %{setting: setting, page: page}) do
+    Enum.join(["in this step's setting: #{source_text(state, setting)}", page_text(page, Map.get(setting, :page)) | opening_texts(setting)], ", ") <> "."
   end
 
   # The appearance and the window's size the app opened in, each said when it has one.
@@ -2043,8 +2094,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp relaunch_text(state, %{setting: nil}), do: around_text(state, :relaunch_by_brief, [])
   defp relaunch_text(state, _app), do: around_text(state, :relaunch_in_setting, [])
 
-  defp source_text(%{source: "live"}), do: "on the live server (`environment: live`)"
-  defp source_text(%{source: "fixture", fixture: fixture}), do: "on the fixture `#{fixture}`"
+  defp source_text(state, %{source: "live"} = setting), do: Enum.join(["on the live server" | for(text <- data_settings(state, setting), do: "(#{text})")], " ")
+  defp source_text(_state, %{source: "fixture", fixture: fixture}), do: "on the fixture `#{fixture}`"
 
   defp page_text(start, _page) when is_binary(start), do: "open on #{start}"
 
@@ -2084,7 +2135,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
       if(checks == "", do: "No step is proved by a named test.", else: "Steps a recorded test proves (proved, do not brief them):\n" <> checks),
       "The app's fixtures, pages and Gallery, read by Symphony for this pass (use them as given; the element names are the " <>
         "\"QA names\" in the screen rules below):",
-      PlanFacts.fixtures(state.facts.worktree, fixture_folders(state.job)),
+      PlanFacts.fixtures(state.facts.worktree, state.facts.fixture_folders),
+      PlanFacts.fixture_settings(declared_settings(state.job)),
       state.services.pages_text(state.job),
       plan_places(state.job),
       PlanFacts.gallery(gallery),
@@ -2099,9 +2151,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp plan_places(_job), do: ""
-
-  defp fixture_folders(%{app: %{fixture_folders: folders}}), do: folders
-  defp fixture_folders(_job), do: []
 
   defp gallery_to_judge(:no_catalog), do: ""
 
@@ -2143,7 +2192,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # validates), given as facts the plan's briefs use as they are.
   defp setting_fact(state, %{setting: %{source: _source} = setting}) do
     "Setting (from the plan; use it as given): " <>
-      Enum.join([source_fact(setting), start_fact(state, setting) | opening_facts(setting)], "; ")
+      Enum.join([source_fact(state, setting), start_fact(state, setting) | opening_facts(setting)], "; ")
   end
 
   defp setting_fact(_state, _step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."
@@ -2157,15 +2206,29 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # Where the walk starts, as a person reads it; a plan's free text that names nowhere, as written.
   defp page_fact(state, page) do
-    case state.services.page_start(state.job, page) do
+    case page_start(state, page) do
       nil when is_binary(page) -> page
       nil -> "none named"
       start -> state.services.page_start_text(state.job, start)
     end
   end
 
-  defp source_fact(%{source: "live"}), do: "source: live (the live server, `environment: live`)"
-  defp source_fact(%{source: "fixture", fixture: fixture}), do: "source: fixture `#{fixture}` (`environment: fixture`, `api_fixtures: #{fixture}`)"
+  defp source_fact(state, %{source: "live"} = setting), do: "source: live (#{Enum.join(["the live server" | data_settings(state, setting)], ", ")})"
+
+  defp source_fact(state, %{source: "fixture", fixture: fixture} = setting) do
+    case data_settings(state, setting) do
+      [] -> "source: fixture `#{fixture}`"
+      settings -> "source: fixture `#{fixture}` (#{Enum.join(settings, ", ")})"
+    end
+  end
+
+  # The launch settings that start the app on a setting's data, by the names the app declares.
+  defp data_settings(%{job: job}, setting) do
+    case LaunchSettings.for_data(declared_settings(job), setting) do
+      {:ok, data} -> data |> Enum.sort_by(&(elem(&1, 0) != "environment")) |> Enum.map(fn {name, value} -> "`#{name}: #{value}`" end)
+      {:error, _why} -> []
+    end
+  end
 
   defp screen_rules(state) do
     case app_playbook(state.job) do
@@ -2240,33 +2303,55 @@ defmodule SymphonyElixir.QaAgent.Steps do
     Map.put(result, :steps, review_steps ++ Enum.map(marked, &PlanCheck.verdict_step/1))
   end
 
-  # A step whose place did not show is in the verdict as Symphony ended it, blocked with the cause,
-  # whatever the review wrote for it: nobody judged it, so it is no finding and no pass. A pass that
-  # found something wrong elsewhere, a failed step or a finding, stays a fail; any other is blocked on it.
+  # A step whose place did not show is in the verdict as Symphony ended it, blocked with the cause. What
+  # the review raised on it stands only when the change reaches that place, and may be what broke it;
+  # else it is no finding about the change, and its text is kept with the fault, where the ticket shows
+  # it. A pass that found something wrong, there or elsewhere, stays a fail; any other is blocked.
   defp with_unplaced(result, []), do: result
 
   defp with_unplaced(result, unplaced) do
-    targets = Enum.map(unplaced, & &1.target)
-    review_steps = Enum.reject(Map.get(result, :steps, []), &marked_name?(Map.get(&1, :name), targets))
+    review_steps = Map.get(result, :steps, [])
+    {broken, faults} = Enum.split_with(unplaced, &(&1.reach == :reached and raised_on(&1.target, result) != []))
+    fault_targets = Enum.map(faults, & &1.target)
 
-    steps =
-      for %{target: target, why: why, evidence: evidence} <- unplaced,
-          do: %{name: PlanCheck.step_name(target), status: @blocked, details: why, evidence: evidence}
+    kept_steps = for step <- review_steps, not marked_name?(Map.get(step, :name), fault_targets), do: with_fault(step, broken)
+    blocked_steps = for step <- faults, do: %{name: PlanCheck.step_name(step.target), status: @blocked, details: fault_details(step, result), evidence: step.evidence}
+    result = result |> Map.put(:steps, kept_steps ++ blocked_steps) |> without_findings_on(fault_targets)
 
-    result = result |> Map.put(:steps, review_steps ++ steps) |> without_findings_on(targets)
-
-    if result.verdict == :fail and (result.findings != [] or Enum.any?(review_steps, &(&1.status == "fail"))),
+    if result.verdict == :fail and (result.findings != [] or Enum.any?(kept_steps, &(&1.status == "fail"))),
       do: result,
       else: Map.merge(result, %{verdict: :blocked, reason: hd(unplaced).why})
   end
 
-  defp without_findings_on(result, targets) do
-    lines = Map.get(result, :findings, [])
-    details = Map.get(result, :finding_details) || []
+  # The review's step on a place the change broke, with what Symphony saw when it opened it.
+  defp with_fault(step, broken) do
+    case Enum.find(broken, &marked_name?(Map.get(step, :name), [&1.target])) do
+      nil -> step
+      fault -> Map.merge(step, %{details: joined([Map.get(step, :details), fault.why]), evidence: Enum.uniq(List.wrap(Map.get(step, :evidence)) ++ fault.evidence)})
+    end
+  end
 
-    case Enum.filter(details, &marked_name?(Map.get(&1, :step), targets)) do
-      [] -> Map.put(result, :findings, lines)
-      on_unplaced -> Map.merge(result, %{findings: lines -- Enum.map(on_unplaced, & &1.line), finding_details: details -- on_unplaced})
+  defp fault_details(%{target: target, why: why, reach: reach}, result) do
+    case raised_on(target, result) do
+      [] -> why
+      raised -> joined([why, "The review raised this on it, which is not counted as a finding. #{reach_text(reach)}" | Enum.map(raised, &"- #{&1}")])
+    end
+  end
+
+  # What the review raised on the step: the failure it gave it, and its findings, as it wrote them.
+  defp raised_on(target, result) do
+    failed = for %{status: "fail"} = step <- Map.get(result, :steps, []), marked_name?(Map.get(step, :name), [target]), do: step[:details] || "failed, with no details"
+    failed ++ for(finding <- finding_details(result), marked_name?(Map.get(finding, :step), [target]), do: finding.line)
+  end
+
+  defp joined(texts), do: texts |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join("\n")
+
+  defp finding_details(result), do: Map.get(result, :finding_details) || []
+
+  defp without_findings_on(result, targets) do
+    case Enum.filter(finding_details(result), &marked_name?(Map.get(&1, :step), targets)) do
+      [] -> Map.put(result, :findings, Map.get(result, :findings, []))
+      on_unplaced -> Map.merge(result, %{findings: result.findings -- Enum.map(on_unplaced, & &1.line), finding_details: finding_details(result) -- on_unplaced})
     end
   end
 

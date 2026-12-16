@@ -758,7 +758,7 @@ final class PhaseSettingsTests: XCTestCase {
 
     // MARK: QA's playbook lists and stepped passes
 
-    func testEveryAppPlaybooksDefaultListIsTheSameOneSymphonysAndTheOthersHaveNone() {
+    func testTheMacOSAppPlaybooksDefaultListIsSymphonysAndTheOthersHaveNone() {
         let steps = PhaseDefaults.qaSteps(for: .macosApp)
         XCTAssertEqual(
             steps.map(\.stepID),
@@ -792,8 +792,8 @@ final class PhaseSettingsTests: XCTestCase {
         XCTAssertEqual(PhaseValidation.check(steps).reason(for: steps[0]), "Runs `symphony:qa_pre_checks`, which only a QA playbook's list runs.")
         XCTAssertEqual(PhaseValidation.check(steps).reason(for: steps[3]), "An orchestrated step needs a prompt.")
 
-        for playbook in [QAPlaybookKind.web, .androidApp] { XCTAssertEqual(PhaseDefaults.qaSteps(for: playbook), steps) }
-        for playbook in [QAPlaybookKind.cli, QAPlaybookKind("tv_app")] {
+        XCTAssertEqual(QAPlaybookKind.builtIn.map(\.promptFolder), ["priv/qa_steps/app", "priv/qa_steps/cli", "priv/qa_steps/app", "priv/qa_steps/app"])
+        for playbook in [QAPlaybookKind.cli, .web, .androidApp, QAPlaybookKind("tv_app")] {
             XCTAssertEqual(PhaseSteps.defaults(for: .qaPlaybook(playbook)), PhaseSteps(steps: [], isDefault: true))
         }
         XCTAssertEqual(PhaseSettings()[.qaPlaybook(.macosApp)], PhaseSteps(steps: steps, isDefault: true))
@@ -990,7 +990,7 @@ final class PhaseSettingsTests: XCTestCase {
                 + "1. `pre_checks` Pre-checks · machine · times out after 1 min · on failure ends the run\n   - `symphony:qa_pre_checks`\n"
         ))
         XCTAssertTrue(preview.contains(
-            "4. `plan` Plan the pass · orchestrated · on failure ends the run\n   - prompt: Symphony's own (`priv/qa_steps/macos_app/plan.md`)\n"
+            "4. `plan` Plan the pass · orchestrated · on failure ends the run\n   - prompt: Symphony's own (`priv/qa_steps/app/plan.md`)\n"
                 + "   - answer: `needs_app` boolean, `notes` string, `screens` list, `walk` list\n"
         ))
         let list = PhaseSteps(steps: sample, isDefault: false)

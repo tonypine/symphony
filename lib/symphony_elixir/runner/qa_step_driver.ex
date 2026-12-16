@@ -12,8 +12,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       handed on (`not_reused` says why, `app_failure` what the app did not do: draw the appearance it was
       switched to) is stopped, whoever started it, and started anew, and so is any
       with `fresh: true`. It starts with the arguments the product declares as launch settings (`environment`, `api_fixtures`,
-      `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is
-      left out. Its `pid` is the driver's count of the starts, so a session is told which start it
+      `appearance`, `page`, `ticket`: `SymphonyElixir.RepoManifest.LaunchSettings`); any other is refused
+      (`setting_not_declared`), since an app started without it would show something else than asked. Its `pid` is the driver's count of the starts, so a session is told which start it
       drives, and `root` is always 1.
     * `qa_check_app`: `ui_app_status`, healthy when the app's state is `running`, its `detail`
       and crash reports as the problems.
@@ -23,6 +23,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     * `qa_check_places`: the places the change reaches (`places_reached`), opened and proved with no agent
       (`UiSessions.check_places/2`) at the QA target, on starts of its own, stopped after: `checked`, each with its
       `problem` when it has one.
+    * `qa_reached_places`: the names of the places the change reaches (`places`), with no app started.
     * `qa_gallery`: `ui_catalog_list`, as the plan's facts read the Gallery: one entry per component
       with its states as `variations`.
 
@@ -178,24 +179,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp tool("qa_launch_app", arguments, state) do
-    settings = arguments |> Map.take(state.launch_settings) |> Map.reject(fn {_name, value} -> value in [nil, ""] end)
+    settings = arguments |> Map.drop(["window", "fresh"]) |> Map.reject(fn {_name, value} -> value in [nil, ""] end)
 
-    start_arguments = start_arguments(state, settings, arguments["window"])
-
-    # One whose window or appearance is left to the app has to open by itself to have its own.
-    fresh? = arguments["fresh"] == true or left_to_app_note(state, start_arguments) != ""
-
-    case if(fresh?, do: :start_anew, else: hand_on(state, start_arguments)) do
-      {:ok, started} ->
-        launched(state, settings, start_arguments, {:ok, started})
-
-      :start_anew ->
-        state = stop_running(state)
-        launched(state, settings, start_arguments, start(state, start_arguments))
-
-      {told, why} ->
-        state = stop_running(state)
-        launched(state, settings, start_arguments, state |> start(start_arguments) |> after_hand_on(told, why))
+    case Map.keys(settings) -- state.launch_settings do
+      [] -> launch(arguments, settings, state)
+      undeclared -> {{:error, {:qa_tool, "setting_not_declared", undeclared_text(undeclared, state.launch_settings)}}, state}
     end
   end
 
@@ -239,6 +227,10 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     {answer, %{state | running: nil}}
   end
 
+  defp tool("qa_reached_places", _arguments, state) do
+    {with({:ok, names} <- reached_places(state), do: {:ok, %{"places" => names}}), state}
+  end
+
   defp tool("qa_gallery", _arguments, state) do
     answer =
       with {:ok, entries} <- with_fresh_app(state, fn -> catalog(state.ui_sessions, product_arguments(state)) end) do
@@ -250,6 +242,31 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp tool(name, _arguments, state), do: {{:error, {:qa_tool, "qa_tool_unavailable", "#{name} is not a tool of a pass on a host"}}, state}
+
+  defp launch(arguments, settings, state) do
+    start_arguments = start_arguments(state, settings, arguments["window"])
+
+    # One whose window or appearance is left to the app has to open by itself to have its own.
+    fresh? = arguments["fresh"] == true or left_to_app_note(state, start_arguments) != ""
+
+    case if(fresh?, do: :start_anew, else: hand_on(state, start_arguments)) do
+      {:ok, started} ->
+        launched(state, settings, start_arguments, {:ok, started})
+
+      :start_anew ->
+        state = stop_running(state)
+        launched(state, settings, start_arguments, start(state, start_arguments))
+
+      {told, why} ->
+        state = stop_running(state)
+        launched(state, settings, start_arguments, state |> start(start_arguments) |> after_hand_on(told, why))
+    end
+  end
+
+  defp undeclared_text(undeclared, declared) do
+    names = &Enum.map_join(Enum.sort(&1), ", ", fn name -> "`#{name}`" end)
+    "the app declares no launch setting #{names.(undeclared)}, so it was not started#{if declared == [], do: "", else: ": it takes #{names.(declared)}"}"
+  end
 
   # The app that runs, set to this start's window and appearance, when it is the one asked for.
   defp hand_on(state, start_arguments) do

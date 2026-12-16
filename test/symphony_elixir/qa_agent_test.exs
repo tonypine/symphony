@@ -724,16 +724,11 @@ defmodule SymphonyElixir.QaAgentTest do
       unchecked = prompt.(%{playbooks: [macos_app]})
       assert unchecked =~ "The QA target, for every start no check names them for: the app's `minimum` size when it declares one, in each appearance it declares, if any, since no check names one."
 
-      # A web app has a window to size too, a phone's has none; both are judged by the same page checks,
-      # a command line by none.
+      # A web app has a window to size too, and no page checks of a Mac app; a command line has none.
       web = prompt.(%{playbooks: [%{kind: "web", paths: [], prompt: "Drive the app."}]})
       assert web =~ "The QA target, for every start"
-      assert web =~ "(a layout loop)"
-      android = prompt.(%{playbooks: [%{kind: "android_app", paths: [], prompt: "Drive the app."}]})
-      refute android =~ "The QA target, for every start"
-      assert android =~ "(a layout loop)"
+      refute web =~ "(a layout loop)"
       refute QaAgent.prompt(job(), nil) =~ "The QA target, for every start"
-      refute QaAgent.prompt(job(), nil) =~ "(a layout loop)"
     end
 
     test "the viewport passes name the layout defect rule and the finding format" do

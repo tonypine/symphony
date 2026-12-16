@@ -6,6 +6,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   - `fixtures/2`: the committed fixture directories under the folders the app declares for them
     (`SymphonyElixir.RepoManifest.LaunchSettings.directories/1`) in the pass's worktree and the files each holds, read from the directories themselves: a directory that holds
     only directories is a set of fixtures, one per child; any other is one fixture;
+  - `fixture_settings/1`: the launch setting that starts the app on one;
   - `pages/0`: the pages `qa_launch_app` opens the app on, from `SymphonyElixir.QaPages`;
   - `gallery/1`: the Component Gallery's entries, as the built app's gallery lists them
     (`qa_gallery` with no entry).
@@ -18,6 +19,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   """
 
   alias SymphonyElixir.QaPages
+  alias SymphonyElixir.RepoManifest.LaunchSettings
 
   @fixtures_bytes 24_000
   @gallery_bytes 8_000
@@ -39,6 +41,15 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
           "- Fixtures (the directory by its path in the checkout, such as `#{hd(dirs)}`), each with the files it holds, read from this worktree:\n" <> lines,
           @fixtures_bytes
         )
+    end
+  end
+
+  @doc "The launch setting that takes each folder of fixtures, by the name the app declares it by; empty for an app with none."
+  @spec fixture_settings(LaunchSettings.declared()) :: String.t()
+  def fixture_settings(settings) do
+    case for {name, directory} <- LaunchSettings.directory_settings(settings), do: "`#{name}` (a folder of `#{directory}`)" do
+      [] -> ""
+      named -> "- The launch setting that starts the app on a fixture: #{Enum.join(named, ", ")}."
     end
   end
 

@@ -3,7 +3,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
   # so is the conformance suite's (`SymphonyElixir.UiAdapterConformance`).
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.RepoManifest.Places
+  alias SymphonyElixir.RepoManifest.{Places, Product}
   alias SymphonyElixir.UiDriver.{NearestNames, PlaceCheck, PlaceOpening}
 
   @places Map.new(
@@ -134,6 +134,18 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     end
 
     assert {{:error, "place_not_shown", _detail}, _calls} = PlaceOpening.open(Places.example(places["user"]), at.("/users/%zz"), [])
+
+    # A value that reads as an encoding itself is decoded once, in the address alone: never `50%`.
+    site = %Product{name: "site", kind: :client, platform: :web, ui: %Product.Ui{places: places}}
+    {:ok, odd} = Places.resolve(site, "user", %{"mail" => "50%25"})
+    assert {{:ok, %{"place" => "user"}}, calls} = PlaceOpening.open(odd, at.("/users/50%2525"), [])
+    assert {"open", %{"location" => "/users/50%2525"}} in calls
+    assert {{:ok, [%{"params" => %{"mail" => "50%25"}}]}, _calls} = PlaceOpening.showing(at.("/users/50%2525"), [])
+    assert {{:error, "place_not_shown", _detail}, _calls} = PlaceOpening.open(odd, at.("/users/50%25"), [])
+
+    # A path the manifest itself writes encoded is the same page.
+    cafe = Places.from_document("cafe", %{"description" => "x", "open" => %{"url" => "/caf%C3%A9"}, "proof" => %{"report" => %{"path" => "/caf%C3%A9"}}})
+    assert {{:ok, %{"place" => "cafe"}}, _calls} = PlaceOpening.open(Places.example(cafe), session(says(%{"path" => "/caf%C3%A9"}), %{places: %{"cafe" => cafe}}), [])
   end
 
   test "a param a report says twice is read once, and the two must agree; a value ends where its text does" do
