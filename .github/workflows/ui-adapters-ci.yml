@@ -262,6 +262,9 @@ jobs:
         run: |
           export UI_ADAPTER_DIRECTORY="$ADAPTERS_DIRECTORY/macos-appium"
           rm -rf "$QA_PASS_KEPT" && mkdir -p "$QA_PASS_KEPT"
+          # The app scratch run 49877591846 left here, by its pid, only while that pid still is that app.
+          left=/Users/symphony-run-greet-01MA03EPSWMQ5P9QN450KF779D/ui-session-app/Hello.app/Contents/MacOS/Hello
+          if [ "$(ps -p 50975 -o comm=)" = "$left" ]; then kill 50975 && echo "scratch: ended pid 50975, $left"; fi
           "$RUNNER_TEMP/scratch-windows" > "$QA_PASS_KEPT/windows.txt" & sampler=$!
           trap 'kill $sampler' EXIT
           mix test test/ui_adapters/conformance/qa_pass_test.exs --only the_rest --seed 0 --max-cases 1

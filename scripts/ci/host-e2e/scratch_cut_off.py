@@ -53,5 +53,8 @@ for how in ("the runner's connection closed", "the adapter killed"):
     except ui.SessionFailed as error:
         say(f"{how}: the pass's end: {error}")
         ok = False
+    # The agent ends no app of a desktop user it was given: the app this script started is this script's to end.
+    for pid in pids(app_path):
+        os.kill(pid, signal.SIGKILL)
     failed = failed or not ok
 sys.exit(1 if failed else 0)
