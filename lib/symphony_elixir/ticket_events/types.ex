@@ -88,7 +88,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   repeat's. A command that failed with no failing test (a build error, a crash) counts as one failed test
   and fails every file it was given; one that gave no result (a timeout, a missing tool) leaves its files
   in `files` and in `files_without_result`. Either way `command_errors` says why, with the end of what the
-  command printed, and no file of it reads as passed. `workspace_state` is the state of the workspace they ran in
+  command printed, and no file of it reads as passed. So are the files a command that failed another's tests
+  is not known to have reached. `workspace_state` is the state of the workspace they ran in
   (`SymphonyElixir.AgentTools.WorkspaceState`), which the tool reads to refuse an identical rerun. Single
   tests are an event of their own, with the `tests` that ran and the `failed_tests` and `tests_without_result` among them, each
   `<file>: <name>`, and no `files`: a proof by a test counts only on a run of its whole file or a test
@@ -981,6 +982,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           duration_ms: :non_neg_integer,
           failed_files: {:list, {:string, 500}, 100},
           files_without_result: {:list, {:string, 500}, 100},
+          coverage_gap: {:list, {:string, 500}, 20},
           test_files: {:list, {:string, 500}, 100},
           tests_skipped: :non_neg_integer,
           tests_not_run: @tests_not_run,

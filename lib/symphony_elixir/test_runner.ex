@@ -44,7 +44,8 @@ defmodule SymphonyElixir.TestRunner do
   file's tests, or how it ended says it ran everything (`c:SymphonyElixir.TestRunner.Adapter.reached/2`):
   a runner may crash after the failure. The other files are not reached: they got no result
   (`files_without_result`), and an error names them. With no test picked, one that passed and ran none passed (`t:note/0`). A runner whose
-  `coverage` is on is told apart: its tests passed, and its coverage check failed (`coverage_gap`).
+  `coverage` is on is told apart when its output names a coverage gap: its tests passed, and its coverage
+  check failed (`coverage_gap`).
   """
 
   alias SymphonyElixir.MachinePlatform
@@ -74,7 +75,7 @@ defmodule SymphonyElixir.TestRunner do
   ended (`ended`): `:failed` when the code may be at fault (a `before` step or the command exited
   non-zero with no failing test read), `:no_result` when it is not (the command timed out, its tool
   is missing, it could not run or start). A runner whose `coverage` is on that exited non-zero with
-  every test passed failed its coverage check of what changed: its error says so (`coverage_gap`).
+  every test passed and named a gap failed its coverage check of what changed: its error says so (`coverage_gap`).
   `exit_status` is the command's, when it ended with one.
   """
   @type runner_error :: %{
@@ -696,7 +697,7 @@ defmodule SymphonyElixir.TestRunner do
   end
 
   defp results_outcome(command, {%{failed: 0} = counts, _failures, duration_ms}, {output, status}) when status != 0 do
-    if command.entry["coverage"] == true do
+    if coverage_gap?(command, output, status) do
       %{ended(command, {counts, [], duration_ms}) | errors: [coverage_gap_error(command, status, output)]}
     else
       reason = "the command ended with exit status #{status} and no failing test"
@@ -706,6 +707,14 @@ defmodule SymphonyElixir.TestRunner do
 
   defp results_outcome(command, {counts, failures, duration_ms}, {_output, status}),
     do: ended(command, {counts, unsteady(failures, status), duration_ms})
+
+  # What a coverage check prints of a gap: `mix cover.changed`, `mix test --cover`, Vitest, Jest and their like.
+  @names_coverage_gap ~r/\bcoverage\b.*\b(?:below|under|less than|threshold|not met|not meet)\b|\bthreshold\b.*\bcoverage\b|\d%, uncovered:/i
+
+  # A runner whose `coverage` is on fails on a gap only when it says so and ended by itself: its exit status
+  # alone may be a crash's. A run of some tests of a file checks no coverage.
+  defp coverage_gap?(%{picked: nil, entry: %{"coverage" => true}}, output, status), do: status < 128 and Regex.match?(@names_coverage_gap, String.replace(output, @ansi, ""))
+  defp coverage_gap?(_command, _output, _status), do: false
 
   # Given test files, a command that passed ran some of their tests: one that ran none went wrong,
   # unless none of those files is sure to have a test the command runs (a Go file of benchmarks, one
@@ -734,8 +743,7 @@ defmodule SymphonyElixir.TestRunner do
   defp unsteady(failures, 0), do: Enum.map(failures, &Map.put(&1, :unsteady, true))
   defp unsteady(failures, _status), do: failures
 
-  # A runner whose `coverage` is on also fails on a coverage gap of what changed: with every test
-  # passed, that is what its exit status says (`t:runner_error/0`).
+  # With every test passed, a coverage gap is why such a command failed (`t:runner_error/0`).
   defp coverage_gap_error(command, status, output) do
     command
     |> runner_error("every test passed, and the runner's coverage check of what changed failed (exit status #{status})", output, :failed)
@@ -744,12 +752,12 @@ defmodule SymphonyElixir.TestRunner do
 
   @doc """
   The last lines the runners whose coverage check of what changed failed printed (`coverage_gap`
-  on their error, `t:runner_error/0`), at most `limit`, in order: what names the modules below
+  on their error, `t:runner_error/0`), at most `limit` as an event keeps them, in order: what names the modules below
   100% and their uncovered lines. `[]` when no coverage check failed.
   """
   @spec coverage_gap_lines(outcome(), pos_integer()) :: [String.t()]
   def coverage_gap_lines(%{errors: errors}, limit) do
-    errors |> Enum.filter(&Map.get(&1, :coverage_gap, false)) |> Enum.flat_map(& &1.lines) |> Enum.take(-limit)
+    errors |> Enum.filter(&Map.get(&1, :coverage_gap, false)) |> Enum.flat_map(& &1.lines) |> Enum.take(-limit) |> Enum.map(&String.slice(&1, 0, @name_max))
   end
 
   # What a command that ended with `results` says, before what is particular to how it ended.

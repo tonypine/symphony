@@ -4281,7 +4281,9 @@ files that ran.
 A file or a test runs again whenever something its result rests on changed since its last run, with
 no count: any file of the workspace git does not ignore, uncommitted and untracked ones included, or a
 service the run started. A commit changes no file. With nothing changed it is refused
-(`nothing_changed`) with the result it had; a test is too when its whole file passed in that state and the run skipped nothing, or names the
+(`nothing_changed`) with the result it had, unless its command broke or gave no result then (a build error,
+a failed `before` step, a timeout): what stopped it may lie outside the files git knows, as dependencies not
+fetched do; a test is too when its whole file passed in that state and the run skipped nothing, or names the
 tests it skipped and this one is not among them. A
 call with something left to run runs it and names the rest in `not_run`. The state is kept on the
 `tests.ran` as `workspace_state`, and runs are compared within a round of the run's `code` step, which
@@ -4299,7 +4301,12 @@ ends when it ran everything (ExUnit's one summary and status 2, `unittest`'s one
 Any other is not reached, as after a crash: the answer names it in `no_result`, with the command's exit
 status and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
 on the `tests.ran` keeps why, with the end of what the command printed. A test step of the step list
-records the same on its `step.completed` (`test_files`, `failed_files`, `files_without_result`).
+records the same on its `step.completed` (`test_files`, `failed_files`, `files_without_result`, `coverage_gap`).
+
+A runner whose `coverage` is on leaves a coverage gap (`coverage_gap`) only when its output names one (`mix
+cover.changed`'s uncovered lines, "coverage below", a "coverage threshold" not met) after every test of whole
+files passed: an exit status alone may be a crash's. Such a run holds the `code` step and proves no check. A
+single test checks no coverage, so any non-zero exit of one is a failure.
 
 A new test file runs like any other before it is tracked. A file must be a file in the workspace, with
 no `..`. A name the file does not hold is refused with the ones it does (`unknown_test`). A single test
@@ -4319,7 +4326,7 @@ not be built here, and a test its file no longer declares. One that failed four 
 `repeat` (2 to 50) runs the files and tests that many times, one after the other, to prove a flaky test fixed.
 The repeats share the 10 minutes of one call, and the call stops at the first that fails. The answer
 adds `repeat`, `repeats_passed` and, when one failed, `failed_repeat` (its number, from 1); when a
-repeat reached no result (the time ran out), `repeats_message` says how far the call came. The call is
+repeat reached no result (the time ran out) or skipped every test, the call stops and `repeats_message` says how far the call came. The call is
 one `tests.ran` with the same three fields. It runs whatever it is given, changed or not. The counts are the last repeat's, so one that gave no
 result passed nothing. With files and single tests in one call, each event says how its own repeats went.
 
@@ -4414,8 +4421,11 @@ minutes. A run with no host desktop (on the Mac, or on a Linux host) is refused 
 It returns the counts (`passed`, `failed`, `skipped`), the duration, the failing tests with their
 messages (at most 20, plus `more_failures`) and `failed_tests`, the given tests whose run failed,
 never the full output, and records the result on the ticket as `tests.ran`, with the `scenario`, the
-`tests` it ran and the `failed_tests`. A call that reached no result (a prepare or build that failed,
-no test of those names, a timeout) answers its last 40 lines and records nothing. Its limits are
+`tests` it was given and the `failed_tests`. A call that reached no result (a prepare or build that
+failed, no test of those names, every test skipped, a timeout, a host that could not run the job) answers
+why with its exit status and last 40 lines, and is recorded too, with its tests in
+`tests_without_result` and the reason and last lines in `command_errors`. So is a test the output does not
+show a pass of beside others that ran (`no_result`). None of those passed, and no limit counts them. Its limits are
 by test, a count since each run holds the host's one desktop: a test whose last run passed runs once per round of the `code` step
 (`passed_before`), and a failed one at most 3 more times (`not_run`, then refused). A run of a class
 counts for every test of it, and a run of a test for its class, so the limit holds whichever form

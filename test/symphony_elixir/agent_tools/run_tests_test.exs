@@ -144,11 +144,13 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
         assert %{files: ["test/a_test.exs"], failed_files: ["test/a_test.exs"], failed: 1, command_errors: ["exunit: " <> _why | printed]} = List.last(recorded())
         assert printed == lines
-        assert {false, %{"error" => %{"message" => message}}} = call(a_file, session(ctx))
-        assert message =~ "test/a_test.exs failed"
         assert {:refused, message} = handoff(session(ctx))
         assert message =~ List.last(lines)
         assert unproved("test/a_test.exs") == ["failed"]
+
+        # What broke it may lie outside the workspace's state, as dependencies that were not fetched do.
+        passing!()
+        assert {true, %{"failed" => 0}} = call(a_file, session(ctx))
       end
     end
 
@@ -173,6 +175,86 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         assert {true, %{"failed" => 0}} = call(a_file, session(ctx))
         assert handoff(session(ctx)) == :ok
         assert unproved("test/a_test.exs") == []
+      end
+    end
+
+    # What a command of two files ended as, against what reads it: the proof of a check by each file, what holds
+    # the code step, what may run again with nothing changed, and how three repeats went; then the same of one
+    # test of the first file, run alone.
+    test "the table of outcomes: what the report holds, the exit status and the coverage check, against every reader", ctx do
+      for file <- ["a", "b"], do: File.write!(Path.join(ctx.workspace, "test/#{file}_test.exs"), "\n\n\ntest \"adds\", do: :ok\n")
+      passed = "2 tests, 0 failures\n"
+      failed = "  1) test adds (ATest)\n     test/a_test.exs:4\n     no\n\n2 tests, 1 failure\n"
+      gap = passed <> "cover.changed: App 50.00%, uncovered: lib/app.ex:3\n"
+      all = ["a", "b"]
+
+      good = %{proof: [:proved, :proved], held: [], again: [], repeats: {3, nil}} |> Map.merge(%{test_held: false, test_repeats: {3, nil}})
+      broke = %{proof: ["failed", "failed"], held: all, again: all, repeats: {0, 1}, test_held: true, test_repeats: {0, 1}}
+      no_result = %{broke | proof: ["never_ran", "never_ran"], repeats: {0, nil}, test_repeats: {0, nil}}
+      skipped = %{good | proof: ["skipped", "skipped"], repeats: {0, nil}, test_repeats: {0, nil}}
+      one_failed = %{broke | proof: ["failed", :proved], held: ["a"], again: []}
+      crashed_after = %{broke | proof: ["failed", "never_ran"]}
+
+      in_both = [
+        {"passed", {passed, 0}, good},
+        {"passed, then an exit nothing explains", {passed, 1}, broke},
+        {"passed, then killed", {passed, 139}, broke},
+        {"a gap named, then killed", {gap, 139}, broke},
+        {"one failed", {failed, 2}, one_failed},
+        {"one failed, and passed when the runner ran it again", {failed, 0}, one_failed},
+        {"one failed, then an exit nothing explains", {failed, 1}, crashed_after},
+        {"one failed, then killed", {failed, 137}, crashed_after},
+        {"every test skipped", {"2 tests, 0 failures, 2 skipped\n", 0}, skipped},
+        {"every test excluded", {"0 tests, 0 failures (2 excluded)\n", 0}, skipped},
+        {"every test skipped, then an exit nothing explains", {"2 tests, 0 failures, 2 skipped\n", 1}, broke},
+        {"one skipped, unnamed", {"2 tests, 0 failures, 1 skipped\n", 0}, %{good | proof: ["skipped", "skipped"]}},
+        {"no test ran", {"0 tests, 0 failures\n", 0}, broke},
+        {"no report, passed", {"", 0}, broke},
+        {"no report, failed", {"** (CompileError)\n", 1}, broke},
+        {"no tool", {"sh: mix: command not found\n", 127}, no_result},
+        {"out of time", :timeout, no_result}
+      ]
+
+      # A gap fails its files, is the same in each repeat, and is no check of one test run alone.
+      of_gap = %{broke | again: [], repeats: {3, nil}}
+
+      for {coverage, rows} <- [{false, [{"a gap named, with no coverage check", {gap, 1}, broke} | in_both]}, {true, [{"a gap named", {gap, 1}, of_gap} | in_both]}],
+          {label, ends, expected} <- rows do
+        toolchain = %Toolchain{host: :linux, tests: [Map.put(@exunit, "coverage", coverage)]}
+        result = if ends == :timeout, do: {:timeout, "slow\n"}, else: {:ok, ends}
+        runner = fn _command, _dir, _env, _timeout -> result end
+        manifest = %RepoManifest{version: 6, toolchains: [toolchain]}
+        session = session(ctx, manifest: manifest, test_command_runner: runner)
+        files = for file <- all, do: "test/#{file}_test.exs"
+        test = %{"tests" => [%{"file" => hd(files), "name" => "adds"}]}
+
+        after_call = fn args, read ->
+          :ok = RunStore.clear()
+          :ok = put_ticket_record(@issue_id, @repo_key)
+          assert {true, answer} = call(args, session)
+          read.(answer)
+        end
+
+        held? = fn names -> match?({:refused, _message}, handoff(session)) and elem(handoff(session), 1) =~ "the last run_tests of #{names} in" end
+        repeats = fn answer -> {answer["repeats_passed"], answer["failed_repeat"]} end
+
+        seen =
+          after_call.(%{"files" => files}, fn _answer ->
+            %{
+              proof: for(file <- files, do: List.first(unproved(file), :proved)),
+              held: if(handoff(session) == :ok, do: [], else: Enum.filter([["a"], ["b"], all], &held?.(Enum.map_join(&1, ", ", fn file -> "test/#{file}_test.exs" end))) |> List.flatten()),
+              again: for({name, file} <- Enum.zip(all, files), match?({true, _ran}, call(%{"files" => [file]}, session)), do: name)
+            }
+          end)
+
+        seen =
+          Map.merge(seen, %{
+            repeats: after_call.(%{"files" => files, "repeat" => 3}, repeats),
+            test_held: after_call.(test, fn _answer -> handoff(session) != :ok end),
+            test_repeats: after_call.(Map.put(test, "repeat", 3), repeats)
+          })
+
+        assert {label, coverage, seen} == {label, coverage, expected}
       end
     end
 
@@ -491,6 +573,23 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert message =~ "test/a_test.exs"
     end
 
+    test "a repeat in which every test was skipped proves nothing, and the answer says so", ctx do
+      skipped = {:ok, {"3 tests, 0 failures, 3 skipped\n", 0}}
+      a_file = %{"files" => ["test/a_test.exs"], "repeat" => 5}
+      assert {true, %{"repeats_message" => message} = answer} = call(a_file, repeating(ctx, [:passed, skipped]))
+      assert answer["repeats_passed"] == 1
+      assert message =~ "Every test was skipped in repeat 2 of 5"
+      refute Map.has_key?(answer, "failed_repeat")
+      assert repeats_run() == 2
+
+      # Beside a file that passes, a single test that is skipped stops the call too.
+      File.write!(Path.join(ctx.workspace, "test/a_test.exs"), ~s(test "adds", do: :ok\n))
+      args = %{"files" => ["test/b_test.exs"], "tests" => [%{"file" => "test/a_test.exs", "name" => "adds"}], "repeat" => 5}
+      assert {true, %{"repeats_passed" => 0, "repeats_message" => message}} = call(args, repeating(ctx, [:passed, skipped]))
+      assert message =~ "Every test was skipped in repeat 1 of 5"
+      assert [_before, %{repeats_passed: 1}, %{repeats_passed: 0, tests: [_adds]}] = recorded()
+    end
+
     test "a failure the runner's own second try got past fails the repeat", ctx do
       session = repeating(ctx, [:passed, {:ok, {@failing, 0}}])
       assert {true, %{"failed_repeat" => 2}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
@@ -552,7 +651,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     test "a coverage gap is the same in every repeat and stops none; it is still told", ctx do
       covered = @exunit |> Map.put("run", "mix cover.changed {files}") |> Map.put("coverage", true)
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [covered]}]}
-      gap = {:ok, {"3 tests, 0 failures\ncover.changed: App 50.00%\n", 1}}
+      gap = {:ok, {"3 tests, 0 failures\ncover.changed: App 50.00%, uncovered: lib/app.ex:3\n", 1}}
       session = ctx |> repeating([gap, gap]) |> Keyword.put(:manifest, manifest)
       assert {true, %{"repeats_passed" => 2, "errors" => [_gap]}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 2}, session)
       assert [%{repeats_passed: 2, coverage_gap: [_ | _]}] = recorded()

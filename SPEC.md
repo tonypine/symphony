@@ -6196,7 +6196,8 @@ Scoped GitHub tool extension contract:
   A file or a test MUST run again when a file of the workspace (uncommitted and untracked ones included,
   ignored ones not) or the run's services changed since its last run in the round of the run's `code`
   step (from the latest `step.started` of `code`, else the run's `run.started`), and an identical rerun
-  MUST be refused with the result it had: the service compares the state it records on each `tests.ran`,
+  MUST be refused with the result it had when its tests really ran (one whose command broke or gave no
+  result MAY run again as it is): the service compares the state it records on each `tests.ran`,
   never what the agent says. It records the result on the ticket as `tests.ran`, whole files as `files`
   and, in an event of their own with no `files`, single tests as `tests`: a single test's pass MUST NOT
   count as its file's, for a proof or for the step. The `code` step MUST NOT end `passed` while the last
@@ -6206,12 +6207,15 @@ Scoped GitHub tool extension contract:
   test it was given, and one that gave no result, in any repeat, as no pass of them: for the counts, the
   rerun rule, the `code` step and a proof alike. The answer MUST carry the command's exit status and the
   end of its output, and the record why it failed (`command_errors`, `files_without_result`,
-  `tests_without_result`). A failure whose file the results do not tell MUST fail every file of its
+  `tests_without_result`). A non-zero exit with every test passed MUST count as a coverage gap only for whole
+  files of a runner whose `coverage` is on and whose output names the gap; such a run MUST NOT prove a check.
+  A failure whose file the results do not tell MUST fail every file of its
   command. A file or a test beside a failed one MUST count as passed only when the results show its tests
   ran or the command's end says the whole run completed; any other MUST be named as with no result. A test MUST NOT be refused as passed with its file when that run may have skipped it. The tool MUST run the whole target when it cannot name all of a file's tests, and MUST NOT count a
   file the host does not build, or may not build, as run.
   With `repeat` (2 to 50) it MUST run them that many times within the time of one call, changed or not,
-  MUST stop at the first repeat that fails and name it, and MUST record `repeat`, `repeats_passed` and
+  MUST stop at the first repeat that fails and name it, or that passed nothing (every test skipped, no
+  result), which MUST NOT count as passed, and MUST record `repeat`, `repeats_passed` and
   `failed_repeat`.
 - The shell of an agent that has `run_tests` on a host MUST refuse the repository's test commands: the
   `run` and `related` commands of its manifest's `toolchain.tests` and the own commands of the tools
@@ -6231,7 +6235,10 @@ Scoped GitHub tool extension contract:
   round of the `code` step and one whose last run failed at most 3 more times, a class run counting for
   each of its tests and a test run for its class whatever form names them, read from the
   `tests.ran` it records with the product, the tests and the failed ones, and MUST return the counts
-  and the failing tests with their messages only, bounded; a call with no result records nothing.
+  and the failing tests with their messages only, bounded. A call with no result MUST be recorded too, with
+  its tests as `tests_without_result` and why, the exit status and the end of the output as
+  `command_errors`; it MUST NOT count for those limits, and a test the output does not show a pass of MUST
+  NOT count as passed.
 - `list_tests`, if exposed, MUST only read: the tests each given test file declares, by name and
   line, as the service itself picks them, saying which of a file it cannot tell for certain, and why when it
   lists none. It MUST NOT guess a name.

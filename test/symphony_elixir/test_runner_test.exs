@@ -524,7 +524,8 @@ defmodule SymphonyElixir.TestRunnerTest do
       run = fn files, events -> ended(ctx, "go", "go test ./...", files, {events, 1}) end
       failed = event.("fail", "m/one/util", "TestA")
 
-      assert passed(run.([one, two, top], failed <> event.("pass", "m/two/util", "TestB") <> event.("skip", "m/two/util", "TestC") <> event.("pass", "in", "TestD"))) == [two, top]
+      others = event.("pass", "m/two/util", "TestB") <> event.("skip", "m/two/util", "TestC") <> event.("pass", "in", "TestD")
+      assert passed(run.([one, two, top], failed <> others)) == [two, top]
       # A panic after `TestB`; then only a package of the same folder name.
       assert %{files_without_result: [^two]} = run.([one, two], failed <> event.("pass", "m/two/util", "TestB"))
       assert %{files_without_result: [^two]} = run.([one, two], failed <> event.("pass", "m/three/util", "TestB") <> event.("pass", "m/three/util", "TestC"))
@@ -533,13 +534,20 @@ defmodule SymphonyElixir.TestRunnerTest do
       assert %{files_without_result: [^two]} = run.([one, two], failed <> event.("pass", "m/two/util", "TestB") <> event.("pass", "m/two/util", "TestC"))
 
       # One test of a file after another's panic.
-      assert %{ran: [^two], tests_without_result: [{^two, %{name: "TestC"}}], counts: %{failed: 1, skipped: 0}} = run.({two, ["TestB", "TestC"]}, event.("fail", "m/two/util", "TestB"))
+      assert %{ran: [^two], tests_without_result: [unreached], counts: %{failed: 1, skipped: 0}} =
+               run.({two, ["TestB", "TestC"]}, event.("fail", "m/two/util", "TestB"))
+
+      assert {^two, %{name: "TestC"}} = unreached
     end
 
     test "Swift: by the tests of its target in the reports; a file whose tests are not all told is not reached", ctx do
       one = write!(ctx.workspace, "Tests/AppTests/OneTests.swift", "import XCTest\nclass OneTests: XCTestCase { func testA() {} }\n")
       two = write!(ctx.workspace, "Tests/AppTests/TwoTests.swift", "import XCTest\nclass TwoTests: XCTestCase { func testB() {} }\n")
-      run = fn cases -> ended(ctx, "swift", "swift test", [one, two], {"", 1}, &[{Path.relative_to(&1, ctx.workspace), junit([{"AppTests.OneTests", "testA", @broken} | cases])}]) end
+
+      run = fn cases ->
+        report = junit([{"AppTests.OneTests", "testA", @broken} | cases])
+        ended(ctx, "swift", "swift test", [one, two], {"", 1}, &[{Path.relative_to(&1, ctx.workspace), report}])
+      end
 
       assert passed(run.([{"AppTests.TwoTests", "testB", ""}])) == [two]
       assert %{files_without_result: [^two]} = run.([])
@@ -554,7 +562,8 @@ defmodule SymphonyElixir.TestRunnerTest do
       one = write!(ctx.workspace, "one/src/test/ATest.kt", "package a\nclass ATest {\n  @Test fun adds() {}\n}\n")
       two = write!(ctx.workspace, "two/src/test/BTest.kt", "package b\nclass BTest {\n  @Test fun ends() {}\n}\n")
       report = fn module, class, test, body -> {"#{module}/build/test-results/test/#{class}.xml", junit([{class, test, body}])} end
-      run = fn reports -> ended(ctx, "gradle", "./gradlew test", [one, two], {"", 1}, fn _report -> [report.("one", "a.ATest", "adds", @broken) | reports] end) end
+      failed = report.("one", "a.ATest", "adds", @broken)
+      run = fn reports -> ended(ctx, "gradle", "./gradlew test", [one, two], {"", 1}, fn _report -> [failed | reports] end) end
 
       assert %{files_without_result: [^two]} = run.([])
       assert %{files_without_result: [^two]} = run.([report.("two", "c.BTest", "ends", "")])

@@ -48,11 +48,13 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
   @impl true
   def read_results(%{report_path: report_path}), do: report_path |> reports() |> JUnitReport.read_files()
 
-  # XCTest and Swift Testing run apart, and one that crashes writes no report. A test is of the file in its target's folder.
+  # XCTest and Swift Testing run apart, and one that crashes writes no report. A test is of the file in its
+  # target's folder.
   @impl true
   def reached(%{report_path: report_path}, file) do
     folders = file |> Path.dirname() |> Path.split()
-    %{file?: false, tests: report_path |> reports() |> JUnitReport.tests_reported() |> Enum.filter(&(hd(String.split(&1, ".")) in folders))}
+    reported = report_path |> reports() |> JUnitReport.tests_reported()
+    %{file?: false, tests: Enum.filter(reported, &(hd(String.split(&1, ".")) in folders))}
   end
 
   defp reports(report_path), do: [report_path, Path.rootname(report_path) <> "-swift-testing.xml"]

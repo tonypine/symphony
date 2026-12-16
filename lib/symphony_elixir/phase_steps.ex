@@ -122,6 +122,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # The most of a failed box step's report its `step.completed` carries (`reason_detail`).
   @reason_detail_max 4_000
   @failed_files_max 100
+  # What a `step.completed` keeps of a failed coverage check's output (`SymphonyElixir.TicketEvents.Types`).
+  @coverage_gap_lines 20
   @ended "end"
   @ended_title "the end of the run"
   @go_on "Go on past it"
@@ -764,6 +766,7 @@ defmodule SymphonyElixir.PhaseSteps do
     %{test_files: Enum.take(ran ++ without_result, @failed_files_max), tests_skipped: skipped + excluded}
     |> put_files(:failed_files, outcome.failed_files)
     |> put_files(:files_without_result, without_result)
+    |> put_files(:coverage_gap, TestRunner.coverage_gap_lines(outcome, @coverage_gap_lines))
     |> then(&if(not_run, do: Map.put(&1, :tests_not_run, not_run), else: &1))
   end
 

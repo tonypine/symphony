@@ -161,8 +161,14 @@ defmodule SymphonyElixir.CheckProof do
 
   defp ended_fault(file, claim, run) do
     case run do
-      %{failed: failed} = run when failed != [] -> if(file in failed, do: {"failed", "failed: #{run.by} failed `#{file}`."}, else: skipped(file, claim, run))
-      run -> skipped(file, claim, run)
+      %{failed: failed} = run when failed != [] ->
+        if(file in failed, do: {"failed", "failed: #{run.by} failed `#{file}`."}, else: skipped(file, claim, run))
+
+      %{coverage_gap: [_ | _]} = run ->
+        {"failed", "failed: every test passed in #{run.by} that ran `#{file}`, and its coverage check of what changed failed. Cover what it names and run `#{file}` again."}
+
+      run ->
+        skipped(file, claim, run)
     end
   end
 
@@ -221,6 +227,7 @@ defmodule SymphonyElixir.CheckProof do
       files: files,
       failed: field(payload, :failed_files) || [],
       without_result: field(payload, :files_without_result) || [],
+      coverage_gap: field(payload, :coverage_gap) || [],
       skipped: field(payload, skipped) || 0,
       not_run: field(payload, :tests_not_run)
     }

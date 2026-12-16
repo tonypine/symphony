@@ -565,6 +565,20 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [%{unproved: %{reason: "failed"}}] = CheckProof.unproved([claim], seen, fn _file -> true end)
     end
 
+    test "a coverage gap of what changed is on the step's end, and no file of the step proves a check", ctx do
+      runner = %{"name" => "unit", "test_files" => ["test/**/*_test.exs"], "run" => "mix cover.changed {files}", "coverage" => true, "tool" => "exunit", "source" => "s"}
+      manifest = %{@box_manifest | toolchains: [%{hd(@box_manifest.toolchains) | tests: [runner]}]}
+      gap = "cover.changed: App 50.00%, uncovered: lib/app.ex:3"
+      context = box_context(ctx, fn _command -> {:ok, {"2 tests, 0 failures\n#{gap}\n", 1}} end, %{manifest: manifest})
+      assert {:failed, _output} = run_box(context, "tests_changed")
+      assert [%{payload: %{outcome: "failed", test_files: [file], coverage_gap: [_summary, ^gap]} = payload}] = events("step.completed")
+      refute Map.has_key?(payload, :failed_files)
+
+      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
+      assert [%{unproved: %{reason: "failed", text: text}}] = CheckProof.unproved([claim], events("step.completed"), fn _file -> true end)
+      assert text =~ "its coverage check of what changed failed"
+    end
+
     test "the last failures' tier runs the test files the last run failed", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end, %{last_failures: ["test/old_test.exs"]})
 

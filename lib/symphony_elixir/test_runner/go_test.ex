@@ -73,7 +73,10 @@ defmodule SymphonyElixir.TestRunner.GoTest do
     package = package(project_dir, Path.dirname(file))
 
     tests =
-      for %{"Package" => ^package, "Test" => test, "Action" => action} <- events(output), action in ["pass", "fail", "skip"], top_level_test?(test), do: "#{package}.#{test}"
+      for %{"Package" => ^package, "Test" => test, "Action" => action} <- events(output),
+          action in ["pass", "fail", "skip"],
+          top_level_test?(test),
+          do: "#{package}.#{test}"
 
     %{file?: false, tests: tests}
   end

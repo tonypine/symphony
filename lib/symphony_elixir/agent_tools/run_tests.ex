@@ -21,7 +21,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   A file or a test runs again as soon as anything its result rests on changed since its last run, as
   often as that takes: the workspace's files, uncommitted and untracked ones included, or the services
   the run started (`SymphonyElixir.AgentTools.WorkspaceState`, kept on each `tests.ran` as
-  `workspace_state`). Unchanged, its result is the one it had, so it is refused with that result. A test
+  `workspace_state`). Unchanged, its result is the one it had, so it is refused with that result, unless
+  its command broke or gave no result then (`command_errors`): what stopped it may be outside that state
+  (dependencies in a folder git ignores), so it runs again. A test
   of a file that passed whole in the same state passed with it. A call runs what may run and names the
   rest (`not_run`); it is refused only when nothing may. Runs are compared within a round of the run's
   `code` step (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of the
@@ -48,7 +50,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   test fixed: one repeat after the other, all within the time of one call
   (`SymphonyElixir.TestRunner.timeout_ms/0`), and it stops at the first repeat that fails, which the
   answer names (`failed_repeat`). A repeat whose command ran out of time ends the call too, with the
-  `repeats_passed` until then and no `failed_repeat`. The call records the counts of its last repeat: one
+  `repeats_passed` until then and no `failed_repeat`; so does one in which every test was skipped, which
+  the answer says. The call records the counts of its last repeat: one
   that gave no result passed nothing, whatever the ones before it did. Of a call with whole files and
   single tests, each event says how its own went.
 
@@ -81,9 +84,6 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   @failure_limit 20
   # What a `tests.ran` keeps of a coverage check's output (`SymphonyElixir.TicketEvents.Types`).
   @coverage_gap_lines 20
-  @coverage_gap_line_max 500
-  # What a `tests.ran` keeps of why its commands failed or gave no result.
-  @command_error_lines 20
 
   @type error :: {:run_tests, %{String.t() => String.t()}}
 
@@ -165,19 +165,19 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     with {:ok, {whole, single}, number} <- run_repeats(run_once, 1, repeat, {nil, nil}) do
       # Each part's event says how its own repeats went, the answer how the call's did.
       recorded = [
-        whole && record_files(whole, repeats_of(whole, number, repeat), call),
-        single && record_tests(single, round.tests, repeats_of(single, number, repeat), call)
+        whole && record_files(whole, repeats_of([whole], number, repeat), call),
+        single && record_tests(single, round.tests, repeats_of([single], number, repeat), call)
       ]
 
       ran_tests = if single, do: ran_of(round.tests, single), else: []
       # A file some of whose tests ran did not run whole: it is not among `ran`.
       outcome = merge(whole, single && %{single | ran: []})
-      repeats = repeats_of(outcome, number, repeat)
+      repeats = repeats_of(parts(whole, single), number, repeat)
 
       {:ok,
        outcome
        |> response(recorded |> Enum.reject(&is_nil/1) |> Enum.join(", "), ran_tests, call)
-       |> Map.merge(repeats_json(repeats))
+       |> Map.merge(repeats_json(repeats, Enum.any?(parts(whole, single), &all_skipped?/1)))
        |> put_when(round.not_run != [], "not_run", round.not_run)}
     end
   end
@@ -205,6 +205,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
+  defp parts(whole, single), do: Enum.reject([whole, single], &is_nil/1)
+
   defp merge(whole, nil), do: whole
   defp merge(nil, single), do: single
 
@@ -230,7 +232,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     with {:ok, {whole, single}} <- run_once.() do
       outcomes = {after_repeats(elem(before, 0), whole), after_repeats(elem(before, 1), single)}
 
-      if repeat != nil and number < repeat and repeat_result(merge(whole, single)) == :passed,
+      if repeat != nil and number < repeat and repeats_result(parts(whole, single)) == :passed,
         do: run_repeats(run_once, number + 1, repeat, outcomes),
         else: {:ok, outcomes, number}
     end
@@ -240,19 +242,25 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp after_repeats(nil, ran), do: ran
   defp after_repeats(before, ran), do: %{ran | duration_ms: before.duration_ms + ran.duration_ms}
 
-  # How the repeats of a call that ended at its repeat `number` went for what `outcome` is of.
-  defp repeats_of(_outcome, _number, nil), do: %{}
+  # How the repeats of a call that ended at its repeat `number` went for what `outcomes` are of.
+  defp repeats_of(_outcomes, _number, nil), do: %{}
 
-  defp repeats_of(outcome, number, repeat) do
-    case repeat_result(outcome) do
+  defp repeats_of(outcomes, number, repeat) do
+    case repeats_result(outcomes) do
       :passed -> %{repeat: repeat, repeats_passed: number}
       :failed -> %{repeat: repeat, repeats_passed: number - 1, failed_repeat: number}
       :no_result -> %{repeat: repeat, repeats_passed: number - 1}
     end
   end
 
+  # A repeat passed when each of its parts did.
+  defp repeats_result(outcomes) do
+    results = Enum.map(outcomes, &repeat_result/1)
+    Enum.find([:failed, :no_result], :passed, &(&1 in results))
+  end
+
   # A failure the runner's own second try got past (`unsteady`) fails the repeat: it is what a repeat looks
-  # for. A coverage gap alone does not: it is the same in each.
+  # for. A coverage gap alone does not: it is the same in each. One in which nothing passed proves nothing.
   defp repeat_result(%{failures: [_ | _]}), do: :failed
 
   defp repeat_result(%{errors: errors, counts: counts}) do
@@ -260,14 +268,17 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
     cond do
       Enum.any?(errors, &(&1.ended == :failed)) -> :failed
-      errors != [] or counts == nil -> :no_result
+      errors != [] or counts == nil or counts.passed == 0 -> :no_result
       true -> :passed
     end
   end
 
-  defp repeats_json(repeats) when repeats == %{}, do: %{}
+  defp all_skipped?(%{counts: %{passed: 0, failed: 0}, errors: []}), do: true
+  defp all_skipped?(_outcome), do: false
 
-  defp repeats_json(%{repeat: repeat, repeats_passed: passed} = repeats) do
+  defp repeats_json(repeats, _skipped?) when repeats == %{}, do: %{}
+
+  defp repeats_json(%{repeat: repeat, repeats_passed: passed} = repeats, skipped?) do
     answer = Map.new(repeats, fn {key, value} -> {Atom.to_string(key), value} end)
 
     if passed == repeat or Map.has_key?(repeats, :failed_repeat),
@@ -276,7 +287,11 @@ defmodule SymphonyElixir.AgentTools.RunTests do
         Map.put(
           answer,
           "repeats_message",
-          "Repeat #{passed + 1} of #{repeat} reached no result (see `errors`), so the call stopped: #{passed} passed. All repeats share one call's #{div(TestRunner.timeout_ms(), 60_000)} minutes."
+          if(skipped?,
+            do: "Every test was skipped in repeat #{passed + 1} of #{repeat}, which proves nothing, so the call stopped: #{passed} passed. Give the tests what they need to run.",
+            else:
+              "Repeat #{passed + 1} of #{repeat} reached no result (see `errors`), so the call stopped: #{passed} passed. All repeats share one call's #{div(TestRunner.timeout_ms(), 60_000)} minutes."
+          )
         )
   end
 
@@ -558,8 +573,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   defp known_file_result(file, runs, state) do
     with %{} = last <- last_in_state(Enum.filter(runs, &(file in files_of(&1))), state),
-         false <- file in Map.get(last.payload, :files_without_result, []) && nil,
-         do: result(CodeStep.failed_in?(last, file), last)
+         failed? = CodeStep.failed_in?(last, file),
+         false <- (failed? and command_failed?(last.payload)) && nil,
+         do: result(failed?, last)
   end
 
   defp known_test_result({file, _test} = picked, runs, state) do
@@ -571,12 +587,17 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
+  # A command that broke or gave no result (a build error, a `before` step, a crash) may have failed for what the
+  # workspace's state does not hold: a dependency to fetch, a folder git ignores. What it did not pass runs
+  # again as it is.
+  defp command_failed?(payload), do: Map.get(payload, :command_errors, []) != []
+
   # A whole file's failure does not say how the test does alone, and its pass only says it of the tests it ran.
   defp last_result_of(last, {file, test} = picked) do
     key = key(picked)
 
     cond do
-      key in Map.get(last.payload, :tests_without_result, []) -> nil
+      test_failed_in?(last, key) and command_failed?(last.payload) -> nil
       key in tests_of(last) -> result(test_failed_in?(last, key), last)
       CodeStep.failed_in?(last, file) or maybe_skipped?(last.payload, file, test) -> nil
       true -> "passed with its whole file"
@@ -655,24 +676,14 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
     %{passed: counts.passed, failed: counts.failed, skipped: counts.skipped + counts.excluded, duration_ms: outcome.duration_ms}
     |> Map.merge(repeats)
-    |> put_when(errors != [], :command_errors, command_errors(errors))
+    |> put_when(errors != [], :command_errors, CodeStep.command_errors(errors))
     |> put_when(call.state != nil, :workspace_state, call.state)
-  end
-
-  # Why each command failed or gave no result, and the end of what it printed, as the ticket keeps them.
-  defp command_errors(errors) do
-    kept = div(@command_error_lines, max(length(errors), 1))
-
-    errors
-    |> Enum.flat_map(&["#{&1.runner}: #{&1.reason}" | Enum.take(&1.lines, -max(kept - 1, 0))])
-    |> Enum.take(@command_error_lines)
-    |> Enum.map(&String.slice(&1, 0, @key_max))
   end
 
   defp with_coverage_gap(payload, outcome) do
     case TestRunner.coverage_gap_lines(outcome, @coverage_gap_lines) do
       [] -> payload
-      lines -> Map.put(payload, :coverage_gap, Enum.map(lines, &String.slice(&1, 0, @coverage_gap_line_max)))
+      lines -> Map.put(payload, :coverage_gap, lines)
     end
   end
 
