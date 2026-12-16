@@ -31,4 +31,11 @@ defmodule SymphonyElixir.TestRunner.Vitest do
 
   @impl true
   def tests_run(%{report_path: report_path}), do: JUnitReport.tests_run(report_path)
+
+  # Each test's class is its file. One the run stopped before (`--bail`) has only skipped tests, or none.
+  @impl true
+  def reached(finished, file) do
+    tests = finished |> tests_run() |> Enum.filter(&String.starts_with?(&1, file <> "."))
+    %{file?: tests != [], tests: tests}
+  end
 end

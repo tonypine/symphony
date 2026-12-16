@@ -66,10 +66,39 @@ defmodule SymphonyElixir.TestRunner.GoTest do
     end
   end
 
+  # A panic ends its whole package: only the tests with an end of their own ran. Two packages may have
+  # the same folder name, so the file's is named in full, by its module.
+  @impl true
+  def reached(%{output: output, project_dir: project_dir}, file) do
+    package = package(project_dir, Path.dirname(file))
+
+    tests =
+      for %{"Package" => ^package, "Test" => test, "Action" => action} <- events(output), action in ["pass", "fail", "skip"], top_level_test?(test), do: "#{package}.#{test}"
+
+    %{file?: false, tests: tests}
+  end
+
+  defp package(project_dir, folder) do
+    folder
+    |> Stream.iterate(&Path.dirname/1)
+    |> Enum.reduce_while(nil, fn module_folder, nil ->
+      case {module_name(Path.join([project_dir, module_folder, "go.mod"])), module_folder} do
+        {nil, "."} -> {:halt, nil}
+        {nil, _folder} -> {:cont, nil}
+        {module, ^folder} -> {:halt, module}
+        {module, _above} -> {:halt, Path.join(module, Path.relative_to(folder, module_folder))}
+      end
+    end)
+  end
+
+  defp module_name(go_mod) do
+    with {:ok, text} <- File.read(go_mod), [module] <- Regex.run(~r/^module\s+"?([^\s"]+)/m, text, capture: :all_but_first), do: module, else: (_none -> nil)
+  end
+
   @doc "What `go test -json`'s `output` says, or nil when it holds no test or package result (a build error printed as text)."
   @spec parse(String.t()) :: SymphonyElixir.TestRunner.Adapter.results() | nil
   def parse(output) when is_binary(output) do
-    events = output |> String.split("\n") |> Enum.flat_map(&decode/1)
+    events = events(output)
     tests = Enum.filter(events, &(&1["Action"] in ["pass", "fail", "skip"] and top_level_test?(&1["Test"])))
     tested = MapSet.new(tests, & &1["Package"])
     broken = Enum.filter(events, &(package_end?(&1) and &1["Action"] == "fail" and not MapSet.member?(tested, &1["Package"])))
@@ -83,6 +112,8 @@ defmodule SymphonyElixir.TestRunner.GoTest do
       {counts, failures, duration_ms(events)}
     end
   end
+
+  defp events(output), do: output |> String.split("\n") |> Enum.flat_map(&decode/1)
 
   defp decode(line) do
     case Jason.decode(line) do

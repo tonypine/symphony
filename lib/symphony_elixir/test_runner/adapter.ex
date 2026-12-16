@@ -74,7 +74,7 @@ defmodule SymphonyElixir.TestRunner.Adapter do
 
   @typedoc """
   One finished command, for `c:read_results/1`: its `setup/0`, the manifest's name of its runner
-  (`runner`), the `files` it ran (relative to the project directory), what it printed (`output`),
+  (`runner`), the `files` it ran (relative to the project directory), the `command` line itself, what it printed (`output`),
   its `exit_status` and when it started (`started_at`, POSIX seconds).
   """
   @type finished_command :: %{
@@ -83,10 +83,18 @@ defmodule SymphonyElixir.TestRunner.Adapter do
           report_path: Path.t(),
           runner: String.t(),
           files: [String.t()],
+          command: String.t(),
           output: String.t(),
           exit_status: integer(),
           started_at: integer()
         }
+
+  @typedoc """
+  What a command that did not pass shows it reached of a test file (`c:reached/2`): `:all` when how it
+  ended says it ran everything it was given; else the names its results give the tests of that file
+  (`tests`), and whether a framework that reports file by file reports this one (`file?`).
+  """
+  @type reached :: :all | %{file?: boolean(), tests: [String.t()]}
 
   @typedoc "A test that did not run, or a whole file of them (see `c:tests_not_run/1`)."
   @type test_not_run :: %{
@@ -155,7 +163,14 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   """
   @callback tests_run(finished_command()) :: [String.t()]
 
-  @optional_callbacks test_commands: 0, pick: 3, failed_test: 3, tests_run: 1
+  @doc """
+  What the finished command, which did not pass, shows it reached of the test file `file` (relative to the
+  project directory). A runner may crash, or stop, after one file's failure: what its results do not show
+  counts as not reached, never as passed, so an adapter says only what it is sure of.
+  """
+  @callback reached(finished_command(), file :: String.t()) :: reached()
+
+  @optional_callbacks test_commands: 0, pick: 3, failed_test: 3, tests_run: 1, reached: 2
   @optional_callbacks report_arguments: 1, tests_in: 2, built_source: 3, tests_not_run: 1, failures_in_output: 1
 
   @doc """

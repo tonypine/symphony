@@ -34,9 +34,18 @@ defmodule SymphonyElixir.TestRunner.Jest do
 
   @impl true
   def tests_run(%{report_path: report_path}) do
-    with {:ok, report} <- read_report(report_path) do
-      for file <- Map.get(report, "testResults", []), %{"status" => status, "fullName" => name} <- Map.get(file, "assertionResults", []), status in ~w(passed failed), do: name
-    end
+    with {:ok, report} <- read_report(report_path), do: report |> Map.get("testResults", []) |> Enum.flat_map(&file_tests_run/1)
+  end
+
+  defp file_tests_run(file), do: for(%{"status" => status, "fullName" => name} <- Map.get(file, "assertionResults", []), status in ~w(passed failed), do: name)
+
+  # The report is by file: one the run stopped before (`--bail`) is not in it.
+  @impl true
+  def reached(%{report_path: report_path, project_dir: project_dir}, file) do
+    {:ok, report} = read_report(report_path)
+    path = Path.join(project_dir, file)
+    tests = report |> Map.get("testResults", []) |> Enum.filter(&String.ends_with?(Map.get(&1, "name", ""), path)) |> Enum.flat_map(&file_tests_run/1)
+    %{file?: tests != [], tests: tests}
   end
 
   defp read_report(report_path) do

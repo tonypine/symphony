@@ -49,9 +49,22 @@ defmodule SymphonyElixir.TestRunner.Gradle do
     files
     |> Enum.map(&module_dir(project_dir, &1))
     |> Enum.uniq()
-    |> Enum.flat_map(fn module -> Path.wildcard(Path.join([project_dir, module, "build", "test-results", test_task(project_dir, module), "*.xml"])) end)
-    |> Enum.filter(&written_since?(&1, started_at))
+    |> Enum.flat_map(&reports(project_dir, &1, started_at))
     |> JUnitReport.read_files()
+  end
+
+  # A module that fails ends the build before the next one's tests: only a class with a report ran.
+  @impl true
+  def reached(%{project_dir: project_dir, started_at: started_at}, file) do
+    classes =
+      with {:ok, source} <- File.read(Path.join(project_dir, file)), {:ok, %{select: [_ | _] = classes}} <- tests_in(file, source), do: classes, else: (_unread -> [])
+
+    reported = project_dir |> reports(module_dir(project_dir, file), started_at) |> JUnitReport.tests_reported()
+    %{file?: false, tests: Enum.filter(reported, fn test -> Enum.any?(classes, &String.starts_with?(test, &1 <> ".")) end)}
+  end
+
+  defp reports(project_dir, module, started_at) do
+    [project_dir, module, "build", "test-results", test_task(project_dir, module), "*.xml"] |> Path.join() |> Path.wildcard() |> Enum.filter(&written_since?(&1, started_at))
   end
 
   # The nearest directory above `path`, up to the build's root, holding a build file: "" for the root.

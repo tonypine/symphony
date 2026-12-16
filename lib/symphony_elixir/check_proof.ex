@@ -191,7 +191,9 @@ defmodule SymphonyElixir.CheckProof do
       (name == nil or Regex.match?(~r/^:#{line}\b/, named) or (said != "" and (name == said or String.ends_with?(name, " " <> said))))
   end
 
-  defp no_result(file, run), do: "never ran: #{run.by}, the last to take `#{file}`, gave no result (its command timed out or did not start). Run it with `run_tests`."
+  defp no_result(file, run),
+    do: "never ran: #{run.by}, the last to take `#{file}`, got no result for it (its command timed out, did not start, or ended before it is known to have reached it). Run it with `run_tests`."
+
   defp never_ran(file, nil), do: "never ran: no test step of Symphony and no `run_tests` call ran `#{file}`. Run it with `run_tests`."
   defp never_ran(file, reason), do: "never ran: #{reason}, so Symphony ran no test of `#{file}`."
 

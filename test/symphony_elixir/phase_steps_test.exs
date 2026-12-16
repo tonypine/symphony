@@ -547,7 +547,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       seen = [passed | events("step.completed")]
       unproved = fn claim -> CheckProof.unproved([claim], seen, fn _file -> true end) end
       assert [%{unproved: %{reason: "never_ran", text: text}}] = unproved.(claim)
-      assert text =~ "gave no result"
+      assert text =~ "got no result for it"
       assert unproved.(%{claim | rests_on: %{test: "test/b_test.exs"}}) == []
 
       RunStore.clear()

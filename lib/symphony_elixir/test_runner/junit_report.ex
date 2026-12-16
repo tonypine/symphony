@@ -41,6 +41,12 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
     end
   end
 
+  @doc "The names of the tests the report files at `paths` hold, skipped ones included."
+  @spec tests_reported([Path.t()]) :: [String.t()]
+  def tests_reported(paths) do
+    for path <- paths, {:ok, xml} <- [File.read(path)], {:ok, cases} <- [cases(xml)], %{name: name} <- cases, do: name
+  end
+
   @doc "The results of one JUnit XML report, or `:error` when it is not one."
   @spec parse(String.t()) :: {:ok, Adapter.results()} | :error
   def parse(xml) when is_binary(xml), do: with({:ok, cases} <- cases(xml), do: {:ok, results(cases)})

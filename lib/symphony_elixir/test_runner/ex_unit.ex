@@ -40,6 +40,20 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
     end
   end
 
+  # ExUnit prints its summary once every file ran, and then ends with status 2 when a test failed; a run
+  # whose tests all passed ends with another when what follows them failed (a coverage check). More than
+  # one summary is more than one run, of which another may have crashed.
+  @impl true
+  def reached(%{output: output, exit_status: status}, _file) do
+    lines = output |> String.replace(@ansi, "") |> String.split(["\r\n", "\n"]) |> Enum.map(&String.trim/1)
+    passed? = match?(%{failed: 0}, counts(lines))
+
+    if Enum.count(lines, &Regex.match?(@summary, &1)) == 1 and (status == 2 or (passed? and status < 128)) and
+         not String.contains?(output, "--max-failures reached"),
+       do: :all,
+       else: %{file?: false, tests: []}
+  end
+
   @impl true
   def tests_in(file, source) do
     case ElixirTests.read(source) do

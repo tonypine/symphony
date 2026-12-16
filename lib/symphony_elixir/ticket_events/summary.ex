@@ -825,7 +825,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   # A command that timed out, did not start, or failed with no failing test: its counts alone would read as a pass.
   defp command_failure(payload) do
     cond do
-      (field(payload, :files_without_result) || field(payload, :tests_without_result) || []) != [] -> "a test command gave no result"
+      (field(payload, :files_without_result) || field(payload, :tests_without_result) || []) != [] -> "some tests gave no result"
       (field(payload, :command_errors) || []) != [] -> "a test command failed"
       true -> nil
     end

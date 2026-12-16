@@ -176,6 +176,29 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       end
     end
 
+    test "a file a crash left unreached after another's failure: named, held, no proof, and it may run again as it is", ctx do
+      ends!(@failing, 139)
+      files = ["test/a_test.exs", "test/b_test.exs"]
+      assert {true, %{"ran" => ["test/a_test.exs"], "no_result" => ["test/b_test.exs"], "failed" => 1, "errors" => [error]}} = call(%{"files" => files}, session(ctx))
+      assert %{"exit_status" => 139, "reason" => reason, "lines" => [_ | _]} = error
+      assert reason =~ "do not show that it reached test/b_test.exs"
+      assert [%{files: ^files, failed_files: ["test/a_test.exs"], files_without_result: ["test/b_test.exs"], command_errors: [_ | _]}] = recorded()
+      assert unproved("test/b_test.exs") == ["never_ran"]
+      assert {:refused, message} = handoff(session(ctx))
+      assert message =~ "test/b_test.exs"
+
+      passing!()
+      assert {true, %{"ran" => ["test/b_test.exs"]}} = call(%{"files" => ["test/b_test.exs"]}, session(ctx))
+      assert unproved("test/b_test.exs") == []
+
+      # The same of single tests of one file.
+      File.write!(Path.join(ctx.workspace, "test/a_test.exs"), "\n\n\ntest \"adds\", do: :ok\ntest \"ends\", do: :ok\n")
+      ends!(@failing, 139)
+      tests = for name <- ["adds", "ends"], do: %{"file" => "test/a_test.exs", "name" => name}
+      assert {true, %{"no_result" => ["test/a_test.exs: ends"], "ran_tests" => [%{"name" => "adds"}]}} = call(%{"tests" => tests}, session(ctx))
+      assert %{failed_tests: ["test/a_test.exs: adds"], tests_without_result: ["test/a_test.exs: ends"]} = List.last(recorded())
+    end
+
     test "a host that never has the tool does not hold the step for good", ctx do
       missing = session(ctx, test_command_runner: fn _command, _dir, _env, _timeout -> {:ok, {"", 127}} end)
 

@@ -4293,7 +4293,11 @@ failed with no failing test (a build error, a crash, an exit status its results 
 ran none of the tests it was given, counts as one failed test and fails every file and test of it. One
 that gave no result (it ran out of time, its tool is missing) leaves them in `files_without_result` or
 `tests_without_result`: they count as not passed for the step and prove nothing, and may run again as
-they are. A failure whose file the results do not tell fails every file of its command. `command_errors`
+they are. So is a file beside one whose tests failed: it passes only when the results show its tests ran
+(JUnit reports, Jest's JSON and `go test -json`, by test or by file), or the command ended as a framework
+ends when it ran everything (ExUnit's one summary and status 2, `unittest`'s one `Ran` line and status 1).
+Any other is not reached, as after a crash: the answer names it in `no_result`, with the command's exit
+status and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
 on the `tests.ran` keeps why, with the end of what the command printed. A test step of the step list
 records the same on its `step.completed` (`test_files`, `failed_files`, `files_without_result`).
 

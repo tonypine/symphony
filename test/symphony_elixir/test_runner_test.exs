@@ -449,6 +449,160 @@ defmodule SymphonyElixir.TestRunnerTest do
     end
   end
 
+  describe "a command that failed one file's tests passes another only when it is known to have reached it" do
+    # Runs `files` (or only some tests of one, `{file, names}`) of a runner whose command ends as `ends` says:
+    # what it prints and its status, after it wrote the files of `reports` (a function of the report path).
+    defp ended(ctx, tool, run, files, {output, status}, reports \\ fn _report -> [] end) do
+      entry = %{"name" => tool, "tool" => tool, "run" => run, "test_files" => Enum.map(List.wrap(files), &file_of/1) ++ ["**/*_shared*"], "source" => "s"}
+      toolchain = toolchain(tests: [entry])
+
+      runner = fn command, dir, _env, _timeout_ms ->
+        report = with [path] <- Regex.run(~r/\S+symphony-run-tests-\d+\.xml/, command), do: path |> String.split("=") |> List.last()
+        for {path, text} <- reports.(report), do: write!(dir, path, text)
+        {:ok, {output, status}}
+      end
+
+      opts = [host: :linux, workspace: ctx.workspace, command_runner: runner, report_dir: ctx.workspace]
+
+      {:ok, outcome} =
+        case files do
+          {file, names} ->
+            {:ok, %{tests: tests}} = TestRunner.tests_in(toolchain, file, ctx.workspace)
+            TestRunner.run_picked(toolchain, [{file, Enum.filter(tests, &(&1.name in names))}], opts)
+
+          files ->
+            TestRunner.run(toolchain, :changed, files, opts)
+        end
+
+      outcome
+    end
+
+    defp file_of({file, _names}), do: file
+    defp file_of(file), do: file
+
+    defp passed(outcome), do: outcome.ran -- outcome.failed_files
+
+    defp junit(cases), do: "<testsuite>" <> Enum.map_join(cases, fn {class, name, body} -> ~s(<testcase classname="#{class}" name="#{name}">#{body}</testcase>) end) <> "</testsuite>"
+    @broken ~s(<failure message="no"/>)
+
+    test "ExUnit: by its one summary and the status of a run that ended", ctx do
+      files = ["test/app_test.exs", "test/a_test.exs"]
+      run = fn output, status -> ended(ctx, "exunit", "mix test {files}", files, {output, status}) end
+
+      assert %{ran: ^files, failed_files: ["test/app_test.exs"], files_without_result: [], errors: []} = run.(@ex_unit_output, 2)
+
+      for {output, status} <- [
+            {@ex_unit_output, 137},
+            {@ex_unit_output, 1},
+            {@ex_unit_output <> "--max-failures reached, aborting test suite\n", 2},
+            {@ex_unit_output <> "==> other\n" <> @ex_unit_output, 2}
+          ] do
+        assert %{ran: ["test/app_test.exs"], files_without_result: ["test/a_test.exs"], counts: %{failed: 1}, errors: [error]} = run.(output, status)
+        assert error.reason == "the command ended with exit status #{status}, and its results do not show that it reached test/a_test.exs"
+        assert %{ended: :no_result, exit_status: ^status, lines: [_ | _]} = error
+      end
+    end
+
+    test "unittest: by its one `Ran` line, unless it stops at the first failure", ctx do
+      for file <- ["t/test_a.py", "t/test_b.py"], do: write!(ctx.workspace, file, "import unittest\nclass A(unittest.TestCase):\n    def test_#{Path.basename(file, ".py")}(self): pass\n")
+      bar = String.duplicate("=", 70)
+      output = "F.\n#{bar}\nFAIL: test_test_a (test_a.A.test_test_a)\nAssertionError\n\n#{String.duplicate("-", 70)}\nRan 2 tests in 0.001s\n\nFAILED (failures=1)\n"
+      run = fn line, ends -> ended(ctx, "unittest", line, ["t/test_a.py", "t/test_b.py"], ends) end
+
+      assert passed(run.("python3 -m unittest discover -s t", {output, 1})) == ["t/test_b.py"]
+      assert %{files_without_result: ["t/test_b.py"]} = run.("python3 -m unittest discover -s t", {output, 139})
+      for flag <- ["-f", "-vf", "--failfast"], do: assert(%{files_without_result: ["t/test_b.py"]} = run.("python3 -m unittest discover #{flag} -s t", {output, 1}))
+    end
+
+    test "go: by each test's own end, in the file's own package", ctx do
+      write!(ctx.workspace, "go.mod", "module x.dev/m\n")
+      write!(ctx.workspace, "in/go.mod", "module x.dev/in\n")
+      one = write!(ctx.workspace, "one/util/a_test.go", "package util\nfunc TestA(t *testing.T) {}\nfunc BenchmarkA(b *testing.B) {}\n")
+      two = write!(ctx.workspace, "two/util/b_test.go", "package util\nfunc TestB(t *testing.T) {}\nfunc TestC(t *testing.T) {}\n")
+      top = write!(ctx.workspace, "in/c_test.go", "package in\nfunc TestD(t *testing.T) {}\n")
+      event = fn action, package, test -> ~s({"Action":"#{action}","Package":"x.dev/#{package}","Test":"#{test}"}\n) end
+      run = fn files, events -> ended(ctx, "go", "go test ./...", files, {events, 1}) end
+      failed = event.("fail", "m/one/util", "TestA")
+
+      assert passed(run.([one, two, top], failed <> event.("pass", "m/two/util", "TestB") <> event.("skip", "m/two/util", "TestC") <> event.("pass", "in", "TestD"))) == [two, top]
+      # A panic after `TestB`; then only a package of the same folder name.
+      assert %{files_without_result: [^two]} = run.([one, two], failed <> event.("pass", "m/two/util", "TestB"))
+      assert %{files_without_result: [^two]} = run.([one, two], failed <> event.("pass", "m/three/util", "TestB") <> event.("pass", "m/three/util", "TestC"))
+
+      File.rm!(Path.join(ctx.workspace, "go.mod"))
+      assert %{files_without_result: [^two]} = run.([one, two], failed <> event.("pass", "m/two/util", "TestB") <> event.("pass", "m/two/util", "TestC"))
+
+      # One test of a file after another's panic.
+      assert %{ran: [^two], tests_without_result: [{^two, %{name: "TestC"}}], counts: %{failed: 1, skipped: 0}} = run.({two, ["TestB", "TestC"]}, event.("fail", "m/two/util", "TestB"))
+    end
+
+    test "Swift: by the tests of its target in the reports; a file whose tests are not all told is not reached", ctx do
+      one = write!(ctx.workspace, "Tests/AppTests/OneTests.swift", "import XCTest\nclass OneTests: XCTestCase { func testA() {} }\n")
+      two = write!(ctx.workspace, "Tests/AppTests/TwoTests.swift", "import XCTest\nclass TwoTests: XCTestCase { func testB() {} }\n")
+      run = fn cases -> ended(ctx, "swift", "swift test", [one, two], {"", 1}, &[{Path.relative_to(&1, ctx.workspace), junit([{"AppTests.OneTests", "testA", @broken} | cases])}]) end
+
+      assert passed(run.([{"AppTests.TwoTests", "testB", ""}])) == [two]
+      assert %{files_without_result: [^two]} = run.([])
+      assert %{files_without_result: [^two]} = run.([{"OtherTests.TwoTests", "testB", ""}])
+
+      write!(ctx.workspace, two, "import XCTest\nclass TwoTests: BaseTests { func testB() {} }\nclass ThreeTests: XCTestCase { func testB() {} }\n")
+      assert %{files_without_result: [^two]} = run.([{"AppTests.ThreeTests", "testB", ""}])
+    end
+
+    test "Gradle: by the reports of its classes, its module's and this run's", ctx do
+      for module <- ["one", "two"], do: write!(ctx.workspace, "#{module}/build.gradle", "")
+      one = write!(ctx.workspace, "one/src/test/ATest.kt", "package a\nclass ATest {\n  @Test fun adds() {}\n}\n")
+      two = write!(ctx.workspace, "two/src/test/BTest.kt", "package b\nclass BTest {\n  @Test fun ends() {}\n}\n")
+      report = fn module, class, test, body -> {"#{module}/build/test-results/test/#{class}.xml", junit([{class, test, body}])} end
+      run = fn reports -> ended(ctx, "gradle", "./gradlew test", [one, two], {"", 1}, fn _report -> [report.("one", "a.ATest", "adds", @broken) | reports] end) end
+
+      assert %{files_without_result: [^two]} = run.([])
+      assert %{files_without_result: [^two]} = run.([report.("two", "c.BTest", "ends", "")])
+      assert passed(run.([report.("two", "b.BTest", "ends", "")])) == [two]
+
+      # Its classes cannot be told.
+      write!(ctx.workspace, two, "package b\nclass BTest : Base()\n")
+      assert %{files_without_result: [^two]} = run.([report.("two", "b.BTest", "ends", "")])
+    end
+
+    test "Vitest and Jest: by the file in the report, with a test that ran", ctx do
+      for file <- ["a.test.js", "b.test.js"], do: write!(ctx.workspace, file, "test('adds', () => {})\ntest('ends', () => {})\n")
+      files = ["a.test.js", "b.test.js"]
+
+      vitest = fn files, cases ->
+        ended(
+          ctx,
+          "vitest",
+          "vitest run {files}",
+          files,
+          {"", 1},
+          &[{Path.relative_to(&1, ctx.workspace), junit([{"a.test.js", "adds", ~s(<failure message="no">at a.test.js:1:3</failure>)} | cases])}]
+        )
+      end
+
+      assert passed(vitest.(files, [{"b.test.js", "adds", ""}, {"b.test.js", "ends", "<skipped/>"}])) == ["b.test.js"]
+      assert %{files_without_result: ["b.test.js"]} = vitest.(files, [{"b.test.js", "adds", "<skipped/>"}])
+      assert %{files_without_result: ["b.test.js"]} = vitest.(files, [])
+      assert %{tests_without_result: [{"a.test.js", %{name: "ends"}}]} = vitest.({"a.test.js", ["adds", "ends"]}, [{"a.test.js", "ends", "<skipped/>"}])
+      assert %{tests_without_result: []} = vitest.({"a.test.js", ["adds", "ends"]}, [{"a.test.js", "ends", ""}])
+
+      jest = fn results ->
+        report = Jason.encode!(%{numPassedTests: 1, numFailedTests: 1, testResults: results})
+        ended(ctx, "jest", "jest {files}", files, {"", 1}, &[{Path.relative_to(&1, ctx.workspace), report}])
+      end
+
+      of_file = fn file, status -> %{name: Path.join(ctx.workspace, file), assertionResults: [%{status: status, fullName: "adds", failureMessages: ["at #{file}:1"]}]} end
+      assert passed(jest.([of_file.("a.test.js", "failed"), of_file.("b.test.js", "passed")])) == ["b.test.js"]
+      assert %{files_without_result: ["b.test.js"]} = jest.([of_file.("a.test.js", "failed")])
+    end
+
+    test "a failure that is no test for certain fails every one of them, and none is said not to be reached", ctx do
+      two = write!(ctx.workspace, "b_test.go", "package m\nfunc TestB(t *testing.T) {}\nfunc TestC(t *testing.T) {}\n")
+      assert %{tests_without_result: [], failed_files: [^two]} = ended(ctx, "go", "go test ./...", {two, ["TestB", "TestC"]}, {~s({"Action":"fail","Package":"x.dev/m"}\n), 1})
+      assert %{tests_without_result: [], broken: [^two]} = ended(ctx, "go", "go test ./...", {two, ["TestB", "TestC"]}, {"panic\n", 2})
+    end
+  end
+
   test "the tests of a file are listed by the reader of its runner, on any host", ctx do
     chain = toolchain([])
     tests = write!(ctx.workspace, "test/listed_test.exs", "test \"adds\", do: :ok\n")

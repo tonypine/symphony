@@ -46,7 +46,16 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
   def built_source(file, source, machine), do: SwiftTests.built_source(file, source, machine.os)
 
   @impl true
-  def read_results(%{report_path: report_path}), do: JUnitReport.read_files([report_path, Path.rootname(report_path) <> "-swift-testing.xml"])
+  def read_results(%{report_path: report_path}), do: report_path |> reports() |> JUnitReport.read_files()
+
+  # XCTest and Swift Testing run apart, and one that crashes writes no report. A test is of the file in its target's folder.
+  @impl true
+  def reached(%{report_path: report_path}, file) do
+    folders = file |> Path.dirname() |> Path.split()
+    %{file?: false, tests: report_path |> reports() |> JUnitReport.tests_reported() |> Enum.filter(&(hd(String.split(&1, ".")) in folders))}
+  end
+
+  defp reports(report_path), do: [report_path, Path.rootname(report_path) <> "-swift-testing.xml"]
 
   @xctest_error ~r/^(?<file>[^\s:][^:\n]*):(?<line>\d+): error: -\[(?<test>[^\]]+)\] : (?<why>.*)$/
   @xctest_failed ~r/^Test Case '-\[(?<test>[^\]]+)\]' failed \(/

@@ -18,6 +18,7 @@ defmodule SymphonyElixir.TestRunner.PythonUnittest do
   @header ~r/^(?:FAIL|ERROR): (?<test>.+)$/
   @ran ~r/^Ran (\d+) tests? in ([\d.]+)s$/m
   @ended ~r/^(?:OK|FAILED|NO TESTS RAN)(?: \((.*)\))?$/m
+  @failfast ~r/\s(?:-[a-z]*f[a-z]*|--failfast)(?:\s|$)/
   @location ~r/^\s*File "(?<file>[^"]+)", line (?<line>\d+)/
 
   @impl true
@@ -56,6 +57,14 @@ defmodule SymphonyElixir.TestRunner.PythonUnittest do
       nil -> :none
       [ran, seconds] -> {:ok, results(String.to_integer(ran), seconds, output, project_dir)}
     end
+  end
+
+  # It prints `Ran N tests` once, at the end, and ends with status 1 when one failed; `--failfast` ends there too.
+  @impl true
+  def reached(%{output: output, exit_status: status, command: command}, _file) do
+    if length(Regex.scan(@ran, output)) == 1 and Regex.match?(@ended, output) and status == 1 and not Regex.match?(@failfast, command),
+      do: :all,
+      else: %{file?: false, tests: []}
   end
 
   defp results(ran, seconds, output, project_dir) do

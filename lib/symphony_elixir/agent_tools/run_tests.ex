@@ -39,7 +39,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   its files count as failed. A command that failed with no failing test (a build error, a crash) counts
   as one failed test and fails every file and test it was given; one that gave no result (a timeout, a
   tool this host lacks) records them as `files_without_result` or `tests_without_result`: they did not
-  pass, and may run again at once. `command_errors` keeps why, with the end of what the command printed;
+  pass, and may run again at once. So does a command that failed some tests and is not known to have reached
+  these (a crash after the failure): the answer names them in `no_result`. `command_errors` keeps why, with the end of what the command printed;
   the answer's `errors` carry the `exit_status` and the same lines. The `code` step does not end `passed` while a file or a test of the round
   failed last (`handoff_refusal/2`).
 
@@ -181,7 +182,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
-  defp ran_of(picked, outcome), do: of_files(picked, outcome.ran)
+  defp ran_of(picked, outcome), do: of_files(picked, outcome.ran) -- outcome.tests_without_result
   defp of_files(picked, files), do: Enum.filter(picked, fn {file, _test} -> file in files end)
 
   defp run_files([], _call), do: {:ok, nil}
@@ -217,6 +218,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
         errors: whole.errors ++ single.errors,
         broken: whole.broken ++ single.broken,
         files_without_result: whole.files_without_result ++ single.files_without_result,
+        tests_without_result: single.tests_without_result,
         tests_run: single.tests_run,
         duration_ms: whole.duration_ms + single.duration_ms
     }
@@ -622,7 +624,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   defp record_tests(outcome, picked, repeats, call) do
     ran = ran_of(picked, outcome)
-    without_result = picked |> of_files(outcome.files_without_result) |> Enum.map(&key/1)
+    without_result = Enum.map(of_files(picked, outcome.files_without_result) ++ outcome.tests_without_result, &key/1)
 
     payload =
       outcome
@@ -695,6 +697,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     do: %{"ran" => false, "message" => "No test reached a result (see `errors`): nothing counts as passed. Fix what stopped it and call run_tests again; it runs even if no file changed."}
 
   defp counts_json(%{counts: counts} = outcome) do
+    without_result = Enum.uniq(outcome.files_without_result) ++ Enum.map(outcome.tests_without_result, &key/1)
+
     %{
       "passed" => counts.passed,
       "failed" => counts.failed,
@@ -703,7 +707,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       "duration_ms" => outcome.duration_ms,
       "ran" => outcome.ran -- outcome.broken
     }
-    |> put_when(outcome.files_without_result != [], "no_result", Enum.uniq(outcome.files_without_result))
+    |> put_when(without_result != [], "no_result", without_result)
     |> put_when(
       outcome.broken != [],
       "message",

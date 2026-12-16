@@ -214,7 +214,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert render("tests.ran", %{passed: 3, failed: 1, command_errors: ["exunit: the command ended with exit status 139"]}).title == "Tests ran: 1 failed, 3 passed, a test command failed"
 
     for key <- [:files_without_result, :tests_without_result],
-        do: assert(render("tests.ran", %{:passed => 0, :failed => 0, key => ["a"]}).title == "Tests ran: 0 passed, a test command gave no result")
+        do: assert(render("tests.ran", %{:passed => 0, :failed => 0, key => ["a"]}).title == "Tests ran: 0 passed, some tests gave no result")
   end
 
   test "a test run that repeated its files says how its repeats went" do
