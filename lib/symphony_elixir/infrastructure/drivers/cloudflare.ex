@@ -314,6 +314,66 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
 
   defp ours(_record), do: nil
 
+  # An environment's address (`SymphonyElixir.Infrastructure.Deploys`): a record is Symphony's to
+  # change only when its comment says it made it for that environment.
+
+  @doc "The zone `hostname` is in (the longest the token sees) and the account that holds it."
+  @spec zone_of(input(), String.t()) ::
+          {:ok, %{zone: String.t(), zone_id: String.t(), account_id: String.t()}} | {:refused, String.t()}
+  def zone_of(input, hostname) when is_binary(hostname) do
+    labels = String.split(hostname, ".")
+    names = for count <- length(labels)..2//-1, do: labels |> Enum.take(-count) |> Enum.join(".")
+
+    Enum.reduce_while(names, {:refused, "The API token sees no zone #{hostname} is in."}, fn name, none ->
+      case find_zone(input, name) do
+        {:ok, nil} -> {:cont, none}
+        {:ok, found} -> {:halt, {:ok, Map.put(found, :zone, name)}}
+        refused -> {:halt, refused}
+      end
+    end)
+  end
+
+  @doc """
+  What `name` holds in the zone: `:none`, the CNAME Symphony made with `comment` (`{:own, id}`), or a
+  refusal naming the record someone else made.
+  """
+  @spec own_record(input(), String.t(), String.t(), String.t()) :: {:ok, :none | {:own, String.t()}} | {:refused, String.t()}
+  def own_record(input, zone_id, name, comment) do
+    case call(input, :get, "/zones/#{zone_id}/dns_records", params: [name: name]) do
+      {:ok, []} ->
+        {:ok, :none}
+
+      {:ok, [_ | _] = records} ->
+        case Enum.find(records, &(not match?(%{"type" => "CNAME", "comment" => ^comment}, &1))) do
+          nil -> {:ok, {:own, hd(records)["id"]}}
+          %{"type" => type} -> {:refused, "#{name} already has a#{article(type)} #{type} record Symphony didn't make: remove it in Cloudflare, or choose another name."}
+        end
+
+      {:ok, _other} ->
+        Driver.unreadable()
+
+      {:error, status} ->
+        refused(status, "read the DNS records of #{name}")
+    end
+  end
+
+  @doc """
+  Points `name` at `target` with a proxied CNAME that carries `comment`: made when the name has no
+  record, changed when it is the one `comment` marks, refused for any other (`own_record/4`).
+  `created` says whether this call made it.
+  """
+  @spec claim_cname(input(), String.t(), String.t(), String.t(), String.t()) ::
+          {:ok, %{id: String.t(), created: boolean()}} | {:refused, String.t()}
+  def claim_cname(input, zone_id, name, target, comment) do
+    record = %{type: "CNAME", name: name, content: target, proxied: true, comment: comment}
+
+    with {:ok, found} <- own_record(input, zone_id, name, comment),
+         {method, path} = with({:own, id} <- found, do: {:patch, "/#{id}"}, else: (:none -> {:post, ""})),
+         {:ok, id} <- write_cname(input, method, "/zones/#{zone_id}/dns_records" <> path, record) do
+      {:ok, %{id: id, created: found == :none}}
+    end
+  end
+
   defp write_cname(input, method, path, record) do
     case call(input, method, path, json: record) do
       {:ok, %{"id" => id}} when is_binary(id) -> {:ok, id}

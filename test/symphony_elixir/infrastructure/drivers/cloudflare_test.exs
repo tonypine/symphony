@@ -383,5 +383,56 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       api(%{{"GET", record} => {403, nil}})
       assert Cloudflare.delete_cname(input(), "z1", "r1", target) == {:refused, "The API token may not read the DNS record (403)."}
     end
+
+    test "an environment's record: claimed when the name is free or ours by its comment, never anyone else's" do
+      records = @api <> "/zones/z1/dns_records"
+      target = "t1.cfargotunnel.com"
+      comment = "Symphony environment env_1"
+      claim = fn -> Cloudflare.claim_cname(input(), "z1", "shop.tp.dev.br", target, comment) end
+
+      api(%{{"GET", records} => {200, []}, {"POST", records} => {200, %{"id" => "r1"}}})
+      assert claim.() == {:ok, %{id: "r1", created: true}}
+      assert_received {:api, "POST", ^records, _query, %{"content" => ^target, "proxied" => true, "comment" => ^comment}, _auth}
+
+      ours = %{"id" => "r1", "type" => "CNAME", "comment" => comment}
+      api(%{{"GET", records} => {200, [ours]}, {"PATCH", records <> "/r1"} => {200, %{"id" => "r1"}}})
+      assert claim.() == {:ok, %{id: "r1", created: false}}
+
+      # Someone else's CNAME, another environment's, an address record: never written to.
+      for {other, sentence} <- [
+            {%{"id" => "r2", "type" => "CNAME", "comment" => "mine"}, "shop.tp.dev.br already has a CNAME record Symphony didn't make"},
+            {%{"id" => "r2", "type" => "CNAME", "comment" => "Symphony environment env_2"}, "shop.tp.dev.br already has a CNAME record Symphony didn't make"},
+            {%{"id" => "r2", "type" => "A"}, "shop.tp.dev.br already has an A record Symphony didn't make"}
+          ] do
+        api(%{{"GET", records} => {200, [ours, other]}})
+        assert {:refused, refusal} = claim.()
+        assert refusal =~ sentence
+      end
+
+      api(%{{"GET", records} => {200, %{}}})
+      assert claim.() == {:refused, "The provider's answer could not be read."}
+      api(%{{"GET", records} => {403, nil}})
+      assert claim.() == {:refused, "The API token may not read the DNS records of shop.tp.dev.br (403)."}
+      refute_received {:api, "DELETE", _path, _query, _body, _auth}
+    end
+
+    test "the zone of an address is the longest one the token sees" do
+      zones = @api <> "/zones"
+
+      Req.Test.stub(Driver, fn conn ->
+        conn = Plug.Conn.fetch_query_params(conn)
+        assert conn.request_path == zones
+        found = if conn.query_params["name"] == "tp.dev.br", do: [%{"id" => "z1", "account" => %{"id" => "a1"}}], else: []
+        Req.Test.json(conn, %{"success" => true, "result" => found})
+      end)
+
+      for hostname <- ["shop.tp.dev.br", "tp.dev.br"] do
+        assert Cloudflare.zone_of(input(), hostname) == {:ok, %{zone: "tp.dev.br", zone_id: "z1", account_id: "a1"}}
+      end
+
+      assert Cloudflare.zone_of(input(), "shop.example.com") == {:refused, "The API token sees no zone shop.example.com is in."}
+      api(%{{"GET", zones} => {403, nil}})
+      assert {:refused, "The API token may not" <> _rest} = Cloudflare.zone_of(input(), "shop.example.com")
+    end
   end
 end
